@@ -10,7 +10,7 @@ from tests.unit.test_role_native_query_input import _guarded_progress
 
 
 @asynccontextmanager
-async def _voice_racing_second_item(cause, *, announced=False):
+async def _voice_racing_second_item(cause, *, announced=False, cancel_gate=None):
     client = _no_server_vad_client()
     socket = client.ws = _QueueSocket()
     client._on_connection_attached()
@@ -53,6 +53,8 @@ async def _voice_racing_second_item(cause, *, announced=False):
             assert original.ticket.done.exception() is not None
             assert arbiter._response_owner is None
             assert arbiter.server_vad_response_pending and not arbiter._idle.is_set()
+            if cancel_gate is not None:
+                client._send_semaphore = cancel_gate
             yield arbiter, socket, first
     finally:
         gate.release.set()
@@ -151,6 +153,181 @@ async def test_cancel_waits_for_the_unannounced_handoff_item():
         finally:
             cancel.cancel()
             await asyncio.gather(cancel, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("announced", [False, True], ids=["handoff_pending", "named_reply"])
+@pytest.mark.parametrize("blocked", ["semaphore", "socket", "semaphore_terminal"])
+async def test_unowned_cancel_bounds_the_write_and_never_sends_late(announced, blocked):
+    gate = _SendGate()
+    lock = None if blocked == "socket" else gate
+    async with _voice_racing_second_item("expired", cancel_gate=lock) as (arbiter, socket, first):
+        voice = {"response": {"id": "voice"}}
+        arbiter.notify_response_created(voice)
+        arbiter.notify_response_terminal(voice)
+        if announced:
+            arbiter.notify_response_created({"response": {"id": "item"}})
+        assert arbiter._current is arbiter._response_owner is None
+        assert arbiter._handoff_item_pending is not announced
+        arbiter._fail_open = True  # Even a named reply cannot make a stuck write safe.
+        if blocked == "socket":
+            send = socket.send
+
+            async def stalled(payload):
+                async with gate:
+                    await send(payload)
+
+            socket.send = stalled
+
+        cancel = asyncio.create_task(arbiter.cancel_current(timeout=0.08))
+        try:
+            await gate.entered.wait()
+            if blocked == "semaphore_terminal":
+                # A terminal does not prove that a stalled transport can write.
+                item = {"response": {"id": "item"}}
+                if not announced:
+                    arbiter.notify_response_created(item)
+                arbiter.notify_response_terminal(item)
+            await asyncio.wait({cancel}, timeout=0.5)
+            assert cancel.done(), "cancel deadline did not cover the write"
+            with pytest.raises(asyncio.TimeoutError):
+                await cancel
+            assert not arbiter._connection_available and not arbiter.is_busy
+            gate.release.set()
+            await asyncio.sleep(0)
+            assert socket.sent == [first]
+        finally:
+            cancel.cancel()
+            await asyncio.gather(cancel, return_exceptions=True)
+            gate.release.set()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_unowned_cancel_spends_only_the_remaining_time_on_the_terminal(monkeypatch):
+    async with _voice_racing_second_item("expired") as (arbiter, socket, _):
+        voice = {"response": {"id": "voice"}}
+        item = {"response": {"id": "item"}}
+        arbiter.notify_response_created(voice)
+        arbiter.notify_response_terminal(voice)
+        arbiter.notify_response_created(item)
+        arbiter._fail_open = True
+        loop = asyncio.get_running_loop()
+        now, send = loop.time, socket.send
+
+        async def slow_write(payload):
+            await send(payload)
+            # Consume most of the one-second budget without a real slow socket.
+            monkeypatch.setattr(loop, "time", lambda: now() + 0.95)
+
+        socket.send = slow_write
+        cancel = asyncio.create_task(arbiter.cancel_current(timeout=1))
+        try:
+            await asyncio.sleep(0)
+            assert socket.sent[-1]["type"] == "response.cancel"
+            await asyncio.wait({cancel}, timeout=0.5)
+            assert cancel.done(), "waiting for the terminal received a second full budget"
+            with pytest.raises(asyncio.TimeoutError):
+                await cancel
+            assert arbiter._connection_available and not arbiter._idle.is_set()
+            successor = await arbiter.enqueue(source="proactive")
+            arbiter.notify_response_terminal(item)
+            await successor.sent
+            assert not successor.started.done()
+            assert [e["type"] for e in socket.sent] == [
+                "conversation.item.create", "response.cancel", "response.create",
+            ]
+            own = {"response": {"id": "next"}}
+            arbiter.notify_response_created(own)
+            arbiter.notify_response_terminal(own)
+            await successor.done
+        finally:
+            cancel.cancel()
+            await asyncio.gather(cancel, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["live", "finished", "successor", "reconnect", "live_reconnect", "sent"])
+async def test_unowned_cancel_rechecks_the_original_reply_after_send_contention(case):
+    client = _no_server_vad_client()
+    old = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._ensure_response_arbiter()
+    gate = _SendGate()
+    if case == "sent":
+        send = old.send
+
+        async def block_after_write(payload):
+            await send(payload)
+            async with gate:
+                pass
+
+        old.send = block_after_write
+    else:
+        client._send_semaphore = gate
+    a, b = {"response": {"id": "A"}}, {"response": {"id": "B"}}
+    arbiter.notify_response_created(a)
+    cancel = asyncio.create_task(client.cancel_response(wait=True, timeout=1))
+    try:
+        async with asyncio.timeout(2):
+            await gate.entered.wait()
+            if case not in ("live", "live_reconnect"):
+                arbiter.notify_response_terminal(a)
+            if case in ("reconnect", "live_reconnect"):
+                client.ws = _QueueSocket()
+                client._on_connection_attached()
+                arbiter.reset_connection_state()
+            successor = case not in ("live", "finished")
+            if successor:
+                arbiter.notify_response_created(b)
+            gate.release.set()
+            if case == "live":
+                await old.send_observed.wait()
+                assert not cancel.done()
+                arbiter.notify_response_terminal(a)
+            await cancel  # B has not ended. Cancelling A must never wait for B.
+            if case in ("live", "sent"):
+                assert [event["type"] for event in old.sent] == ["response.cancel"]
+            else:
+                assert not old.sent and not client.ws.sent
+            if successor:
+                assert arbiter._connection_available and "B" in arbiter._server_response_ids
+                arbiter.notify_response_terminal(b)
+            assert not arbiter.is_busy
+    finally:
+        gate.release.set()
+        cancel.cancel()
+        await asyncio.gather(cancel, return_exceptions=True)
+        await arbiter.shutdown()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_unowned_cancel_terminal_at_deadline_preserves_successor():
+    from main_logic.omni_realtime_client._response_arbiter import RealtimeResponseArbiter
+
+    a, b = {"response": {"id": "A"}}, {"response": {"id": "B"}}
+
+    def rotate():
+        arbiter.notify_response_terminal(a)
+        arbiter.notify_response_created(b)
+
+    async def send(event):
+        assert event["type"] == "response.cancel"
+        asyncio.get_running_loop().call_soon(rotate)
+
+    arbiter = RealtimeResponseArbiter(send)
+    try:
+        arbiter.notify_response_created(a)
+        # The write succeeds. A ends on the same loop turn as the timeout.
+        await arbiter.cancel_current(timeout=0)
+        assert arbiter._connection_available and "B" in arbiter._server_response_ids
+        arbiter.notify_response_terminal(b)
+        assert not arbiter.is_busy
+    finally:
+        await arbiter.shutdown()
 
 
 @pytest.mark.unit

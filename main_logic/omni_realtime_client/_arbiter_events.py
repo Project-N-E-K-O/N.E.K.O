@@ -404,6 +404,7 @@ class _ArbiterEventMixin:
         from . import _response_arbiter as _arbiter_facade
 
         if self._server_announcement_pending:
+            self._settle_unowned_cancels()
             # A new local request could steal either outstanding announcement.
             self._server_response_active = True
             self._idle.clear()
@@ -433,6 +434,7 @@ class _ArbiterEventMixin:
         # expired deadline in place and re-arm its timer at zero delay.
         idless_response_live = self._idless_server_response_live()
         retired_created_live = self._retired_created_window_live()
+        self._settle_unowned_cancels()
         if self._server_response_ids or idless_response_live or retired_created_live:
             # A known server-initiated response is still live. Opening the
             # lane now would let the next queued response.create collide with

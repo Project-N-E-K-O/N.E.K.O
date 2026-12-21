@@ -104,6 +104,7 @@ class _ArbiterRecoveryMixin:
             self._detach_response_owner(owner)
         else:
             self._response_owner = None
+        self._settle_unowned_cancels()
         self._idle.set()
         self._fail_queued(exc)
 
@@ -154,6 +155,7 @@ class _ArbiterRecoveryMixin:
         self._cancel_server_vad_pending_timer()
         self._cancel_stale_release_timer()
         self._server_response_active = False
+        self._settle_unowned_cancels()
         self._idle.set()
         if retired_worker is None:
             self._ensure_worker()
@@ -287,7 +289,10 @@ class _ArbiterRecoveryMixin:
                     self._trace_escalation(reason, observed, "skipped_stale")
                 return
             if (
-                observed.terminal is not None
+                # A reply can end while its cancellation write is still
+                # blocked. Later tickets would reuse the stalled transport.
+                not transport_write_failed
+                and observed.terminal is not None
                 and observed.terminal.done()
                 and not observed.terminal.cancelled()
                 # Completed WITH A RESULT. notify_error finishes this same

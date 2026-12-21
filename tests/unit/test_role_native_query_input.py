@@ -438,9 +438,22 @@ async def test_partial_proxy_cancel_has_one_deadline(phase):
             await sender
             await asyncio.shield(original.completed)
         assert not arbiter._worker_send_in_flight and not arbiter.is_busy
-        # An unanswered but successfully sent cancel has a known response ID.
-        # A stuck write without a terminal must fail closed even in fail-open mode.
-        assert arbiter._abort_transport.await_count == int(phase == "write")
+        # A terminal for the original response does not unblock a stuck socket write.
+        assert arbiter._abort_transport.await_count == int(phase != "terminal")
+        socket.send = sent
+        successor = await arbiter.enqueue(source="next")
+        if phase == "terminal":
+            await asyncio.wait_for(successor.sent, 1)
+            arbiter.notify_response_created({"response": {"id": "next"}})
+            arbiter.notify_response_terminal({"response": {"id": "next"}})
+            await asyncio.wait_for(successor.done, 1)
+            assert [event["type"] for event in socket.sent] == [
+                "conversation.item.create", "response.cancel", "response.create",
+            ]
+        else:
+            with pytest.raises(ConnectionError):
+                await asyncio.wait_for(successor.sent, 1)
+            assert [event["type"] for event in socket.sent] == ["conversation.item.create"]
     finally:
         blocked.set()
         gate.release.set()

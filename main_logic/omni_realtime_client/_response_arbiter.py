@@ -29,7 +29,7 @@ import contextlib  # noqa: F401 - kept on facade namespace for compatibility
 import itertools
 import time
 import uuid
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from utils.logger_config import get_module_logger
 
@@ -45,6 +45,8 @@ from ._arbiter_types import (  # noqa: F401 - facade re-exports
     ResponseTicket,
     SendEvent,
     _AdoptionEvidence,
+    _EventExpiredBeforeWrite,
+    _RealtimeEventOwnerRetired,
     _ItemDeleteWaiter,
     _QueuedResponse,
     _TurnPreparationToken,
@@ -166,6 +168,7 @@ class RealtimeResponseArbiter(
         self,
         send_event: SendEvent,
         *,
+        guarded_send_event: Callable[..., Awaitable[bool]] | None = None,
         abort_transport: AbortTransport | None = None,
         fail_open: bool = False,
         on_stuck_release: OnStuckRelease | None = None,
@@ -176,6 +179,8 @@ class RealtimeResponseArbiter(
         pause_owner_alive: Callable[[str | None], bool] | None = None,
     ) -> None:
         self._send_event = send_event
+        self._guarded_send_event = guarded_send_event
+        self._unowned_cancels: dict[asyncio.Event, Callable[[], bool]] = {}
         self.pause_owner_alive = pause_owner_alive
         # Structural decision trace (NEKO_REALTIME_WIRE_TRACE), injected by the
         # construction site like ``fail_open`` so this module reads no
@@ -338,12 +343,9 @@ class RealtimeResponseArbiter(
             return owner.source
         return None
 
-    def _has_server_response(self) -> bool:
-        return bool(
-            self._server_announcement_pending
-            or self._server_response_ids
-            or self._idless_server_response_live()
-        )
+    def _has_server_response(self, *, include_handoff: bool = True) -> bool:
+        pending = self._server_announcement_pending if include_handoff else self._server_vad_response_pending
+        return bool(pending or self._server_response_ids or self._idless_server_response_live())
 
     @property
     def has_live_response(self) -> bool:
@@ -646,6 +648,68 @@ class RealtimeResponseArbiter(
             self._dispatch_allowed.is_set() or queued.dispatch_while_paused
         )
 
+    def _settle_unowned_cancels(self) -> None:
+        for terminal, live in self._unowned_cancels.items():
+            if not live():
+                terminal.set()
+
+    async def _cancel_unowned_response(self, timeout: float, *, include_handoff: bool) -> None:
+        """Bound the write and wait for the original responses, not the next idle lane."""
+        generation = self._connection_generation
+        pending = self._server_vad_response_pending or (include_handoff and self._handoff_item_pending)
+        ids = set(self._server_response_ids)
+        idless_at = self._idless_server_response_at
+        terminal = asyncio.Event()
+        write_complete = False
+
+        def same_connection() -> bool:
+            return generation == self._connection_generation
+
+        def live() -> bool:
+            if not same_connection() or self._response_owner is not None:
+                return False
+            if pending:
+                # An expected announcement may become a named or anonymous reply.
+                return self._has_server_response(include_handoff=include_handoff)
+            return not ids.isdisjoint(self._server_response_ids) or (
+                idless_at is not None and self._idless_server_response_at == idless_at
+            )
+
+        def check_cancel(_event: dict) -> None:
+            # Recheck under the send semaphore. Only the connection guard
+            # runs after a socket error: a terminal cannot hide a failed write.
+            if terminal.is_set() or not live():
+                raise _EventExpiredBeforeWrite("server response already ended")
+
+        self._unowned_cancels[terminal] = live
+        try:
+            with self._report_wait_margin("unowned cancel", timeout):
+                async with asyncio.timeout(timeout):
+                    event = {"type": "response.cancel"}
+                    if self._guarded_send_event is None:
+                        await self._send_event(event)
+                    else:
+                        await self._guarded_send_event(event, send_guard=same_connection, pre_send=check_cancel)
+                    write_complete = True
+                    if live():
+                        await terminal.wait()
+        except (_EventExpiredBeforeWrite, _RealtimeEventOwnerRetired):
+            return
+        except Exception:
+            # Only a completed write can race a successful terminal at the deadline.
+            # A blocked send permit is still a transport failure even if the reply ended.
+            if write_complete and terminal.is_set():
+                return
+            if same_connection():
+                await self._escalate(
+                    "response cancellation terminal event timed out" if write_complete
+                    else "unowned response cancel write failed or timed out",
+                    transport_write_failed=not write_complete,
+                )
+            raise
+        finally:
+            del self._unowned_cancels[terminal]
+
     async def cancel_current(
         self,
         timeout: float = 3.0,
@@ -693,17 +757,11 @@ class RealtimeResponseArbiter(
                 },
             )
         if current is None:
-            if not self._has_server_response():
-                return
-            await self._send_event({"type": "response.cancel"})
-            try:
-                with self._report_wait_margin("unowned cancel", timeout):
-                    await self.wait_until_idle(timeout)
-            except asyncio.TimeoutError as original_timeout:
-                await self._escalate(
-                    "response cancellation terminal event timed out"
-                )
-                raise original_timeout
+            # A possible second tool announcement still gates dispatch. It
+            # need not hold up ASR preparation when nothing else is live.
+            preparing_asr = reason == _EXTERNAL_ASR_PREPARE_CANCEL_REASON and self._response_owner is None
+            if self._has_server_response(include_handoff=not preparing_asr):
+                await self._cancel_unowned_response(timeout, include_handoff=not preparing_asr)
             return
 
         current.interrupted = True
@@ -801,15 +859,12 @@ class RealtimeResponseArbiter(
         return True
 
     async def wait_until_idle(self, timeout: float | None = None) -> None:
-        # Deliberately NOT wrapped in `_report_wait_margin`: its only caller
-        # with a timeout is `cancel_current`'s unowned branch, which already
-        # measures this wait from the outside as "unowned cancel". Wrapping
-        # here too would report one wait twice.
         waiter = self._idle.wait()
         if timeout is None:
             await waiter
         else:
-            await asyncio.wait_for(waiter, timeout)
+            with self._report_wait_margin("wait until idle", timeout):
+                await asyncio.wait_for(waiter, timeout)
 
     async def shutdown(self, reason: str = "response arbiter shut down") -> None:
         """Fail pending work and stop the queue consumer."""

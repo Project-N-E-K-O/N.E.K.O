@@ -479,6 +479,50 @@ async def test_a_refused_cancel_write_stands_the_hatch_down(make_harness, caplog
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["blocked", "refused", "sent"])
+async def test_terminal_during_cancel_write_does_not_mask_transport_failure(make_harness, write):
+    class _TerminalDuringCancel(_Harness):
+        async def _send(self, event):
+            if event["type"] == "response.cancel":
+                self.arbiter.notify_response_terminal(
+                    {"type": "response.done", "response": {"id": "original"}}
+                )
+                if write == "refused":
+                    raise ConnectionError("cancel write failed")
+                if write == "blocked":
+                    self.gate.clear()  # No more send permits on this connection.
+            await self.gate.wait()
+            await super()._send(event)
+
+    harness = make_harness(_TerminalDuringCancel, fail_open=True)
+    harness.gate.set()
+    arbiter = harness.arbiter
+    async with asyncio.timeout(2):
+        original = await arbiter.enqueue(
+            source="original", response_done_timeout=0.05, cancel_timeout=0.05
+        )
+        await original.sent
+        arbiter.notify_response_created({"type": "response.created", "response": {"id": "original"}})
+        with pytest.raises(asyncio.TimeoutError):
+            await original.done
+
+        assert len(harness.aborted) == int(write != "sent")
+        if write != "sent":
+            rejected = await arbiter.enqueue(source="on-broken-connection")
+            with pytest.raises(ConnectionError):
+                await rejected.sent
+            arbiter.reset_connection_state()
+            harness.gate.set()
+
+        successor = await harness.own_a_live_response("next")
+        arbiter.notify_response_terminal({"type": "response.done", "response": {"id": "next"}})
+        await successor.done
+        assert harness.dispatch_count == 2
+        assert sum(e["type"] == "response.cancel" for e in harness.sent) == int(write == "sent")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_a_healthy_cancel_write_still_fails_open(make_harness, caplog):
     # The dual of the case above: same escalation site, same code path, but the
     # cancel write is accepted and only the terminal never comes. Without this
