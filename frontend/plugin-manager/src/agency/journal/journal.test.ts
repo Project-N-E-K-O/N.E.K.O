@@ -273,24 +273,54 @@ describe('an open journal', () => {
     expect(holdOf(journal, 't1').loaded.value).toBe(true)
   })
 
+  it('keeps what was written after the page was made, and says nothing twice', async () => {
+    const reply = (text: string): JournalEntry => ({ type: 'reply', id: 'r', cursor: 2, at: 1, turn: 't1', commission: 'c1', text })
+    const ran = (result: string) => ({ type: 'tool', id: 'x', cursor: 3, at: 1, turn: 't1', commission: 'c1', call_id: 'x', tool: 'bash', tool_kind: 'shell', state: 'running', ended_at: null, subject: 'x', args: '', args_full: null, result, result_full: null }) as unknown as JournalEntry
+    const say = (entry: string, type: DeltaEvent['type'], text: string): DeltaEvent => ({ session: 's', entry, type, turn: 't1', commission: 'c1', text })
+    const answer = (...entries: JournalEntry[]) => vi.mocked(getJournal).mockResolvedValue({ entries, before: null })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 3), ended_at: null, end: null }] })
+    answer(reply('a'), ran('1\n2\n'))
+    const journal = openJournal('s')
+    await journal.load()
+    const written = () => holdOf(journal, 't1').view.value.pieces.map((piece) => (piece.kind === 'reply' ? piece.text : piece.kind === 'process' ? (piece.steps[0] as ToolEntry).result : ''))
+    journal.add(say('r', 'reply', 'b'))
+    await vi.advanceTimersByTimeAsync(60)
+    journal.add(say('r', 'reply', 'c'))
+    journal.add(say('x', 'tool', '3\n4\n'))
+    // Made between the two pieces; of the output it has the last lines only.
+    answer(reply('ab'), ran('2\n3\n'))
+    await journal.refresh()
+    await vi.advanceTimersByTimeAsync(60)
+    expect(written()).toEqual(['abc', '2\n3\n4\n'])
+    // Made after all of it: nothing is left over.
+    answer(reply('abcd'), ran('3\n4\n5\n'))
+    await journal.refresh()
+    expect(written()).toEqual(['abcd', '3\n4\n5\n'])
+    // Pushed, an entry has everything that was pushed before it.
+    journal.add(say('r', 'reply', 'e'))
+    journal.put(reply('abcd, e'))
+    await vi.advanceTimersByTimeAsync(60)
+    expect(written()[0]).toBe('abcd, e')
+  })
+
   it('knows how far it holds what the list says: what was listed before it was asked, and what is pushed with nothing missing', async () => {
     host([[1, 1, 3, null]])
-    const now = { listed: 3, live: false }
-    const journal = openJournal('s', { listed: () => now.listed, live: () => now.live })
+    const now = { listed: 3 }
+    const journal = openJournal('s', { listed: () => now.listed })
     journal.reach(3)
     expect(journal.reached.value).toBe(0)
     await journal.load()
     expect(journal.reached.value).toBe(3)
-    // Without a connection, the list may know more than was read.
+    // The list came while the journal was on its way: it may know more than was read.
     const asking = journal.refresh()
     now.listed = 7
     await asking
     expect(journal.reached.value).toBe(3)
-    now.live = true
+    await journal.refresh()
+    expect(journal.reached.value).toBe(7)
     const catching = journal.refresh()
-    now.listed = 9
     journal.reach(9)
-    expect(journal.reached.value).toBe(3)
+    expect(journal.reached.value).toBe(7)
     await catching
     expect(journal.reached.value).toBe(9)
     journal.reach(12)

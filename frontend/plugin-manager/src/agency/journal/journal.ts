@@ -54,8 +54,10 @@ export interface Journal {
   since: () => number
   /** Up to which row of the session it is known to hold what the list of sessions says of it. */
   reached: Ref<number>
-  /** The list was told, on the same connection, that the session came to here. */
+  /** It was pushed, on the same connection, that the session came to here. */
   reach: (cursor: number) => void
+  /** Something was missed: what is pushed from now on does not go on from what was read. `refresh` mends it. */
+  miss: () => void
   close: () => void
 }
 
@@ -65,8 +67,6 @@ export interface Around {
   heard: () => void
   /** The session's last row as the list has it. */
   listed: () => number
-  /** Whether everything that happens is pushed. */
-  live: () => boolean
 }
 
 export function openJournal(session: string, around: Partial<Around> = {}): Journal {
@@ -85,6 +85,7 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
   let beat = 0
   const stamps = new Map<string, number>()
   let endAt = 0
+  let told = 0
   /** Since when something may have been missed: what is pushed does not go on from what was read, until the end was asked for again. */
   let holeAt = 0
 
@@ -141,6 +142,20 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
     if (entry.type === 'turn' && entry.ended_at !== null) mine.drafts.value = []
     return mine
   }
+  /** What came in pieces and is not in the page yet: the page was made before it was written. */
+  function restOf(entry: JournalEntry, had: JournalEntry | undefined): Draft | null {
+    if (entry.type !== 'reply' && entry.type !== 'thinking' && entry.type !== 'tool') return null
+    const draft = holds.get(homeOf(entry))?.drafts.value.find((each) => each.id === entry.id)
+    const more = waiting.filter((delta) => delta.entry === entry.id)
+    if (!draft && !more.length) return null
+    const textOf = (each: JournalEntry | undefined) => (each?.type === 'tool' ? each.result : each?.type === 'reply' || each?.type === 'thinking' ? each.text : '')
+    const all = [textOf(had), draft?.text ?? '', ...more.map((delta) => delta.text)].join('')
+    const said = textOf(entry)
+    // Of what a command prints, the page may have the last part only.
+    const at = !said || all.startsWith(said) ? 0 : entry.type === 'tool' ? all.lastIndexOf(said) : -1
+    const text = at < 0 ? '' : all.slice(at + said.length)
+    return text ? { id: entry.id, type: entry.type, text, at: draft?.at ?? Date.now() / 1000 } : null
+  }
   /** `began`: its number. `before`: the page was read from there back; without, it is the one at the end. */
   function putPage(page: JournalPage, began: number, before?: number) {
     for (const entry of page.entries) {
@@ -148,7 +163,10 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
       stamps.set(entry.id, began)
       // What is there already stays, with what is being written after it.
       const had = holds.get(homeOf(entry))?.entries.value.find((each) => each.id === entry.id)
-      if (!had || JSON.stringify(had) !== JSON.stringify(entry)) place(entry)
+      if (had && JSON.stringify(had) === JSON.stringify(entry)) continue
+      const rest = restOf(entry, had)
+      const mine = place(entry)
+      if (rest) mine.drafts.value = [...mine.drafts.value, rest]
     }
     const from = page.before === null ? 0 : page.entries[0]?.cursor ?? Number.MAX_SAFE_INTEGER
     if (before === undefined) tail = from
@@ -214,14 +232,17 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
       if (began > holeAt) holeAt = 0
       putOutline(outline.turns)
       putPage(page, began)
+      // What the list came to know meanwhile may not be in this page: only what it said before counts, and what was pushed.
       reached.value = Math.max(reached.value, upTo)
-      if (around.live?.()) reach(listed())
+      reach(0)
     })
   }
   function reach(cursor: number) {
-    // Nothing was read yet, or something may be missing: whether it is there will be seen by the next reading.
-    if (endAt && !holeAt) reached.value = Math.max(reached.value, cursor)
+    told = Math.max(told, cursor)
+    // Nothing was read yet, or something may be missing: it counts once the end was read.
+    if (endAt && !holeAt) reached.value = Math.max(reached.value, told)
   }
+  const miss = () => { holeAt = ++beat }
   async function load() {
     failed.value = null
     try {
@@ -233,7 +254,7 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
   }
   async function refresh() {
     if (!ready.value) return load()
-    holeAt = ++beat
+    miss()
     await readEnd()
   }
   async function ensure(turn: string) {
@@ -272,7 +293,7 @@ export function openJournal(session: string, around: Partial<Around> = {}): Jour
   }
   const said = () => [...holds.values()].flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user')).sort((a, b) => a.cursor - b.cursor)
   return {
-    session, turns, ready, failed, load, refresh, ensure, put, add, last, said, since: () => tail, reached, reach,
+    session, turns, ready, failed, load, refresh, ensure, put, add, last, said, since: () => tail, reached, reach, miss,
     close: () => {
       closed = true
       if (timer) clearTimeout(timer)

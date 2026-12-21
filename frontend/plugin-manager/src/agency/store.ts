@@ -149,23 +149,25 @@ export const useAgencyStore = defineStore('agency', () => {
   let missed = false
 
   let asking = false
-  /** The list first: the journal is then known to hold what the list says of the session. */
-  async function askForIt() {
+  let once = false
+  /** The list first, then the journal: it is known to hold what the list says of the session then. */
+  async function catchUp() {
+    journal.value?.miss()
+    // What is on its way may have been made before this was missed: once more after it.
+    once = true
     if (asking) return
     asking = true
-    await loadSessions()
-    await journal.value?.refresh().catch(() => {})
+    if (!abilities.size) void loadKinds()
+    while (once) {
+      once = false
+      await loadSessions()
+      await journal.value?.refresh().catch(retry)
+    }
     asking = false
   }
   function poll(on: boolean) {
     if (polling) clearInterval(polling)
-    polling = on ? setInterval(() => { if (!document.hidden) void askForIt() }, POLL_MS) : null
-  }
-  /** At once and side by side: from now on what is pushed does not go on from what was read. */
-  function catchUp() {
-    void loadSessions()
-    if (!abilities.size) void loadKinds()
-    void journal.value?.refresh().catch(retry)
+    polling = on ? setInterval(() => { if (!document.hidden && !asking) void catchUp() }, POLL_MS) : null
   }
   let again: ReturnType<typeof setTimeout> | null = null
   /** What could not be read is asked for again in a while, also where the connection stands. Without one it is asked for anyway. */
@@ -173,7 +175,7 @@ export const useAgencyStore = defineStore('agency', () => {
     if (!started || polling) return
     again ??= setTimeout(() => {
       again = null
-      if (started && !polling) catchUp()
+      if (started && !polling) void catchUp()
     }, POLL_MS)
   }
   function connect() {
@@ -184,7 +186,7 @@ export const useAgencyStore = defineStore('agency', () => {
         patience = null
         poll(false)
         live.value = true
-        if (missed) catchUp()
+        if (missed) void catchUp()
         missed = false
       },
       lost: () => {
@@ -197,7 +199,7 @@ export const useAgencyStore = defineStore('agency', () => {
           poll(true)
         }, PATIENCE_MS)
       },
-      gap: catchUp,
+      gap: () => void catchUp(),
       sessions: (event) => {
         beat += 1
         for (const row of event.sessions) {
@@ -245,7 +247,7 @@ export const useAgencyStore = defineStore('agency', () => {
     if ((journal.value?.session ?? null) === session) return
     journal.value?.close()
     aside.value = null
-    journal.value = session ? openJournal(session, { heard: reconcile, listed: () => rows.get(session)?.cursor ?? 0, live: () => live.value }) : null
+    journal.value = session ? openJournal(session, { heard: reconcile, listed: () => rows.get(session)?.cursor ?? 0 }) : null
     if (started) connect()
     void journal.value?.load()
   }
@@ -299,7 +301,7 @@ export const useAgencyStore = defineStore('agency', () => {
       const shown = now()
       if (shown) shown.state = 'there'
       reconcile()
-      if (!live.value) void askForIt()
+      if (!live.value) void catchUp()
     } catch (reason) {
       const shown = now()
       if (shown) Object.assign(shown, { state: 'failed', failure: reason })

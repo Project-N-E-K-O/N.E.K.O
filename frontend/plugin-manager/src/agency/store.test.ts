@@ -111,6 +111,41 @@ describe('the list', () => {
     expect(store.rowOf('a')).toMatchObject({ unread: false, read_cursor: 20 })
   })
 
+  it('does not take what the list alone came to know for shown', async () => {
+    await store.start()
+    pushed.open()
+    store.show('a')
+    await settle()
+    // Asked for after what was missed: the list, and only then the journal.
+    const slow = later<{ entries: BriefEntry[]; before: null }>()
+    vi.mocked(getSessions).mockResolvedValue(list(row('a', { unread: true, cursor: 20 })))
+    vi.mocked(getJournal).mockClear().mockReturnValueOnce(slow.answer)
+    pushed.gap({})
+    await settle()
+    expect(store.rowOf('a')!.cursor).toBe(20)
+    expect(store.journal!.reached.value).toBeLessThan(20)
+    // Missed again while it is on its way: once more after it, and no more.
+    pushed.gap({})
+    slow.give({ entries: [brief(1, '早先的')], before: null })
+    await settle()
+    await settle()
+    expect(getJournal).toHaveBeenCalledTimes(2)
+    expect(store.journal!.reached.value).toBe(20)
+  })
+
+  it('has caught up with the list once what was missed was read', async () => {
+    await store.start()
+    pushed.open()
+    store.show('a')
+    await settle()
+    vi.mocked(getSessions).mockResolvedValue(list(row('a', { unread: true, cursor: 20 })))
+    pushed.gap({})
+    await settle()
+    await settle()
+    // Else it would stay marked as new until something else happens.
+    expect(store.journal!.reached.value).toBe(20)
+  })
+
   it('asks again when what was missed could not be read', async () => {
     await store.start()
     store.show('a')
