@@ -42,6 +42,7 @@ from config import (
     MESSAGE_REACTION_EMOJIS_BY_EMOTION,
 )
 from config.prompts.prompts_emotion import (
+    EMOTION_WHOLE_WORD_KEYWORDS,
     get_outward_emotion_analysis_prompt,
     get_emotion_keywords_flat,
     get_angry_attack_patterns_flat,
@@ -800,7 +801,7 @@ def _has_heuristic_negation_before(text_value, position):
 # text such as 好happy啊 / 超annoyed欸 has no word boundary between 好 and h,
 # making English keywords miss entirely. Use ASCII-letter lookarounds instead:
 # (?<![a-zA-Z])keyword(?![a-zA-Z]), allowing CJK / punctuation / whitespace as boundaries.
-_ASCII_WORD_KEYWORD_RE_CACHE = {}
+_WORD_KEYWORD_RE_CACHE = {}
 
 
 def _is_ascii_word_keyword(keyword):
@@ -825,11 +826,13 @@ def _has_heuristic_negation_after(text_value, position):
 def _count_keyword_hits(text_value, keyword):
     if not keyword or not text_value:
         return 0
-    if _is_ascii_word_keyword(keyword):
-        pattern = _ASCII_WORD_KEYWORD_RE_CACHE.get(keyword)
+    if _is_ascii_word_keyword(keyword) or keyword in EMOTION_WHOLE_WORD_KEYWORDS:
+        pattern = _WORD_KEYWORD_RE_CACHE.get(keyword)
         if pattern is None:
-            pattern = re.compile(r'(?<![a-zA-Z])' + re.escape(keyword) + r'(?![a-zA-Z])')
-            _ASCII_WORD_KEYWORD_RE_CACHE[keyword] = pattern
+            # Lowercased text; a letter of the keyword's own script on either side makes it part of another word.
+            letters = 'a-zA-Z' if keyword.isascii() else 'а-яё'
+            pattern = re.compile(rf'(?<![{letters}]){re.escape(keyword)}(?![{letters}])')
+            _WORD_KEYWORD_RE_CACHE[keyword] = pattern
         hits = 0
         for match in pattern.finditer(text_value):
             if not _has_heuristic_negation_before(text_value, match.start()):

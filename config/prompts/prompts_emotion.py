@@ -502,7 +502,7 @@ EMOTION_KEYWORDS_BY_LANG = {
         'surprised': ('헉', '우와', '설마', '깜짝'),
     },
     'ru': {
-        'happy': ('счастлив', 'рада', 'весело', 'люблю', 'милый'),
+        'happy': ('счастлив', 'рад', 'рада', 'весело', 'люблю', 'милый'),
         'sad': ('грустно', 'печально', 'обидно', 'жаль', 'тоск', 'плак'),
         'angry': ('злюсь', 'бесит', 'раздраж', 'ненавиж', 'разозли'),
         # `ого` (3 characters) falsely matches all `-ого` genitive endings (`мирового/другого/много`),
@@ -522,6 +522,10 @@ EMOTION_KEYWORDS_BY_LANG = {
         'surprised': ('uau', 'nossa', 'não acredito', 'nao acredito', 'sério', 'serio', 'surpreso', 'surpresa'),
     },
 }
+
+# Keywords above that count only as a whole word: they are also parts of unrelated words
+# (`рад` in `градус`, `рада` in `страдаю`). Other Cyrillic keywords are stems, matched anywhere.
+EMOTION_WHOLE_WORD_KEYWORDS = frozenset({'рад', 'рада'})
 
 # Strong aggressive/hostile expressions: heuristic angry score ×2 on match.
 ANGRY_ATTACK_PATTERNS_BY_LANG = {
