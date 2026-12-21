@@ -1578,7 +1578,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
     var lastToolbarLaunchAt = 0;
     var lastToolbarLaunchKey = '';
 
-    function resolveCurrentLaunchLanlanName() {
+    function resolveCurrentLaunchCharacterName() {
         try {
             // 优先读 window.appState.lanlan_name：切换角色时它先更新，window.lanlan_config 可能滞后
             var name = (window.appState && window.appState.lanlan_name)
@@ -1674,9 +1674,9 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         lastToolbarLaunchKey = key;
 
         var params = new URLSearchParams();
-        var lanlanName = resolveCurrentLaunchLanlanName();
+        var characterName = resolveCurrentLaunchCharacterName();
         var sessionId = createLaunchSessionId();
-        if (lanlanName) params.set('lanlan_name', lanlanName);
+        if (characterName) params.set('lanlan_name', characterName);
         params.set('session_id', sessionId);
         if (extraParams && typeof extraParams === 'object') {
             Object.keys(extraParams).forEach(function (k) {
@@ -1688,7 +1688,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }
         var cleanupOnBlock = null;
         if (typeof beforeOpen === 'function') {
-            cleanupOnBlock = beforeOpen(params, sessionId, lanlanName) || null;
+            cleanupOnBlock = beforeOpen(params, sessionId, characterName) || null;
         }
         var targetUrl = pathname + '?' + params.toString();
         // 在用户点击的同步调用栈里开窗，避免异步后被浏览器弹窗拦截
@@ -1761,10 +1761,10 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }
         // 自动准备/发现只通过同源短时一次性、绑定 session_id 的 launch_token 交接，
         // 绝不信任外部通过 URL query 直接传入的 prepare_url / discover=1。
-        var beforeOpen = mode === 'open' ? null : function (params: URLSearchParams, sessionId: string, lanlanName: string) {
+        var beforeOpen = mode === 'open' ? null : function (params: URLSearchParams, sessionId: string, characterName: string) {
             var stored = storeWatchTogetherLaunchIntent({
                 sessionId: sessionId,
-                lanlanName: lanlanName,
+                lanlanName: characterName,
                 mode: mode,
                 prepareUrl: prepareUrl,
                 topic: topic,
@@ -2272,7 +2272,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
 
         return new Promise<BubbleWait>(function (resolve) {
             function isDrained() {
-                var q = window._realisticGeminiQueue;
+                var q = window._assistantReplyQueue;
                 var processing = !!window._isProcessingRealisticQueue;
                 var queueEmpty = !Array.isArray(q) || q.length === 0;
                 return queueEmpty && !processing;
@@ -2729,19 +2729,19 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         I.state.choicePrompt = null;
         requireBinding(I, 'renderWindow')({ type: 'patchSlices', slices: ['extensions'] });
 
-        var lanlanName = '';
+        var characterName = '';
         try {
             // 优先读 window.appState.lanlan_name —— 角色切换时 appState 先更新，
             // window.lanlan_config 可能滞后；用旧 lanlan_name 调 endpoint 会被
             // 后端按错误角色查 pending invite 直接 expired。同 GalGame 请求路径
             // 保持一致（CodeRabbit Major 指出）。
-            lanlanName = (window.appState && window.appState.lanlan_name)
+            characterName = (window.appState && window.appState.lanlan_name)
                 || (window.lanlan_config && window.lanlan_config.lanlan_name)
                 || '';
         } catch (_) {}
 
         var requestBody = {
-            lanlan_name: lanlanName,
+            lanlan_name: characterName,
             choice: option.choice,
             session_id: sessionId
         };
@@ -3437,7 +3437,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         var currentBubbles = new Map<string, LiveBubble>();
         var trackedBubbles = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getTurnBubbles === 'function')
             ? window.AssistantTurnPipeline.getTurnBubbles()
-            : (window.currentTurnGeminiBubbles || []);
+            : (window.currentTurnAssistantBubbles || []);
         trackedBubbles.forEach(function (bubble) {
             var id = bubble?.dataset?.reactChatMessageId;
             if (id) currentBubbles.set(id, bubble);
@@ -3933,7 +3933,7 @@ export function initMessageBundleActionsAndPrompts(targetWindow?: unknown, targe
         }
         var bubble = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getActiveBubble === 'function')
             ? window.AssistantTurnPipeline.getActiveBubble()
-            : window.currentGeminiMessage;
+            : window.currentAssistantMessage;
         if (patch?.status === 'streaming' && Array.isArray(patch.blocks)
                 && bubble?.dataset?.reactChatMessageId === targetId && bubble.restoredHistoryBlocks) {
             // Text-only stream chunks leave attachments intact. An explicit block array replaces them.

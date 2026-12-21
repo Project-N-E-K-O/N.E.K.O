@@ -232,7 +232,7 @@ class ClientBootstrapCoordinator(SessionCollaborator):
             on_response_discarded=host.handle_response_discarded,
             on_status_message=host.send_status,
             max_response_length=max_response_length,
-            lanlan_name=host.lanlan_name,
+            character_name=host.lanlan_name,
             master_name=host.master_name,
             user_language_provider=lambda: host.user_language,
             on_tool_call=None,
@@ -284,7 +284,7 @@ class ClientBootstrapCoordinator(SessionCollaborator):
             model=model,
             voice=host._resolve_realtime_voice(realtime_config),
             # Copied frames are shared across characters and need owner attribution.
-            lanlan_name=host.lanlan_name,
+            character_name=host.lanlan_name,
             on_text_delta=host.handle_text_data,
             on_audio_delta=host.handle_audio_data,
             on_audio_done=host.handle_audio_done,
@@ -310,8 +310,15 @@ class ClientBootstrapCoordinator(SessionCollaborator):
             turn_admission_lock=host._voice_proactive_inject_lock,
         )
         if getattr(session, "_is_openai_live", False) is True:
+            from main_logic import live_plugin
             from main_logic.live_intent import bind_live_intent
+            from main_logic.live_lookup import bind_live_lookup
 
             session.on_live_intent = bind_live_intent(host, session)
+            session.on_live_lookup = bind_live_lookup(host, session)
             session.on_live_delegation = _live_delegate(host, session)
+
+            if live_plugin.enabled():
+                session.supports_live_plugin_proposals = True
+                session.capture_live_plugin = live_plugin.bind_live_plugin(host, session)
         return session

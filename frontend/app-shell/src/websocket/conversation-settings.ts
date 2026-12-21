@@ -19,7 +19,7 @@ export function createConversationSettings(
 
     // 区分"字段未注入"和"字段注入为空串"：未注入返回 null（继续等待 page config 注入），
     // 注入为空串返回 ''（合法的"当前没有角色"，应直接尝试 connect 而不是无谓等待 5s 超时）。
-    function getWebSocketLanlanName() {
+    function getWebSocketCharacterName() {
         var cfg = window.lanlan_config;
         if (!cfg || typeof cfg !== 'object') return null;
         if (!Object.prototype.hasOwnProperty.call(cfg, 'lanlan_name')) return null;
@@ -46,7 +46,7 @@ export function createConversationSettings(
                 return getLiveRendererLanguage();
             }
             if (typeof window.getConversationLanguagePreference === 'function') {
-                return window.getConversationLanguagePreference(getWebSocketLanlanName() || '');
+                return window.getConversationLanguagePreference(getWebSocketCharacterName() || '');
             }
             if (S.conversationLanguage) return S.conversationLanguage;
             return getLiveRendererLanguage();
@@ -62,7 +62,7 @@ export function createConversationSettings(
             }
             if (typeof window.getExplicitConversationLanguagePreference === 'function') {
                 return window.getExplicitConversationLanguagePreference(
-                    getWebSocketLanlanName() || ''
+                    getWebSocketCharacterName() || ''
                 ) || '';
             }
         } catch (_) { /* omit unavailable explicit preference */ }
@@ -446,7 +446,7 @@ export function createConversationSettings(
     }
     function _syncClearedLanguageToBackend(lng: string, characterName: string) {
         if (!lng || typeof lng !== 'string') return;
-        var currentName = getWebSocketLanlanName() || '';
+        var currentName = getWebSocketCharacterName() || '';
         var targetName = characterName || currentName;
         if (!targetName || targetName !== currentName) return;
         S._conversationLanguageClearPending = {
@@ -465,7 +465,7 @@ export function createConversationSettings(
         }
     }
     function _applyClearedConversationLanguage(characterName: string) {
-        var currentName = getWebSocketLanlanName() || '';
+        var currentName = getWebSocketCharacterName() || '';
         if (!characterName || characterName !== currentName) return;
         S._conversationLanguageHydrationId =
             (Number(S._conversationLanguageHydrationId) || 0) + 1;
@@ -491,7 +491,7 @@ export function createConversationSettings(
     }
     window.addEventListener('neko:conversation-language-changed', function (event: CustomEvent) {
         var detail = event && event.detail ? event.detail : {};
-        var currentName = getWebSocketLanlanName() || '';
+        var currentName = getWebSocketCharacterName() || '';
         if (!detail.character_name || detail.character_name !== currentName) return;
         if (!detail.language || typeof detail.language !== 'string') return;
         S._conversationLanguageHydrationId =
@@ -507,7 +507,7 @@ export function createConversationSettings(
         _applyClearedConversationLanguage(detail.character_name || '');
     });
     window.addEventListener('storage', function (event: StorageEvent) {
-        var currentName = getWebSocketLanlanName() || '';
+        var currentName = getWebSocketCharacterName() || '';
         var expectedKey = currentName
             ? 'nekoConversationLanguage:' + encodeURIComponent(currentName)
             : '';
@@ -589,7 +589,7 @@ export function createConversationSettings(
     });
 
     return {
-        getWebSocketLanlanName, SETTINGS_SYNC_GATE_TIMEOUT_MS, waitForConversationLanguageHydration,
+        getWebSocketCharacterName, SETTINGS_SYNC_GATE_TIMEOUT_MS, waitForConversationLanguageHydration,
         refreshCoreApiCapability, getExplicitConversationLanguageForCurrentCharacter,
         getConversationLanguageForCurrentCharacter, hydrateConversationLanguage,
         syncProactiveVisionConsent, _syncClearedLanguageToBackend, _syncRenderLanguageToBackend,

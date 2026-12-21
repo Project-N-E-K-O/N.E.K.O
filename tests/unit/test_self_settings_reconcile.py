@@ -303,7 +303,7 @@ async def _reconcile(
 async def _begin(env: Any, key: str, **overrides: Any) -> dict[str, Any]:
     spec = SETTING_SPECS[key]
     kwargs: dict[str, Any] = {
-        "lanlan_name": "Lanlan",
+        "character_name": "Lanlan",
         "setting_key": key,
         "target_scope": "global",
         "risk": spec.risk.value,
@@ -324,12 +324,12 @@ def _persona_override(preset: str = "p") -> dict[str, Any]:
     return {"preset_id": preset, "source": "self_settings"}
 
 
-def _lanlan(env: Any) -> dict[str, Any]:
+def _character(env: Any) -> dict[str, Any]:
     return env.cm.characters[CATGIRLS]["Lanlan"]
 
 
 def _set_persona(env: Any, override: dict[str, Any] | None, *, uid: str | None = "uid-1") -> None:
-    char = _lanlan(env)
+    char = _character(env)
     reserved = char.setdefault("_reserved", {})
     if override is None:
         reserved.pop("persona_override", None)
@@ -419,7 +419,7 @@ async def test_clean_start_does_not_create_the_ledger_file(tmp_path: Path) -> No
 @pytest.mark.asyncio
 async def test_clean_ledger_with_only_public_rows_is_skipped(env: Any) -> None:
     await env.ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -443,7 +443,7 @@ async def test_internal_rows_are_hidden_and_not_undoable(env: Any) -> None:
     abandoned = await _begin(env, "subtitleEnabled", old_value=True, new_value=False)
     assert await env.ledger.mark_abandoned(abandoned["change_id"], reason="test") is True
     public = await env.ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="screenshot.local_save_enabled",
         target_scope="global",
         risk="low",
@@ -526,7 +526,7 @@ async def test_legacy_schema_migrates_without_losing_rows(tmp_path: Path) -> Non
     assert "idx_setting_changes_pending_reconcile" in indexes
 
     row = await ledger.begin_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -600,7 +600,7 @@ def _scenario(env: Any, monkeypatch: pytest.MonkeyPatch, name: str):
             "character.voice_id",
             "voice-warm",
             lambda: monkeypatch.setattr(env.cm, "asave_characters", _crash_async),
-            lambda: get_reserved(_lanlan(env), "voice_id", default="") == "voice-warm",
+            lambda: get_reserved(_character(env), "voice_id", default="") == "voice-warm",
         )
     if name == "user_profile":
         return (
@@ -621,7 +621,7 @@ def _scenario(env: Any, monkeypatch: pytest.MonkeyPatch, name: str):
             "character.persona_preset",
             _p1(),
             lambda: monkeypatch.setattr(env.cm, "asave_characters", _crash_async),
-            lambda: get_reserved(_lanlan(env), "persona_override", default=None) is not None,
+            lambda: get_reserved(_character(env), "persona_override", default=None) is not None,
         )
     raise AssertionError(name)
 
@@ -644,7 +644,7 @@ async def _apply(env: Any, key: str, target: Any) -> dict[str, Any]:
     return await service._apply_setting_mutation(
         SETTING_SPECS[key],
         target,
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="tool",
         session_manager=env.sm,
@@ -824,7 +824,7 @@ async def test_a_change_that_wrote_nothing_is_dropped_but_an_undo_of_it_is_promo
     assert await env.ledger.get_change(forward["change_id"]) is None
 
     target = await env.ledger.record_change(
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         setting_key="subtitleEnabled",
         target_scope="global",
         risk="low",
@@ -1256,7 +1256,7 @@ async def test_ui_language_split_write_promotes_ui_only_and_stays_cleanly_undoab
     loc_path = _locale_file(env.cm)
     loc_path.parent.mkdir(parents=True, exist_ok=True)
     loc_path.write_text(json.dumps({"language": "en-US"}), encoding="utf-8")
-    set_reserved(_lanlan(env), "character_uid", "uid-1")
+    set_reserved(_character(env), "character_uid", "uid-1")
     env.prefs.ui_language = "ja-JP"
 
     row = await _begin(
@@ -1298,7 +1298,7 @@ async def test_ui_language_persist_hook_jsonresponse_failed_rollback_retains_in_
     loc_path = _locale_file(env.cm)
     loc_path.parent.mkdir(parents=True, exist_ok=True)
     loc_path.write_text(json.dumps({"language": "en-US"}), encoding="utf-8")
-    set_reserved(_lanlan(env), "character_uid", "uid-1")
+    set_reserved(_character(env), "character_uid", "uid-1")
 
     async def _split_persist(normalized: str) -> JSONResponse:
         # UI persisted to normalized, character sync failed, and UI rollback also failed.
@@ -1367,7 +1367,7 @@ async def test_corrupt_utf8_recent_file_defers_only_that_character(env: Any) -> 
     await _begin(
         env,
         "character.persona_preset",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         target_scope="character:Lanlan",
         new_value="p",
         metadata={"previous_persona_override": None, "committed_persona_override": _persona_override(), "character_uid": "uid-1"},
@@ -1377,7 +1377,7 @@ async def test_corrupt_utf8_recent_file_defers_only_that_character(env: Any) -> 
     await _begin(
         env,
         "character.persona_preset",
-        lanlan_name="Mimi",
+        character_name="Mimi",
         target_scope="character:Mimi",
         new_value="p",
         metadata={"previous_persona_override": None, "committed_persona_override": _persona_override(), "character_uid": "uid-mimi"},
@@ -1516,7 +1516,7 @@ async def test_turn_check_cas_retry_refreshes_in_progress_baseline_and_rechecks_
         await service._apply_setting_mutation(
             SETTING_SPECS["proactive.mode"],
             "off",
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             via="turn_check",
             cas_revision=initial_rev,
@@ -1555,7 +1555,7 @@ async def test_turn_check_cas_retry_refreshes_in_progress_baseline_and_rechecks_
     res_1b = await service._apply_setting_mutation(
         SETTING_SPECS["proactive.mode"],
         "off",
-        lanlan_name="Lanlan",
+        character_name="Lanlan",
         lang="en",
         via="turn_check",
         cas_revision=rev_1b,
@@ -1583,7 +1583,7 @@ async def test_turn_check_cas_retry_refreshes_in_progress_baseline_and_rechecks_
         res = await service._apply_setting_mutation(
             SETTING_SPECS[key],
             target,
-            lanlan_name="Lanlan",
+            character_name="Lanlan",
             lang="en",
             via="turn_check",
             abort_if_stale=lambda: stale_flag["v"],

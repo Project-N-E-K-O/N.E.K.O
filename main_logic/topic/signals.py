@@ -202,7 +202,7 @@ class TopicSignalStore:
 
     def note_turn(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         actor: str,
         text: Any,
@@ -211,7 +211,7 @@ class TopicSignalStore:
         cleaned = _clean_text(text)
         if not cleaned:
             return
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         safe_actor = "ai" if actor == "ai" else "user"
         timestamp = float(now if now is not None else time.time())
         with self._persist_lock:
@@ -225,8 +225,8 @@ class TopicSignalStore:
             self._prune(name, now=timestamp)
         self._request_persist()
 
-    def clear(self, lanlan_name: str) -> bool:
-        name = str(lanlan_name or "default")
+    def clear(self, character_name: str) -> bool:
+        name = str(character_name or "default")
         with self._persist_lock:
             changed = name in self._turns
             if changed:
@@ -235,10 +235,10 @@ class TopicSignalStore:
             self._request_persist()
         return changed
 
-    def clear_until(self, lanlan_name: str, *, timestamp: float | None) -> bool:
+    def clear_until(self, character_name: str, *, timestamp: float | None) -> bool:
         if timestamp is None:
-            return self.clear(lanlan_name)
-        name = str(lanlan_name or "default")
+            return self.clear(character_name)
+        name = str(character_name or "default")
         cutoff = float(timestamp)
         with self._persist_lock:
             turns = self._turns.get(name)
@@ -262,8 +262,8 @@ class TopicSignalStore:
         with self._persist_lock:
             return list(self._turns)
 
-    def last_turn_at(self, lanlan_name: str) -> float | None:
-        name = str(lanlan_name or "default")
+    def last_turn_at(self, character_name: str) -> float | None:
+        name = str(character_name or "default")
         with self._persist_lock:
             pruned = self._prune(name)
             turns = self._turns.get(name)
@@ -276,36 +276,36 @@ class TopicSignalStore:
             self._request_persist()
         return timestamp
 
-    def readiness_percent(self, lanlan_name: str) -> int:
+    def readiness_percent(self, character_name: str) -> int:
         # Coarse "have we heard enough to bother analysing" estimate, for logs.
         pruned = False
         with self._persist_lock:
-            pruned = self._prune(lanlan_name)
-            count = len(self._meaningful_user_turns(lanlan_name))
+            pruned = self._prune(character_name)
+            count = len(self._meaningful_user_turns(character_name))
         if pruned:
             self._request_persist()
         return min(100, int(count * 100 / self._min_user_turns_for_topic))
 
-    def is_ready(self, lanlan_name: str) -> bool:
+    def is_ready(self, character_name: str) -> bool:
         pruned = False
         with self._persist_lock:
-            pruned = self._prune(lanlan_name)
+            pruned = self._prune(character_name)
             ready = (
-                len(self._meaningful_user_turns(lanlan_name))
+                len(self._meaningful_user_turns(character_name))
                 >= self._min_user_turns_for_topic
             )
         if pruned:
             self._request_persist()
         return ready
 
-    def format_global_signals(self, lanlan_name: str, *, lang: str | None = None) -> str:
+    def format_global_signals(self, character_name: str, *, lang: str | None = None) -> str:
         """Render the slow-evidence turns as the topic prompt's only context.
 
         Just the turn list — the readiness count gate (see ``is_ready`` /
         ``readiness_percent``) stays backend-only and never reaches the prompt.
         The caller fences this block as conversation history.
         """
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         pruned = False
         with self._persist_lock:
             pruned = self._prune(name)
@@ -325,19 +325,19 @@ class TopicSignalStore:
             lines.append(f"- [{age}] {label}: {turn.text}")
         return "\n".join(lines)
 
-    def _user_turns(self, lanlan_name: str) -> list[TopicTurnSignal]:
-        name = str(lanlan_name or "default")
+    def _user_turns(self, character_name: str) -> list[TopicTurnSignal]:
+        name = str(character_name or "default")
         self._prune(name)
         return [turn for turn in self._turns.get(name, ()) if turn.actor == "user"]
 
-    def _meaningful_user_turns(self, lanlan_name: str) -> list[TopicTurnSignal]:
+    def _meaningful_user_turns(self, character_name: str) -> list[TopicTurnSignal]:
         return [
-            turn for turn in self._user_turns(lanlan_name)
+            turn for turn in self._user_turns(character_name)
             if _is_meaningful_turn(turn.text)
         ]
 
-    def _prune(self, lanlan_name: str, *, now: float | None = None) -> bool:
-        name = str(lanlan_name or "default")
+    def _prune(self, character_name: str, *, now: float | None = None) -> bool:
+        name = str(character_name or "default")
         turns = self._turns.get(name)
         if not turns:
             return False

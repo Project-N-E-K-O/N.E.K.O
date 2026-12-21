@@ -43,12 +43,12 @@ def _isolate_refusal_state(monkeypatch):
     monkeypatch.setattr(music_refusal, "_music_refusal_cooldown_until", {})
 
 
-def _skip(card, lanlan=LL, now=None):
-    return music_refusal.record_music_card_choice(lanlan, card, "skipped", now=now)
+def _skip(card, character=LL, now=None):
+    return music_refusal.record_music_card_choice(character, card, "skipped", now=now)
 
 
-def _accept(card, lanlan=LL, now=None):
-    return music_refusal.record_music_card_choice(lanlan, card, "accepted", now=now)
+def _accept(card, character=LL, now=None):
+    return music_refusal.record_music_card_choice(character, card, "accepted", now=now)
 
 
 
@@ -151,7 +151,7 @@ def test_cooldown_restarts_the_skip_streak():
 
 def test_skip_streak_is_per_character():
     _skip("a")
-    _skip("b", lanlan="Other")
+    _skip("b", character="Other")
     assert not music_refusal.is_music_refusal_cooldown_active(LL)
     assert not music_refusal.is_music_refusal_cooldown_active("Other")
 
@@ -173,8 +173,8 @@ def test_played_through_breaks_the_skip_streak_but_not_an_active_cooldown(monkey
     assert music_refusal.is_music_refusal_cooldown_active(LL)
 
 
-def _utterance(content, lanlan=LL):
-    return {"type": "user_message", "content": content, "lanlan": lanlan}
+def _utterance(content, character=LL):
+    return {"type": "user_message", "content": content, "lanlan": character}
 
 
 def test_verbal_refusal_starts_the_cooldown_once_per_message():
@@ -249,6 +249,6 @@ def test_proactive_request_honours_the_backend_cooldown():
 
     source = inspect.getsource(service.handle_proactive_chat)
     assert (
-        "music_cooldown = command.music_cooldown or is_music_refusal_cooldown_active(lanlan_name)"
+        "music_cooldown = command.music_cooldown or is_music_refusal_cooldown_active(character_name)"
         in source
     )

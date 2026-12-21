@@ -40,7 +40,7 @@ class TaskOutcomeHost(Protocol):
     def get_websocket(self) -> Any:
         """Return the currently attached display-plane WebSocket, or None."""
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         """Return the character name for structured diagnostics."""
 
     def can_fire_task(self) -> bool:
@@ -84,7 +84,7 @@ class ManagerTaskOutcomeHost:
         """Return the manager's current display-plane WebSocket."""
         return getattr(self._manager, "websocket", None)
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         """Return the manager's character name."""
         return str(getattr(self._manager, "lanlan_name", "") or "")
 
@@ -548,7 +548,7 @@ class TaskOutcomeCoordinator:
         except Exception as exc:
             logger.warning(
                 "[%s] stage_task_outcome WS send failed: %s",
-                self._host.get_lanlan_name(),
+                self._host.get_character_name(),
                 exc,
             )
             return False
@@ -627,7 +627,7 @@ class TaskOutcomeCoordinator:
         except Exception as exc:
             logger.warning(
                 "[%s] commit_task_outcome WS send failed (mode=%s): %s",
-                self._host.get_lanlan_name(),
+                self._host.get_character_name(),
                 effective_mode,
                 exc,
             )
@@ -1135,7 +1135,7 @@ class TaskOutcomeCoordinator:
                 except Exception as exc:
                     logger.debug(
                         "[%s] reset withdraw_staged_task_outcomes timed out/failed (id=%s): %s",
-                        self._host.get_lanlan_name(),
+                        self._host.get_character_name(),
                         delivery_id,
                         type(exc).__name__,
                     )

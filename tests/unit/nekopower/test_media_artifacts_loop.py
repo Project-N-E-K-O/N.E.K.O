@@ -853,10 +853,10 @@ async def test_end_to_end_task_agent_media_loop_and_callback_hint(tmp_path: Path
         assert cb["output_hint"] == MEDIA_ARTIFACTS_OUTPUT_HINT
 
         rendered_prompt = _build_callback_instruction(
-            [cb], lang="en", lanlan_name="Neko", master_name="Master"
+            [cb], lang="en", character_name="Neko", master_name="Master"
         )
         assert MEDIA_ARTIFACTS_OUTPUT_HINT in rendered_prompt
-        voice_line = _format_voice_swap_item(cb, "en", lanlan_name="Neko", master_name="Master")
+        voice_line = _format_voice_swap_item(cb, "en", character_name="Neko", master_name="Master")
         assert MEDIA_ARTIFACTS_OUTPUT_HINT in voice_line
 
         # Case 2: Disconnected WS (render_chat_blocks -> False) -> output_hint MUST NOT be attached.

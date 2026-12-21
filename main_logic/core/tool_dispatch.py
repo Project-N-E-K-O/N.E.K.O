@@ -194,7 +194,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
         if not realtime_plugin and light_bubble is not None and not getattr(host, "_turn_has_spoken", False):
             # She called a tool before saying anything this turn: the chat
             # shows the "…" bubble until her first words arrive
-            # (send_lanlan_response clears it) or the turn ends.
+            # (send_character_response clears it) or the turn ends.
             host._tool_wait_bubble = True
             try:
                 await light_bubble(True)

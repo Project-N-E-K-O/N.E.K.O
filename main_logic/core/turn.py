@@ -60,9 +60,13 @@ from uuid import uuid4
 import numpy as np
 from ._shared import (
     _REQUEST_ID_UNSET,
+    _RESERVED_TEXT_ORDER,
+    _TEXT_SOURCE_SOCKET,
     _ReplyTurn,
     _reply_observation_owner,
     _MAGIC_COMMAND_IMAGE_DROP_REQUEST_MAX,
+    _IMAGE_INPUT_TYPES,
+    _is_live_share_frame,
     _VOICE_ECHO_LOOKBACK_SECONDS,
     _VOICE_ECHO_LOOKBACK_CHARS,
     _looks_like_recent_ai_echo,
@@ -77,6 +81,7 @@ from ._shared import (
 from main_logic.dialogue_output import DialogueOutput, WebSocketDialogueOutput
 from .callback_render import ws_supports_capability
 from .reply_turn import ReplyTurnCoordinator
+from .session_records import AttachmentRequest
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
 from .multimodal_turn import _CoreMultimodalTurnRecord
 
@@ -514,6 +519,8 @@ class TurnMixin:
                 return False
             previous_sid = getattr(self, "current_speech_id", None) if asr_turn is not None else None
             new_sid = rotate_manager_speech_id(self, str(uuid4()))
+            if still_owned is None:
+                ReplyTurnCoordinator.for_manager(self).release_text_for_voice()
             if asr_turn is not None:
                 # Capture under the same lock. Sampling either side of the await
                 # in the ASR dispatcher could include another speaker's turn.
@@ -597,6 +604,10 @@ class TurnMixin:
             # Only when a response ended: a proactive inject rotating to
             # start its own turn continues nothing.
             if RESPONSE_DONE_SID_ROTATION.get():
+                # An ordinary terminal rotates too, but must not grant tool lineage.
+                ReplyTurnCoordinator.for_manager(self).response_done_rotation = (
+                    previous_speech_id, self.current_speech_id,
+                )
                 self._link_tool_continuation(previous_speech_id, self.current_speech_id)
 
     async def _send_spoken_only_delta_frame(
@@ -628,11 +639,15 @@ class TurnMixin:
         if not text_clean:
             return False
         effective_turn_id = turn_id or self.current_speech_id
-        payload: dict[str, Any] = WsEventType.GEMINI_RESPONSE.frame(
+        reply_owner = _reply_observation_owner.get()
+        payload: dict[str, Any] = WsEventType.ASSISTANT_RESPONSE.frame(
             text=text_clean,
             isNewMessage=False,
             turn_id=effective_turn_id,
-            request_id=getattr(self, "_active_text_request_id", None),
+            request_id=(
+                reply_owner.request_id if reply_owner is not None
+                else getattr(self, "_active_text_request_id", None)
+            ),
             ui_enabled=False,
             tts_enabled=True,
         )
@@ -775,6 +790,7 @@ class TurnMixin:
             extra_send_kwargs: dict[str, Any] = {}
             if reply_owner is not None:
                 extra_send_kwargs["reply_owner"] = reply_owner
+                extra_send_kwargs["request_id"] = reply_owner.request_id
             if expected_sid is None:
                 # expected_speech_id also marks proactive cache entries. Use
                 # the publication guard alone for ordinary chat replies.
@@ -786,7 +802,7 @@ class TurnMixin:
             if tts_cutover:
                 extra_send_kwargs["tts_cutover"] = True
 
-            publish_result = await self.send_lanlan_response(
+            publish_result = await self.send_character_response(
                 text,
                 is_first_chunk,
                 turn_id=input_sid,
@@ -808,7 +824,7 @@ class TurnMixin:
         tts_accepted = False
         if self.use_tts and tts_enabled:
             async with self.tts_cache_lock:
-                # ``send_lanlan_response`` may await the WebSocket after its
+                # ``send_character_response`` may await the WebSocket after its
                 # synchronous UI publish.  Recheck before the TTS write so an
                 # intervening turn cannot inherit another reply's audio.
                 if self.current_speech_id != input_sid or (publish_if is not None and not publish_if()):
@@ -1119,7 +1135,7 @@ class TurnMixin:
             return
         # Activity tracker flush: proactive speech counts too. Mirror _emit_turn_end
         # so seconds_since_ai_msg treats active/passive replies equally. Proactive text
-        # passed send_lanlan_response via finish_proactive_delivery,
+        # passed send_character_response via finish_proactive_delivery,
         # already accumulating _current_ai_turn_text.
         self._flush_ai_turn_text_to_tracker(turn_type="proactive_reply")
         if self.use_tts and self.tts_thread and self.tts_thread.is_alive():
@@ -1208,6 +1224,13 @@ class TurnMixin:
         else:
             # No turn end named it (a session end, a turn closed without one).
             serial, noted = getattr(self, "_user_turn_serial", 0), False
+        if getattr(self, "_live_plugin_proposal_serial", None) == serial:
+            acted = True
+            self._live_plugin_proposal_serial = None
+        if acted and getattr(getattr(self, "session", None), "supports_live_plugin_proposals", False) is True:
+            # A delayed classification must not re-offer an already handled
+            # action after this response's provisional marks have been reset.
+            self._last_live_action_serial = serial
         from main_logic.toolkit.turn_check import call_serial, counted_calls
 
         # Only this user turn's calls close with it: an overtaken reply ending
@@ -1388,6 +1411,47 @@ class TurnMixin:
         turn_end_msg = self._queue_agent_callback_turn_end(active_request_id)
         await self._send_turn_end_to_frontend(turn_end_msg)
 
+    def discard_text_attachments(self, request_id: object, *, receipt: AttachmentRequest | None = None) -> None:
+        """Retire only a consumed request's queued and still arriving attachments."""
+        if not request_id:
+            return
+        if receipt is not None:
+            receipt.retired = True
+            if receipt.client is not None:
+                owner = receipt.client()
+                if owner is not self.session:
+                    if owner is not None:
+                        self._discard_request_staged_images(request_id, target_session=owner)
+                    return
+        self._discard_request_staged_images(request_id)
+        self._mark_magic_command_image_drop_request(request_id)
+        # Direct and background uploads can outlive the bounded late-frame
+        # history. Retire the receipt still held by each validator.
+        direct = getattr(self, "_awaiting_caption", {}).pop(request_id, None)
+        if direct is not None:
+            direct.retired = True
+        for _, key, request in getattr(self, "_pending_visual_uploads", {}).values():
+            if key == request_id and request is not None:
+                request.retired = True
+
+        # The bounded late-frame history can expire before startup finishes.
+        # Remove queued photos now. A detached replay owns a separate list but
+        # shares the message objects, including during validation and rollback.
+        def belongs_to_request(item):
+            return (
+                item.get("input_type") in _IMAGE_INPUT_TYPES
+                and item.get("input_kind") != "image_only"
+                and not _is_live_share_frame(item)
+                and item.get("_attachment_request_id", item.get("request_id")) == request_id
+            )
+
+        pending = getattr(self, "pending_input_data", None)
+        if pending:
+            pending[:] = [item for item in pending if not belongs_to_request(item)]
+        for item in getattr(self, "_pending_input_flush_batch", ()):
+            if belongs_to_request(item):
+                item.pop("data", None)
+
     def _mark_magic_command_image_drop_request(self, request_id: object) -> None:
         request_id_str = str(request_id or "")
         if not request_id_str or request_id_str in self._magic_command_image_drop_request_ids:
@@ -1419,6 +1483,10 @@ class TurnMixin:
 
     def _prune_request_staged_images(self) -> None:
         """Drop ledger entries whose image is no longer in the session's attachment queue."""
+        # Keep the ledger with its queue. A successor can stage a new image
+        # before the old socket supplies the caption for a retired client.
+        if isinstance(self.session, OmniOfflineClient):
+            self._request_staged_images = self.session.__dict__.setdefault("_request_staged_images", deque())
         ledger = getattr(self, "_request_staged_images", None)
         if ledger is None:
             self._request_staged_images = deque()
@@ -1436,21 +1504,27 @@ class TurnMixin:
         ledger.clear()
         ledger.extend(live)
 
-    def _discard_request_staged_images(self, request_id: object) -> None:
-        """Remove attachments this request already staged; other requests' images stay."""
+    def _discard_request_staged_images(self, request_id: object, *, staged=None, target_session=None) -> None:
+        """Remove this request's attachments by identity, including client rollbacks."""
         request_id_str = str(request_id or "")
-        ledger = getattr(self, "_request_staged_images", None)
+        target = self.session if target_session is None else target_session
+        ledger = staged
+        if ledger is None:
+            owner = target if target_session is not None else self
+            ledger = getattr(owner, "_request_staged_images", None)
         if not request_id_str or not ledger:
             return
-        pending = getattr(self.session, "_pending_images", None)
+        pending = getattr(target, "_pending_images", None)
         if isinstance(pending, list):
-            for rid, staged in ledger:
+            for rid, image in ledger:
                 if rid != request_id_str:
                     continue
                 for index, queued in enumerate(pending):
-                    if queued is staged:
+                    if queued is image:
                         del pending[index]
                         break
+        if target is not self.session and staged is None:
+            target._request_staged_images = deque(pair for pair in ledger if pair[0] != request_id_str)
         self._prune_request_staged_images()
 
     def _publish_reply_observation(
@@ -1572,18 +1646,11 @@ class TurnMixin:
             and active_request_id is not None
         )
 
+        coordinator = ReplyTurnCoordinator.for_manager(self)
+
         def may_clear_shared_output() -> bool:
-            # Legacy / proactive callbacks have no request owner and keep their
-            # historical global-clear behavior. Request-bound callbacks may
-            # mutate shared TTS/queue state only while their owner is current.
-            # A reply whose close was taken over owns nothing any more, with
-            # or without a request id to tell it so.
-            return (
-                not request_has_owner
-                or self._active_text_request_id == active_request_id
-            ) and (
-                reply_turn is None
-                or (self._reply_turn_is_current(reply_turn) and not reply_turn.taken_over)
+            return coordinator.owns_discard_output(
+                reply_turn, active_request_id, request_bound=request_has_owner,
             )
 
         logger.warning(f"[{self.lanlan_name}] 响应异常已丢弃 (reason={reason}, attempt={attempt}/{max_attempts}, will_retry={will_retry})")
@@ -1704,7 +1771,12 @@ class TurnMixin:
         # this one over in it may already be feeding the TTS pipeline (the
         # taker clears what this reply left there itself).
         if owns_shared_output and may_clear_shared_output():
-            await self._finish_tts_clear(tts_interrupt)
+            if reply_turn is None:
+                await self._finish_tts_clear(tts_interrupt)
+            else:
+                # The pending request can start generating while the discard
+                # waits for the cache lock. Recheck under that lock as well.
+                await self._finish_tts_clear(tts_interrupt, still_owned=may_clear_shared_output)
             if discarded_sid and discarded_sid == self.current_speech_id and may_clear_shared_output():
                 self._tts_retry_waiting_for_text = discarded_sid if will_retry else None
 
@@ -1762,7 +1834,7 @@ class TurnMixin:
                     )
 
                 # Freeze this recovery's turn/speech-id snapshot; all later
-                # send_lanlan_response /feed_tts_chunk use local values,
+                # send_character_response /feed_tts_chunk use local values,
                 # never reread shared fields. Users submitting immediately after response_discarded
                 # rotate current_speech_id; otherwise recovered text/audio would
                 # carry new-round turn_ids, mixing recovery with new turns
@@ -1778,13 +1850,13 @@ class TurnMixin:
                     recovery_turn_id = self.current_speech_id
 
                 async def _track_recovery_ai_turn_text() -> None:
-                    # send_lanlan_response tracks AI text synchronously before any internal await.
+                    # send_character_response tracks AI text synchronously before any internal await.
                     # If A yields ownership to B during that await, text already entered shared
                     # buffers, but A breaks without _emit_turn_end flushing, leaving
                     # residue attributed to B. Recovery therefore disables send tracking,
                     # accounting here synchronously next to _emit_turn_end,
                     # without an await that can lose ownership.
-                    # Match send_lanlan_response text handling by stripping emotion tags.
+                    # Match send_character_response text handling by stripping emotion tags.
                     if not self._current_ai_turn_text:
                         self._current_ai_turn_started_at = time.time()
                         self._current_ai_turn_reply_owner = reply_turn
@@ -1818,9 +1890,9 @@ class TurnMixin:
                 # One omission leaks old text/audio/turn-end into new turns.
                 recovery_steps = [
                     # Display text with explicit active_request_id snapshot,
-                    # preventing send_lanlan_response shared-field rereads from retrieving new ids
+                    # preventing send_character_response shared-field rereads from retrieving new ids
                     # and mixing frontend rollback bindings.
-                    lambda: self.send_lanlan_response(
+                    lambda: self.send_character_response(
                         body_text,
                         is_first_chunk=True,
                         turn_id=recovery_turn_id,
@@ -2167,7 +2239,18 @@ class TurnMixin:
         confirmed_speech_ids.add(speech_id)
         self._remember_recent_ai_voice_echo(pending_echo_text)
 
-    def _discard_pending_ai_voice_echo(self) -> None:
+    def _discard_pending_ai_voice_echo(self, *, speech_id: str | None = None) -> None:
+        if speech_id is not None:
+            pending = getattr(self, "_pending_ai_voice_echo_chunks", None)
+            if pending:
+                kept = [item for item in pending if self._pending_ai_voice_echo_item_speech_id(item) != speech_id]
+                pending.clear()
+                pending.extend(kept)
+                self._sync_pending_ai_voice_echo_text()
+            confirmed = getattr(self, "_confirmed_ai_voice_echo_audio_speech_ids", None)
+            if confirmed is not None:
+                confirmed.discard(speech_id)
+            return
         self._pending_ai_voice_echo_text = ''
         pending_chunks = getattr(self, "_pending_ai_voice_echo_chunks", None)
         if pending_chunks is not None:
@@ -2291,8 +2374,26 @@ class TurnMixin:
         # ``_pending_images`` is session-wide with no request identity, so
         # clearing it would strip an earlier message's image whose text task
         # has not reached ``stream_text`` yet.
-        self._discard_request_staged_images(request_id)
-        self._mark_magic_command_image_drop_request(request_id)
+        request = message.get(AttachmentRequest)
+        if request is not None:
+            request.retired = True
+        self.discard_text_attachments(message.get("_attachment_request_id", request_id))
+        coordinator = ReplyTurnCoordinator.for_manager(self)
+        order = message[_RESERVED_TEXT_ORDER]
+
+        def still_current():
+            return not coordinator.text_superseded(order)
+
+        async def abandon():
+            await coordinator.abandon_superseded_input(
+                request_id, source_socket=message.get(_TEXT_SOURCE_SOCKET),
+            )
+
+        # The command can have waited for its screenshot while a later text
+        # started generating. Leave that reply and its shared media alone.
+        if not still_current():
+            await abandon()
+            return
         if isinstance(self.session, OmniOfflineClient):
             # The command never reaches stream_text, so a staged proactive
             # screenshot or plugin ``read`` image would otherwise leak into the
@@ -2324,10 +2425,16 @@ class TurnMixin:
                 },
                 request_id=request_id,
             )
+            if not still_current():
+                await abandon()
+                return
             await self.send_status(json.dumps({
                 "code": "MINI_GAME_BLOCKED_BY_EXTERNAL_ROUTE",
                 "details": {"game_type": game_type},
             }))
+            if not still_current():
+                await abandon()
+                return
             await self._emit_agent_callback_turn_end(request_id)
             logger.info(
                 "[%s] mini-game magic command not launched, external route active: %s",
@@ -2335,26 +2442,13 @@ class TurnMixin:
                 game_type,
             )
             return True
-        # The turn end below seals the frontend's current assistant bubble, so
-        # stop an in-flight reply first, the same way a new text message does,
-        # without tearing the session down. Only the offline producer is
-        # cancelled here; a realtime voice session keeps running and just has
-        # its current speech dropped by the frontend.
-        async with self.lock:
-            interrupted_speech_id = self.current_speech_id
-        if isinstance(self.session, OmniOfflineClient):
-            try:
-                await self._interrupt_offline_reply(self.session)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "[%s] mini-game magic command could not interrupt the reply: %s",
-                    self.lanlan_name, exc,
-                )
-        self.audio_resampler.clear()
-        await self._clear_tts_pipeline()
-        await self.send_user_activity(interrupted_speech_id)
+        if not await coordinator.interrupt_for_text_input(
+            mini_game_command=True, still_owned=still_current,
+        ):
+            await abandon()
+            return
+        speech_id = self.current_speech_id
+        speech_current = coordinator.mini_game_speech_guard()
         await self.mirror_user_input(
             data,
             metadata={
@@ -2364,7 +2458,14 @@ class TurnMixin:
             },
             request_id=request_id,
         )
+        if not still_current() or not speech_current(speech_id):
+            await abandon()
+            return
         await self._emit_agent_callback_turn_end(request_id)
+        # Sealing can yield to another command or to the first voice packet
+        # of a new turn. A sealed request needs no second end or abandonment.
+        if not speech_current(speech_id) or not coordinator.commit_mini_game(order):
+            return
         await self._push_mini_game_magic_command_launch(game_type)
         logger.info(
             "[%s] text input sent mini-game magic command: %s",
@@ -2424,7 +2525,7 @@ class TurnMixin:
         metadata: dict | None = None,
         source_game_route_identity: Any = Ellipsis,
         chat_original_text: str | None = None,
-        chat_request_id: str | None = None,
+        chat_request_id: Any = _REQUEST_ID_UNSET,
         chat_input_source: str | None = None,
         on_role_advice: Callable[[Callable[[], str | None]], None] | None = None,
         role_speech_rotation: tuple[str | None, str] | None = None,
@@ -2647,7 +2748,12 @@ class TurnMixin:
             # Said while the screen or camera was shared: memory notes it on
             # the stored line (cross_server), nothing else reads it.
             user_message["live_vision"] = True
-        text_request_id = None if is_voice_source else getattr(self, "_active_text_request_id", None)
+        text_request_id = None
+        if not is_voice_source:
+            text_request_id = (
+                getattr(self, "_active_text_request_id", None)
+                if chat_request_id is _REQUEST_ID_UNSET else chat_request_id
+            )
         tracker = getattr(self, "_activity_tracker", None)
         if record_transcript_text and tracker is not None:
             playing_game = None
@@ -2732,7 +2838,7 @@ class TurnMixin:
         """Output transcription callback: handles text display and TTS (for voice mode).
 
         The turn this chunk belongs to is read ONCE, before the first await,
-        and carried from there — never re-read afterwards. ``send_lanlan_response``
+        and carried from there — never re-read afterwards. ``send_character_response``
         suspends on the frontend WebSocket, and a user turn starting during that
         suspension takes ``current_speech_id`` with it (#2612): re-reading the
         field on the way out would queue a dead turn's tail under the successor's
@@ -2760,7 +2866,7 @@ class TurnMixin:
         # read both before the first await and reuse afterward.
         turn_sid = expected_sid if expected_sid is not None else self.current_speech_id
         # Always display text, with or without TTS.
-        publish_result = await self.send_lanlan_response(
+        publish_result = await self.send_character_response(
             text,
             is_first_chunk,
             turn_id=turn_sid,
@@ -2779,7 +2885,7 @@ class TurnMixin:
         # With configured TTS, send text to its queue/cache.
         if self.use_tts:
             async with self.tts_cache_lock:
-                # send_lanlan_response may block on frontend WebSockets. Recheck ownership
+                # send_character_response may block on frontend WebSockets. Recheck ownership
                 # before writing TTS: if users started new rounds, this text belongs to dead
                 # turns and must not enqueue under new sid as new speech.
                 if self.current_speech_id != turn_sid:
@@ -2809,7 +2915,7 @@ class TurnMixin:
                     ):
                         self._respawn_tts_worker()
 
-    async def send_lanlan_response(
+    async def send_character_response(
         self,
         text: str,
         is_first_chunk: bool = False,
@@ -2879,7 +2985,7 @@ class TurnMixin:
             if request_id is _REQUEST_ID_UNSET
             else request_id
         )
-        message = WsEventType.GEMINI_RESPONSE.frame(
+        message = WsEventType.ASSISTANT_RESPONSE.frame(
             text=text_clean,
             isNewMessage=is_first_chunk,
             turn_id=effective_turn_id,
@@ -2894,7 +3000,7 @@ class TurnMixin:
         # Always write sync_message_queue/message_cache regardless of WS success,
         # preserving assistant content in cross_server history after disconnects.
         if is_first_chunk:
-            logger.debug("[%s] send_lanlan_response: first chunk (len=%d)", self.lanlan_name, len(text_clean))
+            logger.debug("[%s] send_character_response: first chunk (len=%d)", self.lanlan_name, len(text_clean))
             # First visible content of the turn → the model has finished its
             # (hidden) Focused thinking, so drop the thinking-dots bubble. Idempotent,
             # so this is a no-op on regular / proactive turns that never lit it.
@@ -3032,7 +3138,7 @@ class TurnMixin:
         # [DIAG] Blank chat after character switching: log only first chunks, avoiding streaming spam.
         if is_first_chunk:
             logger.info(
-                "[%s] send_lanlan_response first=%s len=%d ws_state=%s",
+                "[%s] send_character_response first=%s len=%d ws_state=%s",
                 self.lanlan_name, is_first_chunk, len(text_clean),
                 getattr(self.websocket, 'client_state', None),
             )
@@ -3132,7 +3238,7 @@ class TurnMixin:
     ) -> dict:
         """Push an external-controller assistant line into the chat bubble.
 
-        Reuses the ordinary :meth:`send_lanlan_response` path with
+        Reuses the ordinary :meth:`send_character_response` path with
         ``track_ai_turn=False`` and ``cache_for_new_session=False`` so
         the line shows on frontend + sync stream as an AIMessage but
         doesn't pollute activity-tracker / hot-swap caches.
@@ -3142,7 +3248,7 @@ class TurnMixin:
             return {"ok": False, "reason": "missing_line", "mirrored": False}
 
         effective_turn_id = turn_id or request_id or str(uuid4())
-        await self.send_lanlan_response(
+        await self.send_character_response(
             clean,
             is_first_chunk=True,
             turn_id=effective_turn_id,
@@ -3234,7 +3340,7 @@ class TurnMixin:
         if (not raw or not raw.strip()) and not structured_blocks:
             return False
         effective_turn_id = turn_id or request_id or str(uuid4())
-        message = WsEventType.GEMINI_RESPONSE.frame(
+        message = WsEventType.ASSISTANT_RESPONSE.frame(
             text=raw,
             isNewMessage=True,
             turn_id=effective_turn_id,
@@ -3564,7 +3670,7 @@ class TurnMixin:
         if guarded and not may_publish():
             return preempted()
         if mirror_text:
-            sent = await self.send_lanlan_response(
+            sent = await self.send_character_response(
                 clean,
                 is_first_chunk=True,
                 turn_id=turn_id,

@@ -60,7 +60,7 @@ class RouteTransitions:
 async def _finalize_superseded_route_if_current(
     old_state: dict,
     *,
-    lanlan_name: str,
+    character_name: str,
     old_game_type: str,
     old_session_id: str,
     new_game_type: str,
@@ -72,7 +72,7 @@ async def _finalize_superseded_route_if_current(
     release_takeover_fn: Callable[..., bool],
 ) -> bool:
     """Finish or recover a superseded game route; returns False if takeover release still fails."""
-    current_old_state = route_states.get(_route_state_key(lanlan_name, old_game_type))
+    current_old_state = route_states.get(_route_state_key(character_name, old_game_type))
     if current_old_state is not old_state:
         return True
     exit_task = old_state.get("_exit_task")
@@ -93,14 +93,14 @@ async def _finalize_superseded_route_if_current(
                     "🎮 旧游戏路由退出任务已取消，继续尝试回收接管令牌: old_game=%s old_session=%s lanlan=%s",
                     old_game_type,
                     old_session_id,
-                    lanlan_name,
+                    character_name,
                 )
             except Exception as exc:
                 log.warning(
                     "🎮 旧游戏路由退出任务异常结束，继续尝试回收接管令牌: old_game=%s old_session=%s lanlan=%s err=%s",
                     old_game_type,
                     old_session_id,
-                    lanlan_name,
+                    character_name,
                     type(exc).__name__,
                 )
         else:
@@ -111,7 +111,7 @@ async def _finalize_superseded_route_if_current(
                     "🎮 旧游戏路由退出任务此前已取消，继续尝试回收接管令牌: old_game=%s old_session=%s lanlan=%s",
                     old_game_type,
                     old_session_id,
-                    lanlan_name,
+                    character_name,
                 )
             elif callable(task_exception):
                 exc = task_exception()
@@ -120,20 +120,20 @@ async def _finalize_superseded_route_if_current(
                         "🎮 旧游戏路由退出任务此前异常结束，继续尝试回收接管令牌: old_game=%s old_session=%s lanlan=%s err=%s",
                         old_game_type,
                         old_session_id,
-                        lanlan_name,
+                        character_name,
                         type(exc).__name__,
                     )
         if old_state.get("game_route_active"):
             _clear_route_activity_flags(old_state)
         if old_state.get(_TAKEOVER_TOKEN_KEY) is not None or old_state.get(_TAKEOVER_LEASE_KEY) is not None:
             try:
-                release_takeover_fn(old_state, session_manager_fn().get(lanlan_name))
+                release_takeover_fn(old_state, session_manager_fn().get(character_name))
             except Exception as exc:
                 log.warning(
                     "🎮 supersede 重试回收旧游戏路由接管令牌失败: old_game=%s old_session=%s lanlan=%s err=%s",
                     old_game_type,
                     old_session_id,
-                    lanlan_name,
+                    character_name,
                     type(exc).__name__,
                 )
                 return False
@@ -141,13 +141,13 @@ async def _finalize_superseded_route_if_current(
     if not old_state.get("game_route_active"):
         if old_state.get(_TAKEOVER_TOKEN_KEY) is not None or old_state.get(_TAKEOVER_LEASE_KEY) is not None:
             try:
-                release_takeover_fn(old_state, session_manager_fn().get(lanlan_name))
+                release_takeover_fn(old_state, session_manager_fn().get(character_name))
             except Exception as exc:
                 log.warning(
                     "🎮 supersede 回收残留接管令牌失败: old_game=%s old_session=%s lanlan=%s err=%s",
                     old_game_type,
                     old_session_id,
-                    lanlan_name,
+                    character_name,
                     type(exc).__name__,
                 )
                 return False
@@ -158,7 +158,7 @@ async def _finalize_superseded_route_if_current(
         old_session_id,
         new_game_type,
         new_session_id,
-        lanlan_name,
+        character_name,
     )
     try:
         await finalize_fn(
@@ -171,7 +171,7 @@ async def _finalize_superseded_route_if_current(
             "🎮 supersede 结束旧 active route 失败: old_game=%s old_session=%s lanlan=%s err=%s",
             old_game_type,
             old_session_id,
-            lanlan_name,
+            character_name,
             type(exc).__name__,
         )
         return False
@@ -185,7 +185,7 @@ def _deactivate_unstarted_route(state: dict, exit_reason: str) -> None:
 
 
 def _route_slot_owned_by_external(
-    lanlan_name: str, mgr, *, route_states: dict, is_slot_taken_fn: Callable[..., bool]
+    character_name: str, mgr, *, route_states: dict, is_slot_taken_fn: Callable[..., bool]
 ) -> bool:
     """True when a non-game external route or external GAME reservation occupies this character.
 
@@ -198,9 +198,9 @@ def _route_slot_owned_by_external(
     """
     takeover_owner = getattr(mgr, "takeover_owner", None)
     owner = takeover_owner() if callable(takeover_owner) else None
-    if is_slot_taken_fn(lanlan_name, kind="game", takeover_owner=owner):
+    if is_slot_taken_fn(character_name, kind="game", takeover_owner=owner):
         return True
-    lease = get_takeover_lease_registry().get_exclusive_lease(lanlan_name)
+    lease = get_takeover_lease_registry().get_exclusive_lease(character_name)
     if lease is None or not lease.is_locked:
         return False
     if lease.kind is not TakeoverKind.GAME:
@@ -236,7 +236,7 @@ async def _start_watch_speech_takeover(
 
 
 def is_game_route_locked(
-    lanlan_name: str, *, active_state_fn: Callable[..., dict | None], route_states: dict
+    character_name: str, *, active_state_fn: Callable[..., dict | None], route_states: dict
 ) -> bool:
     """True while a game route occupies ``lanlan_name``'s slot.
 
@@ -247,9 +247,9 @@ def is_game_route_locked(
     release point), not on the manager, so a manager replaced mid-teardown
     cannot unlock the slot early.
     """
-    if active_state_fn(lanlan_name) is not None:
+    if active_state_fn(character_name) is not None:
         return True
-    target = str(lanlan_name or "")
+    target = str(character_name or "")
     return any(
         str(state.get("lanlan_name") or "") == target and _TAKEOVER_TOKEN_KEY in state
         for state in list(route_states.values())
@@ -257,9 +257,9 @@ def is_game_route_locked(
 
 
 async def finalize_game_routes_for_character(
-    old_lanlan_name: str, *, routes: RouteTransitions, log: logging.Logger
+    old_character_name: str, *, routes: RouteTransitions, log: logging.Logger
 ) -> int:
-    """Finalize every active game route for ``old_lanlan_name`` synchronously.
+    """Finalize every active game route for ``old_character_name`` synchronously.
 
     B8: when the user switches the active character via
     ``POST /api/characters/current_catgirl``, the previous character may
@@ -290,7 +290,7 @@ async def finalize_game_routes_for_character(
 
     Returns the number of routes finalized.
     """
-    target = str(old_lanlan_name or "")
+    target = str(old_character_name or "")
     if not target:
         return 0
     supersede_lock = routes.supersede_lock(target)
@@ -352,20 +352,20 @@ async def _complete_game_end_from_payload(
     session_id = str(data.get("session_id", "default"))
     route_instance_ids = _sdk_route_instance_ids(data)
     route_instance_id = route_instance_ids[0] if route_instance_ids else ""
-    lanlan_name = resolve_name_fn(data.get("lanlan_name"))
+    character_name = resolve_name_fn(data.get("lanlan_name"))
     exit_reason = str(data.get("reason") or default_reason)
     postgame_options = _normalize_postgame_options(data.get("postgameProactive"), reason=exit_reason)
     state = None
     route_was_already_completed = False
-    if lanlan_name:
+    if character_name:
         # Serialize the no-match decision against route/start. If this end won
         # the lock before activation, leave a bounded exact-session tombstone;
         # if start won, adopt the now-active state and finalize it normally.
-        supersede_lock = routes.supersede_lock(lanlan_name)
-        end_route_lock = routes.route_lock(lanlan_name, game_type)
+        supersede_lock = routes.supersede_lock(character_name)
+        end_route_lock = routes.route_lock(character_name, game_type)
         async with supersede_lock:
             async with end_route_lock:
-                candidate = routes.states.get(_route_state_key(lanlan_name, game_type))
+                candidate = routes.states.get(_route_state_key(character_name, game_type))
                 candidate_session_matches = bool(
                     candidate and str(candidate.get("session_id") or "") == session_id
                 )
@@ -390,7 +390,7 @@ async def _complete_game_end_from_payload(
                         pending_ids = route_instance_ids or ("",)
                         for pending_id in pending_ids:
                             remember_end_fn(
-                                lanlan_name,
+                                character_name,
                                 game_type,
                                 session_id,
                                 pending_id,
@@ -399,7 +399,7 @@ async def _complete_game_end_from_payload(
                         if pending_id == candidate_instance_id:
                             continue
                         remember_end_fn(
-                            lanlan_name,
+                            character_name,
                             game_type,
                             session_id,
                             pending_id,
@@ -420,7 +420,7 @@ async def _complete_game_end_from_payload(
                     pending_ids = route_instance_ids or ("",)
                     for pending_id in pending_ids:
                         remember_end_fn(
-                            lanlan_name,
+                            character_name,
                             game_type,
                             session_id,
                             pending_id,
@@ -428,7 +428,7 @@ async def _complete_game_end_from_payload(
     debug_event_fn(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         category="route",
         event="route_end_requested",
         message="小游戏路由结束请求",
@@ -457,7 +457,7 @@ async def _complete_game_end_from_payload(
         else:
             # Only the matching active route may heal the manager before its
             # postgame delivery; stale end requests must remain side-effect free.
-            absorb_language_fn(data, lanlan_name)
+            absorb_language_fn(data, character_name)
             update_language_fn(state, data)
             score_session_mode = (
                 _normalize_badminton_mode(state.get("mode")) if is_badminton_fn(game_type) else ""
@@ -480,11 +480,11 @@ async def _complete_game_end_from_payload(
             # finalize. ``_finalize_game_route_state`` itself dedupes via the
             # state-attached ``_exit_task``, but ``/route/start`` scans across
             # all game types for this lanlan. Take the same per-lanlan OUTER
-            # supersede lock before the per-(lanlan, game_type) INNER lock so a
+            # supersede lock before the per-(character, game_type) INNER lock so a
             # late badminton end cannot clear the takeover for a freshly
             # started soccer route.
-            supersede_lock = routes.supersede_lock(lanlan_name)
-            end_route_lock = routes.route_lock(lanlan_name, game_type)
+            supersede_lock = routes.supersede_lock(character_name)
+            end_route_lock = routes.route_lock(character_name, game_type)
             try:
                 async with supersede_lock:
                     async with end_route_lock:
@@ -504,7 +504,7 @@ async def _complete_game_end_from_payload(
                     score_session_totals = _badminton_score_totals_from_data(state.get("finalScore"))
                     if score_session_totals:
                         _remember_badminton_score_session(
-                            lanlan_name,
+                            character_name,
                             session_id,
                             score_session_mode,
                             score_session_totals,
@@ -516,7 +516,7 @@ async def _complete_game_end_from_payload(
                 postgame_result = await deliver_postgame_fn(
                     game_type,
                     session_id,
-                    lanlan_name,
+                    character_name,
                     archive,
                     postgame_options,
                     postgame_snapshot=finalized.get("postgame_context_snapshot"),
@@ -536,7 +536,7 @@ async def _complete_game_end_from_payload(
         # so an out-of-sync ``/game_end`` (e.g. page reloaded after the
         # backend already finalized via heartbeat sweep) still cleans up a
         # lingering LLM session if one exists.
-        closed = await close_session_fn(game_type, session_id, lanlan_name)
+        closed = await close_session_fn(game_type, session_id, character_name)
     result = {
         "ok": True,
         "closed": closed,
@@ -555,7 +555,7 @@ async def _complete_game_end_from_payload(
     debug_event_fn(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         category="route",
         event="route_end_completed",
         message="小游戏路由结束完成",
@@ -569,7 +569,7 @@ async def _complete_game_end_from_payload(
             "postgame_status": postgame_result.get("status") if isinstance(postgame_result, dict) else None,
         },
     )
-    end_debug_log_fn(game_type, session_id, lanlan_name=lanlan_name, reason=exit_reason)
+    end_debug_log_fn(game_type, session_id, character_name=character_name, reason=exit_reason)
     if state:
         state["_exit_defer_debug_log_close"] = False
         if "finalized" in locals() and isinstance(finalized, dict):

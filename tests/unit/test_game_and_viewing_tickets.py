@@ -19,7 +19,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 def _enable(manager, monkeypatch):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     manager.lanlan_name = "Lan"
-    manager.lanlan_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
     manager.session = SimpleNamespace(_client_vad_active=False)
     return runtime.get_runtime(manager)
 
@@ -126,7 +126,7 @@ async def test_game_rechecks_at_mirror_output(monkeypatch, stage):
     elif stage == "activity":
         manager.send_user_activity = user_speaks
     elif stage == "text":
-        del manager.send_lanlan_response
+        del manager.send_character_response
         manager._push_focus_thinking = user_speaks
     elif stage == "published":
         manager.ensure_tts_pipeline_alive = user_speaks

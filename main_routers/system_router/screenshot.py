@@ -110,7 +110,7 @@ class _InteractiveScreenshotOptions(BaseModel):
     lanlan_name: str | None = Field(
         default=None,
         min_length=1,
-        max_length=capture_bridge.MAX_LANLAN_NAME_LEN,
+        max_length=capture_bridge.MAX_CHARACTER_NAME_LEN,
         strict=True,
     )
 
@@ -131,11 +131,11 @@ async def _capture_windows_interactive_screenshot(request: Request) -> JSONRespo
     else:
         options = _InteractiveScreenshotOptions()
 
-    target_lanlan = options.lanlan_name
+    target_character = options.lanlan_name
     has_region_client = (
         capture_bridge.has_region_capture_client()
-        if target_lanlan is None
-        else capture_bridge.has_region_capture_client(target_lanlan)
+        if target_character is None
+        else capture_bridge.has_region_capture_client(target_character)
     )
     if not has_region_client:
         return _json_no_store_response(
@@ -149,8 +149,8 @@ async def _capture_windows_interactive_screenshot(request: Request) -> JSONRespo
             "copy_to_clipboard": options.copy_to_clipboard,
             "session_timeout_ms": options.session_timeout_ms,
         }
-        if target_lanlan is not None:
-            capture_payload["lanlan_name"] = target_lanlan
+        if target_character is not None:
+            capture_payload["lanlan_name"] = target_character
         result = await capture_bridge.request_capture_region(
             capture_payload,
             timeout=(

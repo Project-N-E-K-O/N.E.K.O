@@ -97,7 +97,7 @@ async def _passive(tmp_path, text, store, *, facts=(), session_started_at=None, 
     first, second, third = _patched(muted)
     with first, second, third:
         return await mtc.amemory_turn_context(
-            lanlan_name=NAME, text=text, fact_store=fact_store, reflection_engine=reflection_engine,
+            character_name=NAME, text=text, fact_store=fact_store, reflection_engine=reflection_engine,
             persona_manager=persona_manager, config_manager=MagicMock(), budget_ms=1000, language="zh",
             session_started_at=session_started_at, experience_store=store,
         )
@@ -108,7 +108,7 @@ async def _active(tmp_path, query, store, *, facts=(), muted=(), **kwargs):
     first, second, third = _patched(muted)
     with first, second, third:
         return await hybrid_recall(
-            lanlan_name=NAME, query=query, fact_store=fact_store, reflection_engine=reflection_engine,
+            character_name=NAME, query=query, fact_store=fact_store, reflection_engine=reflection_engine,
             config_manager=MagicMock(), experience_store=store, **kwargs,
         )
 
@@ -169,7 +169,7 @@ async def test_recall_by_time_returns_what_was_done_then(tmp_path, store):
     first, second, third = _patched()
     with first, second, third:
         result = await recall_by_time(
-            lanlan_name=NAME, time_spec="2026-11-20", fact_store=fact_store,
+            character_name=NAME, time_spec="2026-11-20", fact_store=fact_store,
             reflection_engine=reflection_engine, experience_store=store,
         )
     assert result["results"][0]["id"] == card_id and result["results"][0]["tier"] == "experience"

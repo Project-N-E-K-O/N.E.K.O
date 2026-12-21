@@ -88,7 +88,7 @@ def _session(cm, name):
     session = object.__new__(LLMSessionManager)
     session._config_manager = cm
     session.lanlan_name = name
-    session.lanlan_basic_config = cm.load_characters()["猫娘"]
+    session.character_basic_config = cm.load_characters()["猫娘"]
     session.core_api_type = cm.get_model_api_config("realtime")["api_type"]
     session._apply_voice_id_for_route(session.settings_voice_over_default(session._get_voice_id()))
     return session
@@ -204,20 +204,20 @@ def test_reloading_the_characters_during_a_chat_keeps_the_settings_voice(manager
     session = _session(manager, "New")
     session.is_active, session._starting_session_count = True, 0
     session.websocket = None
-    session.lanlan_prompt = ""
+    session.character_prompt = ""
     role = SimpleNamespace(
         websocket_lock=asyncio.Lock(), session_manager=session,
         sync_task=SimpleNamespace(done=lambda: False),
     )
     monkeypatch.setitem(character_runtime.role_state, "New", role)
     monkeypatch.setattr(character_runtime, "master_name", "Master")
-    monkeypatch.setattr(character_runtime, "lanlan_prompt", {"New": "prompt"})
+    monkeypatch.setattr(character_runtime, "character_prompt", {"New": "prompt"})
     cards = manager.load_characters()["猫娘"]
-    monkeypatch.setattr(character_runtime, "lanlan_basic_config", cards)
+    monkeypatch.setattr(character_runtime, "character_basic_config", cards)
 
     asyncio.run(character_runtime._init_character_resources("New", False))
 
-    assert session.lanlan_prompt == "prompt"
+    assert session.character_prompt == "prompt"
     assert session.voice_id == GSV["ttsVoiceId"]
     set_reserved(cards["New"], "voice_id", "gsv:mine")
     asyncio.run(character_runtime._init_character_resources("New", False))

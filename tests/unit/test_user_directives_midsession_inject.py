@@ -43,8 +43,8 @@ class _Manager(NotifyMixin):
     only ``OmniOfflineClient`` (the text path) has one.
     """
 
-    def __init__(self, lanlan_name="Neko", user_language="zh", *, text_session=True):
-        self.lanlan_name = lanlan_name
+    def __init__(self, character_name="Neko", user_language="zh", *, text_session=True):
+        self.lanlan_name = character_name
         self.user_language = user_language
         self.session = (
             SimpleNamespace(_conversation_history=[])
@@ -276,7 +276,7 @@ async def test_empty_block_is_not_injected(monkeypatch):
 async def test_uses_default_bucket_when_character_unnamed(monkeypatch):
     """The read key must match the sink's bucket rule, or it never finds anything."""
     stub = _install(monkeypatch, pending=True)
-    mgr = _Manager(lanlan_name="")
+    mgr = _Manager(character_name="")
 
     await mgr._inject_pending_user_directives()
 

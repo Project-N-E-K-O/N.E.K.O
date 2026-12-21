@@ -15,21 +15,21 @@ ADAPTER_PATH = resolve_migrated_part_path(STATIC_APP_DIR / "app-chat-adapter.js"
 TEMPLATES_DIR = REPO_ROOT / "templates"
 
 STREAMING_GLOBALS: tuple[str, ...] = (
-    "_realisticGeminiQueue",
-    "_realisticGeminiVersion",
+    "_assistantReplyQueue",
+    "_assistantReplyVersion",
     "_realisticProcessingOwner",
     "_isProcessingRealisticQueue",
-    "_realisticGeminiBuffer",
-    "_geminiTurnFullText",
-    "_geminiTurnEndSealed",
-    "currentGeminiMessage",
-    "currentTurnGeminiBubbles",
-    "currentTurnGeminiAttachments",
+    "_assistantReplyBuffer",
+    "_assistantTurnFullText",
+    "_assistantTurnEndSealed",
+    "currentAssistantMessage",
+    "currentTurnAssistantBubbles",
+    "currentTurnAssistantAttachments",
     "_pendingMusicCommand",
     "_turnIsStructured",
-    "_structuredGeminiStreaming",
-    "_geminiTurnSpokenText",
-    "_geminiTurnSpokenSplit",
+    "_structuredAssistantStreaming",
+    "_assistantTurnSpokenText",
+    "_assistantTurnSpokenSplit",
     "_nekoAssistantTurnId",
 )
 
@@ -66,7 +66,7 @@ _WINDOW_WRITE_RE = re.compile(
     rf")"
 )
 _SET_INTERVAL_POLL_TARGETS: tuple[str, ...] = (
-    "_realisticGeminiQueue",
+    "_assistantReplyQueue",
     "isAssistantTextResponseInFlight",
 )
 _SET_INTERVAL_POLL_TARGET_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
@@ -113,7 +113,7 @@ def _strip_js_comments_and_mask_literals(source: str) -> str:
 
     String and interpolation-free template literals immediately preceded by '[' whose exact text
     matches one of STREAMING_GLOBALS are preserved so bracket-property accesses such as
-    ``window['_realisticGeminiQueue']`` remain detectable. Executable ``${...}`` expressions inside
+    ``window['_assistantReplyQueue']`` remain detectable. Executable ``${...}`` expressions inside
     template literals are also preserved so writes inside interpolations are still caught.
     """
     out: list[str] = []
@@ -646,27 +646,27 @@ def test_no_set_interval_polling_streaming_queue_or_inflight_flag() -> None:
 
 def test_scanner_handles_optional_chaining_element_writes_comparisons_strings_and_named_callbacks() -> None:
     """Verify static guard catches optional chaining, element writes, and named callbacks without false positives."""
-    regex_line = "const urlRe = /https?:\\/\\//; window._realisticGeminiQueue = [];"
+    regex_line = "const urlRe = /https?:\\/\\//; window._assistantReplyQueue = [];"
     stripped = _strip_js_comments_and_mask_literals(regex_line)
     assert _WINDOW_WRITE_RE.search(stripped) is not None
 
     # CR #7: dot, bracket, and optional-chaining references/writes must all match
     access_write_samples = (
-        "window['_realisticGeminiQueue'] = [];",
-        'window["_realisticGeminiQueue"].push(item);',
-        "globalThis[`_realisticGeminiVersion`] += 1;",
-        "++self['_realisticGeminiVersion'];",
-        "window?._realisticGeminiQueue?.push(item);",
-        "window?.['_realisticGeminiQueue']?.splice(0, 1);",
-        'globalThis?.["_realisticGeminiQueue"].length = 0;',
-        "window._realisticGeminiQueue[0] = item;",
-        "window?._realisticGeminiQueue?.[idx] = item;",
-        "window._realisticGeminiQueue[queue.length - 1] += delta;",
-        "window[`_realisticGeminiQueue`][0] = item;",
-        "const s = `${window._realisticGeminiQueue = []}`;",
-        "delete window._realisticGeminiQueue;",
-        "delete/**/window._realisticGeminiQueue;",
-        "delete/* multiline\n*/window._realisticGeminiQueue;",
+        "window['_assistantReplyQueue'] = [];",
+        'window["_assistantReplyQueue"].push(item);',
+        "globalThis[`_assistantReplyVersion`] += 1;",
+        "++self['_assistantReplyVersion'];",
+        "window?._assistantReplyQueue?.push(item);",
+        "window?.['_assistantReplyQueue']?.splice(0, 1);",
+        'globalThis?.["_assistantReplyQueue"].length = 0;',
+        "window._assistantReplyQueue[0] = item;",
+        "window?._assistantReplyQueue?.[idx] = item;",
+        "window._assistantReplyQueue[queue.length - 1] += delta;",
+        "window[`_assistantReplyQueue`][0] = item;",
+        "const s = `${window._assistantReplyQueue = []}`;",
+        "delete window._assistantReplyQueue;",
+        "delete/**/window._assistantReplyQueue;",
+        "delete/* multiline\n*/window._assistantReplyQueue;",
     )
     for sample in access_write_samples:
         clean = _strip_js_comments_and_mask_literals(sample)
@@ -674,9 +674,9 @@ def test_scanner_handles_optional_chaining_element_writes_comparisons_strings_an
         assert _WINDOW_REF_RE.search(clean) is not None, f"missed ref: {sample}"
 
     optional_read_samples = (
-        "const q = window?._realisticGeminiQueue;",
-        "const q = window?.['_realisticGeminiQueue'];",
-        'const q = globalThis?.["_geminiTurnSpokenText"];',
+        "const q = window?._assistantReplyQueue;",
+        "const q = window?.['_assistantReplyQueue'];",
+        'const q = globalThis?.["_assistantTurnSpokenText"];',
         "const q = self?.[`_nekoAssistantTurnId`];",
     )
     for sample in optional_read_samples:
@@ -686,15 +686,15 @@ def test_scanner_handles_optional_chaining_element_writes_comparisons_strings_an
 
     # CR #8: read-only comparisons and text inside string/template literals must NOT trigger write errors
     non_write_samples = (
-        "if (window._realisticGeminiQueue.length === 0) return;",
-        "if (window._realisticGeminiQueue.length == 0) return;",
-        "if (window._realisticGeminiQueue.length !== 0) return;",
-        "if (window?._realisticGeminiQueue?.length != 0) return;",
-        "if (window._realisticGeminiQueue[0] === item) return;",
-        'const doc = "window._realisticGeminiQueue[0] = item";',
-        "const doc = 'window._realisticGeminiQueue.length = 0';",
-        "const doc = `window._realisticGeminiQueue = []; window['_realisticGeminiQueue'].push(x);`;",
-        "const re = /window\\._realisticGeminiQueue = \\[\\]/;",
+        "if (window._assistantReplyQueue.length === 0) return;",
+        "if (window._assistantReplyQueue.length == 0) return;",
+        "if (window._assistantReplyQueue.length !== 0) return;",
+        "if (window?._assistantReplyQueue?.length != 0) return;",
+        "if (window._assistantReplyQueue[0] === item) return;",
+        'const doc = "window._assistantReplyQueue[0] = item";',
+        "const doc = 'window._assistantReplyQueue.length = 0';",
+        "const doc = `window._assistantReplyQueue = []; window['_assistantReplyQueue'].push(x);`;",
+        "const re = /window\\._assistantReplyQueue = \\[\\]/;",
     )
     for sample in non_write_samples:
         clean = _strip_js_comments_and_mask_literals(sample)
@@ -713,7 +713,7 @@ def test_scanner_handles_optional_chaining_element_writes_comparisons_strings_an
     assert _find_forbidden_set_interval_polls(named_fn_decl), "must reject named function declaration callback"
 
     named_arrow = """
-    const pollQueue = () => window._realisticGeminiQueue.length > 0;
+    const pollQueue = () => window._assistantReplyQueue.length > 0;
     setInterval(pollQueue, 100);
     """
     assert _find_forbidden_set_interval_polls(named_arrow), "must reject named arrow callback"
@@ -793,11 +793,11 @@ def test_scanner_handles_optional_chaining_element_writes_comparisons_strings_an
     )
 
     multiline_samples = (
-        "const a = 1;\nwindow._geminiTurnFullText\n  = 'text';",
-        "window\n  ._realisticGeminiQueue\n  .push(item);",
+        "const a = 1;\nwindow._assistantTurnFullText\n  = 'text';",
+        "window\n  ._assistantReplyQueue\n  .push(item);",
         "window.\n  _nekoAssistantTurnId\n  = 'turn-1';",
-        "window\n  ['_realisticGeminiQueue']\n  .length = 0;",
-        "window\n  ?._realisticGeminiQueue\n  ?.[0] = item;",
+        "window\n  ['_assistantReplyQueue']\n  .length = 0;",
+        "window\n  ?._assistantReplyQueue\n  ?.[0] = item;",
     )
     for sample in multiline_samples:
         clean = _strip_js_comments_and_mask_literals(sample)

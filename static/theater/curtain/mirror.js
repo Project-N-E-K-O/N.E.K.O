@@ -14,7 +14,7 @@
 (function (global) {
   'use strict';
   if (global.nekoGalMirror) return;
-  if (global.__LANLAN_IS_ELECTRON_PET__ !== true) return;   // desktop pet window only
+  if (global.__NEKO_IS_ELECTRON_PET__ !== true) return;   // desktop pet window only
 
   var THEATER_MIRROR_BUS_TOPIC = 'theater-mirror';
   var bus = global.nekoCrossWindowBus

@@ -1015,7 +1015,7 @@ body.subtitle-web-host #subtitle-display.show {
 /* ---------- 窄屏（手机模式，仅限网页单窗口） ---------- */
 
 @media only screen and (max-width: 768px) {
-    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) #subtitle-display {
+    body.subtitle-web-host:not(.neko-pet-mode):not(.electron-chat-window) #subtitle-display {
         bottom: 80px;
         min-width: 0;
         max-width: none;
@@ -1024,25 +1024,25 @@ body.subtitle-web-host #subtitle-display.show {
         --subtitle-panel-padding-left: clamp(8px, calc(var(--subtitle-panel-width, 600px) * 0.035), 16px);
     }
 
-    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) #subtitle-panel-controls {
+    body.subtitle-web-host:not(.neko-pet-mode):not(.electron-chat-window) #subtitle-panel-controls {
         top: 4px;
         right: 4px;
         gap: 2px;
     }
 
-    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) #subtitle-settings-btn,
-    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) .subtitle-panel-control-btn {
+    body.subtitle-web-host:not(.neko-pet-mode):not(.electron-chat-window) #subtitle-settings-btn,
+    body.subtitle-web-host:not(.neko-pet-mode):not(.electron-chat-window) .subtitle-panel-control-btn {
         width: 20px;
         height: 20px;
     }
 
-    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) #subtitle-settings-btn svg,
-    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) .subtitle-panel-control-btn svg {
+    body.subtitle-web-host:not(.neko-pet-mode):not(.electron-chat-window) #subtitle-settings-btn svg,
+    body.subtitle-web-host:not(.neko-pet-mode):not(.electron-chat-window) .subtitle-panel-control-btn svg {
         width: 12px;
         height: 12px;
     }
 
-    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) #subtitle-settings-panel {
+    body.subtitle-web-host:not(.neko-pet-mode):not(.electron-chat-window) #subtitle-settings-panel {
         min-width: min(260px, calc(100vw - 32px));
     }
 }

@@ -76,7 +76,7 @@ def test_successful_first_send_outlives_only_the_turn(monkeypatch, change):
     owner = manager()
     owner.session = object()
     owner.lanlan_name = "A"
-    owner.lanlan_basic_config = {"A": {"_reserved": {"character_uid": "a" * 32}}}
+    owner.character_basic_config = {"A": {"_reserved": {"character_uid": "a" * 32}}}
     first = []
 
     async def receive(payload):

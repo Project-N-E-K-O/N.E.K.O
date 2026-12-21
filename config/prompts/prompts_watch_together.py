@@ -18,7 +18,6 @@ WATCH_TOGETHER_PLAYED_CAPTIONS = """======以下为已播字幕======
 {payload}
 ======以上为已播字幕======"""
 
-LAUGH_INSTRUCTION = "像和朋友聊天时突然被逗笑，先憋不住轻笑，接着发出短促、带气声、节奏不均匀的傻笑，最后自然收住。松弛真实，不要逐字念哈哈，不要舞台表演式大笑。"
 LAUGH_TEXT = "捏嘿嘿，哈哈！"
 LAUGH_TEXT_BY_LANGUAGE = {
     "zh-CN": LAUGH_TEXT, "zh-TW": LAUGH_TEXT,

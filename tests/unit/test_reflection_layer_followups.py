@@ -173,7 +173,7 @@ def test_proactive_delivery_sends_the_line_with_the_offered_reflections(monkeypa
             delivered_tag="CHAT", delivered_music_link=None, is_music_used=False,
             action_note="", vision_screenshot_b64=None,
         ),
-        lanlan_name=NAME,
+        character_name=NAME,
         response_text=line,
         source_tag="CHAT",
         active_channels=[],

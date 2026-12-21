@@ -90,18 +90,18 @@ def _drawing_guess_context_payload(payload: dict[str, Any]) -> str:
 
 def _drawing_guess_character_system_prompt(
     *,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     locale: str,
     character_profile_prompt: str = "",
     extra_rules: str = "",
 ) -> str:
-    character_setting = _truncate_text(lanlan_prompt, 3600).strip()
+    character_setting = _truncate_text(character_prompt, 3600).strip()
     profile_section = _drawing_guess_character_profile_section(character_profile_prompt)
     return build_drawing_guess_character_system_prompt(
         character_setting=character_setting,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
         locale=locale,
         profile_section=profile_section,
@@ -113,9 +113,9 @@ def _build_drawing_guess_chat_prompts(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     user_text: str,
     event: str,
     character_profile_prompt: str = "",
@@ -123,9 +123,9 @@ def _build_drawing_guess_chat_prompts(
     scene_premise_fn: Callable[[str], str],
 ) -> tuple[str, str]:
     system_prompt = _drawing_guess_character_system_prompt(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         character_profile_prompt=character_profile_prompt,
         locale=locale,
         extra_rules=DRAWING_GUESS_CHAT_EXTRA_RULES,
@@ -160,7 +160,7 @@ async def _generate_persona_chat_line(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     user_text: str,
     event: str,
     timeout_seconds: float,
@@ -175,22 +175,22 @@ async def _generate_persona_chat_line(
         from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
         from utils.token_tracker import set_call_type
 
-        char_info = get_character_info_fn(lanlan_name)
+        char_info = get_character_info_fn(character_name)
         model = str(char_info.get("model") or "")
         if not model.strip():
             return None
         system_prompt, user_prompt = build_prompts_fn(
             session=session,
             locale=locale,
-            lanlan_name=str(char_info.get("lanlan_name") or lanlan_name or ""),
+            character_name=str(char_info.get("lanlan_name") or character_name or ""),
             master_name=str(char_info.get("master_name") or "player"),
-            lanlan_prompt=str(char_info.get("lanlan_prompt") or ""),
+            character_prompt=str(char_info.get("character_prompt") or ""),
             user_text=user_text,
             event=event,
             character_profile_prompt=str(char_info.get("character_profile_prompt") or ""),
         )
         set_call_type("drawing_guess_chat")
-        scope = persona_scope_fn(lanlan_name)
+        scope = persona_scope_fn(character_name)
         llm = await create_chat_llm_async(
             model,
             str(char_info.get("base_url") or "") or None,
@@ -218,7 +218,7 @@ async def _generate_persona_chat_line(
         if answer_blocked:
             log.info(
                 "drawing_guess persona chat rejected: lanlan=%s session=%s event=%s reason=hidden_answer_alias",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
                 event,
             )
@@ -226,17 +226,17 @@ async def _generate_persona_chat_line(
         if line:
             log.info(
                 "drawing_guess persona chat ready: lanlan=%s session=%s event=%s source=model",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
                 event,
             )
             return line
     except asyncio.TimeoutError:
-        log.info("drawing_guess persona chat timed out: lanlan=%s event=%s", lanlan_name, event)
+        log.info("drawing_guess persona chat timed out: lanlan=%s event=%s", character_name, event)
     except Exception as exc:
         log.info(
             "drawing_guess persona chat unavailable: lanlan=%s event=%s err=%s",
-            lanlan_name,
+            character_name,
             event,
             type(exc).__name__,
         )
@@ -247,9 +247,9 @@ def _build_drawing_guess_game_line_prompts(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     event: str,
     details: dict[str, Any] | None,
     character_profile_prompt: str = "",
@@ -257,9 +257,9 @@ def _build_drawing_guess_game_line_prompts(
     scene_premise_fn: Callable[[str], str],
 ) -> tuple[str, str]:
     system_prompt = _drawing_guess_character_system_prompt(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         character_profile_prompt=character_profile_prompt,
         locale=locale,
         extra_rules=DRAWING_GUESS_GAME_LINE_EXTRA_RULES,
@@ -322,7 +322,7 @@ async def _generate_persona_game_line(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     event: str,
     fallback: str,
     details: dict[str, Any] | None = None,
@@ -340,22 +340,22 @@ async def _generate_persona_game_line(
         from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
         from utils.token_tracker import set_call_type
 
-        char_info = get_character_info_fn(lanlan_name)
+        char_info = get_character_info_fn(character_name)
         model = str(char_info.get("model") or "")
         if not model.strip():
             return fallback, "fallback"
         system_prompt, user_prompt = build_prompts_fn(
             session=session,
             locale=locale,
-            lanlan_name=str(char_info.get("lanlan_name") or lanlan_name or ""),
+            character_name=str(char_info.get("lanlan_name") or character_name or ""),
             master_name=str(char_info.get("master_name") or "player"),
-            lanlan_prompt=str(char_info.get("lanlan_prompt") or ""),
+            character_prompt=str(char_info.get("character_prompt") or ""),
             event=event,
             details=details,
             character_profile_prompt=str(char_info.get("character_profile_prompt") or ""),
         )
         set_call_type("drawing_guess_game_line")
-        scope = persona_scope_fn(lanlan_name)
+        scope = persona_scope_fn(character_name)
         llm = await create_chat_llm_async(
             model,
             str(char_info.get("base_url") or "") or None,
@@ -400,7 +400,7 @@ async def _generate_persona_game_line(
         if answer_blocked:
             log.info(
                 "drawing_guess persona game line rejected: lanlan=%s session=%s event=%s reason=hidden_answer_alias",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
                 event,
             )
@@ -408,17 +408,17 @@ async def _generate_persona_game_line(
         if line:
             log.info(
                 "drawing_guess persona game line ready: lanlan=%s session=%s event=%s source=model",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
                 event,
             )
             return line, "persona_model"
     except asyncio.TimeoutError:
-        log.info("drawing_guess persona game line timed out: lanlan=%s event=%s", lanlan_name, event)
+        log.info("drawing_guess persona game line timed out: lanlan=%s event=%s", character_name, event)
     except Exception as exc:
         log.info(
             "drawing_guess persona game line unavailable: lanlan=%s event=%s err=%s",
-            lanlan_name,
+            character_name,
             event,
             type(exc).__name__,
         )
@@ -433,7 +433,7 @@ async def _generate_summary_evaluation(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     correct: bool,
     answer: DrawingGuessWord,
     guessed_word: DrawingGuessWord | None,
@@ -454,7 +454,7 @@ async def _generate_summary_evaluation(
     return await game_line_fn(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         event="summary_evaluation",
         fallback=_summary_evaluation_fallback(locale, correct=correct),
         details=details,

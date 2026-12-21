@@ -375,7 +375,7 @@ async def test_retry_reclaims_done_when_its_first_text_arrives(source, pending, 
         mgr.tts_ready = not pending
         return True
 
-    mgr.send_lanlan_response = publish
+    mgr.send_character_response = publish
     mgr._note_voice_reply_turn_emitted = lambda _sid: None
     accept = mgr.handle_text_data if source == "text" else mgr.handle_output_transcript
     await accept("retry", is_first_chunk=True)

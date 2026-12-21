@@ -69,7 +69,7 @@ export interface SendOptions {
     skipAvatarInteractionDeferral?: boolean;
     compactHistoryDragSessionId?: string;
     ignoreComposerAttachments?: boolean;
-    expectedLanlanName?: string;
+    expectedCharacterName?: string;
     audioMessage?: boolean;
     awaitDeferredSend?: boolean;
     rerouteToVisit?: boolean;
@@ -105,6 +105,7 @@ interface StreamMessage {
 }
 export interface ScreenshotMessage extends StreamMessage {
     input_type: 'user_image' | 'camera' | 'screen' | 'avatar_drop_image';
+    input_kind?: 'image_only';
     avatar_position?: AvatarPosition;
 }
 export interface TextMessage extends StreamMessage {
@@ -352,7 +353,7 @@ export interface ButtonController {
     normalizeImageDataUrlForPendingList(dataUrl: string): Promise<string>;
     compressScreenshotDataUrlTo720p(dataUrl: string): Promise<string>;
     normalizePendingAttachmentItem(item: HTMLElement): Promise<string>;
-    normalizeAllPendingComposerAttachments(): Promise<string[]>;
+    normalizeAllPendingComposerAttachments(items?: readonly HTMLElement[]): Promise<string[]>;
     addScreenshotToList(dataUrl: string, avatarPosition?: AvatarPosition | null,
         options?: { source?: string; title?: string; alt?: string }): HTMLDivElement;
     removeScreenshotFromList(item: HTMLElement): void;
@@ -456,7 +457,7 @@ export interface ButtonWindow extends NativeWindowApi, LegacyExports, Partial<Re
     };
     nekoVisitChat: {
         isActive(): boolean;
-        submitAudioTranscript(detail: { text: string; requestId: string; expectedLanlanName: string }):
+        submitAudioTranscript(detail: { text: string; requestId: string; expectedCharacterName: string }):
             Promise<'sent' | 'empty' | 'refused'>;
     };
     nekoReadonlyLock?: { isLocked(): boolean };
@@ -464,7 +465,7 @@ export interface ButtonWindow extends NativeWindowApi, LegacyExports, Partial<Re
     nekoDesktopHost?: { chatSurface?: object };
     nekoChatWindow?: { requestAutoCollapseAfterEnter(options: { requestId?: string }): void };
     reactChatWindowHost?: ChatHost;
-    __LANLAN_IS_ELECTRON_PET__?: boolean;
+    __NEKO_IS_ELECTRON_PET__?: boolean;
     __NEKO_MULTI_WINDOW__?: boolean;
     __NEKO_SCREENSHOT_CAPTURE_READY__?: boolean;
 

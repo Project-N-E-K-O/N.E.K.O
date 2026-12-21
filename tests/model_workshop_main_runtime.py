@@ -18,8 +18,8 @@ async def main_character_runtime(config, states, *, input_mode='text'):
     # Main publishes these snapshots both in its implementation and its facade.
     # Restore both views so a real refresh cannot leak into another test.
     globals_names = (
-        'master_name', 'her_name', 'master_basic_config', 'lanlan_basic_config',
-        'name_mapping', 'lanlan_prompt', 'time_store', 'setting_store',
+        'master_name', 'her_name', 'master_basic_config', 'character_basic_config',
+        'name_mapping', 'character_prompt', 'time_store', 'setting_store',
         'recent_log', 'catgirl_names',
     )
     with pytest.MonkeyPatch.context() as patch:
@@ -49,7 +49,7 @@ async def main_character_runtime(config, states, *, input_mode='text'):
                 assert state in ('idle', 'active', 'starting')
                 character_runtime._ensure_character_slots(name)
                 role = roles[name]
-                prompt = character_runtime.lanlan_prompt[name].replace(
+                prompt = character_runtime.character_prompt[name].replace(
                     '{LANLAN_NAME}', name,
                 ).replace('{MASTER_NAME}', character_runtime.master_name)
                 manager = character_runtime.core.LLMSessionManager(

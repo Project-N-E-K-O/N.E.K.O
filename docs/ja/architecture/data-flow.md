@@ -53,7 +53,7 @@ Client                         Main Server                    LLM client
 | Type | 用途 |
 |---|---|
 | `session_preparing`、`session_started`、`session_failed` | `input_mode` 付き起動状態 |
-| `gemini_response` | ストリーミング assistant text。歴史的な名前を provider 間で維持 |
+| `gemini_response` | 全 provider のストリーミング assistant text（歴史的な名前）。クライアントは `assistant_response` も受け付け、次のデスクトップ版リリース後にサーバーはそちらを送る |
 | `user_transcript` | 認識されたユーザー音声 |
 | `audio_chunk` | `speech_id` を持つ header。次フレームが binary PCM |
 | `system` + `turn end` / `turn end agent_callback` | ターン完了 |

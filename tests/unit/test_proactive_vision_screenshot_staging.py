@@ -509,7 +509,7 @@ def _make_mgr() -> LLMSessionManager:
     mgr._enqueue_tts_text_chunk = MagicMock()
     mgr._respawn_tts_worker = MagicMock()
     mgr._tts_norm_speech_id = None
-    mgr.send_lanlan_response = AsyncMock()
+    mgr.send_character_response = AsyncMock()
     mgr.state = SessionStateMachine(lanlan_name="Test")
     mgr._activity_tracker = MagicMock()
     mgr._current_ai_turn_text = ''

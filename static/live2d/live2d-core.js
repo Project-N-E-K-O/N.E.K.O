@@ -64,7 +64,7 @@ let isEmotionChanging = false; // 防止快速连续点击的标志
 
 // 全局：判断是否为移动端宽度
 // Electron Pet 窗口永不进入手机模式（本文件早于 common_ui.js 加载，故用 flag 内联判断）。
-const isMobileWidth = () => !window.__LANLAN_IS_ELECTRON_PET__ && window.innerWidth <= 768;
+const isMobileWidth = () => !window.__NEKO_IS_ELECTRON_PET__ && window.innerWidth <= 768;
 
 // 运行时嘴部参数保护范围：保存外观时仍需排除嘴形，避免把动态表情固化。
 window.LIPSYNC_PARAMS = [
@@ -140,7 +140,7 @@ function isValidModelPreferences(scale, position) {
 }
 
 function isLive2DReturnBallViewportSize(width, height) {
-    if (!window.__LANLAN_IS_ELECTRON_PET__) return false;
+    if (!window.__NEKO_IS_ELECTRON_PET__) return false;
     const w = Number(width);
     const h = Number(height);
     return Number.isFinite(w) && Number.isFinite(h) &&
@@ -1228,7 +1228,7 @@ class Live2DManager {
      * 模型管理器、预览页等其他页面仍走原来的 save/restore。
      */
     _optimizeRendererProfile(model) {
-        if (!isDesktopLinuxX11Runtime() && window.__LANLAN_IS_ELECTRON_PET__ !== true) return;
+        if (!isDesktopLinuxX11Runtime() && window.__NEKO_IS_ELECTRON_PET__ !== true) return;
         const renderer = model && model.internalModel && model.internalModel.renderer;
         if (!renderer || typeof renderer.saveProfile !== 'function' || typeof renderer.restoreProfile !== 'function') return;
         if (renderer.__nekoProfileOptimized) return;

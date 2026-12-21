@@ -469,7 +469,7 @@ export function initBootstrapStateAndGeometry(): ChatHostContext {
     //     both Electron runtimes, so this only ever fires for narrow web.
     //   - Electron desktop shell → `compact` (the floating bar): the chat window
     //     (chat.html, electron chat body class) and the pet window (index.html,
-    //     __LANLAN_IS_ELECTRON_PET__) both opt into compact.
+    //     __NEKO_IS_ELECTRON_PET__) both opt into compact.
     // An explicit `window.__NEKO_CHAT_DEFAULT_COMPACT__` boolean overrides either
     // way, so a host can force the default without relying on the markers above.
     function getDefaultChatSurfaceMode() {
@@ -479,7 +479,7 @@ export function initBootstrapStateAndGeometry(): ChatHostContext {
         } catch (_) {}
         if (I.isElectronChatWindow!()) return 'compact';
         try {
-            if (win.__LANLAN_IS_ELECTRON_PET__) return 'compact';
+            if (win.__NEKO_IS_ELECTRON_PET__) return 'compact';
         } catch (_) {}
         if (I.isMobileWidth!()) return 'compact';
         return 'full';
@@ -908,8 +908,8 @@ export function initBootstrapStateAndGeometry(): ChatHostContext {
             return false;
         }
         // index.html 的 Electron Pet 窗口同理：永不进入手机模式（黑背景 + 窄布局）。
-        // 标记 __LANLAN_IS_ELECTRON_PET__ 由 index.html 头部脚本同步注入。
-        if (win.__LANLAN_IS_ELECTRON_PET__) {
+        // 标记 __NEKO_IS_ELECTRON_PET__ 由 index.html 头部脚本同步注入。
+        if (win.__NEKO_IS_ELECTRON_PET__) {
             return false;
         }
         return window.innerWidth <= 768;
@@ -1353,7 +1353,7 @@ export function initBootstrapStateAndGeometry(): ChatHostContext {
 
     function shouldIgnoreIdleCat1CompactMirrorState(detail: any) {
         return !!(
-            win.__LANLAN_IS_ELECTRON_PET__
+            win.__NEKO_IS_ELECTRON_PET__
             && detail
             && detail.via === 'local'
             && detail.source === 'pet-window'

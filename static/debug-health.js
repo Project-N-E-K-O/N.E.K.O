@@ -160,7 +160,7 @@
                 snap.js_heap_mb = performance.memory.usedJSHeapSize / (1024 * 1024);
             }
         } catch (e) { /* noop */ }
-        // 各 lanlan 的 ws / proactive 状态：尽量抓但绝不能抛
+        // 各角色的 ws / proactive 状态：尽量抓但绝不能抛
         try {
             if (window.S) {
                 snap.ws_state = window.S.socket ? window.S.socket.readyState : null;

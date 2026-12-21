@@ -45,7 +45,7 @@ def _candidate():
 def _role(name="A", uid="a"):
     return SimpleNamespace(
         lanlan_name=name,
-        lanlan_basic_config={name: {"_reserved": {"character_uid": uid * 32}}},
+        character_basic_config={name: {"_reserved": {"character_uid": uid * 32}}},
     )
 
 

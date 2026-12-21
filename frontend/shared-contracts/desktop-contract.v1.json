@@ -159,6 +159,7 @@
       "__nekoIcebreakerBridgeReady",
       "checkAndToggleTaskHUD",
       "createGeminiBubble",
+      "createAssistantBubble",
       "getSpeakerVolume",
       "handleHideMainUI",
       "handleShowMainUI",

@@ -174,7 +174,7 @@ def test_soccer_avatar_rendering_uses_sdk_fixed_viewport_contract():
     assert "window.createSoccerAvatarHost =" in soccer_avatar_host
     assert "emitEvent('player-avatar-changed', { type, path });" in script
     assert "emitEvent('ai-avatar-changed', { type, path });" in script
-    assert "characterName: window.__SoccerResolvedLanlanName" in script
+    assert "characterName: window.__SoccerResolvedCharacterName" in script
     assert "await replaceSoccerAvatar('player', { type, path });" in script
     assert "await replaceSoccerAvatar('ai', { type, path });" in script
     assert "soccerAvatarControllers" not in script
@@ -248,7 +248,7 @@ def test_soccer_direct_open_language_change_wins_inflight_character_response():
   globalThis.window = globalThis;
   window.location = {{ origin: 'http://127.0.0.1', search: '' }};
   window.lanlan_config = {{ lanlan_name: 'soccer_demo' }};
-  window.__SoccerResolvedLanlanName = '';
+  window.__SoccerResolvedCharacterName = '';
   window.i18next = {{ language: 'en' }};
   window.SoccerCurrentI18nLang = () => 'en';
   window.addEventListener = (name, listener) => {{ listeners[name] = listener; }};
@@ -358,7 +358,7 @@ def test_soccer_removes_disabled_realtime_context_bypass():
     assert "getMutationHeaders()" in adapter
     assert "refreshMutationHeaders()" in adapter
     assert "headers['X-CSRF-Token'] = config.autostart_csrf_token;" in adapter
-    assert "this.getPageConfig(lanlanName)" in adapter
+    assert "this.getPageConfig(characterName)" in adapter
     assert "cache: 'no-store'" in adapter
     assert "credentials: 'same-origin'" in adapter
     assert "response.clone().json()" in adapter
@@ -931,7 +931,7 @@ def test_soccer_passive_guard_writes_structured_debug_events():
     assert "_showExternalUserVoiceBubble(output)" in external_route_input_block
     assert "const playerBubbleEl = document.getElementById('player-speech-bubble')" in script
     assert "positionSpeechBubble(playerBubbleEl, playerEl" in script
-    assert "_get_game_route_recognition_llm_info(lanlan_name)" in passive_guard_ai_block
+    assert "_get_game_route_recognition_llm_info(character_name)" in passive_guard_ai_block
     assert "_get_game_route_recognition_llm_info," in router_source
     assert "rest_streak_below_stage" in script
     assert "ordinary_candidate_below_stage" in script

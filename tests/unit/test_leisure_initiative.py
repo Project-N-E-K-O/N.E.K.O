@@ -77,7 +77,7 @@ async def test_empty_feed_and_context_do_not_claim_a_leisure_opening(clock, monk
         monkeypatch.setattr(sources, "fetch_neko_community_feed", AsyncMock(return_value={
             "success": True, "posts": [],
         }))
-        _, community = await sources._fetch_source("community", command=command, lanlan_name="Yui", log=None)
+        _, community = await sources._fetch_source("community", command=command, character_name="Yui", log=None)
         assert community and community["links"] == []
         legacy = decisions._select_weighted_sources(
             "Yui", ["community"], {"community": community}, has_reminiscence=False,
@@ -96,7 +96,7 @@ async def test_empty_feed_and_context_do_not_claim_a_leisure_opening(clock, monk
             assert empty.value.reason == contracts.PROACTIVE_REASON_PASS_SOURCE_EMPTY
 
         clock[0] = 15
-        _, deferred = await sources._fetch_source(placeholder, command=command, lanlan_name="Yui", log=None)
+        _, deferred = await sources._fetch_source(placeholder, command=command, character_name="Yui", log=None)
         selection = decisions._select_weighted_sources(
             "Yui", [placeholder], {placeholder: deferred}, has_reminiscence=False,
             opening=Opportunity.capture(desk.owner.manager),
