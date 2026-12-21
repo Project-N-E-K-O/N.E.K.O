@@ -1067,21 +1067,22 @@ async def _reconcile_unknown_register(
                 # A role can keep its original registration through several
                 # unacknowledged refreshes. Keep only IDs and timeouts until
                 # the affected definitions are replaced or unregistered.
-                scopes = old.get("scopes", {None: old})
-                affected = scopes.values() if role is None else [_registration(old, role)]
+                # Snapshot the effective definition before replacing it. A
+                # scoped refresh can shadow a global entry, but never a peer.
+                affected = old.get("scopes", {None: old}) if role is None else {role: _registration(old, role)}
                 timeouts = {}
-                for entry in affected:
+                for entry in affected.values():
                     if entry:
                         timeouts.update(entry.get("unsettled_timeouts", {}))
                         if entry.get("registration_id"):
                             timeouts[entry["registration_id"]] = entry["timeout_seconds"]
                 record["unsettled_timeouts"] = timeouts
-                if role is None and live_binding:
+                if live_binding:
                     # Live identity still reaches back at most one generation.
                     fields = ("registration_id", "timeout_seconds", "live_handler_id", "live_host", "startup_channel")
                     record["previous"] = {
                         key: {k: entry[k] for k in fields if k in entry} if entry else None
-                        for key, entry in scopes.items()
+                        for key, entry in affected.items()
                     }
             _track_registration(plugin_id, name, role, record)
     return False

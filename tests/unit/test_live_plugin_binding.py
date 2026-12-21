@@ -590,3 +590,49 @@ async def test_cancelled_registration_cannot_arrive_after_withdrawal(monkeypatch
             assert not result.is_error
             assert host.trigger.await_args.args[1]["_ctx"]["_live_handler_id"] == "handler-final"
             assert host.trigger.await_args.args[2] == 60
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("global_first", [False, True])
+async def test_live_rejected_role_refresh_with_lost_reply(monkeypatch, global_first):
+    managers = {role: _Session(role) for role in ("A", "B")}
+    async with _services(monkeypatch, managers) as host:
+        async def register(role, number, seconds):
+            await registry.register_remote_tool(
+                plugin_id="demo", name="save", description="test", parameters={}, role=role,
+                registration_id=number, live_handler_id="handler-" + number, timeout_seconds=seconds,
+            )
+
+        await register(None if global_first else "B", "first", 90)
+        await register("A", "peer", 20)
+        original = registry._post_register
+
+        async def lose_rejection(*args, **kwargs):
+            with pytest.raises(registry.RemoteToolError, match="rejected"):
+                await original(*args, **kwargs)
+            raise registry.RemoteToolError("lost rejection", code="timeout")
+
+        managers["B"].session.supports_live_plugin_proposals = False
+        with monkeypatch.context() as patch:
+            patch.setattr(registry, "_post_register", lose_rejection)
+            patch.setattr(registry, "_remove_registration", AsyncMock(return_value=False))
+            with pytest.raises(registry.RemoteToolError, match="lost rejection"):
+                await register("B", "unconfirmed", 40)
+        managers["B"].session.supports_live_plugin_proposals = True
+
+        for role, number, seconds in (("A", "peer", 20), ("B", "first", 90)):
+            rebuilt = _Session(role)
+            assert tool_router.replay_remote_tools(rebuilt, role) == ["save"]
+            host.trigger.reset_mock()
+            result = await rebuilt.tool_registry.execute(ToolCall(
+                name="save", arguments={}, call_id=role,
+                provider_meta={"live_confirmation": ("host-A", number), "live_role": role},
+            ))
+            assert not result.is_error, result.error_message
+            host.trigger.assert_awaited_once()
+            assert host.trigger.await_args.args[1]["_ctx"]["_live_handler_id"] == "handler-" + number
+            assert host.trigger.await_args.args[2] == seconds
+        assert registry.confirmed_tool_binding("demo", "save", "B", "peer", host) is None
+        assert registry.confirmed_tool_binding("demo", "save", "B", "first", object()) is None
+        await register("B", "final", 30)
+        assert registry.confirmed_tool_binding("demo", "save", "B", "first", host) is None
