@@ -1157,7 +1157,11 @@ async def test_manual_photo_delays_only_its_text_without_holding_the_socket(
     (kind, when)
     for kind in ("user_image", "avatar_drop_image", "screen", "camera")
     for when in ("validation", "staged", "staged_before_new_photo")
-] + [("screen", "scheduled"), ("camera", "scheduled")])
+] + [("screen", "scheduled"), ("camera", "scheduled")] + [
+    (kind, when)
+    for kind in ("user_image", "avatar_drop_image")
+    for when in ("queued", "queue_drained")
+])
 async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, swap_at):
     from unittest.mock import Mock
 
@@ -1183,7 +1187,9 @@ async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, 
         await release.wait()
 
     async def validate(data):
-        if swap_at != "scheduled":
+        # Only the first upload is slow. A fresh submission on the new
+        # session must be able to finish before we release the old upload.
+        if swap_at != "scheduled" and not validations:
             await pause()
         return data
 
@@ -1211,15 +1217,25 @@ async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, 
 
     try:
         await _until(lambda: manager.websocket is socket)
-        # Send only this photo, without an earlier upload to delay its caption.
+        queued = swap_at in ("queued", "queue_drained")
+        if queued:
+            # The first photo delays A before A's own validation can bind a client.
+            socket.push({
+                "action": "stream_data", "input_type": "screen", "input_kind": "image_only",
+                "request_id": "standalone", "data": _png_b64(12, 12),
+            })
+            await _until(lambda: bool(validations))
         send(input_type, "A", _png_b64(16, 16))
-        await _until(lambda: bool(validations))
+        if queued:
+            await _until(lambda: len(manager._pending_visual_uploads) == 2)
+        else:
+            await _until(lambda: bool(validations))
         if swap_at in ("staged", "staged_before_new_photo"):
             release.set()
             await _until(lambda: old._pending_images and not getattr(manager, "_pending_visual_uploads", None))
 
         manager.session = new
-        if input_type in {"screen", "camera"}:
+        if input_type in {"screen", "camera"} or swap_at == "queue_drained":
             # Even a finished upload must retain its submitting client until the caption arrives.
             release.set()
             await _until(validations[0].done)
@@ -1230,19 +1246,25 @@ async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, 
             send("user_image", "B", fresh)
             await _until(lambda: bool(new._pending_images))
         send("text", "A", "old caption")
-        release.set()
+        if swap_at != "queued":
+            release.set()
         await _until(lambda: notices() or new.requests)
         assert not old.requests and not new.requests
         assert notices() == [("turn abandoned", "A")]
         assert not old._pending_images and not getattr(old, "_request_staged_images", None)
+        # A new submission can reuse the old wire ID even before the old queue drains.
+        fresh_id = "A" if queued else "B"
         if swap_at == "staged_before_new_photo":
             assert new._pending_images == [fresh]
         else:
             assert not new._pending_images
-            send(input_type, "B", fresh)
-        send("text", "B", "fresh caption")
-        await _until(lambda: ("turn end", "B") in notices())
-        assert notices() == [("turn abandoned", "A"), ("turn end", "B")]
+            send(input_type, fresh_id, fresh)
+        send("text", fresh_id, "fresh caption")
+        await _until(lambda: ("turn end", fresh_id) in notices())
+        if queued:
+            release.set()
+            await _until(lambda: not manager._pending_visual_uploads)
+        assert notices() == [("turn abandoned", "A"), ("turn end", fresh_id)]
         assert len(new.requests) == 1
         assert [_decode(image).width for image in _attached_b64(new.requests)] == [24]
         assert [p["text"] for p in new.requests[0][-1].content if p["type"] == "text"] == ["fresh caption"]

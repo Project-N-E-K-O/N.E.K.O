@@ -727,9 +727,10 @@ class StreamingMixin:
             request = message[AttachmentRequest] = waiting.setdefault(key, AttachmentRequest())
             if (
                 request.client is None and getattr(self, "session_ready", False)
-                and self.should_order_visual_attachment(message)
+                and self._live_share_frame_targets_text_session()
             ):
-                # Manual screenshots may be superseded before their task even starts.
+                # Pasted and dropped images can also queue behind a standalone
+                # photo. Bind before the caption can reach a different session.
                 request.bind(SessionIdentity.capture(self), scheduled=True)
             if len(waiting) > _MAX_UNCAPTIONED_REQUESTS:
                 oldest = next(iter(waiting))
