@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 from collections import deque
+from dataclasses import dataclass
 from contextlib import AsyncExitStack, suppress
 import time
 
@@ -24,6 +25,17 @@ _PCM_PER_SECOND = 48000  # 24 kHz mono PCM16 output
 _MAX_QUEUED = 30 * _PCM_PER_SECOND
 _MAX_UNSENT_RECEIPTS = 8
 _MAX_RECEIPT_BYTES = 16 * 1024
+
+
+@dataclass(frozen=True)
+class _UnsentReceipt:
+    leg: asyncio.Event
+    interaction: str
+    owner: object
+    name: str
+    arguments: str
+    payload: str
+    temporary: bool
 
 
 def _client(api_key):
@@ -286,14 +298,17 @@ class DuplexConnection:
             return
         if call_id in self.calls:
             pending = self._unsent.get(call_id)
-            if pending is not None and pending[0] is not self._leg_ending:
-                # The repeated event is the only retry signal. Claim before
-                # scheduling: a second request (or failed retry) cannot replay.
+            if pending is None or pending.leg is self._leg_ending or name != pending.name:
+                return
+            args = getattr(event, "arguments", None)
+            try:
+                requested = json.dumps({} if args is None else args, sort_keys=True, allow_nan=False)
+            except (TypeError, ValueError, RecursionError):
+                return
+            # A different request sharing the ID cannot consume a valid retry.
+            if requested == pending.arguments:
                 del self._unsent[call_id]
-                self.client._create_tool_task(
-                    self._resend_receipt(pending, name, getattr(event, "arguments", None)),
-                    call_ids=(call_id,),
-                )
+                self.client._create_tool_task(self._resend_receipt(pending), call_ids=(call_id,))
             return
         self.calls.add(call_id)
         owner = self.client._capture_tool_task_owner(self)
@@ -308,19 +323,14 @@ class DuplexConnection:
             for t in self.client._tool_definitions
         )
 
-    async def _resend_receipt(self, pending, name, args):
-        _, owner, interaction, encoded = pending
-        original, receipt = json.loads(encoded)
-        # JSON distinguishes e.g. true from 1, unlike Python equality.
-        if name != receipt["name"] or json.dumps({} if args is None else args, sort_keys=True) != original:
-            return
+    async def _resend_receipt(self, pending: _UnsentReceipt):
         async with self.send_lock:
-            if (not await self._writable() or interaction != self.id or self.tools_paused
-                    or self.dialogue.muted or not self._registered(name)
-                    or not self.client._tool_task_owner_is_current(owner)):
+            if (not await self._writable() or pending.interaction != self.id or self.tools_paused
+                    or (self.dialogue.muted and pending.temporary) or not self._registered(pending.name)
+                    or not self.client._tool_task_owner_is_current(pending.owner)):
                 return
-            await self.socket.send(receipt)
-            if self.current() and not self.dialogue.muted and self.client._tool_task_owner_is_current(owner):
+            await self.socket.send(json.loads(pending.payload))
+            if self.current() and not self.dialogue.muted and self.client._tool_task_owner_is_current(pending.owner):
                 self.client._note_live_result_sent()
 
     async def _answer_tool(self, owner, call_id, name, args):
@@ -373,16 +383,19 @@ class DuplexConnection:
                 await self.socket.send(receipt)
             except Exception:
                 if (reply is not None and not never_ran and valid() and not self.tools_paused
-                        and not self.dialogue.muted and self._registered(name)):
+                        and self._registered(name)):
                     # Freeze exactly the wire payload while still holding the
                     # old leg. Never replay across interactions or new turns.
                     with suppress(TypeError, ValueError, RecursionError):
                         original = json.dumps(args, sort_keys=True, allow_nan=False)
-                        encoded = json.dumps([original, receipt], ensure_ascii=False, allow_nan=False)
-                        if len(encoded.encode("utf-8")) <= _MAX_RECEIPT_BYTES:
+                        encoded = json.dumps(receipt, ensure_ascii=False, allow_nan=False)
+                        if len(original) + len(encoded.encode("utf-8")) <= _MAX_RECEIPT_BYTES:
                             if len(self._unsent) >= _MAX_UNSENT_RECEIPTS:
                                 self._unsent.pop(next(iter(self._unsent)))
-                            self._unsent[call_id] = (self._leg_ending, owner, self.id, encoded)
+                            self._unsent[call_id] = _UnsentReceipt(
+                                self._leg_ending, self.id, owner, name, original, encoded,
+                                reply.expires_with_reply or reply.screen_evidence,
+                            )
                 raise
             if valid() and not self.dialogue.muted:
                 self.client._note_live_result_sent()
@@ -553,8 +566,8 @@ class DuplexConnection:
         self.gap_bytes = self.queued_bytes = 0
 
     def interrupt(self, *, pause_tools=True):
-        self._unsent.clear()
         if pause_tools:
+            self._unsent.clear()
             self.tools_paused = True
             self.client.note_user_turn_started()
         else:

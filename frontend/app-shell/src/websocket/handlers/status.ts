@@ -946,8 +946,8 @@ export function createStatusHandlers(
                                 } catch (error) {
                                     // The recorder is already committed. A failed screen restart
                                     // cannot unwind the other window's continuing voice session.
-                                    if (restartMustStandDown()) return;
-                                    if (!duplexHandoff || !S.isRecording) throw error;
+                                    if (restartMustStandDown() || (duplexHandoff && !S.isRecording)) return;
+                                    if (!duplexHandoff) throw error;
                                     shareFailed = true;
                                 }
                             }
@@ -959,7 +959,9 @@ export function createStatusHandlers(
                             // throws, so without this the restart lights the
                             // floating controls and reports "restart complete" over
                             // the text session (codex P2).
-                            if (restartMustStandDown()) return;
+                            // The server can end the session while the share picker is open.
+                            // Its cancellation resolves normally without changing the claim.
+                            if (restartMustStandDown() || (duplexHandoff && !S.isRecording)) return;
 
                             if (window.live2dManager && window.live2dManager._floatingButtons) {
                                 if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(true);

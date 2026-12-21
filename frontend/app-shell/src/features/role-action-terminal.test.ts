@@ -60,6 +60,20 @@ describe('desktop role confirmation routing', () => {
     return { control, state };
   }
 
+  it('keeps all tool parameters in a keyboard-scrollable confirmation', () => {
+    terminal();
+    initAsk();
+    asks = (window as unknown as AskWindow).NekoPowerAsk;
+    const question = JSON.stringify({ task: '海'.repeat(1600) + '-END' });
+    const box = asks.render({
+      taskId, question: { ...card.question, category: 'tool_arguments', question },
+    });
+    const line = box.querySelector<HTMLElement>('.task-ask-line')!;
+    expect(line.textContent).toBe(question);
+    expect(line.tabIndex).toBe(0);
+    expect(line.style.overflowY).toBe('auto');
+  });
+
   it('resyncs a partial first read once and keeps scope out of ordinary page identity and history', async () => {
     const { control } = terminal();
     initAsk();

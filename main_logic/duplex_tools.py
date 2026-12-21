@@ -19,7 +19,7 @@ def _direct(host, tool, args):
     if host._only_looks_up(tool.name) or tool.name == ENABLE_NEKOPOWER_TOOL_NAME:
         return True
     if tool.name == host._self_settings_tool_name():
-        return args.get("action") in ("list", "get")
+        return str(args.get("action") or "").strip().lower() in ("list", "get")
     if tool.name == TOOLKIT_TOOL_NAME:
         from main_logic.toolkit.registry import clean_arguments, resolve_call
 

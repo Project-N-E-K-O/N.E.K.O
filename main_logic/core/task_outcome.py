@@ -170,6 +170,7 @@ class TaskOutcomeCoordinator:
         self.generation: int = 0
         # Compact, confirmed card notices only, never the callback or its media.
         self.duplex_cards: dict[str, dict] = {}
+        self._card_sequence = 0
         self.tracked_callbacks: dict[str, dict[str, Any]] = {}
         self.pending_commits: dict[str, dict[str, Any]] = {}
         self.flushing_pending: bool = False
@@ -339,8 +340,10 @@ class TaskOutcomeCoordinator:
         if cb.get("_task_outcome_committed"):
             return
         delivery_id = str(cb.get("_callback_delivery_id") or "").strip()
-        if cb.get("task_id"):
-            self.duplex_cards.pop(str(cb["task_id"]), None)
+        # Tracking alone is not delivery. Keep a stable order across retries.
+        if self.tracked_callbacks.get(delivery_id) is not cb:
+            self._card_sequence += 1
+            cb["_card_order"] = self._card_sequence
         cb.setdefault("_task_outcome_generation", self.get_generation())
         self.tracked_callbacks[delivery_id] = cb
         while len(self.tracked_callbacks) > _MAX_TRACKED_CALLBACKS:
@@ -348,19 +351,27 @@ class TaskOutcomeCoordinator:
             self.tracked_callbacks.pop(oldest_key, None)
 
     def _remember_duplex_card(self, cb):
-        role = cb.get("_duplex_card_role")
-        if not role or cb.get("_task_outcome_superseded"):
-            return
         from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY, DELIVERY_RETRACTED_KEY
 
-        summary = cb.get("summary")
-        if cb.get(DELIVERY_RETRACTED_KEY) or not isinstance(summary, str) or not summary.strip():
+        if cb.get("_duplex_card_replaced") or cb.get("_task_outcome_superseded") or cb.get(DELIVERY_RETRACTED_KEY):
             return
         key = str(cb.get("task_id") or cb["_callback_delivery_id"])
-        if any(self.is_same_commission_card_replacement(cb, newer) and newer is not cb
-               for newer in self.tracked_callbacks.values()):
-            return
+        order = cb.get("_card_order", 0)
+        # A newer *committed* card retires older summary candidates. Mark
+        # in-flight and reconnect entries too, so a late delivery cannot
+        # restore an old status even after the new summary has been read.
+        if cb.get("task_id"):
+            from itertools import chain
+
+            for previous in chain(self.tracked_callbacks.values(), (e.get("cb") for e in self.pending_commits.values())):
+                if (previous and previous.get("_card_order", 0) < order
+                        and self.is_same_commission_card_replacement(previous, cb)):
+                    previous["_duplex_card_replaced"] = True
         self.duplex_cards.pop(key, None)
+        role = cb.get("_duplex_card_role")
+        summary = cb.get("summary")
+        if not role or not isinstance(summary, str) or not summary.strip():
+            return
         self.duplex_cards[key] = {
             "role": role, "status": str(cb.get("status") or "")[:32],
             "summary": summary.strip() if len(summary) <= 1024 else "",

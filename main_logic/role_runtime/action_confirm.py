@@ -15,6 +15,9 @@ from .actions import capture
 
 _PREFIX = "role-action:"
 CARD_SECONDS = 60.0
+# Local rendering limits, including the source, tool name and complete JSON.
+# Never show a prefix and execute a longer operation.
+_TOOL_QUESTION_CHARS = 4096
 
 
 def is_task_id(value: object) -> bool:
@@ -60,7 +63,7 @@ class Controller:
 
 
 class _Question:
-    def __init__(self, owner, question, callback, current, controller):
+    def __init__(self, owner, question, callback, current, controller, tool_arguments):
         self.manager = manager = owner.manager
         self.ticket = capture(manager, "confirmation")
         self.name = manager.lanlan_name
@@ -70,6 +73,7 @@ class _Question:
         self.task_id = _PREFIX + uuid4().hex
         self.id = uuid4().hex
         self.question = question
+        self.tool_arguments = tool_arguments
         self.callback = callback
         self.current = current
         self.deadline = asyncio.get_running_loop().time() + CARD_SECONDS
@@ -99,6 +103,7 @@ class _Question:
             question=None if closed else {
                 "id": self.id, "kind": "confirmation", "title_key": "common.confirm",
                 "question": self.question,
+                **({"category": "tool_arguments"} if self.tool_arguments else {}),
             },
         )
 
@@ -142,6 +147,7 @@ def offer(
     owner, question: str, callback: Callable[[], Awaitable[bool]], *, current: Callable[[], bool],
     on_unavailable: Callable[[], Awaitable[None]] | None = None,
     controller: Controller | None = None,
+    tool_arguments: bool = False,
 ) -> bool:
     """Queue a localized question without waiting on the input path.
 
@@ -150,10 +156,11 @@ def offer(
     the execution receipt. True here means queued, never applied.
     """
     if (not owner.current() or not isinstance(question, str) or not question.strip()
-            or len(question) > 512 or getattr(owner.manager, "websocket", None) is None
+            or len(question) > (_TOOL_QUESTION_CHARS if tool_arguments else 512)
+            or getattr(owner.manager, "websocket", None) is None
             or getattr(owner.manager, "session", None) is None):
         return False
-    card = _Question(owner, question, callback, current, controller or Controller(owner.manager))
+    card = _Question(owner, question, callback, current, controller or Controller(owner.manager), tool_arguments)
     if card.ticket.owner is not owner or not card.same_target():
         return False
     inbox = owner.component("action_confirmation") or owner.attach("action_confirmation", _Inbox())
@@ -172,7 +179,7 @@ async def offer_and_wait(owner, question, callback, *, current, controller) -> N
     The caller owns its execution receipt. Closing the card does not imply
     consent: only answer() can invoke callback, including after a slow close.
     """
-    if not offer(owner, question, callback, current=current, controller=controller):
+    if not offer(owner, question, callback, current=current, controller=controller, tool_arguments=True):
         return
     card = owner.component("action_confirmation").pending
     try:

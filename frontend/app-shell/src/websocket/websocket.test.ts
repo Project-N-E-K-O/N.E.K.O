@@ -389,7 +389,7 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(JSON.parse(socket.sent.at(-1)!)).not.toHaveProperty('failed_start_request_id');
     });
 
-    it.each(['capture', 'screen', 'duplex-screen', 'duplex-denied', 'takeover'])('scopes microphone restart cleanup to the %s phase', async phase => {
+    it.each(['capture', 'screen', 'duplex-screen', 'duplex-denied', 'duplex-ended', 'duplex-ended-error', 'takeover'])('scopes microphone restart cleanup to the %s phase', async phase => {
         const takeover = phase === 'takeover';
         const { host, state, activate, timeouts } = renderer(pathname);
         const mic = Object.assign(state, { isRecording: true, screenCaptureStream: null as object | null });
@@ -397,8 +397,14 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         const stopped = vi.fn();
         const toast = vi.fn();
         const keepMic = phase === 'duplex-screen' || phase === 'duplex-denied';
+        const ended = phase === 'duplex-ended' || phase === 'duplex-ended-error';
         const startScreenSharing = vi.fn(async () => {
             displaced = takeover;
+            if (ended) {
+                toast.mockClear();
+                mic.isRecording = false;
+                if (phase === 'duplex-ended') return;
+            }
             if (phase === 'duplex-denied') return;
             throw new Error('screen failed');
         });
@@ -412,7 +418,7 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
             sessionStartRequestId: () => 'restart-id',
             showStatusToast: toast,
             claimSessionStart: (_mode: string, resolve: (mode: string, handoff: boolean) => void) => {
-                resolve('audio', keepMic || takeover);
+                resolve('audio', keepMic || ended || takeover);
                 return resolve;
             },
             releaseSessionStart: vi.fn(),
@@ -448,8 +454,9 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(mic.isRecording).toBe(takeover || keepMic);
         if (keepMic) expect(toast).toHaveBeenCalledWith('errors.GEMINI_DUPLEX_SCREEN_RESUME_FAILED', 5000);
         const ends = socket.sent.map(frame => JSON.parse(frame)).filter(msg => msg.action === 'end_session');
-        expect(ends).toHaveLength(takeover || keepMic ? 0 : 1);
-        if (!takeover && !keepMic) {
+        if (ended) expect(toast).not.toHaveBeenCalled();
+        expect(ends).toHaveLength(takeover || keepMic || ended ? 0 : 1);
+        if (!takeover && !keepMic && !ended) {
             expect(ends[0].failed_start_request_id).toBe('restart-id');
             expect(ends[0].capture_failed).toBe(phase === 'capture' ? true : undefined);
         }

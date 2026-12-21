@@ -222,6 +222,8 @@ class TurnContext:
         try:
             before, after, room = self._advice_layout()
             if not room:
+                if self.read_card is not None:
+                    self.read_card(0)  # This request used the one opportunity, even with a full recall.
                 return self.ephemeral
             advice = ""
             if read is not None:

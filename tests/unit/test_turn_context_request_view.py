@@ -436,3 +436,31 @@ async def test_disable_between_tool_rounds_applies_before_the_follow_up(provider
     first, second = [[text for _, text, _ in _view(req, provider)] for req in client.requests]
     assert _KNOWLEDGE in first and _KNOWLEDGE not in second
     assert _TURN in second and client.resident_turn_context_ids() == []
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("previous_dispatch", [False, True])
+async def test_duplex_card_alone_reaches_stream_text_once(provider, previous_dispatch):
+    """Neither an advice provider nor the NekoPower reminder is required."""
+    from types import SimpleNamespace
+    from main_logic.turn_context import prepare_duplex_cards, with_task_note
+
+    client = _client(provider, handler=_handler())
+    client.script = [_text_step(provider, "收到"), _text_step(provider, "好")]
+    client.offers_tool = lambda name: previous_dispatch
+    client.last_task_was_her_call = lambda name: previous_dispatch
+    cards = {"one": {"role": ("Lan", "uid"), "status": "completed", "summary": "BLUE-CARD-135"}}
+    owner = SimpleNamespace(
+        session=client, lanlan_name="Lan", _window_initial_uid="uid", user_language="en",
+        _task_outcome=SimpleNamespace(duplex_cards=cards), _user_turn_serial=1,
+        tool_registry=SimpleNamespace(get=lambda name: SimpleNamespace(metadata={"source": "builtin"})),
+    )
+    card_reader = await prepare_duplex_cards(owner, client)
+    context = with_task_note(owner, None, client, "上次的任务", card_reader=card_reader)
+    assert context.read_advice is None and not context.task_note
+    await client.stream_text("上次的任务", turn_context=context)
+    await client.stream_text("接着说")
+    first, second = (_view(request, provider) for request in client.requests)
+    assert sum("BLUE-CARD-135" in content for _, content, _ in first) == 1
+    assert not cards and not any("BLUE-CARD-135" in content for _, content, _ in second)
+    assert "BLUE-CARD-135" not in _saved(client)
