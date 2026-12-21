@@ -1607,6 +1607,9 @@ async def _cache_keyed(
             record = await idempotency.read_key(character_name, key)
         except (idempotency.IdempotencyStateError, OSError):
             return _keyed_unconfirmed("idempotency state unreadable; retry later")
+        denial = _owner_dm_memo_denial(key, owner_dm_account_id)
+        if denial is not None:
+            return denial
         if record is not None and record.get("kind") != "cache":
             # Key records are shared with keyed /scoped_history: same-name keys from other endpoints cannot prove this endpoint wrote.
             return JSONResponse({"status": "error", "message": "idempotency_key belongs to another endpoint"},
@@ -1627,10 +1630,10 @@ async def _cache_keyed(
                 # write neither store again (cloud restore rolling back time_indexed.db must not refill restored-away diary index rows).
                 # Perform no bookkeeping writes first either: return duplicate truthfully even when cloud-maintenance blocks writes.
                 outcome = await runtime.recent_history_manager.keyed_state(character_name, key)
+                denial = _owner_dm_memo_denial(key, owner_dm_account_id)
+                if denial is not None:
+                    return denial
                 if outcome == "absent":
-                    denial = _owner_dm_memo_denial(key, owner_dm_account_id)
-                    if denial is not None:
-                        return denial
                     await idempotency.update_key(
                         character_name, key,
                         idempotency.transition(idempotency.KEY_STATE_PENDING, content_hash=content_hash,
@@ -1646,6 +1649,13 @@ async def _cache_keyed(
                         )
                     denial = _owner_dm_memo_denial(key, owner_dm_account_id)
                     if denial is not None:
+                        if not had_row:
+                            # Undo only this attempt's index insert, under the
+                            # same key/settle locks. Preserve pending for retry;
+                            # cleanup failure must return unconfirmed, not 403.
+                            await runtime.time_manager.adelete_conversation_strict(
+                                session_id, character_name,
+                            )
                         return denial
                     outcome = await runtime.recent_history_manager.append_keyed(input_history, character_name, key)
                     if outcome == "written" and key.startswith("visit-debrief:"):

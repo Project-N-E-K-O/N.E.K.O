@@ -72,6 +72,9 @@ class FakeTimeIndex:
         self.stores += 1
         self.rows.setdefault(session_id, []).extend(messages)
 
+    async def adelete_conversation_strict(self, session_id, name):
+        self.rows.pop(session_id, None)
+
 
 class _FakeConfig:
     def __init__(self, path):
@@ -1178,3 +1181,135 @@ async def test_owner_memo_checks_authorization_after_awaited_preparation(env, mo
     assert env.tsdb.stores == 0
     assert _recent_entries(env) == []
     env.spawn.assert_not_awaited()
+
+
+@pytest.mark.parametrize("evidence", ["done", "present", "retired"])
+async def test_owner_memo_rechecks_before_duplicate_bookkeeping(env, monkeypatch, evidence):
+    from app.memory_server import idempotency
+
+    request = _diary_request(key="owner-dm-memo:duplicate-check")
+    request.owner_dm_account_id = "qq:owner"
+    await _set_pending(env, request.idempotency_key, request)
+    if evidence == "done":
+        await idempotency.update_key(NAME, request.idempotency_key,
+                                     idempotency.transition(idempotency.KEY_STATE_DONE))
+    before = await _key_record(request.idempotency_key)
+    profile = {"is_owner": True}
+    monkeypatch.setattr(trust_store, "trust_snapshot", lambda: SimpleNamespace(
+        loaded=True, profile=lambda _: profile))
+    read_key = idempotency.read_key
+    async def read_then_deny(*args):
+        record = await read_key(*args)
+        profile["is_owner"] = False
+        return record
+    async def state_then_deny(*args):
+        profile["is_owner"] = False
+        return evidence
+    if evidence == "done":
+        monkeypatch.setattr(idempotency, "read_key", read_then_deny)
+    else:
+        monkeypatch.setattr(env.recent, "keyed_state", state_then_deny)
+    update = AsyncMock(wraps=idempotency.update_key)
+    monkeypatch.setattr(idempotency, "update_key", update)
+    status, body = await _cache(env, request)
+    assert status == 403 and body["reason"] == "not_verified_owner"
+    update.assert_not_awaited()
+    assert await read_key(NAME, request.idempotency_key) == before
+    assert env.tsdb.stores == 0 and _recent_entries(env) == []
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_owner_memo_rolls_back_new_index_before_denial(env, monkeypatch, cleanup_fails):
+    request = _diary_request(key="owner-dm-memo:index-cleanup")
+    request.owner_dm_account_id = "qq:owner"
+    session = env.routes._keyed_cache_session_id(request.idempotency_key)
+    env.tsdb.rows["other-batch"] = [AIMessage(content="keep this")]
+    profile = {"is_owner": True}
+    monkeypatch.setattr(trust_store, "trust_snapshot", lambda: SimpleNamespace(
+        loaded=True, profile=lambda _: profile))
+    store = env.tsdb.astore_conversation_strict
+    async def store_then_deny(*args):
+        await store(*args)
+        profile["is_owner"] = False
+    monkeypatch.setattr(env.tsdb, "astore_conversation_strict", store_then_deny)
+    delete = AsyncMock(wraps=env.tsdb.adelete_conversation_strict)
+    if cleanup_fails:
+        delete.side_effect = RuntimeError("cleanup unavailable")
+    monkeypatch.setattr(env.tsdb, "adelete_conversation_strict", delete)
+    status, _ = await _cache(env, request)
+    assert status == (503 if cleanup_fails else 403)
+    delete.assert_awaited_once_with(session, NAME)
+    assert (session in env.tsdb.rows) is cleanup_fails
+    assert "other-batch" in env.tsdb.rows
+    assert _recent_entries(env) == []
+    assert (await _key_record(request.idempotency_key))["state"] == "pending"
+    env.spawn.assert_not_awaited()
+    # The key is retryable rather than cancelled; a fresh authorized retry
+    # completes both stores once, whether cleanup succeeded or was unconfirmed.
+    profile["is_owner"] = True
+    monkeypatch.setattr(env.tsdb, "astore_conversation_strict", store)
+    status, body = await _cache(env, request)
+    assert status == 200 and body["count"] == 1
+    assert len(env.tsdb.rows[session]) == 1 and len(_recent_entries(env)) == 1
+    assert (await _key_record(request.idempotency_key))["state"] == "done"
+    assert (await _cache(env, request))[1]["duplicate"] is True
+
+
+async def test_owner_memo_denial_preserves_preexisting_index(env, monkeypatch):
+    request = _diary_request(key="owner-dm-memo:prior-index")
+    request.owner_dm_account_id = "qq:owner"
+    session = env.routes._keyed_cache_session_id(request.idempotency_key)
+    prior = [AIMessage(content="previous attempt")]
+    env.tsdb.rows[session] = prior
+    profile = {"is_owner": True}
+    monkeypatch.setattr(trust_store, "trust_snapshot", lambda: SimpleNamespace(
+        loaded=True, profile=lambda _: profile))
+    async def lookup_then_deny(*args):
+        profile["is_owner"] = False
+        return True
+    monkeypatch.setattr(env.tsdb, "ahas_conversation", lookup_then_deny)
+    delete = AsyncMock(wraps=env.tsdb.adelete_conversation_strict)
+    monkeypatch.setattr(env.tsdb, "adelete_conversation_strict", delete)
+    assert (await _cache(env, request))[0] == 403
+    delete.assert_not_awaited()
+    assert env.tsdb.rows[session] is prior
+    assert env.tsdb.stores == 0 and _recent_entries(env) == []
+
+
+async def test_time_index_strict_batch_cleanup_is_scoped_and_retryable(tmp_path, monkeypatch):
+    import threading
+    from sqlalchemy import create_engine, text
+    from config import TIME_ORIGINAL_TABLE_NAME
+    from memory.timeindex import TimeIndexedMemory, TimeIndexUnavailableError
+
+    db = tmp_path / "cleanup.db"
+    engine = create_engine(f"sqlite:///{db.as_posix()}")
+    with engine.begin() as conn:
+        conn.execute(text(f"CREATE TABLE {TIME_ORIGINAL_TABLE_NAME} "
+                          "(id INTEGER PRIMARY KEY, session_id TEXT, message TEXT, timestamp DATETIME)"))
+    tim = object.__new__(TimeIndexedMemory)
+    tim.engines, tim.db_paths = {NAME: engine}, {NAME: str(db)}
+    tim._engine_locks, tim._lock = {}, threading.RLock()
+    monkeypatch.setattr(tim, "_assert_timeindex_writable", lambda *_: None)
+    ensure = MagicMock(return_value=True)
+    monkeypatch.setattr(tim, "_ensure_engine_exists", ensure)
+    try:
+        await tim.astore_conversation_strict("new-batch", [AIMessage(content="new")], NAME)
+        await tim.astore_conversation_strict("other-batch", [AIMessage(content="keep")], NAME)
+        await tim.adelete_conversation_strict("new-batch", NAME)
+        await tim.adelete_conversation_strict("new-batch", NAME)
+        assert not await tim.ahas_conversation("new-batch", NAME)
+        assert await tim.ahas_conversation("other-batch", NAME)
+        ensure.assert_any_call(NAME, strict=True)
+        # Failure is not disguised as a successful rollback.
+        with engine.begin() as conn:
+            conn.execute(text(f"CREATE TRIGGER prevent_cleanup BEFORE DELETE ON {TIME_ORIGINAL_TABLE_NAME} "
+                              "BEGIN SELECT RAISE(ABORT, 'cleanup blocked'); END;"))
+        with pytest.raises(Exception, match="cleanup blocked"):
+            await tim.adelete_conversation_strict("other-batch", NAME)
+        assert await tim.ahas_conversation("other-batch", NAME)
+        ensure.return_value = False
+        with pytest.raises(TimeIndexUnavailableError):
+            await tim.adelete_conversation_strict("other-batch", NAME)
+    finally:
+        engine.dispose()

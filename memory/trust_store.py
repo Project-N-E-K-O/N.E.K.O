@@ -102,6 +102,7 @@ import json
 import os
 import re
 import threading
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Sequence
@@ -373,7 +374,9 @@ class _Draft:
         entity = self.entity(entity_id) or self.create_entity(
             entity_id, now=stamp,
         )
-        record = normalize_account_record(account_id, {"bound_at": stamp})
+        record = normalize_account_record(account_id, {
+            "bound_at": stamp, "incarnation": uuid.uuid4().hex,
+        })
         entity["accounts"][account_id] = record
         entity["updated_at"] = stamp
         self.pool["account_index"][account_id] = entity_id
@@ -501,6 +504,12 @@ def _normalize_pool(data: Any) -> dict[str, Any]:
             if not entity_id:
                 continue
             record = normalize_entity_record(entity_id, raw_entity)
+            for account in record["accounts"].values():
+                # Upgrade legacy records in the loaded snapshot. The next pool
+                # mutation persists this token; a reload before then fails closed
+                # for any in-flight request rather than reusing an old identity.
+                if not account.get("incarnation"):
+                    account["incarnation"] = uuid.uuid4().hex
             pool["entities"][entity_id] = record
 
     # Rebuild the index, folding any account that a hand edit duplicated across
@@ -967,8 +976,10 @@ class TrustSnapshot:
             "is_owner": self.is_owner_account(normalized),
             "is_owner_dm": self.is_owner_dm_account(normalized),
             "entity_id": entity_id,
-            # Account generations survive re-linking into the same owner entity.
+            # Generation covers re-linking; incarnation also covers forgetting
+            # and recreating a record whose generation starts at zero again.
             "generation": record.get("generation", 0) if record else None,
+            "incarnation": record.get("incarnation") if record else None,
             "platform": account_platform(normalized),
             "barrier_pending": self.barrier_pending(
                 account_platform(normalized)
@@ -1751,7 +1762,7 @@ def _bind_locked(
     # tombstone for an entity that never held anything.
     _account_limit_guard(entity, account_platform(account_id), [account_id])
     entity["accounts"][account_id] = normalize_account_record(
-        account_id, {"bound_at": now, "bound_by": bound_by},
+        account_id, {"bound_at": now, "bound_by": bound_by, "incarnation": uuid.uuid4().hex},
     )
     if target == draft.resolve_entity(draft.pool.get("owner_entity_id")):
         entity["accounts"][account_id]["owner_scope"] = None

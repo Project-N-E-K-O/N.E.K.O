@@ -18,7 +18,7 @@ pytestmark = pytest.mark.unit
 
 def memory():
     return SimpleNamespace(profile=AsyncMock(return_value={
-        "loaded": True, "is_owner_dm": True, "entity_id": "owner", "generation": 0}),
+        "loaded": True, "is_owner_dm": True, "entity_id": "owner", "generation": 0, "incarnation": "account-record-1"}),
         context=AsyncMock(return_value="saved memory"), recall=AsyncMock(return_value="remembered"),
         cache=AsyncMock(return_value={"status": "cached"}))
 
@@ -588,6 +588,7 @@ async def test_history_caps_never_send_a_leading_orphan_answer(cap):
 @pytest.mark.parametrize("field,value", [
     ("loaded", False), ("generation", None), ("generation", True),
     ("generation", -1), ("generation", "0"), ("entity_id", None),
+    ("incarnation", None), ("incarnation", ""), ("incarnation", " "), ("incarnation", 1),
 ])
 async def test_dialogue_requires_complete_authorization_snapshot(field, value):
     mem = memory()
@@ -599,7 +600,9 @@ async def test_dialogue_requires_complete_authorization_snapshot(field, value):
     generate.assert_not_awaited()
 
 
-@pytest.mark.parametrize("field,value", [("generation", 1), ("entity_id", "new-owner")])
+@pytest.mark.parametrize("field,value", [
+    ("generation", 1), ("entity_id", "new-owner"), ("incarnation", "account-record-2"),
+])
 @pytest.mark.parametrize("boundary", ["context", "recall", "generation", "live_check"])
 async def test_dialogue_rejects_changed_authorization_snapshot(field, value, boundary):
     mem = memory()
@@ -647,6 +650,55 @@ async def test_profile_exposes_durable_account_generation(identity_pool):
     assert after["is_owner_dm"] is True
     assert after["entity_id"] == before["entity_id"]
     assert after["generation"] > before["generation"]
+    assert after["incarnation"] == before["incarnation"]
+    assert isinstance(after["incarnation"], str) and after["incarnation"]
     trust_store.reset_for_tests()
     await trust_store.aload_pool()
     assert trust_store.trust_snapshot().profile("example:owner")["generation"] == after["generation"]
+
+    assert trust_store.trust_snapshot().profile("example:owner")["incarnation"] == after["incarnation"]
+
+
+async def test_recreated_account_has_new_durable_incarnation(identity_pool):
+    await trust_store.aload_pool()
+    await declare_global_platform()
+    await trust_store.abind_dm_owner_account("another:anchor")
+    await trust_store.abind_dm_owner_account("example:owner")
+    before = trust_store.trust_snapshot().profile("example:owner")
+    await trust_store.aunbind_owner_account("example:owner")
+    detached = trust_store.trust_snapshot().profile("example:owner")
+    await trust_store.aforget_entity(detached["entity_id"])
+    await trust_store.abind_owner_account("example:owner", bound_by="user_ui")
+    after = trust_store.trust_snapshot().profile("example:owner")
+    assert after["is_owner_dm"] is True
+    assert after["entity_id"] == before["entity_id"]
+    assert after["generation"] == before["generation"] == 0
+    assert after["incarnation"] != before["incarnation"]
+    trust_store.reset_for_tests()
+    await trust_store.aload_pool()
+    restored = trust_store.trust_snapshot().profile("example:owner")
+    assert restored["incarnation"] == after["incarnation"]
+    mem = memory()
+    mem.profile.return_value = restored
+    assert await dialogue(mem, AsyncMock(return_value="reply")).reply(
+        OwnerRequest("cat", "example:owner", "hello")) == "reply"
+
+
+async def test_legacy_account_incarnation_backfill_is_preserved_on_write(identity_pool):
+    await trust_store.aload_pool()
+    await trust_store.abind_dm_owner_account("example:owner")
+    data = json.loads(identity_pool.read_text(encoding="utf-8"))
+    for entity in data["entities"].values():
+        for account in entity["accounts"].values():
+            account.pop("incarnation", None)
+    identity_pool.write_text(json.dumps(data), encoding="utf-8")
+    trust_store.reset_for_tests()
+    await trust_store.aload_pool()
+    before = trust_store.trust_snapshot().profile("example:owner")
+    assert before["incarnation"]
+    await trust_store.abind_dm_owner_account("another:anchor")
+    trust_store.reset_for_tests()
+    await trust_store.aload_pool()
+    after = trust_store.trust_snapshot().profile("example:owner")
+    assert after["incarnation"] == before["incarnation"]
+    assert after["is_owner_dm"] is True

@@ -202,7 +202,7 @@ async def test_dialogue_only_caches_successful_sanitized_reply(monkeypatch, text
     monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     memory = SimpleNamespace(
         profile=AsyncMock(return_value={"loaded": True, "is_owner_dm": True,
-            "entity_id": "owner", "generation": 0}), context=AsyncMock(return_value=""),
+            "entity_id": "owner", "generation": 0, "incarnation": "account-record-1"}), context=AsyncMock(return_value=""),
         recall=AsyncMock(), cache=AsyncMock(return_value={"status": "cached"}),
     )
     engine = OwnerDialogue(memory, persona=AsyncMock(return_value="persona"),
@@ -441,14 +441,15 @@ async def test_dialogue_cancel_during_construction_closes_late_client(monkeypatc
 
 
 @pytest.mark.parametrize("turn", [0, 1])
-async def test_dialogue_generation_checks_snapshot_after_budgeting(monkeypatch, turn):
+@pytest.mark.parametrize("replacement", [{"generation": 1}, {"incarnation": "account-record-2"}])
+async def test_dialogue_generation_checks_snapshot_after_budgeting(monkeypatch, turn, replacement):
     from services.owner_dialogue import OwnerAccessDenied, OwnerDialogue, OwnerRequest
 
     client = Client([[chunk(calls=[call()])], [chunk("answer")]])
     monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     memory = SimpleNamespace(
         profile=AsyncMock(return_value={"loaded": True, "is_owner_dm": True,
-            "entity_id": "owner", "generation": 0}),
+            "entity_id": "owner", "generation": 0, "incarnation": "account-record-1"}),
         context=AsyncMock(return_value="saved memory"),
         recall=AsyncMock(return_value="remembered"), cache=AsyncMock(),
     )
@@ -458,7 +459,7 @@ async def test_dialogue_generation_checks_snapshot_after_budgeting(monkeypatch, 
         nonlocal rounds
         result = budget(*args)
         if rounds == turn:
-            memory.profile.return_value = {**memory.profile.return_value, "generation": 1}
+            memory.profile.return_value = {**memory.profile.return_value, **replacement}
         rounds += 1
         return result
     monkeypatch.setattr(generation, "budget_dialogue_messages", budget_with_new_snapshot)

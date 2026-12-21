@@ -25,15 +25,17 @@ class OwnerDialogue:
         self.model = model
         self.generate = generate
 
-    async def authorize(self, account_id) -> tuple[str, int]:
+    async def authorize(self, account_id) -> tuple[str, str, int]:
         profile = await self.memory.profile(account_id)
         if not isinstance(profile, dict) or profile.get("is_owner_dm") is not True:
             raise OwnerAccessDenied("owner_not_authorized")
         entity_id, generation = profile.get("entity_id"), profile.get("generation")
+        incarnation = profile.get("incarnation")
         if (profile.get("loaded") is not True or not isinstance(entity_id, str)
-                or not entity_id or type(generation) is not int or generation < 0):
+                or not entity_id or type(generation) is not int or generation < 0
+                or not isinstance(incarnation, str) or not incarnation.strip()):
             raise OwnerAccessDenied("owner_authorization_unavailable")
-        return entity_id, generation
+        return entity_id, incarnation, generation
 
     async def reply(self, request: OwnerRequest, *, live_check=None) -> str:
         if not request.text.strip() or len(request.text) > limits.DIALOGUE_MAX_TEXT_CHARS:
