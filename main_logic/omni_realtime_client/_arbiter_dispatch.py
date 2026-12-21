@@ -457,6 +457,95 @@ class _ArbiterDispatchMixin:
                 if not waiter.future.done():
                     waiter.future.cancel()
 
+    def _release_response_reservation(self, queued: _QueuedResponse) -> None:
+        if self._detach_response_owner(queued):
+            if queued.terminal is not None and not queued.terminal.done():
+                queued.terminal.cancel()
+            self._release_lane_if_clear()
+
+    async def _stop_triggered_response(
+        self, queued: _QueuedResponse, refusal: Exception | None = None
+    ) -> None:
+        """A submitted trigger owns a reply, even if its batch never finished."""
+        if queued.item_driven:
+            queued.event_ids = frozenset(queued.submitted_item_event_ids)
+        started = queued.ticket.started
+        provider_error = started.exception() if started.done() and not started.cancelled() else None
+        if queued.server_vad_won_during_response_send:
+            # A bare cancel could now hit the user's automatic reply. Transfer
+            # a still-live announcement to the existing server-side gates.
+            if self.owns_live_response(queued.ticket):
+                if not started.done() and queued.item_driven and queued.submitted_item_event_ids:
+                    # Unlike an unconfirmed explicit create, this first
+                    # accepted item itself starts a reply. Its announcement
+                    # may arrive even after the VAD reply has finished.
+                    self._handoff_item_pending = True
+                    self.arm_server_vad_response_pending_timeout()
+                elif started.done() and not started.cancelled() and provider_error is None:
+                    if queued.response_id is None:
+                        self._remember_idless_server_response()
+                    else:
+                        self._remember_server_response_id(queued.response_id)
+            self._release_response_reservation(queued)
+            raise provider_error or refusal or RuntimeError(
+                "response dispatch interrupted by pending server VAD response"
+            )
+
+        error = provider_error or refusal or RuntimeError("response dispatch interrupted")
+        if self.owns_live_response(queued.ticket) and provider_error is None:
+            queued.interrupted = True
+            queued.interrupt_event.set()
+            # Let the producer resume receiving provider events while the
+            # original ticket still owns the cancellation and its deadline.
+            if not queued.ticket.sent.done():
+                queued.ticket.sent.set_exception(error)
+            await self._cancel_and_wait(queued)
+        raise error
+
+    async def _send_response_trigger(
+        self, queued: _QueuedResponse, event: dict
+    ) -> None:
+        """Reserve before the first item-driven write or explicit create."""
+        from . import _response_arbiter as _arbiter_facade
+
+        if queued.terminal is None:
+            queued.terminal = _arbiter_facade.asyncio.get_running_loop().create_future()
+            self._response_owner = queued
+            queued.response_send_started = True
+        if queued.item_driven:
+            # Registration must precede a synchronous provider echo.
+            queued.submitted_item_event_ids.append(str(event["event_id"]))
+        try:
+            await self._worker_send(queued, event)
+        except (_EventExpiredBeforeWrite, _RealtimeEventOwnerRetired) as exc:
+            if queued.item_driven:
+                queued.submitted_item_event_ids.pop()
+                queued.event_ids = frozenset(queued.submitted_item_event_ids)
+                if queued.submitted_item_event_ids:
+                    await self._stop_triggered_response(queued, exc)
+                queued.item_committed = False
+            # Only a definitive refusal of the trigger can undo the local
+            # origin counted when server VAD raced this write.
+            self._retire_unannounced_origin(queued)
+            queued.response_send_started = False
+            self._release_response_reservation(queued)
+            raise
+        except Exception:
+            if not queued.item_driven:
+                self._release_response_reservation(queued)
+            raise
+
+        if queued.interrupted:
+            await self._stop_triggered_response(queued)
+
+    async def _check_dispatch_admission(self, queued: _QueuedResponse) -> None:
+        if queued.admission_check is not None and not queued.admission_check():
+            if queued.response_send_started:
+                await self._stop_triggered_response(queued)
+            if queued.item_committed:
+                await self._compensate_rejected_commit(queued)
+            raise ResponseAdmissionRejected("response dispatch admission rejected")
+
     async def _process(self, queued: _QueuedResponse) -> None:
         from . import _response_arbiter as _arbiter_facade
         self._current = queued
@@ -503,13 +592,7 @@ class _ArbiterDispatchMixin:
                 raise RuntimeError("response dispatch interrupted")
             if not self._connection_available:
                 raise ConnectionError("realtime connection is unavailable")
-            if (
-                queued.admission_check is not None
-                and not queued.admission_check()
-            ):
-                raise ResponseAdmissionRejected(
-                    "response dispatch admission rejected"
-                )
+            await self._check_dispatch_admission(queued)
             self._idle.clear()
             if self._trace:
                 self._trace_decision(
@@ -543,13 +626,8 @@ class _ArbiterDispatchMixin:
                             raise item_error
                     if queued.terminal is not None and queued.terminal.done():
                         raise RuntimeError("item-driven batch terminated before all items were submitted")
-                admission_rejected = bool(
-                    queued.admission_check is not None
-                    and not queued.admission_check()
-                )
-                if queued.interrupted or admission_rejected:
-                    if queued.item_committed and admission_rejected:
-                        await self._compensate_rejected_commit(queued)
+                await self._check_dispatch_admission(queued)
+                if queued.interrupted:
                     raise RuntimeError("response dispatch interrupted")
                 if queued.pre_commit is not None:
                     # At the last moment before commit, let callers downgrade this event in place using their own criteria.
@@ -558,41 +636,10 @@ class _ArbiterDispatchMixin:
                     # leaving a window that caller checks before enqueue cannot cover.
                     queued.pre_commit(event)
                 queued.item_committed = True
-                if item_driven and queued.terminal is None:
-                    # This route starts generation on item submission and does
-                    # not acknowledge the item. Own the lifecycle before the
-                    # write so even a synchronous response cannot be orphaned.
-                    # Install once for the whole batch: replacing the future
-                    # on a sibling item loses an early terminal, and reverting
-                    # batches to response.create duplicates generation.
-                    queued.terminal = loop.create_future()
-                    self._response_owner = queued
-                    queued.response_send_started = True
-                # Since main(#2837), _worker_send routes by ticket (queued.event_sender),
-                # taking an additional queued parameter; round commit accounting remains around the call site.
                 if item_driven:
-                    queued.submitted_item_event_ids.append(str(event["event_id"]))
-                try:
+                    await self._send_response_trigger(queued, event)
+                else:
                     await self._worker_send(queued, event)
-                except (_EventExpiredBeforeWrite, _RealtimeEventOwnerRetired) as exc:
-                    if not item_driven:
-                        raise
-                    # Registration precedes send for synchronous provider
-                    # events. Only a definite pre-write refusal can undo it.
-                    queued.submitted_item_event_ids.pop()
-                    queued.event_ids = frozenset(queued.submitted_item_event_ids)
-                    if not queued.submitted_item_event_ids:
-                        self._retire_unannounced_origin(queued)
-                        queued.item_committed = queued.response_send_started = False
-                    elif self.owns_live_response(queued.ticket) and not queued.server_vad_won_during_response_send:
-                        # The first item already owns a response. Release the
-                        # producer without letting the next ticket steal it.
-                        queued.interrupted = True
-                        queued.interrupt_event.set()
-                        if not queued.ticket.sent.done():
-                            queued.ticket.sent.set_exception(exc)
-                        await self._cancel_and_wait(queued)
-                    raise
                 item = event.get("item")
                 item_id = item.get("id") if isinstance(item, dict) else None
                 if (
@@ -619,14 +666,8 @@ class _ArbiterDispatchMixin:
                     },
                 )
 
-            admission_rejected = bool(
-                queued.admission_check is not None
-                and not queued.admission_check()
-            )
-            if queued.item_committed and admission_rejected:
-                await self._compensate_rejected_commit(queued)
-
             if queued.item_ack is not None:
+                await self._check_dispatch_admission(queued)
                 if queued.item_committed and queued.interrupted:
                     item_acked = False
                     queued.item_acked = False
@@ -688,24 +729,11 @@ class _ArbiterDispatchMixin:
                                 },
                             )
 
-            admission_rejected = bool(
-                queued.admission_check is not None
-                and not queued.admission_check()
-            )
-            if queued.item_committed and admission_rejected:
-                await self._compensate_rejected_commit(queued)
+            await self._check_dispatch_admission(queued)
             if queued.interrupted:
                 raise RuntimeError("response dispatch interrupted")
             if not self._connection_available:
                 raise ConnectionError("realtime connection is unavailable")
-            if (
-                queued.admission_check is not None
-                and not queued.item_committed
-                and not queued.admission_check()
-            ):
-                raise ResponseAdmissionRejected(
-                    "response dispatch admission rejected"
-                )
             if queued.ticket.started.done():
                 if queued.ticket.started.cancelled():
                     raise RuntimeError(
@@ -717,23 +745,13 @@ class _ArbiterDispatchMixin:
             if self._response_owner is not None and self._response_owner is not queued:
                 raise RuntimeError("response owner is already assigned")
             if not item_driven:
-                queued.terminal = loop.create_future()
-                self._response_owner = queued
-                queued.response_send_started = True
-            try:
-                if not item_driven:
-                    await self._worker_send(queued, queued.response_event)
-                _arbiter_facade.logger.info(
-                    "[voice-chain] stage=response_create_sent source=%s item_driven=%s item_acked=%s",
-                    queued.source,
-                    item_driven,
-                    item_acked,
-                )
-            except Exception:
-                self._detach_response_owner(queued)
-                if not queued.terminal.done():
-                    queued.terminal.cancel()
-                raise
+                await self._send_response_trigger(queued, queued.response_event)
+            _arbiter_facade.logger.info(
+                "[voice-chain] stage=response_create_sent source=%s item_driven=%s item_acked=%s",
+                queued.source,
+                item_driven,
+                item_acked,
+            )
             if self._trace:
                 self._trace_decision(
                     "dispatch",
@@ -746,29 +764,6 @@ class _ArbiterDispatchMixin:
                         "owner_response_id": queued.response_id,
                     },
                 )
-            if queued.server_vad_won_during_response_send:
-                # The possibly-live explicit create is now indistinguishable
-                # from a server response. Detach its ticket without cancelling
-                # the user's pending VAD response; pending/remembered server
-                # lifecycle state keeps the lane closed until all live work
-                # reaches a terminal event.
-                provider_error = (
-                    queued.ticket.started.exception()
-                    if queued.ticket.started.done()
-                    and not queued.ticket.started.cancelled()
-                    else None
-                )
-                self._detach_response_owner(queued)
-                if not queued.terminal.done():
-                    queued.terminal.cancel()
-                if provider_error is not None:
-                    raise provider_error
-                raise RuntimeError(
-                    "response dispatch interrupted by pending server VAD response"
-                )
-            if queued.interrupted:
-                await self._cancel_and_wait(queued)
-                raise RuntimeError("response dispatch interrupted")
             if not queued.ticket.sent.done():
                 queued.ticket.sent.set_result(None)
 
@@ -878,10 +873,7 @@ class _ArbiterDispatchMixin:
                     # A definite pre-write refusal cannot own a response.
                     # Keep independent pending VAD/announced IDs as gates;
                     # retain a possibly sent owner for id-less correlation.
-                    self._detach_response_owner(queued)
-                    if queued.terminal is not None and not queued.terminal.done():
-                        queued.terminal.cancel()
-                    self._release_lane_if_clear()
+                    self._release_response_reservation(queued)
             if (
                 not requeued
                 and queued.completed is not None

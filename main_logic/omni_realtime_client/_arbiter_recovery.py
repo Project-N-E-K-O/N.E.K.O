@@ -79,6 +79,7 @@ class _ArbiterRecoveryMixin:
         self._dispatch_wakeup.set()
         self._server_response_active = False
         self._server_vad_response_pending = False
+        self._handoff_item_pending = False
         self._server_response_ids.clear()
         self._idless_server_response_at = None
         self._retired_created_deadline = None
@@ -148,6 +149,7 @@ class _ArbiterRecoveryMixin:
         self._adoptable_announcement = None
         self._adoptable_terminal_status = None
         self._server_vad_response_pending = False
+        self._handoff_item_pending = False
         self._unmatched_voice_origins = 0
         self._cancel_server_vad_pending_timer()
         self._cancel_stale_release_timer()

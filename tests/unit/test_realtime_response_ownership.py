@@ -60,6 +60,78 @@ async def test_only_confirmed_create_conflict_settles_the_competing_origin(case)
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["expired", "retired", "written", "socket_error"])
+@pytest.mark.parametrize("announced", [False, True], ids=["pending", "announced"])
+async def test_only_unwritten_tool_create_retires_its_origin_during_server_vad(cause, announced):
+    from main_logic.tool_calling import ToolResult
+    from tests.unit.test_realtime_tool_ownership import _QueueSocket, _SendGate
+
+    client = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt",
+    )
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._response_arbiter
+    gate = _SendGate()
+    send = socket.send
+    expired = False
+
+    async def send_item_then_block_create(payload):
+        await send(payload)
+        if socket.sent[-1]["type"] == "conversation.item.create":
+            client._send_semaphore = gate
+        elif cause == "socket_error":
+            # A failed socket write may already have reached the provider.
+            raise ConnectionError("ambiguous write")
+
+    socket.send = send_item_then_block_create
+    result = ToolResult("lookup", "query_tasks", "progress", delivery_check=lambda: (
+        ToolResult("lookup", "query_tasks", {}, is_error=True) if expired else None
+    ))
+    sender = asyncio.create_task(client._send_tool_result_openai_realtime(
+        result, owner=client._capture_tool_task_owner(socket),
+    ))
+    automatic = {"response": {"id": "automatic"}}
+    try:
+        async with asyncio.timeout(2):
+            await gate.entered.wait()
+            arbiter.notify_server_vad_response_pending(arm_timeout=False)
+            assert arbiter._unmatched_voice_origins == 2
+            if announced:
+                assert not arbiter.identifies_voice_response(automatic, server_vad=True)
+                arbiter.notify_response_created(automatic)
+            expired = cause == "expired"
+            if cause == "retired":
+                client.note_user_turn_started()
+            gate.release.set()
+            if expired:
+                await sender
+            elif cause == "written":
+                with pytest.raises(RuntimeError, match="pending server VAD"):
+                    await sender
+            else:
+                with pytest.raises(ConnectionError):
+                    await sender
+
+        unwritten = cause in {"expired", "retired"}
+        assert [event["type"] for event in socket.sent] == (
+            ["conversation.item.create"] if unwritten else ["conversation.item.create", "response.create"]
+        )
+        if not announced:
+            assert arbiter.identifies_voice_response(automatic, server_vad=True) is unwritten
+            arbiter.notify_response_created(automatic)
+        arbiter.notify_response_terminal(automatic)
+        assert arbiter._unmatched_voice_origins == (0 if unwritten else 1)
+        arbiter.notify_server_vad_response_pending(arm_timeout=False)
+        assert arbiter.identifies_voice_response({"response": {"id": "next"}}, server_vad=True) is unwritten
+    finally:
+        gate.release.set()
+        await arbiter.shutdown()
+        await asyncio.gather(sender, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_idless_orphan_releases_at_its_own_stale_deadline():
     async def send(_event):
         return None

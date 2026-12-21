@@ -576,7 +576,9 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         pre_send: Callable[[dict], None] | None = None,
     ) -> bool:
         if send_guard is not None and not send_guard():
-            raise ConnectionError("realtime event owner is no longer current")
+            raise _RealtimeEventOwnerRetired(
+                "realtime event owner is no longer current"
+            )
         # Skip sending immediately after fatal errors.
         if self._fatal_error_occurred:
             return False

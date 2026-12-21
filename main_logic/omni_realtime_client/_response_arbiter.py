@@ -254,6 +254,9 @@ class RealtimeResponseArbiter(
         # is not sufficient: an already-sent explicit create can still emit
         # the next response.created while the user is only beginning to speak.
         self._server_vad_response_pending = False
+        # A written item may announce separately after a VAD takeover.
+        # Both announcements share the same bounded wait.
+        self._handoff_item_pending = False
         # A stop, an implicit proxy reply or a competing create can still
         # produce an announcement even after dispatch reopens.
         self._unmatched_voice_origins = 0
@@ -721,7 +724,9 @@ class RealtimeResponseArbiter(
                     # item in provider history and follows the error wake-up
                     # below instead.
                     current.item_ack.set_result(None)
-            else:
+            elif not current.response_send_started:
+                # The worker still needs the real announcement and terminal
+                # while a response-triggering write is in flight.
                 self._wake_current_with_error(
                     current,
                     RuntimeError(

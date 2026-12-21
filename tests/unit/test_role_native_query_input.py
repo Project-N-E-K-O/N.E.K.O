@@ -331,6 +331,74 @@ def _guarded_progress(key, stale):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("batch, written", [("A", 1), ("AB", 1), ("AB", 2)])
+@pytest.mark.parametrize("cause", ["retired", "ticket", "current"])
+@pytest.mark.parametrize("announced", [False, True])
+async def test_interrupted_proxy_write_keeps_the_triggered_response(batch, written, cause, announced):
+    client = _no_server_vad_client()
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._ensure_response_arbiter()
+    gate, sent = _SendGate(), socket.send
+    cancelled = asyncio.get_running_loop().create_future()
+
+    async def block_after_write(payload):
+        await sent(payload)
+        if socket.sent[-1]["type"] == "response.cancel":
+            cancelled.set_result(None)
+        elif len(socket.sent) == written:
+            # The provider has the item, but transport.send has not returned.
+            async with gate:
+                pass
+
+    socket.send = block_after_write
+    stale = asyncio.Event()
+    sender = asyncio.create_task(client._send_tool_results_openai_realtime(
+        [_guarded_progress(key, stale) for key in batch], owner=client._capture_tool_task_owner(socket),
+    ))
+    cancel = None
+    try:
+        async with asyncio.timeout(2):
+            await gate.entered.wait()
+            original = arbiter._current
+            successor = await arbiter.enqueue(source="proactive")
+            reply = {"response": {"id": "from-item"}}
+            if announced:
+                arbiter.notify_response_created(reply)
+            if cause == "retired":
+                client.note_user_turn_started()
+            elif cause == "ticket":
+                assert await arbiter.cancel_ticket(original.ticket, wait=False)
+            else:
+                cancel = asyncio.create_task(arbiter.cancel_current())
+                await original.interrupt_event.wait()
+            gate.release.set()
+            await asyncio.wait({cancelled, original.completed}, return_when=asyncio.FIRST_COMPLETED)
+            assert [event["type"] for event in socket.sent] == ["conversation.item.create"] * written + ["response.cancel"]
+            assert original.submitted_item_event_ids == [event["event_id"] for event in socket.sent[:written]]
+            assert arbiter._response_owner is arbiter._current is original
+            assert not successor.sent.done()
+            if not announced:
+                arbiter.notify_response_created(reply)
+            arbiter.notify_response_terminal(reply)
+            if cancel is not None:
+                await cancel
+            await successor.sent
+            assert not successor.started.done()
+            arbiter.notify_response_created({"response": {"id": "next"}})
+            arbiter.notify_response_terminal({"response": {"id": "next"}})
+            await successor.done
+            await arbiter.wait_until_idle(timeout=1)
+    finally:
+        gate.release.set()
+        await arbiter.shutdown()
+        if cancel is not None:
+            await asyncio.gather(cancel, return_exceptions=True)
+        await asyncio.gather(sender, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["write", "terminal", "already_done"])
 async def test_partial_proxy_cancel_has_one_deadline(phase):
     client = _no_server_vad_client()

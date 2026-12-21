@@ -349,9 +349,9 @@ class _ArbiterEventMixin:
     def _server_vad_pending_expired(self) -> None:
         from . import _response_arbiter as _arbiter_facade
         self._server_vad_pending_handle = None
-        if not self._server_vad_response_pending:
+        if not (self._server_vad_response_pending or self._handoff_item_pending):
             return
-        self._server_vad_response_pending = False
+        self._server_vad_response_pending = self._handoff_item_pending = False
         # The backstop is a guess, not evidence the automatic response was
         # abandoned: past this point a genuine VAD response.created can still
         # arrive and will land in the unowned bucket. Advancing the epoch is
@@ -406,7 +406,7 @@ class _ArbiterEventMixin:
         """
         from . import _response_arbiter as _arbiter_facade
 
-        if self._server_vad_response_pending:
+        if self._server_vad_response_pending or self._handoff_item_pending:
             # speech_stopped announces an automatic response before its
             # response.created event supplies an id. Keep dispatch closed in
             # that correlation gap; otherwise an explicit response.create can
@@ -470,6 +470,13 @@ class _ArbiterEventMixin:
 
         owner = self._response_owner
         response_id = self._event_response_id(event)
+        if response_id in self._seen_response_ids and (
+            self._handoff_item_pending
+            or (self._server_vad_response_pending and self._protocol_capabilities.responds_to_conversation_items)
+            or (owner is not None and owner.item_driven and owner.server_vad_won_during_response_send)
+        ):
+            # Replaying the first ID cannot settle the second announcement.
+            return False
         self._server_response_active = True
         self._idle.clear()
         retired_created_live = self._retired_created_window_live()
@@ -496,9 +503,15 @@ class _ArbiterEventMixin:
                 self._trace_created(event, owner, "retired_owner_ignored")
             self._release_lane_if_clear()
             return False
-        if self._server_vad_response_pending:
-            self._cancel_server_vad_pending_timer()
-            self._server_vad_response_pending = False
+        if self._server_vad_response_pending or self._handoff_item_pending:
+            # Order is unknown. Consume one reservation per announcement;
+            # the first terminal cannot release the other reservation.
+            if self._server_vad_response_pending:
+                self._server_vad_response_pending = False
+            else:
+                self._handoff_item_pending = False
+            if not self._handoff_item_pending:
+                self._cancel_server_vad_pending_timer()
             self._remember_seen_response_id(response_id, voice_candidate=True)
             if response_id is not None:
                 self._remember_server_response_id(response_id)
@@ -697,6 +710,7 @@ class _ArbiterEventMixin:
         response_id = self._event_response_id(event)
         return (
             self._unmatched_voice_origins == 1
+            and not self._handoff_item_pending
             and response_id is not None
             and response_id not in self._seen_response_ids
             and (
@@ -778,7 +792,7 @@ class _ArbiterEventMixin:
         """Start the missing-created backstop after receive handling resumes."""
 
         if (
-            self._server_vad_response_pending
+            (self._server_vad_response_pending or self._handoff_item_pending)
             and self._server_vad_pending_handle is None
         ):
             self._arm_server_vad_pending_timer()

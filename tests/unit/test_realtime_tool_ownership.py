@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from main_logic.omni_realtime_client import OmniRealtimeClient
+from main_logic.omni_realtime_client._arbiter_types import _RealtimeEventOwnerRetired
 from main_logic.tool_calling import ToolCall, ToolResult
 from tests.support.task_sets import wait_task_set_empty
 
@@ -346,6 +347,39 @@ async def test_true_user_turn_still_cancels_current_tool_task() -> None:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_send_guard_rejection_before_semaphore_marks_owner_retired() -> None:
+    client = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt"
+    )
+    client.ws = _QueueSocket()
+    gate = _SendGate()
+    gate.release.set()
+    client._send_semaphore = gate
+
+    with pytest.raises(_RealtimeEventOwnerRetired, match="owner is no longer current"):
+        await client.send_event({"type": "response.create"}, send_guard=lambda: False)
+
+    assert not gate.entered.is_set()
+    assert client.ws.sent == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_current_owner_transport_failure_propagates_unchanged() -> None:
+    client = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt"
+    )
+    failure = ConnectionError("write failed")
+    client.ws = SimpleNamespace(send=AsyncMock(side_effect=failure))
+
+    with pytest.raises(ConnectionError) as caught:
+        await client.send_event({"type": "response.create"}, send_guard=lambda: True)
+
+    assert caught.value is failure
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_send_guard_rejection_after_semaphore_is_not_reported_as_sent() -> None:
     client = OmniRealtimeClient(
         "wss://example.invalid/realtime",
@@ -369,7 +403,7 @@ async def test_send_guard_rejection_after_semaphore_is_not_reported_as_sent() ->
     current[0] = False
     gate.release.set()
 
-    with pytest.raises(ConnectionError, match="owner is no longer current"):
+    with pytest.raises(_RealtimeEventOwnerRetired, match="owner is no longer current"):
         await asyncio.wait_for(sending, timeout=1)
     assert socket.sent == []
 
