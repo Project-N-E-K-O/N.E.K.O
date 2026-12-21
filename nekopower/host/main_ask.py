@@ -32,7 +32,9 @@ Which session is meant
     share of the description's words found there, each weighed by how few
     sessions have it. Words that say the kind of session ("group", "private
     chat", "task") or a chat platform count as words of their own
-    (``ASK_ROUTE_CUES``). No model is asked. The best match is asked only when
+    (``ASK_ROUTE_CUES``). No model is asked. A description that says more than
+    that ("the private chat with Bob") is not settled by a session that shares
+    none of the rest: whom or what it names is not there. The best match is asked only when
     it is clearly ahead (``ASK_TASK_AGENT_ROUTE_MIN_SCORE``,
     ``ASK_TASK_AGENT_ROUTE_MARGIN``); otherwise nobody is asked, nothing is
     counted, and she gets the best candidates back to ask again by id.
@@ -137,6 +139,11 @@ class Ranked:
     # Whether it is of every kind and on every platform the description names
     # ("the QQ group" is not a task session, nor a group on another platform).
     meets: bool = True
+    # Whether it has any of the description's own words, those that say more than
+    # a kind of session or a platform; True where the description has none.
+    named: bool = True
+    # Whether it has any of those words; False where the description has none.
+    shares: bool = False
 
 
 def _texts(lang: str) -> dict[str, str]:
@@ -213,6 +220,50 @@ def description_tokens(description: str, platforms: set[str]) -> frozenset[str]:
     return frozenset(content_tokens(description)) | cue_tokens(description, platforms)
 
 
+def own_words(description: str, platforms: set[str]) -> frozenset[str]:
+    """Return the words of a description that say more than which kind of session, or which platform.
+
+    What is left of it without the kinds, the platforms and the words for any
+    conversation (``ASK_ROUTE_NEUTRAL_WORDS``): a person's or a group's name,
+    a subject. Taken out of the text and not of its tokens, so that no piece
+    of such a word is left over (Japanese "group" is several pairs of
+    characters), and a word with an ending goes with its ending.
+    """
+    from config.prompts.prompts_task_tools import (
+        ASK_ROUTE_CUES,
+        ASK_ROUTE_NEUTRAL_WORDS,
+        ASK_ROUTE_PLATFORM_ALIASES,
+    )
+    from nekopower.host.orchestrator import content_tokens
+
+    def hangul(char: str) -> bool:
+        return "\uac00" <= char <= "\ud7a3"
+
+    def spelled(char: str) -> bool:
+        # Letters of the scripts written with spaces between words.
+        return char.isalpha() and (char < "\u1100" or "\u1e00" <= char <= "\u1fff")
+
+    patterns = [pattern for kind in ASK_ROUTE_CUES.values() for pattern in kind]
+    for platform in {item.casefold() for item in platforms if item} | set(ASK_ROUTE_PLATFORM_ALIASES):
+        patterns.extend(_platform_patterns(platform))
+    patterns.extend(ASK_ROUTE_NEUTRAL_WORDS)
+    gone = [False] * len(description)
+    for pattern in patterns:
+        for match in re.finditer(pattern, description, re.IGNORECASE):
+            start, end = match.span()
+            if start == end:
+                continue
+            if spelled(description[start]):
+                while start > 0 and spelled(description[start - 1]):
+                    start -= 1
+            for same in (spelled, hangul):
+                if same(description[end - 1]):
+                    while end < len(description) and same(description[end]):
+                        end += 1
+            gone[start:end] = [True] * (end - start)
+    return content_tokens("".join(" " if out else char for char, out in zip(description, gone, strict=True)))
+
+
 def candidate_tokens(candidate: Candidate) -> frozenset[str]:
     """Return what a candidate is matched by: the words of what is known of it, its kind and its platform."""
     from nekopower.host.selection import token_set
@@ -230,8 +281,10 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     The score is the share of the description's words that occur in what is
     known of a candidate, each word weighed by how few candidates have it
     (as BM25 weighs them; see ``orchestrator.rank``). Words no candidate has
-    are left out of the share: they tell no candidate from another. Ties go
-    to the session last in use.
+    are left out of the share: they tell no candidate from another. They
+    still count in ``named``: a candidate that has none of the description's
+    own words (``own_words``) is not who or what it names. Ties go to the
+    session last in use.
 
     A kind of session or a chat platform the description names is more
     than a word. Those it names are hard constraints, any one of each will
@@ -243,12 +296,18 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     """
     import math
 
+    from nekopower.host.selection import token_set
+
     if not candidates:
         return []
     documents = [candidate_tokens(candidate) for candidate in candidates]
     platforms = {candidate.platform for candidate in candidates}
     words = description_tokens(description, platforms)
     required = cue_tokens(description, platforms)
+    own = own_words(description, platforms)
+    # A character's name is in what is known of all her sessions: "YUI's chat with Bob" is
+    # not matched by YUI alone. Where it is all the description says, it does tell them apart.
+    own = own - token_set("\n".join(candidate.session.lanlan_name for candidate in candidates)) or own
     count = len(documents)
     weights: dict[str, float] = {}
     for token in words:
@@ -269,7 +328,16 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
             max((weights[token] for token in group if token in tokens), default=0.0) for group in slots.values()
         )
         score = got / total if total > 0 else 0.0
-        ranked.append(Ranked(candidate=candidate, score=score, hits=len(shared), meets=meets(required, tokens)))
+        ranked.append(
+            Ranked(
+                candidate=candidate,
+                score=score,
+                hits=len(shared),
+                meets=meets(required, tokens),
+                named=not own or bool(own & tokens),
+                shares=bool(own & tokens),
+            )
+        )
     ranked.sort(
         key=lambda item: (item.meets, item.score, item.hits, item.candidate.session.last_active_at), reverse=True
     )
@@ -279,14 +347,16 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
 def settle(ranked: list[Ranked]) -> Candidate | None:
     """Return the candidate the description settles on, or None when it does not settle it.
 
-    Only among those that meet the description: the best of them, when it
-    holds enough of the description's words and is well ahead of the next.
+    The best of those that meet the description, when it has any of the
+    description's own words, holds enough of all its words and is well ahead
+    of the next: of those that meet it too, and of any other that has some of
+    its own words. One that has only the platform or only the kind ("the QQ
+    group": a private chat on QQ) is no rival, however rare that word is.
     """
-    meeting = [item for item in ranked if item.meets]
-    if not meeting or meeting[0].hits == 0:
+    best = next((item for item in ranked if item.meets), None)
+    if best is None or best.hits == 0 or not best.named:
         return None
-    best = meeting[0]
-    runner_up = meeting[1].score if len(meeting) > 1 else 0.0
+    runner_up = max((item.score for item in ranked if item is not best and (item.meets or item.shares)), default=0.0)
     if best.score >= settings.ASK_TASK_AGENT_ROUTE_MIN_SCORE and best.score - runner_up >= settings.ASK_TASK_AGENT_ROUTE_MARGIN:
         return best.candidate
     return None
@@ -297,6 +367,24 @@ def _shown_name(session: Session) -> str:
     from utils.tokenize import truncate_to_tokens
 
     return truncate_to_tokens(" ".join(str(session.name or session.id).split()), settings.ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS)
+
+
+def _described(candidate: Candidate, lang: str) -> str:
+    """Return what a session is: its kind, and for an external chat its platform and the chat's name.
+
+    The chat's name is outsiders' text: this goes inside the frame only.
+    """
+    from config.prompts.prompts_task_tools import ASK_TOOL_SESSION_KINDS
+    from nekopower.host.task_brain import _texts as localized
+
+    kinds = localized(ASK_TOOL_SESSION_KINDS, lang)
+    return " ".join(kinds[candidate.kind].format(platform=candidate.platform, chat=candidate.chat).split())
+
+
+def _about(candidate: Candidate) -> str:
+    """Return what a session is about, in a few words of its card."""
+    s = candidate.session
+    return s.title or s.duty or (candidate.lately[0] if candidate.lately and candidate.kind == "task" else "")
 
 
 def _platform_and_type(channel_kind: str) -> tuple[str, str]:
@@ -333,7 +421,7 @@ class MainAsk:
         found = await self._find(clean_target, words, lang, lanlan_name)
         if isinstance(found, MainAskAnswer):
             return self._done(found, started)
-        return self._done(await self._ask(found, clean_question, words), started)
+        return self._done(await self._ask(found, clean_question, words, lang), started)
 
     # -- finding the session ------------------------------------------------
 
@@ -447,18 +535,15 @@ class MainAsk:
 
     def _candidates(self, shown: list[Candidate], words: dict[str, str], lang: str, reason: str) -> MainAskAnswer:
         from config.prompts.prompts_nekopower_sessions import frame
-        from config.prompts.prompts_task_tools import ASK_TOOL_SESSION_KINDS
-        from nekopower.host.task_brain import _texts as localized
         from utils.tokenize import truncate_to_tokens
 
-        kinds = localized(ASK_TOOL_SESSION_KINDS, lang)
         lines: list[str] = []
         for candidate in shown[: settings.ASK_TASK_AGENT_ROUTE_CANDIDATES]:
             s = candidate.session
-            what = kinds[candidate.kind].format(platform=candidate.platform, chat=candidate.chat).strip()
-            about = s.title or s.duty or (candidate.lately[0] if candidate.lately and candidate.kind == "task" else "")
-            line = f"{s.id} · {s.name} · {what}" + (f" · {about}" if about else "") + f" · {s.lanlan_name}"
-            lines.append(truncate_to_tokens(" ".join(line.split()), settings.ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS))
+            # The id whole (she asks again with it), then what tells the sessions apart, the rest last.
+            line = " · ".join(part for part in (_described(candidate, lang), s.lanlan_name, s.name, _about(candidate)) if part)
+            line = truncate_to_tokens(" ".join(line.split()), settings.ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS)
+            lines.append(f"{s.id} · {line}")
         nonce = secrets.token_hex(8)
         text = frame(words["candidates"].format(nonce=nonce), "\n".join(lines), nonce)
         return MainAskAnswer(CANDIDATES, text, reason)
@@ -475,11 +560,11 @@ class MainAsk:
                 logger.warning("[ask_task_agent] reading the hourly limit failed; using the default", exc_info=True)
         return max(1, cap)
 
-    async def _ask(self, chosen: Candidate, question: str, words: dict[str, str]) -> MainAskAnswer:
+    async def _ask(self, chosen: Candidate, question: str, words: dict[str, str], lang: str) -> MainAskAnswer:
         from config.prompts.prompts_nekopower_sessions import frame
         from nekopower.host.service import HostShuttingDown
         from nekopower.runtime.session import SessionError
-        from utils.tokenize import atruncate_to_tokens
+        from utils.tokenize import atruncate_to_tokens, truncate_to_tokens
 
         session = chosen.session
         name = _shown_name(session)
@@ -511,7 +596,8 @@ class MainAsk:
                     allow_tools=False,
                     timeout=timeout,
                     max_turns=1,
-                    max_output_tokens=settings.ASK_TASK_AGENT_ANSWER_MAX_TOKENS,
+                    max_output_tokens=settings.ASK_TASK_AGENT_COPY_MAX_OUTPUT_TOKENS,
+                    end_at_output_limit=True,
                 ),
                 timeout + 2.0,
             )
@@ -548,19 +634,30 @@ class MainAsk:
         if error or cancelled:
             # Cut off midway (a model error, a budget or quota that stopped it): what came before is
             # not what that session would say, and is not handed on as if it were. The model was
-            # called, so it stays counted.
+            # called, so it stays counted. One that only ran to the output cap is no such case
+            # (``truncated``, no error): it is handed on, said to be cut.
             reason = "partial_answer" if answer else "side_ask_error"
             return MainAskAnswer(FAILED, words["failed"].format(name=name), reason, session.id, 1)
         if not answer:
             return MainAskAnswer(FAILED, words["no_answer"].format(name=name), "no_answer", session.id, 1)
-        answer = await atruncate_to_tokens(answer, settings.ASK_TASK_AGENT_ANSWER_MAX_TOKENS)
+        whole = answer
+        answer = await atruncate_to_tokens(whole, settings.ASK_TASK_AGENT_ANSWER_MAX_TOKENS)
+        cut = bool((result or {}).get("truncated")) or answer != whole
         # The last look, after the last await before the answer is handed on: rotated at any moment
         # until now, what the copy read is the replaced session's, and is not handed on. The model
         # was called, so the count stays (only what called no model is given back).
         if not await self._still_bound(chosen):
             return MainAskAnswer(REFUSED, words["rotated"].format(name=name), "rotated", session.id, 1)
         nonce = secrets.token_hex(8)
-        text = frame(words["answer"].format(name=name, nonce=nonce), answer, nonce)
+        # Which session answered goes first inside the frame, so that she can tell when it is not
+        # the one that was meant. Not in the intro: a chat's name is outsiders' text.
+        about = _about(chosen) if chosen.kind == "task" else ""
+        who = " · ".join(part for part in (_described(chosen, lang), session.lanlan_name, about) if part)
+        who = truncate_to_tokens(" ".join(who.split()), settings.ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS)
+        intro = words["answer"].format(name=name, nonce=nonce) + words["answer_from"]
+        if cut:
+            intro += words["answer_cut"]
+        text = frame(intro, f"{who}\n{answer}", nonce)
         return MainAskAnswer(ANSWERED, text, "", session.id, 1, external=chosen.kind in ("group", "dm"))
 
     async def _still_bound(self, chosen: Candidate) -> bool:

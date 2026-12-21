@@ -66,7 +66,12 @@ ASK_TASK_AGENT_TARGET_MAX_TOKENS = 120
 """Cap on the description of the session to ask, as the router reads it."""
 
 ASK_TASK_AGENT_ANSWER_MAX_TOKENS = 600
-"""Output cap of the copy that answers, and cap on the answer handed back to her."""
+"""Cap on the answer handed back to her; a longer one is cut there and said to be cut."""
+
+ASK_TASK_AGENT_COPY_MAX_OUTPUT_TOKENS = 1_200
+"""Output cap of the copy that answers: the answer, and as much again for what the
+model of the asked session thinks first, where that counts as output. An answer
+that stops at this cap is handed on as far as it goes."""
 
 ASK_TASK_AGENT_ROUTE_POOL = 60
 """How many sessions, the ones last in use first, the router looks through."""
@@ -74,7 +79,8 @@ ASK_TASK_AGENT_ROUTE_POOL = 60
 ASK_TASK_AGENT_ROUTE_MIN_SCORE = 0.6
 """The router asks the best-matching session only when it holds at least this
 share of the description's words that any session has (each word weighed by
-how few sessions have it, as BM25 weighs them) ..."""
+how few sessions have it, as BM25 weighs them), and at least one of the words
+that say more than a kind of session or a platform, if there are any ..."""
 
 ASK_TASK_AGENT_ROUTE_MARGIN = 0.25
 """... and is ahead of the next one by this much. Otherwise nobody is asked:
@@ -84,7 +90,7 @@ ASK_TASK_AGENT_ROUTE_CANDIDATES = 5
 """How many candidates she is shown when the description does not settle it."""
 
 ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS = 40
-"""Cap on the one line that tells her what a candidate session is."""
+"""Cap on what the line of a candidate session says after its id (the id is whole)."""
 
 MAIN_ASK_TASK_AGENT_PER_HOUR = 40
 """Default hourly cap on the main dialogue asking a session (``ask_task_agent``),

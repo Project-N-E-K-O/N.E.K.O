@@ -48,9 +48,18 @@
     {"lang": "pt", "say": "o grupo do discord", "expect": "raid"},
     {"lang": "pt", "say": "o chat privado", "expect": null},
     {"lang": "zh", "say": "项目任务群", "expect": "task-group"},
-    {"lang": "zh", "say": "微信群里讨论任务的那个", "expect": "task-group"},
+    {"lang": "zh", "say": "微信群里讨论任务的那个", "expect": null},
     {"lang": "zh", "say": "读书会群里讨论任务分配的那个", "expect": "book-club"},
-    {"lang": "en", "say": "the discord group where we talk about tasks", "expect": "raid"},
-    {"lang": "zh", "say": "QQ私聊里那个任务", "expect": "xiaoming"}
+    {"lang": "en", "say": "the discord group where we talk about tasks", "expect": null},
+    {"lang": "zh", "say": "QQ私聊里那个任务", "expect": "xiaoming"},
+    {"lang": "en", "say": "the private chat with Bob", "expect": null},
+    {"lang": "zh", "say": "和小红的私聊", "expect": null},
+    {"lang": "zh", "say": "telegram 上小红的私聊", "expect": null},
+    {"lang": "zh", "say": "discord 公司群", "expect": null},
+    {"lang": "zh", "say": "公司群", "expect": null},
+    {"lang": "zh", "say": "QQ公司群", "expect": null},
+    {"lang": "zh", "say": "discord 公告", "expect": null},
+    {"lang": "ja", "say": "Discordのグループチャット", "expect": "raid"},
+    {"lang": "en", "say": "the telegram chat", "expect": "alex"}
   ]
 }

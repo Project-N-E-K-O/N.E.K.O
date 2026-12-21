@@ -4800,6 +4800,7 @@ class TaskAgentSession(SessionInbox):
             and not message.tool_calls
             and not cancelled
             and self.spec.prompt_profile != "dialogue"
+            and not self.spec.limits.end_at_output_limit
         ):
             if (
                 self._output_nudges < MAX_OUTPUT_CUT_OFF_NUDGES

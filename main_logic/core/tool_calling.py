@@ -1141,6 +1141,18 @@ class ToolCallingMixin:
             return False
         return not float(getattr(self, "_utterance_after_said_at", 0.0)) > at
 
+    def _end_session_dispatch_hold(self) -> None:
+        """Take the end of a session as a turn end that follows all she said.
+
+        Otherwise a session that ended between an external answer and her
+        relaying it would hold the first request of the next one too. The
+        hold still waits for the user to speak. A hot swap goes on with the
+        same conversation and does not come here.
+        """
+        if self._asked_external_this_input():
+            # Both: a turn end before the user speaks (a greeting, a report) copies the first to the second.
+            self._last_said_at = self._turn_end_said_at = time.monotonic()
+
     # ------------------------------------------------------------------
     # Built-in tool: query_public_knowledge
     # ------------------------------------------------------------------

@@ -1740,6 +1740,43 @@ def test_the_hold_skips_the_turn_check_but_not_a_live_plugin_offer(held):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("owned", [True, False])
+async def test_the_end_of_a_session_does_not_carry_the_hold_past_the_users_next_words(owned):
+    # The session ended after an external answer came back and before she relayed it.
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from main_logic.core.session_shutdown import SessionShutdownCoordinator
+    from tests.unit.test_core_game_route_memory_contract import _make_manager
+
+    manager = _make_manager()
+    manager._external_answer_at = 1.0
+    manager._utterance_after_said_at = manager._turn_end_said_at = manager._last_said_at = 0.0
+    host = MagicMock()
+    host._session_generation = 3
+    host.session = None if owned else object()
+    host.lock = host.input_cache_lock = asyncio.Lock()
+    host._end_session_dispatch_hold = manager._end_session_dispatch_hold
+    coordinator = object.__new__(SessionShutdownCoordinator)
+    coordinator._host = host
+    record = SimpleNamespace(
+        asr_detached=not owned, operation=None, generation=3, was_active=False, renewal_complete=False,
+        stream_state_cleared=not owned, pending_inputs=[], handoff_error=None,
+    )
+    host._close_independent_asr = AsyncMock()
+
+    await coordinator._clear_retired_state(record, reset_starting_count=False, preserve_pending_input=False)
+
+    # Still held until the user speaks; then not, in the next session.
+    assert manager._asked_external_this_input() is True
+    # She greets first there: a turn ends before the user has said anything.
+    TurnMixin._close_turn_tool_state(manager)
+    assert manager._asked_external_this_input() is True
+    TurnMixin._publish_user_utterance_to_plugin_bus(manager, "帮我订个闹钟", is_voice_source=False)
+    assert manager._asked_external_this_input() is (not owned)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("given", [None, "speech-0"])
 async def test_the_end_of_a_reports_speech_is_only_for_its_own_turn(given):
     # A user turn begun meanwhile has its own speech, which an unchecked end

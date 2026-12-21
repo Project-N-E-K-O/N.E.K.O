@@ -195,6 +195,10 @@ class RuntimeLimits(_Strict):
     # and the most the model may ask for.
     goal_default_rounds: int = Field(default=20, ge=1)
     goal_max_rounds: int = Field(default=100, ge=1)
+    # Take a reply that stops at the output limit as the end of the turn
+    # (``EndedEvent.stop_reason`` "length") instead of asking for the rest:
+    # for a session that answers once and has no request left to go on with.
+    end_at_output_limit: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class GatewaySpec(_Strict):
