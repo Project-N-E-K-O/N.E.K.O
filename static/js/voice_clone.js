@@ -1430,35 +1430,14 @@ function updateRegisterButtonText() {
     }
 }
 
-// 监听 i18n 更新事件，同步更新 data-text
-if (window.i18n) {
-    window.i18n.on('languageChanged', function () {
-        updateFileButtonText();
-        updateRegisterButtonText();
-        syncVoiceCloneSelectDropdowns(null, { rebuild: true });
-    });
-    // 监听所有翻译更新
-    const originalChangeLanguage = window.i18n.changeLanguage;
-    if (originalChangeLanguage) {
-        window.i18n.changeLanguage = function (...args) {
-            const result = originalChangeLanguage.apply(this, args);
-            if (result && typeof result.then === 'function') {
-                result.then(() => {
-                    setTimeout(() => {
-                        updateFileButtonText();
-                        updateRegisterButtonText();
-                    }, 100);
-                });
-            } else {
-                setTimeout(() => {
-                    updateFileButtonText();
-                    updateRegisterButtonText();
-                }, 100);
-            }
-            return result;
-        };
-    }
-}
+// 语言包到位或切换语言后重画脚本写进去的文字。
+// 本脚本执行时 window.i18n 还没有（i18n 要等语言包加载完才挂上去），所以只能听 localechange
+window.addEventListener('localechange', () => {
+    updateFileDisplay();
+    updateFileButtonText();
+    updateRegisterButtonText();
+    syncVoiceCloneSelectDropdowns(null, { rebuild: true });
+});
 
 // 使用 MutationObserver 监听文字内容变化
 const fileTextObserver = new MutationObserver(function (mutations) {

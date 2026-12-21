@@ -167,6 +167,8 @@
 
                 current.textContent = selectedOption ? selectedOption.textContent : placeholder;
                 current.classList.toggle('placeholder', !selectedOption);
+                // 没有标签文字的下拉用占位文字当读屏名称，跟着语言走
+                if (trigger.hasAttribute('aria-label')) trigger.setAttribute('aria-label', placeholder);
 
                 trigger.disabled = !!select.disabled;
                 wrapper.classList.toggle('disabled', !!select.disabled);
@@ -195,6 +197,8 @@
                     closeAllProviderSelectDropdowns();
                 }
             });
+
+            window.addEventListener('localechange', () => syncProviderSelectDropdowns(null, { rebuild: true }));
 
             window.addEventListener('resize', () => {
                 const focusedPicker = document.activeElement?.closest('.model-id-picker');
