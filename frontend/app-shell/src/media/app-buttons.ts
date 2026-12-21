@@ -2995,6 +2995,7 @@ export function init(): void {
             window.showVoicePreparingToast(window.t ? window.t('app.connectingToServer') : '\u6B63\u5728\u8FDE\u63A5\u670D\u52A1\u5668...');
 
             var micStartOwner: B.SessionOwner | null = null;
+            var openingMicrophone = false;
 
             // Every point this handler resumes from an await asks the same
             // question, and each await is wide open: on mobile the composer
@@ -3256,6 +3257,9 @@ export function init(): void {
                             && typeof window.startMicCapture === 'function') {
                         window.offerVoiceStartReceipt(voiceStartReceipt);
                     }
+                    // A timeout never reached device setup. Only an acknowledged
+                    // handoff may report failure while opening its own microphone.
+                    openingMicrophone = true;
                     var microphoneStarted = await window.startMicCapture();
                     if (microphoneStarted !== true) {
                         var microphoneStartCancelled: Error & B.ErrorFlags = new Error(
@@ -3264,6 +3268,7 @@ export function init(): void {
                         microphoneStartCancelled.microphoneStartCancelled = true;
                         throw microphoneStartCancelled;
                     }
+                    openingMicrophone = false;
                     ensureVoiceStartCurrent();
 
                     // getUserMedia and the worklet setup are another wide-open
@@ -3394,7 +3399,8 @@ export function init(): void {
                 if (!isVoiceStartCancelled && !(flags && flags.voiceConfigSwitchTimedOut) && S.socket && S.socket.readyState === WebSocket.OPEN) {
                     S.socket.send(JSON.stringify({
                         action: 'end_session',
-                        failed_start_request_id: window.sessionStartRequestId(micStartOwner)
+                        failed_start_request_id: window.sessionStartRequestId(micStartOwner),
+                        ...(openingMicrophone ? { capture_failed: true } : {})
                     }));
                     console.log(window.t('console.sessionStartFailedEndSession'));
                 }

@@ -351,7 +351,8 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(JSON.parse(socket.sent.at(-1)!)).not.toHaveProperty('failed_start_request_id');
     });
 
-    it.each([false, true])('releases a restarted microphone on screen failure unless audio takeover=%s', async takeover => {
+    it.each(['capture', 'screen', 'takeover'])('scopes microphone restart cleanup to the %s phase', async phase => {
+        const takeover = phase === 'takeover';
         const { host, state, activate, timeouts } = renderer(pathname);
         const mic = Object.assign(state, { isRecording: true, screenCaptureStream: null as object | null });
         let displaced = false;
@@ -374,6 +375,10 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
             },
             releaseSessionStart: vi.fn(),
             startMicCapture: async () => {
+                if (phase === 'capture') {
+                    mic.isRecording = false;
+                    throw new Error('microphone unavailable');
+                }
                 mic.isRecording = true;
                 mic.screenCaptureStream = {};
                 return true;
@@ -395,12 +400,15 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(restart).toBeDefined();
         socket.sent.length = 0;
         await restart!.fn();
-        expect(startScreenSharing).toHaveBeenCalledOnce();
-        expect(stopped).toHaveBeenCalledTimes(takeover ? 0 : 1);
+        expect(startScreenSharing).toHaveBeenCalledTimes(phase === 'capture' ? 0 : 1);
+        expect(stopped).toHaveBeenCalledTimes(phase === 'screen' ? 1 : 0);
         expect(mic.isRecording).toBe(takeover);
         const ends = socket.sent.map(frame => JSON.parse(frame)).filter(msg => msg.action === 'end_session');
         expect(ends).toHaveLength(takeover ? 0 : 1);
-        if (!takeover) expect(ends[0].failed_start_request_id).toBe('restart-id');
+        if (!takeover) {
+            expect(ends[0].failed_start_request_id).toBe('restart-id');
+            expect(ends[0].capture_failed).toBe(phase === 'capture' ? true : undefined);
+        }
     });
 
     it('routes synchronously, relays unknown visit frames and preserves per-window ownership', () => {

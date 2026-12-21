@@ -685,6 +685,7 @@ class SessionStartGuardCoordinator:
         deadline: float,
         check_request: Callable[[], Awaitable[bool]] | None = None,
         duplex_prechecked: bool = False,
+        on_handoff_ready: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Reply for the pinned start, even if it settled during admission.
 
@@ -788,6 +789,11 @@ class SessionStartGuardCoordinator:
                 return
             _lease_now = self._host.get_voice_lease_connection_id()
             _lease_moved = bool(_lease_now) and _lease_now != _lease_at_request
+            if on_handoff_ready is not None and not _lease_moved:
+                # Only the joining window needs this response. A broadcast
+                # could settle the original recorder's own UI a second time.
+                await on_handoff_ready()
+                return
             await self._host.send_session_started(
                 input_mode,
                 request_id=request_id,

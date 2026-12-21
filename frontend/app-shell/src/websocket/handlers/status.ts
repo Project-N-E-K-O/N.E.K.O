@@ -702,6 +702,7 @@ export function createStatusHandlers(
 
                     setTimeout(async function () {
                         var restartStartOwner: unknown | null = null;
+                        var openingMicrophone = false;
 
                         // Every point where this flow resumes from an await asks the
                         // same question, and asking only part of it is how round
@@ -912,6 +913,7 @@ export function createStatusHandlers(
                                 return;
                             }
                             var microphoneStarted = false;
+                            openingMicrophone = true;
                             if (typeof window.startMicCapture === 'function') {
                                 microphoneStarted = await window.startMicCapture();
                             }
@@ -926,6 +928,7 @@ export function createStatusHandlers(
                                 microphoneStartCancelled.microphoneStartCancelled = true;
                                 throw microphoneStartCancelled;
                             }
+                            openingMicrophone = false;
                             if (S.screenCaptureStream != null) {
                                 if (typeof window.startScreenSharing === 'function') await window.startScreenSharing();
                             }
@@ -986,7 +989,8 @@ export function createStatusHandlers(
                             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                                 S.socket.send(JSON.stringify({
                                     action: 'end_session',
-                                    failed_start_request_id: window.sessionStartRequestId(restartStartOwner)
+                                    failed_start_request_id: window.sessionStartRequestId(restartStartOwner),
+                                    ...(openingMicrophone ? { capture_failed: true } : {})
                                 }));
                                 console.log(window.t('console.autoRestartFailedEndSession'));
                             }

@@ -64,6 +64,29 @@ class SessionIdentity:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class VoiceHandoff:
+    """One window's accepted microphone start, before local capture commits."""
+
+    request_id: str
+    operation: StartOperation
+    identity: SessionIdentity
+    recorder: str
+
+    def current(self, manager) -> bool:
+        if not (
+            self.operation is getattr(manager, "_start_operation", None)
+            and self.operation.valid and self.operation.finished.is_set()
+            and self.identity.is_current(manager) and manager.is_active
+            and manager.input_mode == "audio"
+            and manager._voice_lease_connection_id == self.recorder
+            and not getattr(manager, "_reload_pending", False)
+        ):
+            return False
+        record = manager._connection_record(self.identity.session)
+        return record is not None and not record.retired and record.operation is self.operation
+
+
 @dataclass(slots=True, eq=False)
 class AttachmentRequest:
     """Shared by pictures and their caption, including during startup replay."""
