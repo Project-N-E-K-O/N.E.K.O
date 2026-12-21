@@ -22,8 +22,9 @@
         <template v-else>
           <ProcessGroup v-if="view.outline?.steps" :block="null" :counted="countedOfOutline(view.outline)" :end="view.end" />
           <div v-if="view.outline?.has_reply" class="turn__wait" aria-hidden="true"><i /><i /></div>
-          <p v-if="failed" class="turn__failed"><span>{{ t('turn.unreadable') }}</span><button type="button" class="textlink" @click="emit('again')">{{ t('turn.readAgain') }}</button></p>
         </template>
+        <!-- Also under what was read before: that may be out of date. -->
+        <p v-if="failed" class="turn__failed"><span>{{ t('turn.unreadable') }}</span><button type="button" class="textlink" @click="emit('again')">{{ t('turn.readAgain') }}</button></p>
       </div>
     </template>
   </section>
@@ -53,7 +54,7 @@ const { t } = useWords()
 const { locale } = useI18n()
 const now = useNow()
 const view = computed(() => props.hold.view.value)
-const failed = computed(() => props.hold.failed.value)
+const failed = computed(() => props.hold.failed.value && !props.hold.loaded.value)
 const between = computed(() => isBetween(props.hold.id))
 /** Between turns there is no process an error could be a step of: whatever it is, it is a line. */
 const lines = computed(() => props.hold.entries.value.filter((entry): entry is NoticeEntry | CompactedEntry => entry.type === 'notice' || entry.type === 'compacted'))

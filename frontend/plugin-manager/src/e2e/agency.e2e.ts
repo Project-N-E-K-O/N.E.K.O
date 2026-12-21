@@ -476,6 +476,37 @@ test('a reply that is not here whole is not read out in part', async ({ page }) 
   expect((await aloud())[0]).toContain('第 0 段')
 })
 
+test('a turn that is on the screen says so when it could not be read again, and is asked for once more', async ({ page }) => {
+  const list = mock.state.journals.get('s-xiaodi')!
+  const last = list.filter((entry) => entry.type === 'turn').pop()!
+  const turn = { ...last, id: 'c-long/1', turn: 'c-long/1', commission: 'c-long', cursor: 4000, rev: 4121 }
+  const said = Array.from({ length: 120 }, (_, at) => ({ type: 'reply', id: `c-long:${at}`, cursor: 4001 + at, rev: 4001 + at, at: last.at, turn: turn.id, commission: 'c-long', text: `第 ${at} 段` }))
+  list.push(turn, ...said)
+  await open(page)
+  const shown = page.locator('[data-turn="c-long/1"]')
+  await expect(shown).toContainText('第 2 段')
+  const again = shown.getByText('再读一次')
+  await expect(again).toHaveCount(0)
+  // Something near its beginning changes while nothing is heard.
+  const change = async (text: string, rev: number) => {
+    Object.assign(said[2]!, { text, rev })
+    await page.route('**/journal?*before=*', (route) => route.abort())
+    mock.push('gap', {})
+    await expect(again).toHaveCount(1)
+    await page.unroute('**/journal?*before=*')
+  }
+  await change('改过一次', 4200)
+  await expect(shown).toContainText('第 2 段')
+  await again.click()
+  await expect(shown).toContainText('改过一次')
+  await expect(again).toHaveCount(0)
+  // Not pressed, it is read again when everything is.
+  await change('又改一次', 4300)
+  mock.push('gap', {})
+  await expect(shown).toContainText('又改一次')
+  await expect(again).toHaveCount(0)
+})
+
 test('answered here, it never says that it was answered elsewhere, whichever comes first: the push or the reply', async ({ page }) => {
   mock.set('asking')
   await open(page)

@@ -202,7 +202,10 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
 
   function missed() {
     read.value = []
-    for (const each of holds.values()) each.checked.value = null
+    for (const each of holds.values()) {
+      each.checked.value = null
+      each.failed.value = false
+    }
   }
   async function load(): Promise<boolean> {
     try {
