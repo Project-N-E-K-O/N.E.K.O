@@ -218,8 +218,11 @@ def test_reply_options_keep_to_one_line_and_scroll_on_hover() -> None:
 def test_reply_options_drop_the_ellipsis_while_swiped_on_touch() -> None:
     """Chromium never paints what an ellipsis replaced, so a swiped option must clip instead or it reveals blank space."""
     styles = _strip_comments(read_chat_styles())
-    touch = [body for body in re.findall(r"@media \(hover: none\) \{(.*?)\n\}", styles, re.S) if ".composer-galgame-option-text {" in body]
+    touch = [body for body in re.findall(r"@media \(hover: none\) \{(.*?)\n\}", styles, re.S) if ".composer-galgame-option-text" in body]
     assert len(touch) == 1
+    # An option focused from a keyboard keeps scrolling by itself, which needs the base rules.
+    assert len(re.findall(r"\.composer-galgame-option:not\(:focus-visible\) \.composer-galgame-option-text(?:-inner)? \{", touch[0])) == 2
+    assert touch[0].count("{") == 2
     rule = re.search(r"\.composer-galgame-option-text \{([^}]*)\}", touch[0]).group(1)
     assert "overflow-x: auto" in rule
     # The resting value is clip, so a browser without scroll timelines still shows the whole text.

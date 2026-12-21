@@ -367,9 +367,10 @@
   }
 }
 
-/* 触屏没有悬停：照样一行加省略号，在字上左右滑动看全，滑动不算点选 */
+/* 触屏没有悬停：照样一行加省略号，在字上左右滑动看全，滑动不算点选。
+   接了键盘时 Tab 选中的那条不走这里，仍然自己滚 */
 @media (hover: none) {
-  .composer-galgame-option-text {
+  .composer-galgame-option:not(:focus-visible) .composer-galgame-option-text {
     overflow-x: auto;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
@@ -382,7 +383,7 @@
     animation-timeline: scroll(self inline);
   }
 
-  .composer-galgame-option-text-inner {
+  .composer-galgame-option:not(:focus-visible) .composer-galgame-option-text-inner {
     display: inline;
   }
 }
