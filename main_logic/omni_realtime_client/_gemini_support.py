@@ -923,28 +923,52 @@ class _GeminiMixin:
             "_proactive_token": proactive_token,
         }
 
-    def _gemini_interrupt_retires_tools(self, *, reply, interrupted, complete) -> bool:
+    def _gemini_starts_reply(self) -> bool:
+        """Apply the same new-turn test to tools, external ASR and output."""
+        if self._is_responding:
+            return False
+        recent_output = (
+            self._ai_recent_activity_time > 0
+            and time.time() - self._ai_recent_activity_time <= self._ai_recent_activity_window
+        )
+        # A short gap can still be a genuine exchange. After a cancellation,
+        # speech alone cannot distinguish a new answer from the old tail.
+        spoke_after_output = self._user_recent_activity_time > self._ai_recent_activity_time
+        return not recent_output or (
+            spoke_after_output and (not self._interrupted or self._gemini_user_transcript_after_interrupt)
+        )
+
+    def _gemini_interrupt_retires_tools(self, *, starts_reply, collector, interrupted, complete) -> bool:
         """An ID-less terminal can revoke tools only in an unambiguous reply."""
         scope = getattr(self, "_tool_scope_generation", 0)
-        previous = getattr(self, "_gemini_reply_scope", None) not in (None, scope)
+        last = getattr(self, "_gemini_reply_scope", None)
         overlap = getattr(self, "_gemini_reply_overlap", False)
-        if reply:
-            # A tool call can be the only evidence of a reply. A new speech
-            # start retires its tools, but the old terminal can still arrive.
+        if overlap and last is None:
+            # A completion ends a reply, not delivery of its tool batch.
+            # Protect only work that was already pending in this scope.
+            overlap = any(
+                task is not collector and not task.done()
+                and any(
+                    entry.owner.scope_generation == scope and not entry.abandoned
+                    and not self._tool_call_was_cancelled(entry.owner, entry.call.call_id)
+                    for entry in batch.entries
+                )
+                for task, batch in self._tool_batch_by_collector_task().items()
+            )
+        previous = last not in (None, scope)
+        if starts_reply or collector is not None:
+            # A tool call can be the only evidence of a new reply. A late
+            # audio or transcription fragment cannot start one on its own.
             overlap = overlap or previous
-            self._gemini_reply_overlap = overlap
             self._gemini_reply_scope = scope
+        self._gemini_reply_overlap = overlap
         if not (interrupted or complete):
             return False
 
         # External-ASR settlement has a deadline. Its expiry does not prove
         # that an anonymous interruption belongs to the successor's tools.
+        self._gemini_reply_scope = None
         ambiguous = previous or overlap or getattr(self, "_gemini_cancelled_terminal_pending", False)
-        if not (interrupted and overlap):
-            # A plain completion ends the overlap. During overlap even a
-            # repeated interruption cannot identify the successor.
-            self._gemini_reply_scope = None
-            self._gemini_reply_overlap = False
         return interrupted and not ambiguous
 
     async def _process_gemini_response(
@@ -1019,7 +1043,7 @@ class _GeminiMixin:
 
             if not event_owner_is_current():
                 return
-            fcs = []
+            collector = None
             if hasattr(response, 'tool_call') and response.tool_call:
                 fcs = list(getattr(response.tool_call, 'function_calls', []) or [])
                 if fcs:
@@ -1040,7 +1064,7 @@ class _GeminiMixin:
                         session,
                         connection_generation=connection_generation,
                     )
-                    self._start_gemini_tool_batch(calls, owner)
+                    collector = self._start_gemini_tool_batch(calls, owner)
 
             cancellation = getattr(response, 'tool_call_cancellation', None)
             if cancellation:
@@ -1051,17 +1075,29 @@ class _GeminiMixin:
             activity = getattr(response, 'voice_activity', None)
             activity_type = getattr(activity, 'voice_activity_type', None)
             server_content = getattr(response, 'server_content', None)
-            # Resolve tool ownership before any callback can release a result.
+            input_text = getattr(getattr(server_content, "input_transcription", None), "text", None)
+            if input_text:
+                self._gemini_user_transcript += input_text
+                if self._interrupted:
+                    self._gemini_user_transcript_after_interrupt = True
+
+            # Classify this frame once, before any callback can release a result.
             was_interrupted = bool(getattr(server_content, 'interrupted', False))
+            complete = bool(getattr(server_content, 'turn_complete', False))
             has_ai_content = bool(
                 getattr(server_content, 'model_turn', None)
                 or getattr(server_content, 'output_transcription', None)
             )
+            starts_reply = has_ai_content and self._gemini_starts_reply()
             retire_tools = self._gemini_interrupt_retires_tools(
-                reply=bool(fcs) or has_ai_content, interrupted=was_interrupted,
-                complete=getattr(server_content, 'turn_complete', False),
+                starts_reply=starts_reply, collector=collector,
+                interrupted=was_interrupted, complete=complete,
             )
-            _owed_to_cancelled = was_interrupted and self._consume_cancelled_terminal()
+            # A recognized successor invalidates old cancellation debt even
+            # when its first content and terminal arrive in a single frame.
+            _owed_to_cancelled = (
+                (was_interrupted or complete) and not starts_reply and self._consume_cancelled_terminal()
+            )
             if (
                 (vad_signal_type is not None and str(getattr(vad_signal_type, 'value', vad_signal_type)).endswith("_SOS"))
                 or getattr(activity_type, 'value', activity_type) == "ACTIVITY_START"
@@ -1070,14 +1106,6 @@ class _GeminiMixin:
                 self.note_user_turn_started()
 
             if server_content:
-                # Handle user-input transcription: accumulate without immediate sending to avoid fragmented display.
-                if hasattr(server_content, 'input_transcription') and server_content.input_transcription:
-                    input_trans = server_content.input_transcription
-                    if hasattr(input_trans, 'text') and input_trans.text:
-                        self._gemini_user_transcript += input_trans.text
-                        if self._interrupted:
-                            self._gemini_user_transcript_after_interrupt = True
-
                 proactive_owner = getattr(self, "_gemini_proactive_outcome_owner", None)
                 proactive_token = None
                 if (
@@ -1090,29 +1118,6 @@ class _GeminiMixin:
 
                 # Warning: detect turn start whichever arrives first, model_turn or output_transcription.
                 if has_ai_content and not self._is_responding:
-                    # Distinguish a genuinely new turn from late frames of the previous turn using two criteria:
-                    #   A. User spoke after the last AI frame → necessarily a new turn (back-and-forth).
-                    #   B. Last AI frame is older than window → sufficiently long silence also means a new turn.
-                    # Treat as late continuation only when neither holds (short silence + no user speech),
-                    # covering late audio after premature Gemini turn_complete
-                    # or a long response split into sub-turns.
-                    # Earlier versions used only the time window, misclassifying fast exchanges (AI→user→AI in <3s)
-                    # as late continuation, merging bubbles / delaying user_transcript flush
-                    # (Codex P1 feedback). Adding user-speech comparison handles both cases correctly.
-                    _user_spoke_after_ai = (
-                        self._user_recent_activity_time > self._ai_recent_activity_time
-                    )
-                    _still_within_ai_window = (
-                        self._ai_recent_activity_time > 0
-                        and time.time() - self._ai_recent_activity_time
-                        <= self._ai_recent_activity_window
-                    )
-                    _is_new_turn = _user_spoke_after_ai or not _still_within_ai_window
-                    _can_clear_interrupted = (
-                        not self._interrupted
-                        or self._gemini_user_transcript_after_interrupt
-                        or not _still_within_ai_window
-                    )
                     # The epoch bump below has no reader on this path today: a
                     # Gemini client never enqueues through the arbiter (every
                     # entry point takes an ``_is_gemini`` branch first), so
@@ -1136,7 +1141,7 @@ class _GeminiMixin:
                     self._turn_epoch += 1
                     self._current_turn_epoch = self._turn_epoch
                     self._current_turn_host_id = self._read_host_turn_id()
-                    if _is_new_turn and _can_clear_interrupted:
+                    if starts_reply:
                         # Only a recognized new response may claim this input.
                         # Canceled/late content still advances the legacy epoch,
                         # but must not borrow a successor's handoff marker.
@@ -1145,45 +1150,13 @@ class _GeminiMixin:
                             self, "_voice_handoff_input_sequence", 0,
                         )
                         self._voice_handoff_response_input_sequence = handoff_input_sequence
-                        # A new turn means the old turn ended: invalidate its debt so a never-terminating old turn
-                        # cannot consume the next **valid** terminal event, leave its token unsettled forever,
-                        # pin the session as busy, and completely silence proactive speech.
-                        #
-                        # Warning: the criterion must **exactly match** the new-turn declaration below. Checking only
-                        # _is_new_turn also accepts late content from the cancelled turn itself
-                        # (the user already spoke after the last AI frame), clearing the debt before its actual
-                        # terminal event arrives; that terminal then settles the newly minted
-                        # external token, marking the session idle while the turn is still in flight.
-                        #
-                        # Warning: known residual accepted after product assessment; do not restore the looser criterion:
-                        # 'late content from A' and 'first content from successor B' look identical
-                        # at protocol level (both model_turn / output_transcription, both without
-                        # turn identifiers, both after interruption). _turn_epoch increments for both,
-                        # so they cannot be distinguished. Two mutually exclusive choices remain:
-                        #   Invalidate upon content → A's terminal settles B's token while B is still
-                        #     speaking, marking the session idle (the **common** interruption path);
-                        #   Keep the debt (current behavior) → if the debt is spurious or A sends neither terminal type,
-                        #     B's own terminal is consumed, leaving B's token unsettled.
-                        # Choose the latter: this residual affects only proactive speech (all is_active_response
-                        # reads are in the proactive path), and its first gate,
-                        # proactive.py's trigger_agent_callbacks, defers **before generating dialogue**,
-                        # simply skipping without spending tokens. The user's own conversation path
-                        # never reads this state and cannot stall because of it.
-                        #
-                        # The opposite risk (old turn never terminates) has two independent bounds:
-                        # when _interrupted is true, both _ai_recent_activity_time refresh points
-                        # are skipped; after 3s _still_within_ai_window becomes false and this criterion automatically
-                        # passes. If no AI content ever arrives afterward, this branch is never reached,
-                        # and _consume_cancelled_terminal() provides a deadline fallback.
+                        # Keep cancellation debt through ambiguous old tails:
+                        # settling a successor's token early would admit proactive
+                        # speech during its answer. A confirmed start clears it.
                         self._gemini_cancelled_terminal_pending = False
-                        # Clear the deadline together with the debt: the other exits (consumption, connection replacement)
-                        # already clear them together; an orphan deadline only makes state interpretation ambiguous.
                         self._gemini_cancelled_terminal_deadline = None
                         self._gemini_cancelled_terminal_awaiting_delivery = False
                         self._gemini_cancelled_terminal_id = None
-                    if _is_new_turn and _can_clear_interrupted:
-                        # Gemini has no response.created event; clear stale interrupt state only
-                        # after SDK transcription or a quiet gap proves this is not a canceled tail.
                         self._interrupted = False
                         # Send accumulated user input before the AI starts responding.
                         if self._gemini_user_transcript and (
@@ -1270,12 +1243,7 @@ class _GeminiMixin:
                 # turn_complete would recreate 'declaring playback finished before audio finishes', precisely
                 # this issue. Gemini continues relying on the frontend give-up timer:
                 # missing the signal is an acceptable degradation; sending it early is not.
-                if getattr(server_content, 'turn_complete', False):
-                    # Consume once per terminal event. An interrupted completion
-                    # was classified above. For normal completion, first let
-                    # new content invalidate stale debt as usual.
-                    if not was_interrupted:
-                        _owed_to_cancelled = self._consume_cancelled_terminal()
+                if complete:
                     # Gemini Live API does not return token counts; record call counts only.
                     try:
                         from utils.token_tracker import TokenTracker

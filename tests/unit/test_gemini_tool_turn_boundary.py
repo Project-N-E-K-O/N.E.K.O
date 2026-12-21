@@ -1,7 +1,9 @@
 """Gemini speech starts and provider interruptions retire only the superseded tools."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -187,3 +189,91 @@ async def test_gemini_unambiguous_interruption_still_retires_tool(gemini, signal
         await _wait_for_tool_tasks(client)
 
     assert not session.tool_responses
+
+
+@asynccontextmanager
+async def _pending_lookup(client, receive, name):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def lookup(call):
+        started.set()
+        await release.wait()
+        return ToolResult(call_id=call.call_id, name=call.name, output=call.call_id)
+
+    client.on_tool_call = lookup
+    try:
+        await receive(call=name)
+        await asyncio.wait_for(started.wait(), timeout=2)
+        yield
+    finally:
+        release.set()
+        await _wait_for_tool_tasks(client)
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_gemini_completion_does_not_release_overlapping_tool(gemini, cancelled):
+    client, session, receive = gemini
+    await receive(output_transcription=SimpleNamespace(text="Previous answer"))
+    await receive(sos=True)
+    if cancelled:
+        await client.handle_interruption()
+    async with _pending_lookup(client, receive, "next"):
+        await receive(turn_complete=True)
+        assert not client._gemini_cancelled_terminal_pending
+        await receive(interrupted=True)
+        await receive(interrupted=True, turn_complete=True)
+    # Once delivery finishes, the old ambiguity cannot shield another call.
+    async with _pending_lookup(client, receive, "later"):
+        await receive(interrupted=True)
+    [[result]] = session.tool_responses
+    assert result.id == "next" and result.response == {"result": "next"}
+
+
+@pytest.mark.parametrize("boundary", ["local", "activity", "sos"])
+async def test_gemini_previous_tail_does_not_protect_a_later_call(gemini, boundary):
+    client, session, receive = gemini
+    client.on_text_delta = AsyncMock()
+    await receive(output_transcription=SimpleNamespace(text="Previous answer"))
+    if boundary == "local":
+        client.note_user_turn_started()
+        await client.handle_interruption()
+    elif boundary == "activity":
+        await receive(activity="ACTIVITY_START")
+    else:
+        await receive(sos=True)
+    await receive(output_transcription=SimpleNamespace(text="previous tail"))
+    await receive(interrupted=True, turn_complete=True)
+
+    async with _pending_lookup(client, receive, "next"):
+        await receive(interrupted=True)
+    assert not session.tool_responses
+
+
+@pytest.mark.parametrize("complete", [False, True])
+async def test_gemini_confirmed_new_content_settles_same_frame_interruption(gemini, complete, monkeypatch):
+    from main_logic.omni_realtime_client import _transport
+
+    client, _, receive = gemini
+    closed = Mock()
+    monkeypatch.setattr(_transport, "schedule_conversation_fact_observed_best_effort", closed)
+    await receive(output_transcription=SimpleNamespace(text="Previous answer"))
+    client.note_user_turn_started()
+    await client.handle_interruption()
+    assert client._gemini_cancelled_terminal_pending
+    # No recent audio: the existing new-turn rule recognizes the successor.
+    client._ai_recent_activity_time = 0
+    client._gemini_external_outcome_token = object()
+
+    async def observe(*_):
+        client._realtime_conversation_observation["started"] = True
+
+    client.on_text_delta = observe
+    await receive(
+        output_transcription=SimpleNamespace(text="New answer"),
+        interrupted=True, turn_complete=complete,
+    )
+    assert not client._gemini_cancelled_terminal_pending
+    assert client._gemini_external_outcome_token is None
+    assert not client.is_active_response()
+    closed.assert_called_once()
+    assert closed.call_args.kwargs["payload"]["close_reason"] == "interrupted"
