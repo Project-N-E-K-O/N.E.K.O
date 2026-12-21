@@ -2192,7 +2192,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         offered, capture_handoff = capture_handoff, None
                         if message.get("capture_failed") is True and offered.current(manager):
                             manager.request_end_session(expected_session=offered.identity.session)
-                            await manager.send_session_ended_by_server()
+                            await manager.send_session_ended_by_server(handoff_failed=True)
                         continue
                     operation = getattr(manager, "_start_operation", None)
                     if not (

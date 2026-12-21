@@ -4363,7 +4363,7 @@ async def test_duplex_handoff_preserves_original_until_ack_and_scopes_cleanup(mo
             await asyncio.shield(endpoint)
         if case == "capture_failed":
             manager.request_end_session.assert_called_once_with(expected_session=client)
-            manager.send_session_ended_by_server.assert_awaited_once()
+            manager.send_session_ended_by_server.assert_awaited_once_with(handoff_failed=True)
         else:
             manager.request_end_session.assert_not_called()
         if case in ("active_join", "activated"):
