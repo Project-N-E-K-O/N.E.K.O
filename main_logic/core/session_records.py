@@ -63,7 +63,6 @@ class AttachmentRequest:
     client: ref | None = None
     generation: int | None = None
     connection_generation: int | None = None
-    source_socket: object | None = None
     retired: bool = False
     scheduled: bool = False
 

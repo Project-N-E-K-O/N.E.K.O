@@ -60,8 +60,15 @@ class ReplyTurnCoordinator(SessionCollaborator):
         return self._text_arrivals
 
     def text_superseded(self, order: int) -> bool:
-        """A later text submission or voice takeover supersedes pending text."""
+        """A later text, game launch or voice takeover supersedes pending input."""
         return order <= self._submitted_text
+
+    def commit_mini_game(self, order: int) -> bool:
+        """A command takes its place in input order only once it can launch."""
+        if self.text_superseded(order):
+            return False
+        self._submitted_text = order
+        return True
 
     def note_text_speech(self, order: int, speech_id: str) -> None:
         self._text_speech = order, speech_id

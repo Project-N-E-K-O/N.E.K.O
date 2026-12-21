@@ -51,6 +51,7 @@ from ._shared import (
     _MAX_QUEUED_STICKER_ITEMS,
     _INTERNAL_STICKER_BATCH_TOKEN,
     _RESERVED_TEXT_ORDER,
+    _TEXT_SOURCE_SOCKET,
     _MAX_UNCAPTIONED_REQUESTS,
     _IMAGE_INPUT_TYPES,
     _LIVE_VISION_STREAM_INPUT_TYPES,
@@ -712,9 +713,12 @@ class StreamingMixin:
             waiting = self.__dict__.setdefault("_awaiting_caption", {})
         kind = message.get("input_type")
         if kind == "text":
+            # A text can wait for an image_only upload without owning a photo.
+            # Its notice still belongs to the socket that submitted the text.
             request = waiting.pop(key, None)
+            if websocket is not None or request is not None:
+                message.setdefault(_TEXT_SOURCE_SOCKET, websocket if websocket is not None else self.websocket)
             if request is not None:
-                request.source_socket = websocket if websocket is not None else self.websocket
                 message[AttachmentRequest] = request
         elif (
             kind in _IMAGE_INPUT_TYPES and message.get("input_kind") != "image_only"
@@ -734,7 +738,7 @@ class StreamingMixin:
         return message.get(AttachmentRequest)
 
     async def _abandon_photo_caption(
-        self, message, source_socket, *, session=None, context_job=None, reply_turn=None,
+        self, message, *, session=None, context_job=None, reply_turn=None,
     ):
         key = message.get("_attachment_request_id", message.get("request_id"))
         request = message.get(AttachmentRequest)
@@ -745,7 +749,7 @@ class StreamingMixin:
         if key and session is not None:
             self._discard_request_staged_images(key, target_session=session)
         await ReplyTurnCoordinator.for_manager(self).abandon_superseded_input(
-            message.get("request_id"), source_socket=source_socket,
+            message.get("request_id"), source_socket=message.get(_TEXT_SOURCE_SOCKET),
             context_job=context_job, reply_turn=reply_turn,
         )
 
@@ -754,6 +758,8 @@ class StreamingMixin:
     ):
         """Keep caption order while waiting for the client's outstanding photos."""
         caption = message.get("input_type") == "text"
+        if caption and source_socket is not None:
+            message = {**message, _TEXT_SOURCE_SOCKET: source_socket}
         if self.session is session and pending:
             if caption and not self._is_sticker_stream_message(message):
                 order = ReplyTurnCoordinator.for_manager(self).next_text_input()
@@ -763,7 +769,7 @@ class StreamingMixin:
         if self.session is session:
             await self.stream_data(message)
         elif caption:
-            await self._abandon_photo_caption(message, source_socket, session=session)
+            await self._abandon_photo_caption(message, session=session)
 
     async def stream_data(self, message: dict):  # Send media data to Core API.
         input_type = message.get("input_type")
@@ -809,7 +815,7 @@ class StreamingMixin:
         request = message.get(AttachmentRequest)
         if request is not None and not request.matches(self):
             if input_type == "text":
-                await self._abandon_photo_caption(message, request.source_socket)
+                await self._abandon_photo_caption(message)
             return
         if request is not None and request.scheduled and input_type in _IMAGE_INPUT_TYPES:
             # The upload task reached Core. A buffered frame can still move
@@ -827,6 +833,7 @@ class StreamingMixin:
             text_order = message.get(_RESERVED_TEXT_ORDER)
             if text_order is None:
                 text_order = ReplyTurnCoordinator.for_manager(self).next_text_input()
+                message[_RESERVED_TEXT_ORDER] = text_order
             if await self._maybe_handle_mini_game_magic_command(message):
                 return
             message.pop(_RESERVED_TEXT_ORDER, None)
@@ -1090,7 +1097,7 @@ class StreamingMixin:
             if input_type == "text":
                 if callable(on_dispatch_attempted):
                     on_dispatch_attempted()
-                await self._abandon_photo_caption(message, request.source_socket)
+                await self._abandon_photo_caption(message)
             return
         if input_type == "text":
             coordinator = ReplyTurnCoordinator.for_manager(self)
@@ -1271,7 +1278,7 @@ class StreamingMixin:
                         if input_type == "text":
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
-                            await self._abandon_photo_caption(message, request.source_socket)
+                            await self._abandon_photo_caption(message)
                         return
                 else:
                     ready = await self._ensure_offline_session_for_text_input(input_type)
@@ -1426,7 +1433,7 @@ class StreamingMixin:
                             restore_borrowed_stickers()
                             if request is not None and not request.matches(self):
                                 await self._abandon_photo_caption(
-                                    message, request.source_socket, context_job=_turn_context_job, reply_turn=reply,
+                                    message, context_job=_turn_context_job, reply_turn=reply,
                                 )
                                 return
                             # The caption has already popped its receipt from the
@@ -1437,7 +1444,7 @@ class StreamingMixin:
                                 self.discard_text_attachments(attachment_id)
                             await coordinator.abandon_superseded_input(
                                 message.get("request_id"), context_job=_turn_context_job, reply_turn=reply,
-                                source_socket=request.source_socket if request is not None else None,
+                                source_socket=message.get(_TEXT_SOURCE_SOCKET),
                             )
 
                         # Resolving stickers can yield to a later submission.

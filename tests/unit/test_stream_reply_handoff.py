@@ -211,7 +211,9 @@ async def test_failed_interrupt_keeps_input_and_reports_only_old_speech(chat, mo
         manager._carry_reply_turn("old-speech")
         raise RuntimeError("private provider detail")
 
-    async def clear():
+    async def clear(*, still_owned=None):
+        if command:
+            assert still_owned is not None and still_owned()
         events.append("tts")
         manager.send_user_activity = AsyncMock(side_effect=lambda sid: events.append(("activity", sid)))
 
@@ -284,6 +286,61 @@ async def test_game_waiting_for_manual_screenshot_cannot_interrupt_newer_text(mo
     assert [(m["data"], m.get("request_id")) for m in _system(manager)] == [
         ("turn abandoned", "old"), ("turn end", "next"),
     ]
+
+
+@pytest.mark.parametrize("boundary", ["screenshot", "turn_end"])
+async def test_delayed_game_cannot_replace_newer_game(monkeypatch, boundary):
+    from tests.unit.test_core_game_route_memory_contract import _FakeConnectedWebSocket
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    old_socket = manager.websocket
+    command = _message(manager, "game")
+    paused, launched = asyncio.Event(), asyncio.Event()
+    fresh = _png_b64(24, 24)
+    seal = manager._emit_agent_callback_turn_end
+
+    async def validate(data):
+        paused.set()
+        await launched.wait()
+        return data
+
+    async def pause_after_seal(request_id):
+        await seal(request_id)
+        if request_id == "old":
+            paused.set()
+            await launched.wait()
+
+    async def launch_next():
+        await paused.wait()
+        manager.websocket = _FakeConnectedWebSocket()
+        await manager.stream_data({"input_type": "text", "data": "/足球", "request_id": "next"})
+        await session.stream_image(fresh, source="plugin")
+        launched.set()
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        tasks.create_task(launch_next())
+        if boundary == "screenshot":
+            monkeypatch.setattr(core, "process_screen_data", validate)
+            photo = {"input_type": "screen", "request_id": "old", "data": _png_b64(16, 16)}
+            manager.pair_visual_input(photo)
+            receipt = manager.pair_visual_input(command)
+            upload = tasks.create_task(manager.stream_data(photo))
+            await manager.stream_after_attachments(command, [upload], session, source_socket=old_socket)
+            assert receipt.retired and not session._pending_images and not manager._request_staged_images
+        else:
+            manager._emit_agent_callback_turn_end = pause_after_seal
+            await manager.stream_data(command)
+
+    assert [m["game_type"] for m in manager.websocket.sent if m.get("action") == "open_game"] == ["soccer"]
+    assert manager.websocket.sent[0] == {"type": "system", "data": "turn end agent_callback", "request_id": "next"}
+    assert len(manager.websocket.sent) == 2
+    old_notice = "turn abandoned" if boundary == "screenshot" else "turn end agent_callback"
+    assert old_socket.sent == [{"type": "system", "data": old_notice, "request_id": "old"}]
+    assert session._pending_plugin_images == [fresh]
+    assert not session.requests
 
 
 async def test_mini_game_handoff_rechecks_live_client_after_taking_lock(monkeypatch):

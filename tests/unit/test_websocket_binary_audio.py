@@ -1254,7 +1254,8 @@ async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("new_id", ["B", "A"])
-async def test_delayed_caption_releases_only_its_original_socket(monkeypatch, new_id):
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_delayed_caption_releases_only_its_original_socket(monkeypatch, new_id, standalone):
     from unittest.mock import Mock
 
     from starlette.websockets import WebSocketState
@@ -1273,6 +1274,7 @@ async def test_delayed_caption_releases_only_its_original_socket(monkeypatch, ne
     old.client_state = new.client_state = WebSocketState.CONNECTED
     slow, fresh, spare = (_png_b64(size, size) for size in (16, 24, 32))
     release, replying, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    focusing, resume = asyncio.Event(), asyncio.Event()
     pending_caption = []
     dispatch = manager.stream_after_attachments
 
@@ -1286,12 +1288,18 @@ async def test_delayed_caption_releases_only_its_original_socket(monkeypatch, ne
             await release.wait()
         return data
 
+    async def focus(text):
+        if text == "old caption":
+            focusing.set()
+            await resume.wait()
+        return False
+
     async def pause_reply():
         replying.set()
         await finish.wait()
 
-    def send(socket, kind, request_id, data):
-        socket.push({"action": "stream_data", "input_type": kind, "request_id": request_id, "data": data})
+    def send(socket, kind, request_id, data, **fields):
+        socket.push({"action": "stream_data", "input_type": kind, "request_id": request_id, "data": data, **fields})
 
     def notices(socket):
         return [(m["data"], m.get("request_id")) for m in socket.frames() if m["type"] == "system"]
@@ -1302,34 +1310,48 @@ async def test_delayed_caption_releases_only_its_original_socket(monkeypatch, ne
     sockets = [(old, _connect(old))]
     try:
         await _until(lambda: manager.websocket is old)
-        send(old, "screen", "A", slow)
+        if standalone:
+            manager._focus_inline_decision = focus
+            send(old, "screen", "photo", slow, input_kind="image_only")
+        else:
+            send(old, "screen", "A", slow)
         send(old, "text", "A", "old caption")
         await _until(lambda: bool(pending_caption))
 
         # A reconnect replaces only the socket. Its active request may reuse A's wire ID.
         sockets.append((new, _connect(new)))
         await _until(lambda: manager.websocket is new)
+        if standalone:
+            # Every consumer waits for a standalone photo. Let it finish, then
+            # hold the old text before submission so the new text can take over.
+            release.set()
+            await _until(focusing.is_set)
+            assert session._pending_images == [slow]
         send(new, "user_image", "other", spare)
         send(new, "user_image", new_id, fresh)
         send(new, "text", new_id, "new caption")
         await _until(replying.is_set)
         release.set()
+        resume.set()
         await asyncio.wait_for(pending_caption[0], 2)
         assert manager.session is session and manager._active_text_request_id == new_id
         assert session._pending_images == [spare]
         finish.set()
         await _until(lambda: ("turn end", new_id) in notices(new))
-        assert notices(old) == [("turn abandoned", "A")]
-        assert notices(new) == [("turn end", new_id)]
         assert len(session.requests) == 1
-        assert [_decode(image).width for image in _attached_b64(session.requests)] == [24]
+        expected = [16, 24] if standalone else [24]
+        assert [_decode(image).width for image in _attached_b64(session.requests)] == expected
 
         send(new, "text", "other", "later")
         await _until(lambda: ("turn end", "other") in notices(new))
         assert [_decode(image).width for image in _attached_b64(session.requests[-1:])] == [32]
         assert not session._pending_images and not manager._request_staged_images
+        assert (notices(old), notices(new)) == (
+            [("turn abandoned", "A")], [("turn end", new_id), ("turn end", "other")],
+        )
     finally:
         release.set()
+        resume.set()
         finish.set()
         await _close(*sockets)
 

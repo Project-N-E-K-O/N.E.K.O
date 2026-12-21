@@ -61,6 +61,7 @@ import numpy as np
 from ._shared import (
     _REQUEST_ID_UNSET,
     _RESERVED_TEXT_ORDER,
+    _TEXT_SOURCE_SOCKET,
     _ReplyTurn,
     _reply_observation_owner,
     _MAGIC_COMMAND_IMAGE_DROP_REQUEST_MAX,
@@ -2363,14 +2364,14 @@ class TurnMixin:
             request.retired = True
         self.discard_text_attachments(message.get("_attachment_request_id", request_id))
         coordinator = ReplyTurnCoordinator.for_manager(self)
-        order = message.get(_RESERVED_TEXT_ORDER)
+        order = message[_RESERVED_TEXT_ORDER]
 
         def still_current():
-            return order is None or not coordinator.text_superseded(order)
+            return not coordinator.text_superseded(order)
 
         async def abandon():
             await coordinator.abandon_superseded_input(
-                request_id, source_socket=request.source_socket if request is not None else None,
+                request_id, source_socket=message.get(_TEXT_SOURCE_SOCKET),
             )
 
         # The command can have waited for its screenshot while a later text
@@ -2427,7 +2428,7 @@ class TurnMixin:
             )
             return True
         if not await coordinator.interrupt_for_text_input(
-            mini_game_command=True, still_owned=still_current if order is not None else None,
+            mini_game_command=True, still_owned=still_current,
         ):
             await abandon()
             return
@@ -2446,7 +2447,9 @@ class TurnMixin:
             await abandon()
             return
         await self._emit_agent_callback_turn_end(request_id)
-        if not still_current():
+        # Sealing can yield to a newer command. Do not abandon a sealed
+        # request again, or let it reopen an older game on top of the new one.
+        if not coordinator.commit_mini_game(order):
             return
         await self._push_mini_game_magic_command_launch(game_type)
         logger.info(
