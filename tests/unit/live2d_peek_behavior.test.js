@@ -548,6 +548,133 @@ test('terminal settlement waits for every in-flight display move before snap and
     assert.equal(saveCalls, 1);
 });
 
+function startPowerSavePeekDrag({ offsetX = 1467, offsetY = 113, originX = 1 } = {}) {
+    const crop = {
+        enabled: true, source: 'power-save:peek-activate', offsetX, offsetY,
+        virtualBounds: { x: originX, y: 1, width: 1706, height: 1066 }
+    };
+    const { window, Live2DManager } = createHarness({
+        controls: { 'live2d-canvas': { style: {} } }, physicalCropState: crop
+    });
+    window.__nekoNiriPetPhysicalCrop.getEventCoordinates = event => ({
+        active: true,
+        local: { x: event.clientX, y: event.clientY },
+        virtual: { x: event.clientX + offsetX, y: event.clientY + offsetY }
+    });
+    const manager = window.live2dManager = new Live2DManager();
+    const model = manager.currentModel = createModel({ x: offsetX + 100, y: offsetY + 200 });
+    const handlers = new Map();
+    model.on = (type, fn) => handlers.set(type, fn);
+    model.toLocal = p => ({ x: p.x - model.x, y: p.y - model.y });
+    model.toGlobal = p => ({ x: p.x + model.x, y: p.y + model.y });
+    manager._isModelReadyForInteraction = true;
+    const settlements = [];
+    manager._settleLive2DDragTerminal = async (_, options) => {
+        settlements.push([model.x, model.y, options.releaseScreenPoint.x, options.releaseScreenPoint.y]);
+    };
+    manager.setupDragAndDrop(model);
+    manager._live2DPeekState = { active: true, model, baseX: model.x, baseY: model.y, baseRotation: 0 };
+    handlers.get('pointerdown')({
+        nativeEvent: { pointerType: 'mouse', screenX: originX + offsetX + 120, screenY: 221 + offsetY },
+        data: { global: { x: offsetX + 120, y: offsetY + 220 }, originalEvent: {} }
+    });
+    // 窗口移到整屏原点后，旧 client 坐标连同按新原点计算的 screen 坐标一起送达。
+    const send = (type, x, y, isTrusted = true) => window.dispatchEvent({
+        type, isTrusted, pointerType: 'mouse', clientX: x, clientY: y, screenX: originX + x, screenY: 1 + y
+    });
+    send('pointermove', 140, 344);
+    assert.equal(manager.isLive2DPeekActive(), false);
+    assert.deepEqual([model.x, model.y], [offsetX + 120, offsetY + 324]);
+    const bridge = window.__nekoNiriPetPhysicalCrop;
+    delete window.__nekoNiriPetPhysicalCrop;
+    window.screenX = originX;
+    window.screenY = 1;
+    return { window, model, send, settlements, bridge };
+}
+
+test('peek release keeps the grab point through stale moves and immediate mouseup', async () => {
+    const { window, model, send, settlements } = startPowerSavePeekDrag();
+    window.electronScreen = { getCursorPoint: async () => ({ screenX: 1604, screenY: 476 }) };
+    for (const [x, y] of [[140, 346], [140, 350], [138, 352], [138, 356], [138, 358], [136, 362]]) {
+        send('pointermove', x, y);
+        assert.ok(model.x > 1500, 'never render the old local point as a fullscreen position');
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual([model.x, model.y], [x + 1467 - 20, y + 113 - 20]);
+    }
+    send('pointerup', 135, 363);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(settlements, [[1582, 456, 1603, 477]]);
+});
+
+test('peek release returns to ordinary drag after the first fullscreen event on a second display', async () => {
+    const { window, model, send } = startPowerSavePeekDrag({ offsetX: 1454, offsetY: 280, originX: -1706 });
+    let reads = 0;
+    window.electronScreen = { getCursorPoint: async () => {
+        reads++;
+        return { screenX: -146, screenY: 562 };
+    } };
+    for (const [x, y] of [[106, 281], [1560, 561]]) {
+        send('pointermove', x, y);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual([model.x, model.y], [1540, 541]);
+    }
+    send('pointermove', 80, 70);
+    assert.deepEqual([model.x, model.y], [60, 50]);
+    assert.equal(reads, 2);
+});
+
+test('a delayed peek move never overwrites a fast genuine move to the left at release', async () => {
+    const { window, model, send, settlements } = startPowerSavePeekDrag();
+    let finishMove;
+    window.electronScreen = { getCursorPoint: () => new Promise(resolve => { finishMove = resolve; }) };
+    send('pointermove', 140, 346);
+    window.electronScreen.getCursorPoint = async () => ({ screenX: 137, screenY: 363 });
+    send('pointerup', 136, 362);
+    await new Promise(resolve => setImmediate(resolve));
+    finishMove({ screenX: 1608, screenY: 460 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(settlements, [[116, 342, 137, 363]]);
+    assert.deepEqual([model.x, model.y], [116, 342]);
+});
+
+test('peek release falls back to the last valid position when the cursor bridge fails', async () => {
+    const { window, send, settlements } = startPowerSavePeekDrag({ offsetX: 0, offsetY: 280 });
+    window.electronScreen = { getCursorPoint: async () => { throw new Error('unavailable'); } };
+    send('pointerup', 141, 347);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(settlements, [[121, 607, 142, 628]]);
+});
+
+test('native resize can precede crop removal and synthetic moves do not end coordinate checks', async () => {
+    const { window, model, bridge, send, settlements } = startPowerSavePeekDrag();
+    window.electronScreen = { getCursorPoint: async () => ({ screenX: 1608, screenY: 460 }) };
+    window.__nekoNiriPetPhysicalCrop = bridge;
+    send('pointermove', 1607, 459);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([model.x, model.y], [1587, 439]);
+    delete window.__nekoNiriPetPhysicalCrop;
+    send('pointermove', 1607, 459, false);
+    await new Promise(resolve => setImmediate(resolve));
+    send('pointerup', 140, 346);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(settlements, [[1587, 439, 1608, 460]]);
+});
+
+test('peek drag coalesces cursor reads and ignores an outstanding sample after cancellation', async () => {
+    const { window, model, send, settlements } = startPowerSavePeekDrag();
+    const pending = [];
+    window.electronScreen = { getCursorPoint: () => new Promise(resolve => pending.push(resolve)) };
+    send('pointermove', 134, 347);
+    send('pointermove', 133, 348);
+    send('pointermove', 132, 349);
+    assert.equal(pending.length, 1);
+    send('pointercancel', 132, 349);
+    pending[0]({ screenX: 1600, screenY: 463 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([model.x, model.y], [1587, 437]);
+    assert.deepEqual(settlements, []);
+});
+
 test('pointerup snapshots settlement context before an asynchronous release hint', async () => {
     const canvas = { style: {} };
     const harness = createHarness({ controls: { 'live2d-canvas': canvas } });
@@ -2555,6 +2682,71 @@ test('core edge peek screen bounds use renderer screen instead of wider window',
         centerY: 400
     });
 });
+
+async function createPeekResizeHarness() {
+    const { window, Live2DManager } = createCoreHarness({
+        innerWidth: 1706,
+        innerHeight: 1066,
+        elementsById: { canvas: { style: {} }, host: { style: {} } }
+    });
+    window.__NEKO_IS_ELECTRON_PET__ = true;
+    window.screen = { width: 1707, height: 1067 };
+    window.devicePixelRatio = 1.5;
+    window.PIXI.Application = class {
+        constructor({ width, height, resolution }) {
+            this.stage = {};
+            this.ticker = { start() {}, stop() {} };
+            this.renderer = {
+                resolution,
+                resize(w, h) {
+                    // PIXI rounds the backing buffer to whole device pixels.
+                    this.screen = {
+                        width: Math.round(w * this.resolution) / this.resolution,
+                        height: Math.round(h * this.resolution) / this.resolution
+                    };
+                }
+            };
+            this.renderer.resize(width, height);
+        }
+    };
+    const manager = new Live2DManager();
+    manager._startIdleFpsGovernor = () => {};
+    await manager.initPIXI('canvas', 'host');
+    manager.currentModel = createModel();
+    const clears = [];
+    manager.isLive2DPeekActive = () => clears.length === 0;
+    manager.clearLive2DPeek = reason => clears.push(reason);
+    return { window, manager, clears };
+}
+
+for (const phase of ['prepare', 'commit']) {
+    test(`power-saving peek survives the first resize during ${phase} and release at 150% DPI`, async () => {
+        const { window, manager, clears } = await createPeekResizeHarness();
+        const scale = manager.currentModel.scale.x;
+        const crop = { enabled: true, virtualBounds: window.screen, cropPhase: phase };
+        window.__nekoNiriPetPhysicalCrop = {
+            getLayoutState: () => crop,
+            getState: () => phase === 'prepare' ? null : crop
+        };
+        window.innerWidth = 1707;
+        window.innerHeight = 1067;
+        manager._screenChangeHandler();
+        assert.deepEqual(clears, []);
+
+        delete window.__nekoNiriPetPhysicalCrop;
+        window.innerWidth = 1706;
+        window.innerHeight = 1066;
+        manager._screenChangeHandler();
+        assert.deepEqual(clears, []);
+        assert.equal(manager.currentModel.scale.x, scale);
+
+        // A real resize without a crop must still invalidate the anchor.
+        window.innerWidth -= 1;
+        manager._screenChangeHandler();
+        assert.equal(clears.length, 1);
+        assert.match(clears[0], /^viewport-changed:/);
+    });
+}
 
 test('Niri edge peek viewport stays virtual while the physical crop renderer changes size', () => {
     const physicalCropState = {

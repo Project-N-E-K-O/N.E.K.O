@@ -111,8 +111,8 @@ function getEffectiveLive2DRenderQuality(quality) {
 function getLive2DNiriPetVirtualViewportSize() {
     try {
         const api = window.__nekoNiriPetPhysicalCrop;
-        if (!api || typeof api.getState !== 'function') return null;
-        const state = api.getState();
+        // 裁剪 prepare 时布局已切换，指针坐标的 getState() 要到 commit 才更新。
+        const state = typeof api?.getLayoutState === 'function' ? api.getLayoutState() : api?.getState?.();
         const virtualBounds = state && state.enabled === true ? state.virtualBounds : null;
         const width = Number(virtualBounds && virtualBounds.width);
         const height = Number(virtualBounds && virtualBounds.height);
@@ -567,9 +567,14 @@ class Live2DManager {
                         isLive2DReturnBallViewportSize(renderer.screen.width, renderer.screen.height) &&
                         !isLive2DReturnBallViewportSize(window.innerWidth, window.innerHeight));
                     if (sw === lastScreenW && sh === lastScreenH &&
-                        vw === lastViewportW && vh === lastViewportH &&
                         Math.abs(dpr - lastDevicePixelRatio) < 0.001 &&
-                        !shouldRecoverReturnBallRenderer) return;
+                        !shouldRecoverReturnBallRenderer) {
+                        if (vw === lastViewportW && vh === lastViewportH) return;
+                        // 分数缩放下 Electron 的虚拟整屏与裁剪前的 innerWidth/Height 可能相差 1 CSS px。
+                        // 保留裁剪前的视口基准，撤销裁剪时也不会把取整差当成换屏而清掉探身。
+                        if (Math.abs(vw - lastViewportW) <= 1 && Math.abs(vh - lastViewportH) <= 1 &&
+                            this.isLive2DPeekActive?.() && getLive2DNiriPetVirtualViewportSize()) return;
+                    }
                     lastScreenW = sw;
                     lastScreenH = sh;
                     lastViewportW = vw;

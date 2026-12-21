@@ -2130,6 +2130,37 @@ function getLive2DRendererPointer(event, manager) {
     };
 }
 
+// 节能探身退回整屏时，Windows 可能继续按旧窗口生成一串鼠标事件，
+// 连 screenX/Y 也会用旧 client 坐标加上新窗口原点。保留这次拖动的两套原点。
+function getLive2DPeekDragCrop(event, pointer) {
+    if (event?.pointerType !== 'mouse') return null;
+    let crop;
+    try { crop = getLive2DNiriPetPhysicalCropApi()?.getState?.(); } catch (_) { return null; }
+    if (!crop?.enabled || !String(crop.source).startsWith('power-save:')) return null;
+    const origin = normalizeLive2DPoint(crop.virtualBounds);
+    const offset = normalizeLive2DPoint({ x: crop.offsetX, y: crop.offsetY });
+    if (!origin || !offset || (!offset.x && !offset.y)) return null;
+    return { origin, offset, last: pointer, sequence: 0, pending: null };
+}
+
+// 只用主进程的系统光标辨别事件属于哪个窗口，仍按事件发生时的位置拖动。
+// 这样松手后移开的鼠标不会把已松开的模型带走。
+async function resolveLive2DPeekDragPoint(crop, pointer, releasing) {
+    let reference = crop.last;
+    try {
+        // 高频移动复用尚未返回的采样。松手单独采样，不能等旧的移动回包。
+        if (releasing || !crop.pending) crop.pending = window.electronScreen?.getCursorPoint?.();
+        const cursor = await crop.pending;
+        if (Number.isFinite(cursor?.screenX) && Number.isFinite(cursor?.screenY)) {
+            reference = { x: cursor.screenX - crop.origin.x, y: cursor.screenY - crop.origin.y };
+        }
+    } catch (_) { /* 主进程不可用时按上一个有效位置判断。 */ }
+    finally { crop.pending = null; }
+    const oldWindow = { x: pointer.x + crop.offset.x, y: pointer.y + crop.offset.y };
+    const distance = point => Math.hypot(point.x - reference.x, point.y - reference.y);
+    return distance(oldWindow) < distance(pointer) ? oldWindow : pointer;
+}
+
 function getLive2DModelLocalGrabPoint(model, pointer) {
     if (!model || !pointer || typeof model.toLocal !== 'function') return null;
     try {
@@ -2242,6 +2273,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     let galDragBlocked = false;   // this gesture was held still by a theater curtain show
     let edgePeekStartedDrag = false;
     let edgePeekDragCleared = false;
+    let peekDragCrop = null;
     const CLICK_THRESHOLD_DISTANCE = 10; // 移动距离阈值（像素）
     const CLICK_THRESHOLD_TIME = 300; // 时间阈值（毫秒）
 
@@ -2304,6 +2336,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         if (!this._isDraggingModel) return;
         releaseLocalDragUi();
         dragGrabLocalPoint = null;
+        peekDragCrop = null;
         hasMoved = false;
         edgePeekStartedDrag = false;
         edgePeekDragCleared = false;
@@ -2359,6 +2392,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         }
 
         const edgePeekOnPointerDown = this.isLive2DPeekActive();
+        peekDragCrop = null;
         edgePeekStartedDrag = edgePeekOnPointerDown;
         edgePeekDragCleared = false;
         if (!edgePeekOnPointerDown) {
@@ -2379,11 +2413,13 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             this._isDraggingModel = false;
             return;
         }
+        const downEvent = event.nativeEvent || originalEvent;
+        if (edgePeekOnPointerDown) peekDragCrop = getLive2DPeekDragCrop(downEvent, globalPos);
         // 记录点击开始信息
         clickStartTime = Date.now();
         clickStartX = globalPos.x;
         clickStartY = globalPos.y;
-        dragHintStartPointer = captureDragHintPointer(originalEvent);
+        dragHintStartPointer = captureDragHintPointer(peekDragCrop ? downEvent : originalEvent);
         if (dragHintStartPointer) {
             dragHintStartPointer.startedAt = Date.now();
         }
@@ -2408,6 +2444,31 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         if (this._touchGestures?.active) return;
         onDragStart(event);
     });
+
+    const placePeekDragPoint = async (event, pointer, releasing) => {
+        const crop = peekDragCrop;
+        const sequence = ++crop.sequence;
+        let point = pointer || crop.last;
+        const cropped = !!getLive2DNiriPetPhysicalCropApi();
+        // 原生窗口可能先于裁剪 API 恢复。此时 pointer 已加过偏移，取原始窗口坐标再判别。
+        const restored = Math.abs(window.screenX - crop.origin.x) <= 1 &&
+            Math.abs(window.screenY - crop.origin.y) <= 1;
+        if (pointer && (!cropped || restored)) {
+            const local = cropped ? getLive2DNiriPetPointerCoordinates(event).local : pointer;
+            point = await resolveLive2DPeekDragPoint(crop, local, releasing);
+            // 更晚的移动、松手、取消或下一次按下都能使这次回包失效。
+            if (peekDragCrop !== crop || crop.sequence !== sequence ||
+                    this.currentModel !== model || model.destroyed || !this._isModelReadyForInteraction ||
+                    (!releasing && !this._isDraggingModel) || isLive2DHostModelDragActive()) return false;
+            // 壳轮询合成的事件不能证明原生事件已切换到整屏坐标。
+            if (!cropped && event.isTrusted !== false && point === local) peekDragCrop = null;
+        }
+        crop.last = point;
+        dragHintLastPointer = { screenX: crop.origin.x + point.x, screenY: crop.origin.y + point.y };
+        placeLive2DGrabPointAtPointer(model, dragGrabLocalPoint, point);
+        if (!releasing) void recordDragHintPointerEdgeApproach();
+        return true;
+    };
 
     const onDragEnd = async (event) => {
         if (this._touchGestures?.active) return;
@@ -2467,6 +2528,11 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             // curtain came up and was never blocked settles and saves as usual.
             if (galDragBlocked) return;
 
+            if (peekDragCrop && edgePeekDragCleared) {
+                const pointer = getLive2DRendererPointer(event, this);
+                if (!await placePeekDragPoint(event, pointer, true)) return;
+                peekDragCrop = null;
+            }
             const settlementOptions = {
                 startScreenPoint: dragHintStartPointer
                     ? { x: dragHintStartPointer.screenX, y: dragHintStartPointer.screenY }
@@ -2504,8 +2570,10 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             if (!pointer) return;
             const x = pointer.x;
             const y = pointer.y;
-            dragHintLastPointer = captureDragHintPointer(event) || dragHintLastPointer;
-            void recordDragHintPointerEdgeApproach();
+            if (!peekDragCrop) {
+                dragHintLastPointer = captureDragHintPointer(event) || dragHintLastPointer;
+                void recordDragHintPointerEdgeApproach();
+            }
 
             // 检测是否移动超过阈值
             const moveDistance = Math.sqrt(
@@ -2536,6 +2604,10 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
                 // 解除后鼠标下仍是用户按住的同一点。
                 clearLive2DPeek('drag-start');
                 edgePeekDragCleared = true;
+            }
+            if (peekDragCrop) {
+                void placePeekDragPoint(event, pointer, false);
+                return;
             }
             placeLive2DGrabPointAtPointer(model, dragGrabLocalPoint, pointer);
         }
