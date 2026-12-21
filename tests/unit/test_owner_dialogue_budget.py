@@ -190,6 +190,33 @@ async def test_real_custom_config_window_reaches_dialogue_budget(tmp_path, monke
     assert "context_window" not in await manager.aget_model_api_config("memory")
 
 
+@pytest.mark.parametrize("provider", [None, "follow_conversation"])
+@pytest.mark.parametrize("window", [2048, -1, "4096"])
+async def test_game_main_follow_does_not_inherit_conversation_window(tmp_path, window, provider):
+    import json
+    from utils import config_manager
+
+    manager = config_manager.ConfigManager.__new__(config_manager.ConfigManager)
+    manager.config_dir = manager.project_config_dir = manager.anchor_root = tmp_path
+    manager.app_name, manager._verbose, manager._core_config_cache = "N.E.K.O", False, None
+    saved = {
+        "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+        "enableCustomApi": True, "conversationModelProvider": "custom",
+        "conversationModelId": "local-test", "conversationModelUrl": "http://localhost:1234/v1",
+        "conversationModelApiKey": "test-key", "conversationModelContextWindow": window,
+    }
+    if provider is not None:
+        saved["gameMainModelProvider"] = provider
+    (tmp_path / "core_config.json").write_text(json.dumps(saved), encoding="utf-8")
+    manager.aensure_region_resolved = AsyncMock()
+
+    conversation = await manager.aget_model_api_config("conversation")
+    game_main = await manager.aget_model_api_config("game_main")
+    assert conversation["context_window"] == window
+    assert game_main == {key: value for key, value in conversation.items() if key != "context_window"}
+    assert (await manager.aget_model_api_config("conversation"))["context_window"] == window
+
+
 @pytest.mark.parametrize("window,output,margin", [(2048, 512, 128), (4096, 1024, 256),
                                                   (8192, 2048, 256), (32768, 2048, 256)])
 def test_output_and_framing_reservations_scale_with_window(window, output, margin):
