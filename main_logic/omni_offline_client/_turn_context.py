@@ -101,6 +101,19 @@ _CONTEXT_BYTES = 6144
 
 
 @dataclass(frozen=True)
+class CardProjection:
+    """A single-use card. A local request builder can defer consumption until dispatch."""
+
+    preview: Callable[[int], str]
+    consume: Callable[[], None]
+
+    def __call__(self, room: int) -> str:
+        text = self.preview(room)
+        self.consume()
+        return text
+
+
+@dataclass(frozen=True)
 class AdviceProjection:
     """Read the best complete local facts that fit the current request."""
 

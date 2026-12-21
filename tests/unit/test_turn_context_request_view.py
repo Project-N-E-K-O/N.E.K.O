@@ -466,6 +466,63 @@ async def test_duplex_card_alone_reaches_stream_text_once(provider, previous_dis
     assert "BLUE-CARD-135" not in _saved(client)
 
 
+@pytest.mark.parametrize("failure", ["config", "session", "turn", "replacement", "expired", "sent"])
+async def test_duplex_card_native_config_fallback(monkeypatch, failure):
+    from types import SimpleNamespace
+    from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
+    from main_logic.turn_context import prepare_duplex_cards, with_task_note
+
+    client = _client("gemini", handler=_handler())
+    client.script = [_text_step("openai", "ok")]
+    client.offers_tool = lambda name: False
+    card = {"role": ("Lan", "uid"), "status": "completed", "summary": "BLUE-CARD-135"}
+    cards = {"one": card}
+    owner = SimpleNamespace(
+        session=client, lanlan_name="Lan", _window_initial_uid="uid", user_language="en",
+        _task_outcome=SimpleNamespace(duplex_cards=cards), _user_turn_serial=1,
+    )
+    reader = await prepare_duplex_cards(owner, client)
+    context = with_task_note(owner, None, client, "task", card_reader=reader)
+    native = []
+
+    def reject_config(**kwargs):
+        if failure == "session":
+            owner.session = object()
+        elif failure == "turn":
+            owner._user_turn_serial += 1
+        elif failure == "replacement":
+            cards["one"] = dict(card, summary="NEW-CARD")
+        elif failure == "expired":
+            card[CALLBACK_EXPIRES_AT_KEY] = 1.0
+        raise ValueError("unsupported config")
+
+    async def lose_reply(**kwargs):
+        native.append(_view(kwargs["contents"], "gemini"))
+        raise TimeoutError("response lost")
+
+    assert _ofc_genai._ensure_genai()
+    if failure == "sent":
+        monkeypatch.setattr(client._genai_client.aio.models, "generate_content_stream", lose_reply)
+    else:
+        monkeypatch.setattr(_ofc_genai._genai_support_impl._genai_types, "GenerateContentConfig", reject_config)
+    await client.stream_text("task", turn_context=context)
+    assert client._genai_tools_unsupported == (failure != "sent")
+    first, = client.requests
+    fallback = _view(first, "openai")
+    assert sum("BLUE-CARD-135" in text for _, text, _ in fallback) == (failure == "config")
+    assert not any("NEW-CARD" in text for _, text, _ in fallback)
+    if failure == "sent":
+        assert len(native) == 1 and any("BLUE-CARD-135" in text for _, text, _ in native[0])
+    if failure == "replacement":
+        assert cards["one"]["summary"] == "NEW-CARD"
+    if failure == "turn":
+        later = await prepare_duplex_cards(owner, client)
+        assert later is None or not later(6144)
+    if failure in ("config", "sent"):
+        assert not cards
+    assert "BLUE-CARD-135" not in _saved(client)
+
+
 @pytest.mark.parametrize("language", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
 @pytest.mark.parametrize("with_empty_reader", [False, True])
 async def test_duplex_card_fences_and_budget(language, with_empty_reader):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextvars import ContextVar
+from dataclasses import dataclass
 
 from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
 from main_logic.tool_calling import ToolResult
@@ -25,6 +26,16 @@ _MESSENGER = Partition("messenger", priority=40, ttl=35, max_bytes=8192)
 # Host-only. A registry handler gets just the model's arguments, never this
 # identity. Pin it before the wait bubble and claim only at the actual effect.
 tool_action: ContextVar[tuple[actions.Ticket, str | None] | None] = ContextVar("tool_action", default=None)
+
+
+@dataclass
+class DispatchReceipt:
+    """Host-only verdict for one confirmation. The provider still receives the localized text."""
+
+    accepted: bool | None = False
+
+
+dispatch_receipt: ContextVar[DispatchReceipt | None] = ContextVar("dispatch_receipt", default=None)
 
 
 def capture_tool_action(manager, call, capability):
@@ -50,7 +61,11 @@ async def dispatch_task(manager, body):
     if not ticket.claim(key):
         # A replay may arrive while the original POST is in flight. Preserve
         # the existing "do not re-dispatch, query later" response in that case.
-        return None, ticket.current()
+        pending = ticket.current()
+        receipt = dispatch_receipt.get()
+        if receipt is not None and pending:
+            receipt.accepted = None
+        return None, pending
     outcome = "failed"
     try:
         data, sent = await manager._post_to_task_system("/nekopower/dispatch", body)
@@ -63,6 +78,19 @@ async def dispatch_task(manager, body):
             # The task may already be running. Keep the call ID briefly, but
             # return the original uncertain response so the caller can query it.
             outcome = "unknown"
+        receipt = dispatch_receipt.get()
+        if receipt is not None:
+            # A duplicate keeps the replay guard but handed over no new work.
+            # A failed stop can be partial. Never infer success from HTTP 200.
+            if data is None and not sent:
+                receipt.accepted = False
+            elif kind in ("duplicate", "no_capability", "ambiguous", "nothing_active", "unclear_answer"):
+                receipt.accepted = False
+            elif (outcome in ("accepted", "done") and data.get("success", True) is True
+                  and isinstance(data.get("text"), str) and data["text"].strip()):
+                receipt.accepted = True
+            else:
+                receipt.accepted = None
         return data, sent
     except asyncio.CancelledError:
         # Once the POST starts, cancellation gives us no delivery verdict.

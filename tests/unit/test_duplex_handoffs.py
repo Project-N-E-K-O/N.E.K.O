@@ -288,9 +288,7 @@ async def test_duplex_card_at_next_text_request(monkeypatch, case):
         await client.close()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("retire", ["none", "stop", "turn", "close", "decline", "expire", "parallel", "sequential"])
-async def test_duplex_real_manager_admits_plugin_only_after_click(monkeypatch, retire):
+def _confirmation_host(monkeypatch):
     from tests.unit.test_core_reply_and_tool_dispatch import _host
 
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
@@ -304,7 +302,68 @@ async def test_duplex_real_manager_admits_plugin_only_after_click(monkeypatch, r
     host._turn_acted_through_tools = False
     host._push_focus_thinking = AsyncMock()
     host._fire_task = asyncio.create_task
-    host.tool_registry = registry = ToolRegistry()
+    host.tool_registry = ToolRegistry()
+    return host
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "status", "outcome"), [
+    ("accepted", 200, "applied"), ("received", 200, "applied"), ("stopped", 200, "applied"),
+    ("answered", 200, "applied"), ("told", 200, "applied"), ("duplicate", 409, "not_taken"),
+    ("missing_text", 504, "unknown"), ("ambiguous", 409, "not_taken"),
+    ("no_capability", 409, "not_taken"), ("unreachable", 409, "not_taken"),
+    ("lost", 504, "unknown"), ("unrecognized", 504, "unknown"), ("stop_failed", 504, "unknown"),
+])
+async def test_duplex_confirmation_requires_task_receipt(monkeypatch, kind, status, outcome):
+    from main_routers import agent_router
+
+    host = _confirmation_host(monkeypatch)
+    host.input_mode = "audio"
+    monkeypatch.setattr(agent_router, "get_session_manager", lambda: {"Lan": host})
+    # The same localized text can accompany different business outcomes.
+    data = None if kind in ("unreachable", "lost") else {"kind": kind, "text": "receipt", "success": True}
+    if kind == "missing_text":
+        data = {"kind": "accepted", "success": True}
+    host._post_to_task_system = AsyncMock(return_value=(data, kind != "unreachable"))
+    item = ToolDefinition("dispatch_task", "send task", handler=host._handle_dispatch_task_call,
+                          metadata={"source": "builtin"})
+    host.tool_registry.register(item)
+    runtime.get_runtime(host)
+    socket = Socket()
+    host.session, _ = setup(monkeypatch, socket)
+    client = host.session
+    client.set_tools([item])
+    client.on_tool_call = host._make_tool_call_handler(client)
+    await client.connect("test")
+    try:
+        conn = client.ws
+        conn.dialogue.transcript({"delta": "save", "start_ms": 0, "end_ms": 1}, user=True)
+        await conn.dialogue.commit_input()
+        conn._function_call(SimpleNamespace(name=item.name, call_id="one", arguments={"task": "save"}))
+        await until(lambda: host.websocket.send_json.await_count or socket.sent)
+        host._post_to_task_system.assert_not_awaited()
+        card = host.websocket.send_json.await_args.args[0]
+        reply = await agent_router.proxy_commission_answer(
+            card["task_id"], {"question_id": card["question_id"], "choice": "yes"}, action_scope="scope",
+        )
+        host._post_to_task_system.assert_awaited_once()
+        if status == 200:
+            assert reply == {"success": True, "applied": True}
+        else:
+            assert getattr(reply, "status_code", 200) == status, reply
+            assert json.loads(reply.body)["detail"]["code"] == outcome
+        await until(lambda: any(e["event_type"] == "function_result" for e in socket.sent))
+        assert len([e for e in socket.sent if e["event_type"] == "function_result"]) == 1
+    finally:
+        await client.close()
+        runtime.retire(host)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retire", ["none", "stop", "turn", "close", "decline", "expire", "parallel", "sequential"])
+async def test_duplex_real_manager_admits_plugin_only_after_click(monkeypatch, retire):
+    host = _confirmation_host(monkeypatch)
+    registry = host.tool_registry
     started, release = asyncio.Event(), asyncio.Event()
     writes = []
 

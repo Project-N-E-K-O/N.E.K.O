@@ -23,6 +23,8 @@ canonical owner while keeping ``_GenaiMixin`` co-located with
 ``OmniOfflineClient``.
 """
 
+from dataclasses import replace
+
 from utils.llm_client import genai_support as _genai_support_impl
 from utils.llm_client.genai_support import (
     _EXTRA_CONTENT_VENDOR_KEY as _EXTRA_CONTENT_VENDOR_KEY,
@@ -91,6 +93,7 @@ from ._shared import (
     strip_thinking_segments,
 )
 from ._lifecycle import _slop_reduced_for_genai
+from ._turn_context import CardProjection
 
 _GENAI_USAGE_SOURCE = "main_logic/omni_offline_client"
 
@@ -149,6 +152,12 @@ class _GenaiMixin:
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
         call_gate = overrides.pop("_call_gate", None)
+        # Local conversion or config validation may fall back to the original
+        # instruction. Leave its card available until we actually call the SDK.
+        instruction = overrides.get("_instruction")
+        card = getattr(instruction, "read_card", None)
+        if isinstance(card, CardProjection):
+            overrides["_instruction"] = replace(instruction, read_card=card.preview)
         tool_rounds, _instruction, request_view = self._turn_request_view(overrides)
         proposal = getattr(_instruction, "proposal", None)
         # Loop rounds this attempt completed, read by an OpenAI fallback: it
@@ -231,6 +240,10 @@ class _GenaiMixin:
                 raise _GenaiToolsUnsupported(f"GenerateContentConfig rejected: {e}") from e
 
             request_model = getattr(self, "model", None) or "unknown"
+            if isinstance(card, CardProjection):
+                # Once handed to the SDK a lost response cannot prove non-delivery.
+                card.consume()
+                card = None
             try:
                 stream = await self._genai_client.aio.models.generate_content_stream(
                     model=self.model,
@@ -708,6 +721,8 @@ class _GenaiMixin:
         # has already dropped the client.
         self._ensure_genai_client()
         final_request_model = getattr(self, "model", None) or "unknown"
+        if isinstance(card, CardProjection):
+            card.consume()
         try:
             final_stream = await self._genai_client.aio.models.generate_content_stream(
                 model=self.model,

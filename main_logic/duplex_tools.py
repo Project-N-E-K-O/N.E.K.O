@@ -6,6 +6,7 @@ from dataclasses import replace
 import json
 import unicodedata
 
+from config.prompts.prompts_task_tools import DISPATCH_TOOL_NAME
 from main_logic import live_plugin
 from main_logic.role_runtime import action_confirm, runtime, settings
 from main_logic.tool_calling import ToolResult
@@ -104,6 +105,18 @@ async def dispatch(host, session, call):
             metadata.update(live_confirmation=binding, live_role=role)
         approved = replace(call, arguments=json.loads(encoded), provider_meta=metadata,
                            may_run=lambda name: name == call.name and current())
+        if source == "builtin" and call.name == DISPATCH_TOOL_NAME:
+            from main_logic.role_runtime.execution import DispatchReceipt, dispatch_receipt
+
+            receipt = DispatchReceipt()
+            token = dispatch_receipt.set(receipt)
+            try:
+                result = await host._on_tool_call(approved, invoking_session=session)
+            finally:
+                dispatch_receipt.reset(token)
+            if result.is_error or receipt.accepted is None:
+                raise RuntimeError("Duplex task outcome unknown")
+            return receipt.accepted
         result = await host._on_tool_call(approved, invoking_session=session)
         if result.is_error:
             raise RuntimeError("Duplex action outcome unknown")

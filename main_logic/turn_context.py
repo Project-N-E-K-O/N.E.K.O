@@ -347,11 +347,13 @@ async def prepare_duplex_cards(manager, session):
         return None
 
     import json
-    from main_logic.omni_offline_client._turn_context import _advice_envelope
+    from main_logic.omni_offline_client._turn_context import CardProjection, _advice_envelope
     from main_logic.proactive_delivery import callback_is_expired
     from utils.tokenize import count_tokens
 
     snapshot = tuple(reversed(cards.items()))
+    turn = getattr(manager, "_user_turn_serial", None)
+    reader = object()
     locale = getattr(manager, "user_language", None)
 
     def render():
@@ -373,18 +375,29 @@ async def prepare_duplex_cards(manager, session):
         # A malformed card cannot block an ordinary chat.
         return None
 
-    def read(room):
-        if (manager.session is not session or getattr(manager, "_reload_pending", False) is True
-                or getattr(getattr(manager, "_task_outcome", None), "duplex_cards", None) is not cards
-                or getattr(manager, "user_language", None) != locale):
+    def current():
+        return (manager.session is session and getattr(manager, "_reload_pending", False) is not True
+                and getattr(getattr(manager, "_task_outcome", None), "duplex_cards", None) is cards
+                and getattr(manager, "_user_turn_serial", None) == turn
+                and getattr(manager, "user_language", None) == locale)
+
+    def consume():
+        if current():
+            for key, card in snapshot:
+                if cards.get(key) is card:
+                    cards.pop(key)
+
+    def preview(room):
+        if not current():
             return ""
         role = (manager.lanlan_name, getattr(manager, "_window_initial_uid", None))
         lines = []
         budget = allowance
         for key, card, text, cost in rows:
-            if cards.get(key) is not card:
+            # A cancelled build may never reach its fallback. Only this
+            # turn's original reader can use a card once previewed.
+            if cards.get(key) is not card or card.setdefault("_reader", reader) is not reader:
                 continue
-            cards.pop(key)
             if card["role"] != role or callback_is_expired(card) or not text:
                 continue
             size = len(text.encode("utf-8")) + 1
@@ -394,7 +407,7 @@ async def prepare_duplex_cards(manager, session):
                 budget -= cost
         return "\n".join(lines)
 
-    return read
+    return CardProjection(preview, consume)
 
 
 def with_task_note(manager, turn_context, session, user_text, *, speech_id=None, card_reader=None):
