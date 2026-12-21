@@ -19,6 +19,7 @@ from config.experience_settings import EXPERIENCE_OPS_PER_COMPRESS_MAX
 from config.prompts import prompts_memory as prompts
 from config.prompts.prompts_visit import find_visit_forbidden_terms
 from memory.experiences import EXPERIENCE_COLD_DIRNAME, EXPERIENCES_FILENAME
+from scripts.source_words import may_name
 
 ROOT = Path(__file__).resolve().parents[2]
 LANGS = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
@@ -40,6 +41,9 @@ EXPERIENCE_READERS = {
 
 def _imports_experiences(text: str, relative: str = "module.py") -> bool:
     """Whether the source at ``relative`` (a path from the repository root) imports memory.experiences."""
+    if not may_name(text, "experiences") and "experiences" not in relative:
+        # The name is in the import, or in the path a bare "from . import x" resolves against.
+        return False
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -408,12 +412,12 @@ def test_the_experience_addendum_is_complete_in_every_language(lang):
     assert template.count("======") == 4
 
     rendered = prompts.render_summary_experience_addendum(
-        lang, ["[exp_1] video/ongoing | {MASTER_NAME} %s"], master_name="Alice", lanlan_name="Neko",
+        lang, ["[exp_1] video/ongoing | {MASTER_NAME} %s"], master_name="Alice", character_name="Neko",
     )
     assert "{CATALOG}" not in rendered and "{LANLAN_NAME}" not in rendered and "Alice" in rendered and "Neko" in rendered
     # A title is data: a placeholder or a format token inside it is left exactly as written.
     assert "[exp_1] video/ongoing | {MASTER_NAME} %s" in rendered
-    empty = prompts.render_summary_experience_addendum(lang, [], master_name="Alice", lanlan_name="Neko")
+    empty = prompts.render_summary_experience_addendum(lang, [], master_name="Alice", character_name="Neko")
     assert prompts.SUMMARY_EXPERIENCE_CATALOG_EMPTY[lang] in empty
 
 

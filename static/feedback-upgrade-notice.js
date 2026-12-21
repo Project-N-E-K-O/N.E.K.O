@@ -7,13 +7,22 @@
         if (!required) { if (notice) notice.remove(); notice = null; return; }
         if (!document.body || notice) return;
         notice = document.createElement('aside');
+        notice.id = 'neko-feedback-upgrade-notice';
+        notice.className = 'nk-glass--sky';
         notice.setAttribute('role', 'status');
-        notice.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:10020;padding:12px 16px;border-radius:12px;background:#fff4dd;color:#183b55;box-shadow:0 3px 18px #0002;font:14px system-ui;pointer-events:auto';
-        const text = document.createElement('span'), link = document.createElement('a');
+        const mark = document.createElement('span'), text = document.createElement('span'), link = document.createElement('a');
+        mark.className = 'neko-notice-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            mark.setAttribute('data-kind', 'info');
+            mark.appendChild(window.NekoIcons.create('update'));
+        }
+        text.className = 'neko-notice-upgrade-text';
+        link.className = 'nk-btn nk-btn--secondary nk-btn--sm';
         text.textContent = window.t ? window.t('feedbackDevices.upgrade') : 'Update the desktop app to resume history uploads. Normal use is unaffected.';
         link.textContent = window.t ? window.t('feedbackDevices.update') : 'Get the update';
-        link.href = 'https://github.com/Project-N-E-K-O/N.E.K.O/releases'; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.style.marginInlineStart = '12px';
-        notice.appendChild(text); notice.appendChild(link); document.body.appendChild(notice);
+        link.href = 'https://github.com/Project-N-E-K-O/N.E.K.O/releases'; link.target = '_blank'; link.rel = 'noopener noreferrer';
+        notice.appendChild(mark); notice.appendChild(text); notice.appendChild(link); document.body.appendChild(notice);
     }
     async function readStatus() {
         if (disposed || fetching || document.hidden) return;

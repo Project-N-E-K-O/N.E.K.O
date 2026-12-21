@@ -13,7 +13,12 @@
 # limitations under the License.
 
 """
-ZeroMQ event bus for main_server <-> agent_server communication.
+Event bus for main_server <-> agent_server communication.
+
+On a launcher-owned merged loop, Main and Agent exchange events directly.
+Main still publishes session events to external subscribers and accepts
+independent plugin pushes. Standalone services and the ZeroMQ override use
+the original sockets for all three lanes.
 
 Important: this uses the **synchronous** zmq.Context + zmq.Socket, running
 recv on a background daemon thread. The reason is that zmq.asyncio.Socket.recv
@@ -34,6 +39,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 import orjson
 
+from main_logic.agent_event_transport import InProcessEndpoint, Submit, merged_event_bus
 from utils.logger_config import get_module_logger
 
 try:
@@ -61,7 +67,7 @@ AGENT_PUSH_ADDR   = _zmq_addr("NEKO_ZMQ_AGENT_PUSH_PORT", 48962)    # agent -> m
 ANALYZE_PUSH_ADDR = _zmq_addr("NEKO_ZMQ_ANALYZE_PUSH_PORT", 48963)  # main -> agent (PUSH/PULL, reliable analysis queue).
 
 # Declared here rather than beside its publisher below because the agent-side
-# receive thread needs it to tell a frame apart from every other session event.
+# handoff needs it to tell a frame apart from every other session event.
 PROVIDER_FRAME_OBSERVED_EVENT = "provider_frame_observed"
 
 
@@ -74,7 +80,7 @@ def _int_env(env_key: str, default: int, *, minimum: int) -> int:
 
 
 # How many provider-frame handoffs may sit in flight -- submitted to the agent
-# loop from the receive thread, not yet finished -- before new frames are
+# loop by either transport, not yet finished -- before new frames are
 # refused at the handoff itself.
 #
 # This bounds a gap neither neighbouring limit covers. The PUB high-water mark
@@ -147,16 +153,32 @@ _ack_waiters_lock = threading.Lock()
 # main_server-side bridge.
 # ---------------------------------------------------------------------------
 
-class MainServerAgentBridge:
-    """Runs inside the main_server process; binds PUB, PUSH(analyze), PULL(agent→main).
+_EventHandler = Callable[[Dict[str, Any]], Awaitable[asyncio.Task | None]]
 
-    The PUSH socket is the acknowledged request channel. It still carries the
+
+async def _dispatch_direct(handler: _EventHandler, event: Dict[str, Any]) -> None:
+    """Keep direct admission until a delegated turn check also finishes.
+
+    ZMQ dispatchers return immediately after starting a background task. Only
+    direct delivery owns a Uvicorn drain slot, so only it joins that task.
+    Cancellation at the server's grace deadline propagates to the check.
+    """
+    work = await handler(event)
+    if work is not None:
+        await work
+
+
+class MainServerAgentBridge:
+    """Binds session PUB and plugin PULL, plus analysis PUSH outside direct mode.
+
+    The analysis lane carries acknowledged requests. It still carries the
     name of the analyzer it was built for; what travels on it now is the
     request to check a finished turn (``publish_turn_check_reliably``).
     """
 
-    def __init__(self, on_agent_event: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
+    def __init__(self, on_agent_event: _EventHandler) -> None:
         self.on_agent_event = on_agent_event
+        self._direct: InProcessEndpoint | None = None
         self.ctx: Any = None
         self.pub: Any = None
         self.analyze_push: Any = None
@@ -178,10 +200,14 @@ class MainServerAgentBridge:
         self.pub.setsockopt(zmq.LINGER, 1000)
         self.pub.bind(SESSION_PUB_ADDR)
 
-        self.analyze_push = self.ctx.socket(zmq.PUSH)
-        self.analyze_push.setsockopt(zmq.LINGER, 1000)
-        self.analyze_push.bind(ANALYZE_PUSH_ADDR)
+        direct_bus = merged_event_bus()
+        if direct_bus is None:
+            self.analyze_push = self.ctx.socket(zmq.PUSH)
+            self.analyze_push.setsockopt(zmq.LINGER, 1000)
+            self.analyze_push.bind(ANALYZE_PUSH_ADDR)
 
+        # plugin.server.messaging.proactive_bridge always pushes over ZeroMQ,
+        # including when the plugin server runs on its own loop in this process.
         self.pull = self.ctx.socket(zmq.PULL)
         self.pull.setsockopt(zmq.LINGER, 1000)
         self.pull.setsockopt(zmq.RCVTIMEO, 1000)
@@ -189,6 +215,8 @@ class MainServerAgentBridge:
 
         self.owner_loop = asyncio.get_running_loop()
         self.owner_thread_id = threading.get_ident()
+        if direct_bus is not None:
+            self._direct = direct_bus.connect("main", self._receive_direct)
         self.ready = True
 
         self._recv_thread = threading.Thread(
@@ -198,6 +226,10 @@ class MainServerAgentBridge:
         logger.info("[EventBus] Main bridge started (pid=%s)", os.getpid())
 
     # -- Background reception (agent -> main) -------------------------------------------
+
+    def _receive_direct(self, event: Dict[str, Any], submit: Submit) -> bool:
+        submit(_dispatch_direct(self.on_agent_event, event))
+        return True
 
     def _recv_thread_fn(self) -> None:
         while not self._stop.is_set():
@@ -217,16 +249,44 @@ class MainServerAgentBridge:
     # -- Sending helpers (called in the asyncio thread) -------------------------------
 
     async def publish_session_event(self, event: Dict[str, Any]) -> bool:
-        if not self.ready or self.pub is None:
+        """Offer one snapshot to each lane. Either admission is enough for best effort.
+
+        A local Agent never subscribes to the PUB. A late or overloaded peer
+        misses this event, just like a slow subscriber. Never replay the other
+        lane to compensate for a rejected copy.
+        """
+        if not self.ready or not isinstance(event, dict):
             return False
+        # PUB.send can release the GIL. Freeze the scalar fields before it
+        # does so local and external subscribers see the same event.
+        if self._direct is not None and type(event) is dict:
+            event = event.copy()
         try:
-            self.pub.send(orjson.dumps(event), zmq.NOBLOCK)
-            return True
+            payload = orjson.dumps(event)
         except Exception:
             return False
 
+        published = False
+        if self.pub is not None:
+            try:
+                self.pub.send(payload, zmq.NOBLOCK)
+                published = True
+            except Exception:
+                pass
+        if self._direct is None:
+            return published
+        try:
+            accepted = await self._direct.send(event, wire=payload)
+        except Exception:
+            return published
+        return published or accepted
+
     async def publish_analyze_request(self, event: Dict[str, Any]) -> bool:
-        if not self.ready or self.analyze_push is None:
+        if not self.ready:
+            return False
+        if self._direct is not None:
+            return await self._direct.send(event)
+        if self.analyze_push is None:
             return False
         try:
             self.analyze_push.send(orjson.dumps(event), zmq.NOBLOCK)
@@ -238,6 +298,9 @@ class MainServerAgentBridge:
         """Shut down ZMQ resources and background thread."""
         self._stop.set()
         self.ready = False
+        if self._direct is not None:
+            self._direct.close()
+            self._direct = None
         if self._recv_thread is not None:
             await asyncio.to_thread(self._recv_thread.join, 2.0)
         for sock in (self.pull, self.analyze_push, self.pub):
@@ -273,11 +336,15 @@ class MainServerAgentBridge:
 # agent_server-side bridge.
 # ---------------------------------------------------------------------------
 
-class AgentServerEventBridge:
-    """Runs inside the agent_server process; connects SUB, PULL(analyze), PUSH(agent→main)."""
+_Handoff = concurrent.futures.Future[Any] | asyncio.Future[Any]
 
-    def __init__(self, on_session_event: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
+
+class AgentServerEventBridge:
+    """Receives session broadcasts and pairs the request and reply transports."""
+
+    def __init__(self, on_session_event: _EventHandler) -> None:
         self.on_session_event = on_session_event
+        self._direct: InProcessEndpoint | None = None
         self.ctx: Any = None
         self.sub: Any = None
         self.analyze_pull: Any = None
@@ -291,10 +358,9 @@ class AgentServerEventBridge:
         # its coroutine finishes, which is also when the loop stops retaining
         # that frame's payload -- so the set's size is the live count of frames
         # this hop is holding, and capping it caps the bytes. Only frames are
-        # tracked: they are lossy by contract, while everything else arriving on
-        # these sockets (acks, lifecycle signals, analyze requests, conversation
-        # turns) is small and must not be dropped.
-        self._inflight_frames: set["concurrent.futures.Future[Any]"] = set()
+        # tracked here. A backlog of frames must not prevent other events
+        # from reaching the Agent loop.
+        self._inflight_frames: set[_Handoff] = set()
         self._inflight_lock = threading.Lock()
         self.frame_handoff_drops = 0
 
@@ -303,41 +369,49 @@ class AgentServerEventBridge:
             logger.warning("pyzmq not installed, event bus disabled on agent_server")
             return
 
-        self.ctx = zmq.Context()
+        direct_bus = merged_event_bus()
+        if direct_bus is None:
+            self.ctx = zmq.Context()
+            self.sub = self.ctx.socket(zmq.SUB)
+            self.sub.setsockopt(zmq.LINGER, 1000)
+            self.sub.setsockopt(zmq.RCVTIMEO, 1000)
+            self.sub.connect(SESSION_PUB_ADDR)
+            self.sub.setsockopt_string(zmq.SUBSCRIBE, "")
 
-        self.sub = self.ctx.socket(zmq.SUB)
-        self.sub.setsockopt(zmq.LINGER, 1000)
-        self.sub.setsockopt(zmq.RCVTIMEO, 1000)
-        self.sub.connect(SESSION_PUB_ADDR)
-        self.sub.setsockopt_string(zmq.SUBSCRIBE, "")
+            self.analyze_pull = self.ctx.socket(zmq.PULL)
+            self.analyze_pull.setsockopt(zmq.LINGER, 1000)
+            self.analyze_pull.setsockopt(zmq.RCVTIMEO, 1000)
+            self.analyze_pull.connect(ANALYZE_PUSH_ADDR)
 
-        self.analyze_pull = self.ctx.socket(zmq.PULL)
-        self.analyze_pull.setsockopt(zmq.LINGER, 1000)
-        self.analyze_pull.setsockopt(zmq.RCVTIMEO, 1000)
-        self.analyze_pull.connect(ANALYZE_PUSH_ADDR)
-
-        self.push = self.ctx.socket(zmq.PUSH)
-        self.push.setsockopt(zmq.LINGER, 1000)
-        self.push.connect(AGENT_PUSH_ADDR)
+            self.push = self.ctx.socket(zmq.PUSH)
+            self.push.setsockopt(zmq.LINGER, 1000)
+            self.push.connect(AGENT_PUSH_ADDR)
+        else:
+            self._direct = direct_bus.connect("agent", self._submit_to_loop)
 
         self._owner_loop = asyncio.get_running_loop()
         self.ready = True
 
-        self._recv_thread = threading.Thread(
-            target=self._recv_sub_fn, name="zmq-agent-sub", daemon=True,
-        )
-        self._recv_thread.start()
+        if self.sub is not None:
+            self._recv_thread = threading.Thread(
+                target=self._recv_sub_fn, name="zmq-agent-sub", daemon=True,
+            )
+            self._recv_thread.start()
 
-        self._analyze_recv_thread = threading.Thread(
-            target=self._recv_analyze_fn, name="zmq-agent-analyze", daemon=True,
-        )
-        self._analyze_recv_thread.start()
+        if self.analyze_pull is not None:
+            self._analyze_recv_thread = threading.Thread(
+                target=self._recv_analyze_fn, name="zmq-agent-analyze", daemon=True,
+            )
+            self._analyze_recv_thread.start()
         logger.info("[EventBus] Agent bridge started (pid=%s)", os.getpid())
 
     async def stop(self) -> None:
         """Shut down ZMQ resources and receiver threads."""
         self._stop.set()
         self.ready = False
+        if self._direct is not None:
+            self._direct.close()
+            self._direct = None
 
         recv_threads = [
             thread
@@ -377,22 +451,21 @@ class AgentServerEventBridge:
             self._inflight_frames.clear()
         logger.debug("[EventBus] Agent bridge stopped")
 
-    # -- Cross-thread delivery (receive thread -> agent event loop) ---------------------------
+    # -- Delivery from a socket thread or a local endpoint to the Agent loop -------------------
 
     def _discard_inflight_frame(
-        self, fut: "concurrent.futures.Future[Any]",
+        self, fut: _Handoff,
     ) -> None:
         with self._inflight_lock:
             self._inflight_frames.discard(fut)
 
-    def _submit_to_loop(self, msg: Dict[str, Any]) -> bool:
+    def _submit_to_loop(self, msg: Dict[str, Any], submit: Submit | None = None) -> bool:
         """Hand one received event to the agent loop. ``False`` means dropped.
 
-        Frames are capped and everything else is not, and that asymmetry is the
-        contract talking: ``frames`` promises "the last few the provider
-        received", never a reliable log, so shedding one under pressure is
-        correct -- while shedding an analyze ack or a lifecycle signal would
-        strand the sender waiting on a reply that is never coming.
+        Only frames face an additional cap here. The ``frames`` store promises
+        the last few frames the provider received, so dropping a frame under
+        pressure is acceptable. Other events use their normal transport
+        limits and never compete for a frame slot.
 
         The cap drops the NEWEST frame rather than evicting an older queued one.
         That is not a preference for stale pixels: cancelling an already
@@ -407,8 +480,13 @@ class AgentServerEventBridge:
         if loop is None:
             return False
 
+        def schedule(coro) -> _Handoff:
+            if submit is not None:
+                return submit(coro)
+            return asyncio.run_coroutine_threadsafe(coro, loop)
+
         if msg.get("event_type") != PROVIDER_FRAME_OBSERVED_EVENT:
-            asyncio.run_coroutine_threadsafe(self.on_session_event(msg), loop)
+            schedule(self.on_session_event(msg) if submit is None else _dispatch_direct(self.on_session_event, msg))
             return True
 
         should_log = False
@@ -426,7 +504,7 @@ class AgentServerEventBridge:
                 # created and then dropped is an un-awaited coroutine warning.
                 coro = self.on_session_event(msg)
                 try:
-                    fut = asyncio.run_coroutine_threadsafe(coro, loop)
+                    fut = schedule(coro)
                 except Exception as exc:
                     coro.close()
                     logger.debug("[EventBus] frame handoff submit failed: %s", exc)
@@ -485,7 +563,11 @@ class AgentServerEventBridge:
     # -- Sending helpers (called in the asyncio thread) -------------------------------
 
     async def emit_to_main(self, event: Dict[str, Any]) -> bool:
-        if not self.ready or self.push is None:
+        if not self.ready:
+            return False
+        if self._direct is not None:
+            return await self._direct.send(event)
+        if self.push is None:
             return False
         try:
             self.push.send(orjson.dumps(event), zmq.NOBLOCK)
@@ -626,12 +708,12 @@ def register_text_user_message_hook(
 
 
 def dispatch_text_user_message(
-    lanlan_name: str, text: str,
+    character_name: str, text: str,
 ) -> Optional[Dict[str, Any]]:
     """Run hooks in registration order; return the first truthy result."""
     for fn in _text_user_message_hooks:
         try:
-            result = fn(lanlan_name, text)
+            result = fn(character_name, text)
             if result:
                 return result
         except Exception as exc:  # pragma: no cover - defensive
@@ -643,12 +725,12 @@ async def _publish_analyze_reliably(
     event_id: str,
     event: Dict[str, Any],
     *,
-    lanlan_name: str,
+    character_name: str,
     label: str,
     ack_timeout_s: float = 0.8,
     retries: int = 1,
 ) -> bool:
-    """Publish a reliable request on ZMQ ``:48963`` and wait for ``turn_check_ack``."""
+    """Publish a reliable request and wait for the matching turn-check ACK."""
     sent_at = time.perf_counter()
 
     for attempt in range(max(retries, 0) + 1):
@@ -691,7 +773,7 @@ async def _publish_analyze_reliably(
                     "[EventBus] %s acked: event_id=%s lanlan=%s latency_ms=%.1f",
                     label,
                     event_id,
-                    lanlan_name,
+                    character_name,
                     (time.perf_counter() - sent_at) * 1000.0,
                 )
                 return True
@@ -701,7 +783,7 @@ async def _publish_analyze_reliably(
                     label,
                     attempt + 1,
                     event_id,
-                    lanlan_name,
+                    character_name,
                 )
         finally:
             with _ack_waiters_lock:
@@ -712,7 +794,7 @@ async def _publish_analyze_reliably(
 
 
 async def publish_turn_check_reliably(
-    lanlan_name: str,
+    character_name: str,
     *,
     user_text: str,
     reply_text: str,
@@ -723,6 +805,9 @@ async def publish_turn_check_reliably(
     language: Optional[str] = None,
     source_message_ref: Optional[str] = None,
     settings_write_generation: Optional[int] = None,
+    user_turn_serial: Optional[int] = None,
+    builtin_toolkit: bool = True,
+    before_text: str = "",
 ) -> bool:
     """Reliably ask the agent process to check a finished turn: event_id + ack, with short retries.
 
@@ -743,12 +828,15 @@ async def publish_turn_check_reliably(
     ``get_global_language()`` only derives NEKO_LANGUAGE / Steam / system locale,
     which is wrong whenever the UI language differs. Omitted (``None``) → the
     agent falls back to its process-global value.
+
+    ``before_text`` is what she had said right before the user's sentence.
     """
     event_id = uuid.uuid4().hex
     event: Dict[str, Any] = {
         "event_type": "turn_check_request",
+        **({"before_text": before_text} if before_text else {}),
         "event_id": event_id,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "user_text": user_text,
         "reply_text": reply_text,
     }
@@ -765,11 +853,21 @@ async def publish_turn_check_reliably(
         event["language"] = language
     if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool):
         event["settings_write_generation"] = settings_write_generation
+    # Which user turn this is, handed back with a "builtin" verdict so
+    # main_server can tell whether the user has said something since. Sent
+    # only for a turn she called no toolkit in: only such a turn may get a
+    # builtin follow-up, and only such a turn opens the builtin gate.
+    if isinstance(user_turn_serial, int) and not isinstance(user_turn_serial, bool):
+        event["user_turn_serial"] = user_turn_serial
+    # Sent only when her toolkit is not the built-in one: the judge's
+    # "builtin" scope then has nothing to run it and counts as "external".
+    if not builtin_toolkit:
+        event["builtin_toolkit"] = False
 
     return await _publish_analyze_reliably(
         event_id,
         event,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         label="turn_check_request",
         ack_timeout_s=ack_timeout_s,
         retries=retries,
@@ -777,7 +875,7 @@ async def publish_turn_check_reliably(
 
 
 async def publish_turn_check_fallback_reliably(
-    lanlan_name: str,
+    character_name: str,
     *,
     original_event_id: str,
     verdict: str,
@@ -793,9 +891,9 @@ async def publish_turn_check_fallback_reliably(
     ack_timeout_s: float = 0.8,
     retries: int = 1,
 ) -> bool:
-    """Reliably bounce an unmatched settings turn check back to ``agent_server`` over ZMQ ``:48963``.
+    """Reliably bounce an unmatched settings turn check back to ``agent_server``.
 
-    Reuses ``turn_check_ack`` on ``:48962`` for delivery acknowledgement and
+    Reuses ``turn_check_ack`` for delivery acknowledgement and
     carries ``dispatch_generation``, ``looked_up_status``, and ``created_at``
     so ``TaskBrain.complete_external_turn_check`` can enforce stop fences,
     60s TTL, and status-lookup preservation without re-judging.
@@ -805,7 +903,7 @@ async def publish_turn_check_fallback_reliably(
         "event_type": "turn_check_external_fallback",
         "event_id": fallback_event_id,
         "original_event_id": original_event_id,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "verdict": verdict,
         "task": task,
         "user_text": user_text,
@@ -824,7 +922,7 @@ async def publish_turn_check_fallback_reliably(
     return await _publish_analyze_reliably(
         fallback_event_id,
         event,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         label="turn_check_external_fallback",
         ack_timeout_s=ack_timeout_s,
         retries=retries,
@@ -832,7 +930,7 @@ async def publish_turn_check_fallback_reliably(
 
 
 async def publish_voice_transcript_observed_best_effort(
-    lanlan_name: str,
+    character_name: str,
     transcript: str,
     *,
     metadata: Optional[Dict[str, Any]] = None,
@@ -850,7 +948,7 @@ async def publish_voice_transcript_observed_best_effort(
     event = {
         "event_type": "voice_transcript_observed",
         "event_id": event_id,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "transcript": text,
         "metadata": dict(metadata or {}),
     }
@@ -858,13 +956,13 @@ async def publish_voice_transcript_observed_best_effort(
     if not sent:
         logger.debug(
             "[EventBus] voice_transcript_observed not sent: no main bridge lanlan=%s",
-            lanlan_name,
+            character_name,
         )
     return sent
 
 
 async def publish_provider_frame_observed_best_effort(
-    lanlan_name: Optional[str],
+    character_name: Optional[str],
     *,
     image_base64: str,
     source: str,
@@ -886,14 +984,14 @@ async def publish_provider_frame_observed_best_effort(
     main_server cannot write to the message plane itself: the ingest
     credential is minted inside the plugin-server process and the runner's
     port fallback only lands in agent_server's own environment. So this rides
-    the existing session PUB channel and agent_server forwards it into the
-    ``frames`` store (see ``api_runtime._on_session_event``). No new socket.
+    the session broadcast and agent_server forwards it into the ``frames``
+    store (see ``api_runtime._on_session_event``). No new socket.
 
     Best effort in the strong sense. PUB/SUB drops for a slow joiner and at
-    HWM, the send is NOBLOCK, the far side's receive thread refuses a frame once
-    AGENT_FRAME_HANDOFF_MAX_IN_FLIGHT of them are already waiting on its event
-    loop, and its bridge refuses it again whenever the plane send queue is
-    behind. ``True`` means "handed to the socket", never "a plugin will see it".
+    HWM, the send is NOBLOCK, and either transport refuses a frame once
+    AGENT_FRAME_HANDOFF_MAX_IN_FLIGHT are waiting on the Agent loop. The
+    plane send queue may also be behind. ``True`` means a transport took the
+    event, never that a plugin will see it.
 
     The payload bound is asserted on the agent side against the same constant
     ingest enforces (MESSAGE_PLANE_PAYLOAD_MAX_BYTES). It is not re-derived
@@ -916,7 +1014,7 @@ async def publish_provider_frame_observed_best_effort(
     event: Dict[str, Any] = {
         "event_type": PROVIDER_FRAME_OBSERVED_EVENT,
         "event_id": uuid.uuid4().hex,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "source": str(source or "unknown"),
         "image_base64": b64,
         "mime": str(mime or "image/jpeg"),
@@ -956,7 +1054,7 @@ async def publish_provider_frame_observed_best_effort(
     if not sent:
         logger.debug(
             "[EventBus] provider_frame_observed not sent: lanlan=%s source=%s",
-            lanlan_name,
+            character_name,
             event["source"],
         )
     return sent
@@ -1034,14 +1132,14 @@ _CONVERSATION_FACT_MAX_BYTES = 64 * 1024
 
 
 async def publish_conversation_fact_observed_best_effort(
-    lanlan_name: str, *, fact: str, payload: dict,
+    character_name: str, *, fact: str, payload: dict,
 ) -> bool:
     """Publish a detached observation using the existing session channel."""
     try:
         event = {
             "event_type": CONVERSATION_FACT_OBSERVED_EVENT,
             "event_id": uuid.uuid4().hex,
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "fact": fact,
             "payload": dict(payload),
             "ts": time.time(),
@@ -1053,7 +1151,7 @@ async def publish_conversation_fact_observed_best_effort(
 
 
 def schedule_conversation_fact_observed_best_effort(
-    lanlan_name: str, *, fact: str, payload: dict,
+    character_name: str, *, fact: str, payload: dict,
 ) -> bool:
     """Schedule a small fact without awaiting or accumulating unbounded tasks."""
     if len(_conversation_fact_tasks) >= _CONVERSATION_FACT_MAX_TASKS:
@@ -1079,7 +1177,7 @@ def schedule_conversation_fact_observed_best_effort(
     except RuntimeError:
         return False
     coroutine = publish_conversation_fact_observed_best_effort(
-        lanlan_name, fact=fact, payload=dict(payload),
+        character_name, fact=fact, payload=dict(payload),
     )
     try:
         task = loop.create_task(coroutine)
@@ -1096,7 +1194,7 @@ CONVERSATION_TURN_OBSERVED_EVENT = "conversation_turn_observed"
 
 
 async def publish_conversation_turn_observed_best_effort(
-    lanlan_name: Optional[str],
+    character_name: Optional[str],
     *,
     content: str,
     turn_type: str,
@@ -1119,10 +1217,9 @@ async def publish_conversation_turn_observed_best_effort(
     request is made, and a half-streamed reply that was discarded was never
     said.
 
-    Same transport and the same reason for it: main_server cannot write to the
-    message plane (the ingest credential is minted inside the plugin-server
-    process), so this rides the session PUB channel and agent_server forwards
-    it into the ``conversations`` store (see
+    As with frames, only the plugin server owns the message-plane ingest
+    credential. The session broadcast reaches agent_server, which forwards
+    the turn into the ``conversations`` store (see
     ``api_runtime._forward_conversation_turn``).
 
     What ``conversation_id`` and ``message_count`` promise depends on the
@@ -1153,7 +1250,7 @@ async def publish_conversation_turn_observed_best_effort(
     time for both.
 
     Best effort in the same strong sense as the frame publisher: ``True`` means
-    "handed to the socket", never "a plugin will see it".
+    "accepted by a transport", never "a plugin will see it".
 
     ``event_id`` may be supplied when the same observation is also delivered
     locally, so consumers can deduplicate the two paths.
@@ -1164,7 +1261,7 @@ async def publish_conversation_turn_observed_best_effort(
     event: Dict[str, Any] = {
         "event_type": CONVERSATION_TURN_OBSERVED_EVENT,
         "event_id": event_id or uuid.uuid4().hex,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "source": str(source or "unknown"),
         "conversation_id": str(conversation_id or ""),
         "turn_type": str(turn_type or "unknown"),
@@ -1183,14 +1280,14 @@ async def publish_conversation_turn_observed_best_effort(
     if not sent:
         logger.debug(
             "[EventBus] conversation_turn_observed not sent: lanlan=%s turn_type=%s",
-            lanlan_name,
+            character_name,
             event["turn_type"],
         )
     return sent
 
 
 async def publish_voice_transcript_request_reliably(
-    lanlan_name: str,
+    character_name: str,
     transcript: str,
     *,
     timeout_s: float = 1.2,
@@ -1205,7 +1302,7 @@ async def publish_voice_transcript_request_reliably(
     compatibility.
     """
     await publish_voice_transcript_observed_best_effort(
-        lanlan_name,
+        character_name,
         transcript,
         metadata=metadata,
     )

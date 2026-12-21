@@ -42,8 +42,8 @@ async def test_voice_transcript_request_reports_lifecycle_start_failure(
     async def _start_plugin_lifecycle() -> bool:
         return False
 
-    async def _emit_main_event(event_type: str, lanlan_name: str | None, **payload: Any) -> None:
-        emitted.append((event_type, lanlan_name, payload))
+    async def _emit_main_event(event_type: str, character_name: str | None, **payload: Any) -> None:
+        emitted.append((event_type, character_name, payload))
 
     async def _resolve_voice_transcript_request(*_: Any, **__: Any) -> dict[str, Any]:
         nonlocal resolve_called
@@ -89,8 +89,8 @@ async def test_voice_transcript_request_skips_plugins_when_agent_disabled(
         start_called = True
         return True
 
-    async def _emit_main_event(event_type: str, lanlan_name: str | None, **payload: Any) -> None:
-        emitted.append((event_type, lanlan_name, payload))
+    async def _emit_main_event(event_type: str, character_name: str | None, **payload: Any) -> None:
+        emitted.append((event_type, character_name, payload))
 
     async def _resolve_voice_transcript_request(*_: Any, **__: Any) -> dict[str, Any]:
         nonlocal resolve_called
@@ -131,8 +131,8 @@ async def test_voice_transcript_request_skips_plugins_for_empty_transcript(
     emitted: list[tuple[str, str | None, dict[str, Any]]] = []
     resolve_called = False
 
-    async def _emit_main_event(event_type: str, lanlan_name: str | None, **payload: Any) -> None:
-        emitted.append((event_type, lanlan_name, payload))
+    async def _emit_main_event(event_type: str, character_name: str | None, **payload: Any) -> None:
+        emitted.append((event_type, character_name, payload))
 
     async def _resolve_voice_transcript_request(*_: Any, **__: Any) -> dict[str, Any]:
         nonlocal resolve_called
@@ -177,8 +177,8 @@ async def test_voice_transcript_request_skips_plugins_when_user_plugin_disabled(
         start_called = True
         return True
 
-    async def _emit_main_event(event_type: str, lanlan_name: str | None, **payload: Any) -> None:
-        emitted.append((event_type, lanlan_name, payload))
+    async def _emit_main_event(event_type: str, character_name: str | None, **payload: Any) -> None:
+        emitted.append((event_type, character_name, payload))
 
     async def _resolve_voice_transcript_request(*_: Any, **__: Any) -> dict[str, Any]:
         nonlocal resolve_called
@@ -219,8 +219,8 @@ async def test_voice_transcript_request_uses_arbitrated_custom_event(
     emitted: list[tuple[str, str | None, dict[str, Any]]] = []
     captured: dict[str, Any] = {}
 
-    async def _emit_main_event(event_type: str, lanlan_name: str | None, **payload: Any) -> None:
-        emitted.append((event_type, lanlan_name, payload))
+    async def _emit_main_event(event_type: str, character_name: str | None, **payload: Any) -> None:
+        emitted.append((event_type, character_name, payload))
 
     async def _resolve_voice_transcript_request(
         event: dict[str, Any],

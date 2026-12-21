@@ -24,13 +24,30 @@ import asyncio
 import os
 import time
 
-from main_logic.omni_offline_client import OmniOfflineClient
-from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic import public_knowledge
 from main_logic import nekopower_enable
 from main_logic.activity.system_signals import is_remote_backend_deployment
-from main_logic.core._shared import _recall_memory_ids_sink, _reply_observation_owner, _tool_call_fallback_turn_id
+from ._shared import (
+    logger,
+    _recall_memory_ids_sink,
+    _reply_observation_owner,
+    _tool_call_fallback_turn_id,
+    _toolkit_call_arrival_owner,  # noqa: F401 - late-bound by tool_dispatch
+    _toolkit_call_outcome_entry,  # noqa: F401 - late-bound by tool_dispatch
+    _toolkit_include_offline_only,  # noqa: F401 - late-bound by tool_dispatch
+)
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
+# Dispatch and reply continuations resolve these hooks through this module.
+from main_logic.omni_offline_client import OmniOfflineClient  # noqa: F401
+from main_logic.omni_realtime_client import OmniRealtimeClient  # noqa: F401
+from main_logic.toolkit.turn_check import (  # noqa: F401
+    carry_user_turn_serial,
+    INTERRUPTED,
+    NOT_COUNTED,
+    PENDING,
+    ToolkitCall,
+    user_turn_serial_of,
+)
 from config.prompts.prompts_sys import _loc
 from config.turn_context_settings import (
     RECALL_MEMORY_TOOL_BUDGET_MS,
@@ -76,6 +93,7 @@ from config.prompts.prompts_nekopower_enable import (
     ENABLE_UNAVAILABLE,
     ENABLE_WAITING,
 )
+from config.prompts.prompts_toolkit import TOOLKIT_TOOL_NAME
 from config.prompts.prompts_memory import (
     RECALL_MEMORY_TOOL_DESCRIPTION,
     RECALL_MEMORY_TOOL_QUERY_DESCRIPTION,
@@ -85,12 +103,32 @@ from config.prompts.prompts_memory import (
     RECALL_MEMORY_TOOL_FOUND_HEADER,
     _normalize_memory_prompt_lang,
 )
-from config.prompts.prompts_turn_context import RECALL_MEMORY_TIME_FALLBACK_HEADER
-from ._shared import logger
+from config.prompts.prompts_turn_context import (
+    RECALL_MEMORY_TIME_FALLBACK_HEADER,
+    RECALL_MEMORY_WINDOW_LIST_HEADER,
+)
+from .reply_turn import ReplyTurnCoordinator
+from .tool_dispatch import ToolDispatchCoordinator
 
 
 class ToolCallingMixin:
     """Tool-calling surface methods (see module docstring)."""
+
+    @property
+    def tool_dispatch_coordinator(self) -> ToolDispatchCoordinator:
+        return ToolDispatchCoordinator.for_manager(self)
+
+    @property
+    def _tool_continued_from(self) -> dict[str, str]:
+        return ReplyTurnCoordinator.for_manager(self).continuations
+
+    @_tool_continued_from.setter
+    def _tool_continued_from(self, links: dict[str, str]) -> None:
+        ReplyTurnCoordinator.for_manager(self).continuations = links
+
+    @staticmethod
+    def _held_by_builtin(registry, name: str) -> bool:
+        return ToolDispatchCoordinator._held_by_builtin(registry, name)
 
     def _self_settings_tool_name(self) -> str:
         """Return the built-in self_settings tool name without requiring an eager import."""
@@ -106,9 +144,11 @@ class ToolCallingMixin:
 
         ``self_settings`` serves both read-only queries (``list`` / ``get``) and
         state-changing actions (``set`` / ``undo`` / confirmation card emission).
+        ``toolkit`` likewise: whether a call acted depends on its action
+        (``ActionSpec.acts``) and on reaching a definitive outcome.
         Deferring the mark keeps pure lookups separate from actual mutations.
         """
-        if tool_name != self._self_settings_tool_name():
+        if tool_name not in (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME):
             return False
         held = self.tool_registry.get(tool_name)
         return held is None or (held.metadata or {}).get("source") == "builtin"
@@ -122,7 +162,9 @@ class ToolCallingMixin:
         that turn. A tool of another source that holds one of these names is
         not known to only look up.
         """
-        if tool_name not in ("recall_memory", public_knowledge.TOOL_NAME, QUERY_TOOL_NAME, ASK_TOOL_NAME):
+        if tool_name not in (
+            "recall_memory", public_knowledge.TOOL_NAME, QUERY_TOOL_NAME, ASK_TOOL_NAME,
+        ):
             return False
         held = self.tool_registry.get(tool_name)
         return held is None or held.metadata.get("source") == "builtin"
@@ -223,10 +265,16 @@ class ToolCallingMixin:
         return n
 
     def _make_tool_call_handler(self, session):
-        async def _handle(call: ToolCall) -> ToolResult:
-            return await self._on_tool_call(call, invoking_session=session)
+        return ToolDispatchCoordinator.for_manager(self)._make_tool_call_handler(session)
 
-        return _handle
+    @staticmethod
+    def _is_screen_toolkit_call(call: ToolCall) -> bool:
+        """Whether ``call`` targets the ``screen`` component of ``toolkit``."""
+        return (
+            call.name == TOOLKIT_TOOL_NAME
+            and isinstance(call.arguments, dict)
+            and str(call.arguments.get("component") or "").strip().lower() == "screen"
+        )
 
     async def _on_tool_call(
         self,
@@ -234,106 +282,22 @@ class ToolCallingMixin:
         *,
         invoking_session=None,
     ) -> ToolResult:
-        """Bridge invoked by both clients when the model emits a tool
-        call. Forwards to the registry (process-global, outliving any
-        single session), then routes any images the tool returned.
-        """
-        # Capture the current speech_id BEFORE the first await (light_bubble) so
-        # unowned calls (reply_owner=None) still detect a turn switch that happens
-        # while the wait-bubble send is in flight.
-        fallback_turn_id = str(getattr(self, "current_speech_id", "") or "")
-        if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
-            self._turn_acted_through_tools = True
-        light_bubble = getattr(self, "_push_focus_thinking", None)
-        if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
-            # She called a tool before saying anything this turn: the chat
-            # shows the "…" bubble until her first words arrive
-            # (send_lanlan_response clears it) or the turn ends.
-            self._tool_wait_bubble = True
-            try:
-                await light_bubble(True)
-            except Exception:
-                logger.debug("[%s] lighting the tool-wait bubble failed", self.lanlan_name, exc_info=True)
-        if call.reply_owner is not None:
-            from main_logic.reply_tail import reply_tail_registry
-
-            tool = self.tool_registry.get(call.name)
-            if tool is not None and tool.handler is None and tool.metadata.get("reply_tail") is True:
-                call.host_reply = reply_tail_registry.tool_context(
-                    self, call.reply_owner, call.call_id, str(tool.metadata.get("source", "")),
-                )
-        if call.name in (DISPATCH_TOOL_NAME, self._self_settings_tool_name()):
-            # The reply that emitted the call may finish after a new user input.
-            # A provider without reply ownership has no attributable input here.
-            owner_token = _reply_observation_owner.set(call.reply_owner)
-            turn_token = _tool_call_fallback_turn_id.set(fallback_turn_id)
-            try:
-                result = await self.tool_registry.execute(call)
-            finally:
-                _tool_call_fallback_turn_id.reset(turn_token)
-                _reply_observation_owner.reset(owner_token)
-        elif call.name == "recall_memory":
-            recalled_ids: list[str] = []
-            recall_token = _recall_memory_ids_sink.set(recalled_ids)
-            try:
-                result = await self.tool_registry.execute(call)
-            finally:
-                _recall_memory_ids_sink.reset(recall_token)
-            if recalled_ids:
-                result.recalled_memory_ids = tuple(recalled_ids)
-        else:
-            result = await self.tool_registry.execute(call)
-        if result.images:
-            await self._route_tool_images(
-                result, invoking_session=invoking_session,
-            )
-        return result
+        return await ToolDispatchCoordinator.for_manager(self)._on_tool_call(
+            call,
+            invoking_session=invoking_session,
+        )
 
     async def _route_tool_images(
         self,
         result: ToolResult,
         *,
         invoking_session=None,
+        abandon_if=None,
     ) -> None:
-        """Get a tool's pictures in front of the model, or say they never got there.
-
-        One choke point for both clients, because the answer depends on the
-        session the call arrived on -- which a plugin cannot see, and which
-        changes when the user swaps voice for text mid-conversation.
-
-        An offline session is asked to make itself able to look
-        (``prepare_for_tool_images``): the same permanent switch to the
-        configured vision model that a dragged-in screenshot triggers in
-        ``stream_text``, so a tool frame and a user frame reach the model by
-        one route rather than two. A realtime session has no such route at
-        all -- its ``function_call_output`` item carries a string.
-
-        When the pixels cannot go, they are dropped here so nothing
-        downstream has to re-check, and the drop is stated back to the model
-        in ``_image_warnings``. Dropping them silently would be worse than
-        either: she would answer as though she had looked.
-        """
-        session = invoking_session if invoking_session is not None else self.session
-        if isinstance(session, OmniRealtimeClient):
-            reason = "a realtime session can only hand a tool result back as text"
-        elif not isinstance(session, OmniOfflineClient):
-            reason = f"session type {type(session).__name__} has no image channel"
-        elif await session.prepare_for_tool_images():
-            # The client owns that call: only it knows which endpoint and SDK
-            # it is currently speaking, and therefore whether it can reach a
-            # vision model without breaking the tool loop that is running.
-            return
-        else:
-            reason = "this session cannot reach a vision model"
-
-        skipped = len(result.images)
-        result.images = []
-        logger.warning(
-            "Tool '%s': %d image(s) not shown to the model (%s)",
-            result.name, skipped, reason,
-        )
-        result.add_image_warnings(
-            f"{skipped} tool image(s) were not shown to the model: {reason}"
+        return await ToolDispatchCoordinator.for_manager(self)._route_tool_images(
+            result,
+            invoking_session=invoking_session,
+            abandon_if=abandon_if,
         )
 
     # ------------------------------------------------------------------
@@ -391,6 +355,7 @@ class ToolCallingMixin:
         self.tool_registry.register(recall_tool, replace=True)
         self._register_public_knowledge_tool()
         self._register_self_settings_tool()
+        self._register_toolkit_tool()
         self._register_task_tools()
 
     # ------------------------------------------------------------------
@@ -473,7 +438,7 @@ class ToolCallingMixin:
             return str(getattr(self, "current_speech_id", "") or "") != origin_turn_id
 
         raw_result = await self_settings_service.execute_tool_call(
-            lanlan_name=self.lanlan_name,
+            character_name=self.lanlan_name,
             lang=_lang,
             arguments=args_dict,
             raw_user_text=user_text or "",
@@ -508,6 +473,109 @@ class ToolCallingMixin:
         if definitive and not _is_turn_stale():
             self._turn_acted_through_tools = True
         return text
+
+    # ------------------------------------------------------------------
+    # Built-in tool: toolkit (main_logic/toolkit/)
+    # ------------------------------------------------------------------
+    # One resident tool for what she can do herself (music for now). Offered
+    # whether or not NekoPower is on; only a turn the user started may use
+    # it, and proactive generation carries no tools at all.
+
+    def _register_toolkit_tool(self) -> bool:
+        """Register the built-in ``toolkit`` tool in the current session language.
+
+        Returns whether the registry changed.
+        """
+        if os.environ.get("NEKO_DISABLE_BUILTIN_TOOLS", "").strip().lower() in ("1", "true", "yes"):
+            return False
+        from main_logic.toolkit import registry as toolkit_registry
+
+        current = self.tool_registry.get(TOOLKIT_TOOL_NAME)
+        if current is not None and (current.metadata or {}).get("source") != "builtin":
+            return False
+        realtime_def = ToolDefinition(
+            name=TOOLKIT_TOOL_NAME,
+            description=toolkit_registry.build_description(
+                self.user_language, self, include_offline_only=False,
+            ),
+            parameters=toolkit_registry.build_parameters(
+                self.user_language, self, include_offline_only=False,
+            ),
+            handler=self._handle_toolkit_call,
+            metadata={"source": "builtin"},
+        )
+        bound = ToolDefinition(
+            name=TOOLKIT_TOOL_NAME,
+            description=toolkit_registry.build_description(
+                self.user_language, self, include_offline_only=True,
+            ),
+            parameters=toolkit_registry.build_parameters(
+                self.user_language, self, include_offline_only=True,
+            ),
+            handler=self._handle_toolkit_call,
+            metadata={"source": "builtin", "realtime_definition": realtime_def},
+        )
+        current_rt = (current.metadata or {}).get("realtime_definition") if current is not None else None
+        if (
+            current is not None
+            and current.description == bound.description
+            and current.parameters == bound.parameters
+            and isinstance(current_rt, ToolDefinition)
+            and current_rt.description == realtime_def.description
+            and current_rt.parameters == realtime_def.parameters
+        ):
+            return False
+        self.tool_registry.register(bound, replace=True)
+        return True
+
+    def _toolkit_call_turn_id(self) -> str:
+        return ToolDispatchCoordinator.for_manager(self)._toolkit_call_turn_id()
+
+    def _toolkit_is_builtin(self) -> bool:
+        return ToolDispatchCoordinator.for_manager(self)._toolkit_is_builtin()
+
+    def _remember_bounded(self, attr: str, key: str, value) -> None:
+        return ReplyTurnCoordinator.for_manager(self)._remember_bounded(attr, key, value)
+
+    def _link_tool_continuation(self, previous_turn_id, new_turn_id) -> None:
+        return ReplyTurnCoordinator.for_manager(self)._link_tool_continuation(
+            previous_turn_id, new_turn_id,
+        )
+
+    def _toolkit_turn_lineage(self, turn_id: str) -> list[str]:
+        return ReplyTurnCoordinator.for_manager(self)._toolkit_turn_lineage(turn_id)
+
+    def _toolkit_call_is_user_turn(self, origin_turn_id: str, *, owner: str = "") -> bool:
+        return ToolDispatchCoordinator.for_manager(self)._toolkit_call_is_user_turn(
+            origin_turn_id,
+            owner=owner,
+        )
+
+    def _toolkit_turn_owner(self, origin_turn_id: str) -> str:
+        return ToolDispatchCoordinator.for_manager(self)._toolkit_turn_owner(origin_turn_id)
+
+    def _toolkit_followup_granted(self, lineage: list[str], *, realtime_inject: bool = False) -> bool:
+        return ToolDispatchCoordinator.for_manager(self)._toolkit_followup_granted(
+            lineage,
+            realtime_inject=realtime_inject,
+        )
+
+    def _toolkit_call_is_stale(self, origin_turn_id: str) -> bool:
+        return ToolDispatchCoordinator.for_manager(self)._toolkit_call_is_stale(origin_turn_id)
+
+    def _toolkit_result_expires(self, call, *, include_offline_only: bool | None = None) -> bool:
+        return ToolDispatchCoordinator.for_manager(self)._toolkit_result_expires(
+            call,
+            include_offline_only=include_offline_only,
+        )
+
+    async def _run_toolkit_action(self, action, params, origin_turn_id, is_stale, record, choice):
+        return await ToolDispatchCoordinator.for_manager(self)._run_toolkit_action(
+            action, params, origin_turn_id, is_stale, record, choice,
+        )
+
+    async def _handle_toolkit_call(self, arguments: dict) -> object:
+        return await ToolDispatchCoordinator.for_manager(self)._handle_toolkit_call(arguments)
 
     # ------------------------------------------------------------------
     # Built-in tools: dispatch_task / query_tasks / ask_task_agent
@@ -660,15 +728,20 @@ class ToolCallingMixin:
         websocket = getattr(self, "websocket", None)
         if websocket is None:
             return {"output": _loc(ENABLE_UNAVAILABLE, lang), "is_error": True}
-        outcome, question_id = nekopower_enable.ask(self.lanlan_name, lang=lang, name=self.lanlan_name)
+        outcome, question_id = nekopower_enable.ask(self.lanlan_name, lang=lang, name=self.lanlan_name, manager=self)
+        if outcome == nekopower_enable.STALE:
+            return {"output": _loc(ENABLE_UNAVAILABLE, lang), "is_error": True}
         if outcome == nekopower_enable.COOLING_DOWN:
             minutes = nekopower_enable.cooldown_minutes_left(self.lanlan_name)
             return {"output": _loc(ENABLE_COOLDOWN, lang).format(minutes=minutes), "is_error": True}
         if outcome == nekopower_enable.WAITING:
             return {"output": _loc(ENABLE_WAITING, lang), "is_error": True}
+        card = nekopower_enable.confirmation(self.lanlan_name, question_id)
+        if card is None:
+            return {"output": _loc(ENABLE_UNAVAILABLE, lang), "is_error": True}
         sent = False
         try:
-            await websocket.send_json(nekopower_enable.card_frame(self.lanlan_name))
+            await websocket.send_json(card.frame())
             sent = True
         except Exception as e:
             logger.warning("[%s] enable_nekopower: card not sent: %s", self.lanlan_name, type(e).__name__)
@@ -677,27 +750,32 @@ class ToolCallingMixin:
             if not sent:
                 # Taken down whatever stopped the sending, a cancelled tool call too (the user
                 # speaking over her): a card left up with no expiry would block her for good.
-                nekopower_enable.withdraw(self.lanlan_name, question_id)
-        self._fire_task(self._expire_enable_nekopower_card(question_id))
+                nekopower_enable.withdraw(card.lanlan_name, question_id)
+        self._fire_task(self._expire_enable_nekopower_card(card, websocket))
         return _loc(ENABLE_ASKED, lang)
 
-    async def _close_enable_nekopower_card(self, question_id: str) -> None:
-        """Take the card down on the page (every window of it): answered, expired, or no longer needed."""
-        websocket = getattr(self, "websocket", None)
+    async def _close_enable_nekopower_card(self, question_id: str, *, name=None, original=None) -> None:
+        """One frame on the controller is mirrored to all read-only displays."""
+        name = name or self.lanlan_name
+        websocket = getattr(self, "websocket", None) if self.lanlan_name == name else None
+        if websocket is None:
+            websocket = original
         if websocket is None:
             return
         try:
-            await websocket.send_json(nekopower_enable.closed_frame(self.lanlan_name, question_id))
+            await websocket.send_json(nekopower_enable.closed_frame(name, question_id))
         except Exception as e:
             # The page is gone: it reads the cards that wait when it comes back (/api/agent/questions).
             logger.debug("[%s] enable_nekopower: card not taken down on the page: %s", self.lanlan_name, type(e).__name__)
 
-    async def _expire_enable_nekopower_card(self, question_id: str) -> None:
-        await asyncio.sleep(nekopower_enable.CARD_SECONDS)
-        if nekopower_enable.withdraw(self.lanlan_name, question_id) is None:
+    async def _expire_enable_nekopower_card(self, card, websocket) -> None:
+        if not await card.wait_for_expiry():
             return
-        await self._close_enable_nekopower_card(question_id)
-        self._report_enable_nekopower(_loc(ENABLE_REPORT_EXPIRED, self._enable_nekopower_lang()))
+        await self._close_enable_nekopower_card(card.question_id, name=card.lanlan_name, original=websocket)
+        # The report says two full minutes passed and the switch is still off.
+        # A reload or replacement question during the send must not inherit it.
+        if self.lanlan_name == card.lanlan_name and card.can_report_expiry() and not self._nekopower_master_on():
+            self._report_enable_nekopower(_loc(ENABLE_REPORT_EXPIRED, self._enable_nekopower_lang()))
 
     def _report_enable_nekopower(self, text: str, note: str = "") -> None:
         """Hand her a report; what the user typed beside a click (``note``) goes with it."""
@@ -760,7 +838,7 @@ class ToolCallingMixin:
 
         On "yes" the caller switches NekoPower on, then calls ``after_nekopower_enabled``.
         """
-        outcome = nekopower_enable.answer(self.lanlan_name, question_id, choice=choice, text=text)
+        outcome = nekopower_enable.answer(self.lanlan_name, question_id, choice=choice, text=text, manager=self)
         if outcome == nekopower_enable.STALE:
             return outcome
         await self._close_enable_nekopower_card(question_id)
@@ -775,12 +853,14 @@ class ToolCallingMixin:
             self._report_enable_nekopower(_loc(ENABLE_REPORT_WORDS, lang).format(text=(text or "").strip()))
         return outcome
 
-    async def after_nekopower_enabled(self, failure: str = "", *, note: str = "") -> None:
+    async def after_nekopower_enabled(self, failure: str = "", *, note: str = "", still_current=None) -> None:
         """After a "yes": renew the session so it opens with NekoPower on, then tell her (owner, 2026-11-27).
 
         ``failure`` says why switching it on failed (a key of ``ENABLE_FAILURE_REASONS``);
         empty when it came on. ``note``: what the user typed beside the click.
         """
+        if still_current and not still_current():
+            return
         lang = self._enable_nekopower_lang()
         if failure:
             reason = _loc(ENABLE_FAILURE_REASONS.get(failure) or ENABLE_FAILURE_REASONS["unknown"], lang)
@@ -795,6 +875,8 @@ class ToolCallingMixin:
         # Waited for without taking on its fate: a renewal dropped because NekoPower went off
         # again is not this report's cancellation.
         await asyncio.wait({renewal}, timeout=nekopower_enable.RENEWAL_WAIT_SECONDS)
+        if still_current and not still_current():
+            return
         renewed = False
         if renewal.done() and not renewal.cancelled():
             if renewal.exception() is not None:
@@ -835,7 +917,7 @@ class ToolCallingMixin:
         connecting, sending and reading each on their own, which could add
         up to several times that.
         """
-        import httpx
+        import httpx2 as httpx
 
         from config import TOOL_SERVER_PORT
         from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
@@ -908,10 +990,14 @@ class ToolCallingMixin:
         input_id = getattr(owner, "observation_input_id", None)
         current_turn = str(getattr(self, "current_speech_id", "") or "")
         dispatch_turn = getattr(owner, "speech_id", None) or current_turn
-        user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
+        user_text = getattr(owner, "user_input_text", None)
+        if user_text is None:
+            user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
         input_mode = str(getattr(self, "input_mode", "") or "").strip().lower()
-        data, may_have_arrived = await self._post_to_task_system(
-            "/nekopower/dispatch",
+        from main_logic.role_runtime.execution import dispatch_task
+
+        data, may_have_arrived = await dispatch_task(
+            self,
             {
                 "text": task,
                 "lanlan_name": self.lanlan_name,
@@ -1086,6 +1172,7 @@ class ToolCallingMixin:
             for name in (
                 public_knowledge.TOOL_NAME,
                 self._self_settings_tool_name(),
+                TOOLKIT_TOOL_NAME,
                 DISPATCH_TOOL_NAME,
                 QUERY_TOOL_NAME,
                 ASK_TOOL_NAME,
@@ -1097,7 +1184,7 @@ class ToolCallingMixin:
         """Take a builtin's name back from another source's tool just removed.
 
         Only for builtins that yield to same-name tools of other sources
-        (``query_public_knowledge``, ``self_settings``, the task tools and ``enable_nekopower``): when such a tool
+        (``query_public_knowledge``, ``self_settings``, ``toolkit``, the task tools and ``enable_nekopower``): when such a tool
         goes away neither the availability flag nor a switch changes, so
         nothing else would restore the builtin. Removing the builtin itself
         (e.g. clearing the "builtin" source) is respected: nothing is put back.
@@ -1118,6 +1205,8 @@ class ToolCallingMixin:
             self._register_public_knowledge_tool()
         if vacated(self._self_settings_tool_name()):
             self._register_self_settings_tool()
+        if vacated(TOOLKIT_TOOL_NAME):
+            self._register_toolkit_tool()
         if (
             vacated(DISPATCH_TOOL_NAME)
             or vacated(QUERY_TOOL_NAME)
@@ -1154,9 +1243,7 @@ class ToolCallingMixin:
           INFO persists to ``D:/Documents/N.E.K.O/logs/N.E.K.O_Main_<date>.log``
           and may be bundled and shipped out; raw memory text (containing user
           privacy) must not appear there.
-        - **DEBUG**: only here do the raw query / recalled id list / full args
-          land. DEBUG is hidden from the console by default and only goes to the
-          project-dir _debug_ file, never shipped out.
+        - **DEBUG**: never echo a transcript passed in by a voice lookup.
 
         Failure fallback: if HTTP dies at any stage → return "no relevant
         memories found" as an empty result, letting the model continue the
@@ -1184,7 +1271,6 @@ class ToolCallingMixin:
                 "→ empty query, no fetch",
                 self.lanlan_name, self.input_mode, session_kind, _lang,
             )
-            logger.debug("[recall_memory] empty-query args=%s", args_dict)
             return _loc(RECALL_MEMORY_TOOL_NO_RESULT, _lang)
 
         # POST to memory_server. Always forward query unchanged; do not clear it when time is present
@@ -1196,9 +1282,16 @@ class ToolCallingMixin:
             "language": self.user_language,
             # If the server exceeds this budget, use keyword results only instead of timing out completely and reporting "not found."
             "budget_ms": RECALL_MEMORY_TOOL_BUDGET_MS,
+            # An entry that replaced an earlier wording brings that wording
+            # and the day it was replaced; the renderer shows it under the
+            # entry, inside the entry's own token allowance.
+            "with_prior": True,
         }
         if time_arg:
             post_body["time"] = time_arg
+            # A small window comes back whole, oldest first: asked "what did
+            # I do that evening", the query has no words to rank the day by.
+            post_body["list_window"] = True
         result_payload: dict = {}
         recall_request_ok = False  # Set true only when Memory Server actually returns successfully
         try:
@@ -1210,17 +1303,11 @@ class ToolCallingMixin:
                 timeout=RECALL_MEMORY_TOOL_TIMEOUT_SECONDS,
             )
             if not resp.is_success:
-                # WARNING logs include only status + body length (non-sensitive metadata); the raw body
-                # is a string returned across a process boundary and may include echoed query / error details
-                # or other contextual content, so log it at DEBUG under the privacy-tier policy established by PR #1384.
+                # The remote body may contain the transcript. Only log its length.
                 body_text = resp.text or ""
                 logger.warning(
                     "[recall_memory] memory_server returned status=%s body_len=%d",
                     resp.status_code, len(body_text),
-                )
-                logger.debug(
-                    "[recall_memory] non-success response body=%r",
-                    body_text[:500],
                 )
             else:
                 result_payload = resp.json()
@@ -1238,17 +1325,11 @@ class ToolCallingMixin:
 
         # INFO records only has_time (boolean), never the original time_arg — time_arg is raw user
         # input, and under the privacy-tier policy documented in this function's docstring (INFO may be packaged and sent externally)
-        # The raw text goes only to DEBUG below.
         logger.info(
             "[recall_memory] called by name=%s mode=%s session=%s lang=%s "
             "has_time=%s → hits=%d elapsed=%.0fms",
             self.lanlan_name, self.input_mode, session_kind, _lang,
             bool(time_arg), len(results), elapsed_ms,
-        )
-        logger.debug(
-            "[recall_memory] args=%s query=%r time=%r ids=%s",
-            args_dict, query, time_arg,
-            [r.get("id") for r in results],
         )
 
         if not results:
@@ -1273,11 +1354,18 @@ class ToolCallingMixin:
             if isinstance(result_payload, dict)
             else False
         )
+        window_listing = (
+            bool(result_payload.get("window_listing"))
+            if isinstance(result_payload, dict)
+            else False
+        )
         rendered_text, kept_ids = await asyncio.to_thread(
             self._render_recall_block_with_ids,
             results,
             _lang,
             fallback_nearest=fallback_nearest,
+            window_listing=window_listing,
+            live_read=getattr(session_ref, "_is_openai_live", False) is True,
         )
         if recall_request_ok and kept_ids:
             sink = _recall_memory_ids_sink.get()
@@ -1297,26 +1385,50 @@ class ToolCallingMixin:
         _lang: str,
         *,
         fallback_nearest: bool = False,
+        window_listing: bool = False,
+        live_read: bool = False,
     ) -> tuple[str, list[str]]:
         """Render recall hits through the shared entry point and return the ids
         that survived the token budget (so passive turn context only excludes
-        memories the model actually received)."""
-        from config import RECALL_RENDER_TOTAL_MAX_TOKENS
+        memories the model actually received).
+
+        ``window_listing``: the results are a whole time window, oldest first
+        (the memory server checked it fits); it gets its own overview line and
+        ``RECALL_RENDER_WINDOW_LIST_MAX_TOKENS``."""
+        from config import RECALL_RENDER_TOTAL_MAX_TOKENS, RECALL_RENDER_WINDOW_LIST_MAX_TOKENS
         from memory.recall_render import render_recall_block
 
-        header_table = (
-            RECALL_MEMORY_TIME_FALLBACK_HEADER
-            if fallback_nearest
-            else RECALL_MEMORY_TOOL_FOUND_HEADER
-        )
+        if window_listing:
+            header_table = RECALL_MEMORY_WINDOW_LIST_HEADER
+            budget = RECALL_RENDER_WINDOW_LIST_MAX_TOKENS
+        else:
+            header_table = (
+                RECALL_MEMORY_TIME_FALLBACK_HEADER
+                if fallback_nearest
+                else RECALL_MEMORY_TOOL_FOUND_HEADER
+            )
+            budget = RECALL_RENDER_TOTAL_MAX_TOKENS
+        if live_read:
+            # Leave room for the tool name, JSON envelope and escaping.
+            budget = min(budget, 420)
         block = render_recall_block(
             results, _lang,
             header_template=_loc(header_table, _lang),
+            total_max_tokens=budget,
         )
+        if window_listing and block.dropped:
+            # The memory server checked the listing fits; should a line still
+            # fall out (a relative-date label changing in between), the block
+            # must not claim to be the whole window.
+            block = render_recall_block(
+                results, _lang,
+                header_template=_loc(RECALL_MEMORY_TOOL_FOUND_HEADER, _lang),
+                total_max_tokens=budget,
+            )
         if block.dropped:
             logger.info(
                 "[recall_memory] rendered block over %d tok budget; dropped "
-                "trailing %d entries", RECALL_RENDER_TOTAL_MAX_TOKENS, block.dropped,
+                "trailing %d entries", budget, block.dropped,
             )
         rendered_candidates = [
             item for item in (results or [])
@@ -1336,6 +1448,7 @@ class ToolCallingMixin:
         _lang: str,
         *,
         fallback_nearest: bool = False,
+        window_listing: bool = False,
     ) -> str:
         """Render recall hits through the shared entry point, with a header.
 
@@ -1360,57 +1473,11 @@ class ToolCallingMixin:
         """  # noqa: DOCSTRING_CJK
         text, _kept_ids = cls._render_recall_block_with_ids(
             results, _lang, fallback_nearest=fallback_nearest,
+            window_listing=window_listing,
         )
         return text
 
     async def _sync_tools_to_active_session(self, *, raise_on_failure: bool = False) -> None:
-        """Sync the registry's current state to all active clients.
-
-        Covers:
-        - ``self.session``: the currently active main session
-        - ``self.pending_session``: the session prewarming during hot-swap (the
-          window where the new neko is built but not yet formally swapped).
-          Without syncing it, tools registered via register_tool before
-          pending_session takes over would be lost after the hot-swap completes.
-
-        ``apply_tools_to_session`` is only meaningful for ``OmniRealtimeClient``
-        instances with a live ws connection; offline clients just rely on
-        ``set_tools`` picking up the new snapshot at the next ``stream_text``.
-
-        ⚠️ Serialization: ``_tool_sync_lock`` guarantees that concurrent calls
-        push session.update one by one in call order. Otherwise the wire events
-        from back-to-back ``register_tool / unregister_tool / clear_tools`` could
-        arrive out of order, and the last snapshot might not match the registry's
-        final state.
-        """
-        async with self._tool_sync_lock:
-            # Read registry only inside the lock to ensure the snapshot is the actual value while the lock is held
-            # (not the stale value from when the item was queued).
-            defs = self.tool_registry.all()
-            targets = []
-            if self.session is not None:
-                targets.append(self.session)
-            if self.pending_session is not None and self.pending_session is not self.session:
-                targets.append(self.pending_session)
-            if not targets:
-                return
-            errors: list[str] = []
-            for sess in targets:
-                role = "pending" if sess is self.pending_session else "active"
-                try:
-                    if hasattr(sess, "set_tools"):
-                        sess.set_tools(defs)
-                    if hasattr(sess, "set_tool_call_handler"):
-                        sess.set_tool_call_handler(
-                            self._make_tool_call_handler(sess)
-                        )
-                    if isinstance(sess, OmniRealtimeClient) and sess.ws is not None:
-                        await sess.apply_tools_to_session()
-                except Exception as e:
-                    err_text = f"{role}: {type(e).__name__}: {e}"
-                    logger.warning("⚠️ Tool sync to %s session failed: %s", role, e)
-                    errors.append(err_text)
-            if errors and raise_on_failure:
-                # Give ``*_and_sync`` callers an explicit signal that the change did not take effect on the wire,
-                # so HTTP /api/tools does not return a false ok=true success.
-                raise RuntimeError("tool sync failed: " + "; ".join(errors))
+        return await ToolDispatchCoordinator.for_manager(self)._sync_tools_to_active_session(
+            raise_on_failure=raise_on_failure,
+        )

@@ -43,7 +43,7 @@ test('openMicPanel expands the trigger selector in its local fallback', async ()
   };
   const popup = {
     querySelector(selector) {
-      assert.equal(selector, '[data-neko-screen-share-action="toggle"]');
+      assert.equal(selector, '[data-neko-mic-main-action-row="screen"]');
       return {};
     }
   };

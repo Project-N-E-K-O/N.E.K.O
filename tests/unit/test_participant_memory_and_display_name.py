@@ -1545,6 +1545,35 @@ async def test_scoped_forget_aborts_on_unreadable_legacy_archive(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_legacy_only_forget_checks_receipt_before_deleting_surfaced_text(tmp_path):
+    from memory.archive_shards import MIGRATION_SENTINEL_FILENAME
+    from memory.reflection.persistence import PersistenceMixin
+    from utils.file_utils import atomic_write_json
+
+    target = MemorySubject.participant("qq", "1001")
+    legacy = tmp_path / "reflections_archive.json"
+    surfaced = tmp_path / "surfaced.json"
+    marker = tmp_path / "reflection_archive" / MIGRATION_SENTINEL_FILENAME
+    atomic_write_json(legacy, [{"id": "old", **target.as_entry_fields()}])
+    atomic_write_json(surfaced, [{"reflection_id": "old", "text": "current"}])
+    original = surfaced.read_bytes()
+    store = SimpleNamespace(
+        _get_alock=lambda _: asyncio.Lock(),
+        _reflections_path=lambda _: tmp_path / "reflections.json",
+        _surfaced_path=lambda _: surfaced,
+        _reflections_legacy_archive_path=lambda _: legacy,
+        asave_surfaced=AsyncMock(),
+    )
+    atomic_write_json(marker, {"entries": 1})
+    with pytest.raises(RuntimeError, match="reflection archive unreadable"):
+        await PersistenceMixin.aforget_subject(store, "Neko", target)
+    atomic_write_json(marker, {"source": legacy.name, "entries": 1, "shards": 1})
+    assert await PersistenceMixin.aforget_subject(store, "Neko", target) == {"reflections": 0, "surfaced": 0}
+    store.asave_surfaced.assert_not_awaited()
+    assert surfaced.read_bytes() == original
+
+
+@pytest.mark.asyncio
 async def test_scoped_forget_aborts_on_unreadable_surfaced_state(tmp_path):
     from memory.reflection.persistence import PersistenceMixin
 
@@ -1780,16 +1809,24 @@ async def test_scoped_forget_waits_for_subject_restore_transaction():
 @pytest.mark.asyncio
 async def test_reload_shares_subject_forget_fences_with_old_components():
     from app.memory_server import runtime
+    from memory._store_state import (
+        FactStoreSharedState,
+        PersonaSharedState,
+        ReflectionSharedState,
+    )
     from memory.persona import PersonaManager
     from memory.reflection import ReflectionEngine
 
     old_store = FactStore(time_indexed_memory=None)
-    new_store = FactStore(time_indexed_memory=None)
     old_store._facts["Neko"] = [{"id": "old"}]
     old_fact_lock = old_store._get_lock("Neko")
     old_persist_lock = old_store._get_persist_alock("Neko")
-    runtime._share_subject_forget_state(old_store, new_store)
-    runtime._share_fact_store_write_state(old_store, new_store)
+    new_store = FactStore(
+        time_indexed_memory=None,
+        shared_state=runtime._resolve_shared_state(
+            old_store, FactStoreSharedState, FactStoreSharedState(),
+        ),
+    )
     subject = MemorySubject.participant("qq", "1001")
     old_generation = old_store._subject_forget_generation("Neko", subject)
 
@@ -1809,10 +1846,14 @@ async def test_reload_shares_subject_forget_fences_with_old_components():
     assert old_store._facts["Neko"] == [{"id": "forgotten"}]
 
     old_reflection = ReflectionEngine(old_store, MagicMock())
-    new_reflection = ReflectionEngine(new_store, MagicMock())
     old_reflection_lock = old_reflection._get_alock("Neko")
-    runtime._share_subject_forget_state(old_reflection, new_reflection)
-    runtime._share_reflection_write_locks(old_reflection, new_reflection)
+    new_reflection = ReflectionEngine(
+        new_store,
+        MagicMock(),
+        shared_state=runtime._resolve_shared_state(
+            old_reflection, ReflectionSharedState, ReflectionSharedState(),
+        ),
+    )
     old_epoch = old_reflection._subject_forget_epoch("Neko", subject)
 
     await new_reflection.abegin_subject_forget("Neko", subject)
@@ -1823,11 +1864,14 @@ async def test_reload_shares_subject_forget_fences_with_old_components():
     assert new_reflection._alocks_guard is old_reflection._alocks_guard
 
     old_persona = PersonaManager()
-    new_persona = PersonaManager()
     old_persona._personas["Neko"] = {"stale": True}
     old_data_lock = old_persona._get_alock("Neko")
     old_resolve_lock = old_persona._get_resolve_alock("Neko")
-    runtime._share_persona_write_state(old_persona, new_persona)
+    new_persona = PersonaManager(
+        shared_state=runtime._resolve_shared_state(
+            old_persona, PersonaSharedState, PersonaSharedState(),
+        ),
+    )
 
     assert new_persona._get_alock("Neko") is old_data_lock
     assert new_persona._get_resolve_alock("Neko") is old_resolve_lock
@@ -1942,7 +1986,7 @@ def test_scoped_promotion_holds_reflection_lock_through_persona_write():
 
     source = inspect.getsource(PromotionMergeMixin._apromote_with_merge)
     assert source.count("_subject_forget_is_active(") >= 3
-    assert "async with self._get_alock(lanlan_name):" in source
+    assert "async with self._get_alock(character_name):" in source
     assert "result = await self._persona_manager.aadd_fact(" in source
     assert "merge_outcome = await self._persona_manager.amerge_into(" in source
 

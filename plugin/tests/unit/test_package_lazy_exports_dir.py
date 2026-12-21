@@ -46,7 +46,7 @@ deferred = (
     'plugin.core.host', 'plugin.server.application.plugins.metadata_scanner',
     'plugin.neko_plugin_cli.core.build', 'plugin.sdk.shared.core.base',
     'plugin.sdk.shared.storage', 'plugin.sdk.plugin',
-    'httpx', 'rich.console',
+    'httpx', 'httpx2', 'rich.console',
 )
 assert not any(name in sys.modules for name in deferred)
 from plugin.server.application.plugins.lifecycle_service import create_plugin_host

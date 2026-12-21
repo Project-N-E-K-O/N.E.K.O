@@ -11,7 +11,7 @@
       <div class="authoring-precheck-actions">
         <el-button
           type="primary"
-          :icon="User"
+          :icon="UserIcon"
           :loading="marketAuthBusy"
           @click="startMarketLogin()"
         >
@@ -21,8 +21,9 @@
     </template>
 
     <template v-else>
-      <p class="authoring-muted authoring-small">
-        {{ t('authoring.submissionLoggedInAs', { name: marketAuthDisplayName }) }}
+      <p class="authoring-submission__account authoring-muted authoring-small">
+        <span class="authoring-submission__account-dot" aria-hidden="true" />
+        <span>{{ t('authoring.submissionLoggedInAs', { name: marketAuthDisplayName }) }}</span>
       </p>
       <el-alert
         v-if="marketAuthStateMessageKey"
@@ -80,7 +81,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useLocalizedError } from '@/composables/useLocalizedError'
 import type { AuthoringMessageKey } from '@/i18n/authoring'
-import { User } from '@element-plus/icons-vue'
+import { iconUser } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import AuthoringSubmissionDraft from '@/components/authoring/AuthoringSubmissionDraft.vue'
 import AuthoringSubmissionStatus from '@/components/authoring/AuthoringSubmissionStatus.vue'
 import { describeSubmissionError } from '@/components/authoring/submissionErrors'
@@ -99,6 +101,7 @@ import {
   type SubmissionPhase,
   type SubmissionWorkspace,
 } from '@/api/marketSubmissions'
+const UserIcon = nekoElIcon(iconUser)
 
 /**
  * The Market submission of this repository. This is the one place that reads
@@ -301,7 +304,23 @@ defineExpose({ reload: () => Promise.all([reload(), zonesError.value ? loadZones
 .authoring-submission {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
-  margin-top: var(--spacing-sm);
+  gap: var(--nk-s-3);
+  padding-top: var(--nk-s-2);
+  border-top: 1px solid var(--nk-line);
+}
+
+.authoring-submission__account {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.authoring-submission__account-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--nk-dot-ok);
 }
 </style>

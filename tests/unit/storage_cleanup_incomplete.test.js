@@ -4,11 +4,12 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
-const script = fs.readFileSync(path.join(root, 'static/app/app-storage-location.js'), 'utf8');
+const script = flatDomainScript('static/app/app-storage-location.js');
 const messages = JSON.parse(fs.readFileSync(path.join(root, 'static/locales/en.json'), 'utf8'));
 
 class FakeElement {
@@ -17,6 +18,7 @@ class FakeElement {
     this.children = [];
     this.listeners = {};
     this.attributes = {};
+    this.dataset = {};
     this.style = {};
     this.hidden = false;
     this.disabled = false;
@@ -44,7 +46,7 @@ class FakeElement {
   getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
 }
 
-function loadStorageLocation(cleanupResponse) {
+function loadStorageLocation(cleanupResponse, startupResponses = {}, domainScript = script) {
   const created = [];
   const toasts = [];
   const requests = [];
@@ -82,6 +84,8 @@ function loadStorageLocation(cleanupResponse) {
   };
   async function fetch(url, options) {
     requests.push(String(url));
+    if (typeof startupResponses[url] === 'function') return startupResponses[url](JSON.parse(options.body));
+    if (startupResponses[url]) return { ok: true, status: 200, json: async () => startupResponses[url] };
     if (String(url).endsWith('/retained-source/cleanup')) {
       return { ok: cleanupResponse.status === 200, status: cleanupResponse.status, json: async () => cleanupResponse.body };
     }
@@ -91,7 +95,7 @@ function loadStorageLocation(cleanupResponse) {
     throw new Error(`unexpected request ${url} ${options && options.method}`);
   }
   const context = vm.createContext({ window, document, console, fetch, setTimeout: () => 0, clearTimeout() {} });
-  vm.runInContext(script, context);
+  vm.runInContext(domainScript, context);
   return { window, windowListeners, created, toasts, requests };
 }
 
@@ -150,4 +154,391 @@ test('cleanup that removes the whole directory keeps the original message', asyn
   await openCardAndClickCleanup(env);
 
   assert.deepStrictEqual(env.toasts, [messages.storage.cleanupRetainedRootDone]);
+});
+
+for (const afterRestart of [false, true]) {
+  test(`a migration needing a newer version offers the original folder on ${afterRestart ? 'restart' : 'startup'}`, async () => {
+    const bootstrap = '/api/storage/location/bootstrap';
+    const status = '/api/storage/location/status';
+    const select = '/api/storage/location/select';
+    const migration = { status: 'failed', error_code: 'migration_requires_newer_version', source_root: 'D:/old/N.E.K.O' };
+    const recovery = { blocking_reason: 'recovery_required', recovery_required: true, current_root: migration.source_root, migration };
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      [bootstrap]: afterRestart ? { migration_pending: true } : recovery,
+      [select]: { ok: true, result: 'continue_current_session' },
+    };
+    let release;
+    if (afterRestart) responses[status] = new Promise((resolve) => { release = resolve; });
+    const env = loadStorageLocation(null, responses);
+    const startup = env.window.appStorageLocation.init();
+    await new Promise(setImmediate);
+    if (afterRestart) {
+      responses[bootstrap] = recovery;
+      release({ ok: true, ready: false, blocking_reason: 'recovery_required', migration_stage: 'failed', migration });
+      await new Promise(setImmediate);
+    }
+    const banner = env.created.find((el) => el.className === 'storage-location-banner');
+    assert.strictEqual(banner.hidden, false);
+    assert.strictEqual(banner.textContent, messages.storage.migrationRequiresNewerVersion);
+    assert.strictEqual(env.requests.includes(select), false);
+    const current = env.created.find((el) => el.tagName === 'BUTTON' && el.textContent === messages.storage.useCurrent);
+    current.listeners.click[0]();
+    assert.strictEqual((await startup).reason, 'continue_current_session');
+    assert.strictEqual(env.requests.filter((url) => url === select).length, 1);
+  });
+}
+
+test('retained work directories are shown in the recovery banner before choosing the original folder', async () => {
+  const copies = ['D:/backups/first', 'E:/保留的作品'];
+  const migration = { status: 'failed', error_code: 'migration_requires_newer_version',
+    source_root: 'D:/old', retained_hobby_paths: copies };
+  const env = loadStorageLocation(null, {
+    '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+    '/api/storage/location/bootstrap': { blocking_reason: 'recovery_required', recovery_required: true,
+      current_root: migration.source_root, migration },
+  });
+  env.window.appStorageLocation.init();
+  await new Promise(setImmediate);
+  const banner = env.created.find((el) => el.className === 'storage-location-banner');
+  assert.strictEqual(banner.textContent,
+    [messages.storage.migrationRequiresNewerVersion, messages.storage.retainedHobbyPaths, ...copies].join('\n'));
+  assert.deepStrictEqual(env.requests, ['/api/system/status', '/api/storage/location/bootstrap']);
+});
+
+test('a completed migration shows retained works on the existing card alongside any older skipped entries', async () => {
+  const copies = ['/kept/original'];
+  const notice = { completed: true, retained_root_exists: true, retained_root: '/old',
+    target_root: '/new', v1_catch_up_skipped: ['watch_together'] };
+  const env = loadStorageLocation(null, {
+    '/api/storage/location/status': { ok: true, ready: true, completion_notice: notice,
+      migration: { status: 'completed', retained_hobby_paths: copies } },
+  });
+  const app = env.window.appStorageLocation;
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  await app.refreshCompletionNotice();
+  const note = env.created.find((el) => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.hidden, false);
+  assert.strictEqual(note.textContent,
+    [app.describeV1CatchUpSkipped(notice), messages.storage.retainedHobbyPaths, ...copies].join('\n'));
+  assert.notStrictEqual(app.buildCompletionNoticeDismissKey(notice),
+    app.buildCompletionNoticeDismissKey({ ...notice, retained_hobby_paths: copies }));
+  assert.ok(!env.requests.some((url) => url.endsWith('/cleanup')));
+});
+
+for (const status of ['', 'failed']) test('recovered copies are shown when ready without claiming success: ' + status, async () => {
+  const copy = '/other/companion/hobbies.neko-kept-111111111111';
+  const env = loadStorageLocation(null, {
+    '/api/storage/location/status': { ok: true, ready: true, effective_root: '/original',
+      completion_notice: { completed: false }, migration: { status, retained_hobby_paths: [copy] } },
+  });
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  await env.window.appStorageLocation.refreshCompletionNotice();
+  const note = env.created.find(el => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.textContent, [messages.storage.retainedHobbyPaths, copy].join('\n'));
+  assert.ok(env.created.some(el => el.textContent === messages.storage.retainedHobbyTitle));
+  assert.ok(!env.created.some(el => el.textContent === messages.storage.completionTitle));
+  assert.ok(env.created.find(el => el.textContent === messages.storage.cleanupRetainedRoot).hidden);
+  assert.deepStrictEqual(env.requests, ['/api/storage/location/status']);
+});
+
+test('a remounted volume only shows a location to check, without claiming the original is there', async () => {
+  const copy = '/volume/companion/hobbies.neko-kept-111111111111';
+  const env = loadStorageLocation(null, {
+    '/api/storage/location/status': { ok: true, ready: true,
+      migration: { status: '', retained_hobby_paths: [], unverified_hobby_paths: [copy] } },
+  });
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  const app = env.window.appStorageLocation;
+  await app.refreshCompletionNotice();
+  const note = env.created.find(el => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.textContent, [messages.storage.unverifiedHobbyPaths, copy].join('\n'));
+  assert.notStrictEqual(app.buildCompletionNoticeDismissKey({ retained_hobby_paths: [copy] }),
+    app.buildCompletionNoticeDismissKey({ unverified_hobby_paths: [copy] }));
+  assert.ok(env.created.find(el => el.textContent === messages.storage.cleanupRetainedRoot).hidden);
+});
+
+test('continuing at the original root fetches retained work without a reload and waits for the tutorial', async () => {
+  const copies = ['/volume/companion/hobbies.neko-kept-111111111111'];
+  const env = loadStorageLocation(null, {
+    '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+    '/api/storage/location/bootstrap': { current_root: '/original', recovery_required: true,
+      blocking_reason: 'recovery_required', migration: { status: 'failed' } },
+    '/api/storage/location/select': { ok: true, result: 'continue_current_session' },
+    '/api/storage/location/status': { ok: true, ready: true,
+      migration: { status: '', retained_hobby_paths: copies } },
+  });
+  const queued = [];
+  env.window.setTimeout = (callback, delay) => { if (delay === 0) queued.push(callback); return 1; };
+  env.window.appStorageLocation.init();
+  await new Promise(setImmediate);
+  const button = env.created.find(el => el.textContent === messages.storage.useCurrent);
+  button.listeners.click[0]();
+  await new Promise(setImmediate);
+  for (const tick of queued) await tick();
+  assert.ok(env.requests.includes('/api/storage/location/status'));
+  assert.ok(!env.created.some(el => el.textContent === messages.storage.retainedHobbyTitle));
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  assert.ok(env.created.some(el => el.textContent === messages.storage.retainedHobbyTitle));
+});
+
+for (const fromStatus of [false, true]) {
+  test(`unreadable root during ${fromStatus ? 'maintenance' : 'bootstrap'} offers retry instead of root selection`, async () => {
+    const blocked = { ok: true, ready: false, recovery_required: true, blocking_reason: 'recovery_required',
+      error_code: fromStatus ? 'storage_state_invalid' : 'storage_state_unreadable' };
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      '/api/storage/location/bootstrap': fromStatus ? { migration_pending: true } : blocked,
+      '/api/storage/location/status': blocked,
+    };
+    const env = loadStorageLocation(null, responses);
+    const startup = env.window.appStorageLocation.init();
+    await new Promise(setImmediate);
+    const retry = env.created.find((element) => element.textContent === messages.common.retry);
+    const retryView = env.created.find((element) => element.className === 'storage-location-view'
+      && element.children.some((shell) => shell.children.some((row) => row.children.includes(retry))));
+    assert.strictEqual(retryView.hidden, false);
+    assert.ok(env.created.some((element) => element.textContent ===
+      (fromStatus ? messages.storage.storageStateInvalid : messages.storage.bootstrapError)));
+    responses['/api/system/status'] = { ok: true, ready: true, status: 'ready' };
+    retry.listeners.click[0]();
+    assert.strictEqual((await startup).canContinue, true);
+  });
+}
+
+for (const action of ['timer', 'double click', 'external restart']) {
+  test(`a transient root read during maintenance keeps a single blocked poll after ${action}`, async () => {
+    const status = '/api/storage/location/status';
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      '/api/storage/location/bootstrap': { migration_pending: true },
+      [status]: { ok: true, ready: false, error_code: 'storage_state_unreadable', poll_interval_ms: 1300 },
+    };
+    const env = loadStorageLocation(null, responses);
+    const timers = new Map();
+    env.window.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn; };
+    env.window.clearTimeout = (fn) => timers.delete(fn);
+    let reloads = 0;
+    let started = false;
+    env.window.location.reload = () => reloads++;
+    env.window.appStorageLocation.init().then(() => { started = true; });
+    const tick = () => new Promise(setImmediate);
+    await tick();
+    const retry = env.created.find((element) => element.textContent === messages.common.retry);
+    const click = retry.listeners.click[0];
+    const nextPoll = () => {
+      const [fn] = timers.keys();
+      timers.delete(fn);
+      fn();
+    };
+    assert.strictEqual(started, false);
+    assert.deepStrictEqual([...timers.values()], [1300]);
+    if (action === 'external restart') {
+      env.window.appStorageLocation.enterExternalMaintenanceMode({ target_root: '/new/N.E.K.O' });
+    } else if (action === 'double click') {
+      click();
+      click();
+    } else {
+      nextPoll();
+    }
+    await tick();
+    assert.strictEqual(env.requests.filter((url) => url === status).length, 2);
+    assert.strictEqual(env.requests.filter((url) => url === '/api/system/status').length, 1);
+    assert.deepStrictEqual([...timers.values()], [1300]);
+    assert.strictEqual(started, false);
+    assert.strictEqual(reloads, 0);
+    responses[status] = { ok: true, ready: true };
+    nextPoll();
+    await tick();
+    assert.strictEqual(reloads, 1);
+    assert.strictEqual(started, false);
+    assert.strictEqual(timers.size, 0);
+  });
+}
+
+for (const reason of ['recovery_required', 'selection_required', 'external restart']) {
+  test(`restored storage refreshes the blocked view after ${reason}`, async () => {
+    const status = '/api/storage/location/status';
+    const bootstrap = '/api/storage/location/bootstrap';
+    const blocked = reason === 'external restart' ? 'recovery_required' : reason;
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      [bootstrap]: { migration_pending: true },
+      [status]: { ok: true, ready: false, error_code: 'storage_state_unreadable', blocking_reason: 'recovery_required' },
+    };
+    const env = loadStorageLocation(null, responses);
+    const tick = () => new Promise(setImmediate);
+    const timers = new Set();
+    env.window.setTimeout = (fn) => { timers.add(fn); return fn; };
+    env.window.clearTimeout = (fn) => timers.delete(fn);
+    let started = false;
+    env.window.appStorageLocation.init().then(() => { started = true; });
+    await tick();
+    responses[status] = { ok: true, ready: false, status: blocked, blocking_reason: blocked };
+    const retry = env.created.find((element) => element.textContent === messages.common.retry);
+    // A second read error while getting the paths must not unlock startup.
+    responses[bootstrap] = { error_code: 'storage_state_unreadable', blocking_reason: 'recovery_required' };
+    retry.listeners.click[0]();
+    await tick();
+    assert.strictEqual(env.requests.filter((url) => url === bootstrap).length, 2);
+    assert.strictEqual(timers.size, 1);
+    assert.strictEqual(started, false);
+    let release;
+    responses[bootstrap] = new Promise((resolve) => { release = resolve; });
+    retry.listeners.click[0]();
+    await tick();
+    assert.strictEqual(env.requests.filter((url) => url === bootstrap).length, 3);
+    assert.strictEqual(timers.size, 0);
+    if (reason === 'external restart') {
+      responses[status] = { ok: true, ready: false, blocking_reason: 'migration_pending' };
+      env.window.appStorageLocation.enterExternalMaintenanceMode({ target_root: '/new/N.E.K.O' });
+    }
+    release({ [blocked]: true, blocking_reason: blocked, current_root: '/restored/N.E.K.O' });
+    await tick();
+    const visible = env.created.filter((el) => el.className === 'storage-location-view' && !el.hidden);
+    assert.strictEqual(visible.length, 1);
+    const target = {
+      'external restart': 'storage-location-progress',
+      selection_required: 'storage-location-intro-card',
+      recovery_required: 'storage-location-selection-actions',
+    }[reason];
+    assert.ok(visible[0].firstChild.children.some((el) => el.className.includes(target)));
+    assert.strictEqual(timers.size, reason === 'external restart' ? 1 : 0);
+    assert.strictEqual(started, false);
+  });
+}
+
+async function launchPreview(revision, requiresConfirmation) {
+  const target = 'E:/new/N.E.K.O';
+  const preview = { ok: true, result: 'restart_required', target_root: target, target_work_revision: revision,
+    requires_existing_target_confirmation: requiresConfirmation };
+  const posts = [];
+  const replies = [];
+  const env = loadStorageLocation(null, {
+    '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+    '/api/storage/location/bootstrap': {
+      blocking_reason: 'recovery_required', recovery_required: true, current_root: 'D:/old/N.E.K.O', recommended_root: target,
+    },
+    '/api/storage/location/select': preview,
+    '/api/storage/location/restart': (body) => {
+      posts.push(body);
+      return replies.shift() || { ok: true, json: async () => ({ ok: true, result: 'restart_initiated' }) };
+    },
+    '/api/storage/location/status': new Promise(() => {}),
+  });
+  const button = label => env.created.find(el => el.tagName === 'BUTTON' && el.textContent === label);
+  env.window.appStorageLocation.init();
+  await new Promise(setImmediate);
+  button(messages.storage.useRecommended).listeners.click[0]();
+  await new Promise(setImmediate);
+  return {
+    window: env.window, posts,
+    click: () => button(messages.storage.confirmRestart).listeners.click[0](),
+    conflict: (options = {}) => replies.push({ ok: false, status: 409, json: async () => ({
+      ...preview, ok: false, error_code: 'target_confirmation_required',
+      requires_existing_target_confirmation: true, target_work_revision: 'changed', ...options,
+    }) }),
+  };
+}
+
+for (const existing of [true, false]) {
+  test('startup sends the selected work revision, existing=' + existing, async () => {
+    const page = await launchPreview('seen', existing);
+    await page.click();
+    assert.equal(page.posts[0].target_work_revision, 'seen');
+    assert.equal(page.posts[0].confirm_existing_target_content, existing);
+  });
+}
+
+test('an empty legacy preview needs a new confirmation for work that arrived later', async () => {
+  const page = await launchPreview(undefined, false);
+  page.conflict();
+  let asks = 0;
+  page.window.confirm = () => { asks++; return true; };
+  await page.click();
+  assert.equal(asks, 1);
+  assert.ok(!('target_work_revision' in page.posts[0]));
+  assert.equal(page.posts[1].target_work_revision, 'changed');
+  assert.equal(page.posts[1].confirm_existing_target_content, true);
+});
+
+test('a blocked refresh cannot lead to a second restart submission', async () => {
+  const page = await launchPreview('empty', false);
+  page.conflict({ blocking_error_code: 'target_confirmation_required', target_work_revision: '' });
+  await page.click();
+  assert.equal(page.posts.length, 1);
+});
+
+test('a stale confirmation is not reused after a conflict or a newer selection', async () => {
+  const page = await launchPreview('old', true);
+  page.conflict();
+  await page.click();
+  assert.equal(page.posts.length, 1);
+  page.window.confirm = () => false;
+  await page.click();
+  assert.equal(page.posts.length, 1);
+  page.window.confirm = () => true;
+  await page.click();
+  assert.deepEqual(page.posts.map(p => p.target_work_revision), ['old', 'changed']);
+});
+
+test('a different window taking over during confirmation cancels this restart', async () => {
+  const page = await launchPreview('seen', true);
+  page.window.confirm = () => {
+    page.window.appStorageLocation.enterExternalMaintenanceMode({ selected_root: 'F:/elsewhere' });
+    return true;
+  };
+  await page.click();
+  assert.deepEqual(page.posts, []);
+});
+
+test('the standalone storage module keeps the pending startup decision on cancellation', async () => {
+  // Force the same type erasure as the dependency-free VM on Node 22.13+.
+  const strip = require('node:module').stripTypeScriptTypes;
+  const missing = path.join(__dirname, 'no-app-shell', 'package.json');
+  let erased = false;
+  const standalone = flatDomainScript('static/app/app-storage-location.js', strip ? {
+    appShellPackageJson: missing,
+    reactChatPackageJson: missing,
+    nodePath: '',
+    stripTypeScriptTypes(source, options) {
+      assert.strictEqual(options.mode, 'strip');
+      erased = true;
+      return strip(source, options);
+    },
+  } : {});
+  if (strip) assert.ok(erased);
+  const system = '/api/system/status';
+  const bootstrap = '/api/storage/location/bootstrap';
+  const select = '/api/storage/location/select';
+  const env = loadStorageLocation(null, {
+    [system]: { ok: true, ready: false, status: 'migration_required' },
+    [bootstrap]: { recovery_required: true, current_root: '/temporary' },
+    [select]: { ok: true, result: 'continue_current_session' },
+  }, standalone);
+  assert.deepStrictEqual(env.requests, []); // The memory browser opts out of auto-start.
+  let settled = false;
+  const barrier = env.window.appStorageLocation.init().then(result => {
+    settled = true;
+    return result;
+  });
+  const waiting = env.window.appStorageLocation.waitUntilMainUiAllowed();
+  await new Promise(setImmediate);
+  const button = text => env.created.find(el => el.tagName === 'BUTTON' && el.textContent === text);
+  const pick = button(messages.storage.pickFolder);
+  let cancel;
+  // A preload bridge may arrive after the domain was initialized.
+  env.window.nekoHost = { pickDirectory: () => new Promise(resolve => { cancel = resolve; }) };
+  const pending = pick.listeners.click[0]();
+  assert.ok(pick.disabled);
+  cancel({ cancelled: true });
+  await pending;
+  assert.strictEqual(settled, false);
+  assert.strictEqual(pick.disabled, false);
+  assert.deepStrictEqual(env.requests, [system, bootstrap]);
+  button(messages.storage.useCurrent).listeners.click[0]();
+  const result = await barrier;
+  assert.strictEqual(await waiting, result);
+  assert.strictEqual(result.reason, 'continue_current_session');
+  assert.deepStrictEqual(env.requests, [system, bootstrap, select]);
 });

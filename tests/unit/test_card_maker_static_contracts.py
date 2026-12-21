@@ -19,10 +19,14 @@ CHARACTER_CARD_MANAGER_PART_NAMES = (
     "core-and-upload.js",
     "subscriptions-and-scan.js",
     "character-data-and-transfer.js",
+    "empty-photo.js",
+    "card-motion.js",
     "card-list-and-panel.js",
     "card-form-and-actions.js",
     "workshop-card-and-upload.js",
     "model-previews.js",
+    "avatar-cropper.js",
+    "my-avatar.js",
     "master-profile.js",
     "card-companion.js",
     "sync-and-legacy-memory.js",
@@ -37,6 +41,15 @@ MODEL_MANAGER_PART_NAMES = (
     "vrm-emotion-source.js",
     # Optional workshop UI must load before the page controller mounts it.
     "model-workshop.js",
+    "delete-modal-focus.js",
+    "mmd-delete-modals.js",
+    "vrm-expression-controls.js",
+    "lighting-mmd-controls.js",
+    "status-notifications.js",
+    "idle-animation-picker.js",
+    "idle-material-fade.js",
+    "idle-rotation.js",
+    "live2d-selection.js",
     "page-controller.js",
     "background-model-drag.js",
     "window-lifecycle.js",
@@ -473,9 +486,10 @@ def test_model_manager_model_type_switch_marks_unsaved_for_card_face_prompt():
     start = script.index("// 模型类型选择事件")
     end = script.index("// 加载 VRM 模型列表", start)
     block = script[start:end]
+    switch_start = block.index("await switchModelDisplay(type, restoredSubType")
     switch_block = block[
-        block.index("await switchModelDisplay(type, restoredSubType);"):
-        block.index("// 从 VRM 切回 Live2D", block.index("await switchModelDisplay(type, restoredSubType);"))
+        switch_start:
+        block.index("// 从 VRM 切回 Live2D", switch_start)
     ]
 
     assert "window.hasUnsavedChanges = true;" in switch_block
@@ -571,6 +585,51 @@ def test_card_maker_selected_sticker_uses_overlay_selection_frame():
     assert "const target = (s.layer === 'below') ? below : above;" in script
 
 
+def _contrast_ratio(foreground: str, background: str) -> float:
+    def luminance(hex_color: str) -> float:
+        channels = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    lighter, darker = sorted((luminance(foreground), luminance(background)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _css_hex(declarations: str, prop_pattern: str, selector: str) -> str | None:
+    match = re.search(prop_pattern + r":\s*(#[0-9A-Fa-f]{6})\b", declarations)
+    if match is None and re.search(prop_pattern + r":", declarations):
+        raise AssertionError(f"{selector} 的颜色不是六位十六进制，这条测试算不了对比度，请同步改测试")
+    return match.group(1) if match else None
+
+
+def test_card_maker_unified_workbench_and_dark_selected_contrast():
+    template = CARD_MAKER_TEMPLATE.read_text(encoding="utf-8")
+    styles = CARD_MAKER_CSS.read_text(encoding="utf-8")
+    neko_ui = (PROJECT_ROOT / "static" / "css" / "neko-ui.css").read_text(encoding="utf-8")
+
+    # 双页签已合体为一体化工作台（贴纸库直出 + 构图调整折叠收纳），选中态与点亮控件由 --nk-* 语义令牌托管日夜对比度，
+    # 不再在页面 CSS 中写 [data-theme="dark"] 颜色覆写。
+    assert 'id="panel-tabs"' not in template
+    assert 'id="composition-disclosure"' in template
+    assert '[data-theme="dark"]' not in styles
+    assert ".lock-ratio-btn.active {\n  background: var(--nk-primary-soft);" in styles
+    assert "color: var(--nk-primary-ink-base);" in styles
+    assert ".layer-item.selected {\n  background: var(--nk-primary-soft);" in styles
+    assert "color: var(--nk-ink);" in styles
+
+    dark_block = neko_ui.split('[data-theme="dark"] {', 1)[1].split('\n}\n', 1)[0]
+    lit_a = _css_hex(dark_block, r"--nk-lit-a", "neko-ui dark --nk-lit-a")
+    lit_b = _css_hex(dark_block, r"--nk-lit-b", "neko-ui dark --nk-lit-b")
+    on_lit = _css_hex(dark_block, r"--nk-on-lit", "neko-ui dark --nk-on-lit")
+    assert lit_a and lit_b and on_lit
+    assert _contrast_ratio(on_lit, lit_a) >= 4.5, (on_lit, lit_a)
+    assert _contrast_ratio(on_lit, lit_b) >= 4.5, (on_lit, lit_b)
+
+    script = CARD_MAKER_JS.read_text(encoding="utf-8")
+    assert "getComputedStyle(previewEl).backgroundColor" in script
+    assert "getComputedStyle(portraitAreaEl).backgroundColor" in script
+
+
 def test_card_maker_deleting_selected_sticker_inherits_selection():
     script = CARD_MAKER_JS.read_text(encoding="utf-8")
 
@@ -612,6 +671,7 @@ def test_workshop_add_character_card_messages_exist_in_all_locales():
         "characterCardAlreadyExistsTitle",
         "characterCardAlreadyExistsMessage",
         "workshopCharacterAdded",
+        "workshopMemoryConflict",
         "workshopCharacterNotFound",
         "workshopCharacterAddFailed",
         "characterCardsRefreshFailed",
@@ -619,6 +679,7 @@ def test_workshop_add_character_card_messages_exist_in_all_locales():
     placeholder_checks = {
         "characterCardAlreadyExistsMessage": "{{names}}",
         "workshopCharacterAdded": "{{names}}",
+        "workshopMemoryConflict": "{{names}}",
         "workshopCharacterAddFailed": "{{error}}",
     }
     missing_keys = []

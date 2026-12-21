@@ -2,7 +2,7 @@
 
 仓库里有几处是不经过模型、直接用词表和正则从用户打的字里识别意图的：
 
-- `config/prompts/prompts_directives.py`：「别再提 X」这类禁止话题的正则（由 `memory/user_directives.py` 的 `record_from_text` 在每条用户消息上同步执行）。
+- `config/prompts/prompts_directives.py`：「别再提 X」这类禁令的显式回避短语预筛表 `EXPLICIT_BAN_PREFILTER_I18N`（只判有没有，不抽词；抽词交给后台小模型，见 `memory/directive_extraction.py`）。
 - `config/prompts/prompts_emotion.py`：情绪标签别名、情绪关键词、否定词表（消费方 `main_logic/activity/master_emotion.py`、`main_routers/system_router/emotion.py`）。
 - `main_routers/card_assist_router.py`：角色卡助手里「整卡重写还是改单个字段」等判断。
 - `config/activity_keywords.py`：窗口标题 / 进程名 / 域名的活动分类词表。
@@ -87,7 +87,7 @@
 这些正则跑在用户可控的文本上，有的在每条消息上同步执行。
 
 - ⚠️ **「各分支按首字符互斥」不等于「不会回溯」。** 引号 / 书名号的跨度如果在体内把定界符也一起吃了，连续多对定界符会被指数级地重新分段，一条短输入就能占死一个 worker。做法：跨度体内排除自己那对定界符。**测试要同时断言结构和耗时。**
-- 括号体要有长度上界（`prompts_directives.py` 用 `_TERM_MAX_LEN`）；话题单位用原子组；按匹配跨度分桶再过滤，避免平方级扫描。
+- 括号体要有长度上界；话题单位用原子组；按匹配跨度分桶再过滤，避免平方级扫描。
 - ⚠️ 用「非汉字」字符类当收尾判断会把空白放进来，加一个空格就能绕过守卫。空白只能跳过，跳过之后仍然要落到真正的收尾集合里。
 - 剥配对括号要在剥语气词之前，判据是「剥完之后前缀是否以收尾括号结束」，不是「是否含任意括号字符」。
 - ⚠️ 计时断言测不出「把整段前缀又复制了一遍」这类退化（两个规模一起变慢，比值不变）。这种情况改成替换内部函数、断言实参长度。

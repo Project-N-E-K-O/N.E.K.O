@@ -15,7 +15,8 @@ interface CatalogCallbacks {
   refreshAfterMutation: () => void
 }
 
-const PAGE_SIZE = 50
+/** As many as fit on about one screen. */
+export const ENTRIES_PAGE_SIZE = 20
 
 export function useKnowledgeCatalog({ reportLoadFailure, reportError, refreshAfterMutation }: CatalogCallbacks) {
   const query = ref('')
@@ -30,38 +31,50 @@ export function useKnowledgeCatalog({ reportLoadFailure, reportError, refreshAft
   const selectedEntry = ref<KnowledgeEntryDetail | null>(null)
   const entriesGate = createLatestRequestGate()
   const entryGate = createLatestRequestGate()
+  let pendingOffset: number | undefined
+  let firstPagePending = false
   let disposed = false
 
-  async function loadEntries(reset = false) {
-    if (reset) offset.value = 0
+  function loadEntries(reset = false) {
+    // Keep the reset target until its first page is loaded successfully.
+    if (reset) firstPagePending = true
+    return loadPage(pendingOffset ?? offset.value)
+  }
+
+  async function loadPage(pageOffset: number) {
+    const requestedOffset = firstPagePending ? 0 : pageOffset
     const requestId = entriesGate.begin()
+    pendingOffset = requestedOffset
     entriesLoading.value = true
     try {
       const response = await knowledgeApi.entries({
         query: query.value.trim(),
         pack_id: packFilter.value || '',
-        limit: PAGE_SIZE,
-        offset: offset.value,
+        limit: ENTRIES_PAGE_SIZE,
+        offset: requestedOffset,
       })
       if (disposed || !entriesGate.isLatest(requestId)) return
+      firstPagePending = false
+      offset.value = requestedOffset
       entries.value = response.items ?? []
       hasMore.value = Boolean(response.has_more)
       totalEntries.value = typeof response.total === 'number' ? response.total : null
     } catch (error) {
       if (!disposed && entriesGate.isLatest(requestId)) reportLoadFailure(error)
     } finally {
-      if (entriesGate.isLatest(requestId)) entriesLoading.value = false
+      if (entriesGate.isLatest(requestId)) {
+        pendingOffset = undefined
+        entriesLoading.value = false
+      }
     }
   }
 
   function previousPage() {
-    offset.value = Math.max(0, offset.value - PAGE_SIZE)
-    void loadEntries()
+    void loadPage(Math.max(0, offset.value - ENTRIES_PAGE_SIZE))
   }
 
   function nextPage() {
-    offset.value += PAGE_SIZE
-    void loadEntries()
+    void loadPage(offset.value + ENTRIES_PAGE_SIZE)
   }
 
   async function openEntry(row: KnowledgeEntry) {
@@ -86,6 +99,9 @@ export function useKnowledgeCatalog({ reportLoadFailure, reportError, refreshAft
       // drop it and read the current query/page again.
       entriesGate.invalidate()
       row.disabled = response.disabled ?? disabled
+      // Turned off in its drawer: the row behind it says so before the list is read again.
+      const listed = entries.value.find((entry) => entryRowKey(entry) === key)
+      if (listed) listed.disabled = row.disabled
       void loadEntries()
       if (selectedEntry.value && entryRowKey(selectedEntry.value) === key) {
         selectedEntry.value = { ...selectedEntry.value, disabled: row.disabled }

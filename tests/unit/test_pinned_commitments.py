@@ -859,7 +859,9 @@ def test_followup_topics_carry_the_due_promise_and_surfacing_is_split(tmp_path, 
     }))
     asyncio.run(routes.api_record_surfaced(request, _NAME))
 
-    reflections.arecord_surfaced.assert_awaited_once_with(_NAME, ["ref_1"])
+    reflections.arecord_surfaced.assert_awaited_once_with(
+        _NAME, ["ref_1"], spoken_text=None,
+    )
     assert asyncio.run(routes.api_followup_topics(_NAME))["commitment"] is None
 
     # Offered on its own: the reflections' surfaced log is not touched.
@@ -967,7 +969,7 @@ def test_delivering_a_promise_cools_it_down_without_using_up_reminiscence(
 
     asyncio.run(_record_committed_delivery(
         mgr=SimpleNamespace(current_speech_id="t"), delivery=delivery,
-        lanlan_name=_NAME, response_text="记得带伞哦", source_tag="CHAT", active_channels=[],
+        character_name=_NAME, response_text="记得带伞哦", source_tag="CHAT", active_channels=[],
         has_unfinished_thread=False, surfaced_reflection_ids=reflection_ids,
         surfaced_commitment_ids=commitment_ids,
         selected_web_link=None, selected_web_topic_key=None, web_parsed=None,
@@ -977,7 +979,11 @@ def test_delivering_a_promise_cools_it_down_without_using_up_reminiscence(
 
     assert reminiscence == ([_NAME] if reflection_ids else [])
     [call] = client.post.await_args_list
-    assert call.kwargs["json"] == {"reflection_ids": reflection_ids, "commitment_ids": commitment_ids}
+    expected = {"reflection_ids": reflection_ids, "commitment_ids": commitment_ids}
+    if reflection_ids:
+        # Only the reflections the delivered line brings up wait for feedback.
+        expected["spoken_text"] = "记得带伞哦"
+    assert call.kwargs["json"] == expected
 
 
 def test_open_promises_render_in_their_own_section(tmp_path):
@@ -1364,7 +1370,7 @@ def test_a_promise_counts_as_offered_once_the_model_answers(monkeypatch, outcome
     output = asyncio.run(generation._run_phase2_generation(
         mgr=mgr, proactive_sid="sid",
         model_config=generation.ProactiveModelConfig("m", None, "k", None),
-        lanlan_name=_NAME, proactive_lang="zh", master_name="主人",
+        character_name=_NAME, proactive_lang="zh", master_name="主人",
         system_prompt="sys", dynamic_context="", screenshot_b64=None,
         focus_thinking=False, expects_source_tag=False, active_channels=[],
         selected_music_link=None, selected_meme_link=None, music_content=None,

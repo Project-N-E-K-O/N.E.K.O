@@ -19,9 +19,9 @@ orthogonal axes (see docs/design/tts-voice-source-unification.md):
 
 * **kind** — where the engine lives: ``local`` (a TTS endpoint the user runs
   themselves, e.g. vLLM-Omni, GPT-SoVITS) or ``hosted`` (a SaaS with its own
-  voice system, e.g. CosyVoice, MiniMax, ElevenLabs, MiMo). Core-native voices
-  (Gemini/Step/Grok/free) still live in :mod:`utils.tts.native_voice_registry` and
-  are folded in later.
+  voice system, e.g. CosyVoice, MiniMax, ElevenLabs, MiMo). Native voice catalogs
+  live in :mod:`utils.tts.native_voice_registry`. Default workers for a core API
+  are registered separately here so they never claim a settings selection.
 * **capabilities** — which *voice sources* the provider actually supports, any
   combination of ``preset`` (official built-in voices) / ``clone`` (user-cloned
   voices) / ``design`` (text-described, generated). The three stack on a
@@ -60,8 +60,7 @@ logger = get_module_logger(__name__, "Main")
 # any subset of these (declared by real capability).
 VoiceSource = Literal["preset", "clone", "design"]
 
-# Where the synthesis engine lives. Core-native providers are not in this
-# registry yet (see module docstring); kept out of the Literal until folded in.
+# Where a configurable synthesis engine lives.
 ProviderKind = Literal["local", "hosted"]
 
 _VOICE_META_UNSET = object()
@@ -280,6 +279,9 @@ class TTSProvider:
     # order after configuration, startup, or synthesis failures.
     # When a user-configured endpoint fails, exclude only that provider and retain the established dispatch order.
     fallback_on_failure: bool = False
+    # Whether a missing (None) api_key_override may fall back to tts_config['api_key'].
+    # Keyless/user-pointed endpoints set this False so another provider's key is never sent.
+    allows_default_key_fallback: bool = True
 
     # Alternate provider ids that share this provider's implementation and
     # capabilities while retaining provider-specific runtime configuration.
@@ -444,6 +446,58 @@ def resolve_selected(
     return None
 
 
+@dataclass(frozen=True)
+class DefaultCoreWorker:
+    """Last-resort worker for a core API, independent of its native voice catalog.
+
+    Worker lookup is deferred to keep the tts_client facade patchable. The key
+    resolver receives the dispatch context and whether an endpoint failed.
+    """
+
+    provider_key: str
+    get_worker: Callable[[], Callable[..., Any]]
+    resolve_key: Callable[[DispatchContext, bool], str | None] | None = None
+    accepts_unstored_voice: SelectPredicate | None = None
+
+
+_DEFAULT_CORE_WORKERS: dict[str, DefaultCoreWorker] = {}
+
+
+def register_default_core_worker(core_api_type: str, worker: DefaultCoreWorker) -> None:
+    """Bind a fallback without adding a provider to /voices or the settings UI."""
+    _DEFAULT_CORE_WORKERS[core_api_type] = worker
+
+
+def _default_core_entry(core_api_type: object) -> DefaultCoreWorker | None:
+    # Malformed JSON arrays and objects never matched the legacy string comparisons.
+    if not isinstance(core_api_type, str) or not core_api_type:
+        return None
+    return _DEFAULT_CORE_WORKERS.get(core_api_type)
+
+
+def accepts_unstored_voice(ctx: DispatchContext, core_api_type: str | None) -> bool:
+    """Only an explicit match can divert an untracked clone from legacy synthesis."""
+    entry = _default_core_entry(core_api_type)
+    return bool(entry and entry.accepts_unstored_voice and entry.accepts_unstored_voice(ctx))
+
+
+def resolve_default_core_worker(
+    ctx: DispatchContext,
+    core_api_type: str | None,
+    *,
+    fallback: bool = False,
+) -> tuple[Callable[..., Any], str | None, str] | None:
+    """Resolve a default only after configured providers and voice routing decline.
+
+    Exclusions apply to configured providers alone, but may affect key ownership.
+    """
+    entry = _default_core_entry(core_api_type)
+    if entry is None:
+        return None
+    override = entry.resolve_key(ctx, fallback) if entry.resolve_key else None
+    return entry.get_worker(), override, entry.provider_key
+
+
 def falls_back_on_failure(provider_key: str | None) -> bool:
     """Whether runtime failures should exclude this provider and redispatch."""
     provider = get(provider_key)
@@ -456,6 +510,56 @@ def uses_configured_preset_voice(provider_key: str | None) -> bool:
     # Core and storage both consult metadata instead of hardcoding custom/vllm provider names.
     provider = get(provider_key)
     return bool(provider and provider.configured_preset_voice)
+
+
+def allows_default_key_fallback(provider_key: str | None) -> bool:
+    """Whether ``provider_key`` permits falling back to ``tts_config['api_key']`` when override is None."""
+    provider = get(provider_key)
+    if provider is None:
+        return True
+    return bool(provider.allows_default_key_fallback)
+
+
+def endpoint_runtime_identity(
+    provider_key: str | None,
+    core_config: Mapping[str, Any] | None,
+    *,
+    cm: "ConfigManager | None" = None,
+) -> tuple[str, str, str] | tuple[()]:
+    """Return the effective editable-endpoint ``(url, model, voice)`` identity tuple for worker reuse."""
+    provider = get(provider_key)
+    if (provider is None or not provider.editable_endpoint) and cm is not None:
+        selected = selected_provider(
+            DispatchContext(core_config=core_config or {}, cm=cm)
+        )
+        if selected is not None and selected.editable_endpoint:
+            provider = selected
+    if provider is None or not provider.editable_endpoint:
+        return ()
+    cfg = core_config or {}
+    return (
+        str(cfg.get(provider.url_field) or "").strip() or provider.default_url,
+        str(cfg.get(provider.model_field) or "").strip() or provider.default_model,
+        str(cfg.get(provider.voice_field) or "").strip() or provider.default_voice,
+    )
+
+
+def default_voice_identity(
+    provider_key: str | None,
+    core_config: Mapping[str, Any] | None,
+    *,
+    voice_id: str = "",
+) -> tuple[Any, Any] | str:
+    """Return the fallback-voice runtime identity component for providers bound to settings-page voices."""
+    provider = get(provider_key)
+    if (
+        provider is not None
+        and provider.uses_configured_default_voice
+        and not (provider.preset_catalog and provider.preset_catalog.is_voice(voice_id))
+    ):
+        cfg = core_config or {}
+        return (cfg.get("TTS_VOICE_ID", ""), cfg.get(provider.voice_field, ""))
+    return ""
 
 
 # ── Preset-catalog queries (single source of truth for built-in voices) ──────

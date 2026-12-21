@@ -1,3 +1,4 @@
+import json
 import os
 import stat
 import sys
@@ -407,6 +408,104 @@ def test_run_pending_storage_migration_requires_confirmation_for_existing_target
     assert confirmed_result["completed"] is True
     assert (target_root / "config" / "characters.json").read_text(encoding="utf-8") == '{"current":"A"}'
     assert (target_root / "notes.txt").read_text(encoding="utf-8") == "keep me"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("arrival", ["staged", "published"])
+@pytest.mark.parametrize("writer", [False, True], ids=["reader", "writer"])
+def test_recheck_target_work_before_switch(tmp_path, monkeypatch, arrival, confirmed, writer):
+    from utils import storage_migration as migration
+    from utils.storage_policy import save_storage_policy
+
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    config = Path("config/characters.json")
+    current = b'{"current":"A"}'
+    (source / config).parent.mkdir(parents=True)
+    (source / config).write_bytes(current)
+    save_storage_policy(manager, selected_root=source, selection_source="custom")
+    create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source="custom",
+        confirmed_existing_target_content=confirmed,
+    )
+
+    # The target is empty at preflight. A sync adds work only after the
+    # ordinary config has been staged or has just gone live.
+    if not writer:
+        reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != "companion/hobbies")
+        monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    book = target / "companion/hobbies/book.sqlite3"
+    hook = "_copy_and_verify_entry" if arrival == "staged" else "_publish_without_overwrite"
+    original = getattr(migration, hook)
+
+    def sync_after_config(entry, destination, **kwargs):
+        result = original(entry, destination, **kwargs)
+        if destination.name == "config":
+            book.parent.mkdir(parents=True)
+            book.write_bytes(b"arrived")
+        return result
+
+    monkeypatch.setattr(migration, hook, sync_after_config)
+    result = run_pending_storage_migration(manager)
+    assert (source / config).read_bytes() == current
+    assert book.read_bytes() == b"arrived"
+    # A writer can replace work, so confirmation of an empty workbench
+    # cannot cover an independent arrival. The reader never publishes work.
+    accepted = confirmed and not writer
+    assert Path(load_storage_policy(manager)["selected_root"]) == (target if accepted else source)
+    if accepted:
+        assert result["completed"] and (target / config).read_bytes() == current
+    else:
+        assert result["error_code"] == "target_confirmation_required"
+        assert not (target / "config").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("change", ["filled", "replaced"])
+def test_reused_work_must_still_be_the_one_seen_before_staging(tmp_path, monkeypatch, change):
+    from utils import storage_migration as migration
+    from utils.storage_policy import save_storage_policy
+
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    config = Path("config/characters.json")
+    (source / config).parent.mkdir(parents=True)
+    (source / config).write_bytes(b'{"current":"A"}')
+    # Existing content makes this a reusable legacy target even with an
+    # empty workbench. A different directory may have byte-identical work.
+    (target / "memory").mkdir(parents=True)
+    (target / "memory/recent.json").write_bytes(b"{}")
+    book = target / "companion/hobbies/book.sqlite3"
+    book.parent.mkdir(parents=True)
+    if change == "replaced":
+        book.write_bytes(b"B")
+    save_storage_policy(manager, selected_root=source, selection_source="current")
+    create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source="legacy",
+        confirmed_existing_target_content=change == "replaced",
+    )
+    copy = migration._copy_and_verify_entry
+
+    def change_during_staging(entry, destination, **kwargs):
+        result = copy(entry, destination, **kwargs)
+        if destination.name == "config":
+            if change == "replaced":
+                book.parent.rename(tmp_path / "saved")
+                book.parent.mkdir()
+            book.write_bytes(b"B")
+        return result
+
+    monkeypatch.setattr(migration, "_copy_and_verify_entry", change_during_staging)
+    result = run_pending_storage_migration(manager)
+    assert result["error_code"] == "target_changed_during_migration"
+    assert Path(load_storage_policy(manager)["selected_root"]) == source
+    assert not (target / config).exists()
+    assert book.read_bytes() == b"B"
+    if change == "replaced":
+        assert (tmp_path / "saved" / book.name).read_bytes() == b"B"
 
 
 @pytest.mark.unit
@@ -1503,6 +1602,71 @@ def test_staged_copy_is_kept_when_its_source_entry_is_gone(tmp_path, monkeypatch
 
 
 @pytest.mark.unit
+def test_accept_uses_the_resolved_custom_target_without_appending_app_name(tmp_path):
+    from utils import storage_migration as migration
+
+    manager, _, target = _overwrite_migration(tmp_path)
+    # The chosen .../N.E.K.O symlink was resolved before the checkpoint was saved.
+    actual = target.rename(tmp_path / "actual-data").resolve()
+    checkpoint = load_storage_migration(manager)
+    checkpoint.update(
+        status="rollback_required", error_code="migration_publish_conflict",
+        target_root=str(actual), selection_source="custom",
+    )
+    migration.save_storage_migration(manager, checkpoint)
+    result = migration.accept_paused_migration_target(
+        manager, anchor_root=manager.anchor_root, txid=checkpoint["txid"],
+    )
+    assert result["target_root"] == load_storage_policy(manager)["selected_root"] == str(actual)
+    assert result["payload"]["retained_transaction_root"] == str(actual / ".smtx" / checkpoint["txid"][:12])
+    assert not (actual / "N.E.K.O").exists()
+
+
+@pytest.mark.unit
+def test_accepted_target_recovers_after_interrupted_completion_and_keeps_backup(tmp_path, monkeypatch):
+    from utils import storage_migration as migration
+
+    manager, source, target = _overwrite_migration(tmp_path)
+    checkpoint = load_storage_migration(manager)
+    checkpoint.update(status="rollback_required", error_code="migration_publish_conflict")
+    migration.save_storage_migration(manager, checkpoint)
+    backup = target / ".smtx" / checkpoint["txid"][:12] / "backup" / "config" / "characters.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text("previous target", encoding="utf-8")
+    persist = migration._persist_migration_payload
+
+    def interrupt_completion(*args, **kwargs):
+        if kwargs.get("status") == "completed":
+            raise KeyboardInterrupt("interrupted after accepting the target policy")
+        return persist(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "_persist_migration_payload", interrupt_completion)
+        with pytest.raises(KeyboardInterrupt, match="accepting the target policy"):
+            migration.accept_paused_migration_target(
+                manager, anchor_root=manager.anchor_root, txid=checkpoint["txid"],
+            )
+
+    assert load_storage_migration(manager)["accepted_existing_target"] is True
+    assert load_storage_policy(manager)["selected_root"] == str(target.resolve())
+    assert manager.load_root_state()["mode"] == "maintenance_readonly"
+    assert run_pending_storage_migration(manager)["completed"] is True
+    assert manager.load_root_state()["mode"] == "normal"
+    assert (target / "config" / "characters.json").read_text(encoding="utf-8") == "healthy"
+    assert (source / "config" / "characters.json").read_text(encoding="utf-8") == "new"
+
+    create_pending_storage_migration(
+        manager,
+        anchor_root=manager.anchor_root,
+        source_root=target,
+        target_root=tmp_path / "later-target" / "N.E.K.O",
+        selection_source="custom",
+    )
+    migration.remove_remembered_transaction_leftovers(manager, anchor_root=manager.anchor_root)
+    assert backup.read_text(encoding="utf-8") == "previous target"
+
+
+@pytest.mark.unit
 def test_target_recreated_after_backup_keeps_both_copies(tmp_path, monkeypatch):
     """The original went to the backup, then something recreated the target:
     rolling back would delete the newcomer, so keep both and wait."""
@@ -1560,6 +1724,80 @@ def test_file_publish_without_hard_links_refuses_an_existing_target(tmp_path, mo
     storage_migration_module._publish_without_overwrite(staged, target)
     assert target.read_text(encoding="utf-8") == "staged"
     assert not staged.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("confirmation", ["absent", "unconfirmed", "old-flag", "confirmed"])
+@pytest.mark.parametrize("mode", ["reader", "writer", "writer-same-role", "writer-retry"])
+def test_interrupted_v1_copy_does_not_confirm_target_hobbies(tmp_path, monkeypatch, confirmation, mode):
+    """Only an explicit confirmation on this request covers the target's own work."""
+    from utils import storage_migration as migration
+
+    if mode == "reader":
+        reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != "companion/hobbies")
+        monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    manager, target = _start_migration_into_empty_target(tmp_path, memory_as_file=True)
+    source = manager.app_docs_dir
+    same_role = mode in ("writer-same-role", "writer-retry")
+    original = source / "companion/hobbies/book.sqlite3"
+    # v1 left its own partial copy. The work arrived during downtime.
+    book = target / "companion/hobbies/book.sqlite3"
+    book.parent.mkdir(parents=True)
+    book.write_bytes(b"target work")
+    if same_role:
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"source work")
+    (target / "memory").write_bytes(b"partial")
+
+    pending = load_storage_migration(manager)
+    if confirmation == "confirmed":
+        pending = create_pending_storage_migration(
+            manager, source_root=source, target_root=target, selection_source="custom",
+            confirmed_existing_target_content=True,
+        )
+    elif confirmation == "absent":
+        pending.pop("confirmed_existing_target_content", None)
+    else:
+        pending["confirmed_existing_target_content"] = confirmation == "old-flag"
+    pending.update(version=1, status="copying")
+    if mode == "writer-retry":
+        pending.update(version=2, resuming_v1_copy=True)
+    save_storage_migration(manager, pending)
+
+    result = run_pending_storage_migration(manager)
+    assert (source / "memory").read_bytes() == b"memory file"
+    if same_role:
+        assert original.read_bytes() == b"source work"
+    # Only the reader cannot replace any work, even with an older broad flag.
+    accepted = confirmation == "confirmed" or (confirmation == "old-flag" and mode == "reader")
+    assert book.read_bytes() == (b"source work" if accepted and same_role else b"target work")
+    if accepted:
+        assert result["completed"]
+        assert (target / "memory").read_bytes() == b"memory file"
+    else:
+        assert not result["completed"] and result["error_code"] == "target_confirmation_required"
+        assert (target / "memory").read_bytes() == b"partial"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("retry", [False, True])
+def test_resuming_v1_accepts_only_work_just_published_by_this_writer(tmp_path, retry):
+    manager, target = _start_migration_into_empty_target(tmp_path, memory_as_file=True)
+    source = manager.app_docs_dir
+    book = Path("companion/hobbies/book.sqlite3")
+    (source / book).parent.mkdir(parents=True)
+    (source / book).write_bytes(b"source work")
+    pending = load_storage_migration(manager)
+    pending.update(version=2 if retry else 1, status="copying", resuming_v1_copy=retry)
+    target.mkdir(parents=True, exist_ok=True)
+    save_storage_migration(manager, pending)
+    (target / "memory").write_bytes(b"partial")
+
+    result = run_pending_storage_migration(manager)
+    assert result["completed"]
+    assert (source / book).read_bytes() == (target / book).read_bytes() == b"source work"
+    assert (target / "memory").read_bytes() == b"memory file"
+    assert not run_pending_storage_migration(manager)["attempted"]
 
 
 @pytest.mark.unit
@@ -2113,6 +2351,724 @@ def test_storage_migration_preserves_scoped_plugin_install_records(tmp_path, mon
     assert target_lock.read_bytes() == source_lock.read_bytes()
     assert source_lock.name in result["payload"]["copied_entries"]
     assert not (target_root / unrelated.name).exists()
+
+
+def _make_host_state_doc(
+    plugins: dict[str, dict],
+    *,
+    installs: dict[str, dict] | None = None,
+    state_rev: int = 1,
+) -> str:
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "state_rev": state_rev,
+            "exec_root_scope": "default",
+            "permission_switch": {"checks_disabled": False, "updated_at": None},
+            "installs": installs or {},
+            "plugins": plugins,
+            "vendor_refs": {},
+            "pending_gc": [],
+            "legacy_layout_migrated_ids": [],
+        },
+        ensure_ascii=False,
+    )
+
+
+@pytest.mark.unit
+def test_storage_migration_keeps_installed_plugins_with_host_state(tmp_path):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    exec_entry = ".neko-plugin-installations/plugins"
+    host_state_bytes = _make_host_state_doc(
+        {
+            "example": {
+                "runtime": {"enabled": None, "auto_start": True, "autostart_gate": "approved"},
+                "permissions": {
+                    "source": None,
+                    "permissions": {},
+                    "legacy_denied": False,
+                    "legacy_denial_superseded": False,
+                    "grants_reset": None,
+                    "source_changed_at": None,
+                },
+            }
+        },
+        installs={
+            "user:example": {
+                "plugin_id": "example",
+                "root_id": "user",
+                "rel_code_path": "example",
+                "channel": "market",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": None,
+                "installed_at": None,
+                "updated_at": None,
+            }
+        },
+    ).encode("utf-8")
+    files = {
+        f"{exec_entry}/example/plugin.toml": b'[plugin]\nid = "example"\n',
+        f"{exec_entry}/example/__init__.py": b"class Example: pass\n",
+        "plugin_host_state.json": host_state_bytes,
+        "plugins/example/config/plugin.toml": b'[plugin]\nsetting = "custom"\n',
+    }
+    for name, data in files.items():
+        path = source_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    create_pending_storage_migration(
+        config_manager,
+        source_root=source_root,
+        target_root=target_root,
+        selection_source="custom",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is True
+    for name, data in files.items():
+        assert (target_root / name).read_bytes() == data
+        assert (source_root / name).read_bytes() == data
+    assert {exec_entry, "plugin_host_state.json", "plugins"} <= result["payload"]["copied_entries"].keys()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("selection_source", ["custom", "legacy"])
+def test_storage_migration_preserves_host_state_for_kept_target_plugins(tmp_path, selection_source):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    exec_entry = ".neko-plugin-installations/plugins"
+    target_plugin = target_root / exec_entry / "target_only" / "plugin.toml"
+    target_plugin.parent.mkdir(parents=True)
+    target_plugin.write_text('[plugin]\nid = "target_only"\n', encoding="utf-8")
+    target_host_state = target_root / "plugin_host_state.json"
+    target_host_state_text = _make_host_state_doc(
+        {
+            "target_only": {
+                "runtime": {"enabled": True, "auto_start": True, "autostart_gate": "approved"},
+                "permissions": {
+                    "source": None,
+                    "permissions": {},
+                    "legacy_denied": False,
+                    "legacy_denial_superseded": False,
+                    "grants_reset": None,
+                    "source_changed_at": None,
+                },
+            }
+        }
+    )
+    target_host_state.write_text(target_host_state_text, encoding="utf-8")
+    source_root.mkdir(parents=True, exist_ok=True)
+    (source_root / "plugin_host_state.json").write_text(_make_host_state_doc({}), encoding="utf-8")
+    if selection_source == "legacy":
+        source_plugin = source_root / exec_entry / "source_only" / "plugin.toml"
+        source_plugin.parent.mkdir(parents=True)
+        source_plugin.write_text('[plugin]\nid = "source_only"\n', encoding="utf-8")
+    create_pending_storage_migration(
+        config_manager,
+        source_root=source_root,
+        target_root=target_root,
+        selection_source=selection_source,
+        confirmed_existing_target_content=selection_source == "custom",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is True
+    assert target_plugin.is_file()
+    assert not (target_root / exec_entry / "source_only").exists()
+    assert target_host_state.read_text(encoding="utf-8") == target_host_state_text
+    assert "plugin_host_state.json" not in result["payload"]["copied_entries"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("source_has_legacy_lock", [False, True])
+def test_storage_migration_does_not_pair_copied_plugins_with_unrelated_host_state(
+    tmp_path, monkeypatch, source_has_legacy_lock
+):
+    from utils import storage_migration as storage_migration_module
+
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    plugin_file = ".neko-plugin-installations/plugins/example/plugin.toml"
+    source_plugin = source_root / plugin_file
+    source_plugin.parent.mkdir(parents=True)
+    source_plugin.write_text('[plugin]\nid = "example"\n', encoding="utf-8")
+    if source_has_legacy_lock:
+        (source_root / "plugins.lock.json").write_text(
+            '{"entries":[{"plugin_id":"example"}]}', encoding="utf-8"
+        )
+    target_root.mkdir(parents=True)
+    target_host_state = target_root / "plugin_host_state.json"
+    target_host_state_text = _make_host_state_doc({})
+    target_host_state.write_text(target_host_state_text, encoding="utf-8")
+
+    def unexpected_copy(*_args, **_kwargs):
+        pytest.fail("an existing installation conflict must stop migration before staging")
+
+    monkeypatch.setattr(storage_migration_module, "_copy_and_verify_entry", unexpected_copy)
+    create_pending_storage_migration(
+        config_manager,
+        source_root=source_root,
+        target_root=target_root,
+        selection_source="custom",
+        confirmed_existing_target_content=True,
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["error_code"] == "plugin_installation_conflict"
+    assert source_plugin.is_file()
+    assert not (target_root / plugin_file).exists()
+    assert target_host_state.read_text(encoding="utf-8") == target_host_state_text
+
+
+@pytest.mark.unit
+def test_storage_migration_preserves_scoped_plugin_host_state_records(tmp_path, monkeypatch):
+    from plugin.server.infrastructure.host_state_store import resolve_host_state_path
+
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    execution_root = tmp_path / "external-plugins"
+    execution_root.mkdir()
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(execution_root))
+    monkeypatch.delenv("NEKO_PLUGIN_HOST_STATE_PATH", raising=False)
+    monkeypatch.delenv("NEKO_PLUGIN_INSTALL_LOCK_PATH", raising=False)
+    source_state = resolve_host_state_path(state_root=source_root / "plugins")
+    target_state = resolve_host_state_path(state_root=target_root / "plugins")
+    source_state.parent.mkdir(parents=True, exist_ok=True)
+    source_state.write_text(_make_host_state_doc({}), encoding="utf-8")
+    unrelated = source_root / "plugin_host_state.example.json"
+    unrelated.write_text("unrelated", encoding="utf-8")
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="custom",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is True
+    assert target_state.name == source_state.name
+    assert target_state.read_bytes() == source_state.read_bytes()
+    assert source_state.name in result["payload"]["copied_entries"]
+    assert not (target_root / unrelated.name).exists()
+
+
+@pytest.mark.unit
+def test_plugin_autostart_settings_match_reads_host_state_and_falls_back_to_legacy(tmp_path):
+    from utils.storage.migration import _plugin_autostart_settings_match
+
+    def _entry(enabled, auto_start, autostart_gate, *, grant_state="granted"):
+        return {
+            "runtime": {
+                "enabled": enabled,
+                "auto_start": auto_start,
+                "autostart_gate": autostart_gate,
+            },
+            "permissions": {
+                "source": None,
+                "permissions": {"perm.a": {"state": grant_state}},
+                "legacy_denied": False,
+                "legacy_denial_superseded": False,
+                "grants_reset": None,
+                "source_changed_at": None,
+            },
+        }
+
+    # Matching normalized runtime settings in plugin_host_state.json despite different rev/permissions.
+    s1, t1 = tmp_path / "s1", tmp_path / "t1"
+    s1.mkdir()
+    t1.mkdir()
+    (s1 / "plugin_host_state.json").write_text(
+        _make_host_state_doc({"alpha": _entry(True, True, "approved", grant_state="granted")}, state_rev=2),
+        encoding="utf-8",
+    )
+    (t1 / "plugin_host_state.json").write_text(
+        _make_host_state_doc({"alpha": _entry(True, True, "approved", grant_state="denied")}, state_rev=9),
+        encoding="utf-8",
+    )
+    assert _plugin_autostart_settings_match(s1, t1) is True
+
+    # Mismatched autostart_gate (pending vs approved) in plugin_host_state.json.
+    (t1 / "plugin_host_state.json").write_text(
+        _make_host_state_doc({"alpha": _entry(True, True, "pending")}, state_rev=9),
+        encoding="utf-8",
+    )
+    assert _plugin_autostart_settings_match(s1, t1) is False
+
+    # Host state vs equivalent legacy files (overrides + pending).
+    s2, t2 = tmp_path / "s2", tmp_path / "t2"
+    s2.mkdir()
+    (t2 / "config").mkdir(parents=True)
+    (s2 / "plugin_host_state.json").write_text(
+        _make_host_state_doc(
+            {
+                "alpha": _entry(None, True, "approved"),
+                "beta": _entry(None, None, "pending"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    (t2 / "config" / "plugin_runtime_overrides.json").write_text(
+        '{"alpha":{"auto_start":true}}', encoding="utf-8"
+    )
+    (t2 / "config" / "plugin_autostart_pending.json").write_text(
+        '{"pending":["beta"]}', encoding="utf-8"
+    )
+    assert _plugin_autostart_settings_match(s2, t2) is True
+
+    # Removing pending approval on target causes mismatch.
+    (t2 / "config" / "plugin_autostart_pending.json").unlink()
+    assert _plugin_autostart_settings_match(s2, t2) is False
+
+    # Corrupt plugin_host_state.json fails closed.
+    (s2 / "plugin_host_state.json").write_text("{corrupt", encoding="utf-8")
+    assert _plugin_autostart_settings_match(s2, t2) is False
+
+    # Pure legacy fallback when plugin_host_state.json is absent on both roots.
+    s3, t3 = tmp_path / "s3", tmp_path / "t3"
+    (s3 / "config").mkdir(parents=True)
+    (t3 / "config").mkdir(parents=True)
+    (s3 / "config" / "plugin_autostart_pending.json").write_text('{"pending":["beta"]}', encoding="utf-8")
+    (t3 / "config" / "plugin_autostart_pending.json").write_text('{"pending": ["beta"]}', encoding="utf-8")
+    assert _plugin_autostart_settings_match(s3, t3) is True
+    (t3 / "config" / "plugin_autostart_pending.json").write_text('{"pending":[]}', encoding="utf-8")
+    assert _plugin_autostart_settings_match(s3, t3) is False
+
+    # Scoped host_state_entries must NOT fall back to target's default plugin_host_state.json;
+    # when the scoped file is absent on target, target falls back to target/config/.
+    s4, t4 = tmp_path / "s4", tmp_path / "t4"
+    s4.mkdir()
+    (t4 / "config").mkdir(parents=True)
+    scoped_entry = "plugin_host_state.0123456789abcdef.json"
+    (s4 / scoped_entry).write_text(
+        _make_host_state_doc({"alpha": _entry(True, True, "approved")}),
+        encoding="utf-8",
+    )
+    # Default plugin_host_state.json on target matches s4, while target/config/ has a mismatch.
+    (t4 / "plugin_host_state.json").write_text(
+        _make_host_state_doc({"alpha": _entry(True, True, "approved")}),
+        encoding="utf-8",
+    )
+    (t4 / "config" / "plugin_runtime_overrides.json").write_text(
+        '{"alpha":{"enabled":false,"auto_start":false}}',
+        encoding="utf-8",
+    )
+    assert (
+        _plugin_autostart_settings_match(s4, t4, host_state_entries=(scoped_entry,))
+        is False
+    )
+    # Updating target/config/ to match s4 makes scoped comparison match even with mismatched default file.
+    (t4 / "plugin_host_state.json").write_text(
+        _make_host_state_doc({"alpha": _entry(False, False, "pending")}),
+        encoding="utf-8",
+    )
+    (t4 / "config" / "plugin_runtime_overrides.json").write_text(
+        '{"alpha":{"enabled":true,"auto_start":true}}',
+        encoding="utf-8",
+    )
+    assert (
+        _plugin_autostart_settings_match(s4, t4, host_state_entries=(scoped_entry,))
+        is True
+    )
+
+
+@pytest.mark.unit
+def test_plugin_autostart_settings_match_normalizes_tier3_host_state_sparsity(tmp_path):
+    from utils.storage.migration import _plugin_autostart_settings_match
+
+    def _perms(*, with_grant: bool = False):
+        grants = {"perm.a": {"state": "granted"}} if with_grant else {}
+        return {
+            "source": None,
+            "permissions": grants,
+            "legacy_denied": False,
+            "legacy_denial_superseded": False,
+            "grants_reset": None,
+            "source_changed_at": None,
+        }
+
+    def _install(root_id: str, plugin_id: str):
+        return {
+            "plugin_id": plugin_id,
+            "root_id": root_id,
+            "rel_code_path": plugin_id,
+            "channel": "builtin" if root_id == "builtin" else "market",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": None,
+            "updated_at": None,
+        }
+
+    host_root, legacy_root = tmp_path / "host", tmp_path / "legacy"
+    host_root.mkdir()
+    (legacy_root / "config").mkdir(parents=True)
+    (host_root / "plugin_host_state.json").write_text(
+        _make_host_state_doc(
+            {
+                "approved_user": {
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "approved"},
+                    "permissions": _perms(),
+                },
+                "builtin_perms": {
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "none"},
+                    "permissions": _perms(with_grant=True),
+                },
+                "perm_only": {
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "none"},
+                    "permissions": _perms(with_grant=True),
+                },
+                "user_override": {
+                    "runtime": {"enabled": None, "auto_start": True, "autostart_gate": "approved"},
+                    "permissions": _perms(),
+                },
+                "builtin_override": {
+                    "runtime": {"enabled": False, "auto_start": None, "autostart_gate": "none"},
+                    "permissions": _perms(with_grant=True),
+                },
+                "pending_user": {
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "pending"},
+                    "permissions": _perms(),
+                },
+                "pending_explicit": {
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "pending"},
+                    "permissions": _perms(with_grant=True),
+                },
+            },
+            installs={
+                "user:approved_user": _install("user", "approved_user"),
+                "builtin:builtin_perms": _install("builtin", "builtin_perms"),
+                "user:user_override": _install("user", "user_override"),
+                "builtin:builtin_override": _install("builtin", "builtin_override"),
+                "user:pending_user": _install("user", "pending_user"),
+            },
+        ),
+        encoding="utf-8",
+    )
+    (legacy_root / "config" / "plugin_runtime_overrides.json").write_text(
+        json.dumps({"user_override": {"auto_start": True}, "builtin_override": False}),
+        encoding="utf-8",
+    )
+    (legacy_root / "config" / "plugin_autostart_pending.json").write_text(
+        json.dumps({"pending": ["pending_user", "pending_explicit"]}),
+        encoding="utf-8",
+    )
+
+    assert _plugin_autostart_settings_match(host_root, legacy_root) is True
+
+
+@pytest.mark.unit
+def test_read_plugin_autostart_settings_fails_closed_on_unsupported_schema_version(tmp_path):
+    from utils.storage.migration import _read_plugin_autostart_settings
+
+    for idx, bad_version in enumerate((2, True, "1", None)):
+        root = tmp_path / f"host_{idx}"
+        root.mkdir()
+        doc = json.loads(_make_host_state_doc({}))
+        if bad_version is None:
+            doc.pop("schema_version")
+        else:
+            doc["schema_version"] = bad_version
+        (root / "plugin_host_state.json").write_text(json.dumps(doc), encoding="utf-8")
+        assert _read_plugin_autostart_settings(root) is None
+
+    for idx, bad_version in enumerate((2, True)):
+        r_ovr = tmp_path / f"legacy_ovr_{idx}"
+        (r_ovr / "config").mkdir(parents=True)
+        (r_ovr / "config" / "plugin_runtime_overrides.json").write_text(
+            json.dumps({"schema_version": bad_version, "alpha": {"auto_start": True}}),
+            encoding="utf-8",
+        )
+        assert _read_plugin_autostart_settings(r_ovr) is None
+
+        r_pend = tmp_path / f"legacy_pend_{idx}"
+        (r_pend / "config").mkdir(parents=True)
+        (r_pend / "config" / "plugin_autostart_pending.json").write_text(
+            json.dumps({"schema_version": bad_version, "pending": ["alpha"]}),
+            encoding="utf-8",
+        )
+        assert _read_plugin_autostart_settings(r_pend) is None
+
+
+@pytest.mark.unit
+def test_root_has_user_content_detects_tier3_generation_files_and_ignores_empty_dirs(tmp_path):
+    from utils.storage.migration import root_has_user_content
+
+    config = _make_config_manager(tmp_path)
+    root = tmp_path / "tier3-root"
+    gen_dir = root / ".neko-plugin-installations" / "plugins" / ".g" / "a1b2c3d4" / "demo"
+    gen_dir.mkdir(parents=True)
+    (gen_dir / ".DS_Store").write_text("ignored", encoding="utf-8")
+    (gen_dir / "__pycache__").mkdir()
+    (gen_dir / "__pycache__" / "mod.pyc").write_bytes(b"pyc")
+
+    assert root_has_user_content(root, config_manager=config) is False
+
+    (gen_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+    assert root_has_user_content(root, config_manager=config) is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("target_has_conflicting_legacy_pending", [False, True])
+def test_reused_target_without_plugins_copies_host_state_preserving_autostart(
+    tmp_path, target_has_conflicting_legacy_pending
+):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    plugin_file = ".neko-plugin-installations/plugins/example/plugin.toml"
+    source_plugin = source_root / plugin_file
+    source_plugin.parent.mkdir(parents=True)
+    source_plugin.write_text('[plugin]\nid = "example"\n', encoding="utf-8")
+    source_host_state = source_root / "plugin_host_state.json"
+    source_host_state.write_text(
+        _make_host_state_doc(
+            {
+                "example": {
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_gate": "pending"},
+                    "permissions": {
+                        "source": None,
+                        "permissions": {},
+                        "legacy_denied": False,
+                        "legacy_denial_superseded": False,
+                        "grants_reset": None,
+                        "source_changed_at": None,
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+    if target_has_conflicting_legacy_pending:
+        (target_root / "config" / "plugin_autostart_pending.json").write_text(
+            '{"pending":["other_plugin"]}', encoding="utf-8"
+        )
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert characters.read_text(encoding="utf-8") == '{"猫娘":{"Custom":{}}}'
+    if target_has_conflicting_legacy_pending:
+        assert result["error_code"] == "plugin_installation_conflict"
+        assert not (target_root / plugin_file).exists()
+    else:
+        assert result["completed"] is True
+        assert (target_root / plugin_file).read_bytes() == source_plugin.read_bytes()
+        assert (target_root / "plugin_host_state.json").read_bytes() == source_host_state.read_bytes()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("legacy_rel_path", "legacy_content"),
+    [
+        ("config/plugin_permissions.json", '{"schema_version":1,"plugins":{"example":{}}}'),
+        ("config/plugin_consents.json", '{"schema_version":2,"consents":{}}'),
+        ("config/plugin_consents.imported.json", '{"imported":true}'),
+        ("config/plugin_permission_switch.json", '{"schema_version":1,"checks_disabled":false}'),
+    ],
+)
+def test_reused_target_rejects_host_state_migration_when_target_has_legacy_security_files(
+    tmp_path, legacy_rel_path, legacy_content
+):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    plugin_file = ".neko-plugin-installations/plugins/example/plugin.toml"
+    source_plugin = source_root / plugin_file
+    source_plugin.parent.mkdir(parents=True)
+    source_plugin.write_text('[plugin]\nid = "example"\n', encoding="utf-8")
+    source_host_state = source_root / "plugin_host_state.json"
+    source_host_state.write_text(_make_host_state_doc({}), encoding="utf-8")
+
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+    legacy_file = target_root / legacy_rel_path
+    legacy_file.write_text(legacy_content, encoding="utf-8")
+
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["error_code"] == "plugin_installation_conflict"
+    assert not (target_root / plugin_file).exists()
+    assert not (target_root / "plugin_host_state.json").exists()
+    assert legacy_file.read_text(encoding="utf-8") == legacy_content
+    assert characters.read_text(encoding="utf-8") == '{"猫娘":{"Custom":{}}}'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("legacy_rel_path", "legacy_content"),
+    [
+        ("config/plugin_permissions.json", '{"schema_version":1,"plugins":{"example":{}}}'),
+        ("config/plugin_autostart_pending.json", '{"pending":["other_plugin"]}'),
+    ],
+)
+def test_reused_target_rejects_host_state_only_migration_with_conflicting_legacy_plugin_files(
+    tmp_path, legacy_rel_path, legacy_content
+):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    source_root.mkdir(parents=True, exist_ok=True)
+    (source_root / "plugin_host_state.json").write_text(_make_host_state_doc({}), encoding="utf-8")
+
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+    legacy_file = target_root / legacy_rel_path
+    legacy_file.write_text(legacy_content, encoding="utf-8")
+
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["error_code"] == "plugin_installation_conflict"
+    assert not (target_root / "plugin_host_state.json").exists()
+    assert legacy_file.read_text(encoding="utf-8") == legacy_content
+
+
+@pytest.mark.unit
+def test_reused_target_rejects_scoped_host_state_migration_with_legacy_permission_switch(tmp_path):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    source_root.mkdir(parents=True, exist_ok=True)
+    scoped_name = "plugin_host_state.0123456789abcdef.json"
+    (source_root / scoped_name).write_text(_make_host_state_doc({}), encoding="utf-8")
+
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+    switch_content = '{"schema_version":1,"checks_disabled":false}'
+    legacy_switch = target_root / "config" / "plugin_permission_switch.json"
+    legacy_switch.write_text(switch_content, encoding="utf-8")
+
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["error_code"] == "plugin_installation_conflict"
+    assert not (target_root / scoped_name).exists()
+    assert legacy_switch.read_text(encoding="utf-8") == switch_content
+    assert characters.read_text(encoding="utf-8") == '{"猫娘":{"Custom":{}}}'
+
+
+@pytest.mark.unit
+def test_reused_target_rejects_scoped_host_state_conflict_even_with_matching_legacy_pending(
+    tmp_path,
+):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    source_root.mkdir(parents=True, exist_ok=True)
+    scoped_name = "plugin_host_state.0123456789abcdef.json"
+    (source_root / scoped_name).write_text(
+        _make_host_state_doc(
+            {
+                "example": {
+                    "runtime": {"enabled": None, "auto_start": True, "autostart_gate": "approved"},
+                    "permissions": {
+                        "source": None,
+                        "permissions": {},
+                        "legacy_denied": False,
+                        "legacy_denial_superseded": False,
+                        "grants_reset": None,
+                        "source_changed_at": None,
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    pending_content = '{"pending":["example"]}'
+    source_pending = source_root / "config" / "plugin_autostart_pending.json"
+    source_pending.parent.mkdir(parents=True, exist_ok=True)
+    source_pending.write_text(pending_content, encoding="utf-8")
+
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True, exist_ok=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+    target_pending = target_root / "config" / "plugin_autostart_pending.json"
+    target_pending.write_text(pending_content, encoding="utf-8")
+
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["error_code"] == "plugin_installation_conflict"
+    assert not (target_root / scoped_name).exists()
+    assert target_pending.read_text(encoding="utf-8") == pending_content
+    assert characters.read_text(encoding="utf-8") == '{"猫娘":{"Custom":{}}}'
+
+
+@pytest.mark.unit
+def test_reused_target_allows_scoped_host_state_when_target_has_no_legacy_plugin_config(
+    tmp_path,
+):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    source_root.mkdir(parents=True, exist_ok=True)
+    scoped_name = "plugin_host_state.0123456789abcdef.json"
+    scoped_content = _make_host_state_doc(
+        {
+            "example": {
+                "runtime": {"enabled": None, "auto_start": True, "autostart_gate": "approved"},
+                "permissions": {
+                    "source": None,
+                    "permissions": {},
+                    "legacy_denied": False,
+                    "legacy_denial_superseded": False,
+                    "grants_reset": None,
+                    "source_changed_at": None,
+                },
+            }
+        }
+    )
+    (source_root / scoped_name).write_text(scoped_content, encoding="utf-8")
+
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True, exist_ok=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is True
+    assert (target_root / scoped_name).read_text(encoding="utf-8") == scoped_content
+    assert characters.read_text(encoding="utf-8") == '{"猫娘":{"Custom":{}}}'
+
+
+@pytest.mark.unit
+def test_migrated_v1_archive_is_marked_regenerable():
+    from utils.storage.migration import REGENERABLE_RUNTIME_ENTRY_NAMES
+
+    assert ".migrated-v1-archive" in REGENERABLE_RUNTIME_ENTRY_NAMES
+    assert "plugin-runtime" in REGENERABLE_RUNTIME_ENTRY_NAMES
 
 
 @pytest.mark.unit
@@ -4490,6 +5446,83 @@ def test_a_leftover_catch_up_trash_that_is_a_link_is_left_alone(tmp_path):
 
     assert (elsewhere / "pngtuber" / "someone_elses.png").read_bytes() == b"not ours"
     assert not os.path.lexists(target_root / "pngtuber")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("interrupted", ["before", "empty", "complete", "partial"])
+def test_unrecorded_hobby_stage_keeps_nonempty_copies_outside_the_transaction(
+    tmp_path, monkeypatch, interrupted,
+):
+    from utils import storage_migration as migration
+
+    manager, target = _start_migration_into_empty_target(tmp_path)
+    source = manager.app_docs_dir
+    name = "companion/hobbies"
+    original = source / name / "book.sqlite3"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"complete work")
+    copy = migration._copy_and_verify_entry
+    reader = tuple(entry for entry in migration.MIGRATED_RUNTIME_ENTRY_NAMES if entry != name)
+
+    def stop_during_copy(src, dst, **kwargs):
+        if src != source / name:
+            return copy(src, dst, **kwargs)
+        if interrupted == "complete":
+            copy(src, dst, **kwargs)
+        elif interrupted != "before":
+            dst.mkdir(parents=True)
+            if interrupted == "partial":
+                (dst / original.name).write_bytes(b"part")
+        raise KeyboardInterrupt("interrupted during staging")
+
+    with monkeypatch.context() as writer:
+        writer.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", (*reader, name))
+        writer.setattr(migration, "_copy_and_verify_entry", stop_during_copy)
+        with pytest.raises(KeyboardInterrupt, match="during staging"):
+            run_pending_storage_migration(manager)
+    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    checkpoint = load_storage_migration(manager)
+    assert name not in checkpoint["staged_source_manifests"]
+    transaction = Path(migration.migration_transaction_root(checkpoint))
+    result = run_pending_storage_migration(manager)
+    assert result["error_code"] == "migration_requires_newer_version"
+    assert not transaction.exists()
+    paths = result["payload"].get("retained_hobby_paths", [])
+    if interrupted in {"complete", "partial"}:
+        kept, = paths
+        assert Path(kept).parent == target / "companion"
+        expected = b"part" if interrupted == "partial" else b"complete work"
+        assert (Path(kept) / original.name).read_bytes() == expected
+    else:
+        assert not paths
+    assert original.read_bytes() == b"complete work"
+    assert not (target / name).exists()
+
+
+@pytest.mark.unit
+def test_hobby_rescue_rejects_an_unexpected_entry_before_reading_contents(tmp_path, monkeypatch):
+    from utils import storage_migration as migration
+
+    _, target = _start_migration_into_empty_target(tmp_path)
+    txid = "f2" * 16
+    entry = "companion/hobbies"
+    leftover = migration._transaction_path(target, txid) / "trash" / entry
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"not a directory")
+    inspected = []
+    has_content = migration._tree_has_user_file
+
+    def observe(path, **kwargs):
+        inspected.append(path)
+        return has_content(path, **kwargs)
+
+    monkeypatch.setattr(migration, "_tree_has_user_file", observe)
+    migration._remove_completed_transaction_leftover(
+        {"status": "completed", "target_root": str(target), "txid": txid}
+    )
+    assert leftover not in inspected
+    assert leftover.read_bytes() == b"not a directory"
+    assert not (target / entry).exists()
 
 
 @pytest.mark.unit

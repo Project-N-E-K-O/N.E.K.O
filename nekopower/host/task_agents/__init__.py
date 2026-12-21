@@ -67,6 +67,7 @@ Package layout (split from the former single-file ``nekopower/host/task_agents.p
 the import path ``nekopower.host.task_agents`` is unchanged):
 
 - ``types``: module-level constants, package logger, dataclasses, types, and pure helpers.
+- ``lifecycle``: Commission-in-Manager lifecycle table, symmetric fence helpers (``ActiveSetFence``, ``RefCountFence``), and declarative commission cleanup scopes.
 - ``idle_compact``: idle-session compaction and service-session teardown (``IdleCompactMixin``).
 - ``billing_usage``: model tier selection, free-quota metering, usage accounting, and budget limits (``BillingUsageMixin``).
 - ``callbacks``: permission gating, user questions, reports, lessons, and web search (``CallbacksMixin``).
@@ -74,7 +75,10 @@ the import path ``nekopower.host.task_agents`` is unchanged):
 - ``messaging``: cross-session messaging, resting commissions, and scheduled wakes (``MessagingMixin``).
 - ``delegation``: leader hand-over, child task agents, and session/file holds (``DelegationMixin``).
 - ``opening``: opening prompt assembly, space brief, repo docs, and project filing (``OpeningMixin``).
-- ``manager``: ``TaskAgentManager`` (``__init__`` and core scheduling/events/driving/shutdown).
+- ``scheduling``: commission submission, session allocation, runtime launch specs, and queue release (``SchedulingMixin``).
+- ``runtime_events``: runtime event dispatch, doing-status updates, completion/error handling, and parent wakeups (``RuntimeEventsMixin``).
+- ``steering``: live commission steering (interrupt, abort, tell, answer, redirect, side-ask, and note handoff) (``SteeringMixin``).
+- ``manager``: ``TaskAgentManager`` (``__init__``, runtime/dialogue hooks, taint tracking, and shutdown).
 - ``__init__``: compatibility facade re-exporting all original top-level names; mixin and
   manager methods read test-patched facade symbols late through ``_task_agents_facade``.
 """
@@ -143,13 +147,14 @@ from nekopower import TASK_CONTROL_TOOLS  # noqa: F401
 # in ``manager`` and the mixins. When adding a new facade patch target in
 # tests, route its read points through ``_task_agents_facade`` the same way.
 # That includes ``types`` itself: its helpers call one another by their bare
-# names (``_begun_in`` and ``_has_transcript`` call ``_in_dsh``), so a patch
+# names (``_has_transcript`` calls ``_in_dsh``), so a patch
 # on the facade of one of those would not reach the others. The contract test
 # (``test_task_agents_package_contracts.py``) checks ``types`` as well and
 # fails on such a read once its symbol becomes a patch target.
 from .types import (  # noqa: F401
     logger,
     LEAD_NAME,
+    _PERMISSION_NOTE_PREFIX,
     WEB_SEARCH_PLUGIN_ID,
     WEB_SEARCH_ENTRY_ID,
     _WEB_SEARCH_PARALLEL,
@@ -235,11 +240,9 @@ from .types import (  # noqa: F401
     default_runtime_factory,
     answer_words,
     build_answers,
-    extract_permission_note,
-    extract_verbatim_also_new_text,
-    is_also_new_grounded,
-    strip_also_new_clause,
-    strip_also_new_clause_with_match,
+    format_permission_note,
+    normalize_permission_note,
+    within_grounding_budget,
     _LINE_ENDS,
     _said_in_one_line,
     _UsageCut,

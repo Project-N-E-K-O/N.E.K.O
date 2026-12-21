@@ -3,7 +3,7 @@
 happy path. Verifies embedding-disabled / empty-pool branches return ""
 (so {RELATED_CONTEXT_BLOCK} renders to nothing and prompt stays
 identical to pre-change behaviour), and a non-empty recall renders a
-watermarked block with the expected trailing \\n\\n separator."""
+delimited block with the expected trailing \\n\\n separator."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -86,7 +86,7 @@ async def test_returns_empty_when_no_absorbed_facts():
 
 @pytest.mark.asyncio
 async def test_happy_path_renders_watermarked_block():
-    """Successful recall → a block containing watermark + explanation + trailing \\n\\n."""
+    """Successful recall → a block containing delimiters + explanation + trailing \\n\\n."""
     engine = _make_engine([
         {"id": "f1", "text": "absorbed fact text", "absorbed": True, "importance": 7},
     ])
@@ -104,7 +104,7 @@ async def test_happy_path_renders_watermarked_block():
     assert "- absorbed fact text (importance: 7)" in block
     assert "仅供参考" in block
     assert "======以上为相关历史背景======" in block
-    # Trailing \n\n naturally separates RELATED_CONTEXT_BLOCK from the downstream ====以下为事实==== fact watermark
+    # Trailing \n\n naturally separates RELATED_CONTEXT_BLOCK from the downstream fact block
     assert block.endswith("\n\n")
 
 

@@ -140,7 +140,8 @@ class _KnowledgePacksMixin:
                 await self._thread(self._store.set_disabled, pack_id, title, was_disabled)
                 raise
             self._publish_registry(registry)
-            return {"pack_id": pack_id, "disabled": bool(disabled), "disabled_entries": len(keys)}
+            return {"pack_id": pack_id, "disabled": bool(disabled), "disabled_entries": len(keys),
+                    "revoked_card_ids": [f"{pack_id}/{key}"] if disabled else []}
 
         return await self._locked(run)
 
@@ -297,6 +298,7 @@ class _KnowledgePacksMixin:
                     _svc.logger.warning("[Knowledge] could not delete the file of %s", pack_id)
 
             self._broken_packs = tuple(p for p in self._broken_packs if p != pack_id)
+            self._invalidate_archive_seeds(record.archive_sha256)
             self._publish_registry(registry)
             self._vector_generation += 1
             await self._thread(cleanup)
@@ -563,7 +565,7 @@ class _KnowledgePacksMixin:
             try:
                 # An empty schema-v1 pack is invalid. Removing its last source
                 # uses the existing pack-removal ordering and keeps revisions.
-                await self._remove(pack_id, None, decide, retain_sources=True, arrived_at=arrived_at)
+                removal = await self._remove(pack_id, None, decide, retain_sources=True, arrived_at=arrived_at)
                 break
             except _svc._SelectionChanged:
                 continue  # Another document became active; remove only this one.
@@ -574,7 +576,9 @@ class _KnowledgePacksMixin:
         self._remember_job(job)
         with contextlib.suppress(OSError):
             await self._persist_job(job)
-        return {"ok": True, **job.to_json()}
+        # The import job describes completion. Main also needs the removal
+        # signal to revoke this pack even while other packs remain available.
+        return {"ok": True, **job.to_json(), "removed_entries": removal["removed_entries"]}
 
     async def restore_source(
         self, pack_id: str, doc_id: str, version: int, *, enabled_confirmed: bool = False,
@@ -761,6 +765,13 @@ class _KnowledgePacksMixin:
         parse_work: list[concurrent.futures.Future[Any]] = []
         deferred = False
         if subscription is not None:
+            # Freeze before parsing. A failed ordinary install must not be retried
+            # over a different installation, even after a restart.
+            if "frozen_input" not in options:
+                previous = self._registry.packs.get(subscription.pack_id)
+                options["frozen_input"] = {"subscription_base": (
+                    (previous.import_job_id or previous.installed_at) if previous else None
+                )}
             self._incoming[arrived_at] = subscription
         try:
             # ZIP verification belongs to the original arrival and admission

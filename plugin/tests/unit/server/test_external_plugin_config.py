@@ -193,7 +193,7 @@ def test_update_plugin_config_writes_only_external_runtime_config(
     assert result["config"]["plugin"]["version"] == "2.0.0"
 
 
-def test_legacy_manifest_is_copied_without_rewriting(
+def test_legacy_manifest_seed_strips_manifest_only_sections_and_keeps_plugin_runtime(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
@@ -203,13 +203,15 @@ def test_legacy_manifest_is_copied_without_rewriting(
     installed_dir.mkdir(parents=True)
     manifest_path = installed_dir / "plugin.toml"
     legacy_text = (
-        "# Keep this user-facing comment.\n"
+        "# Manifest header comment.\n"
         "[plugin]\nid = 'demo'\nversion = '1.0.0'\nentry = 'plugins.demo:Demo'\n"
+        "\n[permissions.require.'system.network:connect']\nreason = 'sync'\n"
+        "\n[plugin_runtime]\ntimeout = 45\nstartup_failure = 'warn'\n"
         "\n[demo]\nmessage = 'legacy value'\n"
     )
     manifest_path.write_text(legacy_text, encoding="utf-8")
 
-    resolve_plugin_config_from_path(
+    resolved = resolve_plugin_config_from_path(
         "demo",
         config_path=manifest_path,
         include_effective_config=True,
@@ -217,7 +219,14 @@ def test_legacy_manifest_is_copied_without_rewriting(
     )
 
     external_config = storage_root / "plugins" / "demo" / "config" / "plugin.toml"
-    assert external_config.read_text(encoding="utf-8") == legacy_text
+    with external_config.open("rb") as stream:
+        seeded = tomllib.load(stream)
+    assert "plugin" not in seeded
+    assert "permissions" not in seeded
+    assert seeded["plugin_runtime"] == {"timeout": 45, "startup_failure": "warn"}
+    assert seeded["demo"] == {"message": "legacy value"}
+    assert resolved["effective_config"]["plugin"]["id"] == "demo"
+    assert resolved["effective_config"]["plugin_runtime"] == {"timeout": 45, "startup_failure": "warn"}
 
 
 def test_existing_runtime_config_is_preserved_and_manifest_identity_wins(
@@ -305,7 +314,6 @@ async def test_plugin_config_replace_handler_removes_stale_runtime_keys(
         validate_schema=False,
     )
     assert resolved["base_config"] == {
-        "plugin": {},
         "feature": {"keep": True},
     }
     assert resolved["effective_config"] == {
@@ -394,24 +402,14 @@ async def test_plugin_config_write_timeout_cannot_commit_after_response(
         await asyncio.wait_for(handler_task, timeout=1)
 
     assert handler_returned_before_release is True
-    if operation == "replace":
-        assert [(result, error["message"]) for result, error in responses] == [  # type: ignore[index]
-            (None, "Config persistence timed out; replacement was not applied")
-        ]
-    else:
-        assert responses == [
-            (
-                {
-                    "success": False,
-                    "plugin_id": "demo",
-                    "config": {"feature": {"enabled": True}},
-                    "requires_reload": False,
-                    "persisted": False,
-                    "message": "Config persistence timed out; update is applied in plugin memory only",
-                },
-                None,
-            )
-        ]
+    expected_msg = (
+        "Config persistence timed out; replacement was not applied"
+        if operation == "replace"
+        else "Config persistence timed out; update was not applied"
+    )
+    assert [(result, error["code"], error["message"]) for result, error in responses] == [  # type: ignore[index]
+        (None, "PERSISTENCE_TIMEOUT", expected_msg)
+    ]
     assert external_config.read_text(encoding="utf-8") == original_runtime
     for _ in range(100):
         if not list(external_config.parent.glob(".plugin_config_*.toml")):

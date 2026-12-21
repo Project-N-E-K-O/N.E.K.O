@@ -20,12 +20,13 @@ import json
 import os
 import shutil
 import stat
-import sys
 import threading
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterable
+from contextlib import asynccontextmanager
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from utils.recent_file import (
     activate_recent_paths,
     fence_recent_deletions_and_clear_redirects,
     get_recent_pending_unlocked,
+    legacy_boundary_anchor,
     read_recent_text_unlocked,
     recent_file_lock,
     recent_file_locks,
@@ -59,65 +61,87 @@ logger = get_module_logger(__name__, "Memory")
 # stale entry stays authoritative for both reads and the next flush — which
 # then writes it back over the new contents.
 #
-# Looked up through ``sys.modules`` rather than imported: eviction must not be
-# what drags the memory package into a process that never touched it, and a
-# module nobody loaded has no cache to evict.
-# (module, evictor, retiring evictor, reviving evictor). Every sidecar writer
-# needs all three:
-# each one lazily creates ``memory/<name>/`` on write, so a snapshot staged
-# while a delete was in flight would recreate the directory the caller had just
-# removed. Retiring is for identities that are going away; the plain evictor is
-# for live ones whose files changed underneath us, and it LIFTS retirement.
-_CHARACTER_RUNTIME_CACHE_EVICTORS = (
-    (
-        "memory.anti_repeat_effects",
-        "evict_cached_anti_repeat_effects",
-        "retire_cached_anti_repeat_effects",
-        "revive_cached_anti_repeat_effects",
-    ),
-    (
-        "memory.anti_repeat",
-        "evict_cached_anti_repeat_corpus",
-        "retire_cached_anti_repeat_corpus",
-        "revive_cached_anti_repeat_corpus",
-    ),
-    (
-        "memory.startup_greeting_history",
-        "evict_cached_startup_greeting_history",
-        "retire_cached_startup_greeting_history",
-        "revive_cached_startup_greeting_history",
-    ),
-    (
-        "memory.user_directives",
-        "evict_cached_user_directives",
-        "retire_cached_user_directives",
-        "revive_cached_user_directives",
-    ),
-)
+# Sidecar modules self-register here when imported via
+# ``register_character_sidecar_lifecycle``: eviction must not import ``memory.*``
+# from L1 ``utils``, must not drag the memory package into a process that never
+# touched it, and a module nobody loaded has no cache to evict. Keyed by
+# ``module_name`` so ``importlib.reload`` idempotently replaces its entry.
+@dataclass(frozen=True, slots=True)
+class SidecarLifecycleHandler:
+    """Three-state lifecycle callbacks registered by a character sidecar module."""
+
+    module_name: str
+    evict: Callable[..., None]
+    retire: Callable[..., None]
+    revive: Callable[..., None]
+
+
+_REGISTERED_SIDECAR_LIFECYCLE_HANDLERS: dict[str, SidecarLifecycleHandler] = {}
+_SIDECAR_LIFECYCLE_LOCK = threading.Lock()
+
+
+def register_character_sidecar_lifecycle(
+    module_name: str,
+    *,
+    evict: Callable[..., None],
+    retire: Callable[..., None],
+    revive: Callable[..., None],
+) -> None:
+    """Register or idempotently replace lifecycle callbacks for a sidecar module.
+
+    Every sidecar writer needs all three callbacks:
+    - ``evict``: drops cached state, advances sequence fence, and lifts retirement;
+    - ``retire``: drops cached state, advances sequence fence, and forbids lazy
+      directory creation so late writes cannot resurrect a deleted directory;
+    - ``revive``: lifts retirement without dropping a live identity's cache or
+      staged-but-unflushed sequence fence.
+
+    Keyed by ``module_name`` so ``importlib.reload`` overwrites the existing
+    registration without accumulating duplicate callbacks.
+    """
+    if not isinstance(module_name, str) or not module_name:
+        raise ValueError("module_name must be a non-empty string")
+    if not (callable(evict) and callable(retire) and callable(revive)):
+        raise TypeError("evict, retire, and revive must all be callable")
+    handler = SidecarLifecycleHandler(
+        module_name=module_name,
+        evict=evict,
+        retire=retire,
+        revive=revive,
+    )
+    with _SIDECAR_LIFECYCLE_LOCK:
+        _REGISTERED_SIDECAR_LIFECYCLE_HANDLERS[module_name] = handler
+
+
+def unregister_character_sidecar_lifecycle(module_name: str) -> None:
+    """Remove a registered sidecar lifecycle handler if present."""
+    if not module_name:
+        return
+    with _SIDECAR_LIFECYCLE_LOCK:
+        _REGISTERED_SIDECAR_LIFECYCLE_HANDLERS.pop(module_name, None)
 
 
 def _run_character_cache_evictors(names: tuple[str, ...], *, mode: str) -> None:
     """Best-effort by construction: one module failing must not abort a delete,
     rename or cloud-save import that has already touched the filesystem.
     """
-    for module_name, evictor_name, retiring_name, reviving_name in (
-        _CHARACTER_RUNTIME_CACHE_EVICTORS
-    ):
-        module = sys.modules.get(module_name)
-        wanted = evictor_name
-        if mode == "retire" and retiring_name:
-            wanted = retiring_name
-        elif mode == "revive" and reviving_name:
-            wanted = reviving_name
-        evict = getattr(module, wanted, None)
-        if not callable(evict):
-            continue
+    if mode not in ("evict", "retire", "revive"):
+        raise ValueError(f"unsupported sidecar lifecycle mode: {mode!r}")
+    with _SIDECAR_LIFECYCLE_LOCK:
+        handlers = tuple(_REGISTERED_SIDECAR_LIFECYCLE_HANDLERS.values())
+    for handler in handlers:
+        if mode == "retire":
+            callback = handler.retire
+        elif mode == "revive":
+            callback = handler.revive
+        else:
+            callback = handler.evict
         try:
-            evict(*names)
+            callback(*names)
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug(
                 "[CharacterMemory] cache eviction skipped for %s: %s",
-                module_name,
+                handler.module_name,
                 type(exc).__name__,
             )
 
@@ -261,6 +285,7 @@ def retire_character_runtime_caches(*character_names: str) -> None:
 LEGACY_CHARACTER_MEMORY_FILE_MAP = {
     "recent_{name}.json": "recent.json",
     ".recent_{name}.json.write-receipts.json": ".recent.json.write-receipts.json",
+    ".recent_{name}.json.persona-context.json": ".recent.json.persona-context.json",
     "settings_{name}.json": "settings.json",
     "facts_{name}.json": "facts.json",
     "facts_archive_{name}.json": "facts_archive.json",
@@ -289,6 +314,25 @@ class _CharacterConfigMutationLock(asyncio.Lock):
     generation = 0
     _settled: asyncio.Event | None = None
 
+    # Ordinary acquisitions can replace a character, including a delete and
+    # recreation with identical bytes. Only preference transactions opt out.
+    roster_generation = 0
+    _preference_owner: asyncio.Task | None = None
+
+    @asynccontextmanager
+    async def language_preference(self):
+        """Serialize locale sidecars and schema reads without claiming a roster change."""
+        async with self:
+            self._preference_owner = asyncio.current_task()
+            yield
+
+    @property
+    def blocking_preference_generation(self) -> int | None:
+        """A name-only caller can queue behind a known, distinct locale transaction."""
+        if self._preference_owner is None or self._preference_owner is asyncio.current_task():
+            return None
+        return self.roster_generation
+
     async def wait_for_release(self, expected_generation: int | None = None):
         # A reader that observed generation N only needs to wait for that
         # mutation. If N has already settled and another writer acquired the
@@ -307,6 +351,9 @@ class _CharacterConfigMutationLock(asyncio.Lock):
     def release(self):
         super().release()
         self.generation += 1
+        if self._preference_owner is None:
+            self.roster_generation += 1
+        self._preference_owner = None
         if self._settled is not None:
             self._settled.set()
             self._settled = None
@@ -323,6 +370,8 @@ class _CharacterConfigMutationLock(asyncio.Lock):
         super().__init__()
         self._loop = None
         self.generation = 0
+        self.roster_generation = 0
+        self._preference_owner = None
         self._settled = None
 
 
@@ -913,11 +962,26 @@ def _rewrite_recent_file_character_name_unlocked(
     if not isinstance(payload, list):
         return False
     changed = False
-    for item in payload:
+    pending = get_recent_pending_unlocked(recent_path)
+    for index, item in enumerate(payload):
         if isinstance(item, dict):
-            changed = _rewrite_recent_message_character_name(item, old_name, new_name) or changed
+            # The same transaction renames text in legacy rows with no sync ID.
+            data = item.get("data")
+            anchored = False
+            if (pending.disk_boundary_anchor or "").startswith("row:") and isinstance(data, dict):
+                metadata = data.get("metadata") or {}
+                anchored = isinstance(metadata, dict) and pending.disk_boundary_anchor == legacy_boundary_anchor(
+                    index, item.get("type"), data.get("content"), metadata,
+                )
+            if _rewrite_recent_message_character_name(item, old_name, new_name):
+                changed = True
+                if anchored:
+                    pending.disk_boundary_anchor = legacy_boundary_anchor(
+                        index, item.get("type"), data.get("content"), metadata,
+                    )
     if changed:
         write_recent_payload_unlocked(recent_path, payload)
+        set_recent_pending_unlocked(recent_path, pending)
     return changed
 
 
@@ -1100,13 +1164,10 @@ def rename_character_memory_storage(
                     target_path = runtime_target_dir / "semantic_memory_legacy"
                     changed = _move_path(source_path, target_path) or changed
 
-        changed = _rewrite_recent_file_character_name_unlocked(
-            target_recent, old_name, new_name,
-        ) or changed
-
         target_pending = get_recent_pending_unlocked(target_recent)
         if old_name != new_name:
-            target_pending = [
+            # Keep the batch's disk-only settlement even when there are no messages.
+            target_pending[:] = [
                 _rewrite_pending_message_character_name(message, old_name, new_name)
                 for message in target_pending
             ]
@@ -1123,7 +1184,13 @@ def rename_character_memory_storage(
                 _rewrite_pending_message_character_name(message, old_name, new_name)
                 for message in source_pending
             )
+            # A later message marker also supersedes an earlier disk-only boundary.
+            if source_pending.replaces_boundary:
+                target_pending.copy_disk_boundary_from(source_pending)
         set_recent_pending_unlocked(target_recent, target_pending)
+        changed = _rewrite_recent_file_character_name_unlocked(
+            target_recent, old_name, new_name,
+        ) or changed
         redirect_recent_paths(pending_sources, target_recent)
 
         # Publication: the move has happened and this call is about to

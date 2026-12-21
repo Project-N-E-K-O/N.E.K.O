@@ -20,9 +20,10 @@ const messages: PluginConsentMessages = {
   errors: {
     sourceUnknown: '無法確認此外掛目前的安裝來源，為保護你已授予的權限，本次替換已停止，外掛保持原樣。解除安裝此外掛後重新安裝即可恢復。',
     readFailed: '暫時無法讀取外掛權限記錄，沒有做任何變更。請稍後再試。',
-    corrupt: '外掛權限記錄檔（plugin_permissions.json）已損壞，無法讀取，操作已停止。請將此檔案從 N.E.K.O 設定資料夾移走後重新啟動 N.E.K.O，外掛可能會重新詢問權限。',
+    corrupt: '外掛狀態檔（plugin_host_state.json 或匯入的舊版狀態檔）已損壞，無法讀取，操作已停止。請查看伺服器日誌，並在修復損壞檔案或聯繫支援前先做好備份。',
+    corruptFile: '外掛狀態檔（{file}）已損壞，無法讀取，操作已停止。請查看伺服器日誌，並在修復 {file} 或聯繫支援前先做好備份。',
     unsupportedVersion: '外掛權限記錄由較新版本的 N.E.K.O 儲存，目前版本無法讀取，操作已停止。請將 N.E.K.O 更新到最新版本後再試。',
-    writeFailed: '無法儲存外掛權限記錄，沒有做任何變更。請檢查磁碟空間和 N.E.K.O 設定資料夾的寫入權限後再試。',
+    writeFailed: '無法儲存外掛權限記錄，沒有做任何變更。請檢查磁碟空間和 N.E.K.O 資料目錄的寫入權限後再試。',
   },
   warnings: {
     budget_exceeded: '分析已達到工作預算。',
@@ -157,12 +158,12 @@ const messages: PluginConsentMessages = {
     first: {
       title: "啟動「{name}」之前",
       reviewTitle: "「{name}」需要的權限",
-      intro: "它需要下面這些權限，請逐項決定。之後隨時可以在「權限」頁修改。",
+      intro: "它需要下面這些權限，請逐項決定。之後隨時可以在外掛詳情的「權限」裡修改。",
       later: "等它用到時，會在「待你處理」裡請你決定：{names}",
       notStart: "不啟動",
     },
     inferred: {
-      intro: "這個外掛沒有可用的權限宣告。掃描推測它會用到下面這些高危險權限，請逐項決定。之後隨時可以在「權限」頁修改。",
+      intro: "這個外掛沒有可用的權限宣告。掃描推測它會用到下面這些高危險權限，請逐項決定。之後隨時可以在外掛詳情的「權限」裡修改。",
     },
     upgrade: {
       title: "「{name}」還有權限沒決定",

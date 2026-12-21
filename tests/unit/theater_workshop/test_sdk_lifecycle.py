@@ -798,7 +798,8 @@ def test_workshop_flash_quality_mode_is_scoped_without_extra_retries(monkeypatch
     monkeypatch.setattr(llm_client, "create_chat_llm", create)
     model = NekoWorkshopModel({"model": model_name,
         "max_input_tokens": count_tokens(json.dumps(messages, ensure_ascii=False)),
-        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1" if compatible else "https://example.invalid/v1"})
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1" if compatible else "https://example.invalid/v1",
+        **({"api_protocol": "qwen"} if compatible else {})})
     reply = model(messages, max_tokens=output_tokens, max_retries=1, response_format={"type": "json_object"},
                   thinking=None, operation=operation)
     assert reply.content == "{}"

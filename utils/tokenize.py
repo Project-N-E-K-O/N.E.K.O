@@ -35,6 +35,7 @@ import asyncio
 import logging
 import math
 import threading
+import unicodedata
 
 from config import PERSONA_RENDER_ENCODING
 logger = logging.getLogger(__name__)
@@ -400,6 +401,148 @@ def truncate_to_last_sentence_end(text: str) -> str:
     if last < 0:
         return ""
     return text[:last + 1]
+
+
+# Where `truncate_to_tokens_at_boundary` may end a shortened line. Wide-script
+# marks count wherever they stand; ASCII ones only before whitespace, so
+# "3.5" is never read as a sentence end (nor "a.m." or "Dr.", see
+# _period_continues_sentence).
+_WIDE_SENTENCE_ENDS = "。！？…\n"
+_WIDE_CLAUSE_BREAKS = "，、；："
+_ASCII_SENTENCE_ENDS = ".!?"
+_ASCII_CLAUSE_BREAKS = ",;:"
+_TRAILING_BREAK_CHARS = " \t,;:，、；："
+# A boundary keeping less than this share of what fits is not worth the loss:
+# the line is cut at the cap instead (and marked).
+_BOUNDARY_MIN_KEEP = 0.5
+_CUT_MARK = "…"
+
+
+_INTRA_WORD_CHARS = "'’"
+# Titles that end in a period without ending the sentence ("Dr. Wang");
+# a single capital letter (an initial, "J. Smith") counts the same way.
+_TITLE_ABBREVIATIONS = frozenset({
+    "mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "sra", "srta", "dra", "mt", "vs",
+})
+
+
+def _is_wide_char(ch: str) -> bool:
+    return unicodedata.east_asian_width(ch) in ("W", "F")
+
+
+def _is_hangul(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0xAC00 <= code <= 0xD7A3      # syllables
+        or 0x1100 <= code <= 0x11FF   # jamo
+        or 0x3130 <= code <= 0x318F   # compatibility jamo
+        or 0xA960 <= code <= 0xA97F   # jamo extended-A
+        or 0xD7B0 <= code <= 0xD7FF   # jamo extended-B
+    )
+
+
+def _is_spaced_word_char(ch: str) -> bool:
+    """A letter or digit of a script written with spaces between words.
+
+    Wide characters are excluded (CJK text may be cut anywhere) except
+    Hangul, which is wide but spaced. An apostrophe inside a word
+    ("doesn't") belongs to the word.
+    """
+    if ch in _INTRA_WORD_CHARS:
+        return True
+    return ch.isalnum() and (not _is_wide_char(ch) or _is_hangul(ch))
+
+
+def _period_continues_sentence(text: str, i: int) -> bool:
+    """Whether the period at ``text[i]`` sits inside a sentence.
+
+    True before a lowercase word ("a.m. today") and after a title or an
+    initial ("Dr. Wang", "J. Smith").
+    """
+    if text[i + 1:].lstrip()[:1].islower():
+        return True
+    start = i
+    while start > 0 and text[start - 1].isalpha():
+        start -= 1
+    word = text[start:i]
+    return (len(word) == 1 and word.isupper()) or word.lower() in _TITLE_ABBREVIATIONS
+
+
+def _boundary_cut(head: str, text: str) -> tuple[str, bool]:
+    """Where a token-capped prefix ``head`` of ``text`` should end.
+
+    Returns ``(body, ends_sentence)``: the latest sentence end in ``head``,
+    else its latest clause break (the mark dropped), else, when the cap
+    splits a word of a spaced script, its latest space. Boundaries in the
+    first half of ``head`` are ignored, and without a usable one ``head``
+    itself is the body.
+    """
+    floor = len(head) * _BOUNDARY_MIN_KEEP
+    clause_at = -1
+    for i in range(len(head) - 1, -1, -1):
+        if i + 1 < floor:
+            break
+        ch = head[i]
+        before_space = i + 1 < len(text) and text[i + 1].isspace()
+        if ch in _WIDE_SENTENCE_ENDS or (
+            ch in _ASCII_SENTENCE_ENDS and before_space
+            and not (ch == "." and _period_continues_sentence(text, i))
+        ):
+            return head[:i + 1].rstrip(), True
+        if clause_at < 0 and (
+            ch in _WIDE_CLAUSE_BREAKS or (ch in _ASCII_CLAUSE_BREAKS and before_space)
+        ):
+            clause_at = i
+    if clause_at >= 0:
+        return head[:clause_at].rstrip(_TRAILING_BREAK_CHARS), False
+    end = len(head)
+    splits_word = (
+        0 < end < len(text)
+        and _is_spaced_word_char(head[-1]) and _is_spaced_word_char(text[end])
+    )
+    if splits_word:
+        space_at = head.rfind(" ")
+        if space_at >= floor:
+            return head[:space_at].rstrip(_TRAILING_BREAK_CHARS), False
+    return head.rstrip(_TRAILING_BREAK_CHARS), False
+
+
+def truncate_to_tokens_at_boundary(
+    text: str,
+    max_tokens: int,
+    encoding: str = PERSONA_RENDER_ENCODING,
+) -> str:
+    """Cap ``text`` at ``max_tokens`` without leaving half a sentence.
+
+    Text that fits comes back unchanged. Otherwise the cut moves back to the
+    last sentence end inside the cap; failing that, to the last clause break
+    (comma, semicolon, enumeration comma) or, when the cap splits a word of
+    a spaced script, to the last space; failing that it stays at the cap.
+    Any cut that does not end a sentence is marked with an ellipsis, so a
+    reader (or a model) can tell the line was shortened. Mark included, the
+    result never exceeds ``max_tokens``.
+
+    For stored or rendered lines a model reads as statements (profile
+    entries, say); plain ``truncate_to_tokens`` remains the tool for raw
+    material where a clean edge does not matter.
+    """
+    if not text or max_tokens <= 0:
+        return "" if max_tokens <= 0 else text
+    if truncate_to_tokens(text, max_tokens, encoding) == text:
+        return text
+    mark_cost = count_tokens(_CUT_MARK, encoding)
+    if max_tokens <= mark_cost:
+        return truncate_to_tokens(text, max_tokens, encoding)
+    head = truncate_to_tokens(text, max_tokens - mark_cost, encoding)
+    body, ends_sentence = _boundary_cut(head, text)
+    result = body if ends_sentence else f"{body}{_CUT_MARK}"
+    # BPE may merge differently at the new edge: check, never assume.
+    while body and count_tokens(result, encoding) > max_tokens:
+        body = truncate_to_tokens(
+            body, count_tokens(body, encoding) - 1, encoding,
+        ).rstrip(_TRAILING_BREAK_CHARS)
+        result = f"{body}{_CUT_MARK}" if body else ""
+    return result or truncate_to_tokens(text, max_tokens, encoding)
 
 
 def truncate_head_tail_tokens(

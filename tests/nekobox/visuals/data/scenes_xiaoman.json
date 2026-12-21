@@ -598,7 +598,9 @@
       },
       "screen": {
         "kinds": [
-          "evening"
+          "evening",
+          "late_morning",
+          "afternoon"
         ],
         "window_title": "视频 - 首页",
         "process_name": "chrome.exe"

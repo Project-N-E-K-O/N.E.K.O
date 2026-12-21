@@ -2,30 +2,44 @@
 layout: home
 title: Project N.E.K.O. 開発者ドキュメント
 titleTemplate: false
-description: オープンソース AI コンパニオン Project N.E.K.O. の開発者ドキュメント。導入、デプロイ、モデル設定、永続メモリ、アバター、エージェント、API、プラグイン開発を解説します。
+description: "N.E.K.O. はリアルタイム音声と映像を生かすオープンソースの AI パートナー基盤です。Talker、Thinker、Persona、Worker の役割を紹介します。"
 
 hero:
   name: Project N.E.K.O.
-  text: 開発者ドキュメント
-  tagline: 任意の画面コンテキスト連携、永続メモリ、エージェントタスク、具現化アバターを備えたプロアクティブなマルチモーダル AI コンパニオン。
+  text: "リアルタイムの声と映像で、<br>デジタル生命をつくる。"
+  tagline: "彼女の住まいは、あなたの<span>デスクトップ。</span><span>今のところは。</span>"
   image:
     src: /logo.jpg
     alt: N.E.K.O. ロゴ
-  actions:
-    - theme: brand
+  links:
+    - icon: start
       text: はじめる
       link: /ja/guide/
-    - theme: brand
-      text: Steamで入手
+    - icon: steam
+      text: 入手
+      label: Steamで入手
+      external: true
       link: 'https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_home&utm_content=hero_ja'
-    - theme: alt
-      text: APIリファレンス
+    - icon: api
+      text: API
+      label: APIリファレンス
       link: /ja/api/
-    - theme: alt
-      text: GitHubで見る
+    - icon: github
+      text: ソース
+      label: GitHubでソースを見る
+      external: true
       link: https://github.com/Project-N-E-K-O/N.E.K.O
 
+cognition:
+  link: "/ja/architecture/#cognition"
+  more: "認知アーキテクチャ"
+
 features:
+  - icon: '<span class="vpi-heart" aria-hidden="true"></span>'
+    title: なぜ複雑なシステムを作るのか
+    details: ひと言で足は止まる。けれど、足がふたりの会話を最初から最後まで聞いている必要はありません。階段でのひとこまから、デジタル生命の設計を考えます。
+    link: /ja/guide/design-philosophy
+    linkText: 設計思想を読む
   - icon: 🎮
     title: Steamワークショップ & コミュニティ
     details: Steamで配信中。ワークショップでは、キャラクターカード、対応アバター素材、プレビュー、任意の参照音声を共有できます。

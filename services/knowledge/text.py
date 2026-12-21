@@ -154,6 +154,80 @@ def loose_surface(value: object) -> str:
     return "".join(ch for ch in core if ch.isalnum())
 
 
+_CJK_SPLIT_RE = re.compile(rf"([{_CJK_RANGES}]+)")
+
+
+def split_cjk(value: str) -> list[tuple[str, bool]]:
+    """Cut already-normalized text (see ``search_view``) into its CJK runs and
+    the stretches between them, in order, as ``(piece, is_cjk)``.
+
+    Hangul is not cut out: ``search_view`` has decomposed its syllables into
+    jamo, which match as whole words like Latin text, and Korean is written
+    with spaces.
+    """
+    pieces = _CJK_SPLIT_RE.split(value)
+    return [(piece, index % 2 == 1) for index, piece in enumerate(pieces) if piece]
+
+
+def _opens(ch: str) -> bool:
+    return ch in _EDGE_QUOTES or unicodedata.category(ch) in ("Ps", "Pi")
+
+
+def _closes(ch: str) -> bool:
+    return ch in _EDGE_QUOTES or ch in _TRAILING_PUNCT or unicodedata.category(ch) in ("Pe", "Pf")
+
+
+def plain_between_cjk(stretch: str, *, after_cjk: bool, before_cjk: bool) -> bool:
+    """Whether a stretch between CJK runs may name anything.
+
+    The stretch is judged as the word it would be between spaces
+    (``loose_surface``): ".net", "c++" and "at&t" are other names here too.
+    Only toward a CJK run is whatever lies outside its words a separator,
+    as it is inside a word ("re:zero"): the comma of "<CJK>,python" or the
+    dash of "python-<CJK>" does not make "python" another name. Brackets
+    and quotes facing the words are tried with them first, so that a pair
+    around the stretch still goes as a pair. A symbol set aside this way
+    may still touch a word; the caller takes unglued runs.
+
+    A lone period right before the first word stays with it on either side:
+    "<CJK>.net" is ".net", not a sentence end followed by "net" (CJK
+    sentences end in their own full stop, and an ellipsis is several).
+
+    At an end of the sentence the word rule holds, except that whatever
+    follows the words' own closing punctuation or bracket is no longer
+    theirs: the caret of "<CJK>(python)^_^" or "python!^_^" is set aside,
+    the one of "python^_^" is not. Likewise before an opening bracket or
+    quote. (Tildes and emoji after a word never reach this rule: the caller
+    has dropped them, see ``drop_trailing_decoration``.)
+    """
+    letters = [index for index, ch in enumerate(stretch) if ch.isalnum()]
+    if not letters:
+        return False
+    first, last = letters[0], letters[-1] + 1
+    starts = [0]
+    if after_cjk:
+        if stretch[first - 1:first] == "." and stretch[first - 2:first - 1] != ".":
+            first -= 1
+        start = first
+        while start > 0 and _opens(stretch[start - 1]):
+            start -= 1
+        starts = [start, first]
+    else:
+        start = first
+        while start > 0 and _opens(stretch[start - 1]):
+            start -= 1
+        if start < first:
+            starts = [0, start]
+    end = last
+    while end < len(stretch) and _closes(stretch[end]):
+        end += 1
+    if before_cjk:
+        ends = [end, last]
+    else:
+        ends = [len(stretch), end] if end > last else [len(stretch)]
+    return any(loose_surface(stretch[start:end]) for start in starts for end in ends)
+
+
 def _strip_marks(value: str) -> str:
     decomposed = unicodedata.normalize("NFKD", value)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
@@ -176,13 +250,108 @@ def _is_name_symbol(ch: str) -> bool:
     return ch in _NAME_SYMBOLS or unicodedata.category(ch).startswith("S")
 
 
-def _unglued_runs(text: str) -> list[str]:
+# Tildes and emoji decorate the end of a word or a sentence. Unlike "+", "#",
+# "&" or "." they are no part of a name: "python~" is still "python". NFKC has
+# folded the full-width tilde into "~"; the wave dash is the one Japanese
+# input methods type, the wavy dash an emoji.
+_TILDES = frozenset(("~", chr(0x301C), chr(0x3030)))
+# The blocks emoji are drawn from (only their symbols count, not the brackets
+# and digits among the dingbats), the few emoji outside them that show as
+# emoji by default (watch, hourglasses, alarm clock, media buttons, small
+# squares), and what holds one emoji together: the variation selectors, the
+# zero-width joiner and the tag characters that spell a subdivision flag.
+_EMOJI_BLOCKS = ((0x2600, 0x27BF), (0x2B00, 0x2BFF), (0x1F000, 0x1FAFF))
+_EMOJI_ELSEWHERE = frozenset(
+    map(chr, (0x231A, 0x231B, 0x23E9, 0x23EA, 0x23EB, 0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE))
+)
+_ZWJ = chr(0x200D)
+_EMOJI_JOINERS = frozenset((_ZWJ, chr(0xFE0E), chr(0xFE0F)))
+_VARIATION_SELECTORS = frozenset(map(chr, (0xFE0E, 0xFE0F)))
+_EMOJI_TAGS = (0xE0020, 0xE007F)
+# Asks for the symbol before it to be drawn as an emoji (a stopwatch, an arrow).
+_EMOJI_PRESENTATION = chr(0xFE0F)
+# Signs that sit among the pictographs but belong to names, as their plain
+# forms do: the musical accidentals ("C" with a sharp sign is not "C"), the
+# heavy arithmetic signs ("c" with two heavy plus signs is "c++") and the
+# gender signs (two Nidoran differ by them). Joined into an emoji by the
+# zero-width joiner, a gender sign is part of that emoji.
+_NAME_PICTOGRAPHS = frozenset(
+    map(chr, (0x2640, 0x2642, 0x266D, 0x266E, 0x266F, 0x2716, 0x2795, 0x2796, 0x2797))
+)
+
+
+def _decoration_at(value: str, index: int) -> bool:
+    ch = value[index]
+    code = ord(ch)
+    if ch in _TILDES or ch in _EMOJI_JOINERS or ch in _EMOJI_ELSEWHERE:
+        return True
+    if _EMOJI_TAGS[0] <= code <= _EMOJI_TAGS[1]:
+        return True
+    if ch in _NAME_PICTOGRAPHS:
+        return value[index - 1:index] == _ZWJ
+    category = unicodedata.category(ch)
+    if code < 0x80 or not category.startswith("S"):
+        return False
+    if category in ("So", "Sk") and any(low <= code <= high for low, high in _EMOJI_BLOCKS):
+        return True
+    # Any other symbol is one only when drawn as an emoji.
+    return value[index + 1:index + 2] == _EMOJI_PRESENTATION
+
+
+def drop_trailing_decoration(value: str) -> str:
+    """``value`` without the tildes and emoji that trail a word in it.
+
+    A run of them goes when a letter or digit comes before it and none
+    follows it directly: "python~", "python!~" and "(python<emoji>)" lose
+    theirs. Only a letter or digit right after the run keeps it there: one
+    followed by punctuation goes, so "python~,java" reads as "python,java"
+    does, while "python~java" stays as it was. A run is read whole: the tag characters that spell a flag go
+    with it, so a flag between two words still sits between them. A symbol
+    outside the emoji blocks counts when U+FE0F after it draws it as an
+    emoji (a stopwatch, an arrow), never an ASCII one. Everything else
+    stays and is judged as before: a run in front of a word ("~python"),
+    one between two words ("3~5", "a~b"), and every other symbol, so
+    "c++~" is "c++" and still not "c". So does a run that opens with a
+    variation selector right after a letter or digit: NFKC has already
+    turned the emoji it drew into letters (the information sign into
+    "i", the circled M into "m"), or it draws a keycap, and dropping it
+    would leave a word nobody typed.
+
+    ``value`` is one stretch without CJK text, normalized like
+    ``search_view``.
+    """
+    kept: list[str] = []
+    after_word = False
+    index = 0
+    while index < len(value):
+        ch = value[index]
+        if not _decoration_at(value, index):
+            after_word = after_word or ch.isalnum()
+            kept.append(ch)
+            index += 1
+            continue
+        end = index + 1
+        while end < len(value) and _decoration_at(value, end):
+            end += 1
+        if (
+            not after_word
+            or (end < len(value) and value[end].isalnum())
+            or (ch in _VARIATION_SELECTORS and value[index - 1].isalnum())
+        ):
+            kept.append(value[index:end])
+        index = end
+    return "".join(kept)
+
+
+def _unglued_runs(text: str, gap: str | None = None) -> list[str]:
     runs = []
     for match in _TOKEN_RE.finditer(text):
         start, end = match.span()
         if (start > 0 and _is_name_symbol(text[start - 1])) or (
             end < len(text) and _is_name_symbol(text[end])
         ):
+            if gap is not None:
+                runs.append(gap)
             continue
         runs.append(match.group())
     return runs
@@ -201,13 +370,14 @@ def unglued_tokens(value: object, *, unigrams: bool = True) -> list[str]:
     return tokens
 
 
-def ordered_runs(value: object, *, unglued: bool = False) -> list[str]:
+def ordered_runs(value: object, *, unglued: bool = False, gap: str | None = None) -> list[str]:
     """Word runs of ``value`` in order, normalized like ``search_view``.
 
-    ``unglued`` leaves out runs touching a symbol (see ``unglued_tokens``).
+    ``unglued`` leaves out runs touching a symbol (see ``unglued_tokens``);
+    with ``gap`` each left-out run is replaced by it, keeping its place.
     """
     text = search_view(value)
-    return _unglued_runs(text) if unglued else _TOKEN_RE.findall(text)
+    return _unglued_runs(text, gap) if unglued else _TOKEN_RE.findall(text)
 
 
 def unglued_word_runs(value: str) -> set[str]:
@@ -255,6 +425,41 @@ def search_tokens(value: object, *, unigrams: bool = False) -> list[str]:
             if folded:
                 tokens.append(folded)
     return tokens
+
+
+MAX_PASSAGE_TERMS = 512
+
+
+def passage_terms(value: object, *, cjk_chars: int, latin_chars: int) -> list[str]:
+    """Distinct fragments long enough to tell one passage from another.
+
+    Every window of ``cjk_chars`` letters inside a CJK run, and every
+    other word with at least ``latin_chars`` letters, in the order they
+    occur and normalized like ``search_tokens``, so each fragment can be
+    looked up in the FTS index as it stands. Marks inside a CJK run (the
+    katakana middle dot) split it: a window never spans one. At most
+    ``MAX_PASSAGE_TERMS`` are returned: the callers read chat messages,
+    which are far shorter.
+    """
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    terms: dict[str, None] = {}
+    for run in _TOKEN_RE.findall(text):
+        if _CJK_RUN_RE.match(run):
+            for part in "".join(ch if ch.isalpha() else " " for ch in run).split():
+                for start in range(len(part) - cjk_chars + 1):
+                    terms[part[start:start + cjk_chars]] = None
+        elif sum(1 for ch in run if ch.isalpha()) >= latin_chars:
+            folded = _strip_marks(run)
+            if folded:
+                terms[folded] = None
+        if len(terms) >= MAX_PASSAGE_TERMS:
+            break
+    return list(terms)[:MAX_PASSAGE_TERMS]
+
+
+def passage_view(value: object) -> str:
+    """Text normalized the way ``passage_terms`` normalizes CJK fragments."""
+    return unicodedata.normalize("NFKC", str(value or "")).casefold()
 
 
 def query_tokens(value: object, *, unigrams: bool = False, unglued: bool = False) -> list[str]:

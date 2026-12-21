@@ -28,16 +28,18 @@ of "tutorial ends with every proactive toggle off". Therefore:
 import re
 from pathlib import Path
 
+from tests.static_app_parts import read_path_or_parts, resolve_migrated_part_path
+
 ROOT = Path(__file__).resolve().parents[2]
 HOME_TUTORIAL_RUNTIME_PATH = ROOT / "static" / "tutorial" / "core" / "home-tutorial-runtime.js"
 RELOAD_CONTROLLER_PATH = ROOT / "static" / "tutorial" / "avatar" / "reload-controller.js"
 DIRECTOR_CORE_PATH = ROOT / "static" / "tutorial" / "yui-guide" / "director" / "director-core.js"
 APP_PROACTIVE_PATH = ROOT / "static" / "app" / "app-proactive.js"
 APP_CONTEXT_PROMPT_PATH = ROOT / "static" / "app" / "app-context-prompt.js"
-APP_SETTINGS_PATH = ROOT / "static" / "app" / "app-settings.js"
-APP_SCREEN_PATH = ROOT / "static" / "app" / "app-screen.js"
-APP_BUTTONS_PATH = ROOT / "static" / "app" / "app-buttons.js"
-APP_AUDIO_CAPTURE_PATH = ROOT / "static" / "app" / "app-audio-capture.js"
+APP_SETTINGS_PATH = resolve_migrated_part_path(ROOT / "static" / "app" / "app-settings.js")
+APP_SCREEN_PATH = resolve_migrated_part_path(ROOT / "static" / "app" / "app-screen.js")
+APP_BUTTONS_PATH = resolve_migrated_part_path(ROOT / "static" / "app" / "app-buttons.js")
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js")
 
 PROACTIVE_KEYS = (
     "proactiveChatEnabled",
@@ -49,7 +51,6 @@ PROACTIVE_KEYS = (
     "proactivePersonalChatEnabled",
     "proactiveMusicEnabled",
     "proactiveMemeEnabled",
-    "proactiveMiniGameInviteEnabled",
     "proactiveTheaterInviteEnabled",
 )
 
@@ -170,7 +171,7 @@ def test_director_fallback_stops_runtime_without_key_writes():
 
 
 def test_central_gate_and_vision_wiring_in_app_proactive():
-    source = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    source = read_path_or_parts(APP_PROACTIVE_PATH)
 
     gate_fn = source.split("function isHomeTutorialFeatureSuppressed() {", 1)[1].split(
         "\n    }", 1
@@ -260,7 +261,7 @@ def test_settings_driven_stream_sites_consult_the_gate():
 
 def test_context_prompt_defers_while_tutorial_suppresses():
     # Suppression prevents modals covering tours; stage signals without marking shown, replay on all release edges.
-    source = APP_CONTEXT_PROMPT_PATH.read_text(encoding="utf-8")
+    source = read_path_or_parts(APP_CONTEXT_PROMPT_PATH)
 
     gate_fn = source.split("function _isHomeTutorialSuppressing() {", 1)[1].split(
         "\n    }", 1
@@ -276,7 +277,7 @@ def test_context_prompt_defers_while_tutorial_suppresses():
     # Suppression events may precede teardown clearing global locks; no modal before final interaction unlock.
     assert "window.isNekoHomeTutorialInteractionLocked()" in gate_fn
 
-    handle_fn = source.split("async function handle(context) {", 1)[1].split(
+    handle_fn = source.split("async function handle(context: unknown) {", 1)[1].split(
         "\n    }", 1
     )[0]
     assert handle_fn.index("_isHomeTutorialSuppressing()") < handle_fn.index(
@@ -341,13 +342,13 @@ def test_final_lock_release_rearms_scheduler():
         "refreshInteractionLock('tutorial-teardown')"
     )
 
-    proactive = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive = read_path_or_parts(APP_PROACTIVE_PATH)
     lock_listener = proactive.split(
         "window.addEventListener('neko:home-tutorial-lock-changed'", 1
     )[1].split("});", 1)[0]
     # Recognize locked→unlocked transitions only: module initialization's locked:false is not tutorial
     # release; early arming consumes startup grace and installs timers before WebSocket initialization.
-    assert "var _homeTutorialLockObserved = null;" in proactive
+    assert "var _homeTutorialLockObserved: boolean | null = null;" in proactive
     assert "var wasLocked = _homeTutorialLockObserved === true;" in lock_listener
     assert "if (locked || !wasLocked) return;" in lock_listener
     # First-launch pending-lock timeout precedes scheduler initialization; never arm before initialization,
@@ -363,7 +364,7 @@ def test_final_lock_release_rearms_scheduler():
 def test_vision_frame_send_rechecks_suppression_after_async_capture():
     # stop cancels intervals, not in-flight captures; presend guards must explicitly recheck
     # tutorial gates: settings stay truthful in new design, so settings+recording-only guards cannot block them.
-    source = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    source = read_path_or_parts(APP_PROACTIVE_PATH)
     send_fn = source.split("async function sendOneProactiveVisionFrame(", 1)[1].split(
         "mod.sendOneProactiveVisionFrame", 1
     )[0]

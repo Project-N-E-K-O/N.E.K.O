@@ -51,6 +51,8 @@ async function onAudioFileSelected(file) {
         });
 
         const data = await resp.json();
+        // 等结果这段时间里换了文件：这份是上一个文件的，不弹
+        if (_silenceState.originalFile !== file) return;
 
         if (!resp.ok) {
             console.warn('静音分析接口返回错误:', data.error);
@@ -110,6 +112,15 @@ function closeSilenceModal() {
     _silenceState.opToken = null;
 }
 
+document.addEventListener('keydown', (event) => {
+    const modal = document.getElementById('silenceModal');
+    if (event.key !== 'Escape' || event.defaultPrevented || !modal || modal.style.display !== 'flex') return;
+    // 上面还开着教程这类原生弹窗：这一下 Esc 是关它的
+    if (document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    closeSilenceModal();
+});
+
 // ==================== 操作处理 ====================
 
 /**
@@ -154,13 +165,13 @@ async function useTrimmedAudio() {
             body: formData,
         });
 
-        // 请求完成，停止轮询
-        stopProgressPolling();
+        const data = await resp.json();
 
-        // 检查操作令牌是否仍然有效（防止过期响应覆盖新状态）
+        // 检查操作令牌是否仍然有效（防止过期响应覆盖新状态）。要在停轮询之前查：这时在轮询的可能已经是下一个任务
         if (_silenceState.opToken !== opToken) return;
 
-        const data = await resp.json();
+        // 请求完成，停止轮询
+        stopProgressPolling();
 
         if (!resp.ok) {
             throw new Error(data.error || `API 返回 ${resp.status}`);
@@ -169,7 +180,7 @@ async function useTrimmedAudio() {
         if (data.cancelled) {
             updateProgress(0, window.t ? window.t('voice.silenceModal.cancelled') : '已取消');
             setTimeout(() => {
-                resetModalToAnalysis();
+                if (_silenceState.opToken === opToken) resetModalToAnalysis();
             }, 1000);
             return;
         }
@@ -208,11 +219,13 @@ async function useTrimmedAudio() {
             const msg = window.t ? window.t('voice.silenceModal.noSilence') : '未检测到可移除的静音段';
             updateProgress(100, msg);
             setTimeout(() => {
-                closeSilenceModal();
+                if (_silenceState.opToken === opToken) closeSilenceModal();
             }, 1500);
         }
 
     } catch (e) {
+        // 已经关掉或换了任务：旧请求失败不再动界面
+        if (_silenceState.opToken !== opToken) return;
         stopProgressPolling();
         console.error('裁剪失败:', e);
         const errMsg = window.t
@@ -257,7 +270,8 @@ async function cancelTrimTask() {
         }
     }
 
-    resetModalToAnalysis();
+    // 等取消的这段时间里又开了新任务：别把它的界面重置掉
+    if (_silenceState.opToken === null) resetModalToAnalysis();
 }
 
 // ==================== 进度轮询 ====================
@@ -267,15 +281,16 @@ async function cancelTrimTask() {
  */
 function startProgressPolling(taskId, opToken) {
     stopProgressPolling();
-    _silenceState.progressPollTimer = setInterval(async () => {
-        // 如果 opToken 不再匹配，停止轮询
+    const timer = setInterval(async () => {
+        // 如果 opToken 不再匹配，停掉自己这一个（progressPollTimer 里可能已经是下一个任务的）
         if (_silenceState.opToken !== opToken) {
-            stopProgressPolling();
+            clearInterval(timer);
             return;
         }
         try {
             const resp = await fetch(`/api/characters/audio/trim_progress/${taskId}`);
             const data = await resp.json();
+            if (_silenceState.opToken !== opToken) return;
             if (data.progress !== undefined) {
                 const phaseText = data.phase === 'analyzing'
                     ? (window.t ? window.t('voice.silenceModal.analyzing') : '分析中...')
@@ -289,6 +304,7 @@ function startProgressPolling(taskId, opToken) {
             // 忽略轮询错误
         }
     }, 500);
+    _silenceState.progressPollTimer = timer;
 }
 
 /**

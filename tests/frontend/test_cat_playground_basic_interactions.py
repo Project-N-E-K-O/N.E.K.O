@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -426,20 +427,23 @@ def test_basic_feedback_interrupts_without_late_audio_or_bubble_revival(basic_in
 
 
 def test_desktop_windows_collector_covers_only_live_playground_bubble(basic_interaction_page: Page):
-    pc = PROJECT_ROOT.parent / "N.E.K.O.-PC"
-    bridge_path = pc / "src/preload/bridges/pet-input-region-bridge.js"
-    helper_path = pc / "src/preload/shared/windows-touch-regions.js"
-    if not bridge_path.is_file() or not helper_path.is_file():
+    pc_override = os.environ.get("NEKO_PC_ROOT")
+    pc = Path(pc_override).resolve() if pc_override else PROJECT_ROOT.parent / "N.E.K.O.-PC"
+    if not pc_override and not pc.is_dir():
         pytest.skip("Companion desktop checkout is unavailable")
-    source = bridge_path.read_text()
-    helper = helper_path.read_text()
+    bridges = pc / "src/preload/bridges"
+    pet_bridges = bridges / "pet" if (bridges / "pet").is_dir() else bridges
+    source = (pet_bridges / "pet-input-region-bridge.js").read_text(encoding="utf-8")
+    helper = (pc / "src/preload/shared/windows-touch-regions.js").read_text(encoding="utf-8")
+    collector_path = bridges / "pet-input-region/hit-test-rect-collector.js"
+    collector = collector_path.read_text(encoding="utf-8") if collector_path.is_file() else source
 
     def function(text, name, indent=""):
         start = text.index(f"function {name}(")
         close = "\n" + indent + "}"
         return text[start:text.index(close, start) + len(close)]
 
-    start = source.index("const CAT1_PLAYGROUND_THOUGHT_BUBBLE_SELECTOR =")
+    start = source.index("const CAT_THOUGHT_BUBBLE_INPUT_SELECTOR =")
     end = source.index("\n    ];", start) + len("\n    ];")
     page = basic_interaction_page
     _enter(page, audio=True)
@@ -461,9 +465,10 @@ def test_desktop_windows_collector_covers_only_live_playground_bubble(basic_inte
         function isCurrentModelInGoodbyeMode(){return true;}
         function shouldSkipYuiGuideResidualShapeElement(){return false;}
     """ + source[start:end] + "\n" + function(helper, "visibleTouchRegion") + "\n" +
+        function(source, "getCatReturnHitArea", "    ") + "\n" +
         function(source, "isCat1PlaygroundSurfaceTakingPointer", "    ") + "\n" +
         "var CAT1_PLAYGROUND_SURFACE_SELECTOR = '.neko-idle-cat1-playground-question-block, .neko-idle-cat1-playground-desktop-yarn-mirror';\n" +
-        function(source, "collectWindowsPetTouchRegions", "    ") +
+        function(collector, "collectWindowsPetTouchRegions", "  " if collector_path.is_file() else "    ") +
         "\nwindow.collectNativeBubbleRegions = collectWindowsPetTouchRegions;})();")
     point = page.locator(".neko-idle-thought-bubble").bounding_box()
     assert point is not None

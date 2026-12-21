@@ -120,22 +120,20 @@ ${selector} {
   width: auto;
   height: auto;
   min-width: 82px;
-  min-height: 46px;
-  padding: 9px 18px;
+  min-height: 42px;
+  padding: 9px 20px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 252, 248, 0.78) !important;
-  color: rgba(48, 59, 74, 0.82);
-  border: 1px solid rgba(47, 131, 255, 0.28);
-  border-radius: 8px;
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(255, 255, 255, 0.36) inset;
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.2;
+  background: var(--nk-surface-solid) !important;
+  color: var(--nk-primary-ink-base);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  box-shadow: var(--nk-shadow-2);
+  font: 500 var(--nk-fs-md)/1.2 var(--nk-font);
+  letter-spacing: var(--nk-track);
   cursor: pointer !important;
-  transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease !important;
-  backdrop-filter: blur(12px) saturate(1.08);
+  transition: filter var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease) !important;
   pointer-events: auto !important;
   user-select: none;
   outline: none !important;
@@ -147,36 +145,17 @@ ${selector} {
 }
 
 ${selector}:hover {
-  color: rgba(20, 33, 49, 0.96);
-  border-color: rgba(47, 131, 255, 0.5);
-  background: rgba(255, 255, 255, 0.9) !important;
-  box-shadow: 0 14px 34px rgba(47, 131, 255, 0.16), 0 0 0 1px rgba(47, 131, 255, 0.12) inset;
-  transform: translateY(-1px);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-shadow-2);
 }
 
 ${selector}:active {
-  opacity: 0.8;
-  transform: translateY(0);
+  transform: scale(var(--nk-press));
 }
 
 ${selector}:focus-visible {
-  outline: 2px solid rgba(68, 183, 254, 0.6) !important;
+  outline: 2px solid var(--nk-primary-ink-base) !important;
   outline-offset: 2px;
-}
-
-html[data-theme='dark'] ${selector},
-html.dark ${selector} {
-  background: rgba(18, 25, 36, 0.78) !important;
-  color: rgba(236, 243, 252, 0.86);
-  border-color: rgba(104, 183, 255, 0.34);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
-}
-
-html[data-theme='dark'] ${selector}:hover,
-html.dark ${selector}:hover {
-  color: #ffffff;
-  border-color: rgba(104, 183, 255, 0.58);
-  background: rgba(28, 38, 53, 0.94) !important;
 }
 `;
             this.document.head.appendChild(style);

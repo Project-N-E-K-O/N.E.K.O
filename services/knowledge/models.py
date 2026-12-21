@@ -221,6 +221,8 @@ def decode_pack_bytes(raw: bytes) -> KnowledgePack:
         raise KnowledgePackError("pack_too_large")
     try:
         payload = json.loads(raw.decode("utf-8-sig"))
+    except RecursionError as exc:
+        raise KnowledgePackError("invalid_pack") from exc
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise KnowledgePackError("invalid_json") from exc
     return parse_pack(payload)

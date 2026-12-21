@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.source_words import may_name
 from utils.storage_migration import (
     MIGRATED_RUNTIME_ENTRY_NAMES,
     REGENERABLE_RUNTIME_ENTRY_NAMES,
@@ -23,6 +24,9 @@ _SKIPPED_PARTS = {"tests", ".venv", "node_modules", ".git", ".claude", "dist", "
 # Directories that are deliberately neither migrated nor regenerable, with
 # the reason. Keep this list short and explained.
 DELIBERATELY_UNMIGRATED = {
+    # Only explicitly listed children move. The companion scan below checks
+    # those children, including the root passed into the hobby modules.
+    "companion",
     # At the anchor root this holds the storage policy and the migration
     # checkpoint itself, so it can never move as a whole; what the code keeps
     # below it under the runtime root is checked one level down instead.
@@ -155,7 +159,7 @@ def _first_segment(value: str) -> str:
     return value.replace("\\", "/").strip("/").split("/")[0]
 
 
-def _scan_module(tree: ast.Module) -> set[str]:
+def _scan_module(tree: ast.Module, *, companion_root: bool = False) -> set[str]:
     constants = {
         target.id: node.value.value
         for node in tree.body
@@ -193,6 +197,8 @@ def _scan_module(tree: ast.Module) -> set[str]:
                         if value:
                             found.add(_first_segment(value))
                         break
+        if "companion" in found or companion_root:
+            found.update(_companion_entries(scope, aliases, constants, companion_root))
     found.discard("")
     return found
 
@@ -226,6 +232,34 @@ def _parts_after_runtime_root(node: ast.AST, aliases: set[str]) -> list[ast.AST]
     if _is_runtime_root(node, aliases):
         return []
     return None
+
+
+def _companion_entries(scope, aliases, constants, companion_root):
+    """See both direct child paths and paths through a local companion alias."""
+    def segments(node, roots):
+        parts = _parts_after_runtime_root(node, roots)
+        if parts is None:
+            return None
+        names = []
+        for part in parts:
+            value = _string_value(part, constants)
+            if value is None:
+                break
+            names.extend(name for name in value.replace("\\", "/").split("/") if name)
+        return names
+
+    bases = {"root"} if companion_root else set()
+    for node in ast.walk(scope):
+        if isinstance(node, ast.Assign) and segments(node.value, aliases) == ["companion"]:
+            bases.update(target.id for target in node.targets if isinstance(target, ast.Name))
+    for node in ast.walk(scope):
+        if not isinstance(node, (ast.BinOp, ast.Call)):
+            continue
+        names = segments(node, aliases)
+        if names is None and bases:
+            names = ["companion", *(segments(node, bases) or [])]
+        if names and len(names) >= 2 and names[0] == "companion":
+            yield f"companion/{names[1]}"
 
 
 def _scan_state_children(tree: ast.Module) -> set[str]:
@@ -267,16 +301,34 @@ def _scan_state_children(tree: ast.Module) -> set[str]:
     return found
 
 
-def _state_children_in_source() -> dict[str, list[str]]:
-    found: dict[str, list[str]] = {}
+# install_life hands these modules the companion directory as "root".
+_COMPANION_ROOT_MODULES = {"main_logic/hobby_ledger.py", "main_logic/hobby_preview.py"}
+
+
+def _sources_naming_the_runtime_root():
+    """``(path relative to the repository, tree)`` of every file the scans can find something in.
+
+    Both scans start from ``app_docs_dir`` (``_mentions_runtime_root``), so a file
+    without that word has nothing to find. Walking the trees of all the others
+    took over two minutes on a CI runner.
+    """
     for path in REPO_ROOT.rglob("*.py"):
         relative = path.relative_to(REPO_ROOT)
         if _SKIPPED_PARTS.intersection(relative.parts):
             continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            source = path.read_text(encoding="utf-8")
+            if not may_name(source, "app_docs_dir") and relative.as_posix() not in _COMPANION_ROOT_MODULES:
+                continue
+            tree = ast.parse(source)
         except (OSError, UnicodeDecodeError, SyntaxError):
             continue
+        yield relative, tree
+
+
+def _state_children_in_source() -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for relative, tree in _sources_naming_the_runtime_root():
         for name in _scan_state_children(tree):
             found.setdefault(name, []).append(relative.as_posix())
     return found
@@ -284,15 +336,9 @@ def _state_children_in_source() -> dict[str, list[str]]:
 
 def _top_level_dirs_in_source() -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
-    for path in REPO_ROOT.rglob("*.py"):
-        relative = path.relative_to(REPO_ROOT)
-        if _SKIPPED_PARTS.intersection(relative.parts):
-            continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, SyntaxError):
-            continue
-        for name in _scan_module(tree):
+    for relative, tree in _sources_naming_the_runtime_root():
+        companion_root = relative.as_posix() in _COMPANION_ROOT_MODULES
+        for name in _scan_module(tree, companion_root=companion_root):
             found.setdefault(name, []).append(relative.as_posix())
     return found
 
@@ -300,10 +346,16 @@ def _top_level_dirs_in_source() -> dict[str, list[str]]:
 @pytest.mark.unit
 def test_every_runtime_top_level_dir_is_migrated_or_regenerable():
     found = _top_level_dirs_in_source()
+    # Recovery alone must not opt a build into publishing the ledger. Only a
+    # build that actually creates this nested entry may start migrating it.
+    assert ("companion/hobbies" in MIGRATED_RUNTIME_ENTRY_NAMES) == ("companion/hobbies" in found)
     # The scan must see directories built every way the code builds them, or
     # it proves nothing: a literal (config), a module constant through
     # os.path.join (embedding_models), and a variable holding the root (state).
     assert {"config", "pngtuber", "logs", "embedding_models", "state", "theater"} <= set(found)
+    assert "companion" not in MIGRATED_RUNTIME_ENTRY_NAMES
+    assert "companion/hobbies" in MIGRATED_RUNTIME_ENTRY_NAMES
+    assert {"main_logic/hobby_ledger.py", "main_logic/hobby_preview.py"} <= set(found["companion/hobbies"])
 
     known = (
         set(MIGRATED_RUNTIME_ENTRY_NAMES)
@@ -318,6 +370,21 @@ def test_every_runtime_top_level_dir_is_migrated_or_regenerable():
         "REGENERABLE_RUNTIME_ENTRY_NAMES (recreated by the app) in "
         "utils/storage/migration.py."
     )
+
+
+@pytest.mark.unit
+def test_companion_scan_includes_unlisted_siblings():
+    tree = ast.parse(
+        "base = cm.app_docs_dir\n"
+        "desk = base / 'companion'\n"
+        "a = desk / 'hobbies' / 'file.sqlite3'\n"
+        "b = desk.joinpath('other')\n"
+        "c = os.path.join(base, 'companion', 'another')\n"
+        "d = base / 'companion/nested'\n"
+    )
+    assert _scan_module(tree) == {
+        "companion", "companion/hobbies", "companion/other", "companion/another", "companion/nested",
+    }
 
 
 @pytest.mark.unit
@@ -460,6 +527,45 @@ def test_conditional_runtime_root_alias_is_still_scanned(expression):
 
     assert _scan_module(tree) == {"new_top_level", "state"}
     assert _scan_state_children(tree) == {"new_child"}
+
+
+@pytest.mark.unit
+def test_companion_root_is_only_assumed_in_the_hobby_modules(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
+    modules = tmp_path / "main_logic"
+    modules.mkdir()
+    source = "def ledger(root):\n    return Path(root) / 'hobbies' / 'a.sqlite3'\n"
+    for name in ("hobby_ledger.py", "hobby_preview.py", "other.py"):
+        (modules / name).write_text(source, encoding="utf-8")
+
+    found = _top_level_dirs_in_source()
+    assert set(found["companion/hobbies"]) == {"main_logic/hobby_ledger.py", "main_logic/hobby_preview.py"}
+
+
+@pytest.mark.unit
+def test_recovery_reads_only_the_hobby_checkpoint_without_granting_cleanup(tmp_path):
+    from utils.storage import migration
+
+    hobby = "companion/hobbies"
+    sibling = "companion/other"
+    proof = {name: {} for name in ("config", hobby, sibling, "companion")}
+    assert set(migration.copy_evidence_entries(proof, recovery=True)) == {"config", hobby}
+
+    # A reader can restore the entry before a later writer starts moving it.
+    migrated = set(migration.migrated_runtime_entry_names(tmp_path))
+    assert not {"companion", sibling} & migrated
+    assert set(migration.copy_evidence_entries(proof)) == migrated & set(proof)
+    if hobby not in migrated:
+        assert hobby not in migration._V1_CATCH_UP_ENTRIES
+        private = migration.private_cleanup_name(hobby, "a" * 12)
+        assert migration.private_cleanup_entry_name(private) is None
+
+    (tmp_path / sibling).mkdir(parents=True)
+    (tmp_path / sibling / "keep").write_bytes(b"other")
+    (tmp_path / hobby).mkdir()
+    assert not migration._has_recovery_only_content(tmp_path)
+    (tmp_path / hobby / "work.sqlite3").write_bytes(b"draft")
+    assert migration._has_recovery_only_content(tmp_path) == (hobby not in migrated)
 
 
 @pytest.mark.unit

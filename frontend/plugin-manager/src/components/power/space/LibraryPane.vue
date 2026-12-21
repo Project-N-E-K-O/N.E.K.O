@@ -1,42 +1,51 @@
 <template>
   <!-- Also while only what came of a recall is left to say: the last one of them is gone from the list by then. -->
-  <section v-if="error || shelved.length || said" class="library" data-testid="library-pane">
-    <h4>{{ t('power.space.library.title') }} <small v-if="total">{{ total }}</small></h4>
-    <p class="muted">{{ t('power.space.library.hint') }}</p>
+  <section v-if="error || shelved.length || said" class="library nk-card" data-testid="library-pane">
+    <header class="library__head">
+      <h4>
+        <span>{{ t('power.space.library.title') }}</span>
+        <small v-if="total" class="library__count">{{ total }}</small>
+      </h4>
+      <p class="muted">{{ t('power.space.library.hint') }}</p>
+    </header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="library-error" />
     <ul v-if="shelved.length" class="rows">
       <li v-for="item in shelved" :key="item.session_id" :data-shelved="item.session_id" :class="{ chosen: item.session_id === selectedId }">
         <button type="button" class="who" data-testid="library-open" @click="emit('select', item.session_id)">
-          <strong>{{ item.name }} <LevelBadge v-if="item.level" :level="item.level" /></strong>
-          <span class="muted">{{ kindOf(item) }}<template v-if="item.duty"> · {{ item.duty }}</template></span>
+          <strong class="who__name">{{ item.name }} <LevelBadge v-if="item.level" :level="item.level" /></strong>
+          <span class="who__sub">{{ kindOf(item) }}<template v-if="item.duty"> · {{ item.duty }}</template></span>
         </button>
-        <span class="tag" :class="item.shelved" data-testid="library-why">{{ t(`power.space.library.why.${item.shelved === 'dismissed' ? 'dismissed' : 'idle'}`) }}</span>
-        <span class="muted fact">{{ t('power.space.library.since', { when: day(item.since) }) }}</span>
-        <span class="muted fact">{{ t('power.space.library.done', { count: item.done }) }}</span>
-        <el-button size="small" :disabled="busy !== ''" data-testid="library-recall" @click="ask(item)">{{ t('power.space.library.recall') }}</el-button>
+        <div class="row-meta">
+          <span class="why" :class="item.shelved" data-testid="library-why">{{ t(`power.space.library.why.${item.shelved === 'dismissed' ? 'dismissed' : 'idle'}`) }}</span>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span class="fact">{{ t('power.space.library.since', { when: day(item.since) }) }}</span>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span class="fact fact--num">{{ t('power.space.library.done', { count: item.done }) }}</span>
+        </div>
+        <el-button size="small" type="primary" plain :disabled="busy !== ''" data-testid="library-recall" @click="ask(item)">{{ t('power.space.library.recall') }}</el-button>
       </li>
     </ul>
-    <el-button v-if="shelved.length < total" text size="small" :loading="busy === 'more'" data-testid="library-more" @click="more">
+    <el-button v-if="shelved.length < total" size="small" class="library__more" :loading="busy === 'more'" data-testid="library-more" @click="more">
       {{ t('power.space.library.more') }}
     </el-button>
-    <p v-if="said" class="muted" role="status" data-testid="library-said">{{ said }}</p>
+    <p v-if="said" class="library__said" role="status" data-testid="library-said">{{ said }}</p>
 
     <el-dialog v-model="recalling" :title="t('power.space.library.recallTitle', { name: chosen?.name ?? '' })" width="480px">
-      <p class="muted">{{ t('power.space.library.recallHint') }}</p>
+      <p class="muted dialog-hint">{{ t('power.space.library.recallHint') }}</p>
       <!-- A leader goes back to lead its own project, and nowhere else. -->
-      <p v-if="chosen?.kind === 'project'" class="muted" data-testid="recall-leader">{{ t('power.space.library.recallLeader') }}</p>
+      <p v-if="chosen?.kind === 'project'" class="muted dialog-hint" data-testid="recall-leader">{{ t('power.space.library.recallLeader') }}</p>
       <el-form v-else-if="chosen?.kind !== 'dialogue'" label-position="top" @submit.prevent>
         <el-form-item :label="t('power.space.library.recallWhere')">
           <el-select v-model="where" data-testid="recall-where" :loading="!projectsRead">
             <el-option :label="t('power.space.library.recallHere')" value="" />
             <el-option v-for="name in others" :key="name" :label="t('power.space.library.recallTo', { project: name })" :value="name" />
           </el-select>
-          <p v-if="where" class="muted" data-testid="recall-moves">{{ t('power.space.library.recallMoves') }}</p>
+          <p v-if="where" class="muted move-hint" data-testid="recall-moves">{{ t('power.space.library.recallMoves') }}</p>
         </el-form-item>
       </el-form>
       <el-alert v-if="recallError" :title="recallError" type="error" :closable="false" show-icon data-testid="recall-error" />
       <template #footer>
-        <el-button @click="recalling = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="recalling = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy === 'recall'" data-testid="recall-confirm" @click="recall">{{ t('power.space.library.recall') }}</el-button>
       </template>
     </el-dialog>
@@ -205,17 +214,191 @@ watch(() => [props.project, props.refresh], ([project], before) => {
 </script>
 
 <style scoped>
-.library { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--el-border-color-lighter); }
-.library h4 { margin: 0 0 4px; font-size: 14px; }
-.library h4 small { margin-left: 6px; font-weight: 400; color: var(--el-text-color-secondary); }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
-.rows { list-style: none; margin: 10px 0 6px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.rows li { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
-.rows li.chosen { border-color: var(--el-color-primary); }
-.who { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; }
-.who strong, .who span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tag { padding: 0 8px; font-size: 12px; line-height: 20px; border-radius: 10px; color: var(--el-text-color-secondary); background: var(--el-fill-color); white-space: nowrap; }
-.tag.dismissed { color: var(--el-color-warning); background: var(--el-color-warning-light-9); }
-.fact { white-space: nowrap; }
-.block { margin: 8px 0; }
+.library {
+  margin-top: var(--nk-s-4);
+  padding: var(--nk-s-4) var(--nk-s-5);
+}
+
+.library__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: var(--nk-s-3);
+}
+
+.library h4 {
+  margin: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
+}
+
+.library__count {
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--nk-ink-3);
+}
+
+.muted {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+  margin: 0;
+}
+
+.dialog-hint {
+  margin-bottom: var(--nk-s-3);
+}
+
+.move-hint {
+  margin-top: var(--nk-s-1);
+}
+
+/* ── Hairline-divided shelved rows (zero card-in-card boxes, zero pills) ── */
+.rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--nk-line);
+}
+
+.rows li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2) var(--nk-s-4);
+  padding: var(--nk-s-3) var(--nk-s-2);
+  border-bottom: 1px solid var(--nk-line);
+  border-radius: 0;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
+}
+
+.rows li:hover {
+  background: var(--nk-primary-soft);
+}
+
+.rows li.chosen {
+  background: var(--nk-primary-soft);
+  box-shadow: inset 3px 0 0 var(--nk-primary);
+}
+
+.who {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.who:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  border-radius: var(--nk-r-mark);
+}
+
+.who__name {
+  font-weight: 500;
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-sm);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.who__sub {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--nk-s-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+.why {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--nk-ink-2);
+  white-space: nowrap;
+}
+
+.why::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nk-ink-3);
+  flex-shrink: 0;
+}
+
+.why.dismissed {
+  color: var(--nk-warn);
+}
+
+.why.dismissed::before {
+  background: var(--nk-warn);
+}
+
+.meta-sep {
+  color: var(--nk-ink-3);
+  user-select: none;
+}
+
+.fact {
+  white-space: nowrap;
+  color: var(--nk-ink-3);
+}
+
+.fact--num {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+.library__more {
+  margin-top: var(--nk-s-3);
+}
+
+.library__said {
+  margin: var(--nk-s-2) 0 0;
+  color: var(--nk-primary-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.block {
+  margin: var(--nk-s-2) 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rows li {
+    transition: none;
+  }
+}
 </style>

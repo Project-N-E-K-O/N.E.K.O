@@ -203,7 +203,7 @@ def sync_vendor(
             declared_deps = _dependencies_from_project(project_toml) if project_toml is not None else None
             external_deps = _filter_external(declared_deps or [])
             # Only a lock the host installs from (one pinning dependencies it
-            # does not provide), as `neko-plugin pack` decides.
+            # does not provide), as `neko-plugin build` decides.
             lock_mode_possible = (
                 use_lock and has_lock(plugin_dir) and not (plugin_dir / "requirements.txt").exists()
             )

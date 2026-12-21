@@ -108,6 +108,9 @@ def test_cli_explains_identical_baseline_without_overwriting_report(tmp_path, mo
     monkeypatch.setattr(evaluation, "load_samples", lambda path: [])
     monkeypatch.setattr(evaluation, "load_model_config", lambda path: {})
     monkeypatch.setattr(evaluation, "load_baseline", lambda ref: None)
+    # This stubbed CLI path only sets its two temporary storage roots. Keep
+    # its patch.dict local so teardown cannot clear the worker's environment.
+    monkeypatch.setattr(evaluation, "os", SimpleNamespace(environ={}))
 
     async def reject(*args):
         raise evaluation.IdenticalBaselineError
@@ -226,10 +229,12 @@ def test_observation_uses_endpoint_and_restores_side_effect_hooks(
         assert kwargs["max_completion_tokens"] == 64
         return Client()
 
-    def forbidden_user_queue():
-        pytest.fail("The evaluator must not access the user's avatar queue")
+    terminal_control = importlib.import_module("main_routers.terminal_control")
 
-    monkeypatch.setattr(emotion, "get_sync_message_queue", forbidden_user_queue)
+    def forbidden_mirror_emotion(*args, **kwargs):
+        pytest.fail("The evaluator must not touch live read-only terminals")
+
+    monkeypatch.setattr(terminal_control, "mirror_emotion", forbidden_mirror_emotion)
     monkeypatch.setattr(emotion, "create_chat_llm_async", factory)
     monkeypatch.setattr(emotion, "_infer_emotion_from_text", lambda text: (None, 0))
     sample = {"id": "private id", "language": "en", "text": "private reply"}
@@ -238,7 +243,7 @@ def test_observation_uses_endpoint_and_restores_side_effect_hooks(
     ))
     assert len(calls) == 1 and calls[0][0]["content"] == "fixed prompt"
     assert emotion._push_emotion_update is original_push
-    assert emotion.get_sync_message_queue is forbidden_user_queue
+    assert terminal_control.mirror_emotion is forbidden_mirror_emotion
     assert result["parse_status"] == status
     assert result["reaction_source"] == source
     assert result["raw_emoji_status"] == emoji_status and result["raw_emoji"] == raw_emoji

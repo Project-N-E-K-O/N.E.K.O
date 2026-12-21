@@ -58,7 +58,7 @@ from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from starlette.formparsers import MultiPartParser, MultiPartException
 
-from memory._embeddings.schema import EmbeddingPurpose
+from memory._embeddings.schema import EmbeddingPurpose, apply_purpose_prefix
 from services.knowledge.service import MAX_PENDING_IMPORTS, KnowledgeService, KnowledgeUnavailable
 from services.knowledge.models import KnowledgePackError
 from services.knowledge.subscriptions import (
@@ -71,6 +71,7 @@ from services.knowledge.subscriptions import (
 from utils.http.knowledge_proxy import JSON_BODY_MAX_BYTES, PACK_BODY_MAX_BYTES, SOURCE_BODY_MAX_BYTES, capped_body, BodyTooLarge
 
 from ._shared import logger
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 
 
 async def _refuse_browsers(request: Request) -> None:
@@ -121,17 +122,22 @@ class _SharedEmbedder:
         if service.is_available():
             return "ready"
         if service.is_disabled():
-            return "disabled"
+            # Only a user opt-out is "off". A failed load won't retry on its own.
+            reason = service.disable_reason()
+            if reason == "model_file_missing":
+                return "model_missing"
+            return "disabled" if reason == "user_disabled_via_config" else "unavailable"
         return "loading"
 
     def model_id(self) -> str | None:
-        """The raw algorithm's id, which published packs and local indexes carry.
+        """The id cards are embedded under: the prefixed encoding memory uses too.
 
-        Not ``service.model_id()``: that one names memory's prefixed vectors.
+        Packs and local indexes made before the prefixes carry the id without
+        its marker; their vectors are recomputed under this one.
         """
         if self._service is None:
             return None
-        return self._service.knowledge_model_id()
+        return self._service.model_id()
 
     def spec(self) -> dict | None:
         """Fingerprint the local model files; blocking IO, callers run it off-loop.
@@ -148,51 +154,85 @@ class _SharedEmbedder:
             return None
 
     def count_tokens(self, texts: list[str]) -> list[int] | None:
-        """Count complete inputs with an untruncated tokenizer; callers run it off-loop."""
+        """Count complete card inputs with an untruncated tokenizer; callers run it off-loop.
+
+        A card is embedded behind the "Document: " prefix, so the prefix is
+        counted too: a chunk that fits must still fit with it.
+        """
         if self._service is None:
             return None
         try:
             from memory._embeddings.spec import count_tokens
             from memory.embeddings import DEFAULT_VECTORS_MAX_LENGTH
-            return count_tokens(self._service, texts, max_length=DEFAULT_VECTORS_MAX_LENGTH)
+            return count_tokens(
+                self._service, apply_purpose_prefix(list(texts), EmbeddingPurpose.DOCUMENT),
+                max_length=DEFAULT_VECTORS_MAX_LENGTH,
+            )
         except (ImportError, AttributeError):
             return None
 
     # Knowledge only borrows the loaded model: an inference error on its
     # (third-party) text fails that call alone and never disables vectors
     # for memory; the indexer's own attempt count handles retries.
+    #
+    # The model's two forms, as memory uses them. Cards (packs, local
+    # indexes) take the "Document: " form; what a card is searched with - the
+    # user's message, a tool query and the small-talk probes the passive bars
+    # are measured with - takes the "Query: " form, so a short line and the
+    # same line with a final full stop land close together. The probes must
+    # share the message's form, or the bars would be measured in another space.
     async def embed(self, text: str) -> list[float] | None:
+        """One card text, in the card (document) form."""
         if self._service is None:
             return None
-        # Knowledge vectors (published packs, local indexes) are computed
-        # without the Query/Document prefixes; memory's prefixed space is not
-        # theirs. RAW keeps them comparable with what packs ship.
         return await self._service.embed(
-            text, purpose=EmbeddingPurpose.RAW, sticky_failure=False,
+            text, purpose=EmbeddingPurpose.DOCUMENT, sticky_failure=False,
         )
 
+    async def embed_batch(self, texts: list[str]) -> list[list[float] | None]:
+        """Card texts, in the card (document) form."""
+        if self._service is None:
+            return [None] * len(texts)
+        vectors = await self._service.embed_batch(
+            texts, purpose=EmbeddingPurpose.DOCUMENT, sticky_failure=False,
+        )
+        return await self._retry_alone(texts, vectors, self.embed)
+
     async def embed_query(self, text: str) -> list[float] | None:
-        """Interactive lookup goes straight to the shared model, never queued."""
-        return await self.embed(text)
+        """A text cards are searched with; goes straight to the shared model, never queued."""
+        if self._service is None:
+            return None
+        return await self._service.embed(
+            text, purpose=EmbeddingPurpose.QUERY, sticky_failure=False,
+        )
+
+    async def embed_queries(self, texts: list[str]) -> list[list[float] | None]:
+        """Texts in the form of ``embed_query``: the calibration probes."""
+        if self._service is None:
+            return [None] * len(texts)
+        vectors = await self._service.embed_batch(
+            texts, purpose=EmbeddingPurpose.QUERY, sticky_failure=False,
+        )
+        return await self._retry_alone(texts, vectors, self.embed_query)
 
     async def embed_documents(self, texts: list[str]) -> list[list[float] | None]:
         """Index knowledge sources one batch at a time."""
         async with self._index_lock:
             return await self.embed_batch(texts)
 
-    async def embed_batch(self, texts: list[str]) -> list[list[float] | None]:
-        if self._service is None:
-            return [None] * len(texts)
-        vectors = await self._service.embed_batch(
-            texts, purpose=EmbeddingPurpose.RAW, sticky_failure=False,
-        )
+    async def _retry_alone(
+        self,
+        texts: list[str],
+        vectors: list[list[float] | None],
+        embed_one: Callable[[str], Awaitable[list[float] | None]],
+    ) -> list[list[float] | None]:
         if len(texts) > 1 and all(v is None for v in vectors) and self._service.is_available():
             # The whole batch failed while the model is fine: one bad text
             # (a non-sticky failure) would otherwise cost its neighbours an
             # attempt each. Retry every one of them alone, so only texts that
             # really fail are counted as failed. A general fault costs one
             # such pass per round: the indexer ends a round that stored none.
-            vectors = [await self.embed(text) for text in texts]
+            vectors = [await embed_one(text) for text in texts]
         return vectors
 
 
@@ -325,6 +365,10 @@ def _pack_id(payload: dict[str, Any]) -> str:
 
 
 @router.post("/query")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def query_knowledge(request: Request):
     payload = await _json_object(request)
     if payload is None:
@@ -352,6 +396,10 @@ async def query_knowledge(request: Request):
 
 
 @router.post("/turn_context")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_turn_context(request: Request):
     payload = await _json_object(request)
     if payload is None:
@@ -469,6 +517,10 @@ async def knowledge_diagnostics():
 
 
 @router.post("/settings")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_settings(request: Request):
     payload = await _json_object(request)
     if payload is None or not isinstance(payload.get("enabled"), bool):
@@ -539,6 +591,12 @@ async def _streamed_pack_import(request: Request, service: KnowledgeService, *, 
             # source documents. Only verified market subscriptions retain the
             # existing opt-in policy of the subscription transport.
             options = None if subscribed else {"origin": "imported", "enabled": False}
+            if subscribed and ("install_id" in form or "installed_sha256" in form):
+                installation, digest = form.get("install_id"), form.get("installed_sha256")
+                if (not isinstance(installation, str) or not 1 <= len(installation) <= 100
+                        or not isinstance(digest, str) or len(digest) != 64):
+                    return _failure("invalid_request", 400)
+                options = {"frozen_input": {"update_base": [installation, digest]}}
             return await _call(lambda svc: svc.import_pack(path, subscription=subscription, _options=options))
         except BodyTooLarge:
             return _failure("pack_too_large", 413)
@@ -583,6 +641,10 @@ async def _await_file_owner(operation):
 
 
 @router.post("/packs/import")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_import_pack(request: Request):
     """Import unchanged v1 JSON or a bounded v2 ZIP through the same pack path."""
     service = _service
@@ -597,6 +659,10 @@ async def knowledge_import_pack(request: Request):
 
 
 @router.post("/packs/jobs/cancel")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_cancel_job(request: Request):
     payload = await _json_object(request)
     job_id = payload.get("job_id") if payload else None
@@ -610,6 +676,10 @@ async def knowledge_cancel_job(request: Request):
 
 
 @router.post("/packs/jobs/discard")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_discard_job(request: Request):
     payload = await _json_object(request)
     job_id = payload.get("job_id") if payload else None
@@ -623,6 +693,10 @@ async def knowledge_discard_job(request: Request):
 
 
 @router.post("/packs/jobs/retry")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_retry_job(request: Request):
     """Retry the retained task input; the client cannot substitute source text."""
     payload = await _json_object(request)
@@ -633,6 +707,10 @@ async def knowledge_retry_job(request: Request):
 
 
 @router.post("/packs/exports/delete")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_delete_export(request: Request):
     """Delete a completed local export through the existing mutation boundary."""
     payload = await _json_object(request)
@@ -643,6 +721,10 @@ async def knowledge_delete_export(request: Request):
 
 
 @router.post("/entry/disabled")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_entry_disabled(request: Request):
     payload = await _json_object(request)
     if (
@@ -658,6 +740,10 @@ async def knowledge_entry_disabled(request: Request):
 
 
 @router.post("/packs/auto-context")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_auto_context(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload) or not isinstance(payload.get("enabled"), bool):
@@ -666,6 +752,10 @@ async def knowledge_pack_auto_context(request: Request):
 
 
 @router.post("/packs/enabled")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_enabled(request: Request):
     """Apply participation policy to every pack origin, independently of indexing."""
     payload = await _json_object(request)
@@ -692,6 +782,10 @@ async def knowledge_source_versions(pack_id: str = Query(...), doc_id: str = Que
 
 
 @router.post("/sources/preview")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_source_preview(request: Request, pack_id: str = "", doc_id: str = ""):
     """Keep private names in headers rather than ordinary HTTP access-log URLs."""
     if _media_type(request) != "application/octet-stream":
@@ -742,6 +836,10 @@ async def knowledge_source_preview(request: Request, pack_id: str = "", doc_id: 
 
 
 @router.post("/sources/commit")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_source_commit(request: Request):
     payload = await _json_object(request)
     if (payload is None or not isinstance(payload.get("preview_id"), str)
@@ -753,6 +851,10 @@ async def knowledge_source_commit(request: Request):
 
 
 @router.post("/sources/preview/discard")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_source_preview_discard(request: Request):
     payload = await _json_object(request)
     if payload is None or not isinstance(payload.get("preview_id"), str):
@@ -761,6 +863,10 @@ async def knowledge_source_preview_discard(request: Request):
 
 
 @router.post("/sources/remove")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_source_remove(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload) or not isinstance(payload.get("doc_id"), str):
@@ -769,6 +875,10 @@ async def knowledge_source_remove(request: Request):
 
 
 @router.post("/sources/restore")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_source_restore(request: Request):
     payload = await _json_object(request)
     if (payload is None or not _pack_id(payload) or not isinstance(payload.get("doc_id"), str)
@@ -784,6 +894,10 @@ async def knowledge_source_restore(request: Request):
 
 
 @router.post("/packs/export")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_export(request: Request):
     payload = await _json_object(request)
     # Both the ZIP format and release-version policy belong to the server.
@@ -807,6 +921,10 @@ async def knowledge_pack_artifact(artifact_id: str = Query(...)):
 
 
 @router.post("/packs/index-policy")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_index_policy(request: Request):
     payload = await _json_object(request)
     enabled = payload.get("local_embedding_enabled") if payload else None
@@ -816,6 +934,10 @@ async def knowledge_pack_index_policy(request: Request):
 
 
 @router.post("/packs/material-type")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_material_type(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload):
@@ -827,6 +949,10 @@ async def knowledge_pack_material_type(request: Request):
 
 
 @router.post("/packs/remove")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_remove(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload):
@@ -835,6 +961,10 @@ async def knowledge_pack_remove(request: Request):
 
 
 @router.post("/subscriptions/apply")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_apply_subscription(request: Request):
     """Install the market's hash-bound artifact without buffering a whole ZIP."""
     service = _service
@@ -858,7 +988,32 @@ async def knowledge_subscriptions():
     return await _call(run)
 
 
+@router.post("/subscriptions/notices")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_notices(request: Request):
+    data = await _json_object(request)
+    if not data or data.get("action") not in ("claim", "release", "shown", "manual"):
+        return _failure("invalid_request", 400)
+    owner, items = data.get("owner"), data.get("items")
+    if (not isinstance(owner, str) or not 1 <= len(owner) <= 64
+            or not isinstance(items, list) or not 1 <= len(items) <= 500):
+        return _failure("invalid_request", 400)
+    for item in items:
+        if (not isinstance(item, dict) or not _pack_id(item) or type(item.get("release_number")) is not int
+                or not 0 < item["release_number"] <= 2**31 - 1 or not isinstance(item.get("install_id"), str)
+                or not isinstance(item.get("installed_sha256"), str)):
+            return _failure("invalid_request", 400)
+    return await _call(lambda svc: svc.update_notices(data["action"], owner, items))
+
+
 @router.post("/subscriptions/remove")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_remove_subscription(request: Request):
     """Unsubscribe: remove the named releases of a market package, installed or on the way.
 

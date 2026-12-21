@@ -970,6 +970,8 @@ class UniversalTutorialManager {
 
             const director = window.createYuiGuideDirector({
                 tutorialManager: this,
+                // A late director cleanup must keep its run even if this manager has restarted.
+                tutorialRunId: this._yuiGuideLifecycleRunId,
                 page: this.getYuiGuidePageKey(),
                 registry: this.getYuiGuideRegistry(),
                 homeInteractionApi: homeInteractionApi
@@ -1044,6 +1046,11 @@ class UniversalTutorialManager {
     }
 
     clearAllTutorialLifecycles(reason = 'destroy') {
+        // requestTutorialEnd and the end callback can both reach this point.
+        // Bind the outgoing cleanup before teardown can change shared storage.
+        if (this._tutorialLifecyclesCleared) return;
+        this._tutorialLifecyclesCleared = true;
+        this._yuiGuideLifecycleRunId = this.currentYuiGuideLifecycleRunId();
         const rawReason = this.normalizeTutorialEndRawReason(reason);
         const director = this.yuiGuideDirector;
         this.syncPcSystemCursorHidden(false, rawReason);
@@ -1123,7 +1130,9 @@ class UniversalTutorialManager {
             window.YuiGuideCommon
             && typeof window.YuiGuideCommon.syncPcSystemCursorHidden === 'function'
         ) {
-            window.YuiGuideCommon.syncPcSystemCursorHidden(hidden === true, reason);
+            window.YuiGuideCommon.syncPcSystemCursorHidden(hidden === true, reason, {
+                tutorialRunId: this._yuiGuideLifecycleRunId
+            });
         }
     }
 
@@ -1168,14 +1177,19 @@ class UniversalTutorialManager {
         return tutorialRunId;
     }
 
-    relayYuiGuideTutorialLifecycleStarted(page, source) {
-        let tutorialRunId = this.ensurePcTutorialGlobalOverlayStarted('tutorial-lifecycle-started');
+    currentYuiGuideLifecycleRunId() {
+        if (this._yuiGuideLifecycleRunId != null) return this._yuiGuideLifecycleRunId;
         try {
-            tutorialRunId = tutorialRunId || (window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '');
-        } catch (_) {}
+            return window.localStorage?.getItem('yuiGuidePcOverlayRunId') || '';
+        } catch (_) {
+            return '';
+        }
+    }
 
+    relayYuiGuideTutorialLifecycleStarted(page, source) {
+        const tutorialRunId = this.ensurePcTutorialGlobalOverlayStarted('tutorial-lifecycle-started');
+        this._yuiGuideLifecycleRunId = tutorialRunId;
+        this._tutorialLifecyclesCleared = false;
         const startedMessage = {
             action: 'yui_guide_tutorial_lifecycle_started',
             page: page || this.currentPage,
@@ -1221,12 +1235,7 @@ class UniversalTutorialManager {
         const normalizedReason = typeof reason === 'string' && reason.trim()
             ? reason.trim()
             : 'tutorial';
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-        } catch (_) {}
+        const tutorialRunId = this.currentYuiGuideLifecycleRunId();
 
         const message = {
             action: 'yui_guide_set_compact_chat_fixed_layout',
@@ -1260,22 +1269,16 @@ class UniversalTutorialManager {
     prepareYuiGuideCompactChatForTutorial() {
         const startupToken = this._avatarFloatingGuideStartupToken;
         const requestId = `tutorial-compact-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-            if (!tutorialRunId) {
-                // 正常入口会复用 lifecycle-start 创建的 runId；独立调用或旧入口缺失时仍需
-                // 在排队前补一个稳定 id，让迟到的旧 lifecycle-ended 只清理旧教程请求。
-                tutorialRunId = 'yui-guide-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-                if (window.localStorage) {
-                    window.localStorage.setItem('yuiGuidePcOverlayRunId', tutorialRunId);
-                }
-            }
-        } catch (_) {}
+        let tutorialRunId = this.currentYuiGuideLifecycleRunId();
+        if (!tutorialRunId) {
+            // Standalone preparation also needs a stable ID when storage is unavailable.
+            tutorialRunId = 'yui-guide-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+            try { window.localStorage?.setItem('yuiGuidePcOverlayRunId', tutorialRunId); } catch (_) {}
+        }
+        this._yuiGuideLifecycleRunId = tutorialRunId;
         const message = {
             action: 'yui_guide_prepare_compact_chat',
+            ownerHeartbeat: true,
             requestId: requestId,
             tutorialRunId: tutorialRunId,
             reason: 'avatar-floating-guide-start',
@@ -1296,7 +1299,8 @@ class UniversalTutorialManager {
                 }
                 const response = detail && typeof detail === 'object' ? detail : {};
                 // 只在握手完成后保存启动前形态；上一轮迟到回执不能覆盖本轮恢复目标。
-                this._avatarFloatingChatSurfaceSnapshot = {
+                this._avatarFloatingChatSurfaceSnapshot?.stopWatching?.();
+                const snapshot = this._avatarFloatingChatSurfaceSnapshot = {
                     requestId: requestId,
                     wasCollapsed: response.wasCollapsed === true,
                     // 浏览器主页可能同时准备本地 host 并广播给独立 /chat；恢复时必须区分两者，
@@ -1306,13 +1310,51 @@ class UniversalTutorialManager {
                     // teardown 通过同一 requestId 请求它按自己的 prepare 快照恢复，避免主页猜测。
                     restoreFromPrepareSnapshot: response.restoreFromPrepareSnapshot === true
                 };
+                // The desktop can withdraw readiness after a successful handshake.
+                // A lost lease has already changed hands, so never restore its old presentation.
+                if (ready && tutorialRunId && response.tutorialRunId === tutorialRunId) {
+                    const onLost = ({ detail }) => {
+                        if (detail?.ready !== false || detail.requestId !== requestId || detail.tutorialRunId !== tutorialRunId
+                            || this._avatarFloatingGuideStartupToken !== startupToken
+                            || this._avatarFloatingChatSurfaceSnapshot !== snapshot
+                            || !this.isTutorialRunning || this._tutorialEndHandled) return;
+                        snapshot.stopWatching();
+                        this._avatarFloatingChatSurfaceSnapshot = null;
+                        Promise.resolve(this.requestTutorialEnd('destroy')).catch(error => {
+                            console.warn('[Tutorial] Failed to end guide after loss of compact chat:', error);
+                        });
+                    };
+                    // Only a paired desktop renderer needs proof that this home
+                    // page still owns the tutorial. Allow three sends per renewal.
+                    let sequence = 0;
+                    const heartbeat = response.ownerHeartbeat === true ? window.setInterval(() => {
+                        if (this._avatarFloatingChatSurfaceSnapshot !== snapshot
+                            || this._avatarFloatingGuideStartupToken !== startupToken
+                            || !this.isTutorialRunning || this._tutorialEndHandled) {
+                            snapshot.stopWatching();
+                            return;
+                        }
+                        const pulse = {
+                            action: 'yui_guide_compact_chat_heartbeat',
+                            requestId, tutorialRunId, sequence: ++sequence, timestamp: Date.now()
+                        };
+                        try { channel?.postMessage(pulse); } catch (_) {}
+                        try { window.nekoTutorialOverlay?.relayToChat?.(pulse); } catch (_) {}
+                    }, 5000) : null;
+                    snapshot.stopWatching = () => {
+                        if (heartbeat !== null) window.clearInterval(heartbeat);
+                        window.removeEventListener('neko:yui-guide:compact-chat-ready', onLost);
+                    };
+                    window.addEventListener('neko:yui-guide:compact-chat-ready', onLost);
+                }
                 resolve(ready === true);
             };
             const handleReady = (event) => {
                 const detail = event && event.detail && typeof event.detail === 'object'
                     ? event.detail
                     : {};
-                if (detail.requestId !== requestId) return;
+                if (detail.requestId !== requestId
+                    || (tutorialRunId && detail.tutorialRunId && detail.tutorialRunId !== tutorialRunId)) return;
                 finish(detail.ready !== false, detail);
             };
             const timeoutId = window.setTimeout(() => {
@@ -1345,7 +1387,7 @@ class UniversalTutorialManager {
                     typeof localHost.getChatSurfaceMode === 'function'
                     && localHost.getChatSurfaceMode() === 'minimized'
                 );
-                localHost.openWindow();
+                localHost.openWindow({ source: 'tutorial' });
                 finish(true, {
                     wasCollapsed: wasCollapsed,
                     localHostPrepared: true,
@@ -1375,7 +1417,7 @@ class UniversalTutorialManager {
                     && localHost.getChatSurfaceMode() === 'minimized'
                 );
                 if (localHost && typeof localHost.openWindow === 'function') {
-                    localHost.openWindow();
+                    localHost.openWindow({ source: 'tutorial' });
                 }
                 finish(true, { wasCollapsed: wasCollapsed });
             }
@@ -1384,6 +1426,7 @@ class UniversalTutorialManager {
 
     restoreYuiGuideCompactChatSurface(reason = 'tutorial-ended') {
         const snapshot = this._avatarFloatingChatSurfaceSnapshot;
+        snapshot?.stopWatching?.();
         this._avatarFloatingChatSurfaceSnapshot = null;
         if (!snapshot || (
             snapshot.wasCollapsed !== true
@@ -1437,12 +1480,7 @@ class UniversalTutorialManager {
 
     clearPcTutorialGlobalOverlay(reason = 'destroy') {
         const rawReason = this.normalizeTutorialEndRawReason(reason);
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-        } catch (_) {}
+        const tutorialRunId = this.currentYuiGuideLifecycleRunId();
         const lifecycleEndedMessage = {
             action: 'yui_guide_tutorial_lifecycle_ended',
             tutorialRunId: tutorialRunId,
@@ -1454,19 +1492,15 @@ class UniversalTutorialManager {
                 window.nekoTutorialOverlay
                 && typeof window.nekoTutorialOverlay.clear === 'function'
             ) {
-                const clearResult = window.nekoTutorialOverlay.clear({
+                const clear = () => window.nekoTutorialOverlay.clear({
                     reason: rawReason,
                     tutorialRunId: tutorialRunId
                 });
-                Promise.resolve(clearResult).then(result => {
-                    if (result && (result.stale === true || result.ok === false)) {
-                        window.nekoTutorialOverlay.clear({ reason: rawReason });
-                    }
-                }).catch(() => {
-                    try {
-                        window.nekoTutorialOverlay.clear({ reason: rawReason });
-                    } catch (_) {}
-                });
+                // A late failure must never turn a scoped clear into a global one.
+                const retry = () => tutorialRunId ? clear() : undefined;
+                Promise.resolve(clear()).then(result => {
+                    if (result?.ok === false && !result.stale) return retry();
+                }, retry).catch(() => {});
             }
         } catch (error) {
             console.warn('[Tutorial] Failed to clear PC tutorial global overlay:', error);
@@ -1499,7 +1533,7 @@ class UniversalTutorialManager {
         try {
             if (
                 window.localStorage
-                && (!tutorialRunId || window.localStorage.getItem('yuiGuidePcOverlayRunId') === tutorialRunId)
+                && window.localStorage.getItem('yuiGuidePcOverlayRunId') === tutorialRunId
             ) {
                 window.localStorage.removeItem('yuiGuidePcOverlayRunId');
             }
@@ -1581,13 +1615,7 @@ class UniversalTutorialManager {
         if (!message) {
             return;
         }
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-        } catch (_) {}
-        message.tutorialRunId = tutorialRunId;
+        message.tutorialRunId = this.currentYuiGuideLifecycleRunId();
 
         const channel = window.appInterpage && window.appInterpage.nekoBroadcastChannel;
         if (channel && typeof channel.postMessage === 'function') {
@@ -1786,12 +1814,15 @@ class UniversalTutorialManager {
 
         // 修改原因：托盘示意图已迁移到教程静态资源目录，保持弹窗资源归属一致。
         overlay.innerHTML = `
-            <div class="neko-day1-systray-card">
-                <button class="neko-day1-systray-close" type="button" aria-label="${this.safeEscapeHtml(t('common.close', '关闭'))}">×</button>
+            <div class="neko-day1-systray-card nk-popup nk-glass--sky">
+                <header class="nk-popup__head">
+                    <i class="nk-star nk-star--mark" aria-hidden="true"></i>
+                    <h2 class="nk-popup__title" id="neko-day1-systray-intro-title">${platformEscape({ key: 'tutorial.systray.location.title', fallback: '托盘图标位置', macFallback: '菜单栏图标位置' })}</h2>
+                    <button class="neko-day1-systray-close nk-popup__close" type="button" aria-label="${this.safeEscapeHtml(t('common.close', '关闭'))}"><svg class="nk-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
+                </header>
                 <div class="neko-day1-systray-layout">
                     <div class="neko-day1-systray-media">
                         <div class="neko-day1-systray-location-copy">
-                            <h2 id="neko-day1-systray-intro-title">${platformEscape({ key: 'tutorial.systray.location.title', fallback: '📍 托盘图标位置', macFallback: '📍 菜单栏图标位置' })}</h2>
                             <p>${platformEscape({ key: 'tutorial.systray.location.desc', fallback: 'N.E.K.O 的图标会出现在屏幕右下角的系统托盘里，点击一下就能找到它。', macFallback: 'N.E.K.O 的图标位于屏幕顶部的 macOS 菜单栏。' })}</p>
                             <p class="neko-day1-systray-note">${platformEscape({ key: 'tutorial.systray.location.note', fallback: '如果看不到，可以先展开托盘的小箭头，查看全部图标。', macFallback: '在顶部菜单栏找到图中的 N.E.K.O 图标。' })}</p>
                         </div>
@@ -1802,7 +1833,7 @@ class UniversalTutorialManager {
                     </div>
                     <div class="neko-day1-systray-content">
                         <section class="neko-day1-systray-menu" aria-labelledby="neko-day1-systray-menu-title">
-                            <h3 id="neko-day1-systray-menu-title">${platformEscape({ key: 'tutorial.systray.menu.title', fallback: '📋 托盘菜单', macFallback: '📋 菜单栏菜单' })}</h3>
+                            <h3 id="neko-day1-systray-menu-title">${platformEscape({ key: 'tutorial.systray.menu.title', fallback: '托盘菜单', macFallback: '菜单栏菜单' })}</h3>
                             <p>${platformEscape({ key: 'tutorial.systray.menu.desc', fallback: '右键点击系统托盘（见上一步提示）中的 N.E.K.O 图标即可打开菜单。以下是一些常用功能：', macFallback: '点击菜单栏中的 N.E.K.O 图标即可打开菜单。以下是一些常用功能：' })}</p>
                             <div class="neko-day1-systray-menu-panel">
                                 <div class="neko-day1-systray-menu-item">
@@ -1826,11 +1857,12 @@ class UniversalTutorialManager {
                     </div>
                 </div>
                 <div class="neko-day1-systray-actions">
-                    <button class="neko-day1-systray-primary" type="button">${this.safeEscapeHtml(t('common.confirm', '确认'))}</button>
+                    <button class="neko-day1-systray-primary nk-btn nk-btn--primary" type="button"><span>${this.safeEscapeHtml(t('common.confirm', '确认'))}</span></button>
                 </div>
             </div>
         `;
 
+        if (window.NekoIcons && typeof window.NekoIcons.hydrate === 'function') window.NekoIcons.hydrate(overlay);
         const close = () => this.closeDay1SystrayIntroModal();
         overlay.addEventListener('click', (event) => {
             if (event.target === overlay) {
@@ -1853,6 +1885,53 @@ class UniversalTutorialManager {
         }
     }
 
+    static getAvatarHost() {
+        return window.AvatarRuntimeHost || null;
+    }
+
+    static getAvatarAdapter(kind) {
+        const host = UniversalTutorialManager.getAvatarHost();
+        if (!host || typeof host.getAdapter !== 'function') return null;
+        return host.getAdapter(kind) || null;
+    }
+
+    static getAvatarManager(kind) {
+        const normalized = String(kind || '').trim().toLowerCase();
+        const adapter = UniversalTutorialManager.getAvatarAdapter(normalized);
+        if (adapter && typeof adapter.getManager === 'function') {
+            const manager = adapter.getManager();
+            if (manager) return manager;
+        }
+        const legacyKeys = {
+            live2d: 'live2dManager',
+            vrm: 'vrmManager',
+            mmd: 'mmdManager',
+            pngtuber: 'pngtuberManager'
+        };
+        const legacyKey = legacyKeys[normalized];
+        return legacyKey ? (window[legacyKey] || null) : null;
+    }
+
+    static forEachAvatarManager(callback) {
+        if (typeof callback !== 'function') return;
+        const kinds = ['live2d', 'vrm', 'mmd', 'pngtuber'];
+        const seen = new Set();
+        const host = UniversalTutorialManager.getAvatarHost();
+        if (host && typeof host.forEachAdapter === 'function') {
+            host.forEachAdapter((adapter, mgr) => {
+                const kind = String((adapter && adapter.kind) || '').trim().toLowerCase();
+                if (!kind) return;
+                seen.add(kind);
+                const resolved = mgr || (adapter && typeof adapter.getManager === 'function' ? adapter.getManager() : null);
+                callback(kind, resolved || null, adapter || null);
+            });
+        }
+        kinds.forEach((kind) => {
+            if (seen.has(kind)) return;
+            callback(kind, UniversalTutorialManager.getAvatarManager(kind), UniversalTutorialManager.getAvatarAdapter(kind));
+        });
+    }
+
     /**
      * 检测当前激活的模型类型前缀（live2d / vrm / mmd）
      * 浮动按钮等 UI 元素的 ID 以此前缀命名，如 vrm-floating-buttons、mmd-btn-mic。
@@ -1864,17 +1943,24 @@ class UniversalTutorialManager {
         if (document.getElementById('pngtuber-floating-buttons')) return 'pngtuber';
         if (document.getElementById('live2d-floating-buttons')) return 'live2d';
 
-        // 2. 回退到配置
+        // 2. 回退到配置与 AvatarRuntimeHost
         const cfg = window.lanlan_config && window.lanlan_config.model_type;
         if (cfg === 'vrm') return 'vrm';
         if (cfg === 'mmd') return 'mmd';
         if (cfg === 'pngtuber') return 'pngtuber';
         if (cfg === 'live3d') {
-            if (window.mmdManager && window.mmdManager.currentModel) return 'mmd';
-            if (window.vrmManager && window.vrmManager.currentModel) return 'vrm';
+            const host = UniversalTutorialManager.getAvatarHost();
+            const hostKind = host && typeof host.getActiveKind === 'function' ? host.getActiveKind() : null;
+            if (hostKind === 'mmd' || hostKind === 'vrm') return hostKind;
+            const mmdManager = UniversalTutorialManager.getAvatarManager('mmd');
+            if (mmdManager && mmdManager.currentModel) return 'mmd';
+            const vrmManager = UniversalTutorialManager.getAvatarManager('vrm');
+            if (vrmManager && vrmManager.currentModel) return 'vrm';
         }
 
-        return 'live2d';
+        const host = UniversalTutorialManager.getAvatarHost();
+        const activeKind = host && typeof host.getActiveKind === 'function' ? host.getActiveKind() : null;
+        return activeKind || 'live2d';
     }
 
     tutorialNonEmptyString(value) {
@@ -2028,8 +2114,8 @@ class UniversalTutorialManager {
         return this.tutorialNonEmptyString(data && data.lanlan_name);
     }
 
-    async saveTutorialModelPayload(lanlanName, payload) {
-        const response = await fetch(`/api/characters/catgirl/l2d/${encodeURIComponent(lanlanName)}`, {
+    async saveTutorialModelPayload(characterName, payload) {
+        const response = await fetch(`/api/characters/catgirl/l2d/${encodeURIComponent(characterName)}`, {
             method: 'PUT',
             credentials: 'same-origin',
             headers: {
@@ -2061,7 +2147,7 @@ class UniversalTutorialManager {
         };
     }
 
-    syncTutorialLanlanModelMode(payload) {
+    syncTutorialCharacterModelMode(payload) {
         if (!window.lanlan_config || !payload) {
             return;
         }
@@ -2077,19 +2163,23 @@ class UniversalTutorialManager {
         const deferRevealPrepared = options && options.deferRevealPrepared === true;
         const tempConfig = this.buildTutorialTemporaryModelConfig(payload);
         const modelPath = tempConfig.model_path;
-        this.syncTutorialLanlanModelMode({
+        window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
+        window.__nekoTemporaryAvatarOverrideActive = true;
+        this.syncTutorialCharacterModelMode({
             model_type: 'live2d'
         });
 
-        if (!window.live2dManager && typeof window.Live2DManager === 'function') {
-            window.live2dManager = new window.Live2DManager();
+        let live2dManager = UniversalTutorialManager.getAvatarManager('live2d');
+        if (!live2dManager && typeof window.Live2DManager === 'function') {
+            live2dManager = new window.Live2DManager();
+            window.live2dManager = live2dManager;
         }
-        if (!window.live2dManager) {
+        if (!live2dManager) {
             throw new Error('Live2DManager unavailable');
         }
 
-        if (!window.live2dManager.pixi_app || !window.live2dManager.pixi_app.renderer) {
-            await window.live2dManager.initPIXI('live2d-canvas', 'live2d-container');
+        if (!live2dManager.pixi_app || !live2dManager.pixi_app.renderer) {
+            await live2dManager.initPIXI('live2d-canvas', 'live2d-container');
         }
 
         const vrmContainer = document.getElementById('vrm-container');
@@ -2102,12 +2192,14 @@ class UniversalTutorialManager {
             mmdContainer.style.display = 'none';
             mmdContainer.classList.add('hidden');
         }
-        if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
-            window.vrmManager.pauseRendering();
-        }
-        if (window.mmdManager && typeof window.mmdManager.pauseRendering === 'function') {
-            window.mmdManager.pauseRendering();
-        }
+        UniversalTutorialManager.forEachAvatarManager((kind, manager, adapter) => {
+            if (kind !== 'vrm' && kind !== 'mmd') return;
+            if (adapter && typeof adapter.pauseRendering === 'function') {
+                adapter.pauseRendering();
+            } else if (manager && typeof manager.pauseRendering === 'function') {
+                manager.pauseRendering();
+            }
+        });
 
         const live2dContainer = document.getElementById('live2d-container');
         if (live2dContainer) {
@@ -2129,13 +2221,13 @@ class UniversalTutorialManager {
             live2dCanvas.style.pointerEvents = 'auto';
         }
 
-        await window.live2dManager.loadModel(modelPath, {
+        await live2dManager.loadModel(modelPath, {
             isMobile: window.innerWidth <= 768,
             suppressInitialIdle: true,
             suppressPersistentExpressions: true
         });
-        const loadedModel = this.getTutorialLive2dCurrentModel(window.live2dManager);
-        if (!loadedModel || !this.hasTutorialYuiLive2dRenderableModel(window.live2dManager)) {
+        const loadedModel = this.getTutorialLive2dCurrentModel(live2dManager);
+        if (!loadedModel || !this.hasTutorialYuiLive2dRenderableModel(live2dManager)) {
             throw new Error('tutorial_yui_live2d_model_missing_after_load');
         }
         await this.applyTutorialLive2dViewportPlacement();
@@ -2146,8 +2238,11 @@ class UniversalTutorialManager {
         if (!deferRevealPrepared && typeof window.showLive2d === 'function') {
             window.showLive2d();
         }
-        if (window.live2dManager && typeof window.live2dManager.resumeRendering === 'function') {
-            window.live2dManager.resumeRendering();
+        const live2dAdapter = UniversalTutorialManager.getAvatarAdapter('live2d');
+        if (live2dAdapter && typeof live2dAdapter.resumeRendering === 'function') {
+            live2dAdapter.resumeRendering();
+        } else if (typeof live2dManager.resumeRendering === 'function') {
+            live2dManager.resumeRendering();
         }
         this.ensureTutorialLive2dRenderActive('load-temporary-tutorial-model', {
             deferRevealPrepared
@@ -2155,7 +2250,7 @@ class UniversalTutorialManager {
     }
 
     isTutorialYuiLive2dActive() {
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         if (!manager) {
             return false;
         }
@@ -2268,7 +2363,7 @@ class UniversalTutorialManager {
     }
 
     isLive2dModelLoadBusy() {
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         if (!manager) {
             return false;
         }
@@ -2279,7 +2374,7 @@ class UniversalTutorialManager {
     }
 
     isTutorialYuiLive2dVisualReady() {
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         if (!this.isTutorialYuiLive2dActive() || !this.hasTutorialYuiLive2dRenderableModel(manager)) {
             return false;
         }
@@ -2370,7 +2465,7 @@ class UniversalTutorialManager {
         return true;
     }
 
-    async reloadTutorialModel(lanlanName, payload, options = {}) {
+    async reloadTutorialModel(characterName, payload, options = {}) {
         const useTemporaryConfig = options && options.temporary === true;
         const deferRevealPrepared = options && options.deferRevealPrepared === true;
         if (typeof window.handleModelReload === 'function') {
@@ -2386,9 +2481,20 @@ class UniversalTutorialManager {
             }
             try {
                 await this.waitForLive2dModelLoadIdleOrThrow('before-handle-model-reload');
-                await window.handleModelReload(lanlanName, reloadOptions);
+                const reloadResult = await window.handleModelReload(characterName, reloadOptions);
+                if (reloadResult === false) {
+                    if (useTemporaryConfig) {
+                        const supersededErr = new Error('tutorial_temporary_model_reload_superseded');
+                        supersededErr.code = 'tutorial_reload_superseded';
+                        throw supersededErr;
+                    }
+                    return false;
+                }
             } catch (error) {
                 if (!useTemporaryConfig) {
+                    throw error;
+                }
+                if (error && error.code === 'tutorial_reload_superseded') {
                     throw error;
                 }
                 console.warn('[Tutorial] 临时模型热切换失败，改用直接 Live2D 加载:', error);
@@ -2409,7 +2515,7 @@ class UniversalTutorialManager {
             });
             return;
         }
-        this.syncTutorialLanlanModelMode(payload);
+        this.syncTutorialCharacterModelMode(payload);
         if (typeof window.showCurrentModel === 'function') {
             await window.showCurrentModel();
         }
@@ -2533,7 +2639,32 @@ class UniversalTutorialManager {
                 element.style.removeProperty('transition');
             }
             element.style.removeProperty('visibility');
-            element.style.removeProperty('pointer-events');
+            if (id === 'live2d-floating-buttons') {
+                const wasGuideForcedHidden = !!(element.dataset && element.dataset.yuiGuideForcedHidden === 'true');
+                if (wasGuideForcedHidden) {
+                    delete element.dataset.yuiGuideForcedHidden;
+                }
+                if (window.NekoPointerGate && typeof window.NekoPointerGate.unblockElement === 'function') {
+                    window.NekoPointerGate.unblockElement(element, 'yui-guide-preparing', { clearLegacyInlineNone: true });
+                } else if (wasGuideForcedHidden && typeof element.removeAttribute === 'function') {
+                    element.removeAttribute('data-neko-pe-blocked');
+                }
+                if (typeof element.style.getPropertyValue === 'function') {
+                    const inlinePointerEvents = String(element.style.getPropertyValue('pointer-events') || '').trim().toLowerCase();
+                    if (inlinePointerEvents === 'none') {
+                        element.style.removeProperty('pointer-events');
+                    } else if (
+                        inlinePointerEvents === 'auto'
+                        && typeof element.style.getPropertyPriority === 'function'
+                        && element.style.getPropertyPriority('pointer-events') === 'important'
+                        && typeof element.style.setProperty === 'function'
+                    ) {
+                        element.style.setProperty('pointer-events', 'auto', '');
+                    }
+                }
+            } else {
+                element.style.removeProperty('pointer-events');
+            }
         });
     }
 
@@ -2587,7 +2718,7 @@ class UniversalTutorialManager {
                 live2dCanvas.style.removeProperty('pointer-events');
             } else {
                 live2dCanvas.style.setProperty('opacity', '1', 'important');
-                live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');
+                live2dCanvas.style.setProperty('pointer-events', 'auto');
             }
         }
     }
@@ -2604,7 +2735,7 @@ class UniversalTutorialManager {
         const activationToken = scheduleDelayed
             ? ++this._tutorialLive2dRenderActivationToken
             : this._tutorialLive2dRenderActivationToken;
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         const app = manager && manager.pixi_app;
         const ticker = app && app.ticker;
         const model = manager && (typeof manager.getCurrentModel === 'function'
@@ -2735,7 +2866,7 @@ class UniversalTutorialManager {
     }
 
     async applyTutorialLive2dViewportPlacement() {
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         if (!this.hasTutorialYuiLive2dRenderableModel(manager)) {
             return false;
         }
@@ -2899,7 +3030,7 @@ class UniversalTutorialManager {
         if (!controller || typeof controller.restoreOverride !== 'function') {
             return Promise.resolve();
         }
-        return controller.restoreOverride();
+        return Promise.resolve(controller.restoreOverride());
     }
 
     isCurrentRuntimeModelLive2d() {
@@ -2976,7 +3107,7 @@ class UniversalTutorialManager {
     }
 
     async clearTutorialYuiLive2dRuntimeResidue(reason = '') {
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         if (!manager || !this.isTutorialYuiLive2dActive() || this.isCurrentRuntimeModelLive2d()) {
             return false;
         }
@@ -3040,14 +3171,28 @@ class UniversalTutorialManager {
             const element = document.getElementById(elementId);
             return element ? element.style.pointerEvents : '';
         };
+        const readKindLocked = (kind) => {
+            const adapter = UniversalTutorialManager.getAvatarAdapter(kind);
+            if (adapter && typeof adapter.isLocked === 'function') {
+                return !!adapter.isLocked();
+            }
+            const manager = UniversalTutorialManager.getAvatarManager(kind);
+            return readLocked(manager, manager && manager.interaction);
+        };
+        let anyManagerGoodbye = false;
+        UniversalTutorialManager.forEachAvatarManager((_kind, manager) => {
+            if (manager && manager._goodbyeClicked) {
+                anyManagerGoodbye = true;
+            }
+        });
         const startupDefaultCatPending = !!(
             autoGoodbyeState && autoGoodbyeState.startupDefaultCatRequested === true
         );
         this._avatarFloatingModelLockSnapshot = {
-            live2d: readLocked(window.live2dManager),
-            vrm: readLocked(window.vrmManager, window.vrmManager && window.vrmManager.interaction),
-            mmd: readLocked(window.mmdManager, window.mmdManager && window.mmdManager.interaction),
-            pngtuber: readLocked(window.pngtuberManager),
+            live2d: readKindLocked('live2d'),
+            vrm: readKindLocked('vrm'),
+            mmd: readKindLocked('mmd'),
+            pngtuber: readKindLocked('pngtuber'),
             pointerEvents: {
                 live2dCanvas: readPointerEvents('live2d-canvas'),
                 live2dContainer: readPointerEvents('live2d-container'),
@@ -3060,9 +3205,7 @@ class UniversalTutorialManager {
             },
             // 猫咪/告别态是业务形态，不能只靠 pointer-events 快照推断；模型重载会清掉 manager 标志。
             goodbyeActive: !!(
-                (window.live2dManager && window.live2dManager._goodbyeClicked)
-                || (window.vrmManager && window.vrmManager._goodbyeClicked)
-                || (window.mmdManager && window.mmdManager._goodbyeClicked)
+                anyManagerGoodbye
                 // 冷启动直进教程时 manager 标志可能尚未建立，auto-goodbye 的视觉层级仍是可靠业务状态。
                 || (autoGoodbyeState && autoGoodbyeState.visualTier && autoGoodbyeState.visualTier !== 'none')
                 // PC 冷启动直进教程会跳过用户模型；此时“默认猫咪”只有待执行请求，还没有可见猫咪态。
@@ -3112,41 +3255,33 @@ class UniversalTutorialManager {
             // 不能提前把 pointer-events:none 套到仍在退场的教程模型上。
             return;
         }
-        try {
-            if (window.live2dManager && typeof window.live2dManager.setLocked === 'function') {
-                window.live2dManager.setLocked(!!snapshot.live2d, { updateFloatingButtons: false });
+        const restoreKindLock = (kind, locked, label) => {
+            try {
+                const adapter = UniversalTutorialManager.getAvatarAdapter(kind);
+                const manager = UniversalTutorialManager.getAvatarManager(kind);
+                if (kind === 'live2d' || kind === 'pngtuber') {
+                    if (manager && typeof manager.setLocked === 'function') {
+                        manager.setLocked(!!locked, { updateFloatingButtons: false });
+                    } else if (adapter && typeof adapter.setLocked === 'function') {
+                        adapter.setLocked(!!locked, { updateFloatingButtons: false });
+                    }
+                    return;
+                }
+                if (adapter && typeof adapter.setLocked === 'function') {
+                    adapter.setLocked(!!locked);
+                } else if (manager && manager.core && typeof manager.core.setLocked === 'function') {
+                    manager.core.setLocked(!!locked);
+                } else if (manager && manager.interaction && typeof manager.interaction.setLocked === 'function') {
+                    manager.interaction.setLocked(!!locked);
+                }
+            } catch (error) {
+                console.warn(`[Tutorial] 恢复 ${label} 模型交互锁失败:`, error);
             }
-        } catch (error) {
-            console.warn('[Tutorial] 恢复 Live2D 模型交互锁失败:', error);
-        }
-
-        try {
-            if (window.vrmManager && window.vrmManager.core && typeof window.vrmManager.core.setLocked === 'function') {
-                window.vrmManager.core.setLocked(!!snapshot.vrm);
-            } else if (window.vrmManager && window.vrmManager.interaction && typeof window.vrmManager.interaction.setLocked === 'function') {
-                window.vrmManager.interaction.setLocked(!!snapshot.vrm);
-            }
-        } catch (error) {
-            console.warn('[Tutorial] 恢复 VRM 模型交互锁失败:', error);
-        }
-
-        try {
-            if (window.mmdManager && window.mmdManager.core && typeof window.mmdManager.core.setLocked === 'function') {
-                window.mmdManager.core.setLocked(!!snapshot.mmd);
-            } else if (window.mmdManager && window.mmdManager.interaction && typeof window.mmdManager.interaction.setLocked === 'function') {
-                window.mmdManager.interaction.setLocked(!!snapshot.mmd);
-            }
-        } catch (error) {
-            console.warn('[Tutorial] 恢复 MMD 模型交互锁失败:', error);
-        }
-
-        try {
-            if (window.pngtuberManager && typeof window.pngtuberManager.setLocked === 'function') {
-                window.pngtuberManager.setLocked(!!snapshot.pngtuber, { updateFloatingButtons: false });
-            }
-        } catch (error) {
-            console.warn('[Tutorial] 恢复 PNGTuber 模型交互锁失败:', error);
-        }
+        };
+        restoreKindLock('live2d', snapshot.live2d, 'Live2D');
+        restoreKindLock('vrm', snapshot.vrm, 'VRM');
+        restoreKindLock('mmd', snapshot.mmd, 'MMD');
+        restoreKindLock('pngtuber', snapshot.pngtuber, 'PNGTuber');
 
         const activePrefix = this.getActiveAvatarFloatingModelPrefix();
         const activeLocked = snapshot[activePrefix] === true;
@@ -3523,6 +3658,8 @@ class UniversalTutorialManager {
         const ownsStartup = () => this._avatarFloatingGuideStartupToken === startupToken;
         this._isDestroyed = false;
         this._tutorialEndHandled = false;
+        this._tutorialLifecyclesCleared = false;
+        this._yuiGuideLifecycleRunId = null;
         this.lifecycleStateStore.resetEndReason();
         this.currentTutorialStartSource = source;
         this.pendingTutorialStartSource = null;

@@ -86,7 +86,7 @@ from utils.llm_client.messages import LLMStreamChunk
 
 
 def test_anthropic_provider_registers_body_cache_control() -> None:
-    kw = get_cache_kwargs("https://api.anthropic.com/v1")
+    kw = get_cache_kwargs("claude")
     assert kw["enable_cache_control"] is True
 
 
@@ -941,6 +941,7 @@ async def test_model_switch_precompacts_with_previous_larger_window_model(tmp_pa
             self._compacting: dict[str, asyncio.Task[Any]] = {}
             self._idle_over: dict[str, asyncio.Task[Any]] = {}
             self._usage_locks: dict[str, asyncio.Lock] = {}
+            self._usage_lock_refs: dict[str, int] = {}
             self._context_written: dict[str, int] = {}
             self._context_said = 0
             self._ledger = _FakeLedger()
@@ -1553,6 +1554,7 @@ async def test_model_switch_precompact_bounded_teardown_and_cancellation(
             self._compacting: dict[str, asyncio.Task[Any]] = {}
             self._idle_over: dict[str, asyncio.Task[Any]] = {}
             self._usage_locks: dict[str, asyncio.Lock] = {}
+            self._usage_lock_refs: dict[str, int] = {}
             self._context_written: dict[str, int] = {}
             self._context_said = 0
             self._ledger = SimpleNamespace(end_compacting=lambda *_a, **_kw: asyncio.sleep(0))

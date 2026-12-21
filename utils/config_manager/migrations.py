@@ -211,7 +211,7 @@ def _copy_with_heartbeat(beat):
 
 
 def _force_rmtree(path):
-    """Remove a tree even when Windows made part of it read-only.
+    """Remove a staging tree even when a packaged seed was read-only.
 
     ``copy2`` preserves a seed's mode, so a staged tree can hold
     read-only files -- and Windows refuses to unlink those, which
@@ -226,6 +226,24 @@ def _force_rmtree(path):
     """
     def _clear_read_only(_func, target, _exc):
         try:
+            if os.name == "posix":
+                # Removing an entry needs access to its parent. Never chmod
+                # the leaf (it may be a link) or the staging root's parent.
+                if _func not in (os.unlink, os.remove, os.rmdir):
+                    return
+                root = os.path.abspath(path)
+                parent = os.path.dirname(os.path.abspath(target))
+                if os.path.commonpath((root, parent)) != root:
+                    return
+                # Some systems lack chmod(follow_symlinks=False). Pin the
+                # directory for both the permission change and the retry.
+                fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | stat.S_IRWXU)
+                    _func(os.path.basename(target), dir_fd=fd)
+                finally:
+                    os.close(fd)
+                return
             # ADD the write bit; do not replace the mode with it. Setting
             # S_IWRITE alone is 0o200, which on POSIX takes read and execute
             # off a directory and leaves it untraversable -- so the retry
@@ -241,7 +259,7 @@ def _force_rmtree(path):
                 # Traversal, which is what an unwritable parent was blocking.
                 os.chmod(target, os.stat(target).st_mode | stat.S_IEXEC)
             _func(target)
-        except OSError:
+        except (OSError, NotImplementedError):
             # The caller checks whether the tree actually went; a
             # cleanup that raises would replace the real failure.
             pass
@@ -781,6 +799,74 @@ def _fsync_tree(root, beat=None):
         _fsync_directory(directory)
 
 
+def _fresh_launcher_state(manager) -> bool:
+    """Phase 0 may already have seeded an empty local storage layout."""
+    state = json.loads(manager.root_state_path.read_bytes())
+    initial = manager.build_default_root_state()
+    initial["last_migration_result"] = "no_legacy_root_found"
+    if any(state.get(k) != v for k, v in initial.items()):
+        return False
+    markers = manager.character_tombstones_state_path
+    bootstrap_files = {manager.root_state_path, manager.cloudsave_local_state_path, markers,
+                       manager.local_state_dir / "cloud_apply.lock"}
+    if any(entry not in bootstrap_files for entry in manager.local_state_dir.iterdir()):
+        return False
+    if json.loads(markers.read_bytes()) != manager.build_default_character_tombstones_state():
+        return False
+    manifest = json.loads(manager.cloudsave_manifest_path.read_bytes())
+    if (manifest.get("files") != {} or manifest.get("sequence_number") != 0
+            or manifest.get("exported_at_utc") != "" or manifest.get("fingerprint") != ""
+            or manifest.get("snapshot_kind") != ""):
+        return False
+    return not any(
+        entry != manager.cloudsave_manifest_path and not entry.is_dir()
+        for entry in manager.cloudsave_dir.rglob("*")
+    )
+
+
+def _first_work_profile(manager) -> bool:
+    """Only a fresh local template install can choose an initial work setting."""
+    from config.session_settings import role_runtime_enabled
+
+    if not role_runtime_enabled() or os.getenv("NEKO_HOBBIES", "1") != "1":
+        return False
+    try:
+        root = manager.app_docs_dir
+        if (manager.config_dir != root / "config" or any(manager.config_dir.iterdir())
+                or root != manager.anchor_root or root != manager.committed_selected_root
+                or manager.recovery_committed_root_unavailable or manager._readable_docs_dir is not None):
+            return False
+        if any((manager.project_config_dir / name).exists() for name in CONFIG_FILES):
+            return False
+        if manager.project_memory_dir.exists() and any(
+            entry.name != ".gitkeep" for entry in manager.project_memory_dir.iterdir()
+        ):
+            return False
+        if any(path.exists() and any(path.iterdir()) for path in manager.get_legacy_app_root_candidates()):
+            return False
+
+        bootstrapped = manager.root_state_path.exists()
+        if bootstrapped and not _fresh_launcher_state(manager):
+            return False
+        for entry in root.iterdir():
+            if entry.name == "logs" or (entry.name in {"state", "cloudsave"} and bootstrapped):
+                continue
+            if not entry.is_dir() or any(entry.iterdir()):
+                return False
+        return True
+    except (AttributeError, OSError, ValueError, TypeError):
+        return False
+
+
+def _seed_first_work(directory: Path) -> None:
+    """Record a local installation default without inventing user preferences."""
+    from utils.conversation_settings_constants import FIRST_WORK_MARKER
+
+    # Empty by design. Exclusive creation is the entire operation, including
+    # on filesystems without hard links. Never write to the preferences file.
+    (directory / FIRST_WORK_MARKER).touch(exist_ok=False)
+
+
 class MigrationsMixin:
     """One-shot startup migrations into the runtime root."""
 
@@ -887,6 +973,8 @@ class MigrationsMixin:
         self._log(f"[ConfigManager] Project config directory: {self.project_config_dir}")
         self._log(f"[ConfigManager] User config directory: {self.config_dir}")
         
+        fresh = _first_work_profile(self)
+        created_default = False
         # Migrate each configuration file.
         for filename in CONFIG_FILES:
             docs_config_path = self.config_dir / filename
@@ -903,12 +991,21 @@ class MigrationsMixin:
                 if lang_source:
                     try:
                         shutil.copy2(lang_source, docs_config_path)
+                        created_default = fresh
                         self._log(f"[ConfigManager] ✓ Migrated localized config: {lang_source.name} -> {docs_config_path}")
                         continue
                     except Exception as e:
                         self._log(f"Warning: Failed to migrate localized {lang_source.name}: {e}")
                         # Continue default copy behavior.
             
+            if filename == "user_preferences.json" and created_default and not project_config_path.exists():
+                try:
+                    _seed_first_work(self.config_dir)
+                except OSError:
+                    # An uncertain first boot stays off. Do not retry on a later boot.
+                    pass
+                continue
+
             # Copy files present in project config.
             if project_config_path.exists():
                 try:
@@ -1633,7 +1730,24 @@ class MigrationsMixin:
         This method should be called after ``migrate_config_files`` /
         ``migrate_memory_files``, when ``characters.json`` is in place. Any failure is
         only logged, never raised — startup must not be blocked.
+
+        Only the user's own data root may take the memory over: the originals are
+        deleted, and those of a user who keeps the data in Documents are live.
         """  # noqa: DOCSTRING_CJK
+        try:
+            if not self._runs_on_the_users_root():
+                self._log(
+                    "[ConfigManager] migrate_legacy_documents_memory: "
+                    "当前数据目录不是本机 N.E.K.O 使用的那个，跳过本次软迁移"
+                )
+                return
+        except Exception as exc:
+            self._log(
+                f"[ConfigManager] migrate_legacy_documents_memory: "
+                f"无法确认当前数据目录的归属，跳过本次软迁移: {type(exc).__name__}"
+            )
+            return
+
         try:
             # get_legacy_app_root_candidates already excludes current app_docs_dir and deduplicates.
             legacy_roots = list(self.get_legacy_app_root_candidates() or [])

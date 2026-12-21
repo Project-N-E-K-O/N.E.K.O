@@ -18,6 +18,10 @@ Manages config file storage locations and migration. Formerly the monolithic
 ``utils/config_manager.py`` (5.3k lines); now split by domain:
 
 - ``_shared``: package logger, ``LocalStateDirectoryError``, ``_as_bool``
+- ``tier_resolver``: read-only slot descriptors and model routing for one snapshot
+- ``mutation_service``: unified ``ConfigMutationService`` for atomic JSON
+  writes, lock ordering, write-fence checks, cache invalidation, and
+  cancellation-safe ``save_*`` / ``asave_*`` async duals
 - ``reserved_schema``: pure ``_reserved`` field helpers (get/set/delete,
   validate, migrate, flatten)
 - ``persona_payload``: persona synthesis + YUI/live2d legacy helpers
@@ -75,7 +79,7 @@ from config import (  # noqa: F401
     GEOIP_FORCE_NON_MAINLAND,
     RESERVED_FIELD_SCHEMA,
 )
-from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt  # noqa: F401
+from config.prompts.prompts_chara import get_character_prompt, is_default_prompt  # noqa: F401
 from utils.api_config_loader import (  # noqa: F401
     get_core_api_profiles,
     get_assist_api_profiles,
@@ -136,11 +140,20 @@ from .persona_payload import (  # noqa: F401
     _unique_ai_context_field_name,
     ai_context_field_fingerprints,
     ensure_default_yui_voice_for_free_api,
+    is_default_free_voice_id,
     strip_generated_persona_selection_prompt,
 )
 from .characters import CharactersMixin
 from .core_config import CoreConfigMixin
 from .migrations import MigrationsMixin
+from .mutation_service import (  # noqa: F401
+    ConfigMutationService,
+    RetryMutationOutcome,
+    create_fork_safe_lock,
+    create_fork_safe_rlock,
+    get_mutation_service,
+    run_async_mutation,
+)
 from .quota import QuotaMixin, extract_billable_tokens  # noqa: F401
 from .storage_roots import StorageRootsMixin, reset_announced_app_data_dirs
 from .voice_storage import VoiceStorageMixin
@@ -374,22 +387,22 @@ def get_runtime_config_path(filename):
 
 
 def _manager_matches_storage_env(manager) -> bool:
-    """Whether ``manager`` still matches ``NEKO_STORAGE_SELECTED_ROOT`` / ``NEKO_STORAGE_ANCHOR_ROOT``.
+    """Whether the manager still matches the active storage roots in the environment.
 
     When set, the selected root must equal ``app_docs_dir`` and the anchor root must
-    equal ``anchor_root`` (StorageRootsMixin.__init__ takes both verbatim after
-    normalization; without a selected root the anchor's storage policy decides
-    ``app_docs_dir``, so an anchor change alone can move the runtime root).
+    equal ``anchor_root``. A child layout can carry a runtime anchor distinct
+    from the anchor where its policy is read.
     Paths are compared after normalization, so re-exporting the same roots in
     canonical form (as the plugin host does) does not count as a change.
     """
+    from utils.storage_layout import NEKO_STORAGE_SELECTED_ROOT_ENV, get_runtime_anchor_override
     from utils.storage_policy import paths_equal
 
-    for env_name, attr_name in (
-        ("NEKO_STORAGE_SELECTED_ROOT", "app_docs_dir"),
-        ("NEKO_STORAGE_ANCHOR_ROOT", "anchor_root"),
+    selected_root = os.environ.get(NEKO_STORAGE_SELECTED_ROOT_ENV, "").strip()
+    for env_value, attr_name in (
+        (selected_root, "app_docs_dir"),
+        (get_runtime_anchor_override(), "anchor_root"),
     ):
-        env_value = os.environ.get(env_name, "").strip()
         if not env_value:
             continue
         manager_value = getattr(manager, attr_name, None)
@@ -514,6 +527,13 @@ def save_json_config(filename, data):
     """Save JSON config"""
     return get_config_manager().save_json_config(filename, data)
 
+
+async def asave_json_config(filename, data):
+    """Save JSON config off the event loop (async dual of ``save_json_config``)."""
+    manager = await asyncio.to_thread(get_config_manager)
+    return await manager.asave_json_config(filename, data)
+
+
 def update_json_config(filename, mutator):
     """Locked read-modify-write of a JSON config (sync / startup paths)."""
     return get_config_manager().update_json_config(filename, mutator)
@@ -521,7 +541,8 @@ def update_json_config(filename, mutator):
 
 async def aupdate_json_config(filename, mutator):
     """Locked read-modify-write of a JSON config (async paths; never blocks the loop)."""
-    return await get_config_manager().aupdate_json_config(filename, mutator)
+    manager = await asyncio.to_thread(get_config_manager)
+    return await manager.aupdate_json_config(filename, mutator)
 
 # Workshop-configuration convenience functions
 def load_workshop_config():
@@ -531,6 +552,12 @@ def load_workshop_config():
 def save_workshop_config(config_data):
     """Save workshop config"""
     return get_config_manager().save_workshop_config(config_data)
+
+
+async def asave_workshop_config(config_data):
+    """Save workshop config off the event loop (async dual of ``save_workshop_config``)."""
+    manager = await asyncio.to_thread(get_config_manager)
+    return await manager.asave_workshop_config(config_data)
 
 def save_workshop_path(workshop_path):
     """Set the Steam Workshop root directory path (runtime)"""

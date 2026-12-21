@@ -46,15 +46,21 @@ def test_materialize_anthropic_config():
     assert resolved.protocol == "anthropic_messages"
 
 
-@pytest.mark.parametrize("endpoint", [
-    "https://api.anthropic.com/v1",
-    "https://api.kimi.com/coding",
+@pytest.mark.parametrize(("endpoint", "dialect"), [
+    ("https://api.anthropic.com/v1", "claude"),
+    ("https://api.kimi.com/coding", "kimi_code"),
+    ("https://gateway.example.test/v1", "anthropic"),
 ])
-def test_materialize_detects_anthropic_endpoints_by_url_like_the_main_app(endpoint, monkeypatch):
+def test_materialize_detects_anthropic_dialects_like_the_main_app(endpoint, dialect, monkeypatch):
     # Not named base_url: that collides with pytest-base-url's session fixture.
     import utils.config_manager as config_manager
 
-    config = {"model": "m", "base_url": endpoint, "api_key": "k", "provider_type": "openai_compatible"}
+    # By the tier's request dialect (Claude, Kimi Code, the custom anthropic protocol), not the address.
+    assert materialize_host_slot(host_slot(), {
+        "model": "m", "base_url": endpoint, "api_key": "k", "provider_type": "openai_compatible",
+    }).protocol == "openai_chat"
+    config = {"model": "m", "base_url": endpoint, "api_key": "k", "provider_type": "openai_compatible",
+              "api_protocol": dialect}
     resolved = materialize_host_slot(host_slot(), config)
     assert resolved.protocol == "anthropic_messages"
 

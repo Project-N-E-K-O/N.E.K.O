@@ -51,7 +51,9 @@ from typing import Any, Callable, Iterable, Iterator
 
 from config import MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP
 from memory import cold_store
+from memory.archive_shards import LEGACY_ARCHIVE_RECEIPTS
 from memory.event_log import EVT_MEMORY_SNAPSHOT_RESTORED
+from utils.archive_layout import safe_to_export_flat_archive
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_bytes, atomic_write_json
@@ -62,6 +64,9 @@ from .imprint import _CORE_ENTITIES, _META_ENTITY, _read_json_safe
 logger = get_module_logger(__name__, "Memory")
 
 _SNAPSHOTS_DIRNAME = "browser_snapshots"
+# A snapshot being deleted is renamed to this prefix first, so a cleanup that
+# fails halfway never leaves a partial backup in the restorable list.
+_DELETING_SNAPSHOT_PREFIX = ".deleting-"
 _SNAPSHOT_FILES: tuple[str, ...] = (
     "persona.json",
     "reflections.json",
@@ -82,6 +87,10 @@ PRE_MERGE_REUSE_SECONDS = 600
 
 _VECTOR_KEYS: tuple[str, ...] = ("embedding", "embedding_text_sha256", "embedding_model_id")
 _LEGACY_VECTOR_KEYS: tuple[str, ...] = ("embedding_model", "embedding_text_hash")
+
+
+class SnapshotInUseError(RuntimeError):
+    """An unfinished restore still needs this snapshot."""
 
 
 # ── Vector stripping / fingerprints ──────────────────────────────────────
@@ -246,7 +255,7 @@ def _read_metas(root: Path) -> list[tuple[Path, dict]]:
     if not root.is_dir():
         return out
     for child in root.iterdir():
-        if not child.is_dir():
+        if child.name.startswith(_DELETING_SNAPSHOT_PREFIX) or not child.is_dir():
             continue
         meta = _read_json_safe(child / "meta.json", {})
         out.append((child, meta if isinstance(meta, dict) else {}))
@@ -284,23 +293,38 @@ def list_snapshots(
     character_name: str,
     *,
     memory_dir: Path | None = None,
+    include_pending_deletions: bool = False,
 ) -> list[dict[str, Any]]:
-    """Synchronously list available safety snapshots for a character (newest first)."""
+    """Synchronously list available safety snapshots for a character (newest first).
+
+    ``include_pending_deletions`` adds the snapshots whose deletion was cut
+    short, marked ``pending_delete``; they can only be deleted again.
+    """
     base = Path(memory_dir) if memory_dir is not None else Path(get_config_manager().memory_dir)
     root = _snapshots_root(base / character_name)
     if not root.is_dir():
         return []
     out: list[dict[str, Any]] = []
     for child in root.iterdir():
-        if not child.is_dir():
+        pending_delete = child.name.startswith(_DELETING_SNAPSHOT_PREFIX)
+        if (pending_delete and not include_pending_deletions) or not child.is_dir():
             continue
         meta = _read_json_safe(child / "meta.json", None)
-        if not isinstance(meta, dict):
+        if pending_delete:
+            # The metadata may already be gone; the directory name is enough.
+            meta = meta if isinstance(meta, dict) else {}
+            snap_id = child.name.removeprefix(_DELETING_SNAPSHOT_PREFIX)
+            if (root / snap_id).is_dir():
+                # Listed under its own name, and deleting that clears both.
+                continue
+        elif isinstance(meta, dict):
+            snap_id = str(meta.get("snapshot_id") or child.name)
+        else:
             continue
-        snap_id = str(meta.get("snapshot_id") or child.name)
         if not _SAFE_SNAPSHOT_ID_RE.match(snap_id):
             continue
         out.append({
+            **({"pending_delete": True} if pending_delete else {}),
             "snapshot_id": snap_id,
             "label": str(meta.get("label") or snap_id),
             "reason": str(meta.get("reason") or "manual"),
@@ -361,12 +385,22 @@ def create_snapshot_sync(
         if recent is not None:
             return recent
 
+    # Compression changes the source bytes. Resolve retirement before
+    # creating any output so an unreadable receipt cannot revive old rows
+    # or leave a partially written snapshot behind.
+    managed = []
+    for relpath in _collect_managed_relpaths(char_dir):
+        receipt = LEGACY_ARCHIVE_RECEIPTS.get(relpath)
+        if receipt and not safe_to_export_flat_archive(char_dir / relpath, (char_dir / receipt).parent):
+            continue
+        managed.append(relpath)
+
     snap_id = f"snap_{now.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     snap_dir = root / snap_id
     snap_dir.mkdir(parents=True, exist_ok=True)
 
     copied_files: list[str] = []
-    for relpath in _collect_managed_relpaths(char_dir):
+    for relpath in managed:
         src = char_dir / relpath
         if src.is_file():
             data = src.read_bytes()
@@ -394,11 +428,61 @@ def create_snapshot_sync(
     return meta
 
 
+# ── Delete ────────────────────────────────────────────────────────────────
+
+
+def _unfinished_restore_snapshot_ids(char_dir: Path, records: Iterable[dict]) -> set[str]:
+    """Snapshots the restores in ``records`` still need: the source and the pre-restore backup.
+
+    ``records`` is the part of the journal a replay would still run. A restore
+    recorded there as completed or cancelled needs neither.
+    """
+    settled = _restore_outcomes(char_dir, _COMPLETED_RESTORES_FILENAME) | _voided_restores(char_dir)
+    needed: set[str] = set()
+    for record in records:
+        payload = record.get("payload")
+        if record.get("type") != EVT_MEMORY_SNAPSHOT_RESTORED or not isinstance(payload, dict):
+            continue
+        pre_id = payload.get("pre_restore_snapshot_id")
+        if pre_id not in settled:
+            needed.update(item for item in (payload.get("snapshot_id"), pre_id) if isinstance(item, str))
+    return needed
+
+
+def _delete_snapshot_sync(character_name: str, snapshot_id: str, *, memory_dir: Path, event_log) -> bool:
+    """Delete one snapshot; False when there is nothing left to delete."""
+    char_dir = memory_dir.resolve() / character_name
+    root = _snapshots_root(char_dir)
+    snap_dir = _resolve_snapshot_dir(char_dir, snapshot_id)
+    deleting = root / (_DELETING_SNAPSHOT_PREFIX + snapshot_id)
+    # Never rename or remove anything through a link out of the snapshots folder.
+    if snap_dir != root / snapshot_id or deleting.resolve() != deleting:
+        raise ValueError("Invalid snapshot directory")
+
+    if snap_dir.is_dir():
+        # Only what lies past the sentinel can be replayed. Reading the
+        # sentinel first errs towards a longer tail if a write lands between.
+        sentinel = event_log.read_sentinel(character_name)
+        tail = event_log.read_since(character_name, sentinel)
+        if snapshot_id in _unfinished_restore_snapshot_ids(char_dir, tail):
+            raise SnapshotInUseError("snapshot_in_use")
+        if deleting.is_dir():
+            # A sync client can bring the directory back while an earlier
+            # cleanup is still pending.
+            shutil.rmtree(deleting)
+        snap_dir.rename(deleting)
+    elif not deleting.is_dir():
+        return False
+
+    shutil.rmtree(deleting)
+    return True
+
+
 # ── Restore ───────────────────────────────────────────────────────────────
 
 
 def _resolve_snapshot_dir(char_dir: Path, snapshot_id: str) -> Path:
-    if not _SAFE_SNAPSHOT_ID_RE.match(str(snapshot_id or "")):
+    if not _SAFE_SNAPSHOT_ID_RE.fullmatch(str(snapshot_id or "")):
         raise ValueError("Invalid snapshot_id")
     root = _snapshots_root(char_dir)
     snap_dir = (root / snapshot_id).resolve()
@@ -570,6 +654,14 @@ def _restore_snapshot_files_sync(
                 protect=(snapshot_id,),
             )
             current_managed = _collect_managed_relpaths(char_dir)
+            # An explicit restore of an old archive supersedes the matching
+            # migration receipt, even when the restored bytes are identical.
+            # Journal the deletion for rollback and replay. A snapshot is
+            # never allowed to supply a receipt of its own.
+            current_managed.extend(
+                receipt for source, receipt in LEGACY_ARCHIVE_RECEIPTS.items()
+                if source in recorded_files and (char_dir / receipt).is_file()
+            )
             orig_bytes = {rel: (char_dir / rel).read_bytes() for rel in current_managed}
             donors = _vector_donors(orig_bytes.values())
             target_bytes = {rel: _materialize(staged[rel], donors) for rel in recorded_files}
@@ -615,7 +707,7 @@ def _restore_snapshot_files_sync(
                 # write after this callback fails.
                 progress["swapped"] = True
             view["restored_files"] = restored
-            view["removed_files"] = removed
+            view["removed_files"] = [name for name in removed if name not in LEGACY_ARCHIVE_RECEIPTS.values()]
             _record_restore_outcome(char_dir, payload, _COMPLETED_RESTORES_FILENAME)
             _drop_thread_locked_caches(character_name, fact_store, directives_manager)
 
@@ -865,6 +957,13 @@ _RESTORE_INTERRUPTED = "interrupted"  # each file at target or pre, not all targ
 _RESTORE_CHANGED = "changed"        # some file at neither: changed after the restore
 
 
+def _retired_archive_receipts(target: dict) -> set[str]:
+    return {
+        receipt for source, receipt in LEGACY_ARCHIVE_RECEIPTS.items()
+        if target.get(source) is not None and receipt in target and target[receipt] is None
+    }
+
+
 def _restore_payload_parts(payload: dict) -> tuple[str, dict, dict] | None:
     snapshot_id = payload.get("snapshot_id")
     target = payload.get("target_files")
@@ -873,8 +972,11 @@ def _restore_payload_parts(payload: dict) -> tuple[str, dict, dict] | None:
         not isinstance(snapshot_id, str)
         or not isinstance(target, dict)
         or not isinstance(pre, dict)
-        or not all(_is_allowed_snapshot_relpath(rel) for rel in (*target, *pre))
     ):
+        return None
+    receipts = _retired_archive_receipts(target)
+    if not all(_is_allowed_snapshot_relpath(rel) or (rel in receipts and isinstance(pre.get(rel), str))
+               for rel in (*target, *pre)):
         return None
     return snapshot_id, target, pre
 
@@ -882,6 +984,9 @@ def _restore_payload_parts(payload: dict) -> tuple[str, dict, dict] | None:
 def _compare_with_restore(char_dir: Path, target: dict, pre: dict):
     """``(state, live bytes, current fingerprints, relpaths)`` of the managed files."""
     live = {rel: (char_dir / rel).read_bytes() for rel in _collect_managed_relpaths(char_dir)}
+    for receipt in _retired_archive_receipts(target):
+        if (char_dir / receipt).is_file():
+            live[receipt] = (char_dir / receipt).read_bytes()
     relpaths = set(live) | set(target) | set(pre)
     current = {rel: content_fingerprint(live[rel]) if rel in live else None for rel in relpaths}
     if any(current[rel] not in (target.get(rel), pre.get(rel)) for rel in relpaths):
@@ -1101,9 +1206,59 @@ async def alist_snapshots(
     character_name: str,
     *,
     memory_dir: Path | None = None,
+    include_pending_deletions: bool = False,
 ) -> list[dict[str, Any]]:
     """Non-blocking async wrapper around ``list_snapshots``."""
-    return await asyncio.to_thread(list_snapshots, character_name, memory_dir=memory_dir)
+    return await asyncio.to_thread(
+        list_snapshots, character_name, memory_dir=memory_dir,
+        include_pending_deletions=include_pending_deletions,
+    )
+
+
+async def _run_to_completion(function, *args, **kwargs):
+    """Run ``function`` on a worker thread; a cancelled caller still waits for it.
+
+    The caller holds the manager locks, which must not be released while the
+    thread is still touching files.
+    """
+    worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    cancelled = False
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        if not worker.cancelled():
+            worker.exception()
+        raise asyncio.CancelledError
+    return worker.result()
+
+
+async def adelete_snapshot(
+    character_name: str,
+    snapshot_id: str,
+    *,
+    config_manager=None,
+    event_log,
+    views_lock,
+) -> bool:
+    """Delete one safety snapshot under the same lock a restore takes.
+
+    Returns False when it was already gone. Raises ``SnapshotInUseError``
+    while an unfinished restore still needs it.
+    """
+    cm = config_manager or get_config_manager()
+    async with views_lock(character_name):
+        assert_cloudsave_writable(
+            cm,
+            operation="delete",
+            target=f"memory/{character_name}/{_SNAPSHOTS_DIRNAME}",
+        )
+        return await _run_to_completion(
+            _delete_snapshot_sync, character_name, snapshot_id,
+            memory_dir=Path(cm.memory_dir), event_log=event_log,
+        )
 
 
 def _create_snapshot_locked_sync(
@@ -1176,30 +1331,17 @@ async def acreate_snapshot(
             operation="save",
             target=f"memory/{character_name}/{_SNAPSHOTS_DIRNAME}",
         )
-        worker = asyncio.create_task(
-            asyncio.to_thread(
-                _create_snapshot_locked_sync,
-                character_name,
-                label=label,
-                reason=reason,
-                memory_dir=resolved_dir,
-                max_keep=max_keep,
-                auto_max_keep=auto_max_keep,
-                fact_store=fact_store,
-                directives_manager=dm,
-            )
+        return await _run_to_completion(
+            _create_snapshot_locked_sync,
+            character_name,
+            label=label,
+            reason=reason,
+            memory_dir=resolved_dir,
+            max_keep=max_keep,
+            auto_max_keep=auto_max_keep,
+            fact_store=fact_store,
+            directives_manager=dm,
         )
-        cancelled = False
-        while not worker.done():
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                cancelled = True
-        if cancelled:
-            if not worker.cancelled():
-                worker.exception()
-            raise asyncio.CancelledError
-        return worker.result()
 
 
 async def arestore_snapshot(

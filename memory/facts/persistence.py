@@ -95,14 +95,17 @@ class PersistenceMixin:
         )
         facts.extend(fresh)
 
-    def _cold_identities(self, name: str) -> set:
+    def _cold_identities(self, name: str, *, read_directory: str | None = None) -> set:
+        # A publication read has already validated the directory. Looking up
+        # the archive path again could recreate it after a concurrent rename.
+        stubs = cold_store.status(read_directory) if read_directory is not None else self._cold_fact_stubs(name)
         return {
             identity for identity in (
-                _fact_scoped_identity(row) for row in self._cold_fact_stubs(name)
+                _fact_scoped_identity(row) for row in stubs
             ) if identity is not None
         }
 
-    def _without_cold_copies(self, name: str, rows: list) -> list:
+    def _without_cold_copies(self, name: str, rows: list, *, read_directory: str | None = None) -> list:
         """Drop rows also held in cold storage: a cold copy wins over any other.
 
         Such a pair is left by an interrupted demotion, or by a cloud save
@@ -111,7 +114,7 @@ class PersistenceMixin:
         nothing; its readers fail on their own.
         """
         try:
-            cold = self._cold_identities(name)
+            cold = self._cold_identities(name, read_directory=read_directory)
         except cold_store.ColdStoreUnreadable as exc:
             _facts_facade.logger.warning(f"[FactStore] {name}: 冷存读取失败，暂不按冷存过滤: {exc}")
             return rows
@@ -126,10 +129,22 @@ class PersistenceMixin:
 
     async def aload_facts(self, name: str) -> list[dict]:
         from memory.long_term_sync import require_consistent_views
+        from memory.render_writes import guarding_render_writes, render_write
+        from utils.asyncio_retirement import await_retirement
+
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         if name in self._facts:
             return self._facts[name]
-        return await _facts_facade.asyncio.to_thread(self.load_facts, name)
+        if not guarding_render_writes():
+            return await _facts_facade.asyncio.to_thread(self.load_facts, name)
+        with render_write(name) as admitted:
+            if not admitted:
+                return await _facts_facade.asyncio.to_thread(self._peek_active_facts, name)
+            return await await_retirement(_facts_facade.asyncio.to_thread(self.load_facts, name))
+
+    def _peek_active_facts(self, name: str) -> list[dict]:
+        with self._get_lock(name):
+            return self._load_facts_locked(name, read_only=True)
 
     def load_facts_full(self, name: str, *, include_cold_stubs: bool = False) -> list[dict]:
         """Full fact pool: active + archived (Phase C-2), cold storage excluded.
@@ -297,12 +312,14 @@ class PersistenceMixin:
         rows: list[dict] = []
         paths = [self._facts_path(name)]
         if include_archive:
-            paths.extend(
-                fact_archive_file_paths(
+            try:
+                paths.extend(fact_archive_file_paths(
                     self._character_dir(name),
                     legacy_path=self._facts_archive_path(name),
-                )
-            )
+                    strict=True,
+                ))
+            except OSError as exc:
+                raise RuntimeError("facts_archive retirement could not be verified") from exc
         active_identities: set = set()
         archive_rows: list[dict] = []
         seen_archive_identities: dict[object, int] = {}
@@ -405,6 +422,19 @@ class PersistenceMixin:
         return changed
 
     def save_facts(self, name: str, *, _fact_lock_held: bool = False) -> None:
+        from memory.scopes import is_legacy_private_entry, subject_from_entry
+
+        def signal_key(row):
+            # A corrupt descriptor (including empty strings) is not private.
+            # Archive identity alone can render its missing fields as ''.
+            if not is_legacy_private_entry(row) and subject_from_entry(row) is None:
+                return None
+            identity = _fact_scoped_identity(row)
+            entity = row.get('entity', 'master')
+            if identity is None or not isinstance(entity, str):
+                return None
+            return identity, self._ENTITY_RENAMES.get(entity, entity)
+
         lock_context = (
             nullcontext() if _fact_lock_held else self._get_lock(name)
         )
@@ -421,10 +451,10 @@ class PersistenceMixin:
                 # never put this inside read-merge branches below. Missing files
                 # or batches without monotonic flags skip those branches and would persist the notes.
                 just_unsealed_ids = {
-                    _readable_fact_id(f) for f in facts
+                    key for f in facts
                     if isinstance(f, dict)
                     and f.pop(self._SIGNAL_RESET_PENDING, False)
-                    and _readable_fact_id(f) is not None
+                    and (key := signal_key(f)) is not None
                 }
                 # Read-merge-write protects monotonic flags written by other processes/paths
                 # (False → True only: absorbed, signal_processed).
@@ -455,15 +485,11 @@ class PersistenceMixin:
                     # may lack ID (f['id'] raises KeyError) or use list/dict IDs
                     # (sets raise TypeError: unhashable).
                     absorbed_ids = {
-                        _readable_fact_id(f) for f in disk_facts
+                        (_fact_scoped_identity(f), str(f.get('entity') or '')) for f in disk_facts
                         if isinstance(f, dict) and f.get('absorbed')
                         and _readable_fact_id(f) is not None
                     }
-                    signal_processed_ids = {
-                        _readable_fact_id(f) for f in disk_facts
-                        if isinstance(f, dict) and f.get('signal_processed')
-                        and _readable_fact_id(f) is not None
-                    }
+                    signal_processed_ids: set = set()
                     # ⚠ Remaining window: no interprocess lock spans this disk read and
                     # atomic_write_json below (self._get_lock protects local threads only), so
                     # another process may upgrade/consume after we read ai_disclosure, then our write restores
@@ -473,9 +499,11 @@ class PersistenceMixin:
                     for f in disk_facts:
                         if not isinstance(f, dict):
                             continue
-                        disk_id = _readable_fact_id(f)
+                        disk_id = signal_key(f)
                         if disk_id is None:
                             continue
+                        if f.get('signal_processed'):
+                            signal_processed_ids.add(disk_id)
                         if f.get('source', self._SOURCE_DEFAULT) == 'ai_disclosure':
                             disk_disclosure_ids.add(disk_id)
                         else:
@@ -488,13 +516,11 @@ class PersistenceMixin:
                             fid = _readable_fact_id(f)
                             if fid is None:
                                 continue
-                            if fid in absorbed_ids:
+                            if (_fact_scoped_identity(f), str(f.get('entity') or '')) in absorbed_ids:
                                 f['absorbed'] = True
-                            unsealed = (
-                                fid in just_unsealed_ids
-                                and fid in disk_ai_disclosure_ids
-                            )
-                            if fid in signal_processed_ids and not unsealed:
+                            key = signal_key(f)
+                            unsealed = key in just_unsealed_ids and key in disk_ai_disclosure_ids
+                            if key in signal_processed_ids and not unsealed:
                                 f['signal_processed'] = True
                 _facts_facade.atomic_write_json(path, facts, indent=2, ensure_ascii=False)
             except Exception:
@@ -568,8 +594,13 @@ class PersistenceMixin:
                 )
 
     async def asave_facts(
-        self, name: str, *, _fact_lock_held: bool = False,
+        self, name: str, *, _fact_lock_held: bool = False, handoff=None,
     ) -> None:
+        if handoff is not None:
+            await handoff.commit_file(
+                f'memory/{name}/facts.json', self.save_facts, name, _fact_lock_held=_fact_lock_held,
+            )
+            return
         await _facts_facade.asyncio.to_thread(
             self.save_facts, name, _fact_lock_held=_fact_lock_held,
         )

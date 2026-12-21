@@ -15,9 +15,9 @@
 
 """Core config mixin.
 
-get_core_config / get_model_api_config snapshot assembly, geo (mainland vs
-non-mainland) region resolution, free-route URL adjustment and the agent/voice
-free-tier predicates.
+Core snapshot assembly, geo region resolution, free-route URL adjustment
+and the agent/voice free-tier predicates. Model tier policy lives in
+tier_resolver. This mixin retains the public methods and snapshot ownership.
 
 The geo caches themselves are class attributes on the assembled
 ``ConfigManager`` (single owner); methods below resolve them late through
@@ -68,36 +68,25 @@ from copy import deepcopy
 from urllib.parse import urlparse, urlunparse
 
 from config import DEFAULT_CONFIG_DATA, GEOIP_FORCE_NON_MAINLAND
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.dashscope_region import dashscope_http_url_from_base
 from utils.gptsovits_config import normalize_gsv_api_url
 from utils.steam_state import get_steamworks
 
 from ._shared import _as_bool, logger
 from .json_update import update_json_config
+from .mutation_service import get_mutation_service
 from .retired_models import migrate_retired_decision_model, migrate_retired_subscription_models
 from .tier_renames import canonical_model_type, migrate_renamed_tier_fields
+from .api_protocol_migration import migrate_custom_slot_protocols
+from .gptsovits_migration import migrate_legacy_gptsovits_provider
+from .tier_resolver import SNAPSHOT_SLOT_FIELDS, WHOLE_FOLLOW_SLOTS, TierResolver
 
-# Slots that are another tier unless set up in full on their own. Following it,
-# or a custom / named setting missing its URL or model, hands the whole slot to
-# that tier at runtime (URL, model, key and protocol alike); nothing is patched
-# field by field. prefix -> (model_type, default followed tier, follow value ->
-# followed tier, snapshot model key).
 # Familiar-tier URLs keep the fixed CN text endpoint: free-agent-model is served only there
 # (see _normalize_agent_url), so they are never region-rewritten nor make a config need the
 # region probe. The advanced slot can resolve to free-agent-model too (follow_assist / follow_core
 # on the free provider), so it gets the same treatment.
 AGENT_TIER_URL_KEYS = ('AGENT_MODEL_URL', 'AGENT_ADVANCED_MODEL_URL')
-
-WHOLE_FOLLOW_SLOTS = {
-    'agentSmall': (
-        'agent_small', 'recognition',
-        {'follow_recognition': 'recognition', 'follow_agent': 'agent'}, 'AGENT_SMALL_MODEL',
-    ),
-    'agentAdvanced': ('agent_advanced', 'agent', {'follow_agent': 'agent'}, 'AGENT_ADVANCED_MODEL'),
-    'gameRecognition': (
-        'game_recognition', 'recognition', {'follow_recognition': 'recognition'}, 'GAME_RECOGNITION_MODEL',
-    ),
-}
 
 
 # Startup migration write retries: Windows os.replace can encounter transient antivirus sharing locks and raise
@@ -172,6 +161,14 @@ def _warn_invalid_workspace_host_once(field: str) -> None:
     logger.warning("core_config.json 中 %s 格式无效，已忽略（按未填写处理）", field)
 
 
+def _migrate_core_config_fields(core_cfg: dict) -> bool:
+    """Every startup field migration of core_config.json, in order; True when anything changed."""
+    renamed = migrate_renamed_tier_fields(core_cfg)
+    protocols = migrate_custom_slot_protocols(core_cfg)
+    gptsovits = migrate_legacy_gptsovits_provider(core_cfg)
+    return renamed or protocols or gptsovits
+
+
 class CoreConfigMixin:
     """Core config snapshot, geo checks and model API resolution."""
 
@@ -217,11 +214,11 @@ class CoreConfigMixin:
             # (resolution ran in a thread), because callers such as memory recall only call
             # the decision client once the slot already resolved to a native protocol.
             from utils.decision_client.openrouter_catalog import (
-                is_openrouter_url,
+                is_openrouter_dialect,
                 schedule_refresh_if_stale,
             )
 
-            if is_openrouter_url(result.get('decision_url') or result.get('base_url')):
+            if is_openrouter_dialect(result.get('api_protocol')):
                 schedule_refresh_if_stale()
         return result
 
@@ -319,8 +316,8 @@ class CoreConfigMixin:
         The read-modify-write goes through ``update_json_config``, the same per-file
         lock every other core_config.json writer takes, so neither a concurrent
         migration nor a /core_api save or memory toggle can be lost in between.
-        That guarantee is in-process only: a second entry point (app/monitor.py has
-        its own __main__) running as a separate process is not covered.
+        That guarantee is in-process only: a second entry point running as a
+        separate process is not covered.
 
         A config that exists but cannot be parsed is left untouched (no retry: the
         retry budget is for transient Windows write failures, not for bad content).
@@ -334,40 +331,39 @@ class CoreConfigMixin:
                 core_cfg['openclawUrl'] = migrated
             return migrated
 
-        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
-            try:
-                migrated = update_json_config(self, 'core_config.json', _mutate)
-            except OSError as exc:
-                last = attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1
-                logger.warning(
-                    "自动迁移 openclawUrl 到 8088 失败（第 %d/%d 次）: %s",
-                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, exc,
-                )
-                if last:
-                    return False
-                # Windows: antivirus/Explorer sharing locks can make os.replace raise PermissionError(WinError 5).
-                # Scans typically finish within tens of milliseconds, so short backoff/retry succeeds. POSIX rename(2) has no such restriction;
-                # these retries are harmless there.
-                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
-                continue
-            except Exception as exc:
-                # Corrupt files / non-object top-level values / write-fence rejection will not change on retry; preserve files unchanged.
-                from utils.cloudsave_runtime import MaintenanceModeError
+        outcome = get_mutation_service(self).update_json_with_retry(
+            'core_config.json',
+            _mutate,
+            attempts=_OPENCLAW_MIGRATION_ATTEMPTS,
+            retry_delay_s=_OPENCLAW_MIGRATION_RETRY_DELAY_S,
+            updater=update_json_config,
+            sleep_fn=time.sleep,
+            on_os_error=lambda attempt, total, exc: logger.warning(
+                "自动迁移 openclawUrl 到 8088 失败（第 %d/%d 次）: %s",
+                attempt, total, exc,
+            ),
+            on_maintenance=lambda exc: logger.debug(
+                "维护模式下跳过 openclawUrl 8088 迁移: %s", exc,
+            ),
+            on_error=lambda exc: logger.warning(
+                "跳过 openclawUrl 8088 迁移（core_config.json 不可改写）: %s", exc,
+            ),
+        )
+        if not outcome.succeeded or not outcome.result:
+            return False
+        logger.info("已自动将 openclawUrl 从 8089 迁移到 8088: %s", outcome.result)
+        return True
 
-                if isinstance(exc, MaintenanceModeError):
-                    # Startup during maintenance mode (cloudsave restoration) is expected; readers still normalize in memory.
-                    logger.debug("维护模式下跳过 openclawUrl 8088 迁移: %s", exc)
-                    return False
-                logger.warning("跳过 openclawUrl 8088 迁移（core_config.json 不可改写）: %s", exc)
-                return False
-            if not migrated:
-                return False
-            logger.info("已自动将 openclawUrl 从 8089 迁移到 8088: %s", migrated)
-            return True
-        return False
+    async def amigrate_openclaw_url_port(self) -> bool:
+        """Async dual of ``migrate_openclaw_url_port`` executed off the event loop."""
+        return await get_mutation_service(self).run_async(self.migrate_openclaw_url_port)
 
     def migrate_renamed_tiers(self) -> bool:
         """Persist the emotion -> recognition / summary -> memory field rename, once, at startup.
+
+        The custom-slot protocol choice (api_protocol_migration) and the explicit
+        provider of old address-only GPT-SoVITS setups (gptsovits_migration) are
+        persisted in the same write.
 
         Same shape as migrate_openclaw_url_port: one locked read-modify-write through
         update_json_config, a short retry for Windows sharing locks, and the file left
@@ -375,30 +371,33 @@ class CoreConfigMixin:
         (get_core_config, GET/POST /core_api), so a failure here only means the file
         keeps the old names a little longer.
         """
-        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
-            try:
-                migrated = update_json_config(self, 'core_config.json', migrate_renamed_tier_fields)
-            except OSError as exc:
-                logger.warning(
-                    "自动迁移模型档位改名失败（第 %d/%d 次）: %s",
-                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, exc,
-                )
-                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
-                    return False
-                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
-                continue
-            except Exception as exc:
-                from utils.cloudsave_runtime import MaintenanceModeError
+        outcome = get_mutation_service(self).update_json_with_retry(
+            'core_config.json',
+            _migrate_core_config_fields,
+            attempts=_OPENCLAW_MIGRATION_ATTEMPTS,
+            retry_delay_s=_OPENCLAW_MIGRATION_RETRY_DELAY_S,
+            updater=update_json_config,
+            sleep_fn=time.sleep,
+            on_os_error=lambda attempt, total, exc: logger.warning(
+                "自动迁移模型档位改名失败（第 %d/%d 次）: %s",
+                attempt, total, exc,
+            ),
+            on_maintenance=lambda exc: logger.debug(
+                "维护模式下跳过模型档位改名迁移: %s", exc,
+            ),
+            on_error=lambda exc: logger.warning(
+                "跳过模型档位改名迁移（core_config.json 不可改写）: %s", exc,
+            ),
+        )
+        if not outcome.succeeded:
+            return False
+        if outcome.result:
+            logger.info("已把 core_config.json 里的 emotion / summary 档位字段迁移为 recognition / memory")
+        return bool(outcome.result)
 
-                if isinstance(exc, MaintenanceModeError):
-                    logger.debug("维护模式下跳过模型档位改名迁移: %s", exc)
-                    return False
-                logger.warning("跳过模型档位改名迁移（core_config.json 不可改写）: %s", exc)
-                return False
-            if migrated:
-                logger.info("已把 core_config.json 里的 emotion / summary 档位字段迁移为 recognition / memory")
-            return bool(migrated)
-        return False
+    async def amigrate_renamed_tiers(self) -> bool:
+        """Async dual of ``migrate_renamed_tiers`` executed off the event loop."""
+        return await get_mutation_service(self).run_async(self.migrate_renamed_tiers)
 
     def migrate_retired_model_ids(self) -> bool:
         """Persist the rewrite of vendor-retired model ids the user saved, once, at startup.
@@ -413,6 +412,10 @@ class CoreConfigMixin:
         subscriptions = self._migrate_retired_subscription_models()
         return decision or subscriptions
 
+    async def amigrate_retired_model_ids(self) -> bool:
+        """Async dual of ``migrate_retired_model_ids`` executed off the event loop."""
+        return await get_mutation_service(self).run_async(self.migrate_retired_model_ids)
+
     def _migrate_retired_decision_model(self) -> bool:
         migrations: list = []
 
@@ -420,30 +423,28 @@ class CoreConfigMixin:
             migrations[:] = migrate_retired_decision_model(core_cfg)
             return bool(migrations)
 
-        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
-            try:
-                migrated = update_json_config(self, 'core_config.json', _mutate)
-            except OSError as exc:
-                logger.warning(
-                    "自动迁移已下线的决策模型失败（第 %d/%d 次）: %s",
-                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, type(exc).__name__,
-                )
-                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
-                    return False
-                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
-                continue
-            except Exception as exc:
-                from utils.cloudsave_runtime import MaintenanceModeError
-
-                if isinstance(exc, MaintenanceModeError):
-                    logger.debug("维护模式下跳过已下线决策模型的迁移")
-                    return False
-                logger.warning("跳过已下线决策模型的迁移（core_config.json 不可改写）: %s", type(exc).__name__)
-                return False
-            for slot, old, new in migrations if migrated else ():
-                logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
-            return bool(migrated)
-        return False
+        outcome = get_mutation_service(self).update_json_with_retry(
+            'core_config.json',
+            _mutate,
+            attempts=_OPENCLAW_MIGRATION_ATTEMPTS,
+            retry_delay_s=_OPENCLAW_MIGRATION_RETRY_DELAY_S,
+            updater=update_json_config,
+            sleep_fn=time.sleep,
+            on_os_error=lambda attempt, total, exc: logger.warning(
+                "自动迁移已下线的决策模型失败（第 %d/%d 次）: %s",
+                attempt, total, type(exc).__name__,
+            ),
+            on_maintenance=lambda _exc: logger.debug("维护模式下跳过已下线决策模型的迁移"),
+            on_error=lambda exc: logger.warning(
+                "跳过已下线决策模型的迁移（core_config.json 不可改写）: %s",
+                type(exc).__name__,
+            ),
+        )
+        if not outcome.succeeded:
+            return False
+        for slot, old, new in migrations if outcome.result else ():
+            logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
+        return bool(outcome.result)
 
     def _migrate_retired_subscription_models(self) -> bool:
         from filelock import Timeout as FileLockTimeout
@@ -457,46 +458,46 @@ class CoreConfigMixin:
         # the file when something actually needs it.
         if not migrate_retired_subscription_models(store.read()):
             return False
-        migrations: list = []
 
-        def _rewrite_raw_document() -> None:
+        def _mutate_raw_document(document: object) -> tuple[bool, list]:
             # Work on the raw JSON under the store's file lock, not through
             # store._change: that path re-parses and normalizes the whole
             # document (drops unknown fields and tiers, strips values), which
             # would change saved values this migration has no business with.
-            with store.lock:
-                document = json.loads(store.path.read_text(encoding="utf-8"))
-                migrations[:] = migrate_retired_subscription_models(document)
-                if migrations:
-                    store._write(document)
+            found = migrate_retired_subscription_models(document)
+            return bool(found), found
 
-        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
-            try:
-                _rewrite_raw_document()
-            except FileNotFoundError:
-                return False
-            except FileLockTimeout:
+        def _on_abort(exc: Exception) -> None:
+            if isinstance(exc, FileLockTimeout):
                 # Another process holds the file lock (the lock wait is already
                 # 30 s): give up at once rather than stall startup across retries.
                 logger.warning("跳过订阅里已下线模型的迁移：subscriptions.json 被占用")
-                return False
-            except OSError as exc:
-                logger.warning(
-                    "自动迁移订阅里已下线的模型失败（第 %d/%d 次）: %s",
-                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, type(exc).__name__,
-                )
-                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
-                    return False
-                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
-                continue
-            except Exception as exc:
+
+        outcome = get_mutation_service(self).mutate_locked_json_file_with_retry(
+            store.path,
+            _mutate_raw_document,
+            lock=store.lock,
+            writer=store._write,
+            attempts=_OPENCLAW_MIGRATION_ATTEMPTS,
+            retry_delay_s=_OPENCLAW_MIGRATION_RETRY_DELAY_S,
+            sleep_fn=time.sleep,
+            abort_exceptions=(FileNotFoundError, FileLockTimeout),
+            on_abort=_on_abort,
+            on_os_error=lambda attempt, total, exc: logger.warning(
+                "自动迁移订阅里已下线的模型失败（第 %d/%d 次）: %s",
+                attempt, total, type(exc).__name__,
+            ),
+            on_error=lambda exc: logger.warning(
                 # Unreadable or non-JSON file: leave it for the settings page to surface.
-                logger.warning("跳过订阅里已下线模型的迁移: %s", type(exc).__name__)
-                return False
-            for slot, old, new in migrations:
-                logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
-            return bool(migrations)
-        return False
+                "跳过订阅里已下线模型的迁移: %s",
+                type(exc).__name__,
+            ),
+        )
+        if not outcome.succeeded or not outcome.result:
+            return False
+        for slot, old, new in outcome.result:
+            logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
+        return True
 
     @staticmethod
     def _any_free_provider(config) -> bool:
@@ -618,7 +619,7 @@ class CoreConfigMixin:
 
         failures = 0
         try:
-            while ConfigManager._ip_check_cache is None:
+            while ConfigManager._ip_check_cache is None and not ConfigManager._ip_probe_stopping:
                 # Recheck eligibility **before** the request: users may leave free routing for custom APIs during backoff.
                 # Checking afterward would make the loop wake and needlessly contact ip-api.com once
                 # before stopping, exposing precisely the IP it should protect. Skip the first recheck: the caller just
@@ -663,6 +664,10 @@ class CoreConfigMixin:
                     if ConfigManager._ip_probe_stopping:
                         return
                     ConfigManager._ip_probe_wake.clear()
+                    # Re-check after clear(): a shutdown signal arriving between the check above
+                    # and clear() would otherwise have its wake event erased.
+                    if ConfigManager._ip_probe_stopping:
+                        return
         finally:
             ConfigManager._ip_probe_in_flight.clear()
 
@@ -1033,6 +1038,26 @@ class CoreConfigMixin:
     # such as future non-data /docs or /metrics endpoints.
     _LIVESTREAM_DERIVE_PATHS = frozenset({'/core', '/text/v1', '/tts'})
 
+    def _note_free_route_selection(self, needs_region: bool) -> None:
+        """Record whether the config just assembled depends on the region, waking a sleeping probe.
+
+        Separate from ``_config_needs_region`` so that reading a document which is not the
+        live config (``voice_rebinding``) can answer that question without recording it.
+        """
+        from utils.config_manager import ConfigManager
+
+        # Switching at runtime from custom/paid to free routing: probing may be asleep in a failed attempt's backoff (up to
+        # 600s), with no wake point here; only startup warmup invokes _kick_ip_probe. Starting a session immediately after switching
+        # freezes routing for its lifetime, pinning it to the mainland fallback for up to 600s.
+        # Kick only on the unselected -> selected edge: every configuration read waking probes defeats backoff and causes
+        # ip-api.com request storms when blocked. The process's first free-route read is also an edge, but the probe
+        # thread has not started (_ensure_ip_probe_started lives in _check_non_mainland, which runs after this);
+        # _kick_ip_probe sees thread is None and no-ops, preserving the first backoff.
+        if needs_region != ConfigManager._free_route_selected:
+            ConfigManager._free_route_selected = needs_region
+            if needs_region:
+                self._kick_ip_probe()
+
     def _adjust_free_api_url(self, url: str, is_free: bool, non_mainland=None) -> str:
         """Internal URL adjustment for free API users.
 
@@ -1348,8 +1373,7 @@ class CoreConfigMixin:
                 # fail it spuriously and a save is never kept waiting. The
                 # read goes to the file itself: "could not read" must be about
                 # the file as it is now, not a copy remembered from earlier.
-                from .json_update import json_config_read_lock
-                with json_config_read_lock('core_config.json'):
+                with get_mutation_service(self).json_read_lock('core_config.json'):
                     file_data = self._read_core_config_file(cached=False)
             else:
                 file_data = self._read_core_config_file()
@@ -1358,6 +1382,10 @@ class CoreConfigMixin:
                 # persists this, but a file restored or edited later must read the same.
                 # Before merging defaults, so a template value can never shadow a saved one.
                 migrate_renamed_tier_fields(file_data)
+                # Old custom slots get the provider / protocol their address implied (once).
+                migrate_custom_slot_protocols(file_data)
+                # Old address-only GPT-SoVITS setups get the gptsovits provider (once).
+                migrate_legacy_gptsovits_provider(file_data)
                 core_cfg.update(file_data)
                 # Template default assistApi='qwen' fills a value never saved in the file,
                 # hiding absence from the following default-assist-to-free-when-core-is-free logic.
@@ -1402,8 +1430,29 @@ class CoreConfigMixin:
         def _fb(provider: str) -> str:
             return _core_key_fallback if provider in _fallback_providers else ''
 
-        config['ASSIST_API_KEY_QWEN'] = core_cfg.get('assistApiKeyQwen', '') or _fb('qwen')
-        config['ASSIST_API_KEY_QWEN_INTL'] = core_cfg.get('assistApiKeyQwenIntl', '') or _fb('qwen_intl')
+        def _resolve_qwen_assist_key(raw_value: object, provider: str) -> str:
+            raw_str = raw_value.strip() if isinstance(raw_value, str) else ''
+            usable = normalize_usable_tts_api_key(raw_str)
+            if usable:
+                return usable
+            if raw_str:
+                # A stale masked placeholder in the dedicated Key Book field may
+                # fall back only to a same-provider coreApiKey, never to a
+                # cross-provider assist fallback (e.g. coreApi='grok' -> DashScope
+                # image generation).
+                return (
+                    normalize_usable_tts_api_key(_core_key_fallback)
+                    if _core_api_provider == provider
+                    else ''
+                )
+            return _fb(provider)
+
+        config['ASSIST_API_KEY_QWEN'] = _resolve_qwen_assist_key(
+            core_cfg.get('assistApiKeyQwen', ''), 'qwen',
+        )
+        config['ASSIST_API_KEY_QWEN_INTL'] = _resolve_qwen_assist_key(
+            core_cfg.get('assistApiKeyQwenIntl', ''), 'qwen_intl',
+        )
         config['ASSIST_API_KEY_OPENAI'] = core_cfg.get('assistApiKeyOpenai', '') or _fb('openai')
         config['ASSIST_API_KEY_GLM'] = core_cfg.get('assistApiKeyGlm', '') or _fb('glm')
         config['ASSIST_API_KEY_STEP'] = core_cfg.get('assistApiKeyStep', '') or _fb('step')
@@ -1428,14 +1477,17 @@ class CoreConfigMixin:
         config['ASSIST_API_KEY_CLAUDE'] = core_cfg.get('assistApiKeyClaude', '') or _fb('claude')
         config['ASSIST_API_KEY_OPENROUTER'] = core_cfg.get('assistApiKeyOpenrouter', '') or _fb('openrouter')
         config['ASSIST_API_KEY_ORCAROUTER'] = core_cfg.get('assistApiKeyOrcarouter', '') or _fb('orcarouter')
-        # Requesty, Opper, Atlas Cloud, Standard Compute and Cheaper Inference are
-        # assist-only; a realtime core key cannot authenticate their gateways and
-        # must not be sent to them.
+        # Requesty, Opper, Atlas Cloud, Standard Compute, Cheaper Inference,
+        # MartLLM, WorldRouter and Nodecode are assist-only; a realtime core key
+        # cannot authenticate their endpoints and must not be sent to them.
         config['ASSIST_API_KEY_REQUESTY'] = core_cfg.get('assistApiKeyRequesty', '')
         config['ASSIST_API_KEY_OPPER'] = core_cfg.get('assistApiKeyOpper', '')
         config['ASSIST_API_KEY_ATLASCLOUD'] = core_cfg.get('assistApiKeyAtlascloud', '')
         config['ASSIST_API_KEY_STANDARDCOMPUTE'] = core_cfg.get('assistApiKeyStandardcompute', '')
         config['ASSIST_API_KEY_CHEAPERINFERENCE'] = core_cfg.get('assistApiKeyCheaperinference', '')
+        config['ASSIST_API_KEY_MARTLLM'] = core_cfg.get('assistApiKeyMartllm', '')
+        config['ASSIST_API_KEY_WORLDROUTER'] = core_cfg.get('assistApiKeyWorldrouter', '')
+        config['ASSIST_API_KEY_NODECODE'] = core_cfg.get('assistApiKeyNodecode', '')
         # Bailian workspace hosts end up inside a hostname: a hand-edited invalid
         # value is ignored (treated as unset) instead of being trusted here. A
         # file saved before hosts were stored still has the ID-only field.
@@ -1649,6 +1701,13 @@ class CoreConfigMixin:
                 if _model_provider_prefix == 'omni'
                 else _raw_provider
             )
+        # Interface protocol of each text slot ('' = OpenAI-compatible, no rewriting).
+        # Read only for a slot whose provider is 'custom' (get_model_api_config).
+        from config.providers import API_PROTOCOL_RUNTIME_SLOT_PREFIXES, normalize_api_protocol
+        for _protocol_prefix in API_PROTOCOL_RUNTIME_SLOT_PREFIXES:
+            config[f'{_protocol_prefix}ModelApiProtocol'] = normalize_api_protocol(
+                core_cfg.get(f'{_protocol_prefix}ModelApiProtocol')
+            )
         # **Raw persisted** omniModelUrl, not resolved REALTIME_MODEL_URL: distinguishes
         # an actually hand-entered realtime endpoint from a provider-profile default.
         # Legacy configurations could hand-enter URLs before omniModelProvider existed; keep treating those as local.
@@ -1817,23 +1876,7 @@ class CoreConfigMixin:
                     core_cfg, 'assist', provider, named_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS'
                 )
 
-            _custom_api_fields = [
-                # (frontend field prefix, model config key, URL config key, API-key config key)
-                ('conversation', 'CONVERSATION_MODEL', 'CONVERSATION_MODEL_URL', 'CONVERSATION_MODEL_API_KEY'),
-                ('memory',      'MEMORY_MODEL',      'MEMORY_MODEL_URL',      'MEMORY_MODEL_API_KEY'),
-                ('gameMain',     'GAME_MAIN_MODEL',    'GAME_MAIN_MODEL_URL',    'GAME_MAIN_MODEL_API_KEY'),
-                ('gameSummary',  'GAME_SUMMARY_MODEL', 'GAME_SUMMARY_MODEL_URL', 'GAME_SUMMARY_MODEL_API_KEY'),
-                ('recognition',      'RECOGNITION_MODEL',       'RECOGNITION_MODEL_URL',      'RECOGNITION_MODEL_API_KEY'),
-                ('gameRecognition', 'GAME_RECOGNITION_MODEL', 'GAME_RECOGNITION_MODEL_URL', 'GAME_RECOGNITION_MODEL_API_KEY'),
-                ('decision',     'DECISION_MODEL',      'DECISION_MODEL_URL',     'DECISION_MODEL_API_KEY'),
-                ('vision',       'VISION_MODEL',        'VISION_MODEL_URL',       'VISION_MODEL_API_KEY'),
-                ('agent',        'AGENT_MODEL',         'AGENT_MODEL_URL',        'AGENT_MODEL_API_KEY'),
-                ('agentSmall',   'AGENT_SMALL_MODEL',   'AGENT_SMALL_MODEL_URL',  'AGENT_SMALL_MODEL_API_KEY'),
-                ('agentAdvanced', 'AGENT_ADVANCED_MODEL', 'AGENT_ADVANCED_MODEL_URL', 'AGENT_ADVANCED_MODEL_API_KEY'),
-                ('omni',         'REALTIME_MODEL',      'REALTIME_MODEL_URL',     'REALTIME_MODEL_API_KEY'),
-                ('tts',          'TTS_MODEL',           'TTS_MODEL_URL',          'TTS_MODEL_API_KEY'),
-            ]
-            for prefix, model_key, url_key, apikey_key in _custom_api_fields:
+            for prefix, model_key, url_key, apikey_key in SNAPSHOT_SLOT_FIELDS:
                 # Read normalized snapshot values above rather than raw core_cfg: when omni selects a provider
                 # without realtime support, the snapshot already falls back to follow_core. URL/model/key
                 # overrides must follow that same path, avoiding leftover autofilled values.
@@ -2089,18 +2132,7 @@ class CoreConfigMixin:
         # probing, and the free-route gate originally lived in _adjust_free_api_url's initial early return
         # (invariant #2). Unconditional selection exposes custom-API users' IPs to third parties too.
         needs_region = self._config_needs_region(config)
-        # Switching at runtime from custom/paid to free routing: probing may be asleep in a failed attempt's backoff (up to
-        # 600s), with no wake point here; only startup warmup invokes _kick_ip_probe. Starting a session immediately after switching
-        # freezes routing for its lifetime, pinning it to the mainland fallback for up to 600s.
-        # Kick only on the unselected -> selected edge: every configuration read waking probes defeats backoff and causes
-        # ip-api.com request storms when blocked. The process's first free-route read is also an edge, but the probe
-        # thread has not started (_ensure_ip_probe_started lives in _check_non_mainland below);
-        # _kick_ip_probe sees thread is None and no-ops, preserving the first backoff.
-        from utils.config_manager import ConfigManager
-        if needs_region != ConfigManager._free_route_selected:
-            ConfigManager._free_route_selected = needs_region
-            if needs_region:
-                self._kick_ip_probe()
+        self._note_free_route_selection(needs_region)
         snapshot_non_mainland = False
         if needs_region:
             try:
@@ -2192,598 +2224,20 @@ class CoreConfigMixin:
                 - 'is_custom': whether a custom API config is used
         """
         # Late-bound through the package facade so existing
-        # patch("utils.config_manager.<helper>") dotted-path monkeypatches
-        # keep intercepting these call sites (incl. the nested provider-type
-        # resolvers and the tts_custom Qwen-profile fallback below).
+        # patch("utils.config_manager.<helper>") calls keep intercepting
+        # provider-type resolution and the Qwen custom-voice fallback.
         from utils.config_manager import get_assist_api_profiles, get_core_api_profiles
 
         # The old names ('emotion', 'summary') keep working for callers not yet moved.
         model_type = canonical_model_type(model_type)
         core_config = self.get_core_config() if _core_config is None else _core_config
-        enable_custom_api = _as_bool(core_config.get('ENABLE_CUSTOM_API', False))
-        if model_type == "image":
-            from utils.image_generation.config import resolve_image_config
-            image = resolve_image_config(
-                core_config.get("IMAGE_GENERATION_CONFIG", {}),
-                enabled=enable_custom_api,
-            )
-            if image is None:
-                return {"enabled": False}
-            return {
-                "enabled": True, "provider": image.provider,
-                "protocol": image.protocol, "base_url": image.base_url,
-                "model": image.model, "api_key": image.api_key, "is_custom": True,
-            }
-
-        # With GPT-SoVITS enabled, tts_custom counts as custom API: selecting GSV means enabling custom TTS in
-        # product terms, but frontend api_key_settings.js does not also select
-        # ENABLE_CUSTOM_API. Heal this backend state so the common GSV-only selection does not
-        # produce is_custom=False and disable the entire GSV path (dispatcher /
-        # check_custom_tts_voice_allowed / /custom_tts_voices).
-        # Extend only tts_custom, leaving other slot-toggle behavior unchanged.
-        gsv_enabled_for_tts = (
-            model_type == 'tts_custom'
-            and core_config.get('GPTSOVITS_ENABLED', False)
-        )
-        treat_as_custom = enable_custom_api or gsv_enabled_for_tts
-
-        # Map model types to configuration fields.
-        # fallback_type: 'assist' = assist API, 'core' = core API.
-        model_type_mapping = {
-            'conversation': {
-                'custom_model': 'CONVERSATION_MODEL',
-                'custom_url': 'CONVERSATION_MODEL_URL',
-                'custom_key': 'CONVERSATION_MODEL_API_KEY',
-                'default_model': 'CONVERSATION_MODEL',
-                'fallback_type': 'assist',
-            },
-            'memory': {
-                'custom_model': 'MEMORY_MODEL',
-                'custom_url': 'MEMORY_MODEL_URL',
-                'custom_key': 'MEMORY_MODEL_API_KEY',
-                'default_model': 'MEMORY_MODEL',
-                'fallback_type': 'assist',
-            },
-            'game_main': {
-                'custom_model': 'GAME_MAIN_MODEL',
-                'custom_url': 'GAME_MAIN_MODEL_URL',
-                'custom_key': 'GAME_MAIN_MODEL_API_KEY',
-                'default_model': 'GAME_MAIN_MODEL',
-                'fallback_type': 'conversation',
-            },
-            'game_summary': {
-                'custom_model': 'GAME_SUMMARY_MODEL',
-                'custom_url': 'GAME_SUMMARY_MODEL_URL',
-                'custom_key': 'GAME_SUMMARY_MODEL_API_KEY',
-                'default_model': 'GAME_SUMMARY_MODEL',
-                'fallback_type': 'memory',
-            },
-            'recognition': {
-                'custom_model': 'RECOGNITION_MODEL',
-                'custom_url': 'RECOGNITION_MODEL_URL',
-                'custom_key': 'RECOGNITION_MODEL_API_KEY',
-                'default_model': 'RECOGNITION_MODEL',
-                'fallback_type': 'assist',
-            },
-            'decision': {
-                'custom_model': 'DECISION_MODEL',
-                'custom_url': 'DECISION_MODEL_URL',
-                'custom_key': 'DECISION_MODEL_API_KEY',
-                'default_model': 'DECISION_MODEL',
-                'fallback_type': 'assist',
-            },
-            'vision': {
-                'custom_model': 'VISION_MODEL',
-                'custom_url': 'VISION_MODEL_URL',
-                'custom_key': 'VISION_MODEL_API_KEY',
-                'default_model': 'VISION_MODEL',
-                'fallback_type': 'assist',
-            },
-            'agent': {
-                'custom_model': 'AGENT_MODEL',
-                'custom_url': 'AGENT_MODEL_URL',
-                'custom_key': 'AGENT_MODEL_API_KEY',
-                'default_model': 'AGENT_MODEL',
-                'fallback_type': 'assist',
-            },
-            'agent_small': {
-                'custom_model': 'AGENT_SMALL_MODEL',
-                'custom_url': 'AGENT_SMALL_MODEL_URL',
-                'custom_key': 'AGENT_SMALL_MODEL_API_KEY',
-                'default_model': 'AGENT_SMALL_MODEL',
-                'fallback_type': 'recognition',  # The small familiar model follows the recognition (small) model by default.
-            },
-            'agent_advanced': {
-                'custom_model': 'AGENT_ADVANCED_MODEL',
-                'custom_url': 'AGENT_ADVANCED_MODEL_URL',
-                'custom_key': 'AGENT_ADVANCED_MODEL_API_KEY',
-                'default_model': 'AGENT_ADVANCED_MODEL',
-                'fallback_type': 'agent',
-            },
-            'game_recognition': {
-                'custom_model': 'GAME_RECOGNITION_MODEL',
-                'custom_url': 'GAME_RECOGNITION_MODEL_URL',
-                'custom_key': 'GAME_RECOGNITION_MODEL_API_KEY',
-                'default_model': 'GAME_RECOGNITION_MODEL',
-                'fallback_type': 'recognition',
-            },
-            'realtime': {
-                'custom_model': 'REALTIME_MODEL',
-                'custom_url': 'REALTIME_MODEL_URL',
-                'custom_key': 'REALTIME_MODEL_API_KEY',
-                'default_model': 'CORE_MODEL',
-                'fallback_type': 'core',  # Realtime models fall back to core API.
-            },
-            'tts_default': {
-                'custom_model': 'TTS_MODEL',
-                'custom_url': 'TTS_MODEL_URL',
-                'custom_key': 'TTS_MODEL_API_KEY',
-                'default_model': 'CORE_MODEL',
-                'fallback_type': 'core',  # Default TTS falls back to core API.
-            },
-            'tts_custom': {
-                'custom_model': 'TTS_MODEL',
-                'custom_url': 'TTS_MODEL_URL',
-                'custom_key': 'TTS_MODEL_API_KEY',
-                'default_model': 'CORE_MODEL',
-                'fallback_type': 'assist',  # Custom TTS falls back to assist API.
-            },
-        }
-        
-        if model_type not in model_type_mapping:
-            raise ValueError(f"Unknown model_type: {model_type}. Valid types: {list(model_type_mapping.keys())}")
-        
-        mapping = model_type_mapping[model_type]
-
-        # Subscriptions & plans. Precedence: the tier's own per-feature setting when
-        # set up in full, then a subscription that takes the tier, then everything
-        # below (follow options, general providers). Followers reach the followed
-        # tier's subscription through the delegations below, which resolve that tier
-        # the same way.
-        subscription = (core_config.get('SUBSCRIPTION_OVERLAY') or {}).get(model_type)
-        if subscription:
-            from utils.subscriptions.overlay import tier_setting_in_effect
-
-            if not tier_setting_in_effect(model_type, core_config, treat_as_custom):
-                return {
-                    'model': subscription['model'],
-                    'api_key': subscription['api_key'],
-                    'base_url': subscription['base_url'],
-                    'is_custom': True,
-                    'provider_type': subscription['provider_type'],
-                    'api_type': None,
-                    'subscription': subscription['subscription'],
-                }
-
-        def _normalize_provider_type_value(value: object) -> str:
-            provider_type = str(value or 'openai_compatible').strip().lower()
-            if provider_type not in ('openai_compatible', 'anthropic', 'websocket', 'chatgpt'):
-                return 'openai_compatible'
-            return provider_type
-
-        def _provider_type_from_assist_key(provider_key: str) -> str:
-            profile = get_assist_api_profiles().get(str(provider_key or '').strip(), {})
-            if isinstance(profile, dict):
-                return _normalize_provider_type_value(profile.get('PROVIDER_TYPE'))
-            return 'openai_compatible'
-
-        def _provider_type_from_core_key(provider_key: str) -> str:
-            profile = get_core_api_profiles().get(str(provider_key or '').strip(), {})
-            if isinstance(profile, dict):
-                return _normalize_provider_type_value(profile.get('PROVIDER_TYPE'))
-            return _provider_type_from_assist_key(provider_key)
-
-        def _resolved_provider_type_for_model(target_model_type: str, _seen: frozenset[str] = frozenset()) -> str:
-            if target_model_type in _seen:
-                return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-            seen = _seen | frozenset((target_model_type,))
-            prefix_by_type = {
-                'conversation': 'conversation',
-                'memory': 'memory',
-                'game_main': 'gameMain',
-                'game_summary': 'gameSummary',
-                'recognition': 'recognition',
-                'decision': 'decision',
-                'vision': 'vision',
-                'agent': 'agent',
-                'agent_small': 'agentSmall',
-                'agent_advanced': 'agentAdvanced',
-                'game_recognition': 'gameRecognition',
-                'realtime': 'omni',
-                'tts_default': 'tts',
-                'tts_custom': 'tts',
-            }
-            prefix = prefix_by_type.get(target_model_type, target_model_type)
-            provider = str(core_config.get(f'{prefix}ModelProvider') or '').strip()
-            if provider == 'custom':
-                return 'openai_compatible'
-            if provider == 'follow_conversation':
-                if target_model_type == 'conversation':
-                    return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-                return _resolved_provider_type_for_model('conversation', seen)
-            if provider == 'follow_memory':
-                if target_model_type == 'memory':
-                    return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-                return _resolved_provider_type_for_model('memory', seen)
-            if provider == 'follow_core':
-                return _provider_type_from_core_key(core_config.get('CORE_API_TYPE', ''))
-            if provider == 'follow_assist':
-                return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-            def _fallback_provider_type() -> str:
-                """Protocol of whatever this slot actually falls back to."""
-                fallback_type = model_type_mapping.get(target_model_type, {}).get('fallback_type')
-                if fallback_type == 'core':
-                    return _provider_type_from_core_key(core_config.get('CORE_API_TYPE', ''))
-                if fallback_type == 'conversation':
-                    return _resolved_provider_type_for_model('conversation', seen)
-                if fallback_type == 'memory':
-                    return _resolved_provider_type_for_model('memory', seen)
-                if fallback_type == 'recognition':
-                    return _resolved_provider_type_for_model('recognition', seen)
-                if fallback_type == 'agent':
-                    return _resolved_provider_type_for_model('agent', seen)
-                return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-
-            # Named-provider **protocols** likewise apply only when the slot URL truly belongs to that provider.
-            # Incomplete slots have URLs filled from assist upstream (especially AGENT_MODEL_URL's
-            # VISION -> OPENROUTER fallback chain). Choosing protocol from the dropdown then creates
-            # assist URL + Anthropic protocol, precisely the mismatch Fix D removes,
-            # via enabled-but-incomplete custom API instead of disabled custom API.
-            #
-            # Share credential criteria (same_endpoint + provider candidates): provide protocol and credentials
-            # together or neither, never provider A's protocol with provider B's key.
-            if provider:
-                _slot_url = str(
-                    core_config.get(
-                        model_type_mapping.get(target_model_type, {}).get('custom_url', '')
-                    ) or ''
-                ).strip()
-                if _slot_url:
-                    _profile = get_assist_api_profiles().get(provider)
-                    _candidates = (
-                        self._provider_url_candidates(
-                            _profile, 'OPENROUTER_URL', 'OPENROUTER_URLS'
-                        )
-                        if isinstance(_profile, dict)
-                        else []
-                    )
-                    if not any(same_endpoint(_slot_url, c) for c in _candidates):
-                        return _fallback_provider_type()
-            if not provider:
-                fallback_type = model_type_mapping.get(target_model_type, {}).get('fallback_type')
-                if fallback_type == 'core':
-                    return _provider_type_from_core_key(core_config.get('CORE_API_TYPE', ''))
-                if fallback_type == 'conversation':
-                    return _resolved_provider_type_for_model('conversation', seen)
-                if fallback_type == 'memory':
-                    return _resolved_provider_type_for_model('memory', seen)
-                if fallback_type == 'recognition':
-                    return _resolved_provider_type_for_model('recognition', seen)
-                if fallback_type == 'agent':
-                    return _resolved_provider_type_for_model('agent', seen)
-                return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-            return _provider_type_from_assist_key(provider)
-
-        def _resolved_realtime_api_type() -> str:
-            """Wire dialect for a custom-configured realtime session.
-
-            Only two answers are coherent here. ``local`` means an endpoint the
-            user typed themselves. Everything else follows the core provider —
-            including an explicitly named one.
-
-            Returning a named provider's own identity looks like honouring the
-            user's pick, but this value is not just the realtime dialect: it
-            becomes the process-wide core api type, which also selects the TTS
-            worker, the native-voice catalog and the audio credential. Those
-            still resolve against the core provider, so a divergent pick
-            produced e.g. a Qwen TTS worker holding the OpenAI core key —
-            silence, plus one vendor's credential sent to another. The audio
-            stack has exactly one provider identity; a per-slot override cannot
-            express a second one, so it is not offered (the omni dropdown lists
-            only the follow options and the custom entry) and not honoured here.
-            """
-            omni_provider = str(core_config.get('omniModelProvider') or '').strip()
-            if omni_provider == 'custom':
-                return 'local'
-            # Legacy configurations allowed hand-entered realtime endpoints before omniModelProvider existed; they have
-            # no provider value but are genuinely custom endpoints and must preserve previous behavior.
-            # Require actually persisted omniModelUrl; profile-default-filled URLs never enter
-            # this key, avoiding misclassification of unselected configurations as custom.
-            if not omni_provider and str(core_config.get('omniModelUrl') or '').strip():
-                return 'local'
-            return str(core_config.get('CORE_API_TYPE', '') or '')
-
-        if model_type == 'game_main':
-            provider = str(core_config.get('gameMainModelProvider') or 'follow_conversation').strip()
-            if not treat_as_custom or provider == 'follow_conversation':
-                return self.get_model_api_config('conversation', _core_config=core_config)
-            if provider == 'follow_memory':
-                # Following the other tier resolves field by field below, from that tier's
-                # own settings; a subscription that took that tier is inherited instead.
-                followed = self.get_model_api_config('memory', _core_config=core_config)
-                if followed.get('subscription'):
-                    return followed
-        elif model_type == 'game_summary':
-            provider = str(core_config.get('gameSummaryModelProvider') or 'follow_memory').strip()
-            if not treat_as_custom or provider == 'follow_memory':
-                return self.get_model_api_config('memory', _core_config=core_config)
-            if provider == 'follow_conversation':
-                followed = self.get_model_api_config('conversation', _core_config=core_config)
-                if followed.get('subscription'):
-                    return followed
-        else:
-            whole_follow = next(
-                (
-                    (prefix, slot)
-                    for prefix, slot in WHOLE_FOLLOW_SLOTS.items()
-                    if slot[0] == model_type
-                ),
-                None,
-            )
-            if whole_follow:
-                # Unless set up in full on its own, the slot is the tier it follows (the small
-                # familiar model is the recognition model, or the familiar model on request).
-                # Delegating keeps each followed tier's own endpoint rules (region rewrite,
-                # pinned agent URL).
-                prefix, (_, default_tier, follows, slot_model_key) = whole_follow
-                provider = str(core_config.get(f'{prefix}ModelProvider') or '').strip()
-                if not treat_as_custom or not provider:
-                    return self.get_model_api_config(default_tier, _core_config=core_config)
-                if provider in follows:
-                    return self.get_model_api_config(follows[provider], _core_config=core_config)
-                if not (
-                    str(core_config.get(slot_model_key) or '').strip()
-                    and str(core_config.get(f'{slot_model_key}_URL') or '').strip()
-                ):
-                    # Its own settings count only when complete (URL and model); otherwise
-                    # the whole slot is the followed tier, key and protocol included.
-                    return self.get_model_api_config(default_tier, _core_config=core_config)
-        
-        # Agent always uses dedicated AGENT_MODEL_URL, but is_custom is True only with enableCustomApi.
-        # AGENT_MODEL_URL does **not** undergo region rewriting: _normalize_agent_url
-        # is an identity function because free-agent-model deliberately pins the CN text endpoint. The former comment
-        # claimed lanlan.app normalization, contradicting implementation and already misleading a review.
-        def _finalize_model_config(result: dict) -> dict:
-            if model_type != 'decision':
-                return result
-            from utils.decision_client.schema import (
-                infer_decision_protocol,
-                resolve_decision_endpoint,
-            )
-
-            assist_profiles = get_assist_api_profiles()
-            selected_provider = str(core_config.get('decisionModelProvider') or '').strip()
-            if not treat_as_custom or selected_provider in ('', 'follow_assist'):
-                effective_provider = str(core_config.get('assistApi') or '').strip()
-            elif selected_provider == 'follow_core':
-                effective_provider = str(core_config.get('CORE_API_TYPE') or '').strip()
-            elif selected_provider == 'custom':
-                effective_provider = ''
-            else:
-                effective_provider = selected_provider
-
-            profile = assist_profiles.get(effective_provider, {}) if effective_provider else {}
-            if not isinstance(profile, dict):
-                profile = {}
-
-            model_name = str(result.get('model') or '').strip()
-            base_url = str(result.get('base_url') or '').strip()
-            profile_protocol = str(
-                profile.get('DECISION_PROTOCOL')
-                or (core_config.get('DECISION_PROTOCOL') if not treat_as_custom else '')
-                or ''
-            ).strip().lower()
-            profile_model = str(profile.get('DECISION_MODEL') or '').strip()
-            profile_decision_url = str(
-                profile.get('DECISION_URL')
-                or (core_config.get('DECISION_URL') if not treat_as_custom else '')
-                or ''
-            ).strip()
-
-            profile_url_candidates = self._provider_url_candidates(
-                profile, 'OPENROUTER_URL', 'OPENROUTER_URLS'
-            )
-            base_url_matches_profile = (
-                not base_url
-                or any(same_endpoint(base_url, c) for c in profile_url_candidates)
-                or (bool(profile_decision_url) and same_endpoint(base_url, profile_decision_url))
-            )
-
-            # Preserve custom/gateway base_url instead of forcing the profile's fixed
-            # DECISION_URL onto a different host; only apply profile_decision_url when
-            # base_url still targets the profile's default service.
-            decision_protocol = infer_decision_protocol(
-                model_name,
-                base_url,
-                profile_protocol=profile_protocol,
-                profile_model=profile_model,
-            )
-            # Workspace-only native endpoints (Bailian decision-model): the
-            # profile carries a host template filled with the user's saved
-            # workspace API Host. It applies only while the slot still targets the
-            # profile's own service; a hand-entered URL (custom provider or
-            # gateway) wins. A saved bare workspace ID takes its region from the
-            # chat endpoint the key resolved to, and a region without a documented
-            # decision endpoint (e.g. DashScope US) decides with chat instead.
-            native_unavailable_reason = ''
-            decision_url_template = str(profile.get('DECISION_URL_TEMPLATE') or '').strip()
-            if (
-                decision_url_template
-                and decision_protocol != 'chat_fallback'
-                and base_url_matches_profile
-                and not profile_decision_url
-            ):
-                from config.api_profiles import ASSIST_WORKSPACE_HOST_FIELDS
-                from utils.decision_client.workspace import resolve_workspace_decision_url
-
-                workspace_fields = ASSIST_WORKSPACE_HOST_FIELDS.get(effective_provider)
-                stored_workspace = core_config.get(workspace_fields[2], '') if workspace_fields else ''
-                profile_decision_url, native_unavailable_reason = resolve_workspace_decision_url(
-                    decision_url_template,
-                    stored_workspace,
-                    base_url or str(profile.get('OPENROUTER_URL') or '').strip(),
-                )
-
-            decision_url = resolve_decision_endpoint(
-                decision_protocol,
-                base_url,
-                profile_decision_url if (decision_protocol != 'chat_fallback' and base_url_matches_profile) else '',
-            )
-            # Only pair fallback_model with the decision slot's own base_url/api_key
-            # when this slot targets a known profile's default service. For custom or
-            # gateway-overridden slots, keep fallback_model empty so DecisionClient
-            # resolves a complete emotion/summary chat slot instead of mixing provider
-            # A's model name with provider B's endpoint.
-            fallback_model = (
-                str(profile.get('RECOGNITION_MODEL') or profile.get('MEMORY_MODEL') or '').strip()
-                if (profile and base_url_matches_profile)
-                else ''
-            )
-
-            enriched = dict(result)
-            if native_unavailable_reason:
-                # No usable native host: run the slot as a plain chat decision with
-                # the profile's chat model instead of sending a request that can
-                # only 404 (the native model name is not a chat model either).
-                enriched['native_decision_model'] = model_name
-                if fallback_model:
-                    enriched['model'] = fallback_model
-                decision_protocol = 'chat_fallback'
-                decision_url = resolve_decision_endpoint(decision_protocol, base_url, '')
-            enriched['decision_protocol'] = decision_protocol
-            enriched['decision_url'] = decision_url
-            enriched['fallback_model'] = fallback_model
-            enriched['native_unavailable_reason'] = native_unavailable_reason
-            return enriched
-        if treat_as_custom or model_type == 'agent':
-            custom_model = core_config.get(mapping['custom_model'], '')
-            custom_url = core_config.get(mapping['custom_url'], '')
-            custom_key = core_config.get(mapping['custom_key'], '')
-
-            # In GSV mode, voice_id identifies the voice with no model concept, so URL alone counts as configured;
-            # do not broaden all tts_custom cases, preserving cosyvoice users' existing fallthrough.
-            is_gsv_url = (
-                gsv_enabled_for_tts
-                and custom_url.startswith(('http://', 'https://'))
-            )
-
-            # Use complete custom configuration when available.
-            if (custom_model and custom_url) or is_gsv_url:
-                resolved_api_key = custom_key
-                # With only GSV enabled and TTS_MODEL_API_KEY empty, the CosyVoice clone path still reuses
-                # tts_custom (register_voice -> get_tts_api_key('cosyvoice')
-                # -> api_key here). Returning an empty key makes CosyVoice report
-                # TTS_AUDIO_API_KEY_MISSING; ASSIST_API_KEY_QWEN fallback preserves the CosyVoice cloning
-                # capability users had before enabling GSV.
-                if is_gsv_url and not resolved_api_key and model_type == 'tts_custom':
-                    resolved_api_key = (core_config.get('ASSIST_API_KEY_QWEN') or '').strip()
-                return _finalize_model_config({
-                    'model': custom_model,
-                    'api_key': resolved_api_key,
-                    'base_url': custom_url,
-                    'is_custom': treat_as_custom,
-                    # Slot dropdown values represent protocol only while their custom configuration actually applies.
-                    # Agent alone bypasses treat_as_custom to enter this branch directly
-                    # (`if treat_as_custom or model_type == 'agent'` above).
-                    # Disabling custom API falls URL/key back to assist; protocol must follow,
-                    # or leftover claude/kimi_code selections create assist URL + Anthropic protocol.
-                    # GSV keeps treat_as_custom true (= enable_custom_api or gsv_enabled),
-                    # so remains unaffected.
-                    'provider_type': (
-                        _resolved_provider_type_for_model(model_type)
-                        if treat_as_custom
-                        else _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-                    ),
-                    # Realtime api_type must identify the WebSocket provider's dialect.
-                    # Previously unconditional local remains unimplemented and also pollutes global state through
-                    # lifecycle core_api_type assignment, causing dummy TTS dispatch.
-                    # Only hand-entered endpoints are truly local. Explicit named providers retain
-                    # their identities; others (follow_core / legacy empty) follow core API.
-                    'api_type': (
-                        _resolved_realtime_api_type() if model_type == 'realtime' else None
-                    ),
-                })
-        
-        # Custom CosyVoice voice fallback: prefer the user's saved Qwen CosyVoice API,
-        # falling back to assist API only when absent (CosyVoice is currently the sole provider supporting voice cloning).
-        if model_type == 'tts_custom':
-            active_assist = str(core_config.get('assistApi') or '').strip()
-            qwen_candidates = []
-            if active_assist in ('qwen', 'qwen_intl'):
-                qwen_candidates.append(active_assist)
-            qwen_candidates.extend(['qwen', 'qwen_intl'])
-
-            seen_qwen = set()
-            for qwen_provider in qwen_candidates:
-                if qwen_provider in seen_qwen:
-                    continue
-                seen_qwen.add(qwen_provider)
-                key_field = 'ASSIST_API_KEY_QWEN_INTL' if qwen_provider == 'qwen_intl' else 'ASSIST_API_KEY_QWEN'
-                qwen_api_key = (core_config.get(key_field) or '').strip()
-                if not qwen_api_key:
-                    continue
-                if qwen_provider == active_assist:
-                    base_url = core_config.get('OPENROUTER_URL', '')
-                else:
-                    qwen_profile = get_assist_api_profiles().get(qwen_provider, {})
-                    resolved_urls = core_config.get('RESOLVED_PROVIDER_URLS')
-                    resolved_core_cfg = {
-                        'resolvedProviderUrls': resolved_urls if isinstance(resolved_urls, dict) else {},
-                    }
-                    base_url = (
-                        self._get_saved_provider_url(
-                            resolved_core_cfg,
-                            'assist',
-                            qwen_provider,
-                            qwen_profile,
-                            'OPENROUTER_URL',
-                            'OPENROUTER_URLS',
-                        )
-                        or qwen_profile.get('OPENROUTER_URL', core_config.get('OPENROUTER_URL', ''))
-                    )
-                return {
-                    'model': core_config.get(mapping['default_model'], ''), # Placeholder; downstream replaces it with the actual model.
-                    'api_key': qwen_api_key,
-                    'base_url': base_url,
-                    'is_custom': False,
-                    'provider_type': _provider_type_from_assist_key(qwen_provider),
-                }
-
-        # Select API fallback based on fallback_type.
-        #
-        # Protocol must share the URL's origin. Returned base_url / api_key come entirely from core (or assist
-        # below), while provider_type previously used _resolved_provider_type_for_model,
-        # based on dropdown values ungated by ENABLE_CUSTOM_API. Selecting claude/kimi_code
-        # and later disabling custom API therefore paired assist URL/key with Anthropic
-        # protocol, breaking requests. Fallback protocols follow fallback targets, making mismatch impossible.
-        if mapping['fallback_type'] == 'core':
-            # Fall back to core API configuration.
-            return {
-                'model': core_config.get(mapping['default_model'], ''),
-                'api_key': core_config.get('CORE_API_KEY', ''),
-                'base_url': core_config.get('CORE_URL', ''),
-                'is_custom': False,
-                'provider_type': _provider_type_from_core_key(
-                    core_config.get('CORE_API_TYPE', '')
-                ),
-                # Realtime models falling back to core use configured CORE_API_TYPE.
-                'api_type': core_config.get('CORE_API_TYPE', '') if model_type == 'realtime' else None,
-            }
-        elif mapping['fallback_type'] == 'conversation':
-            return self.get_model_api_config('conversation', _core_config=core_config)
-        elif mapping['fallback_type'] == 'memory':
-            return self.get_model_api_config('memory', _core_config=core_config)
-        else:
-            # Fall back to assist API configuration with matching protocol, as explained above.
-            return _finalize_model_config({
-                'model': core_config.get(mapping['default_model'], ''),
-                'api_key': core_config.get('OPENROUTER_API_KEY', ''),
-                'base_url': core_config.get('OPENROUTER_URL', ''),
-                'is_custom': False,
-                'provider_type': _normalize_provider_type_value(
-                    core_config.get('PROVIDER_TYPE')
-                ),
-            })
+        return TierResolver(
+            manager=self,
+            snapshot=core_config,
+            assist_profiles=get_assist_api_profiles,
+            core_profiles=get_core_api_profiles,
+            same_endpoint=same_endpoint,
+        ).resolve(model_type)
 
     def is_agent_api_ready(self) -> tuple[bool, list[str]]:
         """

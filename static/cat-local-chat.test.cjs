@@ -1,13 +1,8 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function loadScript(relativePath, context) {
-  const source = fs.readFileSync(path.join(__dirname, relativePath), 'utf8');
-  vm.runInContext(source, context, { filename: relativePath });
-}
+const { chatHostContext, runMigratedPartInContext } = require('./app-part-test-utils.cjs');
 
 function createRuntime(initialCatMindState, options = {}) {
   const listeners = new Map();
@@ -33,7 +28,6 @@ function createRuntime(initialCatMindState, options = {}) {
   };
   const window = {
     location: { pathname: '/' },
-    __appReactChatWindowParts: hostParts,
     nekoCatMind: {
       getState: () => ({ ...catMindState }),
       observe(payload) {
@@ -89,11 +83,13 @@ function createRuntime(initialCatMindState, options = {}) {
     Object,
     Array,
   });
-  loadScript('app/app-react-chat-window/cat-local-chat-lexicon.js', context);
-  loadScript('app/app-react-chat-window/cat-local-chat.js', context);
+  chatHostContext(context, hostParts);
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/cat-local-chat-lexicon.ts', context).initCatLocalChatLexicon();
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/cat-local-chat.ts', context).initCatLocalChat();
 
   return {
     window,
+    hostParts,
     catMindState,
     observations,
     stretchRequests,
@@ -191,7 +187,7 @@ test('CAT1 hiss easter egg starts stretch before showing its text and sticker', 
   assert.equal(items.at(-1).imageAlt, '哈～ฅ(`ꈊ´ฅ)');
   assert.equal(items.at(-1).imageWidth, 512);
   assert.equal(items.at(-1).imageHeight, 512);
-  const displayMessages = runtime.window.__appReactChatWindowParts.getCatLocalChatDisplayMessages();
+  const displayMessages = runtime.hostParts.getCatLocalChatDisplayMessages();
   assert.deepEqual(Array.from(displayMessages.at(-1).blocks, block => block.type), ['image']);
   assert.equal(runtime.observations.filter(item => item.type === 'cat_local_text_received').length, 1);
 });

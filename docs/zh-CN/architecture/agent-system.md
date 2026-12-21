@@ -11,11 +11,11 @@
 ```text
 主服务器                                      智能体服务器 (:48915)
 ┌───────────────────────────┐                 ┌──────────────────────────────────┐
-│ LLMSessionManager         │  HTTP           │ 喵能力宿主 (nekopower/host/)      │
+│ LLMSessionManager         │  ASGI / HTTP    │ 喵能力宿主 (nekopower/host/)      │
 │  工具：dispatch_task      │ ──────────────> │  ├─ 任务大脑                     │
 │        query_tasks        │ <──── 回执 ──── │  │   台账 · 决策模型             │
 │ cross_server.py           │                 │  ├─ task agent 管理              │
-│ MainServerAgentBridge     │  ZeroMQ         │  ├─ 能力网关                     │
+│ MainServerAgentBridge     │  local / ZMQ    │  ├─ 能力网关                     │
 │ pending_agent_callbacks   │ ── 事后检查 ──> │  └─ 权限                         │
 │                           │ <──── 汇报 ──── │ 内嵌插件服务 (:48916)            │
 └───────────────────────────┘                 └──────────────────────────────────┘
@@ -149,7 +149,7 @@ dsh（DeepSeek Harness）是用户可以另外下载的第二个 agent runtime�
 - **权限**（`profile.py`）。dsh 自己的沙箱关闭；随配置带上的一个守卫让 dsh 在每次工具调用之前先问，问到的都交给宿主同一段权限代码判断。经能力网关的调用在发出之前判权限、问用户，调用到达网关时不再问。
 - **宿主的工具**（`host_tools.py`）。汇报、记经验、网页搜索和抓取、子 task agent 以一个 MCP 服务的形式提供给 dsh，定义和内置 runtime 用的是同一份；dsh 自带的网页搜索和抓取关掉了，所以抓网页和内置 runtime 一样只到公网地址。能力网关按 MCP 直接挂给 dsh。
 - **装在哪**（`install.py`）。`<数据根>/nekopower/dsh/`：程序、dsh 自己的配置和对话记录都在这里，不随存储位置迁移。下载的版本固定，文件按 sha256 和大小校验。
-- **装 dsh 插件**（`plugin_command.py`）。`dsh plugin add` 只是把参数转给电脑上的 `pnpm`，dsh 自己不带。宿主每次启动 dsh 时在 `<数据根>/nekopower/dsh/bin/` 写一条 `neko-dsh-plugin` 命令（Windows 上 PATH 里只有 `.cmd`，它调用的 PowerShell 脚本在 `bin/lib/`），并把这个目录放进 dsh 进程的 PATH，task agent 在 dsh 里跑 `neko-dsh-plugin add <包名>` 就能装。第一次用时下载不依赖 Node.js 的 pnpm：先 npm 官方源，不通换 npmmirror，按大小和 sha256 校验。插件从实际送达 pnpm 的那个源装；装不成时，再依次换后面的源。`list`、`remove` 这类本地命令在 pnpm 已就位时不探测任何源。pnpm 的仓库和缓存也放在 `nekopower/dsh/pnpm/` 下，卸载 dsh 时一起删。插件和 dsh 同进程、全权限、没有沙箱，所以装之前要说清并得到同意：提示词里有这条规矩；需要问用户时，这条命令的权限问话和界面上的回答框也会写明。但如果用户之前对「运行命令」答过「这次会话都允许」或「总是允许」，装插件时就不会再弹问话，只靠提示词。装好以后，插件带来的工具归「其它」这一类，是否要问看「其它」的权限设置，默认放行。插件在 dsh 进程启动时加载，下一个 dsh 进程起才有。macOS Intel 上没有对应的 pnpm，装不了。
+- **dsh 插件**（`plugins.py`、`pnpm.py`、`plugin_command.py`）。插件和 dsh 同进程、全权限、没有沙箱，所以没有用户确认就不装、不开：控制台的安装接口必须带 `confirmed: true`；task agent 在 dsh 里跑 `neko-dsh-plugin add <包名>` 时每次都问用户，哪怕之前对「运行命令」答过「总是允许」，宿主只执行用户点了同意的那条命令里写明的内容。确认过的插件按名字和来源登记在 `nekopower/dsh/plugins.json`。只有当 dsh 的配置里除了它自己就是登记过的插件时，dsh 上的委托才能跑命令、访问工作目录以外；绕开宿主加进去的插件会让它们失去这些权限，直到用户确认或删掉它。装和删要 pnpm，第一次用时下载不依赖 Node.js 的版本：先 npm 官方源，不通换 npmmirror，按大小和 sha256 校验，仓库和缓存也放在 `nekopower/dsh/pnpm/`。失败、取消或超时都退回原来的依赖清单。dsh 只在启动时读插件：没有委托在上面时宿主立刻结束它，否则等最后一个离开，或者用户要求马上重启（正在跑的委托记为失败，可以接着办）。插件带来的工具归「其它」这一类，默认放行。macOS Intel 上没有对应的 pnpm，那里只能开 dsh 自带的可选插件。
 
 在 dsh 上有几处和内置 runtime 不同：途中插话要等当前一段结束才送达；回复整条到达，不是逐字；经能力网关的一次调用最长 60 秒；没有「提问并原地等回答」的工具，改用汇报里的等回话；宿主的工具和内置 runtime 是同一套，所以 dsh 里的会话也有 `more_tools`，带宿主执行的那几组（`sessions`、`agents`、`staff`、`plugins`），没有 `goal` 组（dsh 有自己的目标工具）；这里同样没有等子 task agent 的工具：dsh 一轮中途不收话，子 task agent 交回的结果等这一轮结束，成为会话的下一轮；dsh 自己压缩对话，所以压缩之后不会重新告诉会话开头说过的那些话；仅在标准配置且首轮挂载了设备工具时，守卫会在压缩后通知宿主刷新设备清单并清空已交付的内置工具组记录，未首轮挂载设备的纯按需路径仍不上报、不会重新交内置工具组。
 
@@ -189,7 +189,7 @@ task agent 的工具清单里只有网关的两个工具，办哪件委托都一
 
 ## 汇报回流
 
-每条汇报先写进台账的 outbox，再经 ZeroMQ 发给主服务器。发送失败后 1 秒重试，之后每次翻倍，最长 5 分钟；上一个进程没发出去的汇报，在宿主下一次被用到时补发。
+每条汇报先写进台账的 outbox，再经事件桥发给主服务器。发送失败后 1 秒重试，之后每次翻倍，最长 5 分钟；上一个进程没发出去的汇报，在宿主下一次被用到时补发。
 
 | outbox 类型 | 含义 | 发送时的事件 |
 |---|---|---|
@@ -214,14 +214,19 @@ task agent 的工具清单里只有网关的两个工具，办哪件委托都一
 |---|---|
 | 没事，或她有意不办 | 什么都不做 |
 | 她说做不到，但本地匹配找得到办法 | 提醒她，由她自己更正 |
-| 她答应了，却没派发 | 替她派发，并告诉她 |
+| 她答应了，却没派发 | 替她派发，并如实记进她答应的那条回复（见下） |
 | 她说办完了，但她名下没有一件对得上的委托是 `done` | 提醒她，由她自己更正：还在办（对得上的委托是 `queued`、`working` 或 `waiting_user`）、没办成（以 `failed`、`blocked` 或 `cancelled` 结束），或者没有这件事的记录。只对顶层委托，不看任务代理派出的子委托；`done`、`failed`、`cancelled` 只看最近 24 小时内更新过的，`blocked` 不论多久都算没办成。如果她刚用 `query_tasks` 查过、而且查到的结果里有一件是 `done`，就改成随她下一轮问她一句 |
 
 检查本身没有执行权：只有她派发了，或口头答应了，才会立案。
 
+文字会话（打字，或独立语音识别转写）里另有两处，防止「答应了没办」越积越多。两处都只体现在发给模型的请求里，不改保存的历史。
+
+- **任务提醒。** 用户消息后面附一条简短通知（`TURN_CONTEXT_TASK_NOTE`，由 `main_logic/turn_context.py::with_task_note` 加上），要求在同一轮发出调用，只随这一轮的请求。她在这个会话里自己调用过 `dispatch_task` 之后就不再带；只有对话里最近的一件是后台替她派发并补记的，才重新带上。补记的位置之后她又自己派过，就不带。她自己发起的轮次不带。
+- **补记。** 「已替你派发」的通知会带上 `filed_task`：那一轮的标识（`utils/turn_check.py::user_turn_key`）、任务和回执。当前会话里还找得到那一轮时，她答应的那条回复此后发出时会带上这次调用和回执（`record_filed_task`），排队中的通知在这个会话接下一轮时作废；那时会话已经换了，就照常通知。那一轮认不准时（会话已替换、历史已清空、她被打断、实时语音会话）不记，通知照旧随她下一轮带上。没派出去或重复的派发一律不记。
+
 ## 传输映射
 
-HTTP 负责控制和查询，监听 `127.0.0.1:48915`；内嵌插件服务监听 `127.0.0.1:48916`。事件走同步 ZeroMQ socket，在后台线程接收，因此也兼容 Windows Proactor 事件循环。
+[合并模式](/zh-CN/architecture/three-servers)下，内部请求默认直连 ASGI，事件在共享循环上投递。多进程下，控制和查询走 `127.0.0.1:48915` 的 HTTP 服务，事件走下表的 ZeroMQ socket。后台线程负责同步接收，支持 Windows Proactor 事件循环。内嵌插件服务仍在 `127.0.0.1:48916` 监听 HTTP。
 
 | 默认地址 | 模式 | 方向 | 用途 |
 |---|---|---|---|
@@ -259,10 +264,10 @@ Manager 和智能体服务器构造时这些开关均为关闭。首次真实 `g
 |---|---|
 | 任务工具和处理函数 | `main_logic/core/tool_calling.py`、`config/prompts/prompts_task_tools.py` |
 | 轮次结束时触发事后检查 | `main_logic/cross_server.py` |
-| ZeroMQ 桥及 ACK/重试 | `main_logic/agent_event_bus.py` |
+| 事件 桥及 ACK/重试 | `main_logic/agent_event_bus.py` |
 | 派发、查询、事后检查 | `nekopower/host/task_brain.py` |
 | 插件筛选和决策模型 | `nekopower/host/selection.py`、`decision.py` |
-| 台账、outbox、汇报、等级成长 | `nekopower/host/ledger.py`、`outbox.py`、`reports.py`、`growth.py` |
+| 台账、outbox、汇报、等级成长 | `nekopower/host/ledger/`、`outbox.py`、`reports.py`、`growth.py` |
 | 新委托的去向、家族、老大和成员 | `nekopower/host/orchestrator.py`、`families.py`、`tests/unit/nekopower/fixtures/orchestrator_scenarios.json` |
 | 工作副本、分支/PR 交付、依赖链接、非 git 副本 | `nekopower/host/worktrees.py`、`_copy_trees.py`、`tree_work.py` |
 | 职能预设和模板、卡片、看板、召唤使魔的表单 | `nekopower/host/templates.py`、`board.py`、`drafts.py`、`config/prompts/prompts_nekopower_presets.py` |
@@ -288,7 +293,7 @@ Manager 和智能体服务器构造时这些开关均为关闭。首次真实 `g
 - **汇报里带图片**（#4291）。顶层 `report` 工具多了可选的 `artifacts`。位于委托的 `outputs/` 或工作目录内的本地 PNG、JPEG、WebP、GIF，先在 `nekopower/host/media_artifacts.py` 校验（路径、文件类型、大小、哈希），主服务器再核一次，经只读的 `GET /api/agent/media/{artifact_id}`（`main_routers/agent_media_router.py`）提供，并在使魔的 `task_result` 汇报里以图片块显示在聊天中。
 - **运行时**（#4293）。可选的备用模型槽（`TASK_AGENT_FALLBACK_MODEL_SLOT`，默认空）：主模型在还没有任何输出前的重试因 429（不含账单或额度耗尽）、529 或 500/502/503/504 用尽时，换备用槽试一次。`read`、`glob`、`grep`、`read_image` 可以在回复还在流式输出时就开始执行。`more_tools` 新增 `tasks` 分组（`task_create`、`task_update`、`task_list`、`task_get`；`nekopower/runtime/tools/tasks.py`），任务图存在会话或团队目录里。命令、Monitor 和 dsh 的子进程拿到的环境变量会去掉 N.E.K.O. 内部令牌（`nekopower/runtime/tools/procs.py` 的 `env_for_task_agent_subprocess`；可用 `NEKO_TASK_AGENT_ENV_SCRUB_EXTRA` 追加名字）；Windows 上用 job object 把活跃进程数限制在 `TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES`（256，设 0 关闭）。
 - **控制台与 Cron**（#4296）。控制台新增 Cron 页签。使魔在 `more_tools` 的 `sessions` 分组里有按需加载的 `cron` 工具（`list`、`create`、`update`、`delete`），权限类别单独是 `cron_schedule`。计划审批提问改用八语模板，并带上计划全文和路径。日常浏览器轨可以使用 Electron 桌面壳按需拉起的隔离兜底浏览器，前提是壳提供了回环控制地址（`NEKO_ELECTRON_FALLBACK_BROWSER_URL`、`NEKO_ELECTRON_FALLBACK_BROWSER_TOKEN`；`nekopower/builtin/browser/fallback.py`）。
-- **上限与任务大脑**（#4303）。使魔一次回复最多执行 100 个工具调用（`TASK_AGENT_MAX_TOOL_CALLS_PER_TURN`），超出的调用不执行、直接返回错误结果。`query_tasks` 多了可选 `id`，事后检查区分「还在办」和「没办成」（见上文）。用户回答一个等待中的提问、同一句里又交代了无关的新事时，新事作为另一件委托派发（`also_new`）；但如果新事和一件在办的委托重复、回答没送达，或者新事没法从回答里干净地分出来，就不会另立新委托；没有能接手的能力时也不会立（`no_capability`）：没有合适的插件、也起不了使魔（这时给出的原因是插件被禁止、没装、没开，或者没有匹配的；只要有使魔能接，插件不可用本身不会让请求被拒），或者 NekoPower 已关闭，或者派发进行中用户停掉了全部事情。
+- **上限与任务大脑**（#4303，后续精简）。使魔一次回复最多执行 100 个工具调用（`TASK_AGENT_MAX_TOOL_CALLS_PER_TURN`），超出的调用不执行、直接返回错误结果。`query_tasks` 多了可选 `id`，事后检查区分「还在办」和「没办成」（见上文）。权限回复由闭集 `read_under_way`（仅允许可选布尔标记 `also_new`，不输出自由文本）接与使魔文本完全隔离的 `_read_choice` 完成，后者先判定 `relation`（`bare` / `condition_for_waiting` / `independent_new_task`），再给出 `choice`、必填 `has_note` 布尔标记、简短判据 `split_reason`，并仅在 `relation == "independent_new_task"` 且选项有效时提取 `also_new_task`（面向当前任务的附加条件绝不并发拆出）。对使魔审批而言，当 `has_note=true` 或拆出独立 `also_new_task` 且用户原话非空并在预算内时，宿主会尽力将小模型判据与用户原话原样经 `tell()` 转告使魔作为后续指引（直接插件审批不转发；回执不保证附言一定送达，且附言仅作后续引导、不构成对当前工具调用的授权条件）。权限回答送达后，若拆出了独立 `also_new_task`，会在同一轮直接派发为第二个目标（重复或无能力时不重复立项），并把小模型判据与完整用户原话一并交给第二轮插件选路（`select`）及受派使魔开场上下文，由下游大模型对照原话自行复核；若原权限回答歧义、不明、属于非权限提问或未送达，则不派发并在回执里明示。在受理之前，若没有能接手的能力则不会立新委托（`no_capability`）：没有合适的插件、也起不了使魔（这时给出的原因是插件被禁止、没装、没开，或者没有匹配的；只要有使魔能接，插件不可用本身不会让请求被拒），或者 NekoPower 已关闭，或者派发进行中用户停掉了全部事情；若已受理（`accepted`）后在第二轮选路期间 NekoPower 被关闭，则已建委托会被标为 `failed` 并补发一条 `no_capability` 更正。
 - **在对话里打开喵能力**（#4155）：`enable_nekopower`，见「任务工具」一节。
 
 主会话的 `self_settings` 工具（#4390）不属于智能体系统，本页不展开。

@@ -1,7 +1,10 @@
+import re
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page
+
+from tests.static_app_parts import add_js_parts
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -9,26 +12,22 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 def _add_script_parts(page: Page, relative_dir: str) -> None:
     part_dir = PROJECT_ROOT / "static" / relative_dir
-    part_paths = sorted(part_dir.glob("*.js"))
-    assert part_paths, f"no JavaScript parts found under {part_dir}"
-    for part_path in part_paths:
-        page.add_script_tag(path=str(part_path))
+    add_js_parts(page, part_dir)
 
 
 def test_subtitle_panel_uses_two_thicker_corner_lines_without_texture():
     css = (PROJECT_ROOT / "static/css/subtitle.css").read_text(encoding="utf-8")
 
     assert "--subtitle-corner-line" in css
-    assert "--subtitle-corner-line: rgba(30, 165, 255, 0.7);" in css
-    assert "--subtitle-corner-line: rgba(96, 205, 255, 0.7);" in css
+    assert "--subtitle-corner-line: var(--nk-primary);" in css
     assert "#subtitle-display::before" in css
     assert "#subtitle-display::after" in css
     assert "#subtitle-display::before {\n    top: 5px;\n    left: 5px;" in css
     assert "#subtitle-display::after {\n    right: 5px;\n    bottom: 5px;" in css
-    assert "border-top: 3px solid var(--subtitle-corner-line);" in css
-    assert "border-left: 3px solid var(--subtitle-corner-line);" in css
-    assert "border-right: 3px solid var(--subtitle-corner-line);" in css
-    assert "border-bottom: 3px solid var(--subtitle-corner-line);" in css
+    assert "border-top: var(--nk-lit-stroke) solid var(--subtitle-corner-line);" in css
+    assert "border-left: var(--nk-lit-stroke) solid var(--subtitle-corner-line);" in css
+    assert "border-right: var(--nk-lit-stroke) solid var(--subtitle-corner-line);" in css
+    assert "border-bottom: var(--nk-lit-stroke) solid var(--subtitle-corner-line);" in css
     assert "body.subtitle-settings-window-host #subtitle-display::before" in css
     assert "body.subtitle-settings-window-host #subtitle-display::after" in css
     assert "paw_ui.png" not in css
@@ -47,23 +46,12 @@ def test_subtitle_danmaku_mode_switch_uses_soft_blue_when_enabled():
     assert "subtitle-settings-switch subtitle-danmaku-switch" in subtitle_template
     assert "subtitle-settings-switch subtitle-danmaku-switch" in settings_template
     assert ".subtitle-settings-switch.subtitle-danmaku-switch" in css
-    assert "width: 42px;" in css
-    assert "height: 22px;" in css
-    assert "#subtitle-danmaku-mode-btn:checked + .subtitle-settings-track" in css
-    assert "background: rgba(59, 130, 246, 0.9);" in css
-    assert "#subtitle-danmaku-mode-btn + .subtitle-settings-track::before" in css
-    assert "background-image: url('/static/icons/emotion_model_icon.png');" in css
-    assert "width: 22px;" in css
-    assert "height: 22px;" in css
-    assert "#subtitle-danmaku-mode-btn + .subtitle-settings-track::after" in css
-    assert "width: 44px;" in css
-    assert "height: 44px;" in css
-    assert "background-size: 44px 44px;" in css
-    assert "#subtitle-danmaku-mode-btn:checked + .subtitle-settings-track::before" in css
-    assert "background-image: url('/static/icons/exclamation.png');" in css
-    assert "#subtitle-danmaku-mode-btn:checked + .subtitle-settings-track::after" in css
-    assert "background-size: 40px 40px;" in css
-    assert "transform: translate(20px, -50%);" in css
+    assert "width: 56px;" in css
+    assert "height: 26px;" in css
+    assert ".subtitle-settings-switch input:not(.nk-switch):checked + .subtitle-settings-track" in css
+    assert "background: var(--nk-lit) border-box;" in css
+    assert "var(--nk-paw-mask)" in css
+    assert "var(--nk-pink)" in css
     assert "--subtitle-danmaku-edge-fade: 18px;" in css
     assert "-webkit-mask: linear-gradient(" in css
     assert "mask: linear-gradient(" in css
@@ -2368,7 +2356,7 @@ def test_web_subtitle_danmaku_mode_tracks_each_frame_without_rerendering_text(
 def test_web_subtitle_danmaku_mode_does_not_take_over_electron_pet(mock_page: Page):
     _open_subtitle_harness(
         mock_page,
-        "subtitle-web-host lanlan-pet-mode",
+        "subtitle-web-host neko-pet-mode",
         """
         <div id="subtitle-display" data-subtitle-panel-state="clean">
             <div id="subtitle-scroll"><span id="subtitle-text">Translated text.</span></div>
@@ -2380,7 +2368,7 @@ def test_web_subtitle_danmaku_mode_does_not_take_over_electron_pet(mock_page: Pa
     mock_page.evaluate(
         """
         () => {
-            window.__LANLAN_IS_ELECTRON_PET__ = true;
+            window.__NEKO_IS_ELECTRON_PET__ = true;
             window.__NEKO_MULTI_WINDOW__ = true;
             window.localStorage.setItem('subtitlePanelBounds', JSON.stringify({ width: 655, height: 109 }));
             window.localStorage.setItem('subtitlePanelPosition', JSON.stringify({
@@ -2462,7 +2450,7 @@ def _open_subtitle_harness(
         f"**{path}",
         lambda route: route.fulfill(
             status=200,
-            content_type="text/html",
+            content_type="text/html; charset=utf-8",
             body=(
                 "<!doctype html><html><head></head>"
                 f"<body class=\"{body_class}\">{body_html}</body></html>"
@@ -2496,8 +2484,11 @@ def test_goodbye_temporarily_hides_subtitle_without_disabling_translation(
         """
         () => {
             window.localStorage.setItem('subtitleEnabled', 'true');
-            window.fetch = () => Promise.resolve({
-                json: () => Promise.resolve({ success: true, language: 'zh' }),
+            window.fetch = async (url, options) => ({
+                ok: true,
+                json: async () => url === '/api/translate'
+                    ? { success: true, translated_text: 'translated-' + JSON.parse(options.body).text, target_lang: 'zh' }
+                    : { success: true, language: 'zh' },
             });
         }
         """
@@ -2535,67 +2526,50 @@ def test_goodbye_temporarily_hides_subtitle_without_disabling_translation(
                     && text.textContent.length > 0,
                 'subtitle visible before goodbye'
             );
-            const before = {
-                enabled: shared.getSettings().subtitleEnabled,
-                renderEnabled: shared.getRenderState().subtitleEnabled,
-                visible: shared.getRenderState().visible,
-                hidden: display.classList.contains('hidden'),
-                text: text.textContent,
+            const snapshot = () => {
+                const state = shared.getRenderState();
+                return {
+                    enabled: shared.getSettings().subtitleEnabled,
+                    renderEnabled: state.subtitleEnabled,
+                    visible: state.visible,
+                    hidden: display.classList.contains('hidden'),
+                    text: text.textContent,
+                    renderText: state.text,
+                };
             };
+            const before = snapshot();
 
-            window.dispatchEvent(new CustomEvent('live2d-goodbye-click'));
-            await waitFor(
-                () => shared.getSettings().subtitleEnabled === true
-                    && shared.getRenderState().visible === false
-                    && display.classList.contains('hidden') === true,
-                'subtitle hidden during goodbye'
-            );
-            const duringGoodbye = {
-                enabled: shared.getSettings().subtitleEnabled,
-                renderEnabled: shared.getRenderState().subtitleEnabled,
-                visible: shared.getRenderState().visible,
-                hidden: display.classList.contains('hidden'),
-                text: text.textContent,
+            const checkRecovery = async (event, nextTurn) => {
+                window.dispatchEvent(new CustomEvent('live2d-goodbye-click'));
+                await waitFor(
+                    () => !shared.getRenderState().visible && display.classList.contains('hidden'),
+                    'subtitle hidden before ' + event.type
+                );
+                const duringGoodbye = snapshot();
+
+                window.dispatchEvent(event);
+                await waitFor(
+                    () => shared.getRenderState().visible && !display.classList.contains('hidden'),
+                    'subtitle visible after ' + event.type
+                );
+                const restored = snapshot();
+
+                // The window returns, but a late completion from the discarded turn must stay blank.
+                window.subtitleBridge.finalizeAsStructured();
+                const afterLateCompletion = snapshot();
+                window.subtitleBridge.beginTurn();
+                await window.subtitleBridge.finalizeTurnWithTranslation(nextTurn);
+                await waitFor(
+                    () => text.textContent === 'translated-' + nextTurn,
+                    'fresh translation after ' + event.type
+                );
+                return { duringGoodbye, restored, afterLateCompletion, next: snapshot() };
             };
-
-            window.dispatchEvent(new CustomEvent('live2d-return-click'));
-            await waitFor(
-                () => shared.getRenderState().visible === true
-                    && display.classList.contains('hidden') === false
-                    && text.textContent === before.text,
-                'subtitle restored after return'
-            );
-            const afterReturn = {
-                enabled: shared.getSettings().subtitleEnabled,
-                renderEnabled: shared.getRenderState().subtitleEnabled,
-                visible: shared.getRenderState().visible,
-                hidden: display.classList.contains('hidden'),
-                text: text.textContent,
-            };
-
-            window.dispatchEvent(new CustomEvent('live2d-goodbye-click'));
-            await waitFor(
-                () => shared.getRenderState().visible === false
-                    && display.classList.contains('hidden') === true,
-                'subtitle hidden before character switch clear'
-            );
-            window.dispatchEvent(new CustomEvent('neko:goodbye-state-cleared', {
+            const afterReturn = await checkRecovery(new CustomEvent('live2d-return-click'), 'return');
+            const afterCharacterSwitchClear = await checkRecovery(new CustomEvent('neko:goodbye-state-cleared', {
                 detail: { reason: 'character-switch' },
-            }));
-            await waitFor(
-                () => shared.getRenderState().visible === true
-                    && display.classList.contains('hidden') === false
-                    && text.textContent === before.text,
-                'subtitle restored after character switch clear'
-            );
-            const afterCharacterSwitchClear = {
-                enabled: shared.getSettings().subtitleEnabled,
-                renderEnabled: shared.getRenderState().subtitleEnabled,
-                visible: shared.getRenderState().visible,
-                hidden: display.classList.contains('hidden'),
-                text: text.textContent,
-            };
-            return { before, duringGoodbye, afterReturn, afterCharacterSwitchClear };
+            }), 'switch');
+            return { before, afterReturn, afterCharacterSwitchClear };
         }
         """
     )
@@ -2608,16 +2582,15 @@ def test_goodbye_temporarily_hides_subtitle_without_disabling_translation(
         "visible": True,
         "hidden": False,
         "text": subtitle_text,
+        "renderText": subtitle_text,
     }
-    assert result["duringGoodbye"] == {
-        "enabled": True,
-        "renderEnabled": True,
-        "visible": False,
-        "hidden": True,
-        "text": subtitle_text,
-    }
-    assert result["afterReturn"] == result["before"]
-    assert result["afterCharacterSwitchClear"] == result["before"]
+    restored = {**result["before"], "text": "", "renderText": ""}
+    for key, translation in (("afterReturn", "translated-return"), ("afterCharacterSwitchClear", "translated-switch")):
+        cycle = result[key]
+        assert cycle["duringGoodbye"] == {**restored, "visible": False, "hidden": True}
+        assert cycle["restored"] == restored
+        assert cycle["afterLateCompletion"] == restored
+        assert cycle["next"] == {**restored, "text": translation, "renderText": translation}
 
 
 @pytest.mark.frontend
@@ -2750,6 +2723,18 @@ def test_web_subtitle_write_text_uses_danmaku_renderer_when_mode_enabled(
     assert result["items"] == ["第一段，第二段，", "第三段。第四段！", "第五段？"]
 
 
+def _extract_gradient_alphas(bg_image: str) -> list[float]:
+    alphas: list[float] = []
+    for match in re.finditer(r"color\(\s*srgb\s+([^)]+)\)|rgba?\(([^)]+)\)", bg_image):
+        if match.group(1) is not None:
+            parts = match.group(1).split("/")
+            alphas.append(float(parts[1].strip()) if len(parts) == 2 else 1.0)
+        else:
+            parts = [p for p in re.split(r"[\s,/]+", match.group(2).strip()) if p]
+            alphas.append(float(parts[3]) if len(parts) >= 4 else 1.0)
+    return alphas
+
+
 @pytest.mark.frontend
 def test_subtitle_background_opacity_tracks_dark_theme(
     mock_page: Page,
@@ -2771,6 +2756,7 @@ def test_subtitle_background_opacity_tracks_dark_theme(
         }
         """
     )
+    mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-ui.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/subtitle.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/dark-mode.css"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-shared.js"))
@@ -2837,24 +2823,27 @@ def test_subtitle_background_opacity_tracks_dark_theme(
     assert result["dark"]["softMidAlpha"] == "0.8"
     assert result["dark"]["softEdgeAlpha"] == "0.8"
     assert result["dark"]["opacityDataset"] == "80"
-    assert result["dark"]["backgroundColor"] == "rgba(18, 20, 23, 0.8)"
-    assert result["dark"]["backgroundImage"] == "none"
+    assert result["dark"]["backgroundColor"] == "rgba(0, 0, 0, 0)"
+    assert result["dark"]["backgroundImage"].startswith("linear-gradient(")
+    dark_alphas = _extract_gradient_alphas(result["dark"]["backgroundImage"])
+    assert len(dark_alphas) >= 2 and all(abs(alpha - 0.8) < 0.01 for alpha in dark_alphas), result["dark"]
     assert result["dark"]["boxShadow"] == "none"
-    assert result["dark"]["borderRadius"] == "16px"
-    assert result["dark"]["color"] == "rgb(255, 255, 255)"
-    assert result["dark"]["textColor"] == "rgb(255, 255, 255)"
-    assert "rgba(0, 0, 0, 0.52)" in result["dark"]["textShadow"]
-    assert result["dark"]["textStroke"] == "rgba(0, 0, 0, 0.46)"
+    assert result["dark"]["borderRadius"] == "22px"
+    assert result["dark"]["color"] == "rgb(238, 234, 250)"
+    assert result["dark"]["textColor"] == "rgb(238, 234, 250)"
+    assert result["dark"]["textShadow"] != "none"
+    assert result["dark"]["textStroke"] != "rgba(0, 0, 0, 0)"
     assert result["light"]["inlineBackground"] == ""
-    assert result["light"]["backgroundColor"] == "rgba(255, 255, 255, 0.8)"
-    assert result["light"]["backgroundImage"] == "none"
-    assert result["light"]["color"] == "rgb(8, 10, 13)"
-    assert result["light"]["textColor"] == "rgb(5, 7, 10)"
-    assert result["light"]["textStroke"] == "rgba(255, 255, 255, 0.78)"
-    assert "rgba(255, 255, 255, 0.95)" in result["light"]["textShadow"]
-    assert "rgba(255, 255, 255, 0.78)" in result["light"]["textShadow"]
-    assert result["darkAfterAttributeChange"]["backgroundColor"] == "rgba(18, 20, 23, 0.8)"
-    assert result["darkAfterAttributeChange"]["backgroundImage"] == "none"
+    assert result["light"]["backgroundColor"] == "rgba(0, 0, 0, 0)"
+    assert result["light"]["backgroundImage"].startswith("linear-gradient(")
+    light_alphas = _extract_gradient_alphas(result["light"]["backgroundImage"])
+    assert len(light_alphas) >= 2 and all(abs(alpha - 0.8) < 0.01 for alpha in light_alphas), result["light"]
+    assert result["light"]["backgroundImage"] != result["dark"]["backgroundImage"]
+    assert result["light"]["color"] == "rgb(34, 55, 81)"
+    assert result["light"]["textColor"] == "rgb(34, 55, 81)"
+    assert result["light"]["textStroke"] != "rgba(0, 0, 0, 0)"
+    assert result["darkAfterAttributeChange"]["backgroundColor"] == "rgba(0, 0, 0, 0)"
+    assert result["darkAfterAttributeChange"]["backgroundImage"] == result["dark"]["backgroundImage"]
     assert [
         {
             "value": row["value"],
@@ -2863,16 +2852,24 @@ def test_subtitle_background_opacity_tracks_dark_theme(
             "softMidAlpha": row["softMidAlpha"],
             "softEdgeAlpha": row["softEdgeAlpha"],
             "opacityDataset": row["opacityDataset"],
-            "backgroundColor": row["backgroundColor"],
-            "backgroundImage": row["backgroundImage"],
             "boxShadow": row["boxShadow"],
         }
         for row in result["opacityBounds"]
     ] == [
-        {"value": 0, "cssAlpha": "0", "softAlpha": "0", "softMidAlpha": "0", "softEdgeAlpha": "0", "opacityDataset": "0", "backgroundColor": "rgba(18, 20, 23, 0)", "backgroundImage": "none", "boxShadow": "none"},
-        {"value": 50, "cssAlpha": "0.5", "softAlpha": "0.5", "softMidAlpha": "0.5", "softEdgeAlpha": "0.5", "opacityDataset": "50", "backgroundColor": "rgba(18, 20, 23, 0.5)", "backgroundImage": "none", "boxShadow": "none"},
-        {"value": 100, "cssAlpha": "1", "softAlpha": "1", "softMidAlpha": "1", "softEdgeAlpha": "1", "opacityDataset": "100", "backgroundColor": "rgb(18, 20, 23)", "backgroundImage": "none", "boxShadow": "none"},
+        {"value": 0, "cssAlpha": "0", "softAlpha": "0", "softMidAlpha": "0", "softEdgeAlpha": "0", "opacityDataset": "0", "boxShadow": "none"},
+        {"value": 50, "cssAlpha": "0.5", "softAlpha": "0.5", "softMidAlpha": "0.5", "softEdgeAlpha": "0.5", "opacityDataset": "50", "boxShadow": "none"},
+        {"value": 100, "cssAlpha": "1", "softAlpha": "1", "softMidAlpha": "1", "softEdgeAlpha": "1", "opacityDataset": "100", "boxShadow": "none"},
     ]
+    for row in result["opacityBounds"]:
+        assert row["backgroundColor"] == "rgba(0, 0, 0, 0)"
+        assert row["backgroundImage"].startswith("linear-gradient(")
+    zero_alphas = _extract_gradient_alphas(result["opacityBounds"][0]["backgroundImage"])
+    half_alphas = _extract_gradient_alphas(result["opacityBounds"][1]["backgroundImage"])
+    full_alphas = _extract_gradient_alphas(result["opacityBounds"][2]["backgroundImage"])
+    assert len(zero_alphas) >= 2 and all(abs(alpha - 0.0) < 0.01 for alpha in zero_alphas), result["opacityBounds"][0]
+    assert len(half_alphas) >= 2 and all(abs(alpha - 0.5) < 0.01 for alpha in half_alphas), result["opacityBounds"][1]
+    assert len(full_alphas) >= 2 and all(abs(alpha - 1.0) < 0.01 for alpha in full_alphas), result["opacityBounds"][2]
+    assert result["opacityBounds"][2]["backgroundImage"] != result["opacityBounds"][1]["backgroundImage"]
 
 
 @pytest.mark.frontend
@@ -2898,6 +2895,7 @@ def test_standalone_subtitle_background_uses_stored_dark_theme_on_open(
         }
         """
     )
+    mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-ui.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/subtitle.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/dark-mode.css"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/theme-manager.js"))
@@ -2930,10 +2928,12 @@ def test_standalone_subtitle_background_uses_stored_dark_theme_on_open(
 
     assert result["theme"] == "dark"
     assert result["inlineBackground"] == ""
-    assert result["background"] == "rgba(18, 20, 23, 0.8)"
-    assert result["backgroundImage"] == "none"
+    assert result["background"] == "rgba(0, 0, 0, 0)"
+    assert result["backgroundImage"].startswith("linear-gradient(")
+    stored_alphas = _extract_gradient_alphas(result["backgroundImage"])
+    assert len(stored_alphas) >= 2 and all(abs(alpha - 0.8) < 0.01 for alpha in stored_alphas), result
     assert result["boxShadow"] == "none"
-    assert result["borderRadius"] == "16px"
+    assert result["borderRadius"] == "22px"
     assert result["htmlBackground"] == "rgba(0, 0, 0, 0)"
     assert result["bodyBackground"] == "rgba(0, 0, 0, 0)"
 
@@ -3358,6 +3358,7 @@ def test_subtitle_color_scheme_storage_event_updates_window_realtime(
         </div>
         """,
     )
+    mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-ui.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/subtitle.css"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-shared.js"))
 
@@ -3393,7 +3394,7 @@ def test_subtitle_color_scheme_storage_event_updates_window_realtime(
     assert result["before"] == {
         "colorScheme": "default",
         "dataset": "default",
-        "textColor": "rgb(5, 7, 10)",
+        "textColor": "rgb(34, 55, 81)",
     }
     assert result["after"] == {
         "colorScheme": "violet",
@@ -4100,6 +4101,7 @@ def test_subtitle_panel_lock_and_close_buttons_update_runtime_state(
         }
         """
     )
+    mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/avatar/avatar-ui-icons.js"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-shared.js"))
 
     result = mock_page.evaluate(
@@ -4130,7 +4132,7 @@ def test_subtitle_panel_lock_and_close_buttons_update_runtime_state(
                 storedPassthrough: window.localStorage.getItem('subtitleInteractionPassthrough'),
                 ariaPressed: lockBtn.getAttribute('aria-pressed'),
                 iconState: lockBtn.dataset.subtitleLockIcon,
-                iconPath: lockBtn.querySelector('path')?.getAttribute('d') || '',
+                iconName: lockBtn.querySelector('svg')?.getAttribute('data-nk-icon') || '',
                 lockToggleExists: !!document.getElementById('subtitle-lock-toggle'),
                 renderLocked: shared.getRenderState().subtitlePanelLocked,
                 panelState: display.dataset.subtitlePanelState,
@@ -4145,7 +4147,7 @@ def test_subtitle_panel_lock_and_close_buttons_update_runtime_state(
                 storedPassthrough: window.localStorage.getItem('subtitleInteractionPassthrough'),
                 ariaPressed: lockBtn.getAttribute('aria-pressed'),
                 iconState: lockBtn.dataset.subtitleLockIcon,
-                iconPath: lockBtn.querySelector('path')?.getAttribute('d') || '',
+                iconName: lockBtn.querySelector('svg')?.getAttribute('data-nk-icon') || '',
                 lockToggleExists: !!document.getElementById('subtitle-lock-toggle'),
                 renderLocked: shared.getRenderState().subtitlePanelLocked,
                 propagated: propagated.slice(),
@@ -4171,7 +4173,7 @@ def test_subtitle_panel_lock_and_close_buttons_update_runtime_state(
         "storedPassthrough": "true",
         "ariaPressed": "true",
         "iconState": "locked",
-        "iconPath": "M7 10V7a5 5 0 0110 0v3h1a1 1 0 011 1v9a1 1 0 01-1 1H6a1 1 0 01-1-1v-9a1 1 0 011-1h1zm2 0h6V7a3 3 0 00-6 0v3z",
+        "iconName": "lock",
         "lockToggleExists": False,
         "renderLocked": True,
         "panelState": "controls",
@@ -4184,7 +4186,7 @@ def test_subtitle_panel_lock_and_close_buttons_update_runtime_state(
         "storedPassthrough": "false",
         "ariaPressed": "false",
         "iconState": "unlocked",
-        "iconPath": "M12 17a2 2 0 100-4 2 2 0 000 4zm6-7h-8V7a3 3 0 015.64-1.44 1 1 0 001.73-1A5 5 0 008 7v3H6a1 1 0 00-1 1v9a1 1 0 001 1h12a1 1 0 001-1v-9a1 1 0 00-1-1z",
+        "iconName": "unlock",
         "lockToggleExists": False,
         "renderLocked": False,
         "propagated": [
@@ -6111,18 +6113,21 @@ def test_subtitle_window_template_keeps_current_panel_control_scaffold():
     assert 'id="subtitle-close-btn"' in template
     assert 'fill="white"' not in template
     assert 'stroke="white"' not in template
-    assert 'fill="currentColor"' in template
-    assert 'stroke="currentColor"' in template
+    # 三颗钮的图标走登记表（跟文字色），不再手写 fill / stroke
+    assert '<svg class="nk-icon nk-icon--xs" data-nk-icon="unlock" aria-hidden="true"></svg>' in template
+    assert '<svg class="nk-icon nk-icon--xs" data-nk-icon="gear" aria-hidden="true"></svg>' in template
+    assert '<svg class="nk-icon nk-icon--xs" data-nk-icon="x" aria-hidden="true"></svg>' in template
+    assert '/static/avatar/avatar-ui-icons.js' in template
     assert 'id="subtitle-settings-panel"' in template
     assert 'id="subtitle-drag-mode-toggle"' not in template
     assert 'data-subtitle-label="dragAnywhere"' not in template
     assert 'id="subtitle-drag-handle"' not in template
     assert 'id="subtitle-drag-arrows"' not in template
     assert 'data-subtitle-placeholder="暂无翻译内容"' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="targetLang" for="subtitle-lang-select"><span class="subtitle-settings-label-text">语言</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="opacity" for="subtitle-opacity-slider"><span class="subtitle-settings-label-text">不透明度</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="targetLang" for="subtitle-lang-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="globe" aria-hidden="true"></svg><span class="subtitle-settings-label-text">语言</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="opacity" for="subtitle-opacity-slider"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="droplet" aria-hidden="true"></svg><span class="subtitle-settings-label-text">不透明度</span></label>' in template
     assert 'id="subtitle-opacity-slider" min="0" max="100"' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="fontSize" for="subtitle-font-size-select"><span class="subtitle-settings-label-text">字体</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="fontSize" for="subtitle-font-size-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="text-size" aria-hidden="true"></svg><span class="subtitle-settings-label-text">字体</span></label>' in template
     assert 'id="subtitle-font-size-select"' in template
     for size, label_key, fallback in [
         ("16", "fontSizeSmall", "小号"),
@@ -6134,8 +6139,8 @@ def test_subtitle_window_template_keeps_current_panel_control_scaffold():
         assert f'<option value="{size}"' in template
         assert f'data-subtitle-font-size-label="{label_key}"' in template
         assert f'>{fallback}</option>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="colorScheme" for="subtitle-color-scheme-select"><span class="subtitle-settings-label-text">配色</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="danmakuMode" for="subtitle-danmaku-mode-btn"><span class="subtitle-settings-label-text">弹幕模式</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="colorScheme" for="subtitle-color-scheme-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="palette" aria-hidden="true"></svg><span class="subtitle-settings-label-text">配色</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="danmakuMode" for="subtitle-danmaku-mode-btn"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="danmaku" aria-hidden="true"></svg><span class="subtitle-settings-label-text">弹幕模式</span></label>' in template
     assert 'id="subtitle-color-scheme-select"' in template
     for scheme, label_key, fallback in [
         ("default", "colorSchemeDefault", "默认"),
@@ -6253,11 +6258,11 @@ def test_subtitle_settings_window_includes_color_and_danmaku_switch():
     assert 'data-subtitle-color-scheme-label="colorSchemeViolet"' in template
     assert 'id="subtitle-danmaku-mode-btn"' in template
     assert 'type="checkbox" id="subtitle-danmaku-mode-btn"' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="targetLang" for="subtitle-lang-select"><span class="subtitle-settings-label-text">语言</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="opacity" for="subtitle-opacity-slider"><span class="subtitle-settings-label-text">不透明度</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="fontSize" for="subtitle-font-size-select"><span class="subtitle-settings-label-text">字体</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="colorScheme" for="subtitle-color-scheme-select"><span class="subtitle-settings-label-text">配色</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="danmakuMode" for="subtitle-danmaku-mode-btn"><span class="subtitle-settings-label-text">弹幕模式</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="targetLang" for="subtitle-lang-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="globe" aria-hidden="true"></svg><span class="subtitle-settings-label-text">语言</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="opacity" for="subtitle-opacity-slider"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="droplet" aria-hidden="true"></svg><span class="subtitle-settings-label-text">不透明度</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="fontSize" for="subtitle-font-size-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="text-size" aria-hidden="true"></svg><span class="subtitle-settings-label-text">字体</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="colorScheme" for="subtitle-color-scheme-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="palette" aria-hidden="true"></svg><span class="subtitle-settings-label-text">配色</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="danmakuMode" for="subtitle-danmaku-mode-btn"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="danmaku" aria-hidden="true"></svg><span class="subtitle-settings-label-text">弹幕模式</span></label>' in template
     assert "data.type === 'danmakuMode'" in script
     assert 'patch.subtitleDanmakuMode = !!data.value;' in script
     assert script.count("Object.prototype.hasOwnProperty.call(data, 'subtitleFontSize')") == 1
@@ -7820,6 +7825,7 @@ def test_subtitle_window_state_sync_updates_font_size_realtime(
         }
         """
     )
+    mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-ui.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/subtitle.css"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-shared.js"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-window.js"))
@@ -7869,7 +7875,7 @@ def test_subtitle_window_state_sync_updates_font_size_realtime(
         "colorScheme": "default",
         "danmakuMode": False,
         "textFontSize": "26px",
-        "textColor": "rgb(5, 7, 10)",
+        "textColor": "rgb(34, 55, 81)",
         "dataset": "26",
         "colorDataset": "default",
     }
@@ -8128,6 +8134,7 @@ def test_subtitle_empty_placeholder_is_visual_only_and_uses_text_edge_protection
         }
         """
     )
+    mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-ui.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/subtitle.css"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-shared.js"))
 
@@ -8164,9 +8171,9 @@ def test_subtitle_empty_placeholder_is_visual_only_and_uses_text_edge_protection
     assert result["before"]["placeholderAttr"] == "暂无翻译内容"
     assert "暂无翻译内容" in result["before"]["placeholderContent"]
     assert result["before"]["placeholderDisplay"] == "inline-block"
-    assert result["before"]["fillColor"] == "rgb(5, 7, 10)"
-    assert result["before"]["strokeColor"] == "rgba(255, 255, 255, 0.78)"
-    assert result["before"]["strokeWidth"] == "0.35px"
+    assert result["before"]["fillColor"] == "rgb(34, 55, 81)"
+    assert "0.66)" in result["before"]["strokeColor"]
+    assert result["before"]["strokeWidth"] in ("0.22px", "0.35px")
     assert result["after"]["textContent"] == "已有译文"
     assert result["after"]["placeholderContent"] == "none"
 

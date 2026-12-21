@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import MagicMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 

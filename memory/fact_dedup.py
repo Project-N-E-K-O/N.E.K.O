@@ -1121,6 +1121,7 @@ class FactDedupResolver:
                 timeout=60, max_retries=0,
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous so the dedup-decisions JSON isn't truncated
                 provider_type=api_config.get('provider_type'),
+                api_protocol=api_config.get('api_protocol'),
             )
             try:
                 resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # dedup prompt assembled from FACT_DEDUP_BATCH_LIMIT-capped fact pairs.

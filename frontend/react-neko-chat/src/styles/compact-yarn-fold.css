@@ -1,0 +1,130 @@
+/* ---------- 收放（拉线头）：compactYarnFold.ts 每帧写下面这些变量 ----------
+   data-compact-yarn-rolling  正在收放：玻璃的几层底按 --compact-fold-clip 裁成「一根线 → 鼓开的胶囊」，透明度 --compact-fold-glass-a；
+                              外框自己的描边、阴影先撤掉，描边由 .compact-chat-yarn-fold 那层 SVG 按同一个形状画（到头时和原来的描边重合）；
+                              右边圆钮、加号跟着线头末端的小圈缩放、淡进淡出，星辉里圆钮角上的星闪一下。
+   data-compact-yarn-folded   字、把手、小麦克风这些藏起来（往小球收的一路，和放线还没放到头的一路）。
+   data-compact-yarn-pinned   外框的盒子钉在量快照那一刻的样子（见下）。
+   只动 clip-path、透明度、transform，不引起重排；「减少动效」下控制器直接跳到那一头。 */
+.compact-chat-surface-shell {
+  --compact-yarn-fold-scale: .75;   /* 一行的条收成小球用 --nk-t-shell 的几成（晴窗约 0.98 秒、星辉约 0.57 秒）；多行时再加 --nk-t-base 先收成一行 */
+}
+
+/* 收放期间外框多高、往下伸多少只归收放控制器管：它量快照那一刻是多少（--compact-fold-frame-h / --compact-fold-down），
+   就钉在多少，线、描边、玻璃的裁切都照这个盒子画。这段时间 App.tsx 写上来的新几何（她的全文收回、抽屉收起、行数变了）
+   先不生效。App.tsx 的数写在行内样式里，要带 !important 才压得过。 */
+.compact-chat-surface-shell[data-compact-yarn-pinned] {
+  --compact-frame-h: var(--compact-fold-frame-h) !important;
+  --compact-down: var(--compact-fold-down) !important;
+}
+
+/* 收放期间外框的高度和往下伸的那一截不走过渡（上沿小字让位的那一个照旧）：控制器换钉子（收到头、掉头时换到
+   条眼下的样子）、重新量快照都要当场生效。放回到头时钉子和 data-compact-yarn-rolling 一起拿掉，
+   外框从钉着的样子到 App.tsx 眼下的几何照常走过渡 */
+.compact-chat-surface-shell[data-compact-yarn-rolling] {
+  transition: --compact-ticker-lift var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-yarn-fold {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.compact-chat-yarn-fold-edge {
+  stroke: var(--chat-theme-composer-edge, var(--nk-line-strong));
+  stroke-opacity: 0;
+}
+
+.compact-chat-fold-sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  pointer-events: none;
+  display: none;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] > .compact-chat-surface-frame {
+  border-color: transparent;
+  box-shadow: none;
+  outline: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: none;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] > .compact-chat-surface-frame::before,
+.compact-chat-surface-shell[data-compact-yarn-rolling] > .compact-chat-surface-frame::after,
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-chat-fold-sheen {
+  clip-path: var(--compact-fold-clip, none);
+  opacity: var(--compact-fold-glass-a, 1);
+}
+
+/* 晴窗鼓开时一道很淡的斜光扫过（亮度是样式库面板外壳那道斜光的 --nk-sheen-a，星辉里是 0） */
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-chat-fold-sheen {
+  display: block;
+  background: linear-gradient(105deg,
+    transparent calc(var(--compact-fold-sheen-x, 0%) - 18%),
+    rgb(255 255 255 / calc(var(--nk-sheen-a, 0) * var(--compact-fold-sheen-a, 0))) var(--compact-fold-sheen-x, 0%),
+    transparent calc(var(--compact-fold-sheen-x, 0%) + 18%));
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-chat-surface-refract {
+  opacity: 0;
+  animation: none;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-chat-surface-frame .send-button-circle.compact-input-tool-toggle {
+  opacity: var(--compact-fold-orb-a, 1) !important;
+  transform: var(--compact-fold-orb-t, none) !important;
+  transition: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-input-tool-plus {
+  opacity: var(--compact-fold-plus-a, 1) !important;
+  transform: var(--compact-fold-plus-t, none);
+  transition: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-input-tool-toggle .compact-orb-star {
+  opacity: var(--compact-fold-ostar-a, 0) !important;
+  scale: calc(var(--nk-star-scale, 1) * var(--compact-fold-ostar-s, 1));
+  animation: none !important;
+  transition: none !important;
+}
+
+/* 收放途中、收着时藏起来的那几层连同里面的东西都不接指针（首页 index.css 给条里所有子元素写了 pointer-events: auto，
+   只关外壳的话，看着空了的地方还点得到藏着的输入框、附件钮）；球不在这几层里，照常能点来掉头 */
+.compact-chat-surface-shell[data-compact-yarn-rolling] :is(.compact-chat-resize-handle, .compact-chat-resize-handle *) {
+  pointer-events: none !important;
+}
+
+.compact-chat-surface-shell :is(.compact-chat-surface-clip, .compact-chat-ball-divider) {
+  transition: opacity var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded] :is(.compact-chat-surface-clip, .compact-chat-ball-divider, .compact-chat-speech, .audio-message-composer, .compact-voice-listen, .compact-chat-resize-handle) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded] :is(.compact-chat-surface-clip, .compact-chat-ball-divider, .compact-chat-speech, .audio-message-composer, .compact-voice-listen, .compact-chat-resize-handle) * {
+  pointer-events: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded][data-compact-yarn-from-ball] :is(.compact-chat-surface-clip, .compact-chat-ball-divider, .compact-chat-speech, .audio-message-composer, .compact-voice-listen, .compact-chat-resize-handle) {
+  transition: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) .compact-input-tool-plus,
+.compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) .compact-input-tool-toggle {
+  opacity: 0 !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded] :is(.compact-input-tool-plus, .compact-input-tool-toggle),
+.compact-chat-surface-shell[data-compact-yarn-folded] :is(.compact-input-tool-plus, .compact-input-tool-toggle) * {
+  pointer-events: none !important;
+}

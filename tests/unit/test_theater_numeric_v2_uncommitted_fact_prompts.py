@@ -59,13 +59,27 @@ def _no_runtime_result(value):
 @pytest.mark.parametrize("intent", ['unclear', 'initiate'])
 def test_prompt_copy_removes_only_current_runtime_fact_results(intent):
     # 两种值和多个键都属于本轮待结算结果；直接动作、未来约定与已授权路线不能一起丢失。
-    source = projection.project_player_action_result(MESSAGE, revision=4, transition_intent=intent,
-        route_changed=intent != "unclear", fact_operations=(*_operations(), {"key": OTHER, "value": False}))
+    source = projection.project_player_action_result(
+        MESSAGE, revision=4, transition_intent=intent,
+        route_changed=intent != "unclear",
+        fact_operations=(*_operations(), {"key": OTHER, "value": False}),
+        departure_state="approaching_exit",
+        departure_quote=MESSAGE,
+    )
+    # Include a non-empty legacy future_return_or_follow_up entry to verify both prompt
+    # filtering and persistence normalization retain legacy future references losslessly.
+    source["future_references"] = [{
+        "kind": "future_return_or_follow_up",
+        "status": "future",
+        "source": "player_input",
+        "evidence_quote": "明天见。",
+    }]
     original = deepcopy(source)
     result = projection.player_action_projection_for_prompt(source)
     assert _no_runtime_result(result)
     assert result["source_revision"] == 4
     assert result["has_confirmed_player_action"] is True
+    assert len(result["future_references"]) == 1
     assert result["future_references"] == original["future_references"]
     assert result["confirmed_actions"] == [row for row in original["confirmed_actions"]
         if row["source"] in {"player_input", "runtime_transition"}]
@@ -83,8 +97,13 @@ def test_actor_uses_committed_session_instead_of_current_fact_operation(formal, 
     engine = _engine()
     session = engine.create_session(session_id="prompt-current-fact", catgirl_binding=_binding(),
         opening_performance=_opening())
-    outcome = engine.resolve_turn(session, TurnRequestV2("pending", 0, MESSAGE), (),
-        fact_operations=_operations(value), transition_intent="initiate" if formal else "unclear")
+    outcome = engine.resolve_turn(
+        session, TurnRequestV2("pending", 0, MESSAGE), (),
+        fact_operations=_operations(value),
+        transition_intent="initiate" if formal else "unclear",
+        departure_state="approaching_exit",
+        departure_quote=MESSAGE,
+    )
     original = deepcopy((session, outcome))
     messages = _actor_messages(engine, session, outcome)
     current = _system_projection(messages)
@@ -127,7 +146,10 @@ async def test_prior_registered_value_survives_while_new_value_remains_pending(t
 def test_evaluator_current_input_copy_does_not_promote_a_model_result():
     engine = _engine()
     session = engine.create_session(session_id="evaluator-projection", catgirl_binding=_binding(), opening_performance=_opening())
-    source = projection.project_player_action_result(MESSAGE, revision=1, fact_operations=_operations())
+    source = projection.project_player_action_result(
+        MESSAGE, revision=1, fact_operations=_operations(),
+        departure_state="approaching_exit", departure_quote=MESSAGE,
+    )
     original = deepcopy((session, source))
     data = _payload(evaluator._build_messages(engine, session, MESSAGE, player_action_projection=source))
     assert _no_runtime_result(data["player_action_projection"])
@@ -164,7 +186,10 @@ def test_approved_completion_preserves_visibility_and_boolean_target(visibility,
 def test_full_and_completion_reviews_receive_the_same_nonselfconfirming_copy(completion_only):
     engine = _engine()
     session = engine.create_session(session_id="review-projection", catgirl_binding=_binding(), opening_performance=_opening())
-    source = projection.project_player_action_result(MESSAGE, revision=1, fact_operations=_operations())
+    source = projection.project_player_action_result(
+        MESSAGE, revision=1, fact_operations=_operations(),
+        departure_state="approaching_exit", departure_quote=MESSAGE,
+    )
     candidate = {"performance": "我先看看记录。", "suggested_inputs": [],
                  "fact_candidates": [{"key": KEY, "value": True, "evidence_quote": "我先看看记录。"}]}
     original = deepcopy((session, source, candidate))

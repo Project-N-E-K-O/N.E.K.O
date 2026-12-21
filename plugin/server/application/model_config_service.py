@@ -17,6 +17,7 @@ from plugin.server.domain.model_config import (
     PluginModelsConfig,
     has_retired_defaults,
     secret_preview,
+    wire_protocol,
 )
 from plugin.server.infrastructure.config_paths import get_plugin_manifest_path
 from plugin.server.infrastructure.model_config_store import ModelConfigStore
@@ -231,7 +232,8 @@ class ModelConfigService:
                 merged["host_api"] = None
             slot = _validate_slot(merged)
             if old.source == "manual" and slot.source == "manual" and old.api_key and "api_key" not in updates and (
-                old.protocol != slot.protocol or not same_endpoint(old.base_url, slot.base_url)
+                wire_protocol(old.protocol) != wire_protocol(slot.protocol)
+                or not same_endpoint(old.base_url, slot.base_url)
             ):
                 raise ServerDomainError(
                     "MODEL_CREDENTIAL_UPDATE_REQUIRED",

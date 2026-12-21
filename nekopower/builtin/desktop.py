@@ -177,7 +177,7 @@ _BRIDGE_BACKOFF_SECONDS = 20.0
 
 def _post_capture_bridge(cancel_event: threading.Event | None) -> Any:
     """Ask the Electron shell for a screenshot, giving up at once when the call is stopped."""
-    import httpx
+    import httpx2 as httpx
 
     from config import MAIN_SERVER_PORT
 
@@ -239,7 +239,7 @@ def _post_capture_bridge(cancel_event: threading.Event | None) -> Any:
 
 def capture_frame(cancel_event: threading.Event | None = None) -> Any:
     """Return the desktop as a PIL image: the Electron bridge where there is one, else the native grab."""
-    import httpx
+    import httpx2 as httpx
     from PIL import Image
 
     from utils.desktop_capture import DesktopCaptureError, capture_desktop_screenshot
@@ -785,9 +785,6 @@ _NEKO_SELF_WINDOW_TITLE_SUBSTRINGS: tuple[str, ...] = (
     "n.e.k.o 憑證管理中心",
     "n.e.k.o 認証情報管理センター",
     "n.e.k.o 자격 증명 관리 센터",
-    "api key settings - project lanlan",
-    "api key 设置 - project lanlan",
-    "api key 設置 - project lanlan",
 )
 _PROTECTED_DIALOG_TITLE_SUBSTRINGS: tuple[str, ...] = (
     *_HARD_PROTECTED_DIALOG_TITLE_SUBSTRINGS,

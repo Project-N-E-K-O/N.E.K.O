@@ -12,7 +12,7 @@ Three things need this:
   telemetry): every host name the process resolved and every address it
   connected to.
 
-The HTTP layer is wrapped where the libraries meet the network
+The HTTP layer is wrapped where the libraries meet the network, for both HTTPX generations
 (``httpx.AsyncClient.send``, ``httpx.Client.send``,
 ``aiohttp.ClientSession._request``, ``requests.Session.send``); the product is
 not edited. Host names come from an audit hook on ``socket.getaddrinfo`` and
@@ -558,8 +558,8 @@ class CallTracker:
             "path": parts.path,
             "loopback": loopback,
             # Calls between the two servers of this stack are work in flight;
-            # other loopback targets (a monitor nobody runs, the dead port the
-            # social base is pointed at) are not.
+            # other loopback targets (a user_plugin service nobody runs, the
+            # dead port the social base is pointed at) are not.
             "counts_as_busy": (not loopback) or port in self._own_ports,
         }
 
@@ -769,8 +769,21 @@ class NetAudit:
 
 
 def _patch_httpx(tracker: CallTracker) -> None:
-    import httpx
+    import httpx2
 
+    _patch_httpx_module(tracker, httpx2)
+    # Some third-party clients still import the original HTTPX.
+    try:
+        import httpx
+    except ModuleNotFoundError as exc:
+        if exc.name != "httpx":
+            raise
+        return
+    if httpx is not httpx2:
+        _patch_httpx_module(tracker, httpx)
+
+
+def _patch_httpx_module(tracker: CallTracker, httpx: Any) -> None:
     original_async_send = httpx.AsyncClient.send
     original_sync_send = httpx.Client.send
 

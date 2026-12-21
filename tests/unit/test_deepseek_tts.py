@@ -25,6 +25,11 @@ def manager(monkeypatch):
     cm.get_model_api_config.return_value = {}
     cm.get_voices_for_current_api.return_value = {}
     cm.voice_id_exists_in_any_storage.return_value = False
+    cm.get_cosyvoice_clone_runtime.return_value = {
+        "provider": "cosyvoice",
+        "api_key": "qwen-key",
+        "base_url": "",
+    }
     cm.get_tts_api_key.side_effect = lambda provider: VoiceStorageMixin.get_tts_api_key(cm, provider)
     monkeypatch.setattr(tts_client, "get_config_manager", lambda: cm)
     return cm

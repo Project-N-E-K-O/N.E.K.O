@@ -122,6 +122,8 @@ def test_init_custom_output_generates_runnable_vscode_check_task(
         resolved_cwd = output / resolved_cwd
 
     monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    # Prevent `uv run` in the generated VS Code task from syncing or mutating the repo `.venv`.
+    monkeypatch.setenv("UV_NO_SYNC", "1")
 
     completed = subprocess.run(
         check_task["command"].replace("${workspaceFolder}", str(output)),

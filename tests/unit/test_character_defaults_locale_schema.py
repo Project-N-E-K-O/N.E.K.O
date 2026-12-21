@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -23,7 +22,6 @@ from main_routers.config_router.page_config import _resolve_master_display_name
 from memory.stop_names import _assemble_stop_names
 from services.theater.llm_context import _load_player_address
 from utils.config_manager.persona_payload import _is_default_yui_character
-from utils.language_utils import TranslationService
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -84,51 +82,11 @@ def test_backend_readers_resolve_nicknames_from_all_locale_templates(locale: str
 
 
 @pytest.mark.unit
-@pytest.mark.asyncio
-async def test_translation_service_splits_comma_separated_localized_nickname_fields():
-    service = TranslationService.__new__(TranslationService)
-    service.translate_text_robust = AsyncMock(side_effect=lambda text, _lang: f"T({text})")
-
-    translated = await service.translate_dict(
-        {"Nickname": "Alice, Bob", "Gender": "Female", "档案名": "KeepMe"},
-        "ja",
-        fields_to_translate=list(CHARACTER_NICKNAME_FIELD_KEYS + CHARACTER_GENDER_FIELD_KEYS),
-    )
-    assert translated["Nickname"] == "T(Alice), T(Bob)"
-    assert translated["Gender"] == "T(Female)"
-    assert translated["档案名"] == "KeepMe"
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_translation_service_matches_fields_to_translate_case_insensitively():
-    service = TranslationService.__new__(TranslationService)
-    service.translate_text_robust = AsyncMock(side_effect=lambda text, _lang: f"T:{text}")
-
-    translated = await service.translate_dict(
-        {
-            "nickname": "Alice, Bob",
-            "NICKNAME": "Charlie",
-            "apodo": "Juan",
-            "gender": "Female",
-            "档案名": "KeepRaw",
-        },
-        "ja",
-        fields_to_translate=list(CHARACTER_NICKNAME_FIELD_KEYS + CHARACTER_GENDER_FIELD_KEYS),
-    )
-    assert translated["nickname"] == "T:Alice, T:Bob"
-    assert translated["NICKNAME"] == "T:Charlie"
-    assert translated["apodo"] == "T:Juan"
-    assert translated["gender"] == "T:Female"
-    assert translated["档案名"] == "KeepRaw"
-
-
-@pytest.mark.unit
 def test_app_chat_js_resolves_localized_master_nicknames():
     node_path = shutil.which("node")
     if node_path is None:
         pytest.skip("node executable not available")
-    js_path = REPO_ROOT / "static" / "app" / "app-chat.js"
+    helper = REPO_ROOT / "tests/helpers/flat-domain-source.cjs"
     script = (
         "const fs = require('fs');\n"
         "const vm = require('vm');\n"
@@ -147,14 +105,17 @@ def test_app_chat_js_resolves_localized_master_nicknames():
         "    [{ '档案名': 'FallbackProfile' }, 'FallbackProfile', ''],\n"
         "  ]) {\n"
         "    const ctx = {\n"
-        "      window: { appState: {}, addEventListener: () => {} },\n"
+        "      window: { appState: {}, location: { pathname: '/' }, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => true },\n"
+        "      document: { readyState: 'loading', body: null, addEventListener: () => {} },\n"
         "      localStorage: { getItem: () => null },\n"
-        "      console,\n"
+        "      console: { log: () => {}, warn: () => {}, error: () => {} },\n"
+        "      setTimeout: () => 0,\n"
+        "      clearTimeout: () => {},\n"
         "      fetch: async () => ({ ok: true, json: async () => ({ '主人': profile }) }),\n"
         "    };\n"
         "    ctx.window.window = ctx.window;\n"
         "    vm.createContext(ctx);\n"
-        f"    vm.runInContext(fs.readFileSync({json.dumps(str(js_path))}, 'utf8'), ctx);\n"
+        f"    vm.runInContext(require({json.dumps(str(helper))}).flatDomainScript('static/app/app-chat-adapter.js'), ctx);\n"
         "    const resolved = await ctx.window.appChat.ensureUserDisplayName();\n"
         "    assert.strictEqual(resolved, expectedDisplay);\n"
         "    assert.strictEqual(ctx.window.master_display_name, expectedDisplay);\n"

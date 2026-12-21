@@ -2118,9 +2118,7 @@ WORK_BREAK_GENERIC_LEISURE_LABEL: dict[str, str] = {
 # Water-break (regular drink/stretch nudge) Phase 2 system prompt.
 # Placeholders: {master} {app} {minutes} {seed}
 # Style modeled on GREETING_PROMPT_SHORT — set the scene, name the
-# motivation, hand the AI personality the wheel. The notice is framed by
-# the same below/above pair of lines in every language, as the game-invite
-# rows further down are; the pair is not translated.
+# motivation, hand the AI personality the wheel.
 WORK_BREAK_REMINDER_PROMPT: dict[str, str] = {
     "zh": "========以下为环境提示========\n"
     "{master}已经在{app}专注工作{minutes}分钟了。\n"

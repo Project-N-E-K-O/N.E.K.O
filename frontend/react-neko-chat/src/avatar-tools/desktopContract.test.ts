@@ -7,7 +7,7 @@ import {
 } from './desktopContract';
 import { desktopAvatarToolContractSchema } from './desktopContract';
 import { AVATAR_TOOL_DEFINITIONS } from './catalog';
-import { buildLocalAvatarToolDefinition } from './localTools';
+import { buildLocalAvatarToolDefinition } from './local/localTools';
 
 function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;

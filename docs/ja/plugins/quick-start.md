@@ -1,175 +1,101 @@
-# N.E.K.O Plugin CLI で最初のプラグインを作成する
+# 最初のプラグインを作る
 
-## インストール版でプラグイン制作ワークベンチを使って外部プラグインを開発する
+何も入っていないパソコンから始めて、Hello World プラグインが N.E.K.O で動くところまで進みます。自分で Python を書く人が、ソース版の N.E.K.O で作業するためのページです。
 
-N.E.K.O 本体のリポジトリをクローンする必要はなく、プラグインのソースはマシン上の任意のフォルダーに置けます。
+インストール版のアプリを使っている人や、AI エージェントにコードを書いてもらいたい人は、[AI エージェントでプラグインを作る](./coding-agents)を読んでください。
 
-1. プラグイン管理の左サイドバーで「プラグイン制作」を開きます。「新規プラグイン」で標準プロジェクトを作成するか、「既存のプロジェクトを追加」で `plugin.toml` のあるフォルダーを選択します。ブラウザー版では**バックエンドが動作するコンピューター**上のフォルダーを選びます。
-2. 登録したプロジェクトは `plugin/plugins/` 配下のソースプラグインと同様にプラグイン一覧と詳細ページに表示されますが、自動起動はされません。プラグインページから起動・停止・再読み込みします。
-3. 自分のエディターで変更し、「再読み込み」をクリックします。ホットリロードを有効にすると、実行中のプロジェクトはソース変更後に自動で再読み込みされ、読み込めないソースの場合は実行中のインスタンスを維持します。
-4. プラグイン CLI のビルド画面でプロジェクトを選ぶと `.neko-plugin` パッケージを作成できます。停止中でも作成できます。
+## 1. ツールを確認する {#_1-check-the-tools}
 
-プロジェクトのフォルダー名はプラグイン ID およびエントリーパッケージ名と一致させ、インストール済みのプラグインや他のプロジェクトと同じ ID を使用しないでください。依存関係は既存の宣言と `vendor/` の規則を使用し、自動インストールは行いません。
-
-「ワークベンチから削除」は実行中のプラグインを停止してプラグイン一覧から外し、ソースと実行データは保持します。ワークベンチのプロジェクトはプラグインページの「削除」ではアンインストールできません。
-
-以下は CLI によるテンプレート作成、検査、リリース自動化の手順です。
-
-このページでは、N.E.K.O に含まれる Plugin CLI が動作することを確認し、すぐに実行して開発を続けられる Hello World プラグインを作成します。
-
-開発中のプラグインは `N.E.K.O/plugin/plugins/` に直接置きます。完了すると、サンプルコード、設定、テスト、コードチェック、GitHub Actions のリリース設定を含む `hello_world` プロジェクトができます。
-
-## 1. Git と uv を確認する
-
-ターミナルで次を実行します：
+ターミナルを開いて、次を実行します。
 
 ```bash
 git --version
 uv --version
+node --version
 ```
 
-| コマンド | 確認すること |
-| --- | --- |
-| `git --version` | Git を使用できること。N.E.K.O のソースを複製し、プラグインの変更履歴を記録して GitHub へ送信するために使います。 |
-| `uv --version` | uv を使用できること。`uv.lock` に固定された Python 依存関係のインストールと Plugin CLI の実行に使います。 |
+どのコマンドもバージョンを表示するはずです。足りないものはインストールしてください。
 
-両方ともバージョンを表示する必要があります。どちらかで「コマンドが見つかりません」と表示された場合は、先にそのツールをインストールします：
+| ツール | 使いみち | インストール |
+| --- | --- | --- |
+| Git | N.E.K.O の取得。プラグインも一つずつ独立した Git リポジトリになります | [Git のダウンロード](https://git-scm.com/downloads) |
+| uv | Python とすべての Python パッケージ。Python を自分で入れる必要はありません | [uv のインストールガイド](https://docs.astral.sh/uv/getting-started/installation/) |
+| Node.js 22（22.12 以降）、または 24 以降 | 手順 8 で N.E.K.O の Web ページをビルドする | [Node.js のダウンロード](https://nodejs.org/) |
 
-- [Git 公式ダウンロード](https://git-scm.com/downloads)から Git をインストールします。
-- [uv 公式インストールガイド](https://docs.astral.sh/uv/getting-started/installation/)に従って uv をインストールします。
+## 2. N.E.K.O のソースを取得する {#_2-get-the-n-e-k-o-source}
 
-## 2. N.E.K.O のソースを取得する
-
-Plugin CLI は N.E.K.O のソースに含まれており、単独ではインストールできません。**N.E.K.O プラグイン**の開発を始める推奨方法は、ソースを直接取得することです：
+プラグイン CLI は N.E.K.O のソースに含まれています。単独ではインストールできません。
 
 ```bash
 git clone --filter=blob:none https://github.com/Project-N-E-K-O/N.E.K.O.git
 cd N.E.K.O
 ```
 
-すでにソースがある場合は、再度 clone せず、その checkout に移動します：
+`--filter=blob:none` を付けると、ダウンロードが小さくなります。すでにチェックアウトがあるなら、クローンし直さずにそのフォルダーへ移動してください。フォルダーがすでにあるために `git clone` が止まったら、消す前に必ず中身を確かめてください。
 
-```bash
-cd /path/to/N.E.K.O
-```
+## 3. Python の環境を用意する {#_3-install-the-python-environment}
 
-::: warning 既存ディレクトリへ clone しないでください
-`N.E.K.O` というディレクトリがすでにあると `git clone` は停止します。既存のソースかどうかを確認してください。設定や未コミットの変更が含まれる可能性があるため、ガイドを続ける目的だけで削除しないでください。
-:::
-
-## 3. 環境を準備して CLI を確認する
-
-N.E.K.O リポジトリのルートで実行します：
+N.E.K.O リポジトリのルートで実行します。
 
 ```bash
 uv sync
 uv run neko-plugin --help
 ```
 
-`neko-plugin` のヘルプには少なくとも次のコマンドが表示されます：
+初回の `uv sync` は、Python とたくさんのパッケージをダウンロードします。しばらく時間がかかります。
 
-```text
-init
-check
-sync
-build
-publish
-```
+ヘルプには `init`、`check`、`sync`、`build`、`publish` などのコマンドが並びます。全部の説明は [CLI リファレンス](./cli-reference)にあります。
 
-これらが表示されれば CLI を使用できます。以後も `uv run neko-plugin` を使用します。
+このページの `uv run ...` コマンドは、どれも N.E.K.O リポジトリのルートで実行してください。
 
-## 4. ソースツリーにプラグインを作成する
-
-N.E.K.O リポジトリのルートから実行します：
+## 4. プラグインを作成する {#_4-create-the-plugin}
 
 ```bash
-uv run neko-plugin init hello_world \
-  --type plugin \
-  --name "Hello World"
+uv run neko-plugin init hello_world --name "Hello World"
 ```
 
-このコマンドは **Hello World** を次の場所に直接作成します：
+`hello_world` はプラグイン ID です。英小文字で始め、英小文字、数字、アンダースコアだけを使います。`--name` はユーザーに見える名前です。省略すると ID がそのまま使われます。
+
+このコマンドは `plugin/plugins/hello_world/` にプロジェクトを作ります。
 
 ```text
 plugin/plugins/hello_world/
+├── plugin.toml             # プラグインの情報
+├── __init__.py             # プラグインの動作
+├── config.example.toml     # 新しいユーザーの最初の設定
+├── pyproject.toml          # Python ライブラリ
+├── tests/test_smoke.py
+├── README.md
+├── AGENTS.md, CLAUDE.md    # Coding Agent 向けのガイド
+├── .agents/skills/neko-plugin/
+├── .github/workflows/      # GitHub 用の verify.yml と release.yml
+├── ruff.toml, .gitignore, .vscode/
+└── .git/                   # プラグイン専用の Git リポジトリ
 ```
 
-N.E.K.O は `plugin/plugins/` をスキャンするため、開発時にはこのソースがそのまま実行されます。ユーザープラグインディレクトリへのコピーやシンボリックリンクは不要です。
+N.E.K.O はこのフォルダーからプラグインを直接動かします。別の場所にコピーしないでください。フォルダーがすでにあるときは、`init` は何も変更せずに止まります。
 
-これはコードの読み込み元を示すものです。実行時の設定、永続データ、キャッシュはユーザーデータディレクトリに保存されます。
+プラグインが実行中に書き込むデータは、ここではなくユーザーデータのフォルダーに入ります。[設定・データ・ファイル](./storage)を参照してください。
 
-### ソースとユーザーデータの役割
-
-ソース開発中の同じプラグインは、次の二つの場所を使用します：
-
-```text
-N.E.K.O/plugin/plugins/hello_world/       <- 開発者が編集するソース
-├── plugin.toml                           <- プラグイン identity とコード entry
-├── config.example.toml                   <- 初期 runtime config のテンプレート
-├── __init__.py                           <- プラグインコード
-└── tests/
-
-<ユーザーデータルート>/plugins/hello_world/ <- N.E.K.O が実行時に書き込む場所
-├── config/plugin.toml                    <- このユーザーの runtime config
-├── data/                                 <- 永続化するプラグインデータ
-└── cache/                                <- 再生成可能なキャッシュ
-```
-
-保存場所や関連する環境変数を変更していない場合、既定のユーザーデータルートは次のとおりです：
-
-| OS | 既定ディレクトリ |
-| --- | --- |
-| Linux | `~/.local/share/N.E.K.O` |
-| macOS | `~/Library/Application Support/N.E.K.O` |
-| Windows | `%LOCALAPPDATA%\N.E.K.O` |
-
-ソースルートの `plugin.toml` はプラグイン manifest です。ユーザーデータの `config/plugin.toml` は、そのユーザーが実際に使用する runtime config です。初回に N.E.K.O が `config.example.toml` を runtime config へコピーし、既存の設定は上書きしません。
-
-インストール済みコードと、書き込み可能な実行時データは別々に保存されます。このガイドはソース開発用なので、編集するのは `N.E.K.O/plugin/plugins/hello_world/` だけです。インストール先とユーザーデータの保存先は N.E.K.O が管理します。
-
-対象ディレクトリがすでにある場合、CLI は上書きせず停止します。別の新しいディレクトリを選ぶか、既存ディレクトリの用途を確認してください。
-
-## 5. 最初のチェックを実行する
+## 5. 最初のチェックを実行する {#_5-run-the-first-check}
 
 ```bash
 uv run neko-plugin check hello_world
 ```
 
-新しいプロジェクトでは次のように表示されます：
+作ったばかりのプロジェクトでは、次のように表示されます。
 
 ```text
-[OK] hello_world: check found 0 error(s), ... warning(s)
+[OK] hello_world: check found 0 error(s), 1 warning(s)
 ```
 
-この段階の warning はどれも Git に関するものです（例：`origin` remote が設定されていない、plugin のリポジトリに未 commit のファイルがある）。公開時にだけ影響し、plugin の実行は妨げません。`[FAIL]` または error が表示された場合は停止し、コマンドの修正案に従ってください。以降のチェックでも warning は 1 件ずつ確認してください。結果が `[OK]` でも、warning は設定が無視されていることを示す場合があります。
+この警告は、`plugin/plugins` にあるプラグインでは Git のチェックを省く、という知らせです。出ていて問題ありません。ただし、ここでは `check` がコミット忘れを教えてくれない、ということでもあります。
 
-## CLI が作成したもの
+`[FAIL]` はエラーがあるという意味です。多くのメッセージには、下に `fix:` の行が付いていて、直し方が書いてあります。新しい警告が出たら、それも読んでください。設定が無視されているという知らせかもしれません。`[ADVISORY]` と `[RUNTIME-HINT]` の行はアドバイスで、件数には入りません。説明は [CLI リファレンス](./cli-reference#advisory-and-runtime-hints)にあります。
 
-```text
-plugin/plugins/hello_world/
-├── .git/
-├── .gitignore
-├── .vscode/
-├── .agents/skills/neko-plugin/   ← コーディングエージェント向けガイド
-├── AGENTS.md
-├── CLAUDE.md
-├── plugin.toml
-├── config.example.toml
-├── __init__.py
-├── pyproject.toml
-├── README.md
-├── tests/test_smoke.py
-├── ruff.toml
-└── .github/workflows/
-    ├── verify.yml
-    └── release.yml
-```
+## 6. プラグインの設定ファイルを見る {#_6-look-at-the-plugin-configuration}
 
-ディレクトリ構成や GitHub Actions を手作業で用意する必要はありません。生成されたファイルを使って最初の機能を作ります。
-
-## 6. プラグイン設定を理解する
-
-`plugin/plugins/hello_world/plugin.toml` を開きます。CLI は identity と entry point をすでに記述しています：
+`plugin/plugins/hello_world/plugin.toml` を開きます。
 
 ```toml
 [plugin]
@@ -184,15 +110,12 @@ recommended = ">=0.1.0,<0.2.0"
 supported = ">=0.1.0,<0.3.0"
 ```
 
-- `id` は安定したプラグイン identity であり、ソースディレクトリ名と一致させます。
-- `name` は Plugin Manager に表示される名前です。
-- `version` は次の build と release に使われます。
-- `entry` は `module.path:ClassName` 形式で Python class を指定します。
-- `[plugin.sdk]` は対応する SDK version を宣言します。
+- `id` はプラグインを見分けるための ID です。フォルダー名と同じにします。あとから変えないでください。
+- `entry` は Python クラスを `module.path:ClassName` の形で指します。
 
-ほかの人に使ってもらう前に、`[plugin]` に `description` と一文の `short_description` を書き足してください（[プラグイン設定](/ja/plugins/plugin-toml) を参照）。NekoPower はこれらでタスクに使うプラグインを選びます。`short_description` がなく `description` が長いとモデルに要約させるため、リクエストが 1 回余分にかかります。
+ほかの人に使ってもらう前に、`[plugin]` の下に `description` と、一行の `short_description` を書き足してください。Agent（タスクを実行する N.E.K.O の機能）は、この文章を見てプラグインを選びます。すべてのキーは [plugin.toml](./plugin-toml) にあります。
 
-scaffold は新しいユーザー向けの初期 runtime config として `config.example.toml` も作成します：
+`config.example.toml` には、新しいユーザーの最初の設定を書きます。
 
 ```toml
 [plugin_runtime]
@@ -200,11 +123,12 @@ enabled = true
 auto_start = false
 ```
 
-`enabled = true` は既定で読み込み可能であることを示します。`auto_start = false` の場合は Plugin Manager から手動で start します。実際の設定を作成した後は、ユーザーデータ内の `config/plugin.toml` が使われ、`config.example.toml` の変更で既存設定が上書きされることはありません。
+- `auto_start = false` だと、ユーザーがオンにするまで、プラグインは N.E.K.O と一緒に起動しません。
+- N.E.K.O は、最初に起動する前に一度だけこのファイルをコピーします。あとで編集しても、手元のコピーの値は変わりません。[設定](./storage#settings)を参照してください。
 
-## 7. 最初のプラグイン機能を書く
+## 7. 最初の機能を書く {#_7-write-the-first-feature}
 
-`plugin/plugins/hello_world/__init__.py` には、名前を受け取って greeting を返す entry がすでにあります：
+`plugin/plugins/hello_world/__init__.py` を開きます。エントリーが一つ、すでに書かれています。
 
 ```python
 from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry
@@ -217,98 +141,103 @@ class HelloWorldPlugin(NekoPluginBase):
         return Ok({"message": f"Hello, {name}!"})
 ```
 
-| Code | Meaning |
+| コード | 意味 |
 | --- | --- |
-| `@neko_plugin` | class を N.E.K.O plugin として宣言 |
-| `NekoPluginBase` | logging、config、storage などを提供 |
-| `@plugin_entry(...)` | Plugin Manager に呼び出し可能な機能を公開 |
-| `async def hello(...)` | entry の処理を定義。プラグイン entry は `async def` を使用します。 |
-| `name: str = "World"` | optional string parameter。省略時は `World` を使用します。 |
-| `**_` | N.E.K.O runtime から渡される追加情報を受け取ります。この entry では使いません。 |
-| `Ok({...})` | successful result を返す |
+| `@neko_plugin` | プラグインのクラスであることを示します |
+| `NekoPluginBase` | ログ、設定、保存などの機能をクラスに与えます |
+| `@plugin_entry(...)` | この関数を `hello` という ID で呼び出せるようにします |
+| `async def` | どのエントリーにも必要 |
+| `name: str = "World"` | 省略できるテキストのパラメーター |
+| `**_` | 関数で名前を挙げていない引数をまとめて受け取ります。これがないと、AI が勝手に足した引数のせいで呼び出しが失敗します |
+| `Ok({...})` | 成功の結果 |
 
-`plugin_id` は `hello_world`、この機能の `entry_id` は `hello` です。別の identity なので混同しないでください。
-
-::: tip プラグイン entry と LLM tool は別のものです
-`@plugin_entry` は runtime のプラグイン entry を宣言します。`@llm_tool` は会話中に使う tool を登録します。最初の実行では `@plugin_entry` だけでよく、LLM tool の設定は不要です。どちらを使うかは [`@plugin_entry` と `@llm_tool` の選び方](/ja/plugins/tool-calling#choosing-an-entry-type)を参照してください。
-:::
-
-最後の行を変更します：
+最後の行を書き換えます。
 
 ```python
-return Ok({"message": f"こんにちは、{name}さん！"})
+return Ok({"message": f"{name}さん、N.E.K.O へようこそ！"})
 ```
 
-保存後、もう一度チェックします：
+ファイルを保存して、もう一度 `uv run neko-plugin check hello_world` を実行します。
 
-```bash
-uv run neko-plugin check hello_world
+エントリーと、キャラクターがチャット中に自分で呼ぶツールは別のものです。[エントリーの種類を選ぶ](./tool-calling#choosing-an-entry-type)を参照してください。
+
+## 8. N.E.K.O で動かす {#_8-run-it-in-n-e-k-o}
+
+N.E.K.O の Web ページを一度だけビルドします。
+
+::: code-group
+
+```powershell [Windows]
+.\build_frontend.bat
 ```
 
-## 8. N.E.K.O で実行する
+```bash [macOS / Linux]
+./build_frontend.sh
+```
 
-ソース版 N.E.K.O がまだ起動できない場合は[開発環境の準備](/ja/guide/dev-setup)を完了し、リポジトリルートで実行します：
+:::
+
+`git pull` でチェックアウトを更新したら、`uv sync` とこのスクリプトをもう一度実行してください。
+
+インストール版の N.E.K.O があるなら、完全に終了しておきます。動いたままだと、ランチャーは「Another N.E.K.O runtime already holds the single-instance lock」と表示してすぐに終わります。ソース版は、ユーザーデータのほとんどをアプリと共有します。両方を同時に動かすには、どちらかに専用のフォルダーとポートを割り当てます。[開発者ノート](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/contributing/developer-notes.md)の「Two backends on one machine」を見てください。
+
+N.E.K.O を起動します。
 
 ```bash
 uv run python launcher.py
 ```
 
-ターミナルに表示されたアドレスを開き、**Plugins** ページで次を行います：
+このターミナルは N.E.K.O が使います。開いたままにして、ほかのコマンドは別のターミナルで実行してください。Ctrl+C で N.E.K.O が止まります。
 
-1. **Refresh** をクリックし、`plugin/plugins/` を再スキャンします。
-2. **Hello World** を見つけて start します。
-3. 詳細画面の **Entries** を開きます。
-4. **Hello** を trigger し、名前を入力します。
+表示されたアドレス（ふつうは `http://127.0.0.1:48911`）を開いて、プラグインを試します。
 
-成功結果が表示されれば、プラグインはソースディレクトリから直接実行されています。
+1. にゃんパワーのウィンドウを開き、にゃんパワーがオンになっていることを確かめます。どこを押すかは[プラグイン管理画面の開き方](./coding-agents#how-to-open-plugin-manager)にあります。オフの間は、どのプラグインも動きません。
+2. **プラグイン > インストール済み**を開きます。**Hello World** が見当たらなければ、**その他 > 表示を更新**を押します。**その他**は、ページ右上の三つの点です。
+3. **Hello World** のカードの**その他**ボタンを押し、**ログ**を選びます。**プラグイン診断**のページが開きます。
+4. 上の**起動**を押します。
+5. **エントリーポイント**タブを開き、**Hello** の横の**トリガー**を押します。
+6. `name` を入力して**トリガー**を押します。「トリガー成功」は、呼び出しを送ったという意味でしかありません。
+7. **開発者センター > 実行履歴**を開き、いちばん新しい実行を選びます。**出力結果**にメッセージが入っています。実行が**失敗**になっているときは、理由もそこにあります。
 
-## 9. 変更して reload する
+カードのスイッチでもプラグインを起動できます。違いが一つあります。スイッチをオンにすると、それ以降、プラグインは毎回 N.E.K.O と一緒に起動します。
 
-引き続き `plugin/plugins/hello_world/` を編集します。変更するたびに：
+## 9. 変更してリロードする {#_9-change-it-and-reload}
 
-1. 保存して `uv run neko-plugin check hello_world` を実行します。
-2. プラグイン詳細に戻り、**Reload** をクリックします。
-3. **Hello** を再度 trigger して変更を確認します。
+作業中は**プラグイン診断**のページを開いたままにします。
 
-Reload は現在のプラグインを停止し、保存済みソースから再起動します。日常開発ではパッケージの build や import を繰り返す必要はありません。プラグインの追加・削除や `plugin.toml` の変更後は、先に一覧を refresh してください。
+1. 変更を保存します。
+2. `uv run neko-plugin check hello_world` を実行します。
+3. ページの**リロード**を押します。
+4. もう一度**トリガー**を押します。失敗したら、**ログ**タブを読みます。
 
-### 自動ホットリロード
+保存のたびに自動でリロードするには、`NEKO_PLUGIN_HOT_RELOAD=true` を付けて N.E.K.O を起動します。[開発中のホットリロード](./runtime-model#hot-reload-while-developing)を参照してください。
 
-N.E.K.O の起動前に `NEKO_PLUGIN_HOT_RELOAD=true` を設定すると、プラグインサーバーはすべてのプラグインソースディレクトリ（内蔵ルート・インストールルート・ワークベンチのプロジェクトフォルダー）を監視します。`*.py` または `plugin.toml` の変更がデバウンス期間静まると、実行中のプラグインが自動的にリロードされます。ボタンを押す必要はありません：
+Python ライブラリを使うときは、`pyproject.toml` の `dependencies` に追加し、`uv run neko-plugin sync hello_world --clean` を実行してからリロードします。[プラグインで Python パッケージを使う](./project-python-packages)を参照してください。
+
+## 10. テストしてパッケージにする {#_10-test-and-package-it}
 
 ```bash
-# PowerShell
-$env:NEKO_PLUGIN_HOT_RELOAD = "true"; uv run python launcher.py
-# bash
-NEKO_PLUGIN_HOT_RELOAD=true uv run python launcher.py
+uv run neko-plugin check -r hello_world
 ```
 
-知っておくとよい動作：
+`tests/` のテストも実行し、パッケージを一度ビルドして、きちんと作れるか確かめます。公開する前には `precheck` を実行してください。[さらに多くの項目](./cli-reference#check-levels)をチェックします。
 
-- リロードされるのは**実行中**のプラグインだけです。手動で停止したプラグインがファイル変更で起動されることはありません。唯一の例外として、自動リロードがプラグインを停止したあと起動に失敗した場合（import の誤りなど）は、次の保存で起動を再試行します。手動の開始・停止・リロード、アンインストール、再インストールを行うとこの再試行は取り消されます。
-- リロード前にマニフェスト、エントリポイント、ソースの構文がチェックされます。壊れた編集では現在のインスタンスがそのまま動き続け、警告が記録されます。次の保存で再試行されます。
-- デバウンス期間（`NEKO_PLUGIN_HOT_RELOAD_DEBOUNCE`、デフォルト 1.5 秒）は複数ファイルの一括保存を吸収します。ポーリング間隔は `NEKO_PLUGIN_HOT_RELOAD_INTERVAL`（デフォルト 1.0 秒）です。
-- 自動リロードは手動ボタンと同じ操作ロックを使います。ほかのプラグイン操作の実行中は、ロックを最大 1 デバウンス期間だけ待ち、それでも空かなければ 1 期間分順延して再試行します。割り込むことはありません。
-
-## 10. 配布するときだけ build する
-
-ほかのユーザーへインストール可能な形で渡すときに `.neko-plugin` を build します：
+ほかの人に渡すファイルは、次のコマンドで作ります。
 
 ```bash
 uv run neko-plugin build hello_world --out hello_world.neko-plugin
 ```
 
-このパッケージはインストールと公開のためのもので、日常開発の必須手順ではありません。GitHub、審査、公開の完全な流れは[Market にプラグインを公開する](/ja/plugins/cli)を参照してください。
+受け取った人は、**プラグイン > インストール済み > その他 > インポート**で取り込み、カードのスイッチをオンにします。自分で開発するだけなら、パッケージは要りません。
 
-## 次のステップ
+## 次のステップ {#next-steps}
 
-| 目的 | ドキュメント |
+| やりたいこと | 読むページ |
 | --- | --- |
-| GitHub へ upload し、審査提出と version 公開を行う | [Market にプラグインを公開する](/ja/plugins/cli) |
-| `plugin.toml` を理解する | [プラグイン設定](/ja/plugins/plugin-toml) |
-| 呼び出し可能な機能を追加する | [エントリーとパラメーター](/ja/plugins/entries) |
-| startup と shutdown の処理を追加する | [デコレーター](/ja/plugins/decorators) |
-| conversation-time LLM tool を登録する | [LLM Tool Calling](/ja/plugins/tool-calling) |
-| 実際の plugin 例を見る | [サンプル](/ja/plugins/examples) |
-| error handling を学ぶ | [ベストプラクティス](/ja/plugins/best-practices) |
-| SDK 全体を確認する | [SDK リファレンス](/ja/plugins/sdk-reference) |
+| 続きを書く前にルールを知る | [ベストプラクティス](./best-practices) |
+| パラメーター、入力の検証、結果を追加する | [エントリーとパラメーター](./entries) |
+| キャラクターに話してもらう、またはツールを渡す | [メッセージを送る](./push-message)、[キャラクターが呼べるツール](./tool-calling) |
+| パネルを作る | [Hosted UI](./hosted-ui) |
+| もっと大きなサンプルをコピーする | [サンプル](./examples) |
+| プラグインをマーケットに出す | [プラグインの公開と更新](./cli) |
+| ほかの話題を探す | [プラグインの概要](./#i-want-to) |

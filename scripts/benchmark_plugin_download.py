@@ -23,7 +23,7 @@ from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import httpx  # noqa: E402
+import httpx2 as httpx  # noqa: E402
 
 from plugin.server.infrastructure import package_sources  # noqa: E402
 from plugin.server.infrastructure.package_download import aclose_package_http_client  # noqa: E402
@@ -126,7 +126,7 @@ async def public_package(args) -> tuple[list[tuple[str, str]], str, int, str]:
 
 
 async def benchmark(args, directory: Path) -> dict:
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     report: dict = {"results": []}
     # ABBA: single route, then every route, then the reverse, per repeat block.
     modes = ["single", "ranked", "ranked", "single"] * args.repeats

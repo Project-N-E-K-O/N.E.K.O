@@ -418,6 +418,26 @@ async def restore_memory_snapshot(catgirl_name: str, request: Request):
     return resp
 
 
+@router.post('/snapshots/delete/{catgirl_name}')
+async def delete_memory_snapshot(catgirl_name: str, request: Request):
+    """Delete one safety checkpoint for this character."""
+    err_resp = _mr._validate_browser_character_or_400(catgirl_name)
+    if err_resp is not None:
+        return err_resp
+    payload, post_err = await _mr._parse_and_validate_browser_post(request)
+    if post_err is not None:
+        return post_err
+    if not (payload or {}).get("snapshot_id"):
+        return JSONResponse({"success": False, "error": "snapshot_id is required"}, status_code=400)
+    from urllib.parse import quote
+    return await _mr._proxy_memory_browser(
+        "POST",
+        f"/internal/memory/browser/snapshots/delete/{quote(catgirl_name, safe='')}",
+        json_body=payload,
+        timeout=30.0,
+    )
+
+
 @router.get('/export/{catgirl_name}')
 async def export_memory_archive(catgirl_name: str, mode: str = "keepsake"):
     """Download keepsake or redacted developer diagnostics ZIP archive."""

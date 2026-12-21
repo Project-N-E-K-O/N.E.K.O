@@ -67,7 +67,7 @@ def _make_mgr() -> LLMSessionManager:
     mgr._tts_norm_speech_id = None
     mgr.emotion_pattern = MagicMock()
     mgr.emotion_pattern.sub.side_effect = lambda _replacement, text: text
-    mgr.send_lanlan_response = AsyncMock()
+    mgr.send_character_response = AsyncMock()
     mgr._takeover_active = False
     mgr._takeover_input_dispatcher = None
     # State machine: finish_proactive_delivery / handle_new_message fire events,
@@ -358,8 +358,74 @@ async def test_handle_text_data_no_contextvar_always_passes():
     mgr = _make_mgr()
     mgr.current_speech_id = "s_user"
     await LLMSessionManager.handle_text_data(mgr, "user reply", is_first_chunk=False)
-    mgr.send_lanlan_response.assert_called_once()
+    mgr.send_character_response.assert_called_once()
     mgr._enqueue_tts_text_chunk.assert_called_once()
+
+
+@pytest.mark.parametrize("pending", [False, True])
+async def test_ordinary_text_cannot_move_to_a_mirror_turn_during_publication(pending):
+    mgr = _make_mgr()
+    mgr.current_speech_id = "ordinary"
+    mgr.tts_ready = not pending
+
+    async def publish(*args, **kwargs):
+        mgr.current_speech_id = "mirror"
+        return True
+
+    mgr.send_character_response.side_effect = publish
+    await mgr.handle_text_data("ordinary text")
+    mgr._enqueue_tts_text_chunk.assert_not_called()
+    assert mgr.tts_pending_chunks == []
+    assert mgr.send_character_response.call_args.kwargs["turn_id"] == "ordinary"
+
+
+async def test_ordinary_first_chunk_waiting_on_cache_lock_leaves_new_audio_alone():
+    mgr = _make_mgr()
+    mgr.current_speech_id = "ordinary"
+    async with mgr.tts_cache_lock:
+        task = asyncio.create_task(mgr.handle_text_data("old", is_first_chunk=True))
+        await asyncio.sleep(0)
+        mgr.current_speech_id = "mirror"
+        mgr.tts_pending_chunks = [("mirror", "new")]
+        mgr.tts_response_queue.put(b"new")
+    await task
+    assert mgr.tts_pending_chunks == [("mirror", "new")]
+    assert mgr.tts_response_queue.get_nowait() == b"new"
+    mgr.send_character_response.assert_not_called()
+    mgr._enqueue_tts_text_chunk.assert_not_called()
+
+
+async def test_ordinary_text_publishes_as_chat_in_the_warm_session_cache():
+    from tests.unit.test_core_game_route_memory_contract import _make_manager
+
+    mgr = _make_manager()
+    mgr.send_character_response = LLMSessionManager.send_character_response.__get__(mgr)
+    mgr.is_preparing_new_session = True
+    mgr.message_cache_for_new_session = []
+    await mgr.handle_text_data("ordinary text")
+    assert mgr.message_cache_for_new_session == [{"role": mgr.lanlan_name, "text": "ordinary text"}]
+
+
+async def test_ordinary_offline_reply_follows_only_its_own_speech_id():
+    from main_logic.core._shared import _reply_observation_owner
+
+    mgr = _make_mgr()
+    mgr.current_speech_id = "ordinary"
+    owner = mgr._begin_reply_turn(speech_id="ordinary")
+    token = _reply_observation_owner.set(owner)
+    try:
+        mgr.current_speech_id = "mirror"
+        await mgr.handle_text_data("late text")
+        mgr._enqueue_tts_text_chunk.assert_not_called()
+        mgr.send_character_response.assert_not_called()
+
+        # A hot swap explicitly carries the open reply to its replacement.
+        owner.speech_id = mgr.current_speech_id = "carried"
+        await mgr.handle_text_data("continued")
+        mgr._enqueue_tts_text_chunk.assert_called_once_with("carried", "continued")
+        assert mgr.send_character_response.call_args.kwargs["turn_id"] == "carried"
+    finally:
+        _reply_observation_owner.reset(token)
 
 
 async def test_handle_text_data_contextvar_match_passes():
@@ -370,7 +436,7 @@ async def test_handle_text_data_contextvar_match_passes():
         await LLMSessionManager.handle_text_data(mgr, "p", is_first_chunk=False)
     finally:
         _proactive_expected_sid.reset(token)
-    mgr.send_lanlan_response.assert_called_once()
+    mgr.send_character_response.assert_called_once()
     mgr._enqueue_tts_text_chunk.assert_called_once()
 
 
@@ -385,7 +451,7 @@ async def test_handle_text_data_records_only_actual_publish_boundary():
         kwargs["on_published"](100.0)
         return False
 
-    mgr.send_lanlan_response = AsyncMock(side_effect=publish_then_fail_websocket)
+    mgr.send_character_response = AsyncMock(side_effect=publish_then_fail_websocket)
     sid_token = _proactive_expected_sid.set("s_proactive")
     published_token = _proactive_published_text_chunks.set(published_chunks)
     try:
@@ -398,12 +464,13 @@ async def test_handle_text_data_records_only_actual_publish_boundary():
     mgr._enqueue_tts_text_chunk.assert_called_once_with("s_proactive", "visible")
 
 
-async def test_handle_text_data_internal_publish_rejection_skips_tts():
+@pytest.mark.parametrize("expected", [None, "s_proactive"])
+async def test_handle_text_data_internal_publish_rejection_skips_tts(expected):
     mgr = _make_mgr()
     mgr.current_speech_id = "s_proactive"
-    mgr.send_lanlan_response = AsyncMock(return_value=None)
+    mgr.send_character_response = AsyncMock(return_value=None)
     published_chunks: list[str] = []
-    sid_token = _proactive_expected_sid.set("s_proactive")
+    sid_token = _proactive_expected_sid.set(expected)
     published_token = _proactive_published_text_chunks.set(published_chunks)
     try:
         await LLMSessionManager.handle_text_data(mgr, "stale", is_first_chunk=False)
@@ -424,7 +491,7 @@ async def test_handle_text_data_contextvar_mismatch_drops_all_writes():
         await LLMSessionManager.handle_text_data(mgr, "stale proactive", is_first_chunk=True)
     finally:
         _proactive_expected_sid.reset(token)
-    mgr.send_lanlan_response.assert_not_called()
+    mgr.send_character_response.assert_not_called()
     mgr._enqueue_tts_text_chunk.assert_not_called()
 
 
@@ -470,7 +537,7 @@ async def test_handle_text_data_preempted_while_waiting_does_not_clear_user_queu
 
     assert mgr.tts_pending_chunks == [("s_user", "user_cached")]
     assert not mgr.tts_response_queue.empty()
-    mgr.send_lanlan_response.assert_not_called()
+    mgr.send_character_response.assert_not_called()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -481,7 +548,7 @@ async def test_handle_output_transcript_no_contextvar_passes():
     mgr = _make_mgr()
     mgr.current_speech_id = "s_user"
     await LLMSessionManager.handle_output_transcript(mgr, "text", is_first_chunk=False)
-    mgr.send_lanlan_response.assert_called_once()
+    mgr.send_character_response.assert_called_once()
 
 
 async def test_handle_output_transcript_contextvar_mismatch_drops():
@@ -492,7 +559,7 @@ async def test_handle_output_transcript_contextvar_mismatch_drops():
         await LLMSessionManager.handle_output_transcript(mgr, "stale", is_first_chunk=False)
     finally:
         _proactive_expected_sid.reset(token)
-    mgr.send_lanlan_response.assert_not_called()
+    mgr.send_character_response.assert_not_called()
     mgr._enqueue_tts_text_chunk.assert_not_called()
 
 
@@ -508,7 +575,7 @@ async def test_handle_output_transcript_contextvar_mismatch_drops():
 
 
 def _publish_blocks_until(mgr, gate: asyncio.Event) -> None:
-    """Make send_lanlan_response hang the way a dead frontend socket does.
+    """Make send_character_response hang the way a dead frontend socket does.
 
     That is how #2612 reproduces: the publish suspends on the WebSocket and
     the user starts a new turn while it is suspended.
@@ -518,7 +585,7 @@ def _publish_blocks_until(mgr, gate: asyncio.Event) -> None:
         await gate.wait()
         return True
 
-    mgr.send_lanlan_response = AsyncMock(side_effect=_hangs_on_the_frontend)
+    mgr.send_character_response = AsyncMock(side_effect=_hangs_on_the_frontend)
 
 
 async def test_output_transcript_queues_under_the_turn_it_started_in():
@@ -528,7 +595,7 @@ async def test_output_transcript_queues_under_the_turn_it_started_in():
     await LLMSessionManager.handle_output_transcript(mgr, "正文", is_first_chunk=False)
 
     mgr._enqueue_tts_text_chunk.assert_called_once_with("s_ai_turn", "正文")
-    assert mgr.send_lanlan_response.call_args.kwargs["turn_id"] == "s_ai_turn"
+    assert mgr.send_character_response.call_args.kwargs["turn_id"] == "s_ai_turn"
 
 
 async def test_output_transcript_dropped_when_a_user_turn_starts_mid_publish():
@@ -607,7 +674,7 @@ async def test_finish_proactive_delivery_no_expected_sid_runs_all():
     mgr.session._conversation_history = []
     result = await LLMSessionManager.finish_proactive_delivery(mgr, "done")
     assert result is True
-    mgr.send_lanlan_response.assert_called_once()
+    mgr.send_character_response.assert_called_once()
     assert len(mgr.session._conversation_history) == 1
     assert mgr._tts_done_queued_for_turn is True
 
@@ -621,7 +688,7 @@ async def test_finish_proactive_delivery_sid_match_runs_all():
         mgr, "done", expected_speech_id="s_proactive",
     )
     assert result is True
-    mgr.send_lanlan_response.assert_called_once()
+    mgr.send_character_response.assert_called_once()
     assert len(mgr.session._conversation_history) == 1
 
 
@@ -654,7 +721,7 @@ async def test_finish_records_proactive_at_sync_publication_time(monkeypatch):
         mgr.last_user_engagement_time = 101.0
         return True
 
-    mgr.send_lanlan_response = AsyncMock(side_effect=publish_then_engage)
+    mgr.send_character_response = AsyncMock(side_effect=publish_then_engage)
 
     result = await LLMSessionManager.finish_proactive_delivery(
         mgr,
@@ -691,7 +758,7 @@ async def test_finish_proactive_delivery_sid_mismatch_skips_all_writes():
         mgr, "orphan proactive", expected_speech_id="s_proactive",
     )
     assert result is False
-    mgr.send_lanlan_response.assert_not_called()
+    mgr.send_character_response.assert_not_called()
     assert mgr.session._conversation_history == []
     assert mgr._tts_done_queued_for_turn is False
     assert mgr.sync_message_queue.empty()
@@ -713,7 +780,7 @@ async def test_finish_proactive_delivery_engagement_mismatch_skips_all_writes():
     )
 
     assert result is False
-    mgr.send_lanlan_response.assert_not_called()
+    mgr.send_character_response.assert_not_called()
     assert mgr.session._conversation_history == []
     assert mgr._tts_done_queued_for_turn is False
     assert mgr.sync_message_queue.empty()
@@ -749,7 +816,7 @@ async def test_finish_proactive_delivery_rechecks_after_committing_wait():
         return True
 
     mgr.state.fire = blocked_fire
-    mgr.send_lanlan_response = AsyncMock(side_effect=guarded_send)
+    mgr.send_character_response = AsyncMock(side_effect=guarded_send)
     finish_task = asyncio.create_task(
         LLMSessionManager.finish_proactive_delivery(
             mgr,
@@ -844,7 +911,7 @@ async def test_finish_proactive_delivery_skips_a_retired_round():
     )
 
     assert result is False
-    mgr.send_lanlan_response.assert_not_called()
+    mgr.send_character_response.assert_not_called()
     assert mgr.session._conversation_history == []
 
 
@@ -874,7 +941,7 @@ async def test_finish_proactive_delivery_rechecks_round_at_publish_boundary():
         return True
 
     mgr.state.fire = blocked_fire
-    mgr.send_lanlan_response = AsyncMock(side_effect=guarded_send)
+    mgr.send_character_response = AsyncMock(side_effect=guarded_send)
     finish_task = asyncio.create_task(
         LLMSessionManager.finish_proactive_delivery(
             mgr, "stale proactive", expected_speech_id="s_proactive",
@@ -941,7 +1008,7 @@ async def test_end_to_end_proactive_interrupted_by_user():
             kwargs["on_published"](100.0)
         return True
 
-    mgr.send_lanlan_response = AsyncMock(side_effect=publish)
+    mgr.send_character_response = AsyncMock(side_effect=publish)
 
     user_started = asyncio.Event()
     proactive_can_continue = asyncio.Event()
@@ -1027,7 +1094,7 @@ async def _finish_with_engagement_during_publish(engaged: bool) -> LLMSessionMan
             mgr.last_user_engagement_time = 101.0
         return True
 
-    mgr.send_lanlan_response = AsyncMock(side_effect=publish)
+    mgr.send_character_response = AsyncMock(side_effect=publish)
     await LLMSessionManager.finish_proactive_delivery(
         mgr,
         "搭话",
@@ -1291,7 +1358,7 @@ async def test_messenger_exits_release_the_turn_through_the_owned_helper(
     out = await generation._finalize_messenger_phase2_output(
         mgr=mgr,
         proactive_sid="s_proactive",
-        lanlan_name="Yui",
+        character_name="Yui",
         raw_text=raw_text,
     )
 

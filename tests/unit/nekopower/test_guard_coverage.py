@@ -187,7 +187,7 @@ def test_importing_the_package_starts_nothing_and_pulls_no_heavy_sdk() -> None:
         "import nekopower.runtime.process, nekopower.runtime.core, nekopower.runtime.session\n"
         "import nekopower.runtime.model, nekopower.runtime.tools.web, nekopower.runtime.tools.image\n"
         "import nekopower.runtime.tools.shell, nekopower.runtime.tools.search\n"
-        "heavy = sorted(name for name in ('openai', 'anthropic', 'httpx', 'bs4', 'PIL', 'tiktoken', 'markdownify',"
+        "heavy = sorted(name for name in ('openai', 'anthropic', 'httpx', 'httpx2', 'bs4', 'PIL', 'tiktoken', 'markdownify',"
         " 'utils.config_manager', 'utils.logger_config', 'utils.llm_client') if name in sys.modules)\n"
         "print('heavy=' + ','.join(heavy))\n"
         "print('threads=' + str(threading.active_count()))\n"

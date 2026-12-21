@@ -1,8 +1,8 @@
 /*
  * One observation of the avatar's listening expression, taken right before a
  * typed message is sent while music is audible. The backend offers it to the
- * reply only through the read_listening_context tool and revalidates it
- * against the player's state when the tool runs.
+ * reply only through the toolkit tool's music.status action and revalidates
+ * it against the player's state when the action runs.
  *
  * In the Electron chat window the model lives in another window: the request
  * crosses over the existing chat-mirror bridge (window.__nekoBroadcastChatMirror

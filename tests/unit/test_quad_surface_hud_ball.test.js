@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 // PR 2 (quad-surface frontend):
 //   1. HUD 4C/3B three-tier ask layering (light / words / heavy) & sub_questions child deep links
@@ -6,6 +7,7 @@
 //   3. Yarn-ball 14px 4-color single-char badge aggregator + hover preview with tasks-only open + goodbye decoupling
 //   4. WebSocket forwarding (task_outcome_stage/commit, gemini_response routing, agent_notification merge & content filter modal) + geometry spokenStreamText + 8-locale sync
 
+const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -14,15 +16,14 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
-const ASK_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-nekopower-ask.js'), 'utf8');
+const ASK_SOURCE = flatDomainScript('static/app/app-nekopower-ask.js');
 const HUD_SOURCE = fs.readFileSync(path.join(ROOT, 'static/common-ui-hud.js'), 'utf8');
-const PLUGIN_VIEWS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-plugin-views.js'), 'utf8');
-const AGENT_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-agent.js'), 'utf8');
-const WS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-websocket.js'), 'utf8');
-const DOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'), 'utf8');
-const PREVIEW_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/minimized-message-preview.js'), 'utf8');
-const PREVIEW_VIEW_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/minimized-message-view.js'), 'utf8');
-const GEOMETRY_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/geometry-and-messages.js'), 'utf8');
+const PLUGIN_VIEWS_SOURCE = fs.readFileSync(path.join(ROOT, 'frontend/app-shell/src/features/app-plugin-views.ts'), 'utf8');
+const { readMigratedPartSource, chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const AGENT_SOURCE = flatDomainScript('static/app/app-agent.js');
+const WS_SOURCE = readWebSocketSource();
+const DOCK_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/minimize-and-idle-dock.js', { repoRoot: ROOT });
+const GEOMETRY_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js', { repoRoot: ROOT });
 const INDEX_CSS = fs.readFileSync(path.join(ROOT, 'static/css/index.css'), 'utf8');
 
 class MiniNode {
@@ -415,7 +416,7 @@ test('4C/3B render: light has zero input, words has input+send+detail and NO den
     const { ask, win, fetchCalls } = loadAskModule({
         AgentHUD: { openPowerWindow(ref) { openedRefs.push(ref); } },
         nekoPet: { focusChatWindow(opts) { focusedCalls.push(opts); } },
-        reactChatWindowHost: { openWindow() { webOpened.push('open'); } },
+        reactChatWindowHost: { openWindow(opts) { webOpened.push(opts); } },
     });
 
     // Tier 1: light confirmation -> zero input, yes/no buttons submit directly
@@ -460,13 +461,14 @@ test('4C/3B render: light has zero input, words has input+send+detail and NO den
     planBox.querySelector('[data-ask-action="focus-chat"]').click();
     assert.equal(focusedCalls.length, 1);
     assert.equal(focusedCalls[0].taskId, 'c_plan');
+    assert.equal(focusedCalls[0].reason, 'heavy_ask');
     planBox.querySelector('[data-ask-action="open-detail"]').click();
     assert.deepEqual(JSON.parse(JSON.stringify(openedRefs.at(-1))), { page: 'commission', commission: 'c_plan', tab: 'plan' });
 
     // Fallback to Web reactChatWindowHost.openWindow when nekoPet.focusChatWindow is absent
     delete win.nekoPet;
     planBox.querySelector('[data-ask-action="focus-chat"]').click();
-    assert.deepEqual(webOpened, ['open']);
+    assert.deepEqual(JSON.parse(JSON.stringify(webOpened)), [{ source: 'user' }]);
 
     // Heavy permission includes optional [Deny], protected by settle()
     const heavyPermBox = ask.render({
@@ -747,8 +749,34 @@ test('AgentHUD.openPowerWindow falls back to URL navigation once booting handsha
     }
 });
 
-test('HUD cards show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', () => {
-    const { win, body } = loadHudAndAsk();
+test('AgentHUD.openPowerWindow supports plugin page deep link via redirect URL and ready postMessage', () => {
+    const { win, openedCalls, windowListeners } = loadHudAndAsk();
+
+    const opened = win.AgentHUD.openPowerWindow({ page: 'plugin', plugin: '  lifekit  ' });
+    assert.equal(openedCalls.length, 1);
+    const url = new URL(openedCalls[0].url);
+    assert.equal(url.pathname, '/api/agent/user_plugin/dashboard');
+    assert.equal(url.searchParams.get('page'), 'plugin');
+    assert.equal(url.searchParams.get('plugin'), 'lifekit');
+
+    for (const fn of windowListeners.get('message') || []) {
+        fn({ source: opened, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_ready' } });
+    }
+    assert.deepEqual(JSON.parse(JSON.stringify(opened.posted)), [{
+        msg: { type: 'neko:navigate_power', ref: { page: 'plugin', plugin: 'lifekit' } },
+        origin: 'http://127.0.0.1:48916',
+    }]);
+
+    win.AgentHUD.openPowerWindow({ page: 'plugin', plugin: 'mcp_adapter' });
+    assert.equal(openedCalls.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(opened.posted[1])), {
+        msg: { type: 'neko:navigate_power', ref: { page: 'plugin', plugin: 'mcp_adapter' } },
+        origin: 'http://127.0.0.1:48916',
+    });
+});
+
+test('HUD rows show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', async () => {
+    const { win } = loadHudAndAsk();
     const openedRefs = [];
     win.AgentHUD.openPowerWindow = (ref) => { openedRefs.push(ref); return {}; };
 
@@ -784,36 +812,39 @@ test('HUD cards show doing / outcome_brief, sticky terminal tasks persist until 
         queued_count: 0,
     });
 
-    const parentCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_parent');
-    assert.ok(parentCard);
-    assert.equal(parentCard.querySelector('.task-card-desc').textContent, '运行 pytest · test_auth.py');
-    assert.equal(parentCard.querySelector('.task-card-desc').dataset.displayMode, 'doing');
-    assert.equal(parentCard.querySelector('.task-card-detail').style.display, 'inline-flex');
-    parentCard.querySelector('.task-card-detail').click();
+    // The HUD (static/agent-hud/agent-hud-view.js) draws what AgentHUD hands it: one row a task.
+    const rows = () => win.AgentHUD._hudTasksNow();
+    const parent = rows().find((r) => r.id === 'c_parent');
+    assert.ok(parent);
+    assert.equal(parent.status, 'running');
+    assert.equal(parent.doing, '运行 pytest · test_auth.py');
+    assert.equal(parent.detail, true);
+    win.AgentHUD._hudViewOptions().onOpenDetail(parent);
     assert.equal(openedRefs.at(-1).commission, 'c_parent');
 
     // Sub-question deep link binds child commission c_child_01, NEVER outer c_parent!
-    const subRow = body.querySelector('.task-sub-ask');
-    assert.ok(subRow);
-    const subBox = subRow.querySelector('.task-ask');
+    assert.equal(parent.subs.length, 1);
+    const sub = parent.subs[0];
+    assert.equal(sub.ask.taskId, 'c_child_01');
+    const subBox = win.AgentHUD._makeHudAsk({ key: 'c_parent/c_child_01', ask: sub.ask });
     assert.equal(subBox.dataset.tier, 'words');
     assert.equal(typeof subBox.settle, 'function');
     subBox.querySelector('[data-ask-action="open-detail"]').click();
     assert.deepEqual(JSON.parse(JSON.stringify(openedRefs.at(-1))), { page: 'commission', commission: 'c_child_01', tab: 'overview' });
 
-    // Failed card is sticky and shows outcome_brief + dismiss [x]
-    const failedCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_failed');
-    assert.ok(failedCard);
-    assert.equal(failedCard.querySelector('.task-card-desc').textContent, '单测 2 处断言失败');
-    assert.equal(failedCard.querySelector('.task-card-desc').dataset.displayMode, 'outcome');
+    // Failed row is sticky and shows outcome_brief; 「知道了，收走」 takes it away
+    const failed = rows().find((r) => r.id === 'c_failed');
+    assert.ok(failed);
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.note, '单测 2 处断言失败');
     assert.equal(win.AgentHUD.isStickyTerminalTask(win._agentTaskMap.get('c_failed')), true);
     assert.equal(win.AgentHUD.isStickyTerminalTask({ status: 'completed', familiar: { leveled: true } }), true);
     assert.equal(win.AgentHUD.isStickyTerminalTask({ status: 'completed', has_artifacts: true }), true);
     assert.equal(win.AgentHUD.isStickyTerminalTask({ status: 'completed' }), false);
 
-    failedCard.querySelector('.task-card-dismiss').click();
+    assert.equal(await win.AgentHUD._stopHudTask(failed), true);
     assert.equal(win._agentTaskMap.has('c_failed'), false);
-    assert.equal(body.querySelectorAll('.task-card').some((c) => c.dataset.taskId === 'c_failed'), false);
+    assert.equal(rows().some((r) => r.id === 'c_failed'), false);
 });
 
 test('all 5 terminal auto-remove linger points are updated from 10s to 25s', () => {
@@ -827,8 +858,10 @@ test('all 5 terminal auto-remove linger points are updated from 10s to 25s', () 
     assert.doesNotMatch(WS_SOURCE, /window\._agentTaskRemoveTimers\.delete\(id\);\s*\}, 10000\)/);
     assert.doesNotMatch(WS_SOURCE, /var LINGER_MS = 10000;/);
 
-    assert.match(AGENT_SOURCE, /const LINGER_MS = 25000;/);
-    assert.doesNotMatch(AGENT_SOURCE, /const LINGER_MS = 10000;/);
+    // esbuild can print the numeric literal as 25e3. Check the source spelling here.
+    const agentSource = readMigratedPartSource('static/app/app-agent.js', { repoRoot: ROOT, transpile: false });
+    assert.match(agentSource, /const LINGER_MS = 25000;/);
+    assert.doesNotMatch(agentSource, /const LINGER_MS = 10000;/);
 });
 
 test('app-plugin-views.js counts waiting_user tasks in the Tasks tab badge', () => {
@@ -842,7 +875,7 @@ test('app-plugin-views.js counts waiting_user tasks in the Tasks tab badge', () 
 // 3. Yarn-Ball 14px 4-Color Single-Char Badge + Hover Preview + Goodbye Decoupling
 // =========================================================================
 
-function loadBallAndPreview({ electron = false, desktopApi = null } = {}) {
+function loadBallAndPreview({ electron = false, desktopApi = null, sameWindowApi = null, requestFrame = null } = {}) {
     const shell = new MiniNode('div');
     const header = new MiniNode('div');
     const overlay = new MiniNode('div');
@@ -873,8 +906,11 @@ function loadBallAndPreview({ electron = false, desktopApi = null } = {}) {
         getI18nText: (key, fallback) => fallback,
         dispatchHostEvent(name, detail) { emitted.push({ type: 'react-chat-window:' + name, detail }); },
     };
+    if (sameWindowApi) {
+        parts.usesPageMinimizedBall = () => true;
+        parts.getSameWindowChatApi = () => sameWindowApi;
+    }
     const win = {
-        __appReactChatWindowParts: parts,
         reactChatWindowHost: {},
         AgentHUD: { openPowerWindow(ref) { openedRefs.push(ref); } },
         nekoMinimizedMessagePreview: desktopApi,
@@ -914,7 +950,7 @@ function loadBallAndPreview({ electron = false, desktopApi = null } = {}) {
         Node: MiniNode,
         ResizeObserver: class { observe() {} disconnect() {} },
         getComputedStyle: () => ({ opacity: '1', transform: 'none', paddingTop: '6px', paddingBottom: '8px', borderTopWidth: '1px', borderBottomWidth: '1px', maxHeight: '280px' }),
-        requestAnimationFrame: (fn) => { fn(); return 1; },
+        requestAnimationFrame: requestFrame || ((fn) => { fn(); return 1; }),
         CustomEvent: FakeCustomEvent,
         console,
         Promise,
@@ -929,11 +965,12 @@ function loadBallAndPreview({ electron = false, desktopApi = null } = {}) {
         Math,
         JSON,
     });
-    vm.runInContext(PREVIEW_VIEW_SOURCE, ctx, { filename: 'minimized-message-view.js' });
-    vm.runInContext(DOCK_SOURCE, ctx, { filename: 'minimize-and-idle-dock.js' });
+    chatHostContext(ctx, parts);
+    runMigratedPartInContext('frontend/app-shell/src/chat-host/minimized-message-view.ts', ctx).initMinimizedMessageView();
+    runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', ctx, { repoRoot: ROOT }).initMinimizeAndIdleDock();
     parts.openWindow = () => { openWindowCalls.push('openWindow'); };
     parts.toggleMinimized = () => { openWindowCalls.push('toggleMinimized'); };
-    vm.runInContext(PREVIEW_SOURCE, ctx, { filename: 'minimized-message-preview.js' });
+    runMigratedPartInContext('static/app/app-react-chat-window/minimized-message-preview.js', ctx, { repoRoot: ROOT }).initMinimizedMessagePreview();
     return { parts, win, document, shell, header, overlay, emitted, openedRefs, openWindowCalls, timers };
 }
 
@@ -945,7 +982,7 @@ test('yarn-ball badge aggregates priority P1>P2>P3>P4, counts sub_questions, enf
         { id: 'c_done', type: 'task_agent', status: 'completed', terminal_at: Date.now(), outcome_brief: '全部完成', familiar: { title: '小码' } },
     ]);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'done');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '✓');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'done');
     assert.equal(h.emitted.at(-1).detail.waiting, false);
     assert.equal(h.emitted.at(-1).detail.badge_text, '✓');
 
@@ -956,7 +993,7 @@ test('yarn-ball badge aggregates priority P1>P2>P3>P4, counts sub_questions, enf
         { id: 'c_done', type: 'task_agent', status: 'completed', terminal_at: Date.now(), outcome_brief: '完成', familiar: { title: '小码' } },
     ]);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'running');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '2');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), '');
 
     // P2: failed_unread overrides running -> '!'
     h.parts.syncAgentTaskBadge([
@@ -964,7 +1001,7 @@ test('yarn-ball badge aggregates priority P1>P2>P3>P4, counts sub_questions, enf
         { id: 'c_f1', type: 'task_agent', status: 'failed', terminal_at: Date.now(), outcome_brief: '编译失败', familiar: { title: '小码' } },
     ]);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
 
     // P1: waiting (including sub_questions.length!) overrides failed -> single digit '3'
     h.parts.syncAgentTaskBadge([
@@ -1074,8 +1111,10 @@ test('hover preview opens with zero chat text when tasks_preview is non-empty an
     // Screen-reader accessible status distinguishes running vs completed even when line is empty
     const rows = oldFrame.querySelectorAll('.neko-minimized-task-item');
     assert.equal(rows.length, 2);
-    assert.equal(rows[0].querySelector('.neko-minimized-task-dot').getAttribute('aria-hidden'), 'true');
-    assert.equal(rows[1].querySelector('.neko-minimized-task-dot').getAttribute('aria-hidden'), 'true');
+    assert.equal(rows[0].querySelector('.neko-minimized-task-mark').getAttribute('aria-hidden'), 'true');
+    assert.equal(rows[1].querySelector('.neko-minimized-task-mark').getAttribute('aria-hidden'), 'true');
+    // With nothing to add, the second line says the state itself, so the two rows read differently on screen too.
+    assert.notEqual(rows[0].querySelector('.neko-minimized-task-detail').textContent, rows[1].querySelector('.neko-minimized-task-detail').textContent);
     const runSr = rows[0].querySelector('.neko-minimized-task-status-sr').textContent;
     const doneSr = rows[1].querySelector('.neko-minimized-task-status-sr').textContent;
     assert.ok(runSr && doneSr && runSr !== doneSr, 'sr status labels must be non-empty and distinct');
@@ -1099,7 +1138,7 @@ test('markBallBadgeSeen only marks failed/completed tasks for the active charact
     h.win.lanlan_config = { lanlan_name: 'CharB' };
     h.parts.syncAgentTaskBadge(tasks);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
 });
 
 test('closing ball hover preview with >3 failed tasks only marks the 3 displayed failures read and promotes the 4th unread failure first', () => {
@@ -1125,7 +1164,7 @@ test('closing ball hover preview with >3 failed tasks only marks the 3 displayed
     // 4th failure was NOT displayed -> badge must stay red '!' with failed_unread === 1,
     // and fail_4 must be promoted ahead of already-read failures on the next preview!
     assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
     assert.equal(web.parts.ballBadgeState.counts.failed_unread, 1);
     assert.equal(web.parts.getBallTasksPreview()[0].id, 'fail_4');
 
@@ -1167,7 +1206,7 @@ test('a task shown as running in hover preview that later fails off-preview is n
         { id: 't_race', type: 'task_agent', status: 'failed', terminal_at: now, outcome_brief: '编译失败', familiar: { title: '小码' } },
     ]);
     assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
     assert.equal(web.parts.getBallTasksPreview()[0].id, 't_race');
 });
 
@@ -1238,7 +1277,9 @@ test('goodbye mode suppresses page-in HUD while still publishing task updates fo
     assert.equal(taskEvents[0].detail.tasks[0].id, 'c_cat');
 });
 
-test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colors, animation hiding, legacy-full-ball offset, and no glow', () => {
+test('ball mark CSS draws the head marks of the task HUD above the ball, never takes a pointer, and hides while it morphs', () => {
+    // 小球头顶的记号和任务悬浮窗定稿的头顶记号同一套：等你回话 = 点亮的问号，出错 = 淡红圈里的感叹号，办完 = 点亮的圆里一个猫爪。
+    // 在办的使魔不挂记号（悬浮窗里也不挂）。颜色只引用样式库变量。
     const cssRules = [];
     const ruleRe = /([^{}@]+)\{([^}]*)\}/g;
     let m;
@@ -1250,51 +1291,30 @@ test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colo
             .filter(Boolean);
         cssRules.push({ selectors, body: m[2] });
     }
-    const assertNoOverflowGlow = (body, label) => {
-        const cleanBody = body.replace(/\/\*[\s\S]*?\*\//g, '');
-        for (const shadow of cleanBody.matchAll(/\bbox-shadow\s*:\s*([^;}]+)(?:;|$)/gi)) {
-            assert.equal(shadow[1].trim().toLowerCase(), 'none', `${label} must have no overflow box-shadow`);
-        }
-        assert.doesNotMatch(cleanBody, /\banimation\s*:/i, `${label} must have no animation`);
-    };
-    assert.throws(() => assertNoOverflowGlow('box-shadow: 0 0 4px red\n', 'unterminated shadow'));
-    assert.throws(() => assertNoOverflowGlow('box-shadow:\n  0 0 4px red\n', 'multiline shadow'));
-    assert.doesNotThrow(() => assertNoOverflowGlow('box-shadow:\n  none\n', 'multiline none shadow'));
+    const find = (selector) => cssRules.find((r) => r.selectors.includes(selector));
+    const base = find('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])');
+    assert.ok(base, 'shared mark rule found');
+    assert.match(base.body, /\bwidth:\s*16px;/);
+    assert.match(base.body, /\bheight:\s*16px;/);
+    assert.match(base.body, /\bborder-radius:\s*50%;/);
+    assert.match(base.body, /\bpointer-events:\s*none;/);
+    assert.match(base.body, /\btop:\s*-8px;/);
+    assert.doesNotMatch(base.body, /#[0-9a-f]{3,8}\b/i, 'no literal colours');
+    const kind = (k) => find(`body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="${k}"]`);
+    assert.match(kind('ask').body, /background:\s*var\(--nk-lit\)/);
+    assert.match(kind('ask').body, /color:\s*var\(--nk-on-lit\)/);
+    assert.match(kind('done').body, /background:\s*var\(--nk-lit\)/);
+    const paw = find('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="done"]::after');
+    assert.match(paw.body, /mask:\s*var\(--nk-paw-mask\)/);
+    assert.match(kind('failed').body, /color:\s*var\(--nk-danger\)/);
+    // running：没有 data-kind="running" 的规则，不画记号
+    assert.equal(kind('running'), undefined);
 
-    const baseRule = cssRules.find((r) =>
-        r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge')
-        && r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge')
-    );
-    assert.ok(baseRule, 'shared 14px badge base rule found');
-    assert.match(baseRule.body, /\bwidth:\s*14px;?/);
-    assert.match(baseRule.body, /\bheight:\s*14px;?/);
-    assert.match(baseRule.body, /\bbox-sizing:\s*border-box;?/);
-    assert.match(baseRule.body, /\bborder:\s*1px solid #fff;?/);
-    assert.match(baseRule.body, /\bbackground:\s*#E8962A;?/);
-    assert.match(baseRule.body, /\boverflow:\s*hidden;?/);
-    assert.match(baseRule.body, /\btext-align:\s*center;?/);
-    assertNoOverflowGlow(baseRule.body, 'base badge');
-
-    const modeColors = [
-        ['waiting', '#E8962A'],
-        ['failed', '#DC3545'],
-        ['running', '#2A7BC4'],
-        ['done', '#1FA866'],
-    ];
-    for (const [mode, color] of modeColors) {
-        const exactSelector = `body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="${mode}"] .react-chat-minimized-ask-badge`;
-        const modeRule = cssRules.find((r) => r.selectors.length === 1 && r.selectors[0] === exactSelector);
-        assert.ok(modeRule, `dedicated rule found for mode="${mode}"`);
-        assert.match(modeRule.body, new RegExp(`\\bbackground:\\s*${color};`));
-        assertNoOverflowGlow(modeRule.body, `${mode} badge`);
-    }
-
-    const legacyRule = cssRules.find((r) =>
-        r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge')
-    );
-    assert.ok(legacyRule, 'legacy-full-ball badge offset rule found');
-    assert.match(legacyRule.body, /\btop:\s*0;/);
-    assert.match(legacyRule.body, /\bright:\s*0;/);
+    // 和上面显示记号那条带同样的 kind 条件，选择器才压得过它的定位
+    const legacyRule = find('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])');
+    assert.ok(legacyRule, 'legacy-full-ball mark offset rule found');
+    assert.match(legacyRule.body, /\btop:\s*-2px;/);
+    assert.match(legacyRule.body, /\bright:\s*-2px;/);
 
     const hideRule = cssRules.find((r) =>
         r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge')
@@ -1302,6 +1322,18 @@ test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colo
     );
     assert.ok(hideRule, 'high-specificity collapsing/expanding hide rule found');
     assert.match(hideRule.body, /\bdisplay:\s*none;/);
+
+    // 记号的样子和任务悬浮窗是同一套：两边都用登记表里的图标，问话、没办成各用同一个名字
+    const hud = fs.readFileSync(path.join(ROOT, 'static/agent-hud/agent-hud-view.js'), 'utf8');
+    const hudMarks = hud.match(/const MARK_ICONS = \{([^}]*)\}/);
+    assert.ok(hudMarks, 'task HUD mark icon names found');
+    for (const k of ['ask', 'failed']) {
+        const hudName = hudMarks[1].match(new RegExp(`${k}: '([\\w-]+)'`))[1];
+        assert.ok(DOCK_SOURCE.includes(`${k}: '${hudName}'`), `${k} mark uses the same registry icon as the task HUD`);
+    }
+    // 两边画法也一样：有底色的小记号里的字形都加粗（nk-icon--bold）
+    assert.match(hud, /className: 'nk-icon--bold'/, 'task HUD mark glyphs are bold');
+    assert.match(DOCK_SOURCE, /className: 'nk-icon--bold'/, 'ball mark glyphs are bold');
 });
 
 // =========================================================================
@@ -1310,18 +1342,127 @@ test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colo
 
 test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routing flags, capability query, and preserves content filter modal', () => {
     assert.match(WS_SOURCE, /\?caps=task_outcome,spoken_delta/);
-    assert.match(WS_SOURCE, /response\.type === 'task_outcome_stage'/);
-    assert.match(WS_SOURCE, /response\.type === 'task_outcome_commit'/);
+    assert.match(WS_SOURCE, /task_outcome_stage\(response\)/);
+    assert.match(WS_SOURCE, /task_outcome_commit\(response\)/);
     assert.match(WS_SOURCE, /handleReactTaskOutcomeStage/);
     assert.match(WS_SOURCE, /handleReactTaskOutcomeCommit/);
     assert.match(WS_SOURCE, /response\.ui_enabled === false && response\.tts_enabled === true/);
     assert.match(WS_SOURCE, /tts_cutover:\s*response\.tts_cutover/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(notifMsg\)/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(response\.error_message\)/);
-    assert.equal((WS_SOURCE.match(/window\._geminiTurnSpokenSplit = false;/g) || []).length >= 2, true);
+    assert.equal(WS_SOURCE.includes('window._assistantTurnSpokenSplit = false;'), false);
 });
 
-test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles on spoken-split turns while preserving fullText for music/emotion', async () => {
+test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSplit via AssistantTurnPipeline.clearSpokenState()', () => {
+    const startIdx = WS_SOURCE.indexOf('    function connectWebSocket() {');
+    const endIdx = WS_SOURCE.indexOf('        // ---- onopen ----', startIdx);
+    assert.ok(startIdx > 0 && endIdx > startIdx, 'connectWebSocket setup slice found');
+    const connectSlice = WS_SOURCE.slice(startIdx, endIdx) + '\n    }';
+
+    const textUtilsSource = flatDomainScript('static/app/app-chat-text-utils.js');
+    const adapterSource = flatDomainScript('static/app/app-chat-adapter.js');
+
+    const createdSockets = [];
+    class FakeWebSocket {
+        constructor(url) {
+            this.url = url;
+            this.readyState = FakeWebSocket.CONNECTING;
+            createdSockets.push(this);
+        }
+    }
+    FakeWebSocket.CONNECTING = 0;
+    FakeWebSocket.OPEN = 1;
+
+    const S = {
+        autoReconnectTimeoutId: null,
+        socket: null,
+        _conversationLanguageHydration: null,
+        _modelReady: true,
+        mergeMessagesEnabled: false,
+    };
+    const win = {
+        location: { protocol: 'http:', host: '127.0.0.1:48911', pathname: '/' },
+        appState: S,
+        t: (k) => k,
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return true; },
+        updateSubtitleStreamingText() {},
+        markSubtitleStructured() {},
+        beginSubtitleTurn() {},
+        reactChatWindowHost: {
+            getState: () => ({ messages: [] }),
+            appendMessage: (m) => m,
+            updateMessage: () => null,
+            removeMessage: () => {},
+            setViewProps: () => {},
+            openWindow: () => {},
+        },
+    };
+    win.window = win;
+
+    const ctx = vm.createContext({
+        window: win,
+        document: {
+            readyState: 'complete',
+            body: { classList: { add() {} } },
+            getElementById: () => null,
+            addEventListener() {},
+        },
+        localStorage: { getItem: () => null },
+        CustomEvent: FakeCustomEvent,
+        Event: class Event { constructor(type) { this.type = type; } },
+        WebSocket: FakeWebSocket,
+        S,
+        console: { log() {}, warn() {}, error() {} },
+        Date,
+        setTimeout: () => 1,
+        clearTimeout() {},
+        encodeURIComponent,
+        getWebSocketCharacterName: () => 'Neko',
+        hydrateConversationLanguage: () => Promise.resolve(),
+        attachStartSessionHandshake: () => {},
+        _characterNameWaitAttempts: 0,
+        _characterNameWaitLastLogAt: 0,
+        cancelPendingMusicCommand() {},
+    });
+    vm.runInContext(textUtilsSource, ctx, { filename: 'app-chat-text-utils.js' });
+    vm.runInContext(adapterSource, ctx, { filename: 'app-chat-adapter.js' });
+
+    const connectWebSocket = vm.runInContext(
+        `(function () { ${connectSlice}\n return connectWebSocket; })()`,
+        ctx,
+    );
+
+    const pipeline = win.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-ws-reconnect' });
+    win.appendMessage('断线前的口播摘要。', 'assistant', true, {
+        turn_id: 'turn-ws-reconnect',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.equal(pipeline.getSnapshot().spokenText, '断线前的口播摘要。');
+    assert.equal(pipeline.getSnapshot().spokenSplit, true);
+
+    // 1) Idempotent early-return when already OPEN on same URL must NOT clear active spoken state
+    S.socket = {
+        readyState: FakeWebSocket.OPEN,
+        url: 'ws://127.0.0.1:48911/ws/Neko?caps=task_outcome,spoken_delta',
+    };
+    connectWebSocket();
+    assert.equal(createdSockets.length, 0);
+    assert.equal(pipeline.getSnapshot().spokenText, '断线前的口播摘要。');
+    assert.equal(pipeline.getSnapshot().spokenSplit, true);
+
+    // 2) Opening a new WebSocket connection invokes AssistantTurnPipeline.clearSpokenState()
+    S.socket = null;
+    connectWebSocket();
+    assert.equal(createdSockets.length, 1);
+    assert.equal(pipeline.getSnapshot().spokenText, '', 'new WebSocket connection must clear spokenText via pipeline');
+    assert.equal(pipeline.getSnapshot().spokenSplit, false, 'new WebSocket connection must clear spokenSplit via pipeline');
+});
+
+test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles on spoken-split turns while preserving fullText for emotion', async () => {
     const startIdx = WS_SOURCE.indexOf('    function finalizeAssistantTurn(assistantTurnId, options) {');
     const endIdx = WS_SOURCE.indexOf('    function ensureAssistantTurnStarted(', startIdx);
     assert.ok(startIdx > 0 && endIdx > startIdx, 'finalizeAssistantTurn block found');
@@ -1331,17 +1472,24 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     const emotions = [];
     const musicCalls = [];
     const structuredFinalizes = [];
+    const pipelineState = {
+        fullText: '',
+        spokenText: '',
+        spokenSplit: false,
+        isStructured: false,
+    };
     const win = {
         location: { hostname: '127.0.0.1' },
         t: (k) => k,
+        // Kept as a spy: a revived per-turn music call would show up here.
         processMusicCommands: (text) => musicCalls.push(text),
         analyzeEmotion: async (text) => { emotions.push(text); return null; },
         translateAndShowSubtitle: async (text) => { subtitles.push(text); },
         finalizeSubtitleAsStructured: () => { structuredFinalizes.push(true); },
-        _geminiTurnFullText: '',
-        _geminiTurnSpokenText: '',
-        _geminiTurnSpokenSplit: false,
-        _turnIsStructured: false,
+        AssistantTurnPipeline: {
+            getSnapshot: () => ({ ...pipelineState }),
+            getActiveBubble: () => null,
+        },
     };
     const S = { messageReactionTarget: null };
     const timers = [];
@@ -1357,33 +1505,47 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     const finalizeAssistantTurn = vm.runInContext(`(function(){ ${fnSource}\n return finalizeAssistantTurn; })()`, ctx);
 
     // Case A: spoken-split turn -> subtitle gets short spoken summary, music/emotion still get full UI text
-    win._geminiTurnFullText = '完整长汇报内容非常详细[play_music:bgm]还有代码与表格。';
-    win._geminiTurnSpokenSplit = true;
-    win.getGeminiTurnSpokenText = () => '汇报写好了，重点已经发给你啦。';
+    pipelineState.fullText = '完整长汇报内容非常详细[play_music:bgm]还有代码与表格。';
+    pipelineState.spokenSplit = true;
+    win.getAssistantTurnSpokenText = () => '汇报写好了，重点已经发给你啦。';
     finalizeAssistantTurn('turn-1');
     for (const fn of timers.splice(0)) await fn();
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, ['汇报写好了，重点已经发给你啦。']);
-    assert.deepEqual(musicCalls, ['完整长汇报内容非常详细[play_music:bgm]还有代码与表格。']);
+    // The page no longer acts on [play_music:] tags; it only strips them.
+    assert.deepEqual(musicCalls, []);
     assert.deepEqual(emotions, ['完整长汇报内容非常详细还有代码与表格。']);
 
     // Case B: spoken-split turn with empty spoken buffer -> skip translateAndShowSubtitle (do not clobber with fullText)
     subtitles.length = 0;
-    win._geminiTurnFullText = '纯界面超长内容，完全没有口播摘要。';
-    win._geminiTurnSpokenSplit = true;
-    win.getGeminiTurnSpokenText = () => '';
-    win._geminiTurnSpokenText = '';
+    pipelineState.fullText = '纯界面超长内容，完全没有口播摘要。';
+    pipelineState.spokenSplit = true;
+    win.getAssistantTurnSpokenText = () => '';
+    pipelineState.spokenText = '';
     finalizeAssistantTurn('turn-2');
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, []);
 
     // Case C: normal non-split turn -> subtitle receives fullText as before
-    delete win.getGeminiTurnSpokenText;
-    win._geminiTurnFullText = '普通回复内容。';
-    win._geminiTurnSpokenSplit = false;
+    delete win.getAssistantTurnSpokenText;
+    pipelineState.fullText = '普通回复内容。';
+    pipelineState.spokenSplit = false;
     finalizeAssistantTurn('turn-3');
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, ['普通回复内容。']);
+
+    // Case D (Nitpick #1): spoken-split turn without getAssistantTurnSpokenText falls back to pipeline snapshot.spokenText
+    timers.length = 0;
+    subtitles.length = 0;
+    emotions.length = 0;
+    pipelineState.fullText = '正文[play_music:bgm]完整内容';
+    pipelineState.spokenSplit = true;
+    pipelineState.spokenText = '快照里的口播摘要。';
+    finalizeAssistantTurn('turn-4');
+    for (const fn of timers.splice(0)) await fn();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(subtitles, ['快照里的口播摘要。']);
+    assert.deepEqual(emotions, ['正文完整内容']);
 });
 
 test('app-websocket.js mergeActiveTasksSnapshot keeps 25s lingering and sticky terminal tasks across agent_status_update snapshots', () => {
@@ -1483,9 +1645,9 @@ test('all 8 static/locales JSON files have aligned keys, equal line counts, LF e
 });
 
 test('app-chat-adapter normalizeTaskOutcomeBlock preserves structured uiNotice (camelCase and snake_case)', () => {
-    const ADAPTER_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8');
-    const startIdx = ADAPTER_SOURCE.indexOf('    var TASK_OUTCOME_STATUSES = {');
-    const endIdx = ADAPTER_SOURCE.indexOf('    function structuredBlocksFrom(list) {', startIdx);
+    const ADAPTER_SOURCE = flatDomainScript('static/app/app-chat-adapter.js', { preserveSource: true });
+    const startIdx = ADAPTER_SOURCE.indexOf('var TASK_OUTCOME_STATUSES');
+    const endIdx = ADAPTER_SOURCE.indexOf('function structuredBlocksFrom(', startIdx);
     assert.ok(startIdx > 0 && endIdx > startIdx, 'normalizeTaskOutcomeBlock helpers found');
     const helperSource = ADAPTER_SOURCE.slice(startIdx, endIdx);
 
@@ -1531,12 +1693,12 @@ test('app-chat-adapter normalizeTaskOutcomeBlock preserves structured uiNotice (
     });
 });
 
-test('HUD card and yarn-ball preview localize task.ui_notice ahead of English outcome_brief', () => {
+test('HUD row and yarn-ball preview localize task.ui_notice ahead of English outcome_brief', () => {
     const dict = {
         'agent.hudNotice.taskFailed.hostRestart': '喵能力中途重启了，这件事没有办完。',
         'agent.hudNotice.usageLimitStopped': '已达单件用量上限（已用 {{used}} token），任务已停止。',
     };
-    const { win, body } = loadHudAndAsk({
+    const { win } = loadHudAndAsk({
         t: (key) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key),
     });
     const tasks = [
@@ -1569,10 +1731,9 @@ test('HUD card and yarn-ball preview localize task.ui_notice ahead of English ou
         },
     ];
     win.AgentHUD.updateAgentTaskHUD({ tasks, running_count: 0, queued_count: 0 });
-    const restartCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_restart');
-    const usageCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_usage');
-    assert.equal(restartCard.querySelector('.task-card-desc').textContent, '喵能力中途重启了，这件事没有办完。');
-    assert.equal(usageCard.querySelector('.task-card-desc').textContent, '已达单件用量上限（已用 5M token），任务已停止。');
+    const rows = win.AgentHUD._hudTasksNow();
+    assert.equal(rows.find((r) => r.id === 'c_restart').note, '喵能力中途重启了，这件事没有办完。');
+    assert.equal(rows.find((r) => r.id === 'c_usage').note, '已达单件用量上限（已用 5M token），任务已停止。');
 
     // Yarn-ball hover preview also consumes AgentHUD._renderUiNotice for task.ui_notice.
     const ball = loadBallAndPreview();
@@ -1584,12 +1745,7 @@ test('HUD card and yarn-ball preview localize task.ui_notice ahead of English ou
 });
 
 test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped ui_notice and merges ui_notice onto task by task_id', () => {
-    const startMarker = "                } else if (response.type === 'agent_notification') {";
-    const endMarker = "                // -------- agent_task_update --------";
-    const startIdx = WS_SOURCE.indexOf(startMarker);
-    const endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
-    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_notification handler found');
-    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+    const body = handlerBody(WS_SOURCE, 'agent_notification');
 
     const statusCalls = [];
     const hudSnapshots = [];
@@ -1649,17 +1805,30 @@ test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped 
     assert.equal(hudSnapshots.length, 2);
 });
 
+test('app-websocket.js agent_notification hands the task HUD only what main_server marked as hud_notice, in the page language', () => {
+    const body = handlerBody(WS_SOURCE, 'agent_notification');
+    const statusCalls = [];
+    const notices = [];
+    const win = {
+        t: (key, params) => (key === 'agent.hudNotice.lowDisk' ? `磁盘 ${params.disk} 快满了` : key),
+        setFloatingAgentStatus: (msg) => statusCalls.push(msg),
+        AgentHUD: { showNotice: (source, text) => notices.push([source, text]) },
+    };
+    const ctx = vm.createContext({ window: win, Object, Array, String, Boolean, Date });
+    const runNotif = vm.runInContext(`(function(response){ ${body} })`, ctx);
+    const source = { kind: 'system', id: 'low_disk', name: '' };
+    runNotif({
+        type: 'agent_notification', status: 'completed', text: 'Disk D: is almost full.', hud_notice: source,
+        ui_notice: { parts: [{ key: 'agent.hudNotice.lowDisk', params: { disk: 'D:' }, fallback: 'Disk D: is almost full.' }] },
+    });
+    runNotif({ type: 'agent_notification', status: 'completed', text: 'The result of a task.' });
+    assert.deepEqual(notices, [[source, '磁盘 D: 快满了']]);
+    // The status line of the small panel still gets both.
+    assert.deepEqual(statusCalls, ['磁盘 D: 快满了', 'The result of a task.']);
+});
+
 test('app-websocket.js agent_task_update clears stale ui_notice when a failed task resumes and then succeeds', () => {
-    const startMarker = "                } else if (response.type === 'agent_task_update') {";
-    const endMarker = "                // -------- agent_task_progress --------";
-    const startIdx = WS_SOURCE.indexOf(startMarker);
-    let endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
-    if (endIdx === -1) {
-        endIdx = WS_SOURCE.indexOf("                        console.warn('[App] 处理 agent_task_update 失败:', e);", startIdx);
-        endIdx = WS_SOURCE.indexOf("                    }", endIdx) + "                    }".length;
-    }
-    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_task_update handler found');
-    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+    const body = handlerBody(WS_SOURCE, 'agent_task_update');
 
     const staleNotice = {
         parts: [{ key: 'agent.hudNotice.usageLimitStopped', params: { used: '3k' }, fallback: 'Usage limit stopped (3k).' }],
@@ -1691,6 +1860,7 @@ test('app-websocket.js agent_task_update clears stale ui_notice when a failed ta
         AGENT_TASK_TERMINAL_LINGER_MS: 25000,
         isStickyTerminalAgentTask: () => true,
         isGoodbyeUiSuppressed: () => false,
+        isLateWordOfDismissedTask: () => false,
         emitAgentTasksUpdated: () => {},
         scheduleAgentTaskReconciliation: () => {},
     });
@@ -1712,4 +1882,237 @@ test('app-websocket.js agent_task_update clears stale ui_notice when a failed ta
     const finalTask = win._agentTaskMap.get('c_retry');
     assert.equal(finalTask.ui_notice, undefined);
     assert.equal(finalTask.outcome_brief, 'All checks passed');
+});
+
+function createSameWindowPreviewApi(view) {
+    const calls = [];
+    const api = {
+        enabled: true,
+        bounds: { x: 900, y: 600, width: 88, height: 88 },
+        getBounds() { return { ...this.bounds }; },
+        getWorkArea: () => ({ x: 0, y: 0, width: 1920, height: 1040 }),
+        fitMinimized(options) {
+            calls.push(options.reason);
+            // 腾地方时撑大，其余时候按「球加气泡」收紧（这里只记下来，不改大小）。
+            if (options.reason === 'preview-room') this.bounds = { x: 700, y: 260, width: 400, height: 430 };
+            return this.getBounds();
+        },
+    };
+    return { api, calls, view };
+}
+
+test('same-window preview waits for the viewport to catch up before measuring and tightening the view', () => {
+    const frames = [];
+    const { api, calls } = createSameWindowPreviewApi();
+    const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: (fn) => { frames.push(fn); return frames.length; } });
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
+    h.parts.syncMinimizedChatMessage();
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+    ]);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.ok(frame);
+    assert.deepEqual(calls, ['preview-room'], 'no tightening with the 88x88 viewport that is still being reported');
+    assert.equal(frame.hasAttribute('data-preview-open'), false, 'not opened at the stale size');
+
+    // 渲染进程收到新尺寸：视口变大、派发 resize。
+    h.win.visualViewport.width = 400;
+    h.win.visualViewport.height = 430;
+    h.win.dispatchEvent({ type: 'resize' });
+    assert.deepEqual(calls, ['preview-room', 'preview-open']);
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.equal(frame.style['--message-available-inline-size'], '384px', 'measured with the new viewport');
+});
+
+test('same-window preview still opens at the 150ms fallback when no resize arrives, and closing while waiting cancels it', () => {
+    const frames = [];
+    const { api, calls } = createSameWindowPreviewApi();
+    const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: (fn) => { frames.push(fn); return frames.length; } });
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
+    h.parts.syncMinimizedChatMessage();
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+    ]);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.equal(frames.length, 0, 'no rAF polling loop is scheduled');
+    assert.equal(frame.hasAttribute('data-preview-open'), false);
+    const firstFallback = h.timers.find((t) => !t.cleared && t.ms === 150);
+    assert.ok(firstFallback, 'expected single 150ms safety fallback timer');
+    firstFallback.fn();
+    assert.deepEqual(calls, ['preview-room', 'preview-open']);
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+
+    // 再开一次但在等视口时关掉：取消 150ms 兜底，不再打开，视图缩回。
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    api.bounds = { x: 900, y: 600, width: 88, height: 88 };
+    calls.length = 0;
+    frame.toggleAttribute('data-preview-open', false);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    assert.deepEqual(calls, ['preview-room']);
+    const secondFallback = h.timers.filter((t) => !t.cleared && t.ms === 150).at(-1);
+    assert.ok(secondFallback);
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    assert.equal(secondFallback.cleared, true, 'fallback timer cleared on close');
+    secondFallback.fn();
+    assert.equal(frame.hasAttribute('data-preview-open'), false);
+    assert.ok(calls.includes('preview-closed'));
+    assert.ok(!calls.includes('preview-open'));
+});
+
+test('same-window preview opens at once when reserving room does not change the view size and viewport already matches', () => {
+    const { api, calls } = createSameWindowPreviewApi();
+    api.bounds = { x: 700, y: 260, width: 400, height: 430 };
+    const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: () => { throw new Error('no wait expected'); } });
+    h.win.visualViewport.width = 400;
+    h.win.visualViewport.height = 430;
+    h.parts.syncMinimizedChatMessage();
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+    ]);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.deepEqual(calls, ['preview-room', 'preview-open']);
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.equal(h.timers.some((t) => !t.cleared && t.ms === 150), false, 'no fallback timer needed on fast-path');
+});
+
+function openSameWindowPreviewHarness() {
+    const frames = [];
+    const { api, calls } = createSameWindowPreviewApi();
+    const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: (fn) => { frames.push(fn); return frames.length; } });
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
+    h.parts.syncMinimizedChatMessage();
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+    ]);
+    const viewportCatchesUp = () => {
+        h.win.visualViewport.width = 400;
+        h.win.visualViewport.height = 430;
+        h.win.dispatchEvent({ type: 'resize' });
+    };
+    return { h, api, calls, frames, viewportCatchesUp };
+}
+
+test('same-window preview waiting to open is closed when its content goes away', () => {
+    const { h, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    h.parts.syncAgentTaskBadge([]);
+    assert.ok(calls.includes('preview-closed'), 'the waiting preview is cancelled and the view shrinks back');
+    assert.equal(frame.hidden, true);
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), false, 'removed tasks are not shown later');
+    assert.ok(!calls.includes('preview-open'));
+});
+
+test('same-window preview updates while waiting join the same wait instead of measuring the stale viewport', () => {
+    const { h, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+        { id: 'c_run', type: 'task_agent', status: 'running', doing: '检索代码', familiar: { title: '侦察' } },
+    ]);
+    assert.deepEqual(calls.filter((reason) => reason !== 'preview-room'), [], 'nothing is tightened before the viewport catches up');
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.equal(calls.filter((reason) => reason !== 'preview-room').length, 1, 'one settle for the merged wait');
+    assert.equal(frame.style['--message-available-inline-size'], '384px');
+});
+
+test('an old close animation finishing does not hide a same-window preview that is waiting to reopen', async () => {
+    const { h, api, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    viewportCatchesUp();
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    // 关掉，关闭动画的回调还没跑（下一个微任务）就又移入球；视图这次要重新撑大。
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    api.bounds = { x: 900, y: 600, width: 88, height: 88 };
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(frame.hidden, false, 'the stale close callback leaves the new preview alone');
+    calls.length = 0;
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.deepEqual(calls, ['preview-open']);
+});
+
+test('a same-window reply stays unread when its deferred preview is dismissed before it opens', () => {
+    const { h, api, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.parts.handleMinimizedChatMessageChange({ key: 'reply-1', text: '新的回复' });
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true, 'never shown, so still unread');
+
+    api.bounds = { x: 900, y: 600, width: 88, height: 88 };
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true, 'still waiting to open');
+    viewportCatchesUp();
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), false, 'read once actually shown');
+});
+
+test('the ball keeps its unread star dark while the same words are being written beside her head', () => {
+    const h = loadBallAndPreview({ electron: false });
+    const unread = () => h.shell.hasAttribute('data-minimized-message-unread');
+    const say = (phase, turnId) => h.win.dispatchEvent({ type: 'neko-head-words', detail: { phase, turnId } });
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t0', text: '上一条还没看' });
+    assert.equal(unread(), true);
+    // She has started the next turn, but the ball still holds the one before it.
+    say('speaking', 't1');
+    assert.equal(unread(), true);
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t1', text: '新的回复' });
+    assert.equal(unread(), false);
+    // The end of an earlier turn says nothing about this one.
+    say('end', 't0');
+    assert.equal(unread(), false);
+    say('end', 't1');
+    assert.equal(unread(), true, 'she is done: the star lights up');
+
+    // Her page went away without saying so.
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t2', text: '再下一条' });
+    say('speaking', 't2');
+    assert.equal(unread(), false);
+    h.timers.filter((t) => !t.cleared && t.ms === 8000).at(-1).fn();
+    assert.equal(unread(), true);
+});
+
+test('a same-window task replaced while the preview waited to open stays unread', () => {
+    const { h, viewportCatchesUp } = openSameWindowPreviewHarness();
+    const failedA = { id: 'c_fail_a', type: 'task_agent', status: 'failed', terminal_at: Date.now(), outcome_brief: '编译失败', familiar: { title: '小码' } };
+    h.parts.syncAgentTaskBadge([failedA]);
+    assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    // 等视口时来了三个等用户回答的任务，前三项里没有 A 了。
+    const waiting = [1, 2, 3].map((n) => ({
+        id: 'c_wait_' + n, type: 'task_agent', status: 'waiting_user',
+        question: { id: 'q' + n, kind: 'confirmation', question: '允许？' + n }, familiar: { title: '猫' + n },
+    }));
+    h.parts.syncAgentTaskBadge([failedA, ...waiting]);
+    viewportCatchesUp();
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    h.parts.syncAgentTaskBadge([failedA]);
+    assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed', 'A was never shown, so it is still unread');
+});
+
+test('Escape cancels a same-window preview that is still waiting to open', () => {
+    const { h, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    h.win.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    assert.ok(calls.includes('preview-closed'));
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), false, 'Escape is not ignored while waiting');
+    assert.ok(!calls.includes('preview-open'));
 });

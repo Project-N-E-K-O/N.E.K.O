@@ -595,6 +595,10 @@ Object.assign(window.Jukebox, {
           }
         }
         Jukebox.State.controlOwnerPending = keep;
+        // No deferIdleRestore here: this is the standalone window, whose idle
+        // restore is one synchronous bridge message to the pet window and
+        // cannot be abandoned by the stop request that follows. Deferring would
+        // only make the restore wait behind whatever heads serveChain.
         Jukebox.cancelActivePlayback({ silenceAudio: !cancelIsRelative });
         return;
       }
@@ -1005,7 +1009,20 @@ Object.assign(window.Jukebox, {
     if (options.silenceAudio === false) return;
     // 保留导航锚点：随后那条指令自己会处置它 —— stop 走 stopPlayback 全清，
     // play 会围绕新曲目重置随机队列，而 next / previous 正需要它。
-    Jukebox.stopPlayback({ preserveNavigationAnchor: true });
+    // deferIdleRestore: a stop command is queued right behind this cancel and
+    // bumps playRequestId again, which would abandon an idle restore started
+    // here. Leave the restore owed instead; that stop settles it once.
+    Jukebox.stopPlayback({
+      preserveNavigationAnchor: true,
+      skipIdleRestore: options.deferIdleRestore === true
+    });
+  },
+
+  // Voids a play still on its way (fuzzy search, link preflight) and leaves
+  // playRequestId alone: an idle-animation restore in progress waits on that
+  // counter and would give up for good if it moved.
+  voidPendingPlay: function() {
+    Jukebox.State.playCancelEpoch += 1;
   },
 
   isPlayCancelEpochCurrent: function(cancelEpoch) {
@@ -1363,7 +1380,7 @@ Object.assign(window.Jukebox, {
       <td class="song-artist" data-neko-marquee data-tooltip="${Jukebox.escapeAttr(song.artist)}">${Jukebox.escapeHtml(song.artist)}</td>
       <td class="song-action">
         <button class="play-btn" data-song-id="${Jukebox.escapeAttr(song.id)}" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.play', '播放'))}">
-          <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+          ${Jukebox.iconSvg('media-play')}
         </button>
       </td>
     `;
@@ -1526,6 +1543,9 @@ Object.assign(window.Jukebox, {
       // 接班者；若上面的待机恢复又推进了世代，以推进后的值为准。
       const requestId = Jukebox.State.playRequestId;
       const scheduledMode = Jukebox.State.playbackMode;
+      // A stop that only voids pending plays (voidPendingPlay) moves the
+      // cancel epoch, not playRequestId: it must void this auto-advance too.
+      const scheduledCancelEpoch = Jukebox.State.playCancelEpoch;
       const fromQueue = scheduledMode === 'random';
       // 上面的 stopVMD(!!nextAction) 若跳过了待机恢复，那笔账已经记在
       // State.idleRestorePending 上。下面每个放弃的出口都只管 return：接不上动画
@@ -1546,6 +1566,11 @@ Object.assign(window.Jukebox, {
         // 模式在这一个宏任务的空档里变了，这次自动续播就作废 —— 尤其是改成
         // none 之后不该再自动播下一首。
         if (Jukebox.State.playbackMode !== scheduledMode) {
+          restoreRandomQueue();
+          Jukebox.settleIdleRestore();
+          return;
+        }
+        if (!Jukebox.isPlayCancelEpochCurrent(scheduledCancelEpoch)) {
           restoreRandomQueue();
           Jukebox.settleIdleRestore();
           return;
@@ -2765,7 +2790,13 @@ Object.assign(window.Jukebox, {
     const panel = document.getElementById('jukebox-calibration-panel');
     if (panel) {
       const isVisible = panel.style.display !== 'none';
+      const toggle = document.getElementById('jukebox-calibration-toggle');
+      const closeBtn = panel.querySelector('.jukebox-calibration-close');
+      const focused = document.activeElement;
       panel.style.display = isVisible ? 'none' : 'block';
+      // 窗口矮时面板开着就不显示上面那颗开关（jukebox_window.css 第 9 节）：焦点接到面板里的关闭钮，关上时还回去
+      if (!isVisible && toggle && focused === toggle && !toggle.offsetParent) closeBtn?.focus();
+      else if (isVisible && closeBtn && focused === closeBtn) toggle?.focus();
     }
   },
 
@@ -2943,13 +2974,13 @@ Object.assign(window.Jukebox, {
 
         const pauseBtn = document.createElement('button');
         pauseBtn.className = 'play-btn pause-btn';
-        pauseBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+        pauseBtn.innerHTML = Jukebox.iconSvg('media-pause');
         Jukebox.setupTooltip(pauseBtn, window.t('Jukebox.pause', '暂停'));
         pauseBtn.addEventListener('click', () => Jukebox.togglePause());
 
         const stopBtn = document.createElement('button');
         stopBtn.className = 'play-btn playing';
-        stopBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 6h12v12H6z"/></svg>';
+        stopBtn.innerHTML = Jukebox.iconSvg('media-stop');
         Jukebox.setupTooltip(stopBtn, window.t('Jukebox.stop', '停止'));
         stopBtn.addEventListener('click', () => Jukebox.stopPlayback());
 
@@ -2976,13 +3007,13 @@ Object.assign(window.Jukebox, {
 
         const resumeBtn = document.createElement('button');
         resumeBtn.className = 'play-btn resume-btn';
-        resumeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+        resumeBtn.innerHTML = Jukebox.iconSvg('media-play');
         Jukebox.setupTooltip(resumeBtn, window.t('Jukebox.resume', '继续'));
         resumeBtn.addEventListener('click', () => Jukebox.togglePause());
 
         const stopBtn = document.createElement('button');
         stopBtn.className = 'play-btn playing';
-        stopBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 6h12v12H6z"/></svg>';
+        stopBtn.innerHTML = Jukebox.iconSvg('media-stop');
         Jukebox.setupTooltip(stopBtn, window.t('Jukebox.stop', '停止'));
         stopBtn.addEventListener('click', () => Jukebox.stopPlayback());
 
@@ -3000,7 +3031,7 @@ Object.assign(window.Jukebox, {
       const btn = document.createElement('button');
       btn.className = 'play-btn';
       btn.dataset.songId = songId;
-      btn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+      btn.innerHTML = Jukebox.iconSvg('media-play');
       Jukebox.setupTooltip(btn, window.t('Jukebox.play', '播放'));
       btn.addEventListener('click', () => Jukebox_playSong(songId));
       td.appendChild(btn);
@@ -3128,9 +3159,9 @@ Object.assign(window.Jukebox, {
     }
 
     // --- Notice ---
-    var notices = c.querySelectorAll('.jukebox-notice-item');
-    if (notices[0]) notices[0].textContent = window.t('Jukebox.noticeDance', '💃 伴舞服务目前仅在载入 MMD 形象时可用，后续会增加更多互动');
-    if (notices[1]) notices[1].textContent = window.t('Jukebox.noticeMusic', '⚠️ 当前歌曲仅供测试，后续版本将清除版权音乐，请自行导入');
+    var notices = c.querySelectorAll('.jukebox-notice-text');
+    if (notices[0]) notices[0].textContent = window.t('Jukebox.noticeDance', '伴舞服务目前仅在载入 MMD 形象时可用，后续会增加更多互动');
+    if (notices[1]) notices[1].textContent = window.t('Jukebox.noticeMusic', '当前歌曲仅供测试，后续版本将清除版权音乐，请自行导入');
 
     // --- Table headers ---
     var ths = c.querySelectorAll('.jukebox-table thead th');

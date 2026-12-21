@@ -33,6 +33,7 @@
   var RECOVER_TOTAL_MS = 10000;
   var RECOVER_MIN_MS = 3000;            // 页面加载已经吃掉大半预算时仍留给重载恢复的下限（查快照本身很快）
   var TOKEN_LOOKUP_TIMEOUT_MS = 5000;   // 取 CSRF token 卡住时按失败处理
+  var ROLE_CONFIRM_MS = 5000;           // 交 token 前等主连接确认本页身份的上限（主连接迟迟连不上时照旧交）
   var TOKEN_RETRY_BASE_MS = 1000;       // 取不到 token 时的重试间隔，之后翻倍
   var TOKEN_RETRY_MAX_MS = 15000;
   var RECOVER_TOKEN_WINDOW_MS = 12000;  // 重载恢复取 token 的时限（另受 RECOVER_TOTAL_MS 约束）
@@ -179,48 +180,100 @@
       return fallback;
     }
 
+    var LEGACY_AVATAR_MANAGER_KEYS = {
+      live2d: 'live2dManager',
+      vrm: 'vrmManager',
+      mmd: 'mmdManager',
+      pngtuber: 'pngtuberManager',
+    };
+
+    function avatarHost() {
+      return win.AvatarRuntimeHost || null;
+    }
+
     function modelType() {
       var portrait = win.avatarPortrait;
       if (portrait && typeof portrait.normalizeModelType === 'function') return portrait.normalizeModelType();
+      var host = avatarHost();
+      if (host && typeof host.getActiveKind === 'function') {
+        var activeKind = host.getActiveKind();
+        if (activeKind) return activeKind;
+      }
       return 'live2d';
     }
 
     function activeManager(type) {
-      if (type === 'vrm') return win.vrmManager || null;
-      if (type === 'mmd') return win.mmdManager || null;
-      if (type === 'pngtuber') return win.pngtuberManager || null;
-      return win.live2dManager || null;
+      var normalized = type || modelType();
+      var host = avatarHost();
+      if (host && typeof host.getAdapter === 'function') {
+        var adapter = host.getAdapter(normalized);
+        if (adapter && typeof adapter.getManager === 'function') {
+          var mgr = adapter.getManager();
+          if (mgr) return mgr;
+        }
+      }
+      var legacyKey = LEGACY_AVATAR_MANAGER_KEYS[normalized] || 'live2dManager';
+      return win[legacyKey] || null;
     }
 
-    function pngtuberDrawable() {
-      var m = win.pngtuberManager;
-      if (m && m.image && (m.image.naturalWidth || m.image.width)) return m.image;
-      var c = doc.getElementById('pngtuber-container');
-      return c ? c.querySelector('canvas.pngtuber-layered-canvas, img.pngtuber-image') : null;
+    function isDrawableReady(el, type) {
+      if (!el) return false;
+      if (type === 'pngtuber') return !!(el.naturalWidth || el.width);
+      return true;
     }
 
-    /** 当前模型的取帧源（只能是四个模型容器里的画布 / 图片）。 */
+    /** 当前模型的取帧源（优先走 AvatarRuntimeHost.getCaptureDrawable / forActive，绝不硬编码 PNGTuber DOM 选择器）。 */
     function captureSource(type) {
+      var host = avatarHost();
+      if (host && typeof host.getCaptureDrawable === 'function') {
+        var captured = host.getCaptureDrawable({ kind: type });
+        if (captured && isDrawableReady(captured.element, type)) {
+          return captured.element;
+        }
+      }
+      if (host && typeof host.forActive === 'function') {
+        var activeDrawable = host.forActive(function (adapter) {
+          if (!adapter || adapter.kind !== type || typeof adapter.getCaptureDrawable !== 'function') return null;
+          return adapter.getCaptureDrawable({ kind: type }) || null;
+        });
+        if (isDrawableReady(activeDrawable, type)) {
+          return activeDrawable;
+        }
+      }
+      var m = activeManager(type);
+      if (!m) return null;
+      if (typeof m.getCaptureDrawable === 'function') {
+        var direct = m.getCaptureDrawable();
+        return isDrawableReady(direct, type) ? direct : null;
+      }
       if (type === 'live2d') {
-        var lm = win.live2dManager;
-        return lm && lm.pixi_app && lm.pixi_app.renderer ? lm.pixi_app.renderer.view : null;
+        return m.pixi_app && m.pixi_app.renderer ? m.pixi_app.renderer.view : null;
       }
       if (type === 'vrm' || type === 'mmd') {
-        var m = activeManager(type);
-        return m && m.renderer ? m.renderer.domElement : null;
+        return m.renderer ? m.renderer.domElement : null;
       }
-      return pngtuberDrawable();
+      if (m._reviewedHidden) return null;
+      if (isDrawableReady(m.image, 'pngtuber')) return m.image;
+      if (isDrawableReady(m.canvasElement, 'pngtuber')) return m.canvasElement;
+      return null;
     }
 
     function modelBounds(type) {
       if (type === 'pngtuber') {
-        var d = pngtuberDrawable();
+        var d = captureSource('pngtuber');
         if (!d || typeof d.getBoundingClientRect !== 'function') return null;
         var r = d.getBoundingClientRect();
         if (!(r && r.width > 0 && r.height > 0)) return null;
         // 与其它模型一样只用视口内可见部分构框：挂在屏幕边缘 / 完全移出时不把看不见的部分发出去
         return geo.intersectRect({ x: r.left, y: r.top, width: r.width, height: r.height },
           { x: 0, y: 0, width: win.innerWidth || 0, height: win.innerHeight || 0 });
+      }
+      var host = avatarHost();
+      if (host && typeof host.getFloatingAnchor === 'function') {
+        var anchorInfo = host.getFloatingAnchor({ kind: type });
+        if (anchorInfo && anchorInfo.bounds) {
+          return geo.intersectRect(anchorInfo.bounds, { x: 0, y: 0, width: win.innerWidth || 0, height: win.innerHeight || 0 });
+        }
       }
       var m = activeManager(type);
       if (!m || typeof m.getModelScreenBounds !== 'function') return null;
@@ -299,9 +352,29 @@
       }
     }
 
+    // With several pages open, the visit transport belongs to the one holding
+    // input (no handover while visiting). A read-only page must not open one:
+    // its socket would replace the controller's (4409, no reconnect).
+    function readonlyTerminal() {
+      var control = win.nekoTerminalControl;
+      return !!(control && typeof control.isReadonly === 'function' && control.isReadonly());
+    }
+
+    // Until the main connection says otherwise a page counts as the
+    // controller, and recovery may ask for the token first: wait for the
+    // role before handing it over (bounded, for a connection that never comes).
+    function terminalRoleConfirmed(timeoutMs) {
+      var control = win.nekoTerminalControl;
+      if (!control || typeof control.confirmRole !== 'function') return Promise.resolve();
+      var limit = timeoutMs > 0 ? timeoutMs : ROLE_CONFIRM_MS;
+      return Promise.resolve().then(function () { return control.confirmRole(limit); })
+        .then(null, function () { /* hand over as before */ });
+    }
+
     function ensureFrame(side, visitId) {
       if (side !== 'host' && side !== 'guest') return;
       if (!VISIT_ID_RE.test(visitId || '')) return;
+      if (readonlyTerminal()) return;
       if (state.frame && state.visitId === visitId && state.side === side) return;
       removeFrame();
       var f = doc.createElement('iframe');
@@ -493,7 +566,16 @@
      */
     function authenticate(f, sink, attempt, gen) {
       boundedToken(attempt === 0 && !state.forceTokenRefresh ? getToken() : refreshTokenLookup()).then(function (token) {
+        return terminalRoleConfirmed().then(function () { return token; });
+      }).then(function (token) {
         if (state.frame !== f || gen !== state.authGen) return;
+        if (readonlyTerminal()) {
+          // Told it is read-only after the frame was built (or while its role
+          // was being confirmed): it never got a token, so the controller's
+          // transport is untouched.
+          removeFrame();
+          return;
+        }
         if (!token) {
           var delay = backoffMs(attempt);
           if (state.authTimer !== null) clearTimeoutFn(state.authTimer);
@@ -687,7 +769,7 @@
 
     function stopCapture() {
       flagLive2d(null);
-      var lm = win.live2dManager;
+      var lm = activeManager('live2d');
       if (lm) lm._visitCaptureActive = false;
       releaseFrameRate();
       unhookRenderer();
@@ -701,7 +783,7 @@
     }
 
     function onPostrender() {
-      var lm = win.live2dManager;
+      var lm = activeManager('live2d');
       var app = lm && lm.pixi_app;
       var renderer = app && app.renderer;
       if (!renderer) return;
@@ -727,7 +809,7 @@
     function hookRenderer() {
       // 只有当前模型是 Live2D 时才挂它的渲染钩子、打活跃标记：切到 VRM / MMD / PNG 后留着的
       // Live2D 管理器不能被拉回满速渲染
-      var lm = modelType() === 'live2d' ? win.live2dManager : null;
+      var lm = modelType() === 'live2d' ? activeManager('live2d') : null;
       flagLive2d(lm);
       if (!lm) {
         unhookRenderer();
@@ -1063,7 +1145,7 @@
     }
 
     function notifyReviewedVisit(action, visitId, side, recovery) {
-      var manager = win.pngtuberManager;
+      var manager = activeManager('pngtuber');
       if (manager && typeof manager.handleReviewedVisit === 'function') {
         try { manager.handleReviewedVisit({ action: action, visit_id: visitId, side: side, recovery: !!recovery }); }
         catch (error) { logFrame('warn', 'PNGTuber notification failed: ' + String(error)); }
@@ -1154,10 +1236,10 @@
      * 查 /api/visit/state：单次最多 RECOVER_FETCH_TIMEOUT_MS；没回应（超时 / 网络错）就按退避重试到截止时间。
      * 有回应但不是 2xx（比如串门开关关着的 404）不重试。
      */
-    function fetchSnapshot(lanlanName, token, attempt, deadline) {
+    function fetchSnapshot(characterName, token, attempt, deadline) {
       var NO_RESPONSE = {};
       var request = Promise.resolve().then(function () {
-        return win.fetch('/api/visit/state?catgirl=' + encodeURIComponent(lanlanName), { headers: { 'X-CSRF-Token': token }, cache: 'no-store', credentials: 'same-origin' });
+        return win.fetch('/api/visit/state?catgirl=' + encodeURIComponent(characterName), { headers: { 'X-CSRF-Token': token }, cache: 'no-store', credentials: 'same-origin' });
       }).then(function (res) {
         if (!res) return NO_RESPONSE;
         if (res.ok) return res.json();
@@ -1175,7 +1257,7 @@
         var delay = backoffMs(attempt);
         if (now() + delay >= deadline) return null;
         return new Promise(function (resolve) { setTimeoutFn(resolve, delay); }).then(function () {
-          return fetchSnapshot(lanlanName, token, attempt + 1, deadline);
+          return fetchSnapshot(characterName, token, attempt + 1, deadline);
         });
       });
     }
@@ -1185,8 +1267,8 @@
      * overall：整个恢复的绝对截止时刻（不传就不额外限制）；每一步的窗口都不超过它。
      * 返回 true 表示已应用权威快照或确认串门接口不可用；临时失败或过时响应返回 false。
      */
-    function recoverAfterReload(lanlanName, overall) {
-      if (!lanlanName || typeof win.fetch !== 'function') return Promise.resolve(false);
+    function recoverAfterReload(characterName, overall) {
+      if (!characterName || typeof win.fetch !== 'function') return Promise.resolve(false);
       var cap = typeof overall === 'number' ? overall : Infinity;
       var requestSeq = ++recoverySeq;
       var gen = state.liveGen;
@@ -1195,12 +1277,23 @@
       // /api/visit/state 要 CSRF：重载后页面配置一时取不到 token 时不能直接空着头去请求（403 后就再也不恢复）
       return acquireToken(0, Math.min(now() + RECOVER_TOKEN_WINDOW_MS, cap)).then(function (token) {
         if (!token) return null;
-        return fetchSnapshot(lanlanName, token, 0, Math.min(now() + RECOVER_FETCH_WINDOW_MS, cap));
+        return fetchSnapshot(characterName, token, 0, Math.min(now() + RECOVER_FETCH_WINDOW_MS, cap));
+      }).then(function (snap) {
+        // A visit to recover: know this page's role before the read-only
+        // check below, or a read-only page whose snapshot came first would
+        // set the visit up here (bounded by what is left of the budget).
+        if (!snap || snap === VISIT_UNAVAILABLE || !snap.active) return snap;
+        var left = Math.max(1, Math.min(ROLE_CONFIRM_MS, cap - now()));
+        return terminalRoleConfirmed(left).then(function () { return snap; });
       }).then(function (snap) {
         // 新恢复请求、实时生命周期帧或传输 iframe 变化都会让在途快照作废。
         if (!snap || requestSeq !== recoverySeq || gen !== state.liveGen || state.frame !== frameAtSend) return false;
         var cfg = win.lanlan_config;
-        if (cfg && cfg.lanlan_name && cfg.lanlan_name !== lanlanName) return false;
+        if (cfg && cfg.lanlan_name && cfg.lanlan_name !== characterName) return false;
+        // A read-only page leaves the visit to the controller's page: nothing
+        // to recover here, so callers stop checking (true, as when visits are
+        // unavailable). false would make the display relay retry for good.
+        if (readonlyTerminal()) return true;
         // 本机访问限制或未提供串门接口时结束临时核对；拒绝访问不能证明已有场次结束。
         if (snap === VISIT_UNAVAILABLE) return true;
         if (snap.active === false) {

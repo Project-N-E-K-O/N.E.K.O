@@ -18,6 +18,7 @@ behavior change). The package ``__init__`` re-exports every name defined here,
 so existing ``main_logic.core.<name>`` imports and test monkeypatches keep
 working unchanged.
 """
+import asyncio
 import contextvars
 import json
 import re
@@ -28,11 +29,12 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from config.agent_settings import AGENT_CALLBACK_TEXT_MAX_TOKENS
 from utils.language_utils import normalize_language_code, get_global_language_full
 from utils.logger_config import get_module_logger
 
 
-# Sentinel for `send_lanlan_response(request_id=...)` so we can tell apart
+# Sentinel for `send_character_response(request_id=...)` so we can tell apart
 # "caller didn't pass it (use shared field as fallback)" from "caller
 # explicitly passed None to mean 'no request id'". A normal default of
 # None collapses both into the same code path and would let recovery /
@@ -42,15 +44,21 @@ _HANDSHAKE_OVERRIDE_UNSET: Any = object()
 _MAGIC_COMMAND_IMAGE_DROP_REQUEST_MAX = 64
 _VOICE_PROACTIVE_ACK_GRACE_S = 0.05
 _PASSIVE_MEDIA_SESSION_UPDATE_ACK_TIMEOUT_S = 5.0
-# Hot-swap preparation waits this long for /new_dialog, which may be held up by the /renew
-# summary it is meant to include. The old session keeps serving meanwhile, and a timeout only
-# discards the pending session until the next turn retries.
+# Hot-swap preparation waits this long for /new_dialog, which waits for the background summary
+# worker to finish the settlement it is meant to include. The old session keeps serving meanwhile,
+# and a timeout only discards the pending session until the next turn retries.
 _HOT_SWAP_NEW_DIALOG_TIMEOUT_S = 60.0
-# Before a foreground /new_dialog: how long to wait for POST /preempt_summary, and then for the
-# connector to send the memory writes queued so far (both best effort, see _flush_memory_writes).
-_PREEMPT_SUMMARY_TIMEOUT_S = 1.0
+# Before a foreground /new_dialog: how long to wait for the connector to send the memory writes
+# queued so far (best effort, see _wait_queued_memory_writes).
 _MEMORY_FLUSH_WAIT_S = 1.5
 _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
+_MAX_CLIENT_STICKER_ITEMS = 16
+_MAX_QUEUED_STICKER_ITEMS = 24
+_INTERNAL_STICKER_BATCH_TOKEN = object()
+# Only the local dispatcher may set input order and the socket for notices.
+_RESERVED_TEXT_ORDER = object()
+_TEXT_SOURCE_SOCKET = object()
+_MAX_UNCAPTIONED_REQUESTS = 64
 _IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
 _LIVE_VISION_STREAM_INPUT_TYPES = frozenset({"screen", "camera"})
 # How long after the last accepted live frame a user line still counts as said
@@ -65,6 +73,9 @@ _LIVE_SHARE_FRAME_FIELD = "live_share"
 _CONTEXT_APPEND_DEDUP_TTL_SECONDS = 120.0
 _CONTEXT_APPEND_DEDUP_MAX_ENTRIES = 256
 _CONTEXT_APPEND_READY_FLUSH_MAX_PASSES = 8
+# All deferred context shares this slice of the first PCM frame's wake budget.
+_WAKE_CONTEXT_SECONDS = 0.5
+_WAKE_GAME_SOURCES = frozenset({"game.realtime_context", "game.postgame"})
 _CONTEXT_APPEND_DEFAULT_MAX_TOKENS = 1000
 _CONTEXT_APPEND_SOURCE_MAX_TOKENS = {
     "game.icebreaker": 500,
@@ -72,7 +83,7 @@ _CONTEXT_APPEND_SOURCE_MAX_TOKENS = {
     "game.realtime_context": 1000,
     "game.postgame": 1500,
     "proactive.context": 1000,
-    "proactive.callback": 1000,
+    "proactive.callback": AGENT_CALLBACK_TEXT_MAX_TOKENS,
     "topic.hook": 1000,
     "topic.material": 1000,
     "realtime.prime": 1000,
@@ -203,8 +214,8 @@ _proactive_expected_engagement: contextvars.ContextVar[Any] = contextvars.Contex
 )
 # Explicit turn-end classification for genuine task/plugin callback deliveries.
 # Only real callback producers (trigger_agent_callbacks for non-topic-hook
-# callbacks, and plugin direct_reply) set this to ``'agent_callback'`` so
-# cross_server reserves tail-merge report slots for them and leaves greetings,
+# callbacks) set this to ``'agent_callback'`` so cross_server reserves
+# tail-merge report slots for them and leaves greetings,
 # voice proactive nudges, interrupted-reply closes, and preempted chatter
 # untagged.
 _proactive_turn_end_kind: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -215,7 +226,7 @@ _proactive_turn_end_kind: contextvars.ContextVar[str | None] = contextvars.Conte
 # current proactive task.  ``prompt_ephemeral`` accumulates model output before
 # awaiting its delta callback, so its final committed text can contain a suffix
 # that was dropped after user preemption.  The per-task list lets the greeting
-# flow persist only chunks that ``send_lanlan_response`` actually published.
+# flow persist only chunks that ``send_character_response`` actually published.
 _proactive_published_text_chunks: contextvars.ContextVar[list[str] | None] = (
     contextvars.ContextVar('_proactive_published_text_chunks', default=None)
 )
@@ -307,6 +318,19 @@ class ContextAppendResult:
 
 
 @dataclass(frozen=True)
+class OpeningPromptParts:
+    """What the session prompt has besides memory, by how often it changes.
+
+    ``head`` stays the same from one session to the next, ``volatile`` may
+    differ at every rebuild. Built by ``NotifyMixin._build_initial_prompt_parts``
+    and put around the memory text by ``NotifyMixin._compose_session_prompt``.
+    """
+
+    head: str
+    volatile: str
+
+
+@dataclass(frozen=True)
 class FreshScreenshot:
     """One Phase-2 screenshot fetch, tagged with where the image came from.
 
@@ -330,6 +354,33 @@ class FreshScreenshot:
     source: str = ""
     avatar_position: dict | None = None
     declined: bool = False
+
+
+@dataclass(eq=False)
+class _PendingScreenshot:
+    """One frontend screenshot request awaiting its reply.
+
+    Each ``request_fresh_screenshot`` call owns its own record, keyed by its
+    request ID, so concurrent callers (a proactive round and a main-chat
+    capture) never resolve or clear each other's future or avatar position.
+
+    ``avatar_position`` is deliberately separate from ``_avatar_position``,
+    which every stream_data frame (screen-share frames, proactive single-frame
+    vision) overwrites: only ``resolve_screenshot_request`` writes it, and only
+    the paired request reads it.
+    """
+
+    future: asyncio.Future
+    avatar_position: dict | None = None
+
+
+def _screenshot_requests(manager) -> dict:
+    """The manager's pending screenshot requests by request ID (created lazily)."""
+    pending = getattr(manager, "_screenshot_requests", None)
+    if pending is None:
+        pending = {}
+        manager._screenshot_requests = pending
+    return pending
 
 
 @dataclass(eq=False)
@@ -375,6 +426,7 @@ class _ReplyTurn:
     reply_tail: Any = None
     observation_id: str = field(default_factory=lambda: uuid4().hex)
     observation_input_id: str | None = None
+    user_input_text: str | None = field(default=None, repr=False)
     observation_origin: dict | None = None
     observation_audio_expected: bool | None = None
     observation_turn_id: str | None = None
@@ -387,6 +439,26 @@ _reply_observation_owner = contextvars.ContextVar("reply_observation_owner", def
 _tool_call_fallback_turn_id: contextvars.ContextVar[str] = contextvars.ContextVar(
     "tool_call_fallback_turn_id",
     default="",
+)
+# Whose a running toolkit call is ("user" / "her"), decided when it arrived
+# (ToolCallingMixin._on_tool_call); "" outside a toolkit call.
+_toolkit_call_arrival_owner: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "toolkit_call_arrival_owner",
+    default="",
+)
+# The ["component.action", status] entry a built-in toolkit call put in its
+# turn's record when it arrived (ToolCallingMixin._on_tool_call); the handler
+# fills in what the call did. None outside such a call.
+_toolkit_call_outcome_entry: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "toolkit_call_outcome_entry",
+    default=None,
+)
+# Whether the session that invoked a running toolkit call allows offline-only
+# components, decided once in ToolCallingMixin._on_tool_call. None outside a
+# dispatched call (direct callers fall back to inspecting ``self.session``).
+_toolkit_include_offline_only: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "toolkit_include_offline_only",
+    default=None,
 )
 # Per-call sink populated by ``_handle_recall_memory_call`` so ``_on_tool_call``
 # can attach budget-surviving memory ids onto ``ToolResult`` and let

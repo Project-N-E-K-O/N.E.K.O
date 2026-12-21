@@ -74,7 +74,7 @@ _SESSION_TIMEOUT_SECONDS = 30 * 60
 _SESSION_CLEANUP_SWEEP_SECONDS = 60.0
 
 
-# Per-(lanlan, game_type, session_id) creation lock for ``_get_or_create_session``.
+# Per-(character, game_type, session_id) creation lock for ``_get_or_create_session``.
 #
 # B6: without this, two concurrent ``_run_game_chat`` calls for the same
 # key both miss the cache, both build an ``OmniOfflineClient`` and both
@@ -123,8 +123,8 @@ def _entry_prompt_locale(entry: Any) -> str:
 
 def _build_game_prompt(
     game_type: str,
-    lanlan_name: str,
-    lanlan_prompt: str,
+    character_name: str,
+    character_prompt: str,
     pre_game_context: dict | None = None,
     game_context: dict | None = None,
     language: str | None = None,
@@ -132,12 +132,12 @@ def _build_game_prompt(
 ) -> str:
     """Build the game system prompt."""
     if game_type == "soccer":
-        prompt = get_soccer_system_prompt(language).format(name=lanlan_name, personality=lanlan_prompt)
+        prompt = get_soccer_system_prompt(language).format(name=character_name, personality=character_prompt)
         context_prompt = _format_soccer_pregame_context_for_prompt(pre_game_context, language)
         in_game_context_prompt = _format_game_context_for_prompt(game_context, language)
         return f"{prompt}{context_prompt}{in_game_context_prompt}"
     if _is_badminton_game_type(game_type):
-        prompt = get_badminton_system_prompt(language, mode=mode).format(name=lanlan_name, personality=lanlan_prompt)
+        prompt = get_badminton_system_prompt(language, mode=mode).format(name=character_name, personality=character_prompt)
         if _normalize_badminton_mode(mode) == "duel":
             prompt = f"{prompt}{get_badminton_duel_difficulty_control_prompt(language)}"
         context_prompt = _format_badminton_pregame_context_for_prompt(pre_game_context, language, mode=mode)
@@ -154,7 +154,7 @@ def _build_game_prompt(
     short_language = normalize_language_code(language, format="short") if language else None
     output_language = str(short_language or get_global_language() or "en")
     return (
-        f"You are {lanlan_name}. {lanlan_prompt}\n"
+        f"You are {character_name}. {character_prompt}\n"
         f"You are playing a game. Generate short in-character lines in {output_language} for each game event."
     )
 
@@ -162,7 +162,7 @@ def _build_game_prompt(
 async def _get_or_create_session(
     game_type: str,
     session_id: str,
-    lanlan_name: str = "",
+    character_name: str = "",
     *,
     postgame_snapshot: Optional[dict] = None,
     prompt_locale: str | None = None,
@@ -171,7 +171,7 @@ async def _get_or_create_session(
 
     B6: serialize the cache-miss → ctor → connect → cache-insert sequence
     under a per-key ``asyncio.Lock`` so two concurrent ``_run_game_chat``
-    calls for the same ``(lanlan, game_type, session_id)`` cannot both
+    calls for the same ``(character, game_type, session_id)`` cannot both
     build a fresh ``OmniOfflineClient`` and overwrite each other in
     ``_game_sessions``, leaking the loser's connection.
 
@@ -190,16 +190,16 @@ async def _get_or_create_session(
     cached under an empty lanlan_name) short-circuits without paying
     the ``_get_character_info`` lookup.
     """
-    key = _game_session_key(lanlan_name, game_type, session_id)
+    key = _game_session_key(character_name, game_type, session_id)
 
     if key in _game_sessions:
         entry = _game_sessions[key]
         entry['last_activity'] = time.time()
         return entry
 
-    char_info = _with_prompt_locale(_get_character_info(lanlan_name), prompt_locale)
-    canonical_lanlan = str(char_info.get("lanlan_name") or lanlan_name or "").strip()
-    canonical_key = _game_session_key(canonical_lanlan, game_type, session_id)
+    char_info = _with_prompt_locale(_get_character_info(character_name), prompt_locale)
+    canonical_character = str(char_info.get("lanlan_name") or character_name or "").strip()
+    canonical_key = _game_session_key(canonical_character, game_type, session_id)
 
     # Fast path: canonical_key may already be cached (e.g. another caller
     # passed the canonical lanlan_name and built it).
@@ -231,9 +231,9 @@ async def _get_or_create_session(
     #    that later events never hit.
     # Reaching here guarantees a new session is needed; normal game events return at the earlier canonical_key hit,
     # so one extra character-configuration read is negligible.
-    char_info = _with_prompt_locale(_get_character_info(lanlan_name), prompt_locale)
-    canonical_lanlan = str(char_info.get("lanlan_name") or lanlan_name or "").strip()
-    refreshed_key = _game_session_key(canonical_lanlan, game_type, session_id)
+    char_info = _with_prompt_locale(_get_character_info(character_name), prompt_locale)
+    canonical_character = str(char_info.get("lanlan_name") or character_name or "").strip()
+    refreshed_key = _game_session_key(canonical_character, game_type, session_id)
     if refreshed_key != canonical_key:
         canonical_key = refreshed_key
         if canonical_key in _game_sessions:
@@ -292,14 +292,14 @@ async def _build_and_register_game_session(
     ``postgame_snapshot`` (when set) is the authoritative prompt-context
     source for postgame builds — see ``_build_postgame_context_snapshot``.
     Without it, a postgame build that races a fresh ``/route/start`` for
-    the same ``(lanlan, game_type, session_id)`` would reverse-resolve
+    the same ``(character, game_type, session_id)`` would reverse-resolve
     live route_state and pick up the NEW route's preGameContext /
     game_context.
     """
     from main_logic.omni_offline_client import OmniOfflineClient
     from utils.token_tracker import set_call_type
 
-    lanlan_name = str(char_info.get("lanlan_name") or "").strip()
+    character_name = str(char_info.get("lanlan_name") or "").strip()
     reply_chunks: list[str] = []
 
     async def on_text_delta(text: str, is_first: bool, **_kwargs):
@@ -319,9 +319,13 @@ async def _build_and_register_game_session(
         base_url=char_info['base_url'],
         api_key=char_info['api_key'],
         model=char_info['model'],
+        # Same wire protocol as the game_main slot (e.g. ChatGPT subscription goes through OAuth);
+        # mirrors visit_router and every other game_router LLM call site.
+        provider_type=char_info.get('provider_type'),
+        api_protocol=char_info.get('api_protocol'),
         on_text_delta=on_text_delta,
         max_response_length=100,  # Keep game dialogue short
-        lanlan_name=char_info['lanlan_name'],
+        character_name=char_info['lanlan_name'],
         master_name=char_info['master_name'],
         explicit_cache=(postgame_snapshot is None),
         cache_conversation=False,
@@ -332,14 +336,14 @@ async def _build_and_register_game_session(
         game_context = postgame_snapshot.get("game_context")
         route_mode = _normalize_badminton_mode(postgame_snapshot.get("mode"))
     else:
-        route_state = _find_game_route_state_for_session(game_type, _route_session_id(session_id), lanlan_name)
+        route_state = _find_game_route_state_for_session(game_type, _route_session_id(session_id), character_name)
         pre_game_context = route_state.get("preGameContext") if isinstance(route_state, dict) else None
         game_context = _build_game_context_prompt_payload(route_state, include_recent=False)
         route_mode = _normalize_badminton_mode(route_state.get("mode") if isinstance(route_state, dict) else "")
     prompt_args = (
         game_type,
         char_info['lanlan_name'],
-        char_info['lanlan_prompt'],
+        char_info['character_prompt'],
         pre_game_context if isinstance(pre_game_context, dict) else None,
         game_context if isinstance(game_context, dict) else None,
         # FULL locale, including zh-TW, not short codes: badminton difficulty supplements use full-locale
@@ -380,7 +384,7 @@ async def _build_and_register_game_session(
         'session': session,
         'reply_chunks': reply_chunks,
         'lanlan_name': char_info['lanlan_name'],
-        'lanlan_prompt': char_info.get('lanlan_prompt') or '',
+        'character_prompt': char_info.get('character_prompt') or '',
         'user_language': char_info.get('user_language'),
         # Paired short/full language fields matching char_info. Always read prompt locale through
         # ``_entry_prompt_locale``, not directly through ``user_language``: its short code collapses
@@ -390,6 +394,7 @@ async def _build_and_register_game_session(
             char_info.get('base_url', ''),
             char_info.get('model', ''),
             char_info.get('api_type', ''),
+            char_info.get('api_protocol', ''),
         ),
         'last_activity': time.time(),
         'lock': asyncio.Lock(),
@@ -404,7 +409,7 @@ async def _build_and_register_game_session(
         session_id,
         char_info['lanlan_name'],
         char_info['model'],
-        len(char_info.get('lanlan_prompt') or ''),
+        len(char_info.get('character_prompt') or ''),
     )
     return entry
 
@@ -413,7 +418,7 @@ async def _refresh_game_session_instructions(
     entry: dict,
     game_type: str,
     session_id: str,
-    lanlan_name: str = "",
+    character_name: str = "",
     *,
     postgame_snapshot: Optional[dict] = None,
     prompt_locale: str | None = None,
@@ -423,8 +428,8 @@ async def _refresh_game_session_instructions(
     if not callable(update):
         return
 
-    lanlan_name = str(lanlan_name or entry.get("lanlan_name") or "").strip()
-    char_info = _with_prompt_locale(_get_character_info(lanlan_name), prompt_locale)
+    character_name = str(character_name or entry.get("lanlan_name") or "").strip()
+    char_info = _with_prompt_locale(_get_character_info(character_name), prompt_locale)
     entry["user_language"] = char_info.get("user_language")
     entry["user_language_full"] = char_info.get("user_language_full")
     if postgame_snapshot is not None:
@@ -439,7 +444,7 @@ async def _refresh_game_session_instructions(
     prompt_args = (
         game_type,
         char_info["lanlan_name"],
-        char_info["lanlan_prompt"],
+        char_info["character_prompt"],
         pre_game_context if isinstance(pre_game_context, dict) else None,
         game_context if isinstance(game_context, dict) else None,
         # FULL locale, including zh-TW, not short codes: badminton difficulty supplements use full-locale
@@ -458,10 +463,10 @@ async def _refresh_game_session_instructions(
     entry["mode"] = route_mode
 
 
-def _game_session_key(lanlan_name: str, game_type: str, session_id: str) -> str:
-    lanlan = str(lanlan_name or "").strip()
-    if lanlan:
-        return f"{lanlan}:{game_type}:{session_id}"
+def _game_session_key(character_name: str, game_type: str, session_id: str) -> str:
+    character = str(character_name or "").strip()
+    if character:
+        return f"{character}:{game_type}:{session_id}"
     return f"{game_type}:{session_id}"
 
 
@@ -518,7 +523,7 @@ def _parse_game_session_key(key: str) -> tuple[str, str, str]:
 async def _close_and_remove_session(
     game_type: str,
     session_id: str,
-    lanlan_name: str = "",
+    character_name: str = "",
 ) -> bool:
     """Close and remove the specified game session.
 
@@ -546,8 +551,8 @@ async def _close_and_remove_session(
     still point at us.
     """
     keys = []
-    if lanlan_name:
-        keys.append(_game_session_key(lanlan_name, game_type, session_id))
+    if character_name:
+        keys.append(_game_session_key(character_name, game_type, session_id))
     keys.append(_game_session_key("", game_type, session_id))
 
     # First locate the entry (without popping) to grab its lock, then pop

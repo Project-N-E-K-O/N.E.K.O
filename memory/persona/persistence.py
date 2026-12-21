@@ -231,30 +231,54 @@ class PersistenceMixin:
         must use `_aensure_persona_locked` instead, to avoid the deadlock from
         the non-reentrant asyncio.Lock."""
         from memory.long_term_sync import require_consistent_views
+        from memory.render_writes import await_render_io, render_write
+
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         async with self._get_alock(name):
-            return await self._aensure_persona_locked(name)
+            with render_write(name) as admitted:
+                if not admitted:
+                    return await self._apeek_persona_locked(name)
+                return await await_render_io(self._aensure_persona_locked(name))
 
     async def apeek_persona(self, name: str) -> dict:
         """Read-only persona lookup; never creates memory/{name}/ or persona.json."""
-        from memory.long_term_sync import require_consistent_views, consistent_view_read
+        from memory.long_term_sync import require_consistent_views
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         async with self._get_alock(name):
-            if name in self._personas:
-                return self._personas[name]
-            path = os.path.join(str(self._config_manager.memory_dir), name, 'persona.json')
-            if not await asyncio.to_thread(os.path.exists, path):
-                return self._empty_persona()
-            try:
-                with consistent_view_read(path):
-                    data = await read_json_async(path)
-                if isinstance(data, dict):
-                    self._migrate_v1_entity_keys(data)
-                    await asyncio.to_thread(self._drop_cold_copies, name, data)
-                    return data
-            except (json.JSONDecodeError, OSError) as e:
-                logger.warning(f"[Persona] 只读加载失败: {e}")
+            return await self._apeek_persona_locked(name)
+
+    async def _apeek_persona_strict_locked(self, name: str) -> dict | None:
+        """Read-only persona lookup that distinguishes missing file from read failure.
+
+        Returns ``_empty_persona()`` when ``persona.json`` does not exist, or
+        ``None`` when reading/parsing an existing file fails (e.g. transient
+        ``OSError``, truncated JSON, or non-dict root). Snapshot recovery
+        fences still propagate ``LongTermMemoryRecoveryRequired``.
+        """
+        from memory.long_term_sync import require_consistent_views, consistent_view_read
+        require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
+        if name in self._personas:
+            return self._personas[name]
+        path = os.path.join(str(self._config_manager.memory_dir), name, 'persona.json')
+        try:
+            with consistent_view_read(path):
+                data = await read_json_async(path)
+        except FileNotFoundError:
             return self._empty_persona()
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
+            logger.warning(f"[Persona] 只读加载失败: {e}")
+            return None
+        if isinstance(data, dict):
+            self._migrate_v1_entity_keys(data)
+            await asyncio.to_thread(self._drop_cold_copies, name, data)
+            return data
+        logger.warning("[Persona] 只读加载失败: persona.json root is not an object")
+        return None
+
+    async def _apeek_persona_locked(self, name: str) -> dict:
+        """Read-only persona lookup for callers already holding self._get_alock(name)."""
+        data = await self._apeek_persona_strict_locked(name)
+        return data if data is not None else self._empty_persona()
 
     @staticmethod
     def _validate_private_persona_sections(persona: dict) -> None:
@@ -509,7 +533,7 @@ class PersistenceMixin:
 
     def _apply_character_card_sync(
         self, name: str, persona: dict,
-        master_basic_config, lanlan_basic_config,
+        master_basic_config, character_basic_config,
         *, durable_locale: str | None = None,
     ) -> bool:
         """Write the card fields into ``persona``; returns whether anything changed.
@@ -643,8 +667,8 @@ class PersistenceMixin:
             return modified
 
         # Synchronize neko entity.
-        if name in (lanlan_basic_config or {}):
-            if _sync_entity('neko', lanlan_basic_config[name]):
+        if name in (character_basic_config or {}):
+            if _sync_entity('neko', character_basic_config[name]):
                 changed = True
 
         # Synchronize master entity.
@@ -673,14 +697,14 @@ class PersistenceMixin:
             # One read of the character config, rendered in the pinned locale.
             # A second read could fall back to the default characters on a
             # transient error and sync those over the real card.
-            _, _, master_basic_config, lanlan_basic_config, _, _, _, _, _ = (
+            _, _, master_basic_config, character_basic_config, _, _, _, _, _ = (
                 self._config_manager.get_character_data(lang=locale)
                 if locale else self._config_manager.get_character_data()
             )
         except Exception:
             return False
         return self._apply_character_card_sync(
-            name, persona, master_basic_config, lanlan_basic_config,
+            name, persona, master_basic_config, character_basic_config,
             durable_locale=locale,
         )
 
@@ -691,14 +715,14 @@ class PersistenceMixin:
         if not readable:
             return False
         try:
-            _, _, master_basic_config, lanlan_basic_config, _, _, _, _, _ = (
+            _, _, master_basic_config, character_basic_config, _, _, _, _, _ = (
                 await self._config_manager.aget_character_data(lang=locale)
                 if locale else await self._config_manager.aget_character_data()
             )
         except Exception:
             return False
         return self._apply_character_card_sync(
-            name, persona, master_basic_config, lanlan_basic_config,
+            name, persona, master_basic_config, character_basic_config,
             durable_locale=locale,
         )
 

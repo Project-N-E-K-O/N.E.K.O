@@ -184,7 +184,7 @@ async def test_passthrough_skips_sync_message_queue():
 
     This is what distinguishes passthrough from
     ``mirror_assistant_output`` — the latter calls
-    ``send_lanlan_response`` which writes to ``sync_message_queue``,
+    ``send_character_response`` which writes to ``sync_message_queue``,
     causing cross_server to add an ``AIMessage`` to chat history.
     Passthrough must keep the LLM blind.
     """
@@ -679,6 +679,54 @@ def _hud_send_count(fake_mgr) -> int:
 
 
 @pytest.mark.unit
+async def test_direct_and_proactive_hud_frames_keep_distinct_optional_fields(monkeypatch):
+    from app import main_server
+    from config import USER_NOTIFICATION_ERROR_MAX_CHARS
+    from config.ws_events import WsEventType
+
+    manager = _hud_fake_mgr()
+    manager.lanlan_name = "Test"
+    manager.master_name = "Reader"
+    _patch_main_server(monkeypatch, manager)
+
+    built = []
+    frame = WsEventType.frame
+
+    def record(event, **fields):
+        payload = frame(event, **fields)
+        if event is WsEventType.AGENT_NOTIFICATION:
+            built.append(payload)
+        return payload
+
+    monkeypatch.setattr(WsEventType, "frame", record)
+    await main_server._handle_agent_event({
+        "event_type": "agent_notification", "lanlan_name": "Test",
+    })
+    await main_server._handle_agent_event({
+        "event_type": "agent_notification", "lanlan_name": "Test",
+        "text": "  direct  ", "source": "plugin", "status": "failed", "task_id": 42,
+        "ui_notice": {"fallback": "Hi {MASTER_NAME}"},
+        "error_message": "x" * (USER_NOTIFICATION_ERROR_MAX_CHARS + 1),
+    })
+    await main_server._handle_agent_event(_hud_event(["hud"], text="  Hi {LANLAN_NAME}  "))
+
+    sent = [call.args[0] for call in manager.websocket.send_json.await_args_list]
+    assert sent == built == [
+        {"type": "agent_notification", "text": "", "source": "brain", "status": "error"},
+        {
+            "type": "agent_notification", "text": "  direct  ", "source": "plugin", "status": "failed",
+            "task_id": "42", "ui_notice": {"fallback": "Hi Reader"},
+            "error_message": "x" * USER_NOTIFICATION_ERROR_MAX_CHARS,
+        },
+        {
+            "type": "agent_notification", "text": "Hi Test", "source": "brain", "status": "completed",
+            "task_id": "task-vis", "hud_notice": {"kind": "plugin", "id": "foo", "name": "foo"},
+        },
+    ]
+    assert all(type(payload["type"]) is str for payload in sent)
+
+
+@pytest.mark.unit
 async def test_visibility_chat_blind_chat_fires_hud_does_not(monkeypatch):
     """visibility=["chat"] + blind → chat passthrough fires, HUD does NOT.
 
@@ -773,6 +821,57 @@ async def test_visibility_absent_field_legacy_fires_hud(monkeypatch):
 
     fake_mgr.passthrough_to_chat_bubble.assert_not_called()
     assert _hud_send_count(fake_mgr) == 1
+
+
+def _sent_hud_notices(fake_mgr) -> list:
+    return [
+        c.args[0].get("hud_notice")
+        for c in fake_mgr.websocket.send_json.await_args_list
+        if c.args and isinstance(c.args[0], dict) and c.args[0].get("type") == "agent_notification"
+    ]
+
+
+_FROM_FOO = {"kind": "plugin", "id": "foo", "name": "Foo Plugin"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        # The HUD is the only place it can be seen.
+        ({}, [_FROM_FOO]),
+        ({"ai_behavior": "read", "delivery_mode": "passive"}, [_FROM_FOO]),
+        ({"source_label": ""}, [{**_FROM_FOO, "name": "foo"}]),
+        # In the chat as well, or about to be spoken about: the status line only.
+        ({"visibility": ["chat", "hud"]}, [None]),
+        ({"ai_behavior": "respond", "delivery_mode": "proactive"}, [None]),
+        # Never asked for the HUD: an event from before the visibility axis.
+        ({"visibility": None}, [None]),
+        # A task result has its own row in the task HUD.
+        ({"event_type": "task_result"}, [None]),
+        # Written with the old delivery="silent" / reply=False: the status line only, as before.
+        ({"legacy_silent": True}, [None]),
+        ({"legacy_silent": "yes"}, [_FROM_FOO]),
+        ({"visibility": ["chat"]}, []),
+        # What NekoPower says of itself, by topic.
+        (
+            {"source_kind": "system", "source_name": "", "channel": "nekopower", "ai_behavior": None,
+             "metadata": {"nekopower_kind": "receipt", "nekopower_reason": "low_disk"}},
+            [{"kind": "system", "id": "low_disk", "name": ""}],
+        ),
+    ],
+)
+async def test_hud_notice_marks_only_what_is_seen_nowhere_else(monkeypatch, changes, expected):
+    """The task HUD pops up for a text only when the user cannot get it any other way."""
+    from app import main_server
+
+    fake_mgr = _hud_fake_mgr()
+    _patch_main_server(monkeypatch, fake_mgr)
+    event = {**_hud_event(["hud"]), "source_label": "Foo Plugin", **changes}
+
+    await main_server._handle_agent_event(event)
+
+    assert _sent_hud_notices(fake_mgr) == expected
 
 
 # ──────────────────────────────────────────────────────────────────────

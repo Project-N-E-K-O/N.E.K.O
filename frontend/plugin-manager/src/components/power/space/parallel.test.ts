@@ -11,7 +11,7 @@ import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
-import type { Board, BoardAsk, BoardCard, CommissionRow, SpaceProject, Worktree } from '@/api/console'
+import type { Board, BoardAsk, BoardCard, CommissionRow, SpaceProject, Worktree, WorktreePullRequest } from '@/api/console'
 import FamiliarSpace from '@/views/FamiliarSpace.vue'
 import LandingCard from '../LandingCard.vue'
 import CrewTools from './CrewTools.vue'
@@ -22,11 +22,14 @@ import TreeActions from './TreeActions.vue'
 
 const api = vi.hoisted(() => ({
   listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] as unknown[] })), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(),
-  getProjectBoard: vi.fn(), writeCard: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(), stopCommission: vi.fn(),
+  getProjectBoard: vi.fn(),
+  getFamiliarPullRequest: vi.fn(async (): Promise<{ pull_request: WorktreePullRequest | null }> => ({ pull_request: null })),
+  writeCard: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(), stopCommission: vi.fn(),
   // Nobody is shelved, and nothing is on record, unless a test says so.
   getLibrary: vi.fn(async () => ({ familiars: [], total: 0 })), getResume: vi.fn(async () => null),
   getTranscript: vi.fn(), searchTranscript: vi.fn(), getSessionUsage: vi.fn(),
-  listWorktrees: vi.fn(), landWorktree: vi.fn(), discardWorktree: vi.fn(), keepWorktree: vi.fn(), openWorktree: vi.fn(),
+  listWorktrees: vi.fn(), landWorktree: vi.fn(), discardWorktree: vi.fn(), keepWorktree: vi.fn(), openWorktree: vi.fn(), repairWorktreePr: vi.fn(),
+  setWorktreePrAutoRepair: vi.fn(),
   getLanding: vi.fn(), setLanding: vi.fn(), getTemplates: vi.fn(), addMember: vi.fn(), giveLeader: vi.fn(), listCommissions: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
@@ -72,7 +75,7 @@ async function mount(component: Component, props: Record<string, unknown> = {}) 
   const listeners = Object.fromEntries(['onChanged', 'onSelect'].map(name => [name, (...args: unknown[]) => events.push([name, args])]))
   const app = createApp({ render: () => h(component, { ...state.props, ...listeners }) })
   app.use(ElementPlus)
-  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words, common: { cancel: 'Cancel' } } } }))
+  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words, common: { cancel: 'Cancel', refresh: 'Refresh' } } } }))
   app.mount(container)
   cleanup = () => { app.unmount(); container.remove() }
   await flush()
@@ -129,6 +132,24 @@ describe('what a familiar changed in a worktree of its own', () => {
     await mount(TreeActions, { tree: tree({ state: 'kept' }) })
     expect(byTest('tree-land')).toBeTruthy()
     expect(byTest('tree-keep')).toBeNull()
+  })
+
+  it('lets the user stop waiting for a PR and offer the kept worktree for delivery again', async () => {
+    const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/demo' }
+    const kept = tree({ state: 'kept', reason: '', conflicts: [], pr_target: prTarget })
+    api.keepWorktree.mockResolvedValue({ worktree: kept })
+    const { state, events } = await mount(TreeActions, {
+      tree: tree({ state: 'pr_open', reason: '', conflicts: [], pr_target: prTarget }),
+    })
+    expect(byTest('tree-land-pr')).toBeNull()
+    expect(byTest('tree-discard')).toBeNull()
+    await click(byTest('tree-stop-pr-waiting'))
+    expect(api.keepWorktree).toHaveBeenCalledWith(kept.id)
+    expect(events).toContainEqual(['onChanged', [kept.id, words.trees.keptNote]])
+    state.props = { tree: kept }
+    await flush()
+    expect(byTest('tree-stop-pr-waiting')).toBeNull()
+    expect(byTest('tree-land-pr')).toBeTruthy()
   })
 
   it('of which files were not carried over offers no merging again, and warns that discarding takes them too', async () => {
@@ -219,6 +240,29 @@ describe('what a familiar changed in a worktree of its own', () => {
     expect(byTest('tree-note')?.textContent).toBe(words.trees.unchanged)
   })
 
+  it('shows the frozen PR destination before submitting draft delivery', async () => {
+    const prTarget = { repository: 'github.com/example/app', remote: 'upstream', base_branch: 'release' }
+    api.landWorktree.mockResolvedValueOnce({
+      status: 'landed', files: [], more: 0, conflicts: [], resolving: false, detail: '',
+      branch: 'nekopower/t1', pr_url: 'https://github.com/example/app/pull/9',
+    })
+    await mount(TreeActions, {
+      tree: tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_target: prTarget }),
+      title: 'Add an export',
+    })
+    expect(byTest('tree-land')).toBeNull()
+    expect(byTest('tree-land-branch')).toBeNull()
+    await click(byTest('tree-land-pr'))
+    expect(api.landWorktree).not.toHaveBeenCalled()
+    const destination = byTest('tree-pr-destination')?.textContent
+    for (const part of [...Object.values(prTarget), 'nekopower/t1']) expect(destination).toContain(part)
+    expect(byTest('tree-deliver-branch')).toBeNull()
+    await click(byTest('tree-deliver-confirm'))
+    expect(api.landWorktree).toHaveBeenCalledWith('t1', expect.objectContaining({
+      strategy: 'pr', title: 'Add an export', draft: true,
+    }))
+  })
+
   it('is discarded only once that is confirmed', async () => {
     api.discardWorktree.mockResolvedValue({ removed: true })
     await mount(TreeActions, { tree: tree() })
@@ -252,6 +296,25 @@ describe('what a familiar changed in a worktree of its own', () => {
 })
 
 describe('the worktrees of a project that wait for the user', () => {
+  it('shows the first PR on the selected familiar after delivery from the project worktree list', async () => {
+    const url = 'https://github.com/org/repo/pull/99'
+    api.getProjectBoard.mockResolvedValue(board([card({ id: 's2', name: 'App/worker' })]))
+    api.listWorktrees.mockResolvedValueOnce({ worktrees: [tree({ state: 'held', reason: 'ask' })] })
+      .mockResolvedValue({ worktrees: [] })
+    api.getFamiliarPullRequest.mockResolvedValueOnce({ pull_request: null })
+      .mockResolvedValueOnce({ pull_request: { url, number: 99, state: 'draft', checks: null, review: null } })
+    api.landWorktree.mockResolvedValueOnce({
+      status: 'landed', files: [], more: 0, conflicts: [], resolving: false, detail: '',
+      branch: 'neko/export', pr_url: url,
+    })
+    await mount(FamiliarsPane, { project: 'App', selectedId: 's2' })
+    expect(byTest('familiar-pull-request')).toBeNull()
+    await click(byTest('project-trees')?.querySelector('[data-testid="tree-land-pr"]'))
+    await click(byTest('tree-deliver-confirm'))
+    expect(api.getFamiliarPullRequest.mock.calls).toEqual([['s2'], ['s2']])
+    expect(byTest('familiar-pull-request')?.querySelector('a')?.getAttribute('href')).toBe(url)
+  })
+
   it('are listed apart from the familiars, read again when the board moves, and not the ones at work', async () => {
     api.listWorktrees.mockResolvedValue({ worktrees: [tree(), tree({ id: 't2', state: 'active', reason: '' }), tree({ id: 't3', state: 'held', reason: 'ask' })] })
     const { state } = await mount(ProjectTrees, { project: 'App', refresh: 'r1' })
@@ -262,6 +325,122 @@ describe('the worktrees of a project that wait for the user', () => {
     state.props = { project: 'App', refresh: 'r2' }
     await flush()
     expect(api.listWorktrees).toHaveBeenCalledTimes(2)
+  })
+
+  it('lets the user enable and disable automatic repair for a tracked PR', async () => {
+    const reviewing = tree({
+      state: 'pr_open', reason: '', pr_url: 'https://github.com/example/app/pull/9',
+      pr_target: { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' },
+    })
+    let enabled = false
+    api.listWorktrees.mockImplementation(async () => ({ worktrees: [{ ...reviewing, pr_auto_repair: enabled }] }))
+    api.setWorktreePrAutoRepair.mockImplementation(async (_id: string, value: boolean) => {
+      enabled = value
+      return { success: true }
+    })
+    await mount(ProjectTrees, { project: 'App' })
+    expect(byTest('tree-auto-repair-pr')?.getAttribute('aria-pressed')).toBe('false')
+    await click(byTest('tree-auto-repair-pr'))
+    expect(api.setWorktreePrAutoRepair).toHaveBeenCalledWith(reviewing.id, true)
+    expect(byTest('tree-auto-repair-pr')?.getAttribute('aria-pressed')).toBe('true')
+    await click(byTest('tree-auto-repair-pr'))
+    expect(api.setWorktreePrAutoRepair).toHaveBeenCalledWith(reviewing.id, false)
+    expect(byTest('tree-auto-repair-pr')?.getAttribute('aria-pressed')).toBe('false')
+    expect(api.repairWorktreePr).not.toHaveBeenCalled()
+    expect(api.landWorktree).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['pr_checks_failed', 'landed'],
+    ['pr_checks_failed', 'unchanged'],
+    ['pr_review_feedback', 'landed'],
+  ] as const)('continues a PR with %s and a confirmed %s update', async (reason, status) => {
+    const prUrl = 'https://github.com/example/app/pull/9'
+    const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' }
+    const reviewing = tree({ state: 'pr_open', reason, pr_url: prUrl, pr_target: prTarget })
+    const ready = { ...reviewing, state: 'held', reason: 'pr_approval' }
+    api.listWorktrees.mockResolvedValueOnce({ worktrees: [reviewing] }).mockResolvedValueOnce({ worktrees: [ready] })
+      .mockResolvedValue({ worktrees: [{ ...reviewing, reason: '' }] })
+    api.repairWorktreePr.mockResolvedValue({ success: true })
+    api.landWorktree.mockResolvedValue({
+      status, files: [], more: 0, conflicts: [], resolving: false, detail: '',
+      pr_url: prUrl, branch: 'nekopower/t1',
+    })
+
+    await mount(ProjectTrees, { project: 'App' })
+
+    const signal = reason === 'pr_review_feedback' ? words.trees.reasons.pr_review_feedback : words.trees.pullRequest.checksFailed
+    expect(byTest('tree-actions')?.textContent).toContain(signal)
+    expect(byTest('tree-repair-pr')?.textContent).toContain(words.trees.repairPr)
+    await click(byTest('tree-repair-pr'))
+    expect(api.repairWorktreePr).toHaveBeenCalledWith(reviewing.id)
+    expect(byTest('tree-land-pr')?.textContent).toContain(words.trees.updatePr)
+    await click(byTest('tree-land-pr'))
+    expect(byTest('tree-deliver-pr-title')).toBeNull()
+    expect(api.landWorktree).not.toHaveBeenCalled()
+    await click(byTest('tree-deliver-confirm'))
+    expect(api.landWorktree).toHaveBeenCalledWith(reviewing.id, { strategy: 'update_pr' })
+    expect(byTest('tree-repair-pr')).toBeNull()
+    expect(byTest('tree-pr-link')?.getAttribute('href')).toBe(prUrl)
+    const message = status === 'unchanged'
+      ? words.trees.prUnchanged
+      : words.trees.updatedPr.replace('{branch}', 'nekopower/t1')
+    expect(byTest('tree-note')?.textContent).toContain(message)
+  })
+
+  it('detects a background repair ready to push without a familiar board update', async () => {
+    vi.useFakeTimers()
+    try {
+      const prUrl = 'https://github.com/example/app/pull/9'
+      const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' }
+      const reviewing = tree({ state: 'pr_open', reason: 'pr_checks_failed', pr_url: prUrl, pr_target: prTarget })
+      const repairing = { ...reviewing, state: 'active', reason: '' }
+      const ready = { ...reviewing, state: 'held', reason: 'pr_approval' }
+      api.listWorktrees.mockResolvedValueOnce({ worktrees: [reviewing] })
+        .mockResolvedValueOnce({ worktrees: [repairing] }).mockResolvedValue({ worktrees: [ready] })
+      api.repairWorktreePr.mockResolvedValue({ success: true })
+
+      await mount(ProjectTrees, { project: 'App' })
+      await click(byTest('tree-repair-pr'))
+      expect(byTest('tree-land-pr')).toBeNull()
+      await vi.advanceTimersByTimeAsync(15000)
+      await flush()
+      expect(byTest('tree-land-pr')?.textContent).toContain(words.trees.updatePr)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['pr_update_closed', 'pr_update_merged'] as const)('shows %s without retrying delivery', async code => {
+    const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' }
+    const held = tree({ state: 'held', reason: 'pr_approval', pr_url: 'https://github.com/example/app/pull/9', pr_target: prTarget })
+    api.landWorktree.mockRejectedValueOnce(refusal(code))
+    const onDelivering = vi.fn()
+    await mount(TreeActions, { tree: held, onDelivering })
+
+    await click(byTest('tree-land-pr'))
+    expect(onDelivering).toHaveBeenLastCalledWith(held.id, true)
+    await click(byTest('tree-deliver-confirm'))
+    expect(byTest('tree-error')?.textContent).toContain(words.errors[code])
+    expect(onDelivering).toHaveBeenLastCalledWith(held.id, false)
+    expect(api.landWorktree).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the PR link and stop action available outside the familiar board', async () => {
+    const prUrl = 'https://github.com/example/app/pull/9'
+    const reviewing = tree({ state: 'pr_open', reason: '', conflicts: [], pr_url: prUrl })
+    const kept = tree({ state: 'kept', reason: '', conflicts: [] })
+    api.listWorktrees.mockResolvedValueOnce({ worktrees: [reviewing] }).mockResolvedValue({ worktrees: [kept] })
+    api.keepWorktree.mockResolvedValue({ worktree: kept })
+
+    await mount(ProjectTrees, { project: 'App' })
+
+    expect(byTest('tree-pr-link')?.getAttribute('href')).toBe(prUrl)
+    await click(byTest('tree-stop-pr-waiting'))
+    expect(api.keepWorktree).toHaveBeenCalledWith(reviewing.id)
+    expect(byTest('tree-stop-pr-waiting')).toBeNull()
+    expect(byTest('trees-said')).toBeNull()
+    expect(byTest('tree-note')?.textContent).toBe(words.trees.keptNote)
   })
 
   it('say what came of the last one dealt with, also once it is not listed any more', async () => {
@@ -517,6 +696,162 @@ describe('looking for words in what was said', () => {
     api.getTranscript.mockResolvedValue({ readable: true, before: null, entries: [
       { at: 0, role: 'user', text: 'plant the beans', cut: false, calls: [], tool: null, failed: false, pictures: 0, time: null },
     ] })
+  })
+
+  const entry = (at: number, text: string, cut = false) => ({
+    at, role: 'user', text, cut, calls: [], tool: null, failed: false, pictures: 0, time: null,
+  })
+  function holdTranscript(method: 'getTranscript' | 'searchTranscript' = 'getTranscript') {
+    let resolve!: (page: unknown) => void
+    let reject!: (error: unknown) => void
+    api[method].mockReturnValueOnce(new Promise((done, fail) => { resolve = done; reject = fail }))
+    return { resolve, reject }
+  }
+
+  for (const next of ['refresh', 'search', 'return to the same familiar']) {
+    it.each(['empty', 'other_runtime', 'error'])('ignores a late %s from a whole entry after ' + next, async reason => {
+      api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [entry(0, 'old preview', true)] })
+      const { state } = await mount(TranscriptPane, { sessionId: 's1' })
+      const old = holdTranscript()
+      await click(document.querySelector('[data-whole="0"]'))
+      expect(api.getTranscript).toHaveBeenLastCalledWith('s1', { at: 0 })
+
+      if (next === 'search') {
+        api.searchTranscript.mockResolvedValueOnce({ readable: true, total: 1, whole: true, hits: [
+          { at: 120, role: 'user', tool: null, excerpt: 'fresh beans', time: null },
+        ] })
+        await type('transcript-query', 'beans')
+        await click(byTest('transcript-search'))
+      } else {
+        if (next !== 'refresh') {
+          state.props = { sessionId: 's2' }
+          await flush()
+          expect(api.getTranscript).toHaveBeenLastCalledWith('s2', { before: null })
+        }
+        api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [entry(0, 'fresh beans')] })
+        if (next === 'refresh') await click(byTest('transcript-latest'))
+        else {
+          state.props = { sessionId: 's1' }
+          await flush()
+        }
+      }
+
+      const result = next === 'search' ? '[data-hit="120"]' : '[data-entry="0"]'
+      expect(document.querySelector(result)?.textContent).toContain('fresh beans')
+      if (reason === 'error') old.reject(refusal('record_unreadable'))
+      else old.resolve({ readable: false, reason, entries: [], before: null })
+      await flush()
+      expect(byTest('transcript-error')).toBeNull()
+      expect(byTest('transcript-unreadable')).toBeNull()
+      expect(document.querySelector(result)?.textContent).toContain('fresh beans')
+    })
+  }
+
+  it.each(['other_runtime', 'error'])('keeps the new search after a late %s from the page refresh', async reason => {
+    await mount(TranscriptPane, { sessionId: 's1' })
+    const old = holdTranscript()
+    await click(byTest('transcript-latest'))
+    expect(api.getTranscript).toHaveBeenCalledTimes(2)
+    api.searchTranscript.mockResolvedValueOnce({ readable: true, total: 1, whole: true, hits: [
+      { at: 120, role: 'user', tool: null, excerpt: 'fresh beans', time: null },
+    ] })
+    await type('transcript-query', 'beans')
+    await click(byTest('transcript-search'))
+    expect(document.querySelector('[data-hit="120"]')?.textContent).toContain('fresh beans')
+    if (reason === 'error') old.reject(refusal('record_unreadable'))
+    else old.resolve({ readable: false, reason, entries: [], before: null })
+    await flush()
+    expect(byTest('transcript-error')).toBeNull()
+    expect(byTest('transcript-unreadable')).toBeNull()
+    expect(document.querySelector('[data-hit="120"]')?.textContent).toContain('fresh beans')
+    await click(byTest('transcript-search-end'))
+    expect(byTest('transcript-latest')?.classList.contains('is-loading')).toBe(false)
+  })
+
+  it.each(['other_runtime', 'error'])('keeps the refreshed page after a late %s from the search', async reason => {
+    await mount(TranscriptPane, { sessionId: 's1' })
+    const old = holdTranscript('searchTranscript')
+    await type('transcript-query', 'beans')
+    await click(byTest('transcript-search'))
+    expect(api.searchTranscript).toHaveBeenCalledWith('s1', 'beans')
+    api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [entry(0, 'fresh beans')] })
+    await click(byTest('transcript-latest'))
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('fresh beans')
+    if (reason === 'error') old.reject(refusal('record_unreadable'))
+    else old.resolve({ readable: false, reason, total: 0, hits: [], whole: true })
+    await flush()
+    expect(byTest('transcript-error')).toBeNull()
+    expect(byTest('transcript-unreadable')).toBeNull()
+    expect(byTest('transcript-found')).toBeNull()
+    expect(byTest('transcript-search')?.classList.contains('is-loading')).toBe(false)
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('fresh beans')
+  })
+
+  it('keeps a new detail at the same position pending when an old success arrives', async () => {
+    api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [entry(0, 'old preview', true)] })
+    await mount(TranscriptPane, { sessionId: 's1' })
+    const button = () => document.querySelector<HTMLButtonElement>('[data-whole="0"]')
+    const old = holdTranscript()
+    await click(button())
+    const refresh = holdTranscript()
+    await click(byTest('transcript-latest'))
+    expect(button()?.disabled).toBe(true)
+    refresh.resolve({ readable: true, before: null, entries: [entry(0, 'new preview', true)] })
+    await flush()
+    const current = holdTranscript()
+    await click(button())
+    old.resolve({ readable: true, before: null, entries: [entry(0, 'old whole')] })
+    await flush()
+    expect(button()?.classList.contains('is-loading')).toBe(true)
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('new preview')
+    current.resolve({ readable: true, before: null, entries: [entry(0, 'new whole')] })
+    await flush()
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('new whole')
+  })
+
+  it('keeps the second whole entry loading when the earlier request finishes', async () => {
+    api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [
+      entry(0, 'first preview', true), entry(120, 'second preview', true),
+    ] })
+    await mount(TranscriptPane, { sessionId: 's1' })
+    const first = holdTranscript()
+    await click(document.querySelector('[data-whole="0"]'))
+    const second = holdTranscript()
+    await click(document.querySelector('[data-whole="120"]'))
+    expect(api.getTranscript).toHaveBeenLastCalledWith('s1', { at: 120 })
+    const loading = () => document.querySelector('[data-whole="120"]')?.classList.contains('is-loading')
+    expect(loading()).toBe(true)
+    expect(document.querySelector('[data-whole="0"]')?.classList.contains('is-loading')).toBe(true)
+    first.resolve({ readable: true, before: null, entries: [entry(0, 'first whole')] })
+    await flush()
+    expect(loading()).toBe(true)
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('first whole')
+    expect(document.querySelector('[data-entry="120"]')?.textContent).toContain('second preview')
+    second.resolve({ readable: true, before: null, entries: [entry(120, 'second whole')] })
+    await flush()
+    expect(document.querySelector('[data-entry="0"]')?.textContent).toContain('first whole')
+    expect(document.querySelector('[data-entry="120"]')?.textContent).toContain('second whole')
+  })
+
+  it('still reports an unavailable record when the current whole entry cannot be read', async () => {
+    api.getTranscript.mockResolvedValueOnce({ readable: true, before: null, entries: [entry(0, 'old preview', true)] })
+    await mount(TranscriptPane, { sessionId: 's1' })
+    api.getTranscript.mockResolvedValueOnce({ readable: false, reason: 'other_runtime', entries: [], before: null })
+    await click(document.querySelector('[data-whole="0"]'))
+    expect(byTest('transcript-unreadable')?.textContent).toBe(words.transcript.inOtherRuntime)
+    expect(document.querySelector('[data-entry]')).toBeNull()
+  })
+
+  it('reports a transcript now held elsewhere instead of showing zero matching words', async () => {
+    api.searchTranscript.mockResolvedValueOnce({
+      readable: false, reason: 'other_runtime', total: 0, whole: true, hits: [],
+    })
+    await mount(TranscriptPane, { sessionId: 's1' })
+    await type('transcript-query', 'beans')
+    await click(byTest('transcript-search'))
+    expect(byTest('transcript-unreadable')?.textContent).toBe(words.transcript.inOtherRuntime)
+    expect(byTest('transcript-found')).toBeNull()
+    expect(document.querySelector('[data-entry]')).toBeNull()
   })
 
   it('names the places found, the latest first, and opens one whole', async () => {

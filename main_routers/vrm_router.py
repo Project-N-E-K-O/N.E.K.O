@@ -43,6 +43,7 @@ from .mmd_router import _file_check
 from .shared_state import get_config_manager
 from .system_router._shared import _validate_local_mutation_request
 from .workshop_router import get_subscribed_workshop_items
+from utils.asyncio_executor import to_thread_through_cancellation
 from utils.file_utils import atomic_write_json_async, read_json_async
 from utils.config_manager import get_steam_workshop_library_roots, get_steam_workshop_path
 from utils.frontend_utils import _resolve_workshop_search_dir
@@ -167,9 +168,18 @@ async def _handle_vrm_file_upload(
         
         # Stream reads into writes without loading the entire file into memory.
         total_size = 0
+        opened_file = None
+        opened_holder: list = []
+
+        def _open_exclusive():
+            fh = open(target_file_path, 'xb')
+            opened_holder.append(fh)
+            return fh
+
         try:
-            # 'xb' creation is atomic and raises FileExistsError if the file exists.
-            with open(target_file_path, 'xb') as f:
+            try:
+                # 'xb' creation is atomic and raises FileExistsError if the file exists.
+                opened_file = await to_thread_through_cancellation(_open_exclusive)
                 while True:
                     chunk = await file.read(CHUNK_SIZE)
                     if not chunk:
@@ -177,7 +187,11 @@ async def _handle_vrm_file_upload(
                     total_size += len(chunk)
                     if total_size > MAX_FILE_SIZE:
                         raise ValueError("FILE_TOO_LARGE")
-                    f.write(chunk)
+                    await to_thread_through_cancellation(opened_file.write, chunk)
+            finally:
+                fh = opened_file if opened_file is not None else (opened_holder[0] if opened_holder else None)
+                if fh is not None:
+                    await to_thread_through_cancellation(fh.close)
         except FileExistsError:
             error_msg = f"{file_type_name} {filename} 已存在"
             if not subdir:  # Add this notice only for the main model.
@@ -189,7 +203,7 @@ async def _handle_vrm_file_upload(
         except ValueError as ve:
             if str(ve) == "FILE_TOO_LARGE":
                 try:
-                    target_file_path.unlink(missing_ok=True)
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
                 except Exception:
                     pass
                 logger.warning(f"文件过大: {filename} ({total_size / (1024*1024):.2f}MB > {MAX_FILE_SIZE / (1024*1024)}MB)")
@@ -197,17 +211,30 @@ async def _handle_vrm_file_upload(
                     "success": False,
                     "error": f"文件过大，最大允许 {MAX_FILE_SIZE // (1024*1024)}MB"
                 })
+            if opened_holder:
+                try:
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
+                except Exception:
+                    pass
             raise
         except Exception as e:
             logger.error(f"读取或写入上传文件失败: {e}")
-            try:
-                target_file_path.unlink(missing_ok=True)
-            except Exception:
-                pass
+            if opened_holder:
+                try:
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
+                except Exception:
+                    pass
             return JSONResponse(status_code=500, content={
                 "success": False,
                 "error": f"保存文件失败: {str(e)}"
             })
+        except BaseException:
+            if opened_holder:
+                try:
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
+                except Exception:
+                    pass
+            raise
         finally:
             try:
                 await file.close()
@@ -377,58 +404,55 @@ async def get_vrm_models():
                 for item in items:
                     installed_folder = item.get('installedFolder')
                     item_id = item.get('publishedFileId')
-                    if installed_folder and os.path.exists(installed_folder) and os.path.isdir(installed_folder) and item_id:
-                        # Check installation directory for .vrm files.
-                        for filename in os.listdir(installed_folder):
-                            if filename.lower().endswith('.vrm'):
-                                if not os.path.isfile(os.path.join(installed_folder, filename)):
-                                    continue  # dangling or looping link
-                                if not is_utf8_text(filename):
-                                    skipped += 1
+                    if not (installed_folder and item_id):
+                        continue
+                    item_root = _resolve_existing_dir(Path(installed_folder))
+                    if item_root is None:
+                        continue
+                    for directory in _iter_workshop_item_dirs(item_root):
+                        try:
+                            vrm_files = list(_iter_vrm_model_files(directory))
+                        except OSError:
+                            unchecked += 1
+                            continue
+                        for vrm_file in vrm_files:
+                            file_ok = _file_check(vrm_file)
+                            if not file_ok:
+                                if file_ok is None:
+                                    unchecked += 1
+                                continue
+                            try:
+                                resolved_file = vrm_file.resolve()
+                                if not resolved_file.is_relative_to(item_root):
                                     continue
-                                url = f"/workshop/{item_id}/{quote(filename, safe='')}"
-                                if url in seen_urls:
-                                    continue
-                                seen_urls.add(url)
-                                vrm_path = os.path.join(installed_folder, filename)
-                                models.append({
-                                    "name": Path(filename).stem,
-                                    "filename": filename,
-                                    "path": f"/workshop/{item_id}/{filename}",
-                                    "url": url,
-                                    "type": "vrm",
-                                    "size": os.path.getsize(vrm_path),
-                                    "location": "steam_workshop",
-                                    "source": "steam_workshop",
-                                    "item_id": str(item_id)
-                                })
-                        # Check subdirectories.
-                        for subdir in os.listdir(installed_folder):
-                            subdir_path = os.path.join(installed_folder, subdir)
-                            if os.path.isdir(subdir_path):
-                                for filename in os.listdir(subdir_path):
-                                    if filename.lower().endswith('.vrm'):
-                                        if not os.path.isfile(os.path.join(subdir_path, filename)):
-                                            continue  # dangling or looping link
-                                        if not (is_utf8_text(subdir) and is_utf8_text(filename)):
-                                            skipped += 1
-                                            continue
-                                        url = f"/workshop/{item_id}/{quote(subdir, safe='')}/{quote(filename, safe='')}"
-                                        if url in seen_urls:
-                                            continue
-                                        seen_urls.add(url)
-                                        vrm_path = os.path.join(subdir_path, filename)
-                                        models.append({
-                                            "name": Path(filename).stem,
-                                            "filename": filename,
-                                            "path": f"/workshop/{item_id}/{subdir}/{filename}",
-                                            "url": url,
-                                            "type": "vrm",
-                                            "size": os.path.getsize(vrm_path),
-                                            "location": "steam_workshop",
-                                            "source": "steam_workshop",
-                                            "item_id": str(item_id)
-                                        })
+                                rel_path = vrm_file.relative_to(item_root)
+                            except (OSError, RuntimeError, ValueError):
+                                continue
+                            rel_posix = rel_path.as_posix()
+                            if not is_utf8_text(rel_posix):
+                                skipped += 1
+                                continue
+                            encoded_rel = "/".join(quote(part, safe='') for part in rel_path.parts)
+                            url = f"/workshop/{item_id}/{encoded_rel}"
+                            if url in seen_urls:
+                                continue
+                            seen_urls.add(url)
+                            try:
+                                size = vrm_file.stat().st_size
+                            except OSError:
+                                unchecked += 1
+                                continue
+                            models.append({
+                                "name": vrm_file.stem,
+                                "filename": vrm_file.name,
+                                "path": f"/workshop/{item_id}/{rel_posix}",
+                                "url": url,
+                                "type": "vrm",
+                                "size": size,
+                                "location": "steam_workshop",
+                                "source": "steam_workshop",
+                                "item_id": str(item_id)
+                            })
         except Exception as e:
             logger.error(f"获取创意工坊VRM模型时出错: {e}")
 
@@ -812,9 +836,11 @@ def _get_model_path(model_name: str) -> tuple[Path | None, str]:
             return model_path, url_prefix
 
     # /models lists Workshop VRMs too, so the emotion manager can pick them (#3379).
+    workshop_roots = _workshop_roots()
     for item_dir in _iter_workshop_vrm_dirs():
+        allowed_root = _workshop_item_root_for_dir(item_dir, workshop_roots) or item_dir
         try:
-            model_path = _find_vrm_model_file(item_dir, model_name)
+            model_path = _find_vrm_model_file(item_dir, model_name, allowed_root=allowed_root)
         except (OSError, RuntimeError, ValueError):
             # An unreadable, looping or escaping entry must not hide models in later items.
             continue
@@ -861,12 +887,85 @@ def _workshop_roots() -> list[Path]:
     return roots
 
 
-def _iter_workshop_vrm_dirs():
-    """Yield installed Workshop item folders and their direct subfolders.
+def _resolve_existing_dir(path: Path, *, strict: bool = False) -> Path | None:
+    """Resolve a path to an existing directory.
 
-    Mirrors the depth /models scans. Each yielded folder is resolved and must
-    stay inside its parent (item inside root, subfolder inside item), so a
-    symlinked folder cannot widen the boundary _find_vrm_model_file checks.
+    With ``strict=False`` (default), returns ``None`` on symlink loops or OSError.
+    With ``strict=True``, returns ``None`` only when ``path`` is confirmed absent
+    or not a directory; unreadable/looping directories propagate so cleanup keeps
+    potentially shared configs.
+    """
+    try:
+        resolved = path.resolve()
+        if resolved.is_dir():
+            return resolved
+        return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, RuntimeError):
+        if strict:
+            raise
+        return None
+
+
+def _workshop_item_root_for_dir(directory: Path, roots: list[Path]) -> Path | None:
+    """Return the resolved numeric Workshop item root enclosing ``directory``, if any."""
+    try:
+        resolved_dir = directory.resolve()
+    except (OSError, RuntimeError):
+        return None
+    for root in roots:
+        try:
+            rel = resolved_dir.relative_to(root)
+        except ValueError:
+            continue
+        if rel.parts and rel.parts[0].isascii() and rel.parts[0].isdigit():
+            item_root = _resolved_child_dir(root / rel.parts[0], root)
+            if item_root is not None and resolved_dir.is_relative_to(item_root):
+                return item_root
+    return None
+
+
+def _iter_workshop_item_dirs(item_root: Path, *, strict: bool = False):
+    """Yield a resolved Workshop item folder and its real nested subdirectories.
+
+    Symlinked subdirectories and targets resolving outside ``item_root`` are skipped
+    so recursive listing, emotion lookup, and cleanup stay bounded to the item folder.
+    With ``strict=True``, directory read/permission errors propagate instead of being
+    skipped so shared-config cleanup does not produce false negatives.
+    """
+    visited: set[Path] = {item_root}
+    pending = [item_root]
+    while pending:
+        current = pending.pop(0)
+        yield current
+        try:
+            children = sorted(current.iterdir())
+        except OSError:
+            if strict:
+                raise
+            continue
+        for child in children:
+            try:
+                if child.is_symlink():
+                    continue
+            except OSError:
+                if strict:
+                    raise
+                continue
+            resolved_child = _resolved_child_dir(child, item_root, strict=strict)
+            if resolved_child is not None and resolved_child not in visited:
+                visited.add(resolved_child)
+                pending.append(resolved_child)
+
+
+def _iter_workshop_vrm_dirs():
+    """Yield installed Workshop item folders and all their nested subfolders.
+
+    Mirrors the recursive scan used by Steam install validation and /models.
+    Each yielded folder is resolved and must stay inside its parent (item inside
+    root, nested subfolders inside item), so a symlinked folder cannot widen the
+    boundary _find_vrm_model_file checks.
     """
     for root in _workshop_roots():
         try:
@@ -878,35 +977,38 @@ def _iter_workshop_vrm_dirs():
             item_dir = _resolved_child_dir(item_dir, root)
             if item_dir is None:
                 continue
-            yield item_dir
-            try:
-                children = sorted(item_dir.iterdir())
-            except OSError:
-                continue
-            for child in children:
-                child = _resolved_child_dir(child, item_dir)
-                if child is not None:
-                    yield child
+            yield from _iter_workshop_item_dirs(item_dir)
 
 
-def _resolved_child_dir(path: Path, parent: Path) -> Path | None:
+def _resolved_child_dir(path: Path, parent: Path, *, strict: bool = False) -> Path | None:
     """Resolved directory path, or None if it is not a directory under ``parent``."""
     try:
         resolved = path.resolve()
         if resolved != parent and resolved.is_relative_to(parent) and resolved.is_dir():
             return resolved
+        return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     except (OSError, RuntimeError):  # Python 3.11 raises RuntimeError on symlink loops
-        pass
-    return None
+        if strict:
+            raise
+        return None
 
 
-def _find_vrm_model_file(vrm_dir: Path, model_name: str, *, keep_links: bool = False) -> Path | None:
+def _find_vrm_model_file(
+    vrm_dir: Path,
+    model_name: str,
+    *,
+    keep_links: bool = False,
+    allowed_root: Path | None = None,
+) -> Path | None:
     """Resolved model file, or with ``keep_links`` the matching link itself.
 
     Deletion passes ``keep_links``: ``Path.unlink`` on the link does not follow
     it, so deleting never removes the file it points to (which may be another
     listed model, or one reached through an unsearchable ``locked/..``).
     """
+    boundary = (allowed_root or vrm_dir).resolve()
     canonical_path = vrm_dir / f"{model_name}.vrm"
     def candidates():
         yield canonical_path
@@ -918,7 +1020,7 @@ def _find_vrm_model_file(vrm_dir: Path, model_name: str, *, keep_links: bool = F
         except (OSError, RuntimeError):
             # A looping link (RuntimeError on 3.11) must not hide a valid case variant.
             continue
-        if not resolved.is_relative_to(vrm_dir.resolve()):
+        if not resolved.is_relative_to(boundary):
             logger.warning(f"路径穿越尝试被阻止: {model_name!r}")
             raise ValueError("路径越界")
         # Type cannot be checked: try the next candidate instead of failing the lookup.
@@ -990,10 +1092,9 @@ async def _cleanup_vrm_model_configs(model_name: str):
             installed_folder = item.get('installedFolder')
             if not installed_folder or not item.get('publishedFileId'):
                 continue
-            folder = Path(installed_folder)
-            if folder.is_dir():
-                directories.append(folder)
-                directories.extend(child for child in folder.iterdir() if child.is_dir())
+            folder = _resolve_existing_dir(Path(installed_folder), strict=True)
+            if folder is not None:
+                directories.extend(_iter_workshop_item_dirs(folder, strict=True))
 
         targets = []
         if has_emotion:
@@ -1051,12 +1152,15 @@ async def _delete_managed_vrm(config_mgr, target, *, missing=False):
             logger.warning("Steam ownership unknown; preserving shared VRM mappings")
             return True  # Best-effort config cleanup, as in the original route.
         directories = [config_mgr.project_root / 'static' / 'vrm', config_mgr.vrm_dir]
-        for item in workshop.get('items', []):
-            if item.get('installedFolder') and item.get('publishedFileId'):
-                folder = Path(item['installedFolder'])
-                if folder.is_dir():
-                    directories.append(folder)
-                    directories.extend(child for child in folder.iterdir() if child.is_dir())
+        try:
+            for item in workshop.get('items', []):
+                if item.get('installedFolder') and item.get('publishedFileId'):
+                    folder = _resolve_existing_dir(Path(item['installedFolder']), strict=True)
+                    if folder is not None:
+                        directories.extend(_iter_workshop_item_dirs(folder, strict=True))
+        except (OSError, RuntimeError):
+            logger.warning("Workshop directory unreadable during VRM delete; preserving shared mappings")
+            return False
         complete = True
         for config_path, suffix in current:
             try:

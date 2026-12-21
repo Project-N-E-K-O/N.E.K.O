@@ -1,6 +1,7 @@
 // Coupled by test_voice_readiness_control.py to actual Core + ASGI handlers.
 // Only the microphone, DOM, and IPC transport are controlled here; both product
 // frontend controllers receive the real backend results over this JSON pipe.
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -76,7 +77,9 @@ function environment() {
     root.window = root;
     const context = vm.createContext(root);
     function load(relative) {
-        vm.runInContext(fs.readFileSync(path.join(__dirname, '../..', relative), 'utf8'), context, { filename: relative });
+        const source = relative === 'static/app/app-voice-readiness.js'
+            ? flatDomainScript(relative) : fs.readFileSync(path.join(__dirname, '../..', relative), 'utf8');
+        vm.runInContext(source, context, { filename: relative });
     }
     load('static/js/microphone-input.js');
     return { root, elements, load };

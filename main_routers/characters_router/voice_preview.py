@@ -30,7 +30,7 @@ import wave
 import inspect
 from fastapi import Request
 from fastapi.responses import JSONResponse
-import httpx
+import httpx2 as httpx
 import websockets
 from config.prompts.prompts_sys import _loc
 from config.prompts.prompts_voice import VOICE_PREVIEW_TEXTS
@@ -40,6 +40,7 @@ from ..shared_state import (
 from utils.tts.providers.elevenlabs import (
     ELEVENLABS_TTS_VOICE_PREFIX,
 )
+from utils.free_route import is_free_mainland_route, is_free_overseas_route
 from utils.config_manager import (
     get_reserved,
 )
@@ -198,16 +199,20 @@ async def _synthesize_step_voice_preview(
     """Generate a preview WAV using the StepFun/free TTS WebSocket."""
     import websockets
 
-    from main_logic.tts_client import _adjust_free_tts_url, _build_step_tts_create_data
+    from main_logic.tts_client import (
+        _STEP_REALTIME_TTS_URL,
+        _adjust_free_tts_url,
+        _build_step_tts_create_data,
+    )
 
     tts_url = (
         _adjust_free_tts_url("wss://www.lanlan.tech/tts")
         if free_mode
-        else "wss://api.stepfun.com/v1/realtime/audio?model=step-tts-2"
+        else _STEP_REALTIME_TTS_URL
     )
     headers = {"Authorization": f"Bearer {audio_api_key or ''}"}
-    lang_hint = "ja" if preview_language == "ja" else None
-    is_lanlan_app = "lanlan.app" in tts_url
+    lang_hint = "ja" if (free_mode and preview_language == "ja") else None
+    is_lanlan_app = is_free_overseas_route(free_mode, tts_url)
     session_id = ""
     pcm_chunks: list[bytes] = []
     wav_meta: tuple[int, int, int] | None = None
@@ -229,7 +234,13 @@ async def _synthesize_step_voice_preview(
             if not session_id:
                 raise RuntimeError("TTS 连接未返回 session_id")
 
-            create_data = _build_step_tts_create_data(session_id, voice_id, lang_hint, is_lanlan_app)
+            create_data = _build_step_tts_create_data(
+                session_id,
+                voice_id,
+                lang_hint,
+                is_lanlan_app,
+                is_free=free_mode,
+            )
 
             await ws.send(json.dumps({"type": "tts.create", "data": create_data}))
             await ws.send(json.dumps({
@@ -471,12 +482,10 @@ async def get_voices():
             }
         result["native_voices"] = native_catalog
 
-    # Free preset voices work only with core=free, independent of assist; core_url must still target
-    # lanlan.tech free. should_block_free_voice_for_route handles overseas lanlan.app fallback.
+    # Free preset voices work only with core=free, independent of assist, and only on the
+    # mainland free route. should_block_free_voice_for_route handles the overseas fallback.
     # core_config is already available; read CORE_API_TYPE directly, equivalent to is_free_voice(), avoiding another read.
-    # Normalize CORE_URL with or '': .get(k,'') still returns None for present null values,
-    # and `in None` would raise TypeError and return /voices 500.
-    if core_config.get('CORE_API_TYPE') == 'free' and 'lanlan.tech' in (core_config.get('CORE_URL') or ''):
+    if is_free_mainland_route(core_config.get('CORE_API_TYPE') == 'free', core_config.get('CORE_URL')):
         from utils.api_config_loader import get_free_voices
         free_voices = get_free_voices()
         if free_voices:
@@ -577,10 +586,11 @@ async def get_voice_preview(
             runtime_key = (cosyvoice_runtime.get('api_key') or '').strip()
             if runtime_key:
                 audio_api_key = runtime_key
-            elif provider == 'cosyvoice_intl':
-                # Missing international keys must not reuse domestic keys from tts_custom/AUDIO_API_KEY
-                # against international DashScope endpoints: guaranteed 401 obscures the actual missing-key issue.
-                # Explicitly report missing keys, matching minimax/native Step/Gemini branches.
+            else:
+                # Missing CosyVoice keys (domestic or international) must not reuse foreign keys
+                # from tts_custom/AUDIO_API_KEY against DashScope endpoints: guaranteed 401 obscures
+                # the actual missing-key issue. Explicitly report missing keys, matching minimax/
+                # native Step/Gemini branches.
                 return JSONResponse({
                     'success': False,
                     'error': 'TTS_AUDIO_API_KEY_MISSING',

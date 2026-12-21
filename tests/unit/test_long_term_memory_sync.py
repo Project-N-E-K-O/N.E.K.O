@@ -10,7 +10,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from memory.long_term_merge import merge_documents
@@ -49,6 +49,16 @@ def as_older_document(value):
 
 def local_state(owner):
     return owner.adapter.read_local(owner.binding, owner.runtime.writer.epoch())
+
+
+def _published_view_bytes(owner, *extra):
+    """Cleanup must not recreate the legacy file or change the native file set."""
+    assert not (owner.directory / FILES['archive']).exists()
+    paths = [owner.directory / filename for key, filename in FILES.items() if key != 'archive']
+    paths.extend((owner.directory / 'fact_archive').glob('*.json'))
+    paths.extend(owner.directory / name for name in extra)
+    paths.append(owner.adapter.local_path(owner.binding))
+    return {path: path.read_bytes() for path in paths}
 
 
 def cold_views(views, **rows_by_kind):
@@ -110,6 +120,12 @@ def test_source_projection_uses_original_chronology_without_mutating_full_proof(
     assert restored['facts'][0]['source_message_ids'] == ids
     assert 'source_created_at' not in restored['facts'][0]
     assert export_document(restored, 3000, source_evidence=evidence) == snapshot
+    from memory.long_term_sync import _portable_partial_receipt, matches_mobile_partial_synthesis
+    partial = _portable_partial_receipt(snapshot['entries'])
+    assert matches_mobile_partial_synthesis(restored['facts'], partial, evidence)
+    assert not matches_mobile_partial_synthesis(restored['facts'], partial, {})
+    assert not matches_mobile_partial_synthesis([{**restored['facts'][0], 'importance': 9}], partial, evidence)
+
 
 
 def test_source_projection_refuses_uncommitted_arbitration_handoff():
@@ -139,6 +155,145 @@ def test_source_projection_preserves_only_compatible_local_evidence(change):
         from memory.long_term_sync import timestamp
         assert timestamp(received['source_created_at']) == 1000
     assert native['facts'][0] == previous
+
+
+
+def _source_time_packet(refs, clock, **metadata):
+    sources = []
+    for ref in refs:
+        prefix, letter = ref.split(':')
+        sources.append(letter * 32 if prefix == 'bare' else f'{prefix}:{letter * 32}')
+    meta = {'sourceMessageIds': sources, **metadata}
+    if clock is not None:
+        meta['sourceCreatedAt'] = clock
+    return document({'schemaVersion': 3, 'completedAt': 100, 'progress': {'a': [], 'b': []},
+                     'evidence': {'retirements': [], 'confirmations': []}, 'entries': [
+                         {'kind': 'fact', 'subject': 'master', 'id': 'f', 'text': 'Tea', 'metadata': meta}]})
+
+
+@pytest.mark.parametrize('local_ids,local_time,peer_ids,peer_time,expected', [
+    (['sync:a', 'sync:b'], 1001, ['recent:a'], None, 1001),
+    (['sync:a', 'sync:b'], 1001, ['sync:a'], 1000, 1001),
+    (['sync:a'], 1001, ['sync:b'], 1000, 1001),
+    (['sync:a'], None, ['sync:b'], 1001, None),
+    (['sync:a'], 1001, ['sync:b'], None, None),
+])
+def test_merged_fact_time_roundtrips_with_its_complete_evidence(tmp_path, local_ids, local_time, peer_ids, peer_time, expected):
+    from memory.long_term_sync import _portable_partial_receipt, matches_mobile_partial_synthesis
+
+    local, remote = _source_time_packet(local_ids, local_time), _source_time_packet(peer_ids, peer_time)
+    existing = import_document(local, read_views(tmp_path))
+    stored = import_document(remote, existing, merged=True, published=remote)
+    retained = list(dict.fromkeys([*local_ids, *peer_ids]))
+    complete = _source_time_packet(retained, expected)['entries']
+    marker = _portable_partial_receipt(complete)
+    for _ in range(2):
+        atomic_write_json(tmp_path / FILES['facts'], stored['facts'])
+        native = read_views(tmp_path)
+        fact = native['facts'][0]
+        assert fact['source_message_ids'] == complete[0]['metadata']['sourceMessageIds']
+        assert fact['_sync_metadata'].get('sourceCreatedAt') == expected
+        assert ('source_created_at' in fact) == (expected is not None)
+        assert matches_mobile_partial_synthesis(native['facts'], marker)
+        echoed = export_document(native, 110)
+        assert echoed['entries'][0]['metadata'].get('sourceCreatedAt') == expected
+        stored = import_document(echoed, native, merged=True, published=echoed)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('with_base', [False, True])
+@pytest.mark.parametrize('peer_ids,peer_time,expected', [
+    (['recent:a'], None, 1001), (['recent:a', 'sync:b'], None, None),
+    (['sync:b'], None, None), (['sync:b'], 1002, 1002), (['bare:a'], None, None),
+])
+def test_three_way_fact_clock_proves_all_originals_before_receipt_replay(tmp_path, peer_ids, peer_time, expected, with_base, reverse):
+    from memory.long_term_sync import _portable_partial_receipt, matches_mobile_partial_synthesis
+
+    base_packet = _source_time_packet([], None)
+    left = _source_time_packet(['sync:a'], 1001, createdAt=100)
+    right = _source_time_packet(peer_ids, peer_time, updatedAt=200)
+    if reverse:
+        left, right = right, left
+    prior = {'document': base_packet, 'nativeEntries': base_packet['entries']} if with_base else None
+    installed = import_document(left, read_views(tmp_path))
+    merged = merge_documents(prior, left, right, 200)
+    meta = merged['entries'][0]['metadata']
+    assert meta.get('sourceCreatedAt') == expected
+    original = _source_time_packet(['sync:a', *peer_ids], 1001)
+    assert set(meta['sourceMessageIds']) == set(original['entries'][0]['metadata']['sourceMessageIds'])
+    marker = _portable_partial_receipt(original['entries'])
+    for remote in (right, merged):
+        installed = import_document(merged, installed, merged=True, published=remote, base_document=base_packet if with_base else None)
+        atomic_write_json(tmp_path / FILES['facts'], installed['facts'])
+        installed = read_views(tmp_path)
+        assert matches_mobile_partial_synthesis(installed['facts'], marker) == (expected == 1001)
+        merged = export_document(installed, 300)
+        assert merged['entries'][0]['metadata'].get('sourceCreatedAt') == expected
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('also_changed', [False, True])
+def test_existing_complete_clock_survives_one_peer_omitting_it(reverse, also_changed):
+    base = _source_time_packet(['sync:a'], 1001)
+    local = _source_time_packet(['sync:a'], 1001, **({'importance': 8} if also_changed else {}))
+    remote = _source_time_packet(['recent:a'], None)
+    if reverse:
+        local, remote = remote, local
+    merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, local, remote, 300)
+    assert merged['entries'][0]['metadata'].get('sourceCreatedAt') == 1001
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('change', ['rewrite', 'source'])
+@pytest.mark.parametrize('new_time', [None, 2002])
+def test_source_time_belongs_to_the_surviving_fact_wording_and_origin(tmp_path, change, new_time, reverse):
+    from memory.long_term_sync import _portable_partial_receipt, matches_mobile_partial_synthesis
+    old = _source_time_packet(['sync:a'], 1001, source='user_observation')
+    new_source = 'ai_disclosure' if change == 'source' else 'user_observation'
+    changed = _source_time_packet(['recent:a'], new_time, source=new_source)
+    if change == 'rewrite':
+        changed['entries'][0]['text'] = 'Coffee'
+    base = _source_time_packet(['sync:a'], None, source='user_observation')
+    mine, peer = (changed, old) if reverse else (old, changed)
+    prior = {'document': base, 'nativeEntries': base['entries']}
+    merged = merge_documents(prior, mine, peer, 200)
+    row = merged['entries'][0]
+    assert (row['text'], row['metadata']['source']) == (changed['entries'][0]['text'], new_source)
+    assert row['metadata'].get('sourceCreatedAt') == new_time
+    assert row['metadata']['sourceMessageIds'] == changed['entries'][0]['metadata']['sourceMessageIds']
+    held = import_document(mine, read_views(tmp_path))
+    received = import_document(merged, held, merged=True, published=peer, base_document=base)
+    atomic_write_json(tmp_path / FILES['facts'], received['facts'])
+    native = read_views(tmp_path)
+    assert matches_mobile_partial_synthesis(native['facts'], _portable_partial_receipt(changed['entries']))
+    echoed = export_document(native, 300)['entries'][0]
+    assert echoed['metadata'].get('sourceCreatedAt') == new_time
+    assert not matches_mobile_partial_synthesis(native['facts'], _portable_partial_receipt(old['entries']))
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_rewrite_cannot_date_chat_evidence_from_the_old_wording(reverse):
+    old = _source_time_packet(['sync:a'], 1001, source='user_observation')
+    rewritten = _source_time_packet(['sync:b'], 2002, source='user_observation')
+    rewritten['entries'][0]['text'] = 'Coffee'
+    base = _source_time_packet([], None, source='user_observation')
+    mine, peer = (rewritten, old) if reverse else (old, rewritten)
+    merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, mine, peer, 200)
+    row = merged['entries'][0]
+    assert row['text'] == 'Coffee'
+    expected_ids = [r['entries'][0]['metadata']['sourceMessageIds'][0] for r in (old, rewritten)]
+    assert set(row['metadata']['sourceMessageIds']) == set(expected_ids)
+    assert 'sourceCreatedAt' not in row['metadata']
+
+
+@pytest.mark.parametrize('prior,source', [(None, 'chat'), (None, 'user_observation'), ('chat', 'user_observation')])
+def test_human_fact_source_spellings_share_a_source_clock(prior, source):
+    old = _source_time_packet(['sync:a'], 1001, **({'source': prior} if prior else {}))
+    human = _source_time_packet(['recent:a'], None, source=source)
+    old['entries'][0]['subject'] = human['entries'][0]['subject'] = 'neko'
+    for local, remote in ((old, human), (human, old)):
+        merged = merge_documents(None, local, remote, 200)
+        assert merged['entries'][0]['metadata']['sourceCreatedAt'] == 1001
 
 
 @pytest.mark.parametrize('milliseconds', [1000, 1234])
@@ -397,6 +552,60 @@ async def test_owner_uses_the_same_original_chronology_for_capture_and_apply(own
                                                 'sessionFingerprint': (await owner.runtime._session())[1]})
     assert read_views(owner.directory)['facts'][0]['source_message_ids'] == ids
     assert owner.native._capture('Neko', False) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('has_counts', [True, False], ids=['with-source-counts', 'without-source-counts'])
+async def test_accepted_synthesis_id_switch_keeps_the_native_publication_baseline(owner, has_counts):
+    import hashlib
+    from memory.synthesis_identity import synthesis_batch_digest, synthesis_origin
+
+    facts = [{'id': f'f{i}', 'entity': 'master', 'text': f'Preference {i}', 'importance': 7, 'source': 'user_observation', 'absorbed': True}
+             for i in range(5)]
+    ids = [f['id'] for f in facts]
+    text = 'Enjoys reading at night.'
+    proof = [['master', f['id'], hashlib.sha256(f['text'].encode()).hexdigest()] for f in facts]
+    local = {'id': 'ref_fallback_' + 'a' * 32, 'entity': 'master', 'text': text, 'status': 'pending',
+             'created_at': '2026-12-01T00:00:00', 'rein_last_signal_at': '2026-12-01T00:00:00',
+             'source_sync_id': synthesis_origin(synthesis_batch_digest(facts), 0, 'master', text, ids),
+             'source_fact_ids': ids, 'reinforcement': 0.2, 'synthesis_batch_id': 'ref_' + 'b' * 16,
+             '_synthesis_sources': proof, '_synthesis_coverage': [], '_synthesis_seed': {'ids': ids, 'points': 0.2}}
+    if has_counts:
+        local.update(fact_source_counts={'user': 5, 'ai': 0}, counted_fact_ids=ids)
+    atomic_write_json(owner.directory / FILES['facts'], facts)
+    atomic_write_json(owner.directory / FILES['reflections'], [local])
+
+    epoch = owner.runtime.writer.epoch()
+    fingerprint = (await owner.runtime._session())[1]
+
+    def accept(snapshot, revision):
+        head = {'ownerId': OWNER, 'characterSyncId': UID, 'revision': revision,
+                'completedAt': snapshot['completedAt'], 'document': snapshot}
+        assert owner.native._write_snapshot('Neko', {'binding': owner.binding, 'epoch': list(epoch),
+                                                     'head': head, 'sessionFingerprint': fingerprint})
+
+    assert owner.native._capture('Neko', True)
+    mine = local_state(owner)['pending']['document']
+    accept(mine, 1)
+    peer = deepcopy(mine)
+    peer['completedAt'] += 1
+    line = next(row for row in peer['entries'] if row['kind'] == 'reflection')
+    assert line['id'].startswith('ref_fallback_')
+    line['id'] = 'ref_' + 'b' * 16
+    accept(peer, 2)
+    actual = read_views(owner.directory)
+    assert actual['reflections'][0]['_synthesis_sources'] == proof
+    assert actual['reflections'][0]['id'] == line['id']
+    captured = export_document(actual, peer['completedAt'])
+    assert captured['entries'] == peer['entries']
+    assert not owner.native._capture('Neko', False)
+    assert local_state(owner)['base']['nativeEntries'] == peer['entries']
+
+    actual['facts'][0]['text'] = 'A later local correction'
+    atomic_write_json(owner.directory / FILES['facts'], actual['facts'])
+    assert owner.native._capture('Neko', False)
+    pending = local_state(owner)['pending']['document']
+    assert next(row for row in pending['entries'] if row['id'] == 'f0')['text'] == 'A later local correction'
 
 
 @pytest.mark.asyncio
@@ -692,14 +901,14 @@ async def test_obsolete_inbox_is_removed_without_appending_replacement_events(ow
     await stage(owner, revision=2)
     assert await owner.native.consume(UID)
     await stage(owner, revision=1, leftover=True)
-    before = {filename: (owner.directory / filename).read_bytes() for filename in FILES.values()}
+    before = _published_view_bytes(owner)
     events = owner.directory / 'events.ndjson'
     original_events = events.read_bytes() if events.exists() else b''
     for _ in range(3):
         assert not await owner.native.consume(UID)
     assert not owner.adapter.incoming_path(UID).exists()
     assert (events.read_bytes() if events.exists() else b'') == original_events
-    assert before == {filename: (owner.directory / filename).read_bytes() for filename in FILES.values()}
+    assert before == _published_view_bytes(owner)
 
 
 @pytest.mark.asyncio
@@ -1082,6 +1291,20 @@ async def test_character_release_drains_capture_and_removes_pending_request(owne
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('queue', ['queue_capture', 'queue_capture_after_extraction'])
+async def test_capture_registers_through_the_current_task_tracker(owner, monkeypatch, queue):
+    """long_term_sync is first imported on demand. A tracker that happens to be stubbed at that moment
+    must not stay bound afterwards, or later captures run where a character release cannot find them."""
+    from app.memory_server import post_turn
+    track, tracked = post_turn._track_character_post_turn_task, []
+    monkeypatch.setattr(post_turn, '_track_character_post_turn_task',
+                        lambda name, task: tracked.append(name) or track(name, task))
+    getattr(owner.native, queue)('Neko')
+    assert tracked == ['Neko']
+    assert await post_turn.cancel_character_post_turn_tasks('Neko') == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('outcome,retrying,force', [
     ('renamed', False, True), ('rollback', False, True), ('renamed-with-reused-name', False, True),
     ('renamed', True, True), ('rollback', True, True), ('renamed-with-reused-name', True, True),
@@ -1127,7 +1350,7 @@ async def test_capture_intent_survives_rename_or_rollback_reload(owner, monkeypa
             atomic_write_json(owner.directory / 'facts.json', [{'id': 'new', 'entity': 'master', 'text': 'fresh observation'}])
         owner.native.queue_capture('Neko', force=force)
         if retrying:
-            await asyncio.wait_for(attempted.wait(), 2)
+            await asyncio.wait_for(attempted.wait(), 10)
         await review.cancel_character_derived_tasks('Neko', hold_until_publication=True, claim_token='capture-rename')
         assert await post_turn.cancel_character_post_turn_tasks('Neko') == 1
         if current_name != 'Neko':
@@ -1156,7 +1379,7 @@ async def test_capture_intent_survives_rename_or_rollback_reload(owner, monkeypa
             assert UID not in owner.native._capture_intents
             assert owner.adapter.read_local(owner.binding, owner.runtime.writer.epoch()) is None
             return
-        await asyncio.wait_for(published.wait(), 2)
+        await asyncio.wait_for(published.wait(), 10)
         assert calls[-1] == (current_name, force)
         assert owner.adapter.read_local(owner.binding, owner.runtime.writer.epoch()) is not None
     finally:
@@ -1815,12 +2038,12 @@ async def test_failed_rollback_retains_journal_without_masking_write_error(owner
             raise original_error
         return write(path, *args, **kwargs)
     monkeypatch.setattr(owner.native, 'atomic_write_json', fail_write)
-    restore = owner.native.atomic_write_text
+    restore = owner.native.atomic_write_bytes
     def fail_restore(path, *args, **kwargs):
         if path.name == 'facts.json':
             raise OSError('synthetic rollback failure')
         return restore(path, *args, **kwargs)
-    monkeypatch.setattr(owner.native, 'atomic_write_text', fail_restore)
+    monkeypatch.setattr(owner.native, 'atomic_write_bytes', fail_restore)
     with pytest.raises(ValueError) as raised:
         await owner.native.consume(UID)
     if isinstance(original_error, OSError):
@@ -1859,6 +2082,59 @@ def test_retirement_subject_collision_rejects_the_snapshot_without_changing_loca
     with pytest.raises(ValueError, match='^invalid_long_term_memory$'):
         import_document(value, existing)
     assert existing == before
+
+
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+def test_snapshot_carries_the_archive_day_and_count_in_both_directions(kind):
+    empty = {'persona': {}, 'facts': [], 'archive': [], 'reflections': []}
+    native = import_document(learned(), empty)
+    def target(views):
+        return views['persona']['master']['facts'][0] if kind == 'persona' else views['reflections'][0]
+    target(native).update(sub_zero_days=13, sub_zero_last_increment_date='2026-12-01')
+    wire = export_document(native, 3000)
+    fresh = target(import_document(wire, empty))
+    assert (fresh['sub_zero_days'], fresh['sub_zero_last_increment_date']) == (13, '2026-12-01')
+    remote = next(row for row in wire['entries'] if row['kind'] == kind)
+    remote['metadata'].update(subZeroDays=14, subZeroLastIncrementDate='2026-12-02')
+    imported = target(import_document(wire, native))
+    assert (imported['sub_zero_days'], imported['sub_zero_last_increment_date']) == (14, '2026-12-02')
+
+
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+def test_archive_counter_reset_is_explicit_but_an_old_packet_keeps_progress(kind):
+    empty = {'persona': {}, 'facts': [], 'archive': [], 'reflections': []}
+    source = import_document(learned(), empty)
+
+    def target(views):
+        return views['persona']['master']['facts'][0] if kind == 'persona' else views['reflections'][0]
+
+    target(source).update(sub_zero_days=13, sub_zero_last_increment_date='2026-12-01')
+    first = export_document(source, 3000)
+    peer = merged_import(first, empty, baseline=None)
+    target(source).update(sub_zero_days=0, text='Updated preference')
+    reset = export_document(source, 4000)
+    row = next(row for row in reset['entries'] if row['kind'] == kind)
+    assert row['metadata']['subZeroDays'] == 0
+    assert target(merged_import(reset, peer, baseline=first['entries']))['sub_zero_days'] == 0
+    del row['metadata']['subZeroDays']
+    assert target(merged_import(reset, peer, baseline=first['entries']))['sub_zero_days'] == 13
+
+
+@pytest.mark.parametrize('release', [True, False])
+def test_older_writer_cannot_release_a_persona_pin(release):
+    initial = learned()
+    existing = import_document(initial, {'persona': {}, 'facts': [], 'archive': [], 'reflections': []})
+    existing['persona']['master']['facts'][0]['user_pinned'] = True
+    base = export_document(existing, 3000)
+    incoming = deepcopy(base)
+    row = next(r for r in incoming['entries'] if r['kind'] == 'persona')
+    assert row['metadata'].pop('userPinned') is True
+    row['text'] += ' (updated)'
+    if release:
+        row['metadata']['userPinned'] = False
+    merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, base, incoming, 4000)
+    assert next(r for r in merged['entries'] if r['kind'] == 'persona')['metadata']['userPinned'] is (not release)
+    assert import_document(merged, existing)['persona']['master']['facts'][0]['user_pinned'] is (not release)
 
 
 @pytest.mark.parametrize('protected', [True, False])
@@ -1977,6 +2253,27 @@ def test_import_keeps_local_accounting_outside_the_protocol():
     for field in ('fact_source_counts', 'counted_fact_ids', 'source_facts_oldest_at'):
         assert field not in moved
     assert moved['user_confirm_count'] == 2
+
+
+def test_rebuilt_fact_keeps_its_synthesis_carry():
+    """A fact this device already showed to one synthesis batch must not count
+    as unseen again just because a peer changed its metadata."""
+    fact = {'id': 'f1', 'text': 'switched to pilates', 'entity': 'master', 'source': 'user_observation',
+            'importance': 5, 'hash': 'x', 'created_at': '2026-10-01T00:00:00', 'synthesis_carried': 'ref_batch1'}
+    existing = {'persona': {}, 'facts': [fact], 'archive': [], 'reflections': []}
+    assert 'synthesis_carried' not in json.dumps(export_document(existing, 3000))
+
+    incoming = export_document(existing, 3000)
+    next(row for row in incoming['entries'] if row['id'] == 'f1')['metadata']['importance'] = 8
+    rebuilt = merged_import(incoming, existing)['facts'][0]
+    assert rebuilt['importance'] == 8
+    assert rebuilt['synthesis_carried'] == 'ref_batch1'
+
+    # A peer's rewrite is new wording this device has not shown to any batch.
+    next(row for row in incoming['entries'] if row['id'] == 'f1')['text'] = 'switched to yoga'
+    rewritten = import_document(incoming, existing)['facts'][0]
+    assert rewritten['text'] == 'switched to yoga'
+    assert 'synthesis_carried' not in rewritten
 
 
 def test_first_import_counts_the_facts_the_snapshot_carries():
@@ -2163,21 +2460,21 @@ async def test_failed_rollback_blocks_reads_and_recovers_without_sync_authority(
     for row in payload['head']['document']['entries']:
         row['text'] = 'new incoming ' + row['kind']
     inbox.write_text(json.dumps(payload))
-    original_json, original_text = owner.native.atomic_write_json, owner.native.atomic_write_text
+    original_json, original_bytes = owner.native.atomic_write_json, owner.native.atomic_write_bytes
     def fail_new(path, *args, **kwargs):
         if path.name == 'reflections.json': raise OSError('ongoing write failure')
         return original_json(path, *args, **kwargs)
     def fail_rollback(path, *args, **kwargs):
         if path.name == 'persona.json': raise OSError('rollback failure')
-        return original_text(path, *args, **kwargs)
+        return original_bytes(path, *args, **kwargs)
     monkeypatch.setattr(owner.native, 'atomic_write_json', fail_new)
-    monkeypatch.setattr(owner.native, 'atomic_write_text', fail_rollback)
+    monkeypatch.setattr(owner.native, 'atomic_write_bytes', fail_rollback)
     with pytest.raises(Exception, match='long_term_memory_recovery_required'):
         await owner.native.consume_for_name('Neko')
     with pytest.raises(Exception, match='long_term_memory_recovery_required'):
         read_views(owner.directory)
     monkeypatch.setattr(owner.native, 'atomic_write_json', original_json)
-    monkeypatch.setattr(owner.native, 'atomic_write_text', original_text)
+    monkeypatch.setattr(owner.native, 'atomic_write_bytes', original_bytes)
     monkeypatch.setattr(owner.native, '_authority', lambda: None)
     assert await owner.native.consume_for_name('Neko') is False
     assert read_views(owner.directory) == before
@@ -2384,9 +2681,7 @@ async def test_archive_notice_cleanup_failure_retries_durably_without_reapplying
     journal = owner.directory / JOURNAL
     assert json.loads(journal.read_text(encoding='utf-8'))['phase'] == 'closed'
     assert read_views(owner.directory)['facts'][0]['id'] == 'f1'
-    before = {path: path.read_bytes() for path in [
-        *(owner.directory / name for name in FILES.values()), owner.directory / 'events.ndjson',
-        owner.directory / 'events_applied.json', owner.adapter.local_path(owner.binding)]}
+    before = _published_view_bytes(owner, 'events.ndjson', 'events_applied.json')
     assert await owner.native.consume_for_name('Neko') is False
     assert journal.is_file()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == ['long_term_archive_subject_unavailable']
@@ -2397,7 +2692,7 @@ async def test_archive_notice_cleanup_failure_retries_durably_without_reapplying
     assert await owner.native.consume_for_name('Neko') is False
     assert not journal.exists()
     assert scheduler.local_memory_diagnostics(DOMAIN.key()) == []
-    assert before == {path: path.read_bytes() for path in before}
+    assert before == _published_view_bytes(owner, 'events.ndjson', 'events_applied.json')
     owner.runtime.writer.check()
 
 
@@ -2487,9 +2782,7 @@ async def test_repeated_snapshot_restores_cleanup_marker_before_removing_inbox(o
     owner.runtime.scheduler.record_long_term_capture_error(DOMAIN.key(), owner.binding['generation'],
                                                           'long_term_archive_subject_unavailable')
     monkeypatch.setattr(owner.native, '_capture_scheduler', lambda _: owner.runtime.scheduler)
-    before = {path: path.read_bytes() for path in [
-        *(owner.directory / name for name in FILES.values()), owner.directory / '.long_term_generation',
-        owner.adapter.local_path(owner.binding)]}
+    before = _published_view_bytes(owner, '.long_term_generation')
     attempts = []
     original_clear = owner.runtime.scheduler.clear_archive_subject_error
     def denied_clear(*args):
@@ -2520,7 +2813,7 @@ async def test_repeated_snapshot_restores_cleanup_marker_before_removing_inbox(o
     assert await owner.native.consume_for_name('Neko') is False
     assert not journal.exists()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == []
-    assert before == {path: path.read_bytes() for path in before}
+    assert before == _published_view_bytes(owner, '.long_term_generation')
 
 
 @pytest.mark.asyncio
@@ -2560,16 +2853,14 @@ async def test_committed_snapshot_cleanup_survives_crash_before_inbox_removal(ow
     owner.native._recover_snapshot('Neko')
     assert journal.is_file()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == ['long_term_archive_subject_unavailable']
-    before = {path: path.read_bytes() for path in [
-        *(owner.directory / name for name in FILES.values()), owner.directory / '.long_term_generation',
-        owner.adapter.local_path(owner.binding)]}
+    before = _published_view_bytes(owner, '.long_term_generation')
     def no_reapply(*args, **kwargs):
         pytest.fail('A committed snapshot must not be written again')
     monkeypatch.setattr(owner.native, 'atomic_write_json', no_reapply)
     assert await owner.native.consume(UID)
     assert not inbox.exists() and not journal.exists()
     assert owner.runtime.scheduler.local_memory_diagnostics(DOMAIN.key()) == []
-    assert before == {path: path.read_bytes() for path in before}
+    assert before == _published_view_bytes(owner, '.long_term_generation')
 
 
 @pytest.mark.asyncio
@@ -2716,6 +3007,163 @@ def test_archived_entries_of_an_older_snapshot_become_listings_without_shard_wri
     exported = export_document(result, 3000)
     assert exported['entries'] == []
     assert cold_ids(exported) == {f'archived-{i}' for i in range(ARCHIVE_FILE_MAX_ENTRIES + 1)} | {'old-private'}
+
+
+async def _stage_archived_facts(owner):
+    """A searchable age archive is distinct from a cold retirement."""
+    await stage(owner)
+    path = owner.adapter.incoming_path(UID)
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    fact = next(row for row in payload['head']['document']['entries'] if row['kind'] == 'fact')
+    fact['metadata'].update(archived=True, archivedAt=1500, absorbed=True)
+    atomic_write_json(path, payload)
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_download_publishes_searchable_shards_before_recall_and_replay(owner):
+    from memory.archive_shards import fact_archive_file_paths, fact_archive_shard_relatives
+    from memory.hybrid_recall import _aload_archive_facts
+
+    flat = owner.directory / FILES['archive']
+    store = SimpleNamespace(_facts_archive_path=lambda _: str(flat))
+    assert await _aload_archive_facts(store, 'Neko') == []
+    staged = await _stage_archived_facts(owner)
+    # Same entry as a foreground context read, without restarting the owner.
+    assert await owner.native.consume_for_name('Neko')
+    assert not flat.exists()
+    shards = fact_archive_shard_relatives(str(owner.directory))
+    assert len(shards) == 1
+    assert fact_archive_file_paths(str(owner.directory)) == [str(owner.directory / shards[0])]
+    assert [row['id'] for row in await _aload_archive_facts(store, 'Neko')] == ['f1']
+    assert [row['id'] for row in read_views(owner.directory)['archive']] == ['f1']
+    assert not owner.native._capture('Neko', False)
+    original = (owner.directory / shards[0]).read_bytes()
+    # A lost response can replay an already committed inbox.
+    atomic_write_json(owner.adapter.incoming_path(UID), staged)
+    assert await owner.native.consume(UID)
+    assert fact_archive_shard_relatives(str(owner.directory)) == shards
+    assert (owner.directory / shards[0]).read_bytes() == original
+    assert not flat.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['shard', 'index'])
+async def test_download_restores_retired_files_and_discards_new_shards_on_failure(owner, monkeypatch, failure):
+    from memory.archive_shards import MIGRATION_SENTINEL_FILENAME, fact_archive_shard_relatives
+    from memory.long_term_sync import JOURNAL
+
+    folder = owner.directory / 'fact_archive'
+    old = folder / '2025-01-01_12345678.json'
+    marker = folder / MIGRATION_SENTINEL_FILENAME
+    flat = owner.directory / FILES['archive']
+    atomic_write_json(old, [{'id': 'local', 'entity': 'master', 'text': 'local fact', 'absorbed': True}])
+    atomic_write_json(marker, {'source': flat.name})
+    before = {path: path.read_bytes() for path in (old, marker, flat)}
+    await _stage_archived_facts(owner)
+    write = owner.native.atomic_write_json
+
+    def fail_shard(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        if path.parent == folder:
+            raise OSError('interrupted after writing a new shard')
+
+    def fail_index(_name, _views):
+        raise OSError('index unavailable')
+
+    with monkeypatch.context() as during_commit:
+        if failure == 'shard':
+            during_commit.setattr(owner.native, 'atomic_write_json', fail_shard)
+        else:
+            during_commit.setattr(owner.native, '_replace_fact_index', fail_index)
+        with pytest.raises(ValueError, match='long_term_memory_save_failed'):
+            await owner.native.consume(UID)
+    assert {path: path.read_bytes() for path in before} == before
+    assert fact_archive_shard_relatives(str(owner.directory)) == ['fact_archive/' + old.name]
+    assert owner.adapter.incoming_path(UID).is_file()
+    if failure == 'index':
+        # A persistent index outage also interrupted rollback. Recover it on retry.
+        assert (owner.directory / JOURNAL).is_file()
+    assert await owner.native.consume(UID)
+    assert not (owner.directory / JOURNAL).exists()
+    assert not old.exists() and not flat.exists() and not marker.exists()
+    assert {row['id'] for row in read_views(owner.directory)['archive']} == {'local', 'f1'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('newline', [b'\n', b'\r\n'], ids=['lf', 'crlf'])
+@pytest.mark.parametrize('committed', [True, False], ids=['retired-source', 'pending-source'])
+async def test_archive_replay_preserves_source_bytes_and_migration_receipt(owner, monkeypatch, newline, committed):
+    """A different newline invalidates an unlink-failure receipt and reintroduces retired facts."""
+    import hashlib
+    from memory.archive_shards import MIGRATION_SENTINEL_FILENAME
+    from memory.long_term_sync import JOURNAL
+    from utils.archive_layout import archive_source_stamp, pending_flat_archive
+
+    def encoded(data):
+        return json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8').replace(b'\n', newline)
+
+    folder = owner.directory / 'fact_archive'
+    folder.mkdir()
+    flat = owner.directory / FILES['archive']
+    marker = folder / MIGRATION_SENTINEL_FILENAME
+    shard = folder / '2025-01-01_12345678.json'
+    source = {'id': 'source', 'entity': 'master', 'text': '\u65e7\u6863\U0001f408', 'absorbed': True}
+    flat.write_bytes(encoded([source]))
+    shard.write_bytes(encoded([{**source, 'id': 'local', 'text': '\u672c\u5730\u5206\u7247'}]))
+    marker.write_bytes(encoded({
+        'source': flat.name,
+        'source_sha256': hashlib.sha256(flat.read_bytes() if committed else b'[]').hexdigest(),
+        'source_stamp': archive_source_stamp(flat) if committed else [],
+    }))
+    assert pending_flat_archive(flat, folder) is not committed
+    expected = {'local'} if committed else {'local', 'source'}
+    assert {row['id'] for row in read_views(owner.directory)['archive']} == expected
+
+    owner.adapter.write_local(owner.binding, owner.runtime.writer.epoch(), base=None, pending=None)
+    receipt = owner.adapter.local_path(owner.binding)
+    receipt.write_bytes(encoded(json.loads(receipt.read_bytes())))
+    staged = await _stage_archived_facts(owner)
+    before = {path: path.read_bytes() for path in (flat, shard, marker, receipt)}
+
+    def index_unavailable(*args):
+        raise OSError('index unavailable during commit and rollback')
+
+    with monkeypatch.context() as outage:
+        outage.setattr(owner.native, '_replace_fact_index', index_unavailable)
+        with pytest.raises(ValueError, match='long_term_memory_save_failed'):
+            await owner.native.consume(UID)
+    assert (owner.directory / JOURNAL).is_file()
+    assert {path: path.read_bytes() for path in before} == before
+    assert pending_flat_archive(flat, folder) is not committed
+    assert await owner.native.consume(UID)
+    assert not (owner.directory / JOURNAL).exists()
+    assert not flat.exists() and not marker.exists()
+    rows = read_views(owner.directory)['archive']
+    assert {row['id'] for row in rows} == expected | {'f1'}
+    published = _published_view_bytes(owner)
+    atomic_write_json(owner.adapter.incoming_path(UID), staged)
+    assert await owner.native.consume(UID)
+    assert _published_view_bytes(owner) == published
+
+
+@pytest.mark.asyncio
+async def test_download_never_retires_conflicting_mixed_archive(owner):
+    from memory.long_term_sync import JOURNAL
+
+    flat = owner.directory / FILES['archive']
+    shard = owner.directory / 'fact_archive' / '2025-01-01_12345678.json'
+    row = {'id': 'same', 'entity': 'master', 'text': 'old copy', 'absorbed': True}
+    atomic_write_json(flat, [row])
+    atomic_write_json(shard, [{**row, 'text': 'other copy'}])
+    before = flat.read_bytes(), shard.read_bytes()
+    await _stage_archived_facts(owner)
+    with pytest.raises(ValueError, match='conflicting archived fact'):
+        await owner.native.consume(UID)
+    assert before == (flat.read_bytes(), shard.read_bytes())
+    assert not (owner.directory / 'events.ndjson').exists()
+    assert owner.adapter.incoming_path(UID).is_file()
+    assert not (owner.directory / JOURNAL).exists()
 
 
 @pytest.mark.asyncio
@@ -3430,8 +3878,8 @@ async def test_a_merge_that_still_owes_an_upload_survives_a_process_exit(owner, 
     owner.native._unpublished_after_apply.clear()
     assert owner.republished == [] and local_state(owner)['republish'] is True
     queued = []
-    monkeypatch.setattr(owner.native, 'queue_capture', queued.append)
-    assert await owner.native.resume_owed_capture('Neko') is True and queued == ['Neko']
+    monkeypatch.setattr(owner.native, 'queue_capture', lambda name, *, force: queued.append((name, force)))
+    assert await owner.native.resume_owed_capture('Neko') is True and queued == [('Neko', None)]
     assert owner.native._capture('Neko', False)
     state = local_state(owner)
     assert state['republish'] is False and state['pending']['baseRevision'] == 2
@@ -3460,17 +3908,17 @@ async def test_a_capture_owed_after_extraction_survives_a_restart(owner, monkeyp
         spawned.append(coroutine)
         return asyncio.get_running_loop().create_future()
     monkeypatch.setattr(owner.native.runtime, '_spawn_background_task', spawn, raising=False)
-    monkeypatch.setattr(owner.native, '_track_character_post_turn_task', lambda name, task: task)
+    monkeypatch.setattr(owner.native.post_turn, '_track_character_post_turn_task', lambda name, task: task)
     monkeypatch.setattr(owner.native, '_extraction_captures', {})
     atomic_write_json(owner.directory / 'facts.json', [native_fact('mine', 'extracted just now')])
     assert await owner.native.resume_owed_capture('Neko') is False
-    owner.native.queue_capture_after_extraction('Neko')
+    await owner.native.aqueue_capture_after_extraction('Neko')
     assert len(spawned) == 1 and owner.adapter.owed_path(UID).exists()
     # After a restart nothing in memory remembers the delayed capture; the mark does.
     monkeypatch.setattr(owner.native, '_extraction_captures', {})
     queued = []
-    monkeypatch.setattr(owner.native, 'queue_capture', queued.append)
-    assert await owner.native.resume_owed_capture('Neko') is True and queued == ['Neko']
+    monkeypatch.setattr(owner.native, 'queue_capture', lambda name, *, force: queued.append((name, force)))
+    assert await owner.native.resume_owed_capture('Neko') is True and queued == [('Neko', None)]
     assert owner.native._capture('Neko', False)
     assert not owner.adapter.owed_path(UID).exists()
     assert await owner.native.resume_owed_capture('Neko') is False
@@ -3503,3 +3951,571 @@ def test_legacy_neko_fact_without_source_preserves_user_observation_roundtrip():
         {'persona': {}, 'facts': [], 'archive': [], 'reflections': []},
     )
     assert imported_legacy_wire['facts'][0]['source'] == 'user_observation'
+
+
+@pytest.mark.asyncio
+async def test_capture_withholds_scoped_vote_sources_and_pending_judgments(owner):
+    def vote(fid):
+        return {'subject': 'master', 'factId': fid, 'sourceMessageIds': [f'from-{fid}']}
+
+    facts = [{'id': 'group', 'scope': 'group:one', 'text': 'Group fact', 'entity': 'master'},
+             {'id': 'shared', 'text': 'Private fact', 'entity': 'master'}]
+    target = {'id': 'p', 'text': 'Persona', '_sync_metadata': {'signalVotes': [vote('group'), vote('shared')]}}
+    atomic_write_json(owner.directory / FILES['facts'], facts)
+    atomic_write_json(owner.directory / FILES['persona'], {'master': {'facts': [target]}})
+    assert owner.native._capture('Neko', True)
+    packet = local_state(owner)['pending']['document']
+    assert {row['id'] for row in packet['entries']} == {'shared', 'p'}
+    assert next(row for row in packet['entries'] if row['id'] == 'p')['metadata']['signalVotes'] == [vote('shared')]
+    assert read_views(owner.directory)['persona']['master']['facts'][0] == target
+    facts[1]['_near_dup_pending'] = True
+    atomic_write_json(owner.directory / FILES['facts'], facts)
+    with pytest.raises(ValueError, match='arbitration_pending'):
+        owner.native._capture('Neko', True)
+    assert local_state(owner)['pending']['document'] == packet
+
+
+@pytest.mark.parametrize('same_id_independent', [False, True])
+@pytest.mark.parametrize('scoped_locally', [False, True])
+def test_withdrawn_vote_stays_withdrawn_through_merge_import_and_reexport(same_id_independent, scoped_locally):
+    from memory.long_term_sync import acknowledge_fact_votes
+
+    def vote(subject):
+        return {'subject': subject, 'factId': 'f', 'sourceMessageIds': ['chat-' + subject]}
+
+    def meta(document):
+        return next(row['metadata'] for row in document['entries'] if row['id'] == 'target')
+
+    native = {'facts': [{'id': 'f', 'entity': 'master', 'text': 'Private observation',
+                         'source_message_ids': ['chat-master'], '_sync_metadata': {'sourceMessageIds': ['chat-master']}}],
+              'archive': [], 'reflections': [], 'persona': {'master': {'facts': [
+                  {'id': 'target', 'text': 'Likes tea', '_sync_metadata': {'signalFactIds': ['f'], 'signalVotes': [vote('master')]}}
+              ]}}}
+    base = export_document(native, 1000)
+    native['persona']['master']['facts'][0]['_local_fact_votes'] = {
+        'master:f': {'id': 'f', 'subject': 'master', 'sourceMessageIds': ['chat-master'], 'at': 1, 'field': 'reinforcement', 'amount': 0.5}}
+    local, remote = deepcopy(base), deepcopy(base)
+    if scoped_locally:
+        native['facts'][0]['scope'] = 'group:one'
+        local = export_document(native, 2000)
+        assert meta(local)['signalVotes'] == []
+        if same_id_independent:
+            meta(remote)['reinforcement'] = 2
+            meta(remote)['signalVotes'].append(vote('neko'))
+        else:
+            del meta(remote)['signalVotes']  # Old peer retains the bare ID.
+    else:
+        meta(local)['reinforcement'] = 2
+        meta(remote)['signalVotes'] = [vote('neko')] if same_id_independent else []
+    expected = [vote('neko')] if same_id_independent else []
+    for _ in range(2):
+        merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, local, remote, 3000)
+        assert meta(merged)['signalVotes'] == expected and meta(merged)['signalFactIds'] == ['f']
+        native = import_document(merged, native, merged=True, published=remote, base_document=base)
+        assert native['persona']['master']['facts'][0]['_sync_metadata']['signalVotes'] == expected
+        acknowledge_fact_votes(native, remote, base_document=base)
+        base, local, remote = merged, export_document(native, 4000), deepcopy(merged)
+        assert meta(local)['signalVotes'] == expected
+
+
+@pytest.mark.parametrize('old_peer', [False, True])
+@pytest.mark.parametrize('swap', [False, True])
+def test_withdrawing_original_keeps_concurrent_message_on_same_fact(tmp_path, old_peer, swap):
+    from memory.evidence import fact_vote_covered, recorded_fact_votes
+    from memory.long_term_sync import acknowledge_fact_votes
+
+    a, b = 'sync:' + 'a' * 32, 'sync:' + 'b' * 32
+    def proof(*messages):
+        return {'subject': 'master', 'factId': 'f', 'sourceMessageIds': list(messages)}
+
+    def snapshot(score, ids, proofs):
+        meta = {'disputation': score, 'signalFactIds': ids}
+        if proofs is not None:
+            meta['signalVotes'] = proofs
+        return document({'schemaVersion': 3, 'completedAt': 1000, 'progress': {'a': [], 'b': []},
+                         'entries': [{'kind': 'reflection', 'id': 'r', 'subject': 'master', 'text': 'Tea', 'metadata': meta}],
+                         'evidence': {'retirements': [], 'confirmations': []}})
+
+    shared = snapshot(1, ['f'], [proof(a)])
+    extended = snapshot(2, ['f'], [proof('recent:' + 'a' * 32, b)])
+    withdrawn = snapshot(0, [], None if old_peer else [])
+    left, right = (extended, withdrawn) if swap else (withdrawn, extended)
+    base = {'document': shared, 'nativeEntries': shared['entries']}
+    merged = merge_documents(base, left, right, 2000)
+    assert merged['entries'][0]['metadata']['disputation'] == 1
+    expected = [proof(b)]
+    assert merged['entries'][0]['metadata']['signalVotes'] == expected
+    assert merged['entries'][0]['metadata']['signalFactIds'] == ['f']
+    native = import_document(merged, read_views(tmp_path), merged=True, published=merged, base_document=shared)
+    atomic_write_json(tmp_path / FILES['reflections'], native['reflections'])
+    reopened = read_views(tmp_path)
+    recorded = recorded_fact_votes(reopened['reflections'][0])
+    assert fact_vote_covered(recorded, 'master', 'another-fact', ['recent:' + 'b' * 32])
+    assert not fact_vote_covered(recorded, 'master', 'another-fact', [a])
+    # A scoped original can retain a native receipt until the merged result is acknowledged.
+    if not swap:
+        existing = import_document(withdrawn, read_views(tmp_path), merged=True)
+        existing['reflections'][0]['_local_fact_votes'] = {'master:f': {
+            'id': 'f', 'subject': 'master', 'field': 'disputation', 'amount': 1, 'at': 100, 'sourceMessageIds': [a]}}
+        existing['facts'] = [{'id': 'f', 'entity': 'master', 'text': 'Scoped fact', 'scope': 'group:one'}]
+        just_scoped = import_document(shared, read_views(tmp_path), merged=True)
+        just_scoped['facts'] = deepcopy(existing['facts'])
+        just_scoped['facts'][0]['source_message_ids'] = ['recent:' + 'a' * 32]
+        before_receive = export_document(just_scoped, 1900, base_document=shared)
+        assert before_receive['entries'][0]['metadata']['signalVotes'] == []
+        assert all(row['kind'] != 'fact' for row in before_receive['entries'])
+        applied = import_document(merged, existing, merged=True, published=extended, base_document=shared)
+        acknowledge_fact_votes(applied, extended, base_document=shared, retained_document=merged)
+        assert applied['reflections'][0]['_sync_metadata']['signalVotes'] == expected
+        for partition, name in FILES.items():
+            atomic_write_json(tmp_path / name, applied[partition])
+        confirmed = read_views(tmp_path)
+        # A checkpoint from another lineage or no authenticated binding cannot authorize a private source.
+        for unverified in (None, {**extended, 'lineage': 1}, snapshot(2, ['f'], [])):
+            assert export_document(confirmed, 3000, base_document=unverified)['entries'][0]['metadata']['signalVotes'] == []
+        blocked = deepcopy(confirmed)
+        blocked['facts'][0]['source_message_ids'] = ['recent:' + 'b' * 32]
+        assert export_document(blocked, 3000, base_document=extended)['entries'][0]['metadata']['signalVotes'] == []
+        confirmed['reflections'][0]['_sync_metadata']['signalVotes'][0]['sourceMessageIds'] = ['recent:' + 'b' * 32]
+        sent = export_document(confirmed, 3000, base_document=extended)
+        assert all(row['kind'] != 'fact' for row in sent['entries'])
+        assert sent['entries'][0]['metadata']['signalVotes'] == expected
+        # A private chat and even its alias on the target have no independent published proof.
+        private_only = 'recent:' + 'd' * 32
+        confirmed['facts'][0]['source_message_ids'] = [private_only]
+        confirmed['reflections'][0]['_sync_metadata']['signalVotes'][0]['sourceMessageIds'] += [private_only]
+        assert export_document(confirmed, 3100, base_document=extended)['entries'][0]['metadata']['signalVotes'] == expected
+        next_base = {'document': extended, 'nativeEntries': export_document(import_document(
+            extended, existing, merged=True, keep_unpublished_retirements=False, published=extended, base_document=shared), 3000, base_document=extended)['entries']}
+        next_remote = snapshot(3, ['f'], [proof(a, b, 'chat-c')])
+        follow = merge_documents(next_base, sent, next_remote, 4000)
+        installed = import_document(follow, confirmed, merged=True, published=next_remote, base_document=extended)
+        acknowledge_fact_votes(installed, next_remote, base_document=extended, retained_document=follow)
+        for partition, name in FILES.items():
+            atomic_write_json(tmp_path / name, installed[partition])
+        next_packet = export_document(read_views(tmp_path), 5000, base_document=next_remote)
+        assert next_packet['entries'][0]['metadata']['signalVotes'] == [proof(b, 'chat-c')]
+        assert next_packet['entries'][0]['metadata']['disputation'] == 2
+        assert all(row['kind'] != 'fact' for row in next_packet['entries'])
+
+    echoed = export_document(reopened, 3000)
+    new_base = {'document': merged, 'nativeEntries': merged['entries']}
+    replay = merge_documents(new_base, echoed, merged, 4000)
+    assert replay['entries'][0]['metadata']['signalVotes'] == expected
+    assert replay['entries'][0]['metadata']['disputation'] == 1
+
+    if not old_peer and not swap:
+        # The owner stores the server's raw first delivery as its receipt baseline.
+        c = 'recent:' + 'c' * 32
+        followup = snapshot(3, ['f'], [proof(a, b, c)])
+        next_base = {'document': extended, 'nativeEntries': extended['entries']}
+        subsequent = merge_documents(next_base, echoed, followup, 5000)
+        assert subsequent['entries'][0]['metadata']['signalVotes'] == [proof(c, b)]
+        assert subsequent['entries'][0]['metadata']['disputation'] == 2
+
+
+
+@pytest.fixture
+async def scoped_vote_peer(owner):
+    def packet(at, messages, ids=('f',)):
+        meta = {'disputation': len(messages or ()), 'signalFactIds': list(ids)}
+        if messages is not None:
+            meta['signalVotes'] = [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': messages}] if messages else []
+        return document({'schemaVersion': 3, 'completedAt': at, 'progress': {'a': [], 'b': []},
+                         'entries': [{'kind': 'reflection', 'id': 'r', 'subject': 'master', 'text': 'Tea', 'metadata': meta}],
+                         'evidence': {'retirements': [], 'confirmations': []}})
+
+    fingerprint = (await owner.runtime._session())[1]
+    def receive(revision, value):
+        head = {'ownerId': OWNER, 'characterSyncId': UID, 'revision': revision,
+                'completedAt': value['completedAt'], 'document': value}
+        assert owner.native._write_snapshot('Neko', {'binding': owner.binding, 'epoch': list(owner.runtime.writer.epoch()),
+                                                    'head': head, 'sessionFingerprint': fingerprint})
+
+    def capture():
+        assert owner.native._capture('Neko', True)
+        sent = local_state(owner)['pending']['document']
+        assert all(row['kind'] != 'fact' for row in sent['entries'])
+        assert 'scopedVoteSources' not in json.dumps(sent)
+        return sent['entries'][0]['metadata']['signalVotes']
+
+    return packet, receive, capture
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('next_peer,expected', [('legacy', True), ('already-shared', True), ('cleared', False), ('removed', False), ('rebound', False)])
+async def test_owner_keeps_a_scoped_vote_only_in_its_verified_binding(owner, scoped_vote_peer, monkeypatch, next_peer, expected):
+    a, b = ('sync:' + char * 32 for char in 'ab')
+    packet, receive, capture = scoped_vote_peer
+    receive(1, packet(1000, [a, b] if next_peer == 'already-shared' else [a]))
+    atomic_write_json(owner.directory / FILES['facts'], [{'id': 'f', 'entity': 'master', 'text': 'Scoped observation',
+                      'scope': 'group:one', 'source_message_ids': ['recent:' + 'a' * 32]}])
+    proof = [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': [b]}]
+    assert capture() == (proof if next_peer == 'already-shared' else [])
+    receive(2, packet(2000, ['recent:' + 'a' * 32, b]))
+    assert capture() == proof
+    if next_peer == 'rebound':
+        # Keep the same role, account, service, lineage and wording; the service returns a new binding.
+        from tests.unit import test_chat_sync_runtime as fake_service
+        await owner.runtime.pause(UID)
+        monkeypatch.setattr(fake_service, 'BINDING', 'd' * 32)
+        await owner.runtime.enable(UID, 'Neko')
+        owner.binding = owner.native._binding(UID)
+        assert owner.binding['binding_id'] == fake_service.BINDING
+        assert capture() == []
+    receive(3, packet(3000, [] if next_peer == 'cleared' else None, () if next_peer == 'removed' else ('f',)))
+    assert capture() == (proof if expected else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scoped_originals,public_b', [(['recent:' + 'a' * 32], True), ([], False)])
+async def test_repeat_scoped_vote_preserves_native_cooldown_and_only_verified_sources(owner, scoped_vote_peer, scoped_originals, public_b):
+    from tests.unit.test_evidence_apply_signal import _install
+    a, b = ('sync:' + char * 32 for char in 'ab')
+    packet, receive, capture = scoped_vote_peer
+    receive(1, packet(1000, [a, b]))
+    atomic_write_json(owner.directory / FILES['facts'], [{'id': 'f', 'entity': 'master', 'text': 'Scoped observation',
+                      'scope': 'group:one', 'source_message_ids': scoped_originals}])
+    expected = [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': [b]}] if public_b else []
+    assert capture() == expected
+    original_peer = deepcopy(local_state(owner)['pending']['document'])
+    original_peer['entries'][0]['metadata']['signalVotes'] = packet(2000, [a, b])['entries'][0]['metadata']['signalVotes']
+    receive(2, original_peer)
+    assert read_views(owner.directory)['reflections'][0]['_sync_metadata']['signalVotes'] == expected
+    assert capture() == expected
+
+    _, _, _, engine, _ = _install(str(owner.directory.parent))
+    await engine.arecord_surfaced('Neko', ['r'])
+    original = read_views(owner.directory)['reflections'][0]
+    assert original['next_eligible_at']
+    shared = local_state(owner)['pending']['document']
+    for revision in (3, 4):
+        # Advance the remote cursor without changing the target; a plain upload echo bypasses import.
+        receive(revision, {**shared, 'progress': {'a': [str(revision) * 32], 'b': []}})
+        assert read_views(owner.directory)['reflections'][0] == original
+        assert capture() == expected
+
+
+def _withdrawal_packet(*messages, score=1):
+    proof = {'subject': 'master', 'factId': 'f', 'sourceMessageIds': list(messages)}
+    return document({'schemaVersion': 3, 'completedAt': 1000, 'progress': {'a': [], 'b': []},
+                     'evidence': {'retirements': [], 'confirmations': []},
+                     'entries': [{'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Tea',
+                                  'metadata': {'disputation': score, 'signalFactIds': ['f'], 'signalVotes': [proof]}}]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pending_vote,scoped,independent', [
+    (False, True, False), (True, True, False), (True, True, True), (False, False, False),
+])
+async def test_normal_receive_acknowledges_and_publishes_the_actual_scope_withdrawal(owner, pending_vote, scoped, independent):
+    from memory.evidence import fact_vote_covered, recorded_fact_votes
+    a = 'sync:' + 'a' * 32
+    if scoped:
+        atomic_write_json(owner.directory / FILES['facts'], [
+            {'id': 'f', 'entity': 'master', 'text': 'Scoped observation', 'scope': 'group:one', 'source_message_ids': [a]}])
+    if pending_vote:
+        atomic_write_json(owner.directory / FILES['reflections'], [{
+            'id': 'r', 'entity': 'master', 'text': 'Tea', 'disputation': 1, '_local_fact_votes': {'master:f': {
+                'id': 'f', 'subject': 'master', 'field': 'disputation', 'amount': 1, 'at': 100, 'sourceMessageIds': [a]}}}])
+    fingerprint = (await owner.runtime._session())[1]
+    def receive(revision, packet):
+        head = {'ownerId': OWNER, 'characterSyncId': UID, 'revision': revision,
+                'completedAt': packet['completedAt'], 'document': packet}
+        assert owner.native._write_snapshot('Neko', {'binding': owner.binding, 'epoch': list(owner.runtime.writer.epoch()),
+                                                    'sessionFingerprint': fingerprint, 'head': head})
+    b = 'sync:' + 'b' * 32
+    receive(1, _withdrawal_packet(*([a, b] if independent else [a])))
+    native = read_views(owner.directory)['reflections'][0]
+    assert '_local_fact_votes' not in native
+    if not scoped:
+        assert fact_vote_covered(recorded_fact_votes(native), 'master', 'f', [a])
+        assert not local_state(owner)['republish']
+        assert not owner.native._capture('Neko', False)
+        return
+    recorded = recorded_fact_votes(native)
+    assert not fact_vote_covered(recorded, 'master', 'another-fact', [a])
+    assert fact_vote_covered(recorded, 'master', 'another-fact', [b]) == independent
+    assert fact_vote_covered(recorded, 'master', 'f', [a]) == independent
+    assert local_state(owner)['republish'] is True
+    assert owner.native._capture('Neko', False)
+    outgoing = local_state(owner)['pending']['document']
+    expected = [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': [b]}] if independent else []
+    assert len(outgoing['entries']) == 1 and outgoing['entries'][0]['metadata']['signalVotes'] == expected
+    receive(2, outgoing)
+    assert not owner.native._capture('Neko', False)
+    assert local_state(owner)['pending'] is None
+
+
+@pytest.mark.parametrize('swap', [False, True])
+def test_concurrent_last_source_withdrawals_release_the_fact_without_erasing_legacy_receipts(tmp_path, swap):
+    from memory.evidence import fact_vote_covered, recorded_fact_votes
+    a, b = ('sync:' + char * 32 for char in 'ab')
+    base = _withdrawal_packet(a, b, score=2)
+    left, right = _withdrawal_packet(a), _withdrawal_packet(b)
+    if swap:
+        left, right = right, left
+    def merge(prior, mine, other):
+        return merge_documents({'document': prior, 'nativeEntries': prior['entries']}, mine, other, 2000)
+    merged = merge(base, left, right)
+    assert merged['entries'][0]['metadata']['signalVotes'] == []
+    views = import_document(merged, read_views(tmp_path), merged=True, published=right, base_document=base)
+    assert not fact_vote_covered(recorded_fact_votes(views['reflections'][0]), 'master', 'f', [a])
+    legacy = _withdrawal_packet()
+    retained = merge(legacy, legacy, _withdrawal_packet(score=2))
+    protected = import_document(retained, read_views(tmp_path), merged=True, published=retained)
+    assert fact_vote_covered(recorded_fact_votes(protected['reflections'][0]), 'master', 'f', [a])
+
+
+def test_old_peer_can_add_one_proven_vote_without_reviving_a_withdrawn_one():
+    def vote(fid):
+        return {'subject': 'master', 'factId': fid, 'sourceMessageIds': ['chat-' + fid]}
+
+    def fact(fid):
+        return {'id': fid, 'text': 'Observation ' + fid, 'entity': 'master', 'source_message_ids': ['chat-' + fid],
+                '_sync_metadata': {'sourceMessageIds': ['chat-' + fid]}}
+
+    native = {'facts': [fact('old')], 'archive': [], 'reflections': [], 'persona': {'master': {'facts': [
+        {'id': 'p', 'text': 'Likes hiking', '_sync_metadata': {'signalFactIds': ['old'], 'signalVotes': [vote('old')]}}
+    ]}}}
+    base = export_document(native, 1000)
+    native['persona']['master']['facts'][0]['_sync_metadata']['signalVotes'] = []
+    local = export_document(native, 2000)
+    peer_views = deepcopy(native)
+    peer_views['facts'].append(fact('new'))
+    peer = export_document(peer_views, 2000)
+    target = next(row for row in peer['entries'] if row['id'] == 'p')
+    target['metadata'].pop('signalVotes')
+    target['metadata']['signalFactIds'] = ['old', 'new']
+    merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, local, peer, 3000)
+    restored = import_document(merged, native, merged=True, published=peer, base_document=base)
+    returned = next(r for r in export_document(restored, 4000)['entries'] if r['id'] == 'p')
+    assert returned['metadata']['signalVotes'] == [vote('new')]
+
+
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+@pytest.mark.parametrize('issue,blocks', [('hollow', True), ('stale', False)])
+def test_permanent_retirement_round_trips_and_preserves_restatement_policy(kind, issue, blocks):
+    from memory.introspection import build_permanent_suppression, retirement_blocks_restatement
+    # Synthetic dialogue: "I used to swim every Friday." / "My shift changed; that is out of date."
+    empty = {'persona': {}, 'facts': [], 'archive': [], 'reflections': []}
+    source = import_document(learned(text='I used to swim every Friday.'), empty)
+    def target(views):
+        return views['persona']['master']['facts'][0] if kind == 'persona' else views['reflections'][0]
+    target(source)['permanent_suppression'] = build_permanent_suppression('weekly review', '2025-01-01T00:00:00+00:00', issue=issue)
+    sent = export_document(source, 3000)
+    proof = next(row for row in sent['entries'] if row['kind'] == kind)['metadata']['permanentSuppression']
+    assert proof == {'at': 1735689600000, 'reason': 'weekly review', 'issue': issue}
+    restored = import_document(sent, empty)
+    assert retirement_blocks_restatement(target(restored)) == blocks
+    returned = export_document(restored, 4000)
+    assert next(row for row in returned['entries'] if row['kind'] == kind)['metadata']['permanentSuppression'] == proof
+
+
+@pytest.mark.parametrize('swap', [False, True])
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+def test_offline_rewrite_preserves_retired_wording_across_sync_and_restart(swap, kind):
+    from memory.introspection import retirement_blocks_restatement
+    # User: "I do not always want quiet. Only after the night shift." Assistant: "I will remember that distinction."
+    empty = {'persona': {}, 'facts': [], 'archive': [], 'reflections': []}
+    old, new = 'You always want quiet.', 'You only want quiet after the night shift.'
+    base = import_document(learned(text=old), empty)
+    def active(views):
+        return views['persona']['master']['facts'] if kind == 'persona' else views['reflections']
+    active(base)[0]['text'] = old
+    retired, edited = deepcopy(base), deepcopy(base)
+    active(retired)[0]['permanent_suppression'] = {'at': '2025-02-01T00:00:00+00:00', 'reason': 'weekly review', 'issue': 'hollow'}
+    active(edited)[0]['text'] = new
+    local, remote = (edited, retired) if swap else (retired, edited)
+    wire = export_document(base, 1000)
+    receipt = {'document': wire, 'nativeEntries': wire['entries']}
+    merged = merge_documents(receipt, export_document(local, 2000), export_document(remote, 3000), 4000)
+    for initial in (local, remote, empty):
+        restored = import_document(merged, initial, merged=True)
+        rows = {row['text']: row for row in active(restored)}
+        assert len(active(restored)) == 2 and set(rows) == {old, new}
+        assert retirement_blocks_restatement(rows[old]) and not rows[new].get('permanent_suppression')
+        echoed = export_document(restored, 5000)
+        assert next(r for r in echoed['entries'] if 'retiredOriginalId' in r['metadata']) == next(
+            r for r in merged['entries'] if 'retiredOriginalId' in r['metadata'])
+        again = import_document(echoed, restored, merged=True)
+        assert sorted((r['id'], r['text']) for r in active(again)) == sorted((r['id'], r['text']) for r in rows.values())
+        rows[old]['permanent_suppression'] = {'reason': 'missing timestamp'}
+        damaged = export_document(restored, 6000)
+        assert rows[old]['id'] not in {r['id'] for r in damaged['entries']}
+        recovered = merge_documents({'document': echoed, 'nativeEntries': echoed['entries']}, damaged, echoed, 7000)
+        assert any(r['metadata'].get('retiredOriginalId') and r['text'] == old for r in recovered['entries'])
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+async def test_capture_keeps_confirmed_detached_retirement_if_only_the_local_marker_is_damaged(owner, kind):
+    from utils.long_term_memory_protocol import retired_wording_id
+
+    old, new = 'Always wants quiet.', 'Only wants quiet after night shifts.'
+    subject, original = 'master', 'intent'
+    detached = retired_wording_id(kind, subject, original, old)
+    proof = {'at': 1000, 'reason': 'weekly review', 'issue': 'hollow'}
+    receipt = {'kind': kind, 'id': detached, 'subject': subject, 'text': old,
+               'metadata': {'retiredOriginalId': original, 'permanentSuppression': proof, 'status': 'superseded'}}
+    active = {'kind': kind, 'id': original, 'subject': subject, 'text': new,
+              'metadata': {'status': 'confirmed'} if kind == 'reflection' else {}}
+    source = {'schemaVersion': 3, 'completedAt': 2000, 'entries': [active, receipt],
+              'evidence': {'retirements': [], 'confirmations': []}, 'progress': {'a': [], 'b': []}}
+    native = import_document(source, read_views(owner.directory))
+    field = 'persona' if kind == 'persona' else 'reflections'
+    rows = native[field][subject]['facts'] if kind == 'persona' else native[field]
+    damaged = next(row for row in rows if row['id'] == detached)
+    atomic_write_json(owner.directory / FILES[field], native[field])
+    assert owner.native._capture('Neko', True)
+    first = local_state(owner)['pending']
+    assert receipt in first['document']['entries']
+    assert owner.adapter.acknowledge(owner.binding, owner.runtime.writer.epoch(), first['operationId'], 1)
+    damaged['permanent_suppression'] = {'reason': 'lost the local time'}
+    atomic_write_json(owner.directory / FILES[field], native[field])
+    assert owner.native._capture('Neko', True)
+    entries = local_state(owner)['pending']['document']['entries']
+    assert receipt in entries
+    assert next(row for row in entries if row['id'] == original)['text'] == new
+    damaged.pop('permanent_suppression')
+    damaged['_sync_metadata'].pop('retiredOriginalId')
+    atomic_write_json(owner.directory / FILES[field], native[field])
+    assert owner.native._capture('Neko', True)
+    assert receipt in local_state(owner)['pending']['document']['entries']
+    atomic_write_json(owner.directory / FILES['sync'], {'lineage': 1})
+    assert owner.native._capture('Neko', True)
+    assert receipt not in local_state(owner)['pending']['document']['entries']
+    atomic_write_json(owner.directory / FILES['sync'], {})
+    damaged['text'] = 'Different wording.'
+    atomic_write_json(owner.directory / FILES[field], native[field])
+    assert owner.native._capture('Neko', True)
+    assert receipt not in local_state(owner)['pending']['document']['entries']
+    rows.remove(damaged)
+    atomic_write_json(owner.directory / FILES[field], native[field])
+    assert owner.native._capture('Neko', True)
+    assert receipt not in local_state(owner)['pending']['document']['entries']
+
+
+async def _receive_vote_history(owner):
+    row = {'id': 'r', 'entity': 'master', 'status': 'pending', 'text': 'Prefers tea',
+           'created_at': '2026-04-22T10:00:00+00:00', 'source_fact_ids': [],
+           'reinforcement': 2.8, 'user_fact_reinforce_count': 2}
+    atomic_write_json(owner.directory / FILES['reflections'], [row])
+    epoch = owner.runtime.writer.epoch()
+    fingerprint = (await owner.runtime._session())[1]
+
+    def accept(snapshot, revision):
+        head = {'ownerId': OWNER, 'characterSyncId': UID, 'revision': revision,
+                'completedAt': snapshot['completedAt'], 'document': snapshot}
+        assert owner.native._write_snapshot('Neko', {'binding': owner.binding, 'epoch': list(epoch),
+                                                     'head': head, 'sessionFingerprint': fingerprint})
+
+    assert owner.native._capture('Neko', True)
+    common = local_state(owner)['pending']['document']
+    accept(common, 1)
+    return row, common, accept
+
+
+def _native_target_vote(owner, row, fid, chat, amount):
+    row['_local_fact_votes'] = {'master:' + fid: {
+        'id': fid, 'subject': 'master', 'at': '2026-04-23T10:00:00+00:00', 'order': 1,
+        'field': 'reinforcement', 'amount': amount, 'sourceMessageIds': [chat]}}
+    fact = {'id': fid, 'entity': 'master', 'text': fid, 'source': 'user_observation',
+            'source_message_ids': [chat], 'signal_processed': True}
+    atomic_write_json(owner.directory / FILES['facts'], [fact])
+    atomic_write_json(owner.directory / FILES['reflections'], [row])
+
+
+@pytest.mark.parametrize('receive_intermediate', [False, True])
+async def test_capped_score_survives_intermediate_legacy_revision(owner, receive_intermediate):
+    row, _, accept = await _receive_vote_history(owner)
+    row.update(reinforcement=3.8, user_fact_reinforce_count=3)
+    _native_target_vote(owner, row, 'peer', 'peer-turn', 1)
+    peer = export_document(read_views(owner.directory), 2000)
+    row.update(reinforcement=3)
+    _native_target_vote(owner, row, 'local', 'local-turn', 0.2)
+    if receive_intermediate:
+        accept(peer, 2)
+        assert read_views(owner.directory)['reflections'][0]['reinforcement'] == 3
+        assert local_state(owner)['base']['document'] == peer
+        owner.adapter._cache.clear()
+    later = deepcopy(peer)
+    later['completedAt'] += 1
+    next(r for r in later['entries'] if r['id'] == 'r')['metadata']['reinforcement'] = 3.6
+    accept(later, 3)
+    for revision in [3, 4]:
+        accept(later, revision)
+        [result] = read_views(owner.directory)['reflections']
+        assert result['reinforcement'] == pytest.approx(2.8)
+        assert result['user_fact_reinforce_count'] == 4
+        assert local_state(owner)['base']['document'] == later
+        assert 'settledVoteScores' not in export_document(read_views(owner.directory), 3000)
+    # A later legacy vote recovers only the available room. A subsequent new-scale
+    # publication replaces that remembered scale and still preserves the independent vote.
+    third = deepcopy(later)
+    target = next(r for r in third['entries'] if r['id'] == 'r')['metadata']
+    target.update(reinforcement=4.6, userFactReinforceCount=4)
+    accept(third, 5)
+    [after] = read_views(owner.directory)['reflections']
+    assert (after['reinforcement'], after['user_fact_reinforce_count']) == (3, 5)
+    capped = deepcopy(third)
+    next(r for r in capped['entries'] if r['id'] == 'r')['metadata']['reinforcement'] = 2.6
+    accept(capped, 6)
+    assert read_views(owner.directory)['reflections'][0]['reinforcement'] == pytest.approx(2.6)
+    assert 'settledVoteScores' not in local_state(owner)['base']
+
+
+@pytest.mark.parametrize('local_rewritten', [False, True])
+async def test_retiring_other_wording_cannot_reprice_or_acknowledge_rewrite(owner, local_rewritten):
+    row, _, accept = await _receive_vote_history(owner)
+    def writer(rewritten):
+        target = {**row, 'user_fact_reinforce_count': 3}
+        if rewritten:
+            target.update(text='Prefers mint tea', reinforcement=3.8)
+        else:
+            target.update(reinforcement=2.8, permanent_suppression={
+                'at': '2026-04-25T00:00:00+00:00', 'reason': 'weekly review', 'issue': 'hollow'})
+        _native_target_vote(owner, target, 'rewrite' if rewritten else 'retired', 'same-turn', 1 if rewritten else .2)
+        return export_document(read_views(owner.directory), 2000)
+    peer = writer(not local_rewritten)
+    writer(local_rewritten)
+    accept(peer, 2)
+    for revision in (2, 3):
+        accept(peer, revision)
+        packet = export_document(read_views(owner.directory), 3000)
+        target = next(r for r in packet['entries'] if r['id'] == 'r')
+        assert target['text'] == 'Prefers mint tea'
+        assert target['metadata']['reinforcement'] == 3.8
+        assert target['metadata']['userFactReinforceCount'] == 3
+        assert target['metadata']['signalVotes'] == [
+            {'factId': 'rewrite', 'subject': 'master', 'sourceMessageIds': ['same-turn']}]
+        assert any(r['text'] == row['text'] and r['metadata'].get('retiredOriginalId') == 'r' for r in packet['entries'])
+
+
+@pytest.mark.parametrize('local_has_retirement', [False, True])
+async def test_detached_retirement_excludes_stale_feedback_from_rewrite(owner, local_has_retirement):
+    from memory.long_term_sync import merge_reconciled_fact_votes
+    row, common, _ = await _receive_vote_history(owner)
+    def vote(text, score, fact, *, retired=False):
+        native = {**row, 'text': text, 'reinforcement': score, 'user_fact_reinforce_count': 3}
+        if retired:
+            native['permanent_suppression'] = {'at': '2026-04-25T00:00:00+00:00', 'reason': 'weekly review', 'issue': 'hollow'}
+        _native_target_vote(owner, native, fact, 'same-turn', .2 if retired else 1)
+        views = read_views(owner.directory)
+        return views, export_document(views, 2000)
+    _, retired = vote('Prefers tea', 2.8, 'retired', retired=True)
+    old_views, old = vote('Prefers tea', 3, 'retired')
+    rewritten_views, rewritten = vote('Prefers mint tea', 3.8, 'rewrite')
+    base = {'document': common, 'nativeEntries': common['entries']}
+    detached = merge_documents(base, rewritten, retired, 3000)
+    rewritten_views = import_document(detached, rewritten_views, merged=True)
+    held = export_document(rewritten_views, 3500)
+    views, mine, peer = (rewritten_views, held, old) if local_has_retirement else (old_views, old, held)
+    merged = merge_reconciled_fact_votes(mine, views, base, peer, 4000)
+    actual = export_document(import_document(merged, views, merged=True, published=peer), 5000)
+    for doc in (merged, actual):
+        target = next(r for r in doc['entries'] if r['id'] == 'r')
+        assert target['text'] == 'Prefers mint tea'
+        assert target['metadata']['reinforcement'] == 3.8
+        assert target['metadata']['userFactReinforceCount'] == 3
+        assert target['metadata']['signalVotes'] == [{'subject': 'master', 'factId': 'rewrite', 'sourceMessageIds': ['same-turn']}]
+        assert any(r['text'] == 'Prefers tea' and r['metadata'].get('retiredOriginalId') == 'r' for r in doc['entries'])

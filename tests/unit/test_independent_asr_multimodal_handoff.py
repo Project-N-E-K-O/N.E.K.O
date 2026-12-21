@@ -11,6 +11,7 @@ from main_logic.asr_client.transcript import (
 )
 from main_logic.core import LLMSessionManager
 from main_logic.core.multimodal_turn import MultimodalTurn
+from main_logic.core._shared import OpeningPromptParts
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.omni_realtime_client import OmniRealtimeClient
 
@@ -272,7 +273,9 @@ async def test_handoff_candidate_drops_a_free_voice_after_region_flip() -> None:
     candidate = SimpleNamespace(connect=AsyncMock(), close=AsyncMock())
     manager._create_offline_vlm_client = MagicMock(return_value=candidate)
     manager._snapshot_next_session_context_messages = MagicMock(return_value=[])
-    manager._build_initial_prompt = AsyncMock(return_value="prompt")
+    manager._build_initial_prompt_parts = AsyncMock(
+        return_value=OpeningPromptParts(head="prompt", volatile="")
+    )
     manager._start_session_fetch_new_dialog = AsyncMock(return_value="memory")
     manager._convert_cache_to_str = MagicMock(return_value="")
     manager._bind_session_lifecycle_callbacks = MagicMock()

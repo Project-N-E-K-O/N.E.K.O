@@ -30,7 +30,9 @@ Both helpers block on file IO. Call them from a worker thread
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import itertools
 import json
 import logging
 import math
@@ -40,9 +42,10 @@ import stat
 import tempfile
 import threading
 import time
+import uuid
 import weakref
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Iterator, overload
 
 from filelock import FileLock, Timeout as FileLockTimeout
 
@@ -51,15 +54,21 @@ from utils.file_utils import atomic_write_json
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "RECENT_CONTEXT_PATTERN",
     "RECENT_IDEMPOTENCY_META_KEY",
+    "RECENT_SUMMARY_BOUNDARY_META_KEY",
+    "RECENT_SYNC_ARRIVAL_META_KEY",
     "RETIRED_KEYS_FILENAME",
     "VISIT_DIARY_KEY_RE",
+    "RecentBackupCleanupError",
     "RecentFileDeletedError",
     "RecentGenerationConflictError",
     "RecentFileLockTimeout",
+    "RecentLockDirectoryError",
     "acquire_recent_file_locks",
     "activate_recent_paths",
     "capture_recent_generation",
+    "clear_recovery_backups_unlocked",
     "clear_recent_deletions",
     "clear_recent_redirects",
     "fence_recent_deletions_and_clear_redirects",
@@ -67,17 +76,25 @@ __all__ = [
     "prune_retired_keys",
     "read_keyed_payload",
     "strip_idempotency_metadata",
+    "strip_summary_boundary_metadata",
+    "replace_stored_summary_boundary",
     "read_retired_keys",
     "read_retired_keys_unlocked",
     "retire_removed_keyed_entries",
+    "RecentPending",
+    "legacy_boundary_anchor",
     "get_recent_pending",
     "get_recent_pending_unlocked",
     "get_recent_content_version_unlocked",
+    "is_retired_recent_context_unlocked",
+    "next_recent_context",
+    "queue_recent_context",
     "recent_file_lock",
     "recent_file_access",
     "recent_file_locks",
     "read_recent_text",
     "read_recent_text_unlocked",
+    "backup_corrupt_recent_unlocked",
     "read_recent_write_receipt_unlocked",
     "release_recent_file_locks",
     "restore_recent_deletions",
@@ -95,6 +112,13 @@ __all__ = [
 ]
 
 
+class RecentBackupCleanupError(OSError):
+    """History and pending writes were cleared, but backup removal was not confirmed."""
+
+    # None means enumeration failed. An empty snapshot still needs directory sync.
+    scope: dict[str, os.stat_result] | None = None
+
+
 class RecentFileDeletedError(RuntimeError):
     """Raised when a stale writer targets a character deleted in this process."""
 
@@ -107,8 +131,146 @@ class RecentFileLockTimeout(TimeoutError):
     """Raised when ``recent_file_access(timeout=...)`` could not take the lock in time."""
 
 
+class RecentLockDirectoryError(PermissionError):
+    """Raised when this account cannot create or use its recent lock directory, or finds it unsafe.
+
+    A ``PermissionError`` carrying the original ``errno``, so existing
+    ``except OSError`` handling is unchanged. The message names the directory,
+    the account and the original error, which is also the ``__cause__``.
+    """
+
+
 # A lock wait longer than this logs a stall report (see utils/stall_report.py) and keeps waiting.
 _STALL_REPORT_AFTER_SECONDS = 10.0
+
+
+# ── per-account lock directory ────────────────────────────────────────────
+# Lock files live in one directory per account under the temp dir. The name has
+# to tell accounts apart even when they share a TEMP: sandbox accounts (Codex's
+# Windows sandbox, for one) inherit the user's TEMP and may write to it. Since
+# Python 3.11.10, os.makedirs(mode=0o700) on Windows gives the new directory a
+# DACL for its creator only, so a directory name shared by two accounts locks
+# out whichever comes second, and with it every read and write of recent.json.
+_LOCK_DIRECTORY_PREFIX = 'neko-recent-locks-'
+_SID_RE = re.compile(r'S-1-\d+(?:-\d+)+')
+_WINDOWS_ACCOUNT: str | None = None
+
+
+def _current_token_sid() -> str | None:
+    """String SID of the account this process runs as, or None when it cannot be read.
+
+    Read from the process token, not from the environment: an account that
+    inherits another user's environment still has its own token.
+    """
+    try:
+        import ctypes
+
+        advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        # Older Pythons raise ValueError importing it outside Windows.
+        import ctypes.wintypes
+    except (ImportError, AttributeError, OSError, ValueError):
+        return None  # Not Windows.
+    wintypes = ctypes.wintypes
+    try:
+        # Own WinDLL instances: these prototypes never leak into ctypes.windll users.
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+
+        token_query, token_user = 0x0008, 1
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), token_query, ctypes.byref(token)):
+            return None
+        try:
+            size = wintypes.DWORD()
+            advapi32.GetTokenInformation(token, token_user, None, 0, ctypes.byref(size))
+            if not size.value:
+                return None
+            buffer = ctypes.create_string_buffer(size.value)
+            if not advapi32.GetTokenInformation(token, token_user, buffer, size, ctypes.byref(size)):
+                return None
+            # TOKEN_USER starts with a SID_AND_ATTRIBUTES whose first member is the PSID.
+            sid = ctypes.c_void_p.from_buffer(buffer).value
+            text = ctypes.c_void_p()
+            if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+                return None
+            try:
+                value = ctypes.wstring_at(text.value)
+            finally:
+                kernel32.LocalFree(text)
+        finally:
+            kernel32.CloseHandle(token)
+    except (OSError, ValueError, TypeError, AttributeError, ctypes.ArgumentError):
+        return None
+    return value if _SID_RE.fullmatch(value) else None
+
+
+def _windows_account() -> str:
+    """The account SID of this process; raises ``RecentLockDirectoryError`` when it cannot be read.
+
+    No fallback name: a process locking in a directory named any other way would
+    not exclude the processes of its account that did read the SID. The lookup
+    reads this process's own token through basic advapi32 calls, which do not fail
+    on a working Windows; where they do, refusing the lock is the safe side of
+    taking one apart from the rest of the account. A lookup failing once fails that
+    call only: the caller caches successes alone.
+    """
+    sid = _current_token_sid()
+    if sid is None:
+        raise RecentLockDirectoryError(
+            errno.EACCES,
+            'Cannot read the account SID of this process. The recent lock directory is named '
+            'after it, and a lock taken anywhere else would not exclude the other processes of '
+            'this account, so recent.json cannot be read or written until the SID can be read.',
+        )
+    return sid
+
+
+def _lock_account() -> str:
+    """The account the lock directory belongs to: the uid on POSIX, the SID on Windows."""
+    if hasattr(os, 'getuid'):
+        return str(os.getuid())
+    global _WINDOWS_ACCOUNT
+    if _WINDOWS_ACCOUNT is None:
+        # One lookup per process: a racing second lookup yields the same value.
+        _WINDOWS_ACCOUNT = _windows_account()
+    return _WINDOWS_ACCOUNT
+
+
+def _lock_account_tag() -> str:
+    """The account part of the lock directory name.
+
+    The uid on POSIX, as before. On Windows a hash of the SID: ASCII whatever the
+    account name, and short, since a SID would add up to some 50 characters to a
+    lock file path that has to stay under MAX_PATH.
+    """
+    if hasattr(os, 'getuid'):
+        return str(os.getuid())
+    return hashlib.sha256(_lock_account().encode('utf-8')).hexdigest()[:16]
+
+
+def _lock_directory_error(directory: str, error: OSError, *, lock_file: bool) -> RecentLockDirectoryError:
+    where = 'a lock file in the recent lock directory' if lock_file else 'the recent lock directory'
+    return RecentLockDirectoryError(
+        error.errno if error.errno is not None else errno.EACCES,
+        f'Permission denied on {where} {directory} (account {_lock_account()}). '
+        'Every read and write of recent.json takes a lock file there, so chat history stays '
+        'unavailable until this account can create and open files in it: check who owns the '
+        'directory and its files and their permissions, or point TEMP/TMP (TMPDIR on POSIX) at a '
+        f'directory this account can use. Original error: {type(error).__name__}: {error}',
+    )
 
 
 # ── per-path lock registry ────────────────────────────────────────────────
@@ -143,8 +305,8 @@ class _RecentFileLock:
         # Lock files must survive character moves/deletion without recreating
         # deleted directories or colliding when two character folders merge.
         key = hashlib.sha256(os.fsencode(os.path.realpath(path))).hexdigest()
-        user = str(os.getuid()) if hasattr(os, 'getuid') else 'user'
-        self._file_path = os.path.join(tempfile.gettempdir(), f'neko-recent-locks-{user}', key + '.lock')
+        directory = _LOCK_DIRECTORY_PREFIX + _lock_account_tag()
+        self._file_path = os.path.join(tempfile.gettempdir(), directory, key + '.lock')
         self._file = self._new_file_lock()
         _FORK_RESET_LOCKS.add(self)
         # (thread ident, thread name, monotonic acquire time) of the current owner, for stall reports.
@@ -167,12 +329,38 @@ class _RecentFileLock:
             # Lock files must outlive renames and deletes, and acquiring a stale
             # path must never recreate its character directory.
             directory = os.path.dirname(self._file.lock_file)
-            os.makedirs(directory, mode=0o700, exist_ok=True)
-            info = os.lstat(directory)
-            if (not stat.S_ISDIR(info.st_mode) or (hasattr(os, 'getuid')
-                    and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
-                raise PermissionError(f'unsafe recent lock directory: {directory}')
-            if not self._wait('file', self._acquire_file, deadline, report=blocking):
+            try:
+                if hasattr(os, 'getuid'):
+                    os.makedirs(directory, mode=0o700, exist_ok=True)
+                else:
+                    # Windows: inherit the user's TEMP ACL, which names the user. mode=0o700
+                    # there (Python 3.11.10+) grants SYSTEM, Administrators and the owner
+                    # only, and a process run as administrator makes the Administrators
+                    # group the owner, locking every later normal launch of the same
+                    # account out. The per-account name already keeps other accounts out.
+                    os.makedirs(directory, exist_ok=True)
+                info = os.lstat(directory)
+            except PermissionError as error:
+                raise _lock_directory_error(directory, error, lock_file=False) from error
+            except (FileExistsError, NotADirectoryError) as error:
+                # A file where the directory should be.
+                raise RecentLockDirectoryError(
+                    error.errno, f'unsafe recent lock directory: {directory} ({type(error).__name__}: {error})',
+                ) from error
+            # A Windows junction passes S_ISDIR. Re-pointed while one process holds a lock
+            # through it, it would hand the next process a lock file somewhere else.
+            if (not stat.S_ISDIR(info.st_mode)
+                    or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    or (hasattr(os, 'getuid')
+                        and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
+                raise RecentLockDirectoryError(errno.EACCES, f'unsafe recent lock directory: {directory}')
+            try:
+                acquired = self._wait('file', self._acquire_file, deadline, report=blocking)
+            except PermissionError as error:
+                # filelock reports a directory this account may not create files in as
+                # a bare "[WinError 5] Access is denied" on the lock file.
+                raise _lock_directory_error(directory, error, lock_file=True) from error
+            if not acquired:
                 self._holder = None
                 self._thread.release()
                 return False
@@ -282,7 +470,57 @@ _FORK_RESET_LOCKS: weakref.WeakSet = weakref.WeakSet()
 _FORK_RESET_FAILURES: list = []
 _LOCKS: dict[str, _RecentFileLock] = {}
 _LOCKS_GUARD = threading.Lock()
-_PENDING: dict[str, list[Any]] = {}
+
+
+def legacy_boundary_anchor(index: int, kind: str, content: Any, metadata: dict) -> str:
+    """Identify an unkeyed disk row across sync ID assignment, excluding phone replacements."""
+    row = (index, kind, content, metadata.get(RECENT_SYNC_ARRIVAL_META_KEY) is True)
+    return "row:" + hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+
+
+class RecentPending(list[Any]):
+    """Messages waiting for persistence, including a possible disk-only settlement.
+
+    An empty settlement can mark a dialogue already on disk. Keep that intent
+    with the batch even when there are no new messages to carry metadata.
+    """
+
+    def __init__(self, messages=()):
+        super().__init__(messages)
+        self.copy_disk_boundary_from(messages)
+        # Count ordinary append attempts against one confirmed malformed revision.
+        # This follows the pending batch and is discarded on flush or replacement.
+        self.corrupt_revision: tuple[str, str] | None = getattr(messages, "corrupt_revision", None)
+        self.corrupt_appends: int = getattr(messages, "corrupt_appends", 0)
+
+    def copy_disk_boundary_from(self, source) -> None:
+        """Keep the settlement's owner with its target, independent of any queued rows."""
+        self.disk_boundary_id: str | None = getattr(source, "disk_boundary_id", None)
+        self.disk_boundary_anchor: str | None = getattr(source, "disk_boundary_anchor", None)
+        self.disk_boundary_context: str | None = getattr(source, "disk_boundary_context", None)
+
+    def clear_disk_boundary(self) -> None:
+        self.disk_boundary_id = self.disk_boundary_anchor = self.disk_boundary_context = None
+
+    def after_flush(self, history) -> RecentPending:
+        """Consume persisted text even if the original disk turn could not be confirmed."""
+        remaining = RecentPending()
+        if self.disk_boundary_id and not any(
+            meta.get(RECENT_SUMMARY_BOUNDARY_META_KEY) == self.disk_boundary_id
+            for message in history for meta in _message_metadata_maps(message)
+        ):
+            remaining.copy_disk_boundary_from(self)
+        return remaining
+
+    @property
+    def replaces_boundary(self) -> bool:
+        return bool(self.disk_boundary_id) or any(
+            RECENT_SUMMARY_BOUNDARY_META_KEY in meta
+            for message in self for meta in _message_metadata_maps(message)
+        )
+
+
+_PENDING: dict[str, RecentPending] = {}
 _PENDING_GUARD = threading.Lock()
 _REDIRECTS: dict[str, str] = {}
 _DELETED: set[str] = set()
@@ -511,13 +749,73 @@ def restore_recent_deletions(paths: list[Any], snapshot: set[str]) -> None:
         _DELETED.update(snapshot)
 
 
-def get_recent_pending_unlocked(path: Any) -> list[Any]:
+# A connector and the main server share a process, but the memory server
+# may not. Order barriers at enqueue time, independent of HTTP completion.
+_CONTEXT_SOURCE = uuid.uuid4().hex
+_CONTEXT_SEQUENCE = itertools.count()
+RECENT_CONTEXT_PATTERN = r"^[0-9a-f]{32}:[0-9]{1,20}$"
+
+
+def next_recent_context() -> str:
+    """Allocate a process-scoped position in the connector's write order."""
+    return f"{_CONTEXT_SOURCE}:{next(_CONTEXT_SEQUENCE)}"
+
+
+def queue_recent_context(queue: Any) -> str:
+    """Keep the current context on the queue even while its connector is stopped."""
+    if not getattr(queue, "_recent_context", None):
+        queue._recent_context = next_recent_context()
+    return queue._recent_context
+
+
+def _context_filename(path: Any) -> str:
+    return "." + os.path.basename(os.fspath(path)) + ".persona-context.json"
+
+
+def _retired_context_unlocked(path: Any) -> str | None:
+    try:
+        with open(recent_sidecar_path(path, _context_filename(path)), encoding="utf-8") as handle:
+            cutoff = json.load(handle)
+    except FileNotFoundError:
+        return None
+    if not isinstance(cutoff, str) or not re.fullmatch(RECENT_CONTEXT_PATTERN, cutoff):
+        raise ValueError("invalid_recent_context")
+    return cutoff
+
+
+def _retired(context: str | None, cutoff: str | None) -> bool:
+    if not context or not cutoff:
+        return False
+    source, _, serial = context.partition(":")
+    owner, _, last = cutoff.partition(":")
+    return source == owner and int(serial) <= int(last)
+
+
+def is_retired_recent_context_unlocked(path: Any, context: str | None) -> bool:
+    """Reject only pre-barrier connector writes for this particular recent file."""
+    return bool(context) and _retired(context, _retired_context_unlocked(path))
+
+
+def get_recent_pending_unlocked(path: Any) -> RecentPending:
     """Return a copy of the unpersisted batch while the path lock is held."""
     with _PENDING_GUARD:
-        return list(_PENDING.get(_lock_key(path), ()))
+        pending = RecentPending(_PENDING.get(_lock_key(path), ()))
+    # A clear in another process cannot drop this batch directly. Even an
+    # empty settlement can still target an identical row in the new persona.
+    if pending.disk_boundary_context or any(getattr(row, "_recent_context", None) for row in pending):
+        cutoff = _retired_context_unlocked(path)
+        if cutoff:
+            retire_boundary = _retired(pending.disk_boundary_context, cutoff)
+            if retire_boundary:
+                pending.clear_disk_boundary()
+            kept = [row for row in pending if not _retired(getattr(row, "_recent_context", None), cutoff)]
+            if retire_boundary or len(kept) != len(pending):
+                pending[:] = kept
+                set_recent_pending_unlocked(path, pending)
+    return pending
 
 
-def get_recent_pending(path: Any) -> list[Any]:
+def get_recent_pending(path: Any) -> RecentPending:
     """Return a copy of the unpersisted batch under the path lock."""
     with recent_file_access(path) as resolved_path:
         return get_recent_pending_unlocked(resolved_path)
@@ -527,8 +825,9 @@ def set_recent_pending_unlocked(path: Any, messages: list[Any]) -> None:
     """Replace the unpersisted batch while the path lock is held."""
     key = _lock_key(path)
     with _PENDING_GUARD:
-        if messages:
-            _PENDING[key] = list(messages)
+        batch = RecentPending(messages)
+        if batch or batch.disk_boundary_id:
+            _PENDING[key] = batch
         else:
             _PENDING.pop(key, None)
 
@@ -545,7 +844,11 @@ def merge_recent_pending_snapshot(snapshot: dict[Any, list[Any]]) -> None:
     with recent_file_locks(list(snapshot)):
         for path, messages in snapshot.items():
             current = get_recent_pending_unlocked(path)
-            set_recent_pending_unlocked(path, list(messages) + current)
+            restored = RecentPending(messages)
+            restored.extend(current)
+            if current.replaces_boundary:
+                restored.copy_disk_boundary_from(current)
+            set_recent_pending_unlocked(path, restored)
 
 
 def redirect_recent_paths(source_paths: list[Any], target_path: Any) -> None:
@@ -679,10 +982,86 @@ def restore_recent_registry_state(
                     _GENERATIONS.pop(key, None)
 
 
-def read_recent_text_unlocked(path: Any, *, encoding: str = "utf-8") -> str:
-    """Read the raw file text. The caller MUST already hold ``recent_file_lock(path)``."""
+@overload
+def read_recent_text_unlocked(path: Any, *, encoding: str = "utf-8") -> str: ...
+
+
+@overload
+def read_recent_text_unlocked(path: Any, *, encoding: None) -> bytes: ...
+
+
+def read_recent_text_unlocked(path: Any, *, encoding: str | None = "utf-8") -> str | bytes:
+    """Read under the recent lock. Pass encoding=None to preserve undecodable bytes and newlines."""
+    if encoding is None:
+        with open(path, "rb") as handle:
+            return handle.read()
     with open(path, "r", encoding=encoding) as handle:
         return handle.read()
+
+
+def _same_recovery_backup(path: str, verified: os.stat_result) -> bool:
+    current = os.stat(path, follow_symlinks=False)
+    return (
+        os.path.samestat(verified, current)
+        and current.st_size == verified.st_size
+        and current.st_mtime_ns == verified.st_mtime_ns
+    )
+
+
+def _renew_recovery_backup(path: str, raw: bytes) -> bool:
+    """Invalidate older cleanup snapshots before relying on the same copy again."""
+    from utils.file_utils import _fsync_directory
+
+    with open(path, "rb") as previous:
+        original = os.fstat(previous.fileno())
+        if original.st_size != len(raw) or previous.read() != raw:
+            return False
+
+    # Close before utime for Windows. Keep mtime strictly increasing across
+    # clock adjustments and retry at FAT's two-second granularity if needed.
+    if not _same_recovery_backup(path, original):
+        return False
+    for step_ns in (1_000, 2_000_000_000):
+        stamp = max(time.time_ns(), original.st_mtime_ns + step_ns)
+        os.utime(
+            path, ns=(original.st_atime_ns, stamp),
+            follow_symlinks=os.utime not in os.supports_follow_symlinks,
+        )
+        current = os.stat(path, follow_symlinks=False)
+        if not os.path.samestat(original, current) or current.st_size != len(raw):
+            return False
+        if current.st_mtime_ns > original.st_mtime_ns:
+            break
+    else:
+        return False
+
+    # Recheck the bytes after reopening and flush in place, including after
+    # an earlier sync failure. Windows needs write access for FlushFileBuffers.
+    with open(path, "r+b" if os.name == "nt" else "rb") as renewed:
+        if not os.path.samestat(current, os.fstat(renewed.fileno())) or renewed.read() != raw:
+            return False
+        os.fsync(renewed.fileno())
+    _fsync_directory(os.path.dirname(path) or ".")
+    return _same_recovery_backup(path, current)
+
+
+def backup_corrupt_recent_unlocked(path: Any, invalid_bytes: bytes) -> bool:
+    """Preserve the exact bytes under the recent lock, without moving the original."""
+    from utils.file_utils import atomic_write_bytes
+
+    path = os.fspath(path)
+    if os.path.islink(path) or os.path.basename(path) != "recent.json":
+        return False
+    raw = read_recent_text_unlocked(path, encoding=None)
+    if raw != invalid_bytes:
+        return False
+    backup = f"{path}.corrupt.{hashlib.sha256(raw).hexdigest()[:16]}.bak"
+    if os.path.islink(backup):
+        return False
+    if os.path.exists(backup):
+        return os.path.isfile(backup) and _renew_recovery_backup(backup, raw)
+    atomic_write_bytes(backup, raw, strict_dir_sync=True)
+    return True
 
 
 def read_recent_text(path: Any, *, encoding: str = "utf-8") -> str:
@@ -814,18 +1193,86 @@ def write_recent_sidecar_unlocked(
     )
 
 
+_RECOVERY_BACKUP_NAME = re.compile(r"recent\.json\.corrupt\.([0-9a-f]{16})\.bak")
+
+
+def clear_recovery_backups_unlocked(
+    path: str, *, retry_scope: dict[str, os.stat_result] | None = None,
+) -> None:
+    """Call only after publishing an explicit clear under the recent lock."""
+    if os.path.basename(path) != "recent.json":
+        return
+    directory = os.path.dirname(path)
+    scope = retry_scope
+    try:
+        if scope is None:
+            # Capture the entire selection before the first unlink can fail.
+            # DirEntry.stat can omit inode/device on Windows; match os.stat below.
+            with os.scandir(directory) as entries:
+                scope = {
+                    entry.name: os.stat(entry.path, follow_symlinks=False)
+                    for entry in entries
+                    if _RECOVERY_BACKUP_NAME.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
+                }
+        _clear_recovery_backups_unlocked(directory, scope)
+    except OSError as exc:
+        error = RecentBackupCleanupError(exc.errno, "Recovery backup cleanup incomplete")
+        error.scope = scope
+        raise error from exc
+
+
+def _clear_recovery_backups_unlocked(directory: str, scope: dict[str, os.stat_result]) -> None:
+    """Remove only this recent file's content-addressed backups under its lock."""
+    from utils.file_utils import _fsync_directory
+
+    for name, original in scope.items():
+        match = _RECOVERY_BACKUP_NAME.fullmatch(name)
+        if not match or not stat.S_ISREG(original.st_mode):
+            continue
+        target = os.path.join(directory, name)
+        try:
+            if not _same_recovery_backup(target, original):
+                continue  # A later recovery can reuse an identical digest.
+        except FileNotFoundError:
+            continue
+        # A collision was never ours to overwrite or remove.
+        with open(target, "rb") as backup:
+            verified = os.fstat(backup.fileno())
+            if hashlib.file_digest(backup, "sha256").hexdigest()[:16] != match[1]:
+                continue
+        if not os.path.samestat(original, verified) or not _same_recovery_backup(target, original):
+            raise OSError("Recovery backup changed during recent history clear")
+        os.unlink(target)
+    # An earlier unlink may already be visible even though its sync failed.
+    _fsync_directory(directory)
+
+
 def write_recent_payload(
     path: Any,
     payload: Any,
     *,
     expected_generation: tuple[str, int] | None = None,
+    retire_context: str | None = None,
 ) -> None:
-    """Authoritatively replace the file and invalidate older pending messages."""
+    """Authoritatively replace history. An explicit empty list also clears recovery copies."""
     with recent_file_access(
         path, expected_generation=expected_generation,
     ) as resolved_path:
+        if retire_context and isinstance(payload, list) and not payload:
+            # The persona change is already committed. Fence old writes even
+            # if the owed clear needs a retry. This must work with undecodable
+            # history and must not depend on optional sync write receipts.
+            if not re.fullmatch(RECENT_CONTEXT_PATTERN, retire_context):
+                raise ValueError("invalid_recent_context")
+            write_recent_sidecar_unlocked(
+                resolved_path, _context_filename(resolved_path), retire_context, strict_dir_sync=True,
+            )
         write_recent_payload_unlocked(resolved_path, payload)
         set_recent_pending_unlocked(resolved_path, [])
+        # Only a committed clear may erase the backups. Internal resets and
+        # ordinary saves use the unlocked writer and must keep them.
+        if isinstance(payload, list) and not payload:
+            clear_recovery_backups_unlocked(resolved_path)
 
 
 # ── keyed entries leaving recent.json ─────────────────────────────────────
@@ -839,6 +1286,12 @@ RETIRED_KEYS_FILENAME = "recent.retired_keys.json"
 
 RECENT_IDEMPOTENCY_META_KEY = "idempotency_key"
 """Message metadata key carrying the idempotency key of a keyed ``/cache`` write."""
+
+RECENT_SUMMARY_BOUNDARY_META_KEY = "summary_boundary_id"
+"""Server-stamped boundary between settled history and the next session's live cache."""
+
+RECENT_SYNC_ARRIVAL_META_KEY = "recent_sync_arrival"
+"""Local marker for a dialogue row first inserted by sync, outside the live session."""
 
 VISIT_DIARY_KEY_RE = re.compile(r"^visit-debrief:[A-Za-z0-9_-]{22}$")
 """Key format for one visit's diary (an assistant message), ``visit-debrief:{visit_id}``."""
@@ -877,16 +1330,45 @@ def strip_idempotency_metadata(messages: Any) -> None:
     caller sent on another write path would otherwise read as "this diary was
     already written" and settle a later real keyed write without storing it.
     """
+    _strip_message_metadata(messages, RECENT_IDEMPOTENCY_META_KEY)
+
+
+def strip_summary_boundary_metadata(messages: Any) -> None:
+    """Remove caller-supplied hot-swap boundary and sync markers before storing messages."""
+    _strip_message_metadata(messages, RECENT_SUMMARY_BOUNDARY_META_KEY)
+    _strip_message_metadata(messages, RECENT_SYNC_ARRIVAL_META_KEY)
+
+
+def replace_stored_summary_boundary(rows: list, target: int | None, boundary_id: str | None) -> None:
+    """Restamp stored rows without discarding trusted sync arrival markers."""
+    _strip_message_metadata(rows, RECENT_SUMMARY_BOUNDARY_META_KEY)
+    if target is not None and boundary_id:
+        row = rows[target]
+        # Legacy deserialization reads data.metadata even when sync sees a
+        # top-level metadata map. Both must describe the same settled turn.
+        data = row["data"] if "type" in row else row
+        if not isinstance(data.get("metadata"), dict):
+            data["metadata"] = {}
+        for meta in _message_metadata_maps(row):
+            meta[RECENT_SUMMARY_BOUNDARY_META_KEY] = boundary_id
+
+
+def _message_metadata_maps(message: Any) -> Iterator[dict]:
+    # Accept top-level and persisted data.metadata without importing llm_client.
+    if isinstance(message, dict):
+        data = message.get("data")
+        metas = [message.get("metadata"), data.get("metadata") if isinstance(data, dict) else None]
+    else:
+        metas = [getattr(message, "metadata", None)]
+    for meta in metas:
+        if isinstance(meta, dict):
+            yield meta
+
+
+def _strip_message_metadata(messages: Any, key: str) -> None:
     for message in messages or ():
-        if isinstance(message, dict):
-            # Match _entry_key's accepted shapes: top-level metadata or persisted data.metadata; this leaf module does not import llm_client.
-            data = message.get("data")
-            metas = [message.get("metadata"), data.get("metadata") if isinstance(data, dict) else None]
-        else:
-            metas = [getattr(message, "metadata", None)]
-        for meta in metas:
-            if isinstance(meta, dict):
-                meta.pop(RECENT_IDEMPOTENCY_META_KEY, None)
+        for meta in _message_metadata_maps(message):
+            meta.pop(key, None)
 
 
 def keyed_entry_keys(payload: Any) -> set[str]:

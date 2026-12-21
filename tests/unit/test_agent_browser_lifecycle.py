@@ -1489,7 +1489,6 @@ def test_the_ports_the_browser_is_kept_from_are_those_of_every_service_of_this_a
     services = {
         config.MAIN_SERVER_PORT,
         config.MEMORY_SERVER_PORT,
-        config.MONITOR_SERVER_PORT,
         config.COMMENTER_SERVER_PORT,
         config.TOOL_SERVER_PORT,
         config.USER_PLUGIN_SERVER_PORT,

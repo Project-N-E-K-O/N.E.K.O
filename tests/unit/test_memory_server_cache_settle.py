@@ -214,10 +214,12 @@ async def test_cache_upserts_theater_episode_summary_instead_of_appending():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_cache_reports_theater_episode_persist_failure():
+@pytest.mark.parametrize("stage", ["upsert", "initial-read", "after-upsert"])
+async def test_cache_reports_theater_episode_persist_failure(stage):
     """Failed theater-summary persistence must prevent time-index updates and cached responses."""  # noqa: DOCSTRING_CJK
 
     from app import memory_server
+    from utils.recent_file import RecentLockDirectoryError
 
     payload = json.dumps([{
         "role": "system",
@@ -235,6 +237,10 @@ async def test_cache_reports_theater_episode_persist_failure():
     fake_recent.upsert_theater_episode = AsyncMock(
         side_effect=RuntimeError("theater_episode_persist_failed")
     )
+    if stage != "upsert":
+        lock_error = RecentLockDirectoryError(13, "lock path for private account")
+        fake_recent.aget_recent_history.side_effect = [lock_error] if stage == "initial-read" else [[], lock_error]
+        fake_recent.upsert_theater_episode = AsyncMock()
     fake_time = MagicMock()
     fake_time.areconcile_theater_conversations = AsyncMock()
     fake_spawn_outbox = AsyncMock()
@@ -253,8 +259,9 @@ async def test_cache_reports_theater_episode_persist_failure():
 
     assert result == {
         "status": "error",
-        "message": "theater_episode_persist_failed",
+        "message": "theater_episode_persist_failed" if stage == "upsert" else "Recent history lock unavailable",
     }
+    assert fake_recent.upsert_theater_episode.await_count == int(stage != "initial-read")
     fake_time.areconcile_theater_conversations.assert_not_awaited()
     fake_spawn_outbox.assert_not_awaited()
 
@@ -1198,8 +1205,10 @@ async def test_run_post_turn_signals_keeps_stage1_when_powerful_memory_off():
     # OFF mode disables the batch loop, so retain per-turn Stage-1 fallback,
     # fed the user's messages only (the basic prompt stores every fact as the
     # user's, so the AI's reply must not go in).
+    handoff = fake_fact_store.extract_facts.await_args.kwargs["handoff"]
+    assert handoff.name == "测试角色" and handoff.store is fake_fact_store
     fake_fact_store.extract_facts.assert_awaited_once_with(
-        [payload_messages[0]], "测试角色", conversation_at=None,
+        [payload_messages[0]], "测试角色", conversation_at=None, handoff=handoff,
     )
     # Repetition sniffing still runs per turn, matching ON mode.
     fake_persona_manager.arecord_mentions.assert_awaited()

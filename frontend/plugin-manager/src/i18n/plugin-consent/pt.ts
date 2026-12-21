@@ -20,9 +20,10 @@ const messages: PluginConsentMessages = {
   errors: {
     sourceUnknown: 'Não foi possível determinar a origem de instalação atual do plugin, então a substituição foi interrompida para proteger as permissões que você concedeu. O plugin não foi alterado. Desinstale o plugin e instale-o novamente para recuperar.',
     readFailed: 'Não é possível ler os registros de permissões de plugins agora. Nada foi alterado. Tente novamente em instantes.',
-    corrupt: 'O arquivo de registros de permissões de plugins (plugin_permissions.json) está danificado e não pode ser lido, então a operação foi interrompida. Mova esse arquivo para fora da pasta de configuração do N.E.K.O e reinicie o N.E.K.O; os plugins podem pedir suas permissões novamente.',
+    corrupt: 'O arquivo de estado dos plugins (plugin_host_state.json ou um arquivo de estado legado importado) está danificado e não pode ser lido, então a operação foi interrompida. Verifique os logs do servidor e faça backup do arquivo danificado antes de repará-lo ou entrar em contato com o suporte.',
+    corruptFile: 'O arquivo de estado dos plugins ({file}) está danificado e não pode ser lido, então a operação foi interrompida. Verifique os logs do servidor e faça backup de {file} antes de repará-lo ou entrar em contato com o suporte.',
     unsupportedVersion: 'Os registros de permissões de plugins foram salvos por uma versão mais recente do N.E.K.O e não podem ser lidos por esta versão, então a operação foi interrompida. Atualize o N.E.K.O para a versão mais recente e tente novamente.',
-    writeFailed: 'Não foi possível salvar os registros de permissões de plugins. Nada foi alterado. Verifique o espaço livre em disco e a permissão de gravação na pasta de configuração do N.E.K.O e tente novamente.',
+    writeFailed: 'Não foi possível salvar os registros de permissões de plugins. Nada foi alterado. Verifique o espaço livre em disco e a permissão de gravação na pasta de dados do N.E.K.O e tente novamente.',
   },
   warnings: {
     budget_exceeded: 'A análise parou ao atingir seu limite de trabalho.',
@@ -157,12 +158,12 @@ const messages: PluginConsentMessages = {
     first: {
       title: "Antes de iniciar “{name}”",
       reviewTitle: "Permissões que “{name}” precisa",
-      intro: "Ele precisa das permissões abaixo. Decida cada uma. Você pode alterá-las a qualquer momento na aba Permissões.",
+      intro: "Ele precisa das permissões abaixo. Decida cada uma. Você pode alterá-las a qualquer momento em Permissões, nos detalhes do plugin.",
       later: "Quando ele usar estas, elas aparecerão em “Aguardando você”: {names}",
       notStart: "Não iniciar",
     },
     inferred: {
-      intro: "Este plugin não tem uma declaração de permissões utilizável. A análise indica que ele usa as permissões de alto risco abaixo. Decida cada uma. Você pode alterá-las a qualquer momento na aba Permissões.",
+      intro: "Este plugin não tem uma declaração de permissões utilizável. A análise indica que ele usa as permissões de alto risco abaixo. Decida cada uma. Você pode alterá-las a qualquer momento em Permissões, nos detalhes do plugin.",
     },
     upgrade: {
       title: "“{name}” tem permissões ainda sem decisão",

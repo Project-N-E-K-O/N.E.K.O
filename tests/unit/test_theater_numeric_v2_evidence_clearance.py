@@ -150,7 +150,7 @@ async def test_player_authority_is_mandatory_and_requires_player_original(monkey
 
 def _client_for(monkeypatch, respond, *, supported_schema=False):
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen"
                 if supported_schema else "https://example.invalid", "api_key": "test"}
 
     class Client:

@@ -21,7 +21,7 @@
       </el-form>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon data-testid="crew-error" />
       <template #footer>
-        <el-button @click="adding = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="adding = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy" :disabled="!offered" data-testid="member-make" @click="add">{{ t('power.home.make') }}</el-button>
       </template>
     </el-dialog>
@@ -31,7 +31,7 @@
       <p class="muted">{{ t('power.crew.leaderHint') }}</p>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon data-testid="crew-error" />
       <template #footer>
-        <el-button @click="leading = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="leading = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy" data-testid="leader-confirm" @click="lead">{{ t('power.crew.leaderMake') }}</el-button>
       </template>
     </el-dialog>
@@ -154,8 +154,27 @@ async function lead() {
 </script>
 
 <style scoped>
-.crew { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
-.crew .el-button + .el-button { margin-left: 0; }
-.el-dialog .muted { margin-bottom: 12px; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.crew {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+  margin-bottom: var(--nk-s-4);
+}
+
+.crew .el-button + .el-button {
+  margin-left: 0;
+}
+
+.el-dialog .muted {
+  margin-bottom: var(--nk-s-3);
+}
+
+.muted {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+}
 </style>

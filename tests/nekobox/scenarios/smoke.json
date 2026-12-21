@@ -14,7 +14,10 @@
       "key_source": {
         "file_section": "openai"
       },
-      "timeout": 90
+      "timeout": 90,
+      "_floor": "冒烟档不设底线：一个晚上只看能不能跑通",
+      "floor_opens_per_day": 0,
+      "floor_messages_per_day": 0
     },
     "neko": {
       "core_api": "free",
@@ -26,19 +29,9 @@
     },
     "days": 1,
     "routine": {
-      "evening_probability": 1.0,
-      "evening_turns": [
-        6,
-        8
-      ],
-      "late_night_probability": 0.0,
-      "walk_away_probability": 0.0
-    },
-    "proactive": {
-      "max_requests_per_linger": 4,
-      "linger_seconds": [
-        120,
-        240
+      "_note": "周一一个晚上，一定有空",
+      "monday": [
+        ["evening", "20:00", "22:10", 1.0]
       ]
     }
   },

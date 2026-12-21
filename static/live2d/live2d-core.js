@@ -64,7 +64,7 @@ let isEmotionChanging = false; // 防止快速连续点击的标志
 
 // 全局：判断是否为移动端宽度
 // Electron Pet 窗口永不进入手机模式（本文件早于 common_ui.js 加载，故用 flag 内联判断）。
-const isMobileWidth = () => !window.__LANLAN_IS_ELECTRON_PET__ && window.innerWidth <= 768;
+const isMobileWidth = () => !window.__NEKO_IS_ELECTRON_PET__ && window.innerWidth <= 768;
 
 // 运行时嘴部参数保护范围：保存外观时仍需排除嘴形，避免把动态表情固化。
 window.LIPSYNC_PARAMS = [
@@ -140,7 +140,7 @@ function isValidModelPreferences(scale, position) {
 }
 
 function isLive2DReturnBallViewportSize(width, height) {
-    if (!window.__LANLAN_IS_ELECTRON_PET__) return false;
+    if (!window.__NEKO_IS_ELECTRON_PET__) return false;
     const w = Number(width);
     const h = Number(height);
     return Number.isFinite(w) && Number.isFinite(h) &&
@@ -1228,7 +1228,7 @@ class Live2DManager {
      * 模型管理器、预览页等其他页面仍走原来的 save/restore。
      */
     _optimizeRendererProfile(model) {
-        if (!isDesktopLinuxX11Runtime() && window.__LANLAN_IS_ELECTRON_PET__ !== true) return;
+        if (!isDesktopLinuxX11Runtime() && window.__NEKO_IS_ELECTRON_PET__ !== true) return;
         const renderer = model && model.internalModel && model.internalModel.renderer;
         if (!renderer || typeof renderer.saveProfile !== 'function' || typeof renderer.restoreProfile !== 'function') return;
         if (renderer.__nekoProfileOptimized) return;
@@ -1424,7 +1424,8 @@ class Live2DManager {
     }
 
     // 通过 expression 文件路径解析出标准引用（Name + File）
-    resolveExpressionReferenceByFile(expressionFile) {
+    resolveExpressionReferenceByFile(expressionFile, emotion, preferredName) {
+        if (this._workshopExpressionIndex) return this._workshopExpressionIndex.lookup(expressionFile, emotion, preferredName);
         if (!expressionFile || !this.fileReferences || !Array.isArray(this.fileReferences.Expressions)) {
             return null;
         }
@@ -5571,11 +5572,9 @@ class Live2DManager {
         // 1. 更新状态
         this.isLocked = locked;
 
-        // 2. 更新锁图标样式（使用存储的引用，避免每次 querySelector）
-        if (this._lockIconImages) {
-            const { locked: imgLocked, unlocked: imgUnlocked } = this._lockIconImages;
-            if (imgLocked) imgLocked.style.opacity = locked ? '1' : '0';
-            if (imgUnlocked) imgUnlocked.style.opacity = locked ? '0' : '1';
+        // 2. 更新锁图标：状态写在 data-nk-locked 上，图形跟着换（见 live2d-ui-buttons.js 的 setupHTMLLockIcon）
+        if (this._lockIconElement) {
+            this._lockIconElement.dataset.nkLocked = locked ? 'true' : 'false';
         }
 
         // 3. 更新 canvas 的 pointerEvents
@@ -5618,14 +5617,7 @@ class Live2DManager {
         buttonData.button.style.background = active
             ? 'var(--neko-btn-bg-active, rgba(255, 255, 255, 0.75))'
             : 'var(--neko-btn-bg, rgba(255, 255, 255, 0.65))';
-
-        // 更新图标
-        if (buttonData.imgOff) {
-            buttonData.imgOff.style.opacity = active ? '0' : '0.75';
-        }
-        if (buttonData.imgOn) {
-            buttonData.imgOn.style.opacity = active ? '1' : '0';
-        }
+        // 图标只有一层，亮起时靠 data-active 收色（见 neko-avatar-menu.css），不再换透明度
     }
 
     /**
@@ -5652,16 +5644,14 @@ class Live2DManager {
             this.setButtonActive('mic', isRecording);
         }
 
-        // 同步屏幕分享按钮状态
-        // 屏幕分享状态通过 DOM 元素判断（screenButton 的 active class 或 stopButton 的 disabled 状态）
-        let isScreenSharing = false;
-        const screenButton = document.getElementById('screenButton');
-        const stopButton = document.getElementById('stopButton');
-        if (screenButton && screenButton.classList.contains('active')) {
-            isScreenSharing = true;
-        } else if (stopButton && !stopButton.disabled) {
-            isScreenSharing = true;
-        }
+        // 同步屏幕分享按钮状态（与全仓统一通过 SessionControlStore.isScreenSharing() 读取；
+        // 无 store 的隔离环境安全降级为 false，不再把 stop 按钮可用态误推为正在录屏）
+        const sessionControl = window.nekoSessionControl;
+        const isScreenSharing = Boolean(
+            sessionControl && typeof sessionControl.isScreenSharing === 'function'
+                ? sessionControl.isScreenSharing()
+                : false
+        );
         if (this._floatingButtons.screen) {
             this.setButtonActive('screen', isScreenSharing);
         }
@@ -5728,6 +5718,45 @@ class Live2DManager {
      */
     isFullscreenTrackingEnabled() {
         return this._fullscreenTrackingEnabled === true;
+    }
+
+    /**
+     * 返回用于截图/头像采样的渲染画布（供 AvatarRuntimeHost 统一接口调用）
+     * @returns {HTMLCanvasElement|null}
+     */
+    getCaptureDrawable() {
+        if (!this.currentModel || this.currentModel.destroyed) return null;
+        const container = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? document.getElementById('live2d-container')
+            : null;
+        if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+            return null;
+        }
+        return (this.pixi_app && this.pixi_app.view) || document.getElementById('live2d-canvas') || null;
+    }
+
+    /**
+     * 返回浮动按钮/弹窗的屏幕锚点边界（与 VRM / MMD / PNGTuber 对偶）
+     * @returns {Object|null}
+     */
+    getFloatingAnchor() {
+        const bounds = typeof this.getModelScreenBounds === 'function' ? this.getModelScreenBounds() : null;
+        if (!bounds) return null;
+        const left = Number(bounds.left);
+        const right = Number(bounds.right);
+        const top = Number(bounds.top);
+        const bottom = Number(bounds.bottom);
+        if (![left, right, top, bottom].every(Number.isFinite)) return null;
+        return {
+            left,
+            right,
+            top,
+            bottom,
+            width: Number.isFinite(bounds.width) ? bounds.width : (right - left),
+            height: Number.isFinite(bounds.height) ? bounds.height : (bottom - top),
+            centerX: Number.isFinite(bounds.centerX) ? bounds.centerX : (left + right) / 2,
+            centerY: Number.isFinite(bounds.centerY) ? bounds.centerY : (top + bottom) / 2
+        };
     }
 }
 

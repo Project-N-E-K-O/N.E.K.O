@@ -22,7 +22,7 @@ import os
 import threading
 import weakref
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urlparse
 
 if TYPE_CHECKING:
@@ -44,7 +44,7 @@ from .lifecycle import (
     _active_character, _dialog_slop_lang, _close_async_openai_client_from_sync_best_effort,
     _close_chat_clients_best_effort, _substitute_character_placeholders,
 )
-from .messages import LLMResponse, LLMStreamChunk, _normalize_messages
+from .messages import LLMResponse, LLMStreamChunk, _normalize_messages, _usage_with_openai_aliases
 from .thinking import strip_thinking_segments
 
 Anthropic: Any = None
@@ -232,34 +232,55 @@ def _parse_base_url(base_url: str | None):
         return None
     if "://" not in raw:
         raw = f"//{raw}"
-    return urlparse(raw)
+    try:
+        return urlparse(raw)
+    except ValueError:
+        # A malformed hand-entered address (e.g. an unclosed IPv6 bracket) is
+        # passed to the SDK as typed instead of failing client construction.
+        return None
 
-def _is_kimi_code_anthropic_base_url(base_url: str | None) -> bool:
-    parsed = _parse_base_url(base_url)
-    if parsed is None:
-        return False
-    # api.kimi.ai is the overseas host of the same Kimi Code service.
-    return (parsed.hostname or "").lower() in ("api.kimi.com", "api.kimi.ai") and parsed.path.rstrip("/") == "/coding"
+def _normalize_anthropic_sdk_base_url(base_url: str | None, dialect: str | None = None) -> str | None:
+    """Drop a bare ``/v1`` path in Anthropic's own dialect: the SDK appends ``/v1/messages``."""
+    from config.providers import is_anthropic_official_dialect
 
-def _normalize_anthropic_sdk_base_url(base_url: str | None) -> str | None:
+    if not is_anthropic_official_dialect(dialect):
+        return base_url
     parsed = _parse_base_url(base_url)
     if parsed is None:
         return base_url
-    if (parsed.hostname or "").lower() == "api.anthropic.com" and parsed.path.rstrip("/") == "/v1":
+    if parsed.path.rstrip("/") == "/v1":
         scheme = parsed.scheme or "https"
+        # The query (if any) goes out as request query parameters:
+        # _anthropic_sdk_base_url_query. Left on the base URL, the SDK would
+        # append /v1/messages after it.
         return f"{scheme}://{parsed.netloc}"
     return base_url
 
-def _is_anthropic_endpoint(base_url: str | None, provider_type: str | None = None) -> bool:
-    """Detect endpoints that speak the Anthropic Messages API format."""
+
+def _anthropic_sdk_base_url_query(base_url: str | None, dialect: str | None = None) -> dict[str, str]:
+    """Query parameters of a ``/v1`` URL that ``_normalize_anthropic_sdk_base_url`` drops.
+
+    A gateway may route on them (e.g. a tenant); they are sent with every
+    request through the SDK's ``default_query``."""
+    from urllib.parse import parse_qsl
+
+    if _normalize_anthropic_sdk_base_url(base_url, dialect) == base_url:
+        return {}
+    parsed = _parse_base_url(base_url)
+    # A mapping, as the SDK's default_query takes; a repeated key keeps its last
+    # value (the SDK would send a list value as ``key[]=``).
+    return dict(parse_qsl(parsed.query, keep_blank_values=True)) if parsed is not None else {}
+
+def _is_anthropic_endpoint(*, provider_type: str | None = None, dialect: str | None = None) -> bool:
+    """Whether a slot speaks the Anthropic Messages API format.
+
+    Decided by the slot's provider type and request dialect (the chosen
+    provider or protocol), never by the address."""
+    from config.providers import is_anthropic_messages_dialect
+
     if provider_type and str(provider_type).lower() == "anthropic":
         return True
-    parsed = _parse_base_url(base_url)
-    if parsed is None:
-        return False
-    if (parsed.hostname or "").lower() == "api.anthropic.com":
-        return True
-    return _is_kimi_code_anthropic_base_url(base_url)
+    return is_anthropic_messages_dialect(dialect)
 
 def _detect_image_media_type(image_bytes: bytes) -> str:
     """Guess image media type from magic bytes."""
@@ -323,20 +344,7 @@ def _merge_anthropic_usage(target: dict[str, Any], usage: Any) -> None:
 
 def _anthropic_usage_with_openai_aliases(usage: dict[str, Any]) -> dict[str, Any]:
     """Expose Anthropic usage under both native and shared token field names."""
-    result = dict(usage)
-    prompt_tokens = sum(
-        int(result.get(key) or 0)
-        for key in (
-            "input_tokens",
-            "cache_creation_input_tokens",
-            "cache_read_input_tokens",
-        )
-    )
-    completion_tokens = int(result.get("output_tokens") or 0)
-    result.setdefault("prompt_tokens", prompt_tokens)
-    result.setdefault("completion_tokens", completion_tokens)
-    result.setdefault("total_tokens", prompt_tokens + completion_tokens)
-    return result
+    return _usage_with_openai_aliases(usage, add_cache=True)
 
 def _record_anthropic_token_usage(model: str, usage_dict: dict[str, Any]) -> None:
     if not usage_dict:
@@ -943,19 +951,34 @@ class ChatAnthropic:
         tool_choice: str | dict | None = None,
         keepalive_expiry: float | None = None,
         use_shared_http_pool: bool = True,
+        api_protocol: str | None = None,
+        normalize_sdk_base_url: bool = False,
         **_kwargs: Any,
     ):
         """``keepalive_expiry`` keeps idle connections open that many seconds
         (httpx closes them after 5 s by default), for a client kept and reused
-        across calls that come further apart than that."""
+        across calls that come further apart than that.
+
+        ``api_protocol`` is the slot's request dialect
+        (``config.providers.normalize_api_dialect``): Anthropic's own dialect
+        and Kimi Code are told apart by it, not by the address.
+
+        ``normalize_sdk_base_url`` applies the SDK's usual ``/v1`` and query
+        handling to existing Messages configurations with no explicit dialect.
+        """
         anthropic_cls, async_anthropic_cls = Anthropic, AsyncAnthropic
         if anthropic_cls is None or async_anthropic_cls is None:
             try:
                 from anthropic import Anthropic as anthropic_cls, AsyncAnthropic as async_anthropic_cls
             except Exception as exc:
                 raise RuntimeError("anthropic package is required for Anthropic-compatible providers") from exc
+        from config.providers import API_PROTOCOL_ANTHROPIC, normalize_api_dialect
+
         self.model = model
-        self.base_url = _normalize_anthropic_sdk_base_url(base_url)
+        self.api_protocol = normalize_api_dialect(api_protocol)
+        url_dialect = API_PROTOCOL_ANTHROPIC if normalize_sdk_base_url else self.api_protocol
+        self.base_url = _normalize_anthropic_sdk_base_url(base_url, url_dialect)
+        _base_url_query = _anthropic_sdk_base_url_query(base_url, url_dialect)
         self.extra_body = dict(extra_body) if extra_body else {}
         self._max_tokens = _coerce_anthropic_max_tokens(
             max_tokens if max_tokens is not None else max_completion_tokens
@@ -996,6 +1019,8 @@ class ChatAnthropic:
         )
         if _timeout is not None:
             client_kw["timeout"] = _timeout
+        if _base_url_query:
+            client_kw["default_query"] = _base_url_query
         # Set the neko/<version> User-Agent to override the SDK's built-in UA (AsyncAnthropic/Python x.y.z),
         # preventing Cloudflare "Manage AI bots" rules from blocking custom API endpoints. Do not override a UA already
         # explicitly set in default_headers by the caller (for example, Kimi Code's claude-code/0.1.0).
@@ -1028,7 +1053,7 @@ class ChatAnthropic:
                         pass
                     else:
                         if DEFAULT_CONNECTION_LIMITS is not None:
-                            import httpx
+                            import httpx2 as httpx
 
                             http_kw["limits"] = httpx.Limits(
                                 max_connections=DEFAULT_CONNECTION_LIMITS.max_connections,
@@ -1057,7 +1082,7 @@ class ChatAnthropic:
                             pass
                         else:
                             if DEFAULT_CONNECTION_LIMITS is not None:
-                                import httpx
+                                import httpx2 as httpx
 
                                 limits = httpx.Limits(
                                     max_connections=DEFAULT_CONNECTION_LIMITS.max_connections,
@@ -1287,6 +1312,9 @@ class ChatAnthropic:
         overrides.pop("explicit_cache", None)
         overrides.pop("cache_conversation", None)
         overrides.pop("rolling_tail", None)
+        # Focus-turn marker for the OpenAI-side chat_template protocol; the
+        # thinking knob of this API already travels in the Focus extra_body.
+        overrides.pop("thinking_on", None)
         extra_body = overrides.pop("extra_body", _SENTINEL)
         if extra_body:
             _apply_anthropic_body_fields(payload, extra_body)
@@ -1332,8 +1360,10 @@ class ChatAnthropic:
         instance_conv = bool(getattr(self, "cache_conversation", True))
         if explicit_override is _SENTINEL and conv_override is _SENTINEL:
             return instance_enable, bool(instance_conv and instance_enable)
+        from config.providers import is_kimi_code_dialect
+
         if (
-            _is_kimi_code_anthropic_base_url(getattr(self, "base_url", None))
+            is_kimi_code_dialect(getattr(self, "api_protocol", ""))
             and not instance_enable
         ):
             return False, False
@@ -1447,13 +1477,26 @@ class ChatAnthropic:
                 pass
         return payload
 
-    def _can_retry_without_cache_control(self, payload: dict[str, Any], exc: BaseException) -> bool:
+    def _can_retry_without_cache_control(
+        self,
+        payload: dict[str, Any],
+        exc: BaseException,
+        *,
+        claim_probe: bool = True,
+    ) -> bool:
         # Decide from the actual sent payload rather than the instance flag so
         # concurrent in-flight requests carrying cache_control all recover cleanly.
         if not _has_anthropic_cache_control(payload):
             return False
         if _is_cache_control_rejection(exc):
             return True
+        if not self._eligible_for_generic_cache_probe(exc):
+            return False
+        if claim_probe:
+            self._cache_control_probed = True
+        return True
+
+    def _eligible_for_generic_cache_probe(self, exc: BaseException) -> bool:
         # Third-party Anthropic-protocol gateways may reject cache_control with a
         # generic 400/422 body (e.g. "invalid request body") without naming the
         # field. Allow a single probe retry on non-official endpoints; if the
@@ -1463,9 +1506,14 @@ class ChatAnthropic:
             return False
         if getattr(self, "_cache_control_probed", False):
             return False
+        from config.providers import normalize_api_dialect
+
         parsed = _parse_base_url(getattr(self, "base_url", None))
         host = (parsed.hostname or "").lower() if parsed is not None else ""
-        if not host or host == "api.anthropic.com":
+        # The named Claude provider is Anthropic's own endpoint, which names the
+        # field it rejects. A custom slot with the ``anthropic`` protocol may be
+        # any gateway speaking that protocol, so it keeps the probe.
+        if not host or normalize_api_dialect(getattr(self, "api_protocol", "")) == "claude":
             return False
         low = str(exc).lower()
         if any(
@@ -1480,19 +1528,43 @@ class ChatAnthropic:
                 "api key",
                 "unauthorized",
                 "rate limit",
+                "data_inspection_failed",
+                "content_filter",
+                "content management policy",
+                "inappropriate content",
+                "content filtering",
+                "moderation",
             )
         ):
             return False
-        self._cache_control_probed = True
         return True
+
+    def _plan_cache_fallback_retry(
+        self,
+        payload: dict[str, Any],
+        exc: BaseException,
+        *,
+        claim_probe: bool = True,
+    ) -> tuple[dict[str, Any], str, bool] | None:
+        """Plan a cache downgrade retry and report whether it needs the one generic-400 probe."""
+        if _has_anthropic_cache_scope(payload) and _is_cache_scope_rejection(exc):
+            return _strip_anthropic_cache_scope(payload), "scope", False
+        if not _has_anthropic_cache_control(payload):
+            return None
+        if _is_cache_control_rejection(exc):
+            return _strip_anthropic_cache_control(payload), "all", False
+        if self._eligible_for_generic_cache_probe(exc):
+            if claim_probe:
+                self._cache_control_probed = True
+            return _strip_anthropic_cache_control(payload), "all", True
+        return None
 
     def _cache_fallback_retry(self, payload: dict[str, Any], exc: BaseException) -> tuple[dict[str, Any], str] | None:
         """Downgrade ``cache_control.scope`` first on scope-only 400s, else strip all markers."""
-        if _has_anthropic_cache_scope(payload) and _is_cache_scope_rejection(exc):
-            return _strip_anthropic_cache_scope(payload), "scope"
-        if self._can_retry_without_cache_control(payload, exc):
-            return _strip_anthropic_cache_control(payload), "all"
-        return None
+        planned = self._plan_cache_fallback_retry(payload, exc, claim_probe=True)
+        if planned is None:
+            return None
+        return planned[0], planned[1]
 
     def _record_cache_downgrade(self, mode: str) -> None:
         if mode == "scope":
@@ -1546,9 +1618,12 @@ class ChatAnthropic:
         usage = getattr(resp, "usage", None)
         usage_dict = _anthropic_usage_to_dict(usage)
         _record_anthropic_token_usage(self.model, usage_dict)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = any(getattr(block, "type", None) == "tool_use" for block in resp.content)
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": _anthropic_stop_reason_to_finish_reason(
                     getattr(resp, "stop_reason", None)
@@ -1567,9 +1642,12 @@ class ChatAnthropic:
         usage = getattr(resp, "usage", None)
         usage_dict = _anthropic_usage_to_dict(usage)
         _record_anthropic_token_usage(self.model, usage_dict)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = any(getattr(block, "type", None) == "tool_use" for block in resp.content)
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": _anthropic_stop_reason_to_finish_reason(
                     getattr(resp, "stop_reason", None)
@@ -1577,7 +1655,15 @@ class ChatAnthropic:
             },
         )
 
-    async def astream(self, messages: Any, **overrides: Any) -> AsyncIterator[LLMStreamChunk]:
+    async def astream(
+        self,
+        messages: Any,
+        *,
+        before_cache_retry: Callable[[], Awaitable[bool]] | None = None,
+        **overrides: Any,
+    ) -> AsyncIterator[LLMStreamChunk]:
+        """``before_cache_retry`` may veto the cache-downgrade resend of the
+        already built payload (see ``ChatOpenAI.astream``); the error stands."""
         self._ensure_not_closed()
         payload = self._build_payload_for_call(messages, overrides)
         replay_context_key = _replay_context_key(payload, payload.get("messages"))
@@ -1595,6 +1681,7 @@ class ChatAnthropic:
                 # to contiguous 0-based tool_call_deltas indices while keeping replay_* on
                 # raw content-block indices.
                 tool_block_indices: dict[int, int] = {}
+                emitted_finish_reason = False
                 stream = self._aclient.messages.stream(**payload)
                 try:
                     async with stream as response_stream:
@@ -1683,17 +1770,50 @@ class ChatAnthropic:
                                     _remember_streamed_tool_turn(replay_blocks, replay_json, replay_context_key)
                                     replay_blocks = {}
                                 if finish_reason:
+                                    emitted_finish_reason = True
                                     mapped_reason = _anthropic_stop_reason_to_finish_reason(finish_reason)
                                     yielded_any = True
                                     yield LLMStreamChunk(content="", finish_reason=mapped_reason)
                             elif event_type == "message_stop":
                                 message = getattr(event, "message", None)
                                 _merge_anthropic_usage(usage_dict, getattr(message, "usage", None))
+                                stop_reason = getattr(message, "stop_reason", None)
+                                if stop_reason and not emitted_finish_reason:
+                                    emitted_finish_reason = True
+                                    yielded_any = True
+                                    yield LLMStreamChunk(
+                                        content="",
+                                        finish_reason=_anthropic_stop_reason_to_finish_reason(stop_reason),
+                                    )
                     if downgrade_mode is not None:
                         self._record_cache_downgrade(downgrade_mode)
                     break
                 except Exception as exc:
-                    fallback = self._cache_fallback_retry(payload, exc) if not yielded_any else None
+                    planned = (
+                        self._plan_cache_fallback_retry(
+                            payload, exc, claim_probe=(before_cache_retry is None),
+                        )
+                        if not yielded_any else None
+                    )
+                    fallback = None
+                    if planned is not None:
+                        next_payload, next_mode, needs_probe = planned
+                        if before_cache_retry is None:
+                            fallback = (next_payload, next_mode)
+                        elif await before_cache_retry():
+                            # Claim the single generic-400 probe only after the
+                            # await succeeds, with no await between check and
+                            # claim, so cancellations/vetoes never touch it and
+                            # an overlapping request cannot see a tentative claim.
+                            if needs_probe:
+                                if (
+                                    getattr(self, "_cache_control_rejected", False)
+                                    or not getattr(self, "_cache_control_probed", False)
+                                ):
+                                    self._cache_control_probed = True
+                                    fallback = (next_payload, next_mode)
+                            else:
+                                fallback = (next_payload, next_mode)
                     if fallback is not None:
                         payload, downgrade_mode = fallback
                         usage_dict.clear()

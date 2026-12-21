@@ -18,10 +18,11 @@ from typing import Literal
 from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
+from config import MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP
 from utils.language_utils import get_global_language_full, normalize_language_code
 from utils.cloudsave_runtime import MaintenanceModeError
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .runtime import app
-from contextlib import contextmanager
 
 from . import routes as _routes
 
@@ -114,9 +115,13 @@ class _BrowserSearchRequest(BaseModel):
     "/internal/memory/browser/overview/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers)],
 )
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only memory browser overview",
+)
 async def browser_memory_overview(lanlan_name: str):
     """Return read-only Imprint, editable long-term memory groups, and 6-axis health diagnostics."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import abuild_memory_overview
     try:
         data = await abuild_memory_overview(
@@ -133,12 +138,13 @@ async def browser_memory_overview(lanlan_name: str):
     "/internal/memory/browser/imprint_note/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.PATH)
 async def browser_generate_imprint_note(
     lanlan_name: str,
     request: _BrowserImprintNoteRequest,
 ):
     """Manually trigger warm relationship summary/commentary/blessing generation and cache it."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import agenerate_imprint_note
     try:
         note = await agenerate_imprint_note(
@@ -158,9 +164,13 @@ async def browser_generate_imprint_note(
     "/internal/memory/browser/search/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only memory browser search",
+)
 async def browser_search_memory(lanlan_name: str, request: _BrowserSearchRequest):
     """Search across persona entries + hybrid recall (facts & reflections)."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     query = str(request.query or "").strip()
     if not query:
         return {"success": True, "results": []}
@@ -208,7 +218,7 @@ async def browser_search_memory(lanlan_name: str, request: _BrowserSearchRequest
     try:
         from memory.hybrid_recall import hybrid_recall
         recalled_payload = await hybrid_recall(
-            lanlan_name=name,
+            character_name=name,
             query=query,
             fact_store=_routes.runtime.fact_store,
             reflection_engine=_routes.runtime.reflection_engine,
@@ -310,27 +320,18 @@ def _queue_long_term_capture(name: str, *, force: bool = False) -> None:
         _routes.logger.debug("[MemoryBrowser] sync capture not queued for %s: %s", name, exc)
 
 
-@contextmanager
-def _admit_browser_character_write(name: str):
-    """Register body-addressed browser mutations in the character release-draining ledger."""
-    token = _routes.runtime._begin_character_request(name)
-    if token is None:
-        raise HTTPException(status_code=409, detail="character release in progress")
-    try:
-        yield
-    finally:
-        _routes.runtime._end_character_request(name, token)
-
-
 @app.post(
     "/internal/memory/browser/persona/edit",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_edit_persona(request: _BrowserPersonaEditRequest):
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if _routes.runtime.persona_manager is None:
         raise HTTPException(status_code=503, detail="PersonaManager not ready")
-    with _admit_browser_character_write(name):
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         try:
             updated = await _routes.runtime.persona_manager.aedit_persona_entry(
                 name, request.entity, request.entry_id, request.text,
@@ -349,11 +350,14 @@ async def browser_edit_persona(request: _BrowserPersonaEditRequest):
     "/internal/memory/browser/persona/flags",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_set_persona_flags(request: _BrowserPersonaFlagsRequest):
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if _routes.runtime.persona_manager is None:
         raise HTTPException(status_code=503, detail="PersonaManager not ready")
-    with _admit_browser_character_write(name):
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         try:
             updated = await _routes.runtime.persona_manager.aset_persona_flags(
                 name,
@@ -374,11 +378,14 @@ async def browser_set_persona_flags(request: _BrowserPersonaFlagsRequest):
     "/internal/memory/browser/persona/archive",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_archive_persona(request: _BrowserPersonaArchiveRequest):
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if _routes.runtime.persona_manager is None:
         raise HTTPException(status_code=503, detail="PersonaManager not ready")
-    with _admit_browser_character_write(name):
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         ok = await _routes.runtime.persona_manager.aarchive_persona_entry(
             name, request.entity, request.entry_id,
         )
@@ -392,11 +399,14 @@ async def browser_archive_persona(request: _BrowserPersonaArchiveRequest):
     "/internal/memory/browser/persona/restore_version",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_restore_persona_version(request: _BrowserPersonaRestoreRequest):
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if _routes.runtime.persona_manager is None:
         raise HTTPException(status_code=503, detail="PersonaManager not ready")
-    with _admit_browser_character_write(name):
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         try:
             updated = await _routes.runtime.persona_manager.arestore_persona_version(
                 name,
@@ -422,11 +432,14 @@ async def browser_restore_persona_version(request: _BrowserPersonaRestoreRequest
     "/internal/memory/browser/correction/resolve",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_resolve_correction(request: _BrowserCorrectionResolveRequest):
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if _routes.runtime.persona_manager is None:
         raise HTTPException(status_code=503, detail="PersonaManager not ready")
-    with _admit_browser_character_write(name):
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         try:
             res = await _routes.runtime.persona_manager.aresolve_correction_manual(
                 name,
@@ -452,11 +465,14 @@ async def browser_resolve_correction(request: _BrowserCorrectionResolveRequest):
     "/internal/memory/browser/reflection/review",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_review_reflection(request: _BrowserReflectionReviewRequest):
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if _routes.runtime.reflection_engine is None:
         raise HTTPException(status_code=503, detail="ReflectionEngine not ready")
-    with _admit_browser_character_write(name):
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         try:
             res = await _routes.runtime.reflection_engine.amanual_review_reflection(
                 name,
@@ -476,11 +492,14 @@ async def browser_review_reflection(request: _BrowserReflectionReviewRequest):
     "/internal/memory/browser/fact/edit",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_edit_fact(request: _BrowserFactEditRequest):
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if _routes.runtime.fact_store is None:
         raise HTTPException(status_code=503, detail="FactStore not ready")
-    with _admit_browser_character_write(name):
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         try:
             updated = await _routes.runtime.fact_store.aedit_fact_manual(
                 name, request.fact_id, request.text,
@@ -497,11 +516,14 @@ async def browser_edit_fact(request: _BrowserFactEditRequest):
     "/internal/memory/browser/fact/archive",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_archive_fact(request: _BrowserFactArchiveRequest):
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if _routes.runtime.fact_store is None:
         raise HTTPException(status_code=503, detail="FactStore not ready")
-    with _admit_browser_character_write(name):
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         try:
             ok = await _routes.runtime.fact_store.aarchive_fact_manual(name, request.fact_id)
         except ValueError as exc:
@@ -516,8 +538,9 @@ async def browser_archive_fact(request: _BrowserFactArchiveRequest):
     "/internal/memory/browser/duplicate/merge",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_merge_duplicate(request: _BrowserDuplicateMergeRequest):
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     merged = str(request.merged_text or "").strip()
     if not merged or len(merged) > 1000:
         raise HTTPException(status_code=400, detail="merged_text must be 1..1000 chars")
@@ -541,7 +564,9 @@ async def browser_merge_duplicate(request: _BrowserDuplicateMergeRequest):
         except Exception as exc:
             _routes.logger.debug("[MemoryBrowser] pre-merge snapshot skipped for %s: %s", name, exc)
 
-    with _admit_browser_character_write(name):
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         if request.kind == "persona":
             if _routes.runtime.persona_manager is None:
                 raise HTTPException(status_code=503, detail="PersonaManager not ready")
@@ -635,12 +660,15 @@ async def browser_merge_duplicate(request: _BrowserDuplicateMergeRequest):
     "/internal/memory/browser/directive/add",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_add_directive(request: _BrowserDirectiveRequest):
     from memory.user_directives import _normalize_term, get_user_directives_manager
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if _normalize_term(request.term) is None:
         raise HTTPException(status_code=400, detail="Directive term must be 2..40 characters")
-    with _admit_browser_character_write(name):
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         _routes.assert_cloudsave_writable(
             _routes.runtime._config_manager,
             operation="save",
@@ -667,10 +695,13 @@ async def browser_add_directive(request: _BrowserDirectiveRequest):
     "/internal/memory/browser/directive/remove",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.BODY, param="character_name")
 async def browser_remove_directive(request: _BrowserDirectiveRequest):
     from memory.user_directives import get_user_directives_manager
-    name = _routes.validate_lanlan_name(request.character_name)
-    with _admit_browser_character_write(name):
+    name = _routes.validate_character_name_param(request.character_name)
+    with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise HTTPException(status_code=409, detail="character release in progress")
         _routes.assert_cloudsave_writable(
             _routes.runtime._config_manager,
             operation="save",
@@ -701,9 +732,13 @@ class _BrowserRelatedMemoriesRequest(BaseModel):
     "/internal/memory/browser/star_map/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers)],
 )
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only memory browser star map projection",
+)
 async def browser_memory_star_map(lanlan_name: str):
     """Return read-only 2D PCA Memory Star Map + high-dim clusters + cached theme labels."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import abuild_star_map
     try:
         data = await abuild_star_map(
@@ -720,12 +755,13 @@ async def browser_memory_star_map(lanlan_name: str):
     "/internal/memory/browser/star_map/label_clusters/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.PATH)
 async def browser_label_star_map_clusters(
     lanlan_name: str,
     request: _BrowserStarMapLabelRequest,
 ):
     """Manually trigger summary-tier theme labeling for Star Map clusters and cache it."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import alabel_star_map_clusters
     from memory.analytics.star_map import StarMapLabelModelNotConfigured
     try:
@@ -751,13 +787,17 @@ async def browser_label_star_map_clusters(
     "/internal/memory/browser/lineage/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers)],
 )
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only memory browser lineage lookup",
+)
 async def browser_memory_lineage(
     lanlan_name: str,
     kind: Literal["persona", "reflection", "fact"],
     entry_id: str,
 ):
     """Return 3-step lineage story (conversations -> facts -> impression) for one memory."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import abuild_memory_lineage_story
     try:
         story = await abuild_memory_lineage_story(
@@ -780,12 +820,16 @@ async def browser_memory_lineage(
     "/internal/memory/browser/related/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only memory browser related memories search",
+)
 async def browser_related_memories(
     lanlan_name: str,
     request: _BrowserRelatedMemoriesRequest,
 ):
     """Find closely related memories for cascade review after editing/forgetting an entry."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import afind_related_memories
     try:
         items = await afind_related_memories(
@@ -810,7 +854,7 @@ class _BrowserSnapshotCreateRequest(BaseModel):
     reason: str = "manual"
 
 
-class _BrowserSnapshotRestoreRequest(BaseModel):
+class _BrowserSnapshotIdRequest(BaseModel):
     snapshot_id: str
 
 
@@ -822,13 +866,26 @@ class _BrowserDeepConflictRequest(BaseModel):
     "/internal/memory/browser/snapshots/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers)],
 )
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only memory browser snapshot listing",
+)
 async def browser_list_snapshots(lanlan_name: str):
     """List per-character safety snapshots (newest first)."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import alist_snapshots
     try:
-        items = await alist_snapshots(name, memory_dir=_routes.runtime._config_manager.memory_dir)
-        return {"success": True, "snapshots": items}
+        items = await alist_snapshots(
+            name, memory_dir=_routes.runtime._config_manager.memory_dir, include_pending_deletions=True,
+        )
+        return {
+            "success": True,
+            "snapshots": items,
+            "max_keep": {
+                "manual": MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
+                "auto": MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
+            },
+        }
     except Exception as exc:
         _routes.logger.exception("[MemoryBrowser] list_snapshots failed for %s", name)
         return JSONResponse({"success": False, "error": str(exc)}, status_code=500)
@@ -838,12 +895,13 @@ async def browser_list_snapshots(lanlan_name: str):
     "/internal/memory/browser/snapshots/create/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.PATH)
 async def browser_create_snapshot(
     lanlan_name: str,
     request: _BrowserSnapshotCreateRequest,
 ):
     """Create a per-character safety snapshot."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import acreate_snapshot
     try:
         snap = await acreate_snapshot(
@@ -867,12 +925,13 @@ async def browser_create_snapshot(
     "/internal/memory/browser/snapshots/restore/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(CharacterWriteMode.PATH)
 async def browser_restore_snapshot(
     lanlan_name: str,
-    request: _BrowserSnapshotRestoreRequest,
+    request: _BrowserSnapshotIdRequest,
 ):
     """Restore a safety snapshot under manager locks with automatic pre-restore backup."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import arestore_snapshot
     from .long_term_sync import _views_locked
     if (
@@ -908,16 +967,61 @@ async def browser_restore_snapshot(
     return {"success": True, **result}
 
 
+@app.post(
+    "/internal/memory/browser/snapshots/delete/{lanlan_name}",
+    dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
+)
+@character_write_policy(CharacterWriteMode.PATH)
+async def browser_delete_snapshot(lanlan_name: str, request: _BrowserSnapshotIdRequest):
+    """Delete one safety snapshot without restoring or editing live memory."""
+    name = _routes.validate_character_name_param(lanlan_name)
+    from memory.analytics import adelete_snapshot
+    from memory.analytics.snapshots import SnapshotInUseError
+    from .long_term_sync import _views_locked
+    if (
+        _routes.runtime.persona_manager is None
+        or _routes.runtime.fact_store is None
+        or _routes.runtime.reflection_engine is None
+        or _routes.runtime.event_log is None
+    ):
+        raise HTTPException(status_code=503, detail="Memory managers not ready")
+    try:
+        deleted = await adelete_snapshot(
+            name,
+            request.snapshot_id,
+            config_manager=_routes.runtime._config_manager,
+            event_log=_routes.runtime.event_log,
+            views_lock=_views_locked,
+        )
+    except MaintenanceModeError:
+        raise
+    except SnapshotInUseError:
+        raise HTTPException(status_code=409, detail="snapshot_in_use")
+    except (OSError, UnicodeDecodeError) as exc:
+        # Includes a journal that cannot be read: nothing rules out a pending restore.
+        _routes.logger.exception("[MemoryBrowser] delete_snapshot failed for %s", name)
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=500)
+    except ValueError as exc:
+        if str(exc) == "character_release_in_progress":
+            raise HTTPException(status_code=409, detail="character release in progress")
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"success": True, "deleted": deleted}
+
+
 @app.get(
     "/internal/memory/browser/export/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers)],
+)
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only memory browser zip export",
 )
 async def browser_export_memory_zip(
     lanlan_name: str,
     mode: Literal["keepsake", "diagnostics"] = "keepsake",
 ):
     """Build and download a keepsake or redacted diagnostics ZIP archive."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from urllib.parse import quote
     from memory.analytics import abuild_memory_export_zip
     try:
@@ -944,9 +1048,13 @@ async def browser_export_memory_zip(
     "/internal/memory/browser/lineage_graph/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers)],
 )
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only memory browser full lineage graph",
+)
 async def browser_full_lineage_graph(lanlan_name: str):
     """Return Developer Mode 5-lane causal DAG (message -> memo -> fact -> reflection -> persona)."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import abuild_full_lineage_graph
     try:
         graph = await abuild_full_lineage_graph(
@@ -963,12 +1071,16 @@ async def browser_full_lineage_graph(lanlan_name: str):
     "/internal/memory/browser/deep_conflicts/{lanlan_name}",
     dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
 )
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only memory browser deep conflict check",
+)
 async def browser_deep_conflict_check(
     lanlan_name: str,
     request: _BrowserDeepConflictRequest,
 ):
     """Run manual summary-tier semantic conflict/duplicate check (Developer Mode)."""
-    name = _routes.validate_lanlan_name(lanlan_name)
+    name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import arun_deep_conflict_check
     try:
         result = await arun_deep_conflict_check(

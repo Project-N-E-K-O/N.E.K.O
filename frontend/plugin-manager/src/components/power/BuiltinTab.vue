@@ -1,113 +1,92 @@
 <template>
-  <div v-loading="loading && !switches" class="builtin-tab">
+  <SettingCard :id="cardElementId('builtin')" v-loading="loading && !switches" :title="w('cards.builtin')" class="builtin-tab">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
     <template v-if="switches">
-      <el-alert
-        v-if="!switches.enabled"
-        :title="t('power.runtime.builtin.needsPower')"
-        type="info"
-        :closable="false"
-        show-icon
-        class="block"
-        data-testid="builtin-needs-power"
-      />
+      <p v-if="!powerOn" class="off" data-testid="builtin-needs-power">{{ t('power.runtime.builtin.needsPower') }}</p>
 
-      <section class="panel">
-        <h2>{{ t('power.runtime.builtin.keyboard') }}</h2>
-        <div class="row">
-          <div class="label">
-            {{ t('power.runtime.builtin.keyboardSwitch') }}
-            <small>{{ t('power.runtime.builtin.keyboardHint') }}</small>
-            <small v-if="reasonOf('computer_use')" class="warn" data-testid="keyboard-reason">
+      <div>
+        <SettingRow :name="w('builtin.keyboard')" :hint="w('builtin.keyboardHint')">
+          <template #below>
+            <p v-if="reasonOf('computer_use')" class="line warn" data-testid="keyboard-reason">
               {{ t('power.runtime.builtin.notReady', { reason: reasonOf('computer_use') }) }}
-            </small>
-          </div>
+            </p>
+            <!-- Read only: whether the model is shown what is on the screen. -->
+            <p class="line">
+              {{ t('power.runtime.builtin.images') }}{{ w('colon') }}<span data-testid="model-images">{{ imagesText }}</span>
+            </p>
+            <details v-if="switches.model_images.reason" class="line">
+              <summary>{{ t('power.runtime.builtin.imagesReason') }}</summary>
+              <code>{{ switches.model_images.reason }}</code>
+            </details>
+          </template>
           <el-switch
             :model-value="!!switches.flags.computer_use_enabled"
             :loading="switching === 'computer_use_enabled'"
             :disabled="switching !== ''"
-            :aria-label="t('power.runtime.builtin.keyboardSwitch')"
+            :aria-label="w('builtin.keyboard')"
             data-testid="switch-keyboard"
             @change="(value: string | number | boolean) => flip('computer_use_enabled', value === true)"
           />
-        </div>
-        <div class="row">
-          <div class="label">
-            {{ t('power.runtime.builtin.images') }}
-            <small data-testid="model-images">{{ imagesText }}</small>
-            <details v-if="switches.model_images.reason">
-              <summary>{{ t('power.runtime.builtin.imagesReason') }}</summary>
-              <code>{{ switches.model_images.reason }}</code>
-            </details>
-          </div>
-        </div>
-      </section>
+        </SettingRow>
 
-      <section class="panel">
-        <h2>{{ t('power.runtime.builtin.browser') }}</h2>
-        <div class="row">
-          <div class="label">
-            {{ t('power.runtime.builtin.browserSwitch') }}
-            <small>{{ t('power.runtime.builtin.browserHint') }}</small>
-            <small v-if="reasonOf('browser_use')" class="warn" data-testid="browser-reason">
+        <SettingRow :name="w('builtin.browser')" :hint="w('builtin.browserHint')">
+          <template #below>
+            <p v-if="reasonOf('browser_use')" class="line warn" data-testid="browser-reason">
               {{ t('power.runtime.builtin.notReady', { reason: reasonOf('browser_use') }) }}
-            </small>
-          </div>
+            </p>
+          </template>
           <el-switch
             :model-value="!!switches.flags.browser_use_enabled"
             :loading="switching === 'browser_use_enabled'"
             :disabled="switching !== ''"
-            :aria-label="t('power.runtime.builtin.browserSwitch')"
+            :aria-label="w('builtin.browser')"
             data-testid="switch-browser"
             @change="(value: string | number | boolean) => flip('browser_use_enabled', value === true)"
           />
-        </div>
+        </SettingRow>
 
-        <template v-if="browser">
-          <div class="row">
-            <div class="label">
-              {{ t('power.runtime.builtin.login') }}
-              <small>{{ t('power.runtime.builtin.loginHint') }}</small>
-            </div>
-            <el-select
+        <!-- What goes with a browser: the choice of one is shared by both, the rest is the visible one's.
+             What came of closing the last window is still said once nothing else here is left to show. -->
+        <div v-if="browser && (usesBrowser || usesHeadless || hasWindow || browserNote)" class="sub" data-testid="browser-settings">
+          <SettingRow
+            v-if="usesBrowser"
+            compact
+            :name="w('builtin.login')"
+            :hint="w('builtin.loginHint')"
+            :more="t('power.runtime.builtin.loginHint')"
+            :more-label="w('more')"
+          >
+            <el-radio-group
               :model-value="browser.settings.mode"
-              class="wide"
+              class="wb-segmented"
               :disabled="saving"
-              :aria-label="t('power.runtime.builtin.login')"
+              :aria-label="w('builtin.login')"
               data-testid="browser-mode"
-              @change="(mode: string) => save({ mode })"
+              @change="(mode: string | number | boolean | undefined) => save({ mode: String(mode) })"
             >
-              <el-option
-                v-for="mode in browser.modes"
-                :key="mode"
-                :value="mode"
-                :label="te(`power.runtime.builtin.modes.${mode}`) ? t(`power.runtime.builtin.modes.${mode}`) : mode"
-              />
-            </el-select>
-          </div>
-          <div class="row">
-            <div class="label">
-              {{ t('power.runtime.builtin.which') }}
-              <small>{{ foundText }}</small>
-            </div>
+              <el-radio-button v-for="mode in browser.modes" :key="mode" :value="mode">{{ modeWord(mode) }}</el-radio-button>
+            </el-radio-group>
+          </SettingRow>
+          <SettingRow v-if="usesBrowser || usesHeadless" compact :name="w('builtin.which')" :hint="foundText">
             <el-select
               :model-value="browser.settings.executable ?? ''"
               :empty-values="[null, undefined]"
-              class="wide"
+              class="pick"
               :disabled="saving"
-              :aria-label="t('power.runtime.builtin.which')"
+              :aria-label="w('builtin.which')"
               data-testid="browser-executable"
               @change="(executable: string) => save({ executable: executable || null })"
             >
               <el-option value="" :label="t('power.runtime.builtin.whichAuto')" />
               <el-option v-for="found in browser.browsers" :key="found.executable" :value="found.executable" :label="found.name" />
             </el-select>
-          </div>
-          <div v-if="browser.settings.headless" class="row">
-            <div class="label">
-              {{ t('power.runtime.builtin.headlessLegacy') }}
-              <small>{{ t('power.runtime.builtin.headlessLegacyHint') }}</small>
-            </div>
+          </SettingRow>
+          <SettingRow
+            v-if="usesBrowser && browser.settings.headless"
+            compact
+            :name="t('power.runtime.builtin.headlessLegacy')"
+            :hint="t('power.runtime.builtin.headlessLegacyHint')"
+          >
             <el-switch
               :model-value="browser.settings.headless"
               :disabled="saving"
@@ -115,83 +94,73 @@
               data-testid="browser-headless"
               @change="(value: string | number | boolean) => save({ headless: value === true })"
             />
-          </div>
-          <div v-if="browser.status" class="row" data-testid="browser-status-row">
-            <div class="label">
-              {{ t('power.runtime.builtin.browserWindow') }}
-              <small data-testid="browser-status-text">{{ browserStatusText }}</small>
-            </div>
+          </SettingRow>
+          <SettingRow v-if="browser.status && (usesBrowser || hasWindow)" compact :name="w('builtin.window')" data-testid="browser-status-row">
+            <template #hint><span data-testid="browser-status-text">{{ browserStatusText }}</span></template>
             <el-button
-              v-if="browser.status.open || browser.status.connected || browser.status.pending_close"
+              v-if="hasWindow"
               size="small"
-              type="warning"
-              plain
               :loading="closingBrowser"
               data-testid="browser-close-btn"
               @click="closeBrowser"
             >
               {{ browser.status.attached ? t('power.runtime.builtin.detachBrowser') : t('power.runtime.builtin.closeBrowser') }}
             </el-button>
-          </div>
-          <p v-if="browserNote" class="muted" role="status" data-testid="browser-note">{{ browserNote }}</p>
-          <p class="muted">{{ t('power.runtime.builtin.changeNote') }}</p>
-        </template>
-      </section>
+          </SettingRow>
+          <p v-if="browserNote" class="line" role="status" data-testid="browser-note">{{ browserNote }}</p>
+          <p v-if="usesBrowser || usesHeadless" class="line">{{ w('builtin.changeNote') }}</p>
+        </div>
 
-      <section class="panel">
-        <h2>{{ t('power.runtime.builtin.headlessBrowser') }}</h2>
-        <div class="row">
-          <div class="label">
-            {{ t('power.runtime.builtin.headlessBrowserSwitch') }}
-            <small>{{ t('power.runtime.builtin.headlessBrowserHint') }}</small>
-            <small v-if="reasonOf('headless_browser')" class="warn" data-testid="headless-browser-reason">
+        <!-- A switch of its own: the browser that shows no window works with the other one off. -->
+        <SettingRow :name="w('builtin.headless')" :hint="w('builtin.headlessHint')">
+          <template #below>
+            <p v-if="reasonOf('headless_browser')" class="line warn" data-testid="headless-browser-reason">
               {{ t('power.runtime.builtin.notReady', { reason: reasonOf('headless_browser') }) }}
-            </small>
-          </div>
+            </p>
+          </template>
           <el-switch
             :model-value="!!switches.flags.headless_browser_enabled"
             :loading="switching === 'headless_browser_enabled'"
             :disabled="switching !== ''"
-            :aria-label="t('power.runtime.builtin.headlessBrowserSwitch')"
+            :aria-label="w('builtin.headless')"
             data-testid="switch-headless-browser"
             @change="(value: string | number | boolean) => flip('headless_browser_enabled', value === true)"
           />
-        </div>
-      </section>
+        </SettingRow>
 
-      <!-- Not a capability, and not held by the switch for all of it: whether the main page shows the task HUD. -->
-      <section v-if="switches.task_hud_visible !== undefined" class="panel">
-        <h2>{{ t('power.runtime.builtin.taskHud') }}</h2>
-        <div class="row">
-          <div class="label">
-            {{ t('power.runtime.builtin.taskHudSwitch') }}
-            <small>{{ t('power.runtime.builtin.taskHudHint') }}</small>
-          </div>
+        <!-- Not held by the switch for all of it: whether the main page shows the task HUD. -->
+        <SettingRow v-if="switches.task_hud_visible !== undefined" :name="w('builtin.hud')" :hint="w('builtin.hudHint')">
           <el-switch
             :model-value="switches.task_hud_visible"
             :loading="switching === 'task_hud_visible'"
             :disabled="switching !== ''"
-            :aria-label="t('power.runtime.builtin.taskHudSwitch')"
+            :aria-label="w('builtin.hud')"
             data-testid="switch-task-hud"
             @change="(value: string | number | boolean) => flip('task_hud_visible', value === true)"
           />
-        </div>
-      </section>
+        </SettingRow>
+      </div>
     </template>
-  </div>
+  </SettingCard>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import SettingCard from '@/components/console/SettingCard.vue'
+import SettingRow from '@/components/console/SettingRow.vue'
+import { cardElementId } from '@/components/settings/cards'
+import { useSettingsWords } from '@/components/settings/words'
 import { closeVisibleBrowser, getBrowser, getSwitches, setBrowser, setDeviceSwitch } from '@/api/console'
 import type { BrowserSettings, BrowserView, ConsoleSwitch, Switches } from '@/api/console'
+import { powerEnabled } from '@/composables/usePowerState'
 import { describeConsoleError } from './powerFormat'
 
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const BROWSER_POLL_MS = 5000
 
 const { t, te, locale } = useI18n()
+const { w } = useSettingsWords()
 const switches = ref<Switches | null>(null)
 const browser = ref<BrowserView | null>(null)
 const loading = ref(false)
@@ -213,9 +182,25 @@ function reasonOf(capability: 'computer_use' | 'browser_use' | 'headless_browser
   return state && state.ready === false ? state.reason || '' : ''
 }
 
+/** The switch for all of it is the titlebar's, which keeps reading where it stands; what this page read of it is for until then. */
+const powerOn = computed(() => powerEnabled.value ?? !!switches.value?.enabled)
+const usesBrowser = computed(() => !!switches.value?.flags.browser_use_enabled)
+const usesHeadless = computed(() => !!switches.value?.flags.headless_browser_enabled)
+/** A browser window of the familiars' is there to be closed (also one left open after the switch was put off). */
+const hasWindow = computed(() => {
+  const status = browser.value?.status
+  return !!status && (status.open || status.connected || !!status.pending_close)
+})
+/** The two ways to log in have short names here; one the host adds later is told by its own. */
+function modeWord(mode: string): string {
+  if (mode === 'own_profile' || mode === 'attach') return w(`builtin.modes.${mode}`)
+  const key = `power.runtime.builtin.modes.${mode}`
+  return te(key) ? t(key) : mode
+}
+
 const imagesText = computed(() => {
   const images = switches.value?.model_images
-  if (!images || images.sees) return t('power.runtime.builtin.imagesYes')
+  if (!images || images.sees) return w('builtin.imagesYes')
   if (images.source !== 'refused') return t('power.runtime.builtin.imagesByHand')
   const until = images.lapses_at
     ? t('power.runtime.builtin.imagesUntil', { date: new Date(images.lapses_at * 1000).toLocaleDateString(locale.value) })
@@ -357,16 +342,15 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; margin-bottom: 16px; }
-.panel h2 { margin: 0 0 4px; font-size: 16px; }
-.row { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-top: 1px solid var(--el-border-color-lighter); }
-.panel h2 + .row { border-top: 0; }
-.label { flex: 1; min-width: 0; line-height: 1.5; }
-.label small { display: block; color: var(--el-text-color-secondary); line-height: 1.6; margin-top: 2px; }
-.label small.warn { color: var(--el-color-warning); }
-.label details { margin-top: 4px; font-size: 12px; color: var(--el-text-color-secondary); }
-.label code { display: block; margin-top: 4px; overflow-wrap: anywhere; }
-.wide { width: 240px; max-width: 45%; flex: none; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 10px 0 0; }
-.block { margin-bottom: 12px; }
+.block { margin: 8px 0; }
+.off, .line { margin: 6px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.warn { color: var(--nk-warn); }
+.line code { display: block; margin-top: 4px; font-family: var(--nk-font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
+.line summary { cursor: pointer; }
+/* More that comes with a switch that is on: a thin line and an indent, not a box. */
+.sub { margin: 0 0 var(--nk-s-3) var(--nk-s-6); padding-inline-start: var(--nk-s-5); box-shadow: inset 1.5px 0 0 var(--nk-line); animation: sub-in var(--nk-t-base) var(--nk-ease) backwards; }
+.sub + .setting-row { border-top: 1px solid var(--nk-line); }
+@keyframes sub-in { from { opacity: 0; } }
+.pick { width: 200px; }
+@media (prefers-reduced-motion: reduce) { .sub { animation: none; } }
 </style>

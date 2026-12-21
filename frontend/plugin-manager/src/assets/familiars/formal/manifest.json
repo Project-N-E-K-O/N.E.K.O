@@ -1,0 +1,1694 @@
+{
+  "canvas": [
+    256,
+    256
+  ],
+  "source": "Artist-delivered PSD layers; approved expression and state-reference crops.",
+  "assets": {
+    "common/body": {
+      "file": "common/body.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "common/ear-left": {
+      "file": "common/ear-left.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "common/ear-right": {
+      "file": "common/ear-right.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "boss/body": {
+      "file": "boss/body.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "boss/ear-left": {
+      "file": "boss/ear-left.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "boss/ear-right": {
+      "file": "boss/ear-right.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "boss/bow-left": {
+      "file": "boss/bow-left.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "boss/bow-right": {
+      "file": "boss/bow-right.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "boss/crown": {
+      "file": "boss/crown.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow/body": {
+      "file": "shadow/body.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow/ear-left": {
+      "file": "shadow/ear-left.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow/ear-right": {
+      "file": "shadow/ear-right.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-boss/body": {
+      "file": "shadow-boss/body.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-boss/bow-left": {
+      "file": "shadow-boss/bow-left.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-boss/bow-right": {
+      "file": "shadow-boss/bow-right.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-boss/crown": {
+      "file": "shadow-boss/crown.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/hardhat": {
+      "file": "props/hardhat.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/scout-cap": {
+      "file": "props/scout-cap.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/goggles": {
+      "file": "props/goggles.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/inspector-cap": {
+      "file": "props/inspector-cap.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/whistle": {
+      "file": "props/whistle.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/lamp-frame": {
+      "file": "props/lamp-frame.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/lamp-green": {
+      "file": "props/lamp-green.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/glasses": {
+      "file": "props/glasses.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/moustache": {
+      "file": "props/moustache.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/tie": {
+      "file": "props/tie.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/post-cap": {
+      "file": "props/post-cap.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "props/satchel": {
+      "file": "props/satchel.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-props/hardhat": {
+      "file": "shadow-props/hardhat.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-props/scout-kit": {
+      "file": "shadow-props/scout-kit.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-props/inspector-kit": {
+      "file": "shadow-props/inspector-kit.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-props/planner-kit": {
+      "file": "shadow-props/planner-kit.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-props/tie": {
+      "file": "shadow-props/tie.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-props/post-cap": {
+      "file": "shadow-props/post-cap.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "shadow-props/satchel": {
+      "file": "shadow-props/satchel.png",
+      "content": [
+        0,
+        0,
+        256,
+        256
+      ]
+    },
+    "face/round-left": {
+      "file": "face/round-left.png",
+      "content": [
+        0,
+        0,
+        15,
+        20
+      ]
+    },
+    "face/round-right": {
+      "file": "face/round-right.png",
+      "content": [
+        0,
+        0,
+        15,
+        20
+      ]
+    },
+    "face/closed-left": {
+      "file": "face/closed-left.png",
+      "content": [
+        0,
+        0,
+        17,
+        9
+      ]
+    },
+    "face/closed-right": {
+      "file": "face/closed-right.png",
+      "content": [
+        0,
+        0,
+        17,
+        9
+      ]
+    },
+    "face/intent-left": {
+      "file": "face/intent-left.png",
+      "content": [
+        0,
+        0,
+        21,
+        15
+      ]
+    },
+    "face/intent-right": {
+      "file": "face/intent-right.png",
+      "content": [
+        0,
+        0,
+        21,
+        15
+      ]
+    },
+    "face/happy-left": {
+      "file": "face/happy-left.png",
+      "content": [
+        0,
+        0,
+        29,
+        15
+      ]
+    },
+    "face/happy-right": {
+      "file": "face/happy-right.png",
+      "content": [
+        0,
+        0,
+        29,
+        15
+      ]
+    },
+    "face/cheek-left": {
+      "file": "face/cheek-left.png",
+      "content": [
+        0,
+        0,
+        39,
+        29
+      ]
+    },
+    "face/cheek-right": {
+      "file": "face/cheek-right.png",
+      "content": [
+        0,
+        0,
+        39,
+        29
+      ]
+    },
+    "face/nose": {
+      "file": "face/nose.png",
+      "content": [
+        0,
+        0,
+        8,
+        5
+      ]
+    },
+    "face/star": {
+      "file": "face/star.png",
+      "content": [
+        0,
+        0,
+        28,
+        28
+      ]
+    },
+    "face/mouth": {
+      "file": "face/mouth.png",
+      "content": [
+        0,
+        0,
+        17,
+        9
+      ]
+    },
+    "face/blue-round-left": {
+      "file": "face/blue-round-left.png",
+      "content": [
+        0,
+        0,
+        13,
+        18
+      ]
+    },
+    "face/blue-round-right": {
+      "file": "face/blue-round-right.png",
+      "content": [
+        0,
+        0,
+        13,
+        18
+      ]
+    },
+    "face/blue-closed-left": {
+      "file": "face/blue-closed-left.png",
+      "content": [
+        0,
+        0,
+        15,
+        7
+      ]
+    },
+    "face/blue-closed-right": {
+      "file": "face/blue-closed-right.png",
+      "content": [
+        0,
+        0,
+        15,
+        7
+      ]
+    },
+    "face/blue-cheek-left": {
+      "file": "face/blue-cheek-left.png",
+      "content": [
+        0,
+        0,
+        37,
+        27
+      ]
+    },
+    "face/blue-cheek-right": {
+      "file": "face/blue-cheek-right.png",
+      "content": [
+        0,
+        0,
+        37,
+        27
+      ]
+    },
+    "face/blue-nose": {
+      "file": "face/blue-nose.png",
+      "content": [
+        0,
+        0,
+        6,
+        3
+      ]
+    },
+    "face/blue-star": {
+      "file": "face/blue-star.png",
+      "content": [
+        0,
+        0,
+        26,
+        26
+      ]
+    },
+    "face/blue-mouth": {
+      "file": "face/blue-mouth.png",
+      "content": [
+        0,
+        0,
+        15,
+        7
+      ]
+    },
+    "fx/thinking": {
+      "file": "fx/thinking.png",
+      "content": [
+        0,
+        0,
+        86,
+        79
+      ]
+    },
+    "fx/waiting": {
+      "file": "fx/waiting.png",
+      "content": [
+        0,
+        0,
+        86,
+        77
+      ]
+    },
+    "fx/sleeping": {
+      "file": "fx/sleeping.png",
+      "content": [
+        0,
+        0,
+        86,
+        78
+      ]
+    },
+    "fx/spark": {
+      "file": "fx/spark.png",
+      "content": [
+        0,
+        0,
+        216,
+        196
+      ]
+    },
+    "fx/effort": {
+      "file": "fx/effort.png",
+      "content": [
+        0,
+        0,
+        88,
+        80
+      ]
+    },
+    "fx/gloom": {
+      "file": "fx/gloom.png",
+      "content": [
+        0,
+        0,
+        88,
+        87
+      ]
+    },
+    "fx/frustration": {
+      "file": "fx/frustration.png",
+      "content": [
+        0,
+        0,
+        88,
+        85
+      ]
+    },
+    "fx/sleep-z": {
+      "file": "fx/sleep-z.png",
+      "content": [
+        0,
+        0,
+        88,
+        72
+      ]
+    },
+    "fx/send-arrow": {
+      "file": "fx/send-arrow.png",
+      "content": [
+        0,
+        0,
+        88,
+        56
+      ]
+    },
+    "fx/sway": {
+      "file": "fx/sway.png",
+      "content": [
+        0,
+        0,
+        77,
+        88
+      ]
+    },
+    "papers/landing": {
+      "file": "papers/landing.png",
+      "content": [
+        0,
+        0,
+        76,
+        43
+      ]
+    },
+    "papers/resolving-left": {
+      "file": "papers/resolving-left.png",
+      "content": [
+        0,
+        0,
+        65,
+        44
+      ]
+    },
+    "papers/resolving-right": {
+      "file": "papers/resolving-right.png",
+      "content": [
+        0,
+        0,
+        65,
+        45
+      ]
+    },
+    "papers/held": {
+      "file": "papers/held.png",
+      "content": [
+        0,
+        0,
+        87,
+        50
+      ]
+    },
+    "papers/unlanded": {
+      "file": "papers/unlanded.png",
+      "content": [
+        0,
+        0,
+        84,
+        31
+      ]
+    },
+    "papers/success": {
+      "file": "papers/success.png",
+      "content": [
+        0,
+        0,
+        94,
+        53
+      ]
+    }
+  },
+  "anchors": {
+    "body": {
+      "common": [
+        36,
+        82,
+        220,
+        222
+      ],
+      "boss": [
+        35,
+        81,
+        221,
+        222
+      ],
+      "shadow": [
+        35,
+        81,
+        222,
+        223
+      ],
+      "shadow-boss": [
+        35,
+        75,
+        221,
+        222
+      ]
+    },
+    "cap": [
+      33,
+      70,
+      223,
+      145
+    ],
+    "head": [
+      128,
+      90
+    ],
+    "crown": [
+      150,
+      87
+    ],
+    "gaze": [
+      128,
+      151
+    ],
+    "capSeam": 122
+  },
+  "profiles": {
+    "thinking": {
+      "body": [
+        29.28643,
+        92.05,
+        178.54,
+        128.82
+      ],
+      "cap": [
+        30.41643,
+        54.76,
+        164.98,
+        85.88
+      ],
+      "nose": [
+        124.20643,
+        167.76,
+        10.17,
+        5.65
+      ],
+      "star": [
+        116.29643,
+        183.58,
+        25.99,
+        24.86
+      ],
+      "mouth": null,
+      "eyes": [
+        [
+          93.69643,
+          163.24,
+          19.21,
+          5.65
+        ],
+        [
+          142.28643,
+          154.2,
+          16.95,
+          9.04
+        ]
+      ],
+      "cheeks": [
+        [
+          60.92643,
+          170.02,
+          36.16,
+          24.86
+        ],
+        [
+          155.84643,
+          156.46,
+          32.77,
+          24.86
+        ]
+      ],
+      "eyeKind": "closed",
+      "roll": -8,
+      "brim": 102.22,
+      "openEyes": [],
+      "papers": [],
+      "effects": [
+        [
+          "thinking",
+          [
+            160.36643,
+            -5.13,
+            72.32,
+            72.32
+          ]
+        ],
+        [
+          "effort",
+          [
+            17.98643,
+            35.55,
+            40.68,
+            38.42
+          ]
+        ]
+      ],
+      "foreheadTop": 92.05
+    },
+    "waiting": {
+      "body": [
+        37.51929,
+        86.4,
+        185.32,
+        132.21
+      ],
+      "cap": [
+        40.90929,
+        54.76,
+        160.46,
+        82.49
+      ],
+      "nose": [
+        138.08929,
+        139.51,
+        10.17,
+        5.65
+      ],
+      "star": [
+        130.17929,
+        156.46,
+        24.86,
+        25.99
+      ],
+      "mouth": null,
+      "eyes": [
+        [
+          109.83929,
+          124.82,
+          13.56,
+          19.21
+        ],
+        [
+          157.29929,
+          119.17,
+          11.3,
+          18.08
+        ]
+      ],
+      "cheeks": [
+        [
+          73.67929,
+          147.42,
+          37.29,
+          24.86
+        ],
+        [
+          168.59929,
+          134.99,
+          28.25,
+          24.86
+        ]
+      ],
+      "eyeKind": "round",
+      "roll": -5,
+      "brim": 94.31,
+      "openEyes": [],
+      "papers": [],
+      "effects": [
+        [
+          "waiting",
+          [
+            155.03929,
+            -7.39,
+            79.1,
+            65.54
+          ]
+        ],
+        [
+          "effort",
+          [
+            214.92929,
+            111.26,
+            24.86,
+            23.73
+          ]
+        ]
+      ],
+      "foreheadTop": 86.4
+    },
+    "landing": {
+      "body": [
+        42.36214,
+        97.7,
+        174.02,
+        118.65
+      ],
+      "cap": [
+        42.36214,
+        64.93,
+        163.85,
+        76.84
+      ],
+      "nose": [
+        148.58214,
+        150.81,
+        9.04,
+        4.52
+      ],
+      "star": [
+        140.67214,
+        158.72,
+        27.12,
+        25.99
+      ],
+      "mouth": [
+        149.71214,
+        155.33,
+        5.65,
+        7.91
+      ],
+      "eyes": [
+        [
+          121.46214,
+          137.25,
+          11.3,
+          15.82
+        ],
+        [
+          165.53214,
+          133.86,
+          10.17,
+          13.56
+        ]
+      ],
+      "cheeks": [
+        [
+          87.56214,
+          155.33,
+          36.16,
+          24.86
+        ],
+        [
+          177.96214,
+          145.16,
+          25.99,
+          21.47
+        ]
+      ],
+      "eyeKind": "round",
+      "roll": -3,
+      "brim": 106.74,
+      "openEyes": [],
+      "papers": [
+        [
+          "landing",
+          [
+            121.46214,
+            175.67,
+            85.88,
+            48.59
+          ]
+        ]
+      ],
+      "effects": [
+        [
+          "effort",
+          [
+            159.88214,
+            44.59,
+            40.68,
+            42.94
+          ]
+        ],
+        [
+          "send-arrow",
+          [
+            207.34214,
+            193.75,
+            28.25,
+            15.82
+          ]
+        ]
+      ],
+      "foreheadTop": 97.7
+    },
+    "resolving": {
+      "body": [
+        43.815,
+        113.52,
+        184.19,
+        102.83
+      ],
+      "cap": [
+        44.945,
+        55.89,
+        171.76,
+        75.71
+      ],
+      "nose": [
+        133.085,
+        165.5,
+        9.04,
+        4.52
+      ],
+      "star": [
+        120.655,
+        172.28,
+        30.51,
+        31.64
+      ],
+      "mouth": [
+        135.345,
+        171.15,
+        5.65,
+        6.78
+      ],
+      "eyes": [
+        [
+          104.835,
+          155.33,
+          15.82,
+          10.17
+        ],
+        [
+          152.295,
+          153.07,
+          15.82,
+          11.3
+        ]
+      ],
+      "cheeks": [
+        [
+          70.935,
+          159.85,
+          36.16,
+          21.47
+        ],
+        [
+          166.985,
+          156.46,
+          35.03,
+          23.73
+        ]
+      ],
+      "eyeKind": "intent",
+      "roll": 0,
+      "brim": 127.08,
+      "openEyes": [],
+      "papers": [
+        [
+          "resolving-left",
+          [
+            61.895,
+            179.06,
+            73.45,
+            49.72
+          ]
+        ],
+        [
+          "resolving-right",
+          [
+            137.605,
+            179.06,
+            73.45,
+            50.85
+          ]
+        ]
+      ],
+      "effects": [
+        [
+          "effort",
+          [
+            151.165,
+            24.25,
+            41.81,
+            39.55
+          ]
+        ]
+      ],
+      "foreheadTop": 113.52
+    },
+    "held": {
+      "body": [
+        33.96786,
+        84.14,
+        187.58,
+        124.3
+      ],
+      "cap": [
+        36.22786,
+        49.11,
+        178.54,
+        77.97
+      ],
+      "nose": [
+        125.49786,
+        132.73,
+        10.17,
+        4.52
+      ],
+      "star": [
+        118.71786,
+        147.42,
+        25.99,
+        23.73
+      ],
+      "mouth": null,
+      "eyes": [
+        [
+          97.24786,
+          116.91,
+          13.56,
+          18.08
+        ],
+        [
+          148.09786,
+          114.65,
+          12.43,
+          16.95
+        ]
+      ],
+      "cheeks": [
+        [
+          63.34786,
+          137.25,
+          37.29,
+          24.86
+        ],
+        [
+          161.65786,
+          131.6,
+          33.9,
+          25.99
+        ]
+      ],
+      "eyeKind": "round",
+      "roll": 0,
+      "brim": 94.31,
+      "openEyes": [],
+      "papers": [
+        [
+          "held",
+          [
+            81.42786,
+            170.02,
+            98.31,
+            56.5
+          ]
+        ]
+      ],
+      "effects": [
+        [
+          "effort",
+          [
+            180.86786,
+            29.9,
+            46.33,
+            39.55
+          ]
+        ]
+      ],
+      "foreheadTop": 84.14
+    },
+    "unlanded": {
+      "body": [
+        29.77071,
+        147.42,
+        198.88,
+        74.58
+      ],
+      "cap": [
+        43.33071,
+        101.09,
+        177.41,
+        68.93
+      ],
+      "nose": [
+        132.60071,
+        198.27,
+        9.04,
+        3.39
+      ],
+      "star": null,
+      "mouth": null,
+      "eyes": [
+        [
+          99.83071,
+          191.49,
+          21.47,
+          4.52
+        ],
+        [
+          152.94071,
+          190.36,
+          21.47,
+          5.65
+        ]
+      ],
+      "cheeks": [
+        [
+          65.93071,
+          193.75,
+          36.16,
+          20.34
+        ],
+        [
+          171.02071,
+          193.75,
+          36.16,
+          19.21
+        ]
+      ],
+      "eyeKind": "closed",
+      "roll": 0,
+      "brim": 155.33,
+      "openEyes": [],
+      "papers": [
+        [
+          "unlanded",
+          [
+            88.53071,
+            207.31,
+            94.92,
+            35.03
+          ]
+        ]
+      ],
+      "effects": [
+        [
+          "gloom",
+          [
+            56.89071,
+            44.59,
+            47.46,
+            50.85
+          ]
+        ],
+        [
+          "frustration",
+          [
+            198.14071,
+            79.62,
+            33.9,
+            27.12
+          ]
+        ]
+      ],
+      "foreheadTop": 147.42
+    },
+    "success": {
+      "body": [
+        28.96357,
+        80.75,
+        197.75,
+        127.69
+      ],
+      "cap": [
+        45.91357,
+        46.85,
+        179.67,
+        72.32
+      ],
+      "nose": [
+        132.92357,
+        123.69,
+        11.3,
+        5.65
+      ],
+      "star": [
+        125.01357,
+        140.64,
+        27.12,
+        28.25
+      ],
+      "mouth": null,
+      "eyes": [
+        [
+          97.89357,
+          115.78,
+          22.6,
+          7.91
+        ],
+        [
+          155.52357,
+          114.65,
+          22.6,
+          9.04
+        ]
+      ],
+      "cheeks": [
+        [
+          67.38357,
+          128.21,
+          38.42,
+          25.99
+        ],
+        [
+          170.21357,
+          125.95,
+          37.29,
+          27.12
+        ]
+      ],
+      "eyeKind": "happy",
+      "roll": 0,
+      "brim": 88.66,
+      "openEyes": [],
+      "papers": [
+        [
+          "success",
+          [
+            85.46357,
+            165.5,
+            106.22,
+            59.89
+          ]
+        ]
+      ],
+      "effects": [
+        [
+          "spark",
+          [
+            198.46357,
+            14.08,
+            45.2,
+            53.11
+          ]
+        ],
+        [
+          "effort",
+          [
+            222.19357,
+            67.19,
+            23.73,
+            29.38
+          ]
+        ]
+      ],
+      "foreheadTop": 80.75
+    },
+    "idle": {
+      "body": [
+        36.5,
+        115.5,
+        177.0,
+        102.0
+      ],
+      "cap": [
+        42.5,
+        66.0,
+        171.0,
+        73.5
+      ],
+      "nose": [
+        122.0,
+        163.5,
+        10.5,
+        6.0
+      ],
+      "star": [
+        116.0,
+        178.5,
+        25.5,
+        28.5
+      ],
+      "mouth": null,
+      "eyes": [
+        [
+          93.5,
+          145.5,
+          16.5,
+          19.5
+        ],
+        [
+          146.0,
+          145.5,
+          15.0,
+          19.5
+        ]
+      ],
+      "cheeks": [
+        [
+          62.0,
+          165.0,
+          36.0,
+          24.0
+        ],
+        [
+          161.0,
+          163.5,
+          31.5,
+          24.0
+        ]
+      ],
+      "eyeKind": "round",
+      "roll": 0,
+      "brim": 111.0,
+      "openEyes": [],
+      "papers": [],
+      "effects": [],
+      "foreheadTop": 102.0
+    },
+    "working": {
+      "body": [
+        36.5,
+        121.5,
+        181.5,
+        96.0
+      ],
+      "cap": [
+        39.5,
+        66.0,
+        174.0,
+        78.0
+      ],
+      "nose": [
+        129.5,
+        175.5,
+        9.0,
+        4.5
+      ],
+      "star": [
+        117.5,
+        189.0,
+        33.0,
+        27.0
+      ],
+      "mouth": null,
+      "eyes": [
+        [
+          93.5,
+          168.0,
+          18.0,
+          7.5
+        ],
+        [
+          147.5,
+          163.5,
+          18.0,
+          9.0
+        ]
+      ],
+      "cheeks": [
+        [
+          63.5,
+          171.0,
+          37.5,
+          25.5
+        ],
+        [
+          164.0,
+          171.0,
+          30.0,
+          24.0
+        ]
+      ],
+      "eyeKind": "closed",
+      "roll": 0,
+      "brim": 115.5,
+      "openEyes": [
+        [
+          95.0,
+          154.5,
+          15.0,
+          19.5
+        ],
+        [
+          147.5,
+          151.5,
+          15.0,
+          19.5
+        ]
+      ],
+      "papers": [],
+      "effects": [
+        [
+          "effort",
+          [
+            200.0,
+            73.5,
+            39.0,
+            42.0
+          ]
+        ]
+      ],
+      "foreheadTop": 106.5
+    },
+    "sleeping": {
+      "body": [
+        36.5,
+        124.5,
+        181.5,
+        96.0
+      ],
+      "cap": [
+        36.5,
+        75.0,
+        178.5,
+        70.5
+      ],
+      "nose": [
+        122.0,
+        172.5,
+        12.0,
+        6.0
+      ],
+      "star": [
+        116.0,
+        189.0,
+        28.5,
+        25.5
+      ],
+      "mouth": null,
+      "eyes": [
+        [
+          90.5,
+          160.5,
+          19.5,
+          9.0
+        ],
+        [
+          144.5,
+          162.0,
+          19.5,
+          7.5
+        ]
+      ],
+      "cheeks": [
+        [
+          57.5,
+          174.0,
+          36.0,
+          27.0
+        ],
+        [
+          170.0,
+          172.5,
+          30.0,
+          24.0
+        ]
+      ],
+      "eyeKind": "closed",
+      "roll": 0,
+      "brim": 120.0,
+      "openEyes": [],
+      "papers": [],
+      "effects": [
+        [
+          "sleep-z",
+          [
+            200.0,
+            31.5,
+            63.0,
+            64.5
+          ]
+        ],
+        [
+          "sleeping",
+          [
+            116.0,
+            183.0,
+            61.5,
+            39.0
+          ]
+        ]
+      ],
+      "foreheadTop": 111.0
+    },
+    "dragging": {
+      "body": [
+        39.5,
+        105.0,
+        177.0,
+        121.5
+      ],
+      "cap": [
+        42.5,
+        57.0,
+        172.5,
+        75.0
+      ],
+      "nose": [
+        114.5,
+        142.5,
+        9.0,
+        4.5
+      ],
+      "star": null,
+      "mouth": null,
+      "eyes": [
+        [
+          87.5,
+          121.5,
+          12.0,
+          19.5
+        ],
+        [
+          137.0,
+          121.5,
+          12.0,
+          19.5
+        ]
+      ],
+      "cheeks": [
+        [
+          65.0,
+          150.0,
+          34.5,
+          24.0
+        ],
+        [
+          152.0,
+          148.5,
+          33.0,
+          24.0
+        ]
+      ],
+      "eyeKind": "round",
+      "roll": 0,
+      "brim": 102.0,
+      "openEyes": [],
+      "papers": [],
+      "effects": [
+        [
+          "send-arrow",
+          [
+            123.5,
+            6.0,
+            30.0,
+            36.0
+          ]
+        ],
+        [
+          "sway",
+          [
+            224.0,
+            67.5,
+            22.5,
+            52.5
+          ]
+        ]
+      ],
+      "foreheadTop": 93.0
+    },
+    "unborn": {
+      "body": [
+        36.5,
+        115.5,
+        177.0,
+        102.0
+      ],
+      "cap": [
+        42.5,
+        66.0,
+        171.0,
+        73.5
+      ],
+      "nose": [
+        122.0,
+        163.5,
+        10.5,
+        6.0
+      ],
+      "star": [
+        116.0,
+        178.5,
+        25.5,
+        28.5
+      ],
+      "mouth": null,
+      "eyes": [
+        [
+          93.5,
+          145.5,
+          16.5,
+          19.5
+        ],
+        [
+          146.0,
+          145.5,
+          15.0,
+          19.5
+        ]
+      ],
+      "cheeks": [
+        [
+          62.0,
+          165.0,
+          36.0,
+          24.0
+        ],
+        [
+          161.0,
+          163.5,
+          31.5,
+          24.0
+        ]
+      ],
+      "eyeKind": "round",
+      "roll": 0,
+      "brim": 111.0,
+      "openEyes": [],
+      "papers": [],
+      "effects": [],
+      "foreheadTop": 102.0
+    }
+  }
+}

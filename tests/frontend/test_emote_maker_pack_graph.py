@@ -79,22 +79,32 @@ def test_input_focus_and_select_styling(page: Page, running_server: str) -> None
     page.click("#pack-name")   # 真实交互聚焦；文本框任何聚焦方式都算 focus-visible
     page.wait_for_timeout(350)   # 等 0.2s 描边过渡落地再量
     state = page.evaluate("""() => {
+        const probe = (expr) => {
+            const el = document.createElement('span');
+            el.style.borderColor = expr;
+            document.body.appendChild(el);
+            const color = getComputedStyle(el).borderTopColor;
+            el.remove();
+            return color;
+        };
         const name = document.querySelector('#pack-name');
         const cs = getComputedStyle(name);
         const trigger = document.querySelector('#export-format-trigger');
         const tcs = getComputedStyle(trigger);
         return { outlineStyle: cs.outlineStyle, shadow: cs.boxShadow,
             borderColor: cs.borderColor, radius: cs.borderRadius,
+            expectedPrimary: probe('var(--nk-primary)'),
+            expectedEdge: probe('var(--nk-line)'),
             selRadius: tcs.borderRadius, selBorder: tcs.borderTopColor,
             selWidth: tcs.borderTopWidth, caret: !!trigger.querySelector('.emote-select-caret') };
     }""")
     assert state["outlineStyle"] == "none", state       # 3px 蓝描边退役
-    assert state["shadow"] == "none", state             # 药丸上不带柔光环
-    assert state["borderColor"] == "rgb(32, 168, 239)", state  # accent（末代世代值）
-    assert float(state["radius"].split("px")[0]) >= 20, state  # 药丸圆角
-    assert float(state["selRadius"].split("px")[0]) >= 20, state
-    assert state["selBorder"] == "rgb(179, 229, 252)", state  # 浅蓝药丸描边
-    assert state["selWidth"] == "2px", state
+    assert state["shadow"] == "none", state             # 聚焦不带重叠阴影
+    assert state["borderColor"] == state["expectedPrimary"], state  # 主题主色描边
+    assert float(state["radius"].split("px")[0]) >= 8, state
+    assert float(state["selRadius"].split("px")[0]) >= 8, state
+    assert state["selBorder"] == state["expectedEdge"], state
+    assert state["selWidth"] == "1px", state
     assert state["caret"], state
 
     page.click("#export-format-trigger")
@@ -186,11 +196,21 @@ def test_export_has_a_single_bake_path(page: Page, running_server: str) -> None:
     assert "bakeNodeGraphStates" not in source, "重复的第二条烘焙路径应当已合并"
     assert "bakeGraphStates(" not in source, "重复的第二条烘焙路径应当已合并"
     assert source.count("async function bakePackJobs(") == 1, "应当只剩一条采集路径"
+    assert source.count("async function bakePackJobsNow(") == 1
     assert source.count("async function buildPngtuberPackage(") == 1
-    assert re.search(r"await\s+bakePackJobs\(\s*jobs(?:\s*,\s*\{[^}]*\})?\s*\)", source), \
-        "导出必须经由唯一的采集函数，可携带固定的格式选项"
+    assert source.count("async function buildPngtuberPackageNow(") == 1
+    # Export already owns the capture queue. Calling the public, queued
+    # preview wrapper from inside the job would wait on its own completion.
+    preview, _ = source.split("async function bakePackJobs(", 1)[1].split("\n    }", 1)
+    begin, _ = source.split("async function buildPngtuberPackage(", 1)[1].split("\n    }", 1)
+    export, _ = source.split("async function buildPngtuberPackageNow(", 1)[1].split("\n    }", 1)
+    assert "queueStageCapture(" in preview and "bakePackJobsNow(jobs, preview)" in preview
+    assert re.search(r"queueStageCapture\([^;]*?['\"]export['\"],\s*buildPngtuberPackageNow\)", begin)
+    assert len(re.findall(r"\bbakePackJobsNow\(", export)) == 1
+    assert re.search(r"await\s+bakePackJobsNow\(\s*jobs,\s*\{\s*format:\s*packFormat\s*\}\s*\)", export)
+    assert "bakePackJobs(" not in export and "queueStageCapture(" not in export
     assert "function basicGraph(" in source, "基础模式应编译成图"
-    assert "currentBakeGraph()" in source, "两种编辑方式应汇流到同一张图"
+    assert "currentBakeGraph()" in export, "两种编辑方式应汇流到同一张图"
 
 def test_page_loads_every_emote_module_it_needs(page: Page, running_server: str) -> None:
     """Load editor dependencies through the page itself rather than injecting them only in tests."""

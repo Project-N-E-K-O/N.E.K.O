@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from nekopower.dsh.endpoint import MODEL_PATH, LocalEndpoint
@@ -83,6 +83,7 @@ async def test_the_tools_are_the_built_in_runtimes_by_name_and_definition(tmp_pa
     from config.prompts.prompts_nekopower_tools import (
         REPORT_ARTIFACTS_PARAMETER,
         REPORT_DUTY_PARAMETER,
+        REPORT_PR_PARAMETER,
     )
 
     schemas = tool_schemas()
@@ -94,6 +95,7 @@ async def test_the_tools_are_the_built_in_runtimes_by_name_and_definition(tmp_pa
             **plain["properties"],
             "artifacts": REPORT_ARTIFACTS_PARAMETER,
             "duty": REPORT_DUTY_PARAMETER,
+            "create_pr": REPORT_PR_PARAMETER,
         },
     }
     plain_note = schemas["note_lesson"]["parameters"]

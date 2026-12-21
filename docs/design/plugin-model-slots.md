@@ -1,6 +1,8 @@
 # Plugin model slots
 
-**Status: current contract.**
+**Status: current contract** of the host side. Plugin authors read
+[Call an AI model](/plugins/models) instead: how to declare a usage, call the
+model, and handle the errors.
 
 The host stores plugin-only model settings in the selected runtime root's
 `config/plugin_models.json`. This configuration is independent of Main/Agent
@@ -12,14 +14,14 @@ one independent plugin-model workflow.
 
 ## User workflow
 
-Open **Plugin API** from the API settings page or the plugin manager navigation
-(`/model-api` in the manager). Create a named slot, choose its protocol, enter
+Open the page **Plugin API** from **Developer center > Model slots** in the
+NekoPower window (`/model-api`), or from the API settings page. Create a named slot, choose its protocol, enter
 the provider's API prefix, model and key, then select the model capabilities.
 Save the slot before testing it. A connection test makes a short model request;
 ordinary save operations only change configuration.
 
-In a plugin's details, its manifest-declared model usages appear as binding
-controls. Select a compatible saved slot for each required usage and optionally
+In the **Models** section of a plugin's page, its manifest-declared model usages
+appear as binding controls. Select a compatible saved slot for each required usage and optionally
 bind additional usages. Several plugins or usages can share a slot. The slot
 page lists those bindings in reverse and prevents deleting a slot still in use.
 Use **Unbind** beside a listed consumer to remove a binding, including one left
@@ -50,7 +52,7 @@ Omitted capabilities default to `text`; omitted `required` defaults to true.
 Declarations come from the installed manifest, not plugin runtime overrides.
 Existing plugins without declarations continue to work.
 `neko-plugin check` validates `[plugin.models.*]` with the same schema the
-server reads declarations with and reports a mismatch as an error (#3887).
+server reads declarations with and reports a mismatch as an error.
 
 ## Storage and management API
 
@@ -278,6 +280,15 @@ is sent; the gateway logs a warning once per plugin usage per process, and the
 provider default applies. Explicit request values override slot defaults. An omitted
 output budget defaults to 1024 tokens. Unknown fields, unsupported modalities,
 unmatched tool results and missing declared slot capabilities are rejected.
+
+The final message may be an assistant message with `"prefix": true` and
+nonempty text content, for chat prefix completion (DeepSeek's form: the model
+continues that text instead of answering it). The mark is accepted nowhere
+else, never added by the gateway, and forwarded as sent on the OpenAI backend;
+providers that do not support it may reject the request, and the plugin
+decides what to do then. The Anthropic backend sends a final assistant message
+as its native prefill and drops the mark; Anthropic rejects a prefill that
+ends in whitespace.
 
 The OpenAI adapter forwards the supported Chat Completions request and preserves
 response/chunk extensions without claiming that they work across providers.

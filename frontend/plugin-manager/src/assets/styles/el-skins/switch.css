@@ -1,0 +1,39 @@
+/** Element Plus Switch「晴窗与星辉」56×26 粉肉垫皮肤（随 el-switch 按需共置）。 */
+:root .el-switch { height: auto; --el-switch-on-color: var(--nk-primary); --el-switch-off-color: var(--nk-groove); }
+:root .el-switch__core {
+  position: relative; min-width: 56px; width: 56px; height: 26px; border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge); --nk-wash: 0;
+  background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box, var(--nk-groove);
+  transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base), box-shadow var(--nk-t-base), filter var(--nk-t-base);
+}
+:root .el-switch.is-checked .el-switch__core { --nk-wash: 1; border-color: transparent; background-color: transparent; box-shadow: var(--nk-lit-glow); }
+:root .el-switch:not(.is-disabled):hover .el-switch__core { border-color: var(--nk-primary); box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft); }
+:root .el-switch.is-checked:not(.is-disabled):hover .el-switch__core { border-color: transparent; filter: var(--nk-hover); box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow); }
+:root .el-switch__core .el-switch__action {
+  position: absolute; left: 2px; top: 2px; width: 26px; height: 19px; border-radius: 10px;
+  background: var(--nk-knob); color: var(--nk-ink-2); box-shadow: 0 1px 3px rgb(10 20 60 / .3); transform: translateX(0);
+  transition: transform var(--nk-t-knob) var(--nk-ease-lit), background-color var(--nk-t-base);
+}
+:root .el-switch.is-checked .el-switch__core .el-switch__action { left: 2px; transform: translateX(23px); background: var(--nk-knob-on); color: var(--nk-on-lit); }
+:root .el-switch__action::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; background: var(--nk-pink); opacity: 0;
+  mask: var(--nk-paw-mask) center / 13px 13px no-repeat;
+  transition: opacity var(--nk-t-lit) ease;
+}
+:root .el-switch.is-checked .el-switch__action::after { opacity: 1; }
+:root .el-switch--small .el-switch__core { min-width: 46px; width: 46px; height: 22px; }
+:root .el-switch--small .el-switch__core .el-switch__action { width: 20px; height: 15px; border-radius: 8px; }
+:root .el-switch--small.is-checked .el-switch__core .el-switch__action { left: 2px; transform: translateX(19px); }
+:root .el-switch--small .el-switch__action::after { mask-size: 11px 11px; }
+:root .el-switch__core.is-just-lit {
+  background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box, var(--nk-groove) !important;
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain))) !important;
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-glow) !important;
+  animation: var(--nk-lit-fx, nk-wash) var(--nk-t-fx) var(--nk-ease-fx) both !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root .el-switch__core,
+  :root .el-switch__core.is-just-lit,
+  :root .el-switch__action,
+  :root .el-switch__action::after { transition: none !important; animation: none !important; }
+}

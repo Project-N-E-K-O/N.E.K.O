@@ -1,348 +1,420 @@
-# 消息推送与结果投递
+# 消息推送
 
-本页说明插件如何把内容送到对话里：`push_message()` 的两条投递轴、`parts` 类型与大小限制、图片上传，以及 `finish()` 的投递模式、结果语义和角色占位符。方法签名一览见 [插件能力与 SDK 参考](./sdk-reference)。
+插件随时可以用 `push_message()` 往对话里送东西：能让角色聊起来的新鲜事、她该知道的背景、一个聊天气泡，或者一首歌。入口的结果怎么送到她那里，也写在这一页。
 
-## `push_message(**kwargs) -> PushMessageResult`
-
-`push_message` 是插件 → 主系统的**唯一**消息推送入口。两条独立的轴决定下游行为，配合 `parts` 列表承载 OpenAI 风格的多模态内容。完整 schema 见 `plugin/sdk/shared/core/push_message_schema.py`。
+先看一个最小的完整例子。插件一启动，她就会劝用户起来活动一下，之后每小时劝一次：
 
 ```python
-self.push_message(
-    visibility=[],                  # ["chat"] / ["hud"] / ["chat","hud"] / []
-    ai_behavior="respond",          # "respond" / "read" / "blind"
-    parts=[                         # 有序的内容 parts（chat 保序；模型侧见下方限制）
-        {"type": "text",  "text": "看这个"},
-        {"type": "image", "data": img_bytes, "mime": "image/png"},
-        {"type": "ui_action",
-         "action": "media_play_url",
-         "url": "https://example.com/song.mp3",
-         "media_type": "audio"},
-    ],
-    source="my_feature",
-    target_lanlan="灵",             # 可选，路由到指定 session
-    metadata={...},
-    priority=0,                     # 数字越大优先级越高
-)
+from plugin.sdk.plugin import NekoPluginBase, neko_plugin, timer_interval
+
+
+@neko_plugin
+class StretchPlugin(NekoPluginBase):
+    @timer_interval(id="stretch", seconds=3600, description="提醒起来活动一下。")
+    async def stretch(self, **_):
+        self.push_message(
+            parts=[{"type": "text", "text": "{MASTER_NAME} 坐了很久，该站起来伸个懒腰、活动一分钟了。"}],
+            metadata={"speech_only": True},
+        )
 ```
 
-### 提交结果
+她不会照着念这段文字。她把它当成你的插件发来的一条消息，再用自己的话回应。[`speech_only`](#speech-only-speech-only) 表示这次她只要开口说话，不用动工具。这类文字怎么写，见[写给角色看的文字](./character-dialogue)。
 
-返回值是本地提交结果：
+在 `plugin.toml` 里声明权限，并给用户写明理由。见[权限](./permissions#declare-what-you-use)。
 
-```python
-result = self.push_message(
-    visibility=[],
-    ai_behavior="respond",
-    parts=[{"type": "text", "text": "请回应这条事件"}],
-)
-if not result["submitted"]:
-    # 可以保留本地任务，稍后由插件自己的策略决定是否重试。
-    # 不要把消息正文写入日志。
-    self.logger.warning("message submission failed: %s", result.get("reason"))
+```toml
+[permissions.require]
+"plugin_sdk.main_agent.messages:push" = { reason = "让她提醒你起来活动一下" }
 ```
 
-`submitted=True` 只表示 SDK 已把 payload 交给权威本地提交路径，并接管后续提交责任；它不表示宿主已经消费、AI 已生成回复或音频已经播放。
+## 该用哪个调用 {#which-call-do-i-need}
 
-`submitted=False` 会携带稳定的 `reason`：`backpressure`、`transport_error`、`transport_unavailable` 或 `payload_too_large`。前三个描述的是传输当时的状况（拥塞 / 发送失败 / 没有可用通道），换个时机原样重发是有意义的。`payload_too_large` 是另一类：它由 SDK 在**发送之前**本地量出来——整条 payload 打包后超过了 `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` 减去 227 字节 host 预留后的阈值（判据见下面的[大小限制](#大小限制)），所以原样重试必然还是同一个结果，唯一的出路是把这条 push 变小：inline 图片改用 `ctx.images.upload()` 换成 URL part；`audio` / `video` 目前没有对应的上传接口，只能自己压小（更短的片段、更低的码率或分辨率），或者自己托管后用 `url=` 代替 `data=`。
-
-结果不会暴露内部 transport 名称，也不会回显消息正文或异常内容。拒绝结果还会携带兼容旧调用方的 `ok=False`；新代码应以 `submitted` 为正式判据。调用方可以保留本地状态，但重试和去重仍由具体插件决定。
-
-### 两条轴的语义
-
-**`visibility`** — plugin 的 parts 直接渲染给用户的目标列表（**与 AI 无关**），可同时多选（如 `["chat", "hud"]`）：
-
-| 值 | 含义 |
+| 你想做的事 | 用什么 |
 |---|---|
-| `"chat"` | parts 在 chat 框里**原文**渲染（plugin 的话直接当 chat 气泡） |
-| `"hud"`  | parts 在 agent UI / HUD 通知面板显示 |
-| `[]`（默认） | 用户**不直接**看到 parts；如果 `ai_behavior="respond"`，用户看到的是 AI 的回复 |
+| 告诉她一件事、显示文字或图片、放一首歌 | `self.push_message(...)`，就是这一页 |
+| 用户让她运行一个入口，要把结果告诉她 | 入口的返回值，见 [`finish()` 的投递模式](#finish-delivery-modes) |
+| 回答她调用的工具 | 工具的返回值，见[返回什么](./tool-calling#what-to-return) |
+| 在聊天里或任务窗口里显示按钮，或者自己排版的内容 | `create_card()` / `create_view()`，见[卡片](./chat-cards) |
+| 在她某句回复后面紧跟一张图 | `ctx.reply_tail`，见[回复之后配图](./reply-tail) |
 
-**`ai_behavior`** — LLM 怎么处理 parts：
+一件事只走一条路。入口里既用 `ai_behavior="respond"` 推送，又返回普通结果，同一件事她就会听到两遍。
 
-| 值 | LLM 上下文 | 触发回复 turn | 何时被提及 |
-|---|---|---|---|
-| `"respond"`（默认） | ✅ | ✅ 立即起 turn | AI 立刻接茬 |
-| `"read"`  | ✅ | ❌ 不打断 | 下次用户开口时 AI 自然提及 |
-| `"blind"` | ❌ | ❌ | AI 看不到 |
+## 参数 {#parameters}
 
-### `parts` 类型
+`self.push_message(...)` 是普通函数，不要 `await`。所有参数都要写参数名。
 
-每个 part 是个 dict，必须有 `type` discriminator：
-
-| `type` | 字段 | 用途 |
+| 参数 | 默认值 | 含义 |
 |---|---|---|
-| `text` | `text: str` | 纯文本 |
-| `image` | `data: bytes` + `mime` 或 `url` + `mime` | 图（inline 或远端） |
-| `audio` | 同 image | 音频（schema 占位，**当前 AI 注入链路尚未消费**，会 warn-drop） |
-| `video` | 同 image | 视频（schema 占位，**当前 AI 注入链路尚未消费**，会 warn-drop） |
-| `ui_action` | `action: str` + 各 action 的字段 | 前端 UI 副作用 |
+| `parts` | 无 | 内容，一个由 dict 组成的列表，见 [`parts` 类型](#parts-types) |
+| `visibility` | `[]` | 用户在哪里看到这些内容：`"chat"`、`"hud"`、两处都有，或者都没有 |
+| `ai_behavior` | `"respond"` | 她拿这些内容怎么办：`"respond"`、`"read"` 或 `"blind"` |
+| `target_lanlan` | 无 | 收消息的角色名，见[谁会收到](#who-receives-it) |
+| `priority` | `0` | 几条 `respond` 推送一起等待时的先后，数字大的在前 |
+| `coalesce_key` | 无 | 新推送会替换还在等待的、键相同的推送，见[下文](#keep-waiting-pushes-fresh) |
+| `metadata` | 无 | 有两个键有特定含义：[`speech_only`](#speech-only-speech-only) 和 [`expires_in_s`](#keep-waiting-pushes-fresh)。你自己加的键会跟消息一起存下来 |
+| `source` | `""` | 跟消息一起存下来的标签，内容随你写。用户看不到它：聊天气泡上标的是插件 ID |
 
-inline `data: bytes` 由 SDK 自动 base64 编码后随 payload 传出。需要扩展 push_message 的能力时，在 `parts` 加新的 `type`，不要新增 `message_type` 值。
+- `visibility` 或 `ai_behavior` 里写了不认识的值，会抛出 `ValueError`。
+- 类型不对，会抛出 `TypeError`。比如该写 `["chat"]` 却写成 `visibility="chat"`，某个 part 不是 dict，或者 `data` 不是 bytes。
+- 不认识的 part `type` 或 `action` 不报错，也没有任何效果。
 
-### 当前实现限制
+旧参数（`message_type`、`content`、`binary_data`、`delivery`、`reply` 等）还能用，但 `neko-plugin check` 会给出警告，以后的版本会删掉它们。见[新旧写法对照表](/changelog/plugin-push-message-v2)。
 
-- `ai_behavior in ("respond","read")` 时，inline `image` parts 和 `ctx.images.upload()` 返回的本地临时 URL 都能进入 LLM 上下文（最终走 `session.stream_image(base64)`）。任意外部 URL 仍会被拒绝，避免把远端抓取引入 agent event 投递路径。单条消息最多向模型注入 8 张、合计 8 MiB 图片；超出的 image parts 不会进入模型上下文。
-- 聊天显示（`visibility=["chat"]`）有自己独立的单次 push 上限：最多显示 8 张通过筛选的图，其中 inline 图片合计不超过 8 MiB（`ctx.images.upload()` 返回的 URL 图不计字节；默认配置下整条 payload 先撞上下文的 512 KiB 上限，远到不了 8 MiB，这个字节上限只有调高 `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` 后才有意义）。被跳过的图（比如任意外部 URL）不占名额，通过筛选但超出上限的图会被丢掉。两条路径计数方式不同：模型路径在解析之前就截取前 8 个 image part，其中某张送达失败也不会补位；聊天路径只数真正渲染出来的图。每次 push 尽量最多放 8 张有效图片；即便如此也不要假设用户看到的图和模型收到的完全一致——模型路径仍可能因取图超时、上传过期或 8 MiB 预算丢图，而聊天照样显示。
-- `respond` 的图随回复轮次送出。实时服务商不支持原生视觉时，图本身不会交给模型：先由单独的视觉模型（`VISION_MODEL`）把每张图转成文字描述，分析最终没有产出描述的图会被丢掉。`read` 的图只是尽力投给**当前**会话：没有当前会话时会被丢弃，实时服务商不支持原生视觉时也会被丢弃。在这类服务商上需要模型至少拿到图片内容的描述时，请用 `ai_behavior="respond"`。
-- 上面的 8 张 / 8 MiB 是**单次 push** 的上限。文字模式下 `ai_behavior="read"` 的图不是立刻发给模型，而是先暂存、等用户下次开口时一起送出，所以**一个回合**里可能攒着好几次 push 的图。暂存按来源分开计额，互不侵蚀：
+### 两个维度 {#the-two-axes}
 
-  | 来源 | 张数 | 字节 |
-  | --- | --- | --- |
-  | 用户自己的截图 / 摄像头帧 | 5 | 16 MiB |
-  | 插件 `read` 图片 | 3 | 8 MiB |
-  | 主动搭话遗留的屏幕截图 | 1（独立单槽，带 TTL） | — |
+`visibility` 和 `ai_behavior` 互不影响。前者管用户，后者管角色。
 
-  超额时裁掉的**永远是同一来源里最旧的那张**——插件推得再猛也拿不走用户的帧，反之亦然。所以一个回合最多可能带 9 张图，比单次 push 的 8 张略多，这是有意的：共用一个总额度就必须在两个来源之间挑一个牺牲，而那没有正确答案。
-- `parts` 的顺序在 **chat 渲染**里是保留的（文字和图按你给的次序出现）。但 **进模型的那条路不保序**：图片会被拆出来先注入，文字合成一段随后给出。所以别依赖「说明 A、图 A、说明 B、图 B」这种交错来让模型把说明和图对应起来——要对应就把说明写进同一段文字里（例如「第一张是…，第二张是…」）。
-- `visibility=["chat"]` 可显示 image parts；HUD 通知目前只渲染 text part，不显示 image part。
-- `audio` / `video` 当前没有对应的 realtime 注入通道（`stream_audio` 是 PCM 实时麦克风专用，video 完全没有 API），都会 warn-drop。这两种 type 现阶段只推荐配合 `ai_behavior="blind"` + `ui_action` 走纯前端展示；Hosted UI 面板也可以自行播放音视频。
+| `visibility` | 用户看到什么 |
+|---|---|
+| `[]`（默认） | 看不到插件的内容，只看得到她的回复（如果她回应了） |
+| `["chat"]` | 聊天气泡里的文字和图片，气泡上标着插件 ID |
+| `["hud"]` | 任务悬浮窗（显示正在办的任务的那个小窗）里的一句话，标着插件的名字。大约 4 秒后收走，长的多留一会儿。没有任务在办时，悬浮窗会自己出来说这一句 |
 
-### 大小限制
+用户必须看到的内容，一律用 `"chat"`：悬浮窗里的话几秒就收走了。这两种方式都要求她的页面（显示她的那个窗口）当时开着，否则文字就丢了。
 
-inline part 通过 message_plane 走 ZMQ，整条 payload 上限是 `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288（512 **KiB** = 512*1024，不是十进制的 512 KB）。这是出厂默认值，部署方可以用环境变量 `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` 覆盖，下文所有数字都按默认值算。这个数字量的是**打包后**的信封，不是原图字节数——inline 图片以 base64 放在 `parts[].binary_base64` 里，是原始字节的 4/3（+33%）。所以一张 inline 图的原始字节上限是 512 KiB × 3/4 = **约 384 KiB**，再减掉几百字节的信封开销和同一条消息里的 text part。实测：一张 256 KiB 的图加一句短文字打包出来是 341.8 KiB，离上限还有约 170 KiB 余量；恰好卡满 524288 字节的原始图片大小约为 383.6 KiB。本地检查（见下）还会再预留 227 字节余量，所以同样形状的消息实际在本地被拦的位置要再低约 0.2 KiB——按大约 383 KiB 留量，不要压着最后一位小数。
+悬浮窗里的这句话，有六点要知道：
 
-这个「实际上限」曾经低得多。wire envelope 以前为了照顾还没迁到 v2 的下游消费者，把同一张 inline 图带**两遍**：一份 base64 在 `parts[].binary_base64`，一份原始 bytes 在 legacy 的 `binary_data` 字段，加起来约是原图的 2.34 倍，于是当时 256 KiB 的上限实际只兜得住约 110 KiB 的图。现在 `_build_wire_payload`（`plugin/core/context.py`）只在「调用方同时传了 `parts=` 和 `binary_data=`」这一种形状下才填 legacy 字段，普通的 inline 图片只走 base64 那一遍；双份去掉、上限又提到 512 KiB，两件事合起来才让 256 KiB 的图能过。
+- 它只用来放用户在别处看不到的文字。同时写了 `"chat"`，或者用了 `ai_behavior="respond"`，就不会出现这句话，文字只会进**喵能力**按钮后面那个小面板的状态行。
+- 旧写法 `delivery="silent"` 和 `reply=False` 也不会冒出这句话，文字和以前一样只进那个状态行。要让它冒出来，写 `visibility=["hud"], ai_behavior="blind"`。
+- 写短一点。悬浮窗收着时最多露前 8 行，用户展开悬浮窗才看得到全文。
+- 只认最新的一条。上一句还在显示时又来了新的，新的等它说完再出来，并且顶掉其他还在等的。
+- 一个插件一分钟最多让它自己冒出来三次，再多的话，最新的一条先等着。
+- 用户可以关掉任务悬浮窗，关掉以后什么都不显示。
 
-超限**在本地就被拦下**：`push_message()` 在把 payload 交给 message_plane 之前先打包量一次，打包大小超过「上限减去 227 字节预留」就直接返回 `submitted=False` + `reason="payload_too_large"`，那条消息一个字节都不会上线，日志里会写明是哪个 part（`image` / `audio` / `video`）吃掉了预算。这 227 字节是给 host 的预留：host 在量之前会往记录里补 `plugin_id` / `message_id` / `time` 字段，预留按它们的最坏情况算，保证 SDK 放行的 push 不会再在 ingest 因为大小被丢。插件侧和 host 侧（`plugin/message_plane/ingest_server.py`）读的是同一个常量，host 侧的检查作为最后一道兜底。
+| `ai_behavior` | 她怎么做 |
+|---|---|
+| `"respond"`（默认） | 读完内容，一有空就开口回应 |
+| `"read"` | 读完内容，先不说话，以后可能会提起 |
+| `"blind"` | 完全不知道有这回事 |
 
-- 这道闸挂在**每一条**提交出口上：批量快路径、同步路径，以及 ZMQ 不可用时退下去的 legacy 控制面队列，都会先量一遍整条 payload。
-- 校验的是整条 payload 而不只是内联图片——超大的纯文本或 metadata 同样会被拒。唯一例外是显式关闭 `NEKO_MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES`（默认开启）的部署，那时 SDK 和 host 都不量，超限消息会一路走到底。
-- 超限影响的是**整条 push**，不是「图掉了、文字还在」：同一条消息里的 text part 和 `ui_action` 一起被拒。
-- 这没有改变 `submitted=True` 的含义：它仍然只表示「已交给传输」，宿主背压、进程重启之类仍然可能让消息静默消失。
-
-1080p 截图别指望 inline 走：先压成 JPEG q70 或 256x256 PNG，再大就用下面的上传接口。
-
-### 图片上传：`ctx.images.upload()`
-
-较大图片使用独立的临时图片上传接口；它会在线程池中规范化为最长边不超过 2048 的 JPEG，并通过独立 media transport 上传，不占用 `push_message` 的 512 KiB payload：
+## 常见组合 {#common-combinations}
 
 ```python
-image_part = await self.ctx.images.upload(image_bytes, mime="image/png")
+# 1. 她会就这件事说点什么
 self.push_message(
-    visibility=["chat"],
-    ai_behavior="respond",
-    parts=[{"type": "text", "text": "看看这张图"}, image_part],
+    parts=[{"type": "text", "text": "{MASTER_NAME} 以 3 比 1 赢了这场比赛。"}],
+    metadata={"speech_only": True},
 )
-```
 
-`images.upload()` 只准备当前运行期可用的临时资源；它不会显示图片、不会写入模型上下文，也不会触发回复，投递语义仍完全由 `push_message()` 控制。请在 plugin entry、timer、message 或 custom event handler 中调用；lifecycle handler（`startup` / `freeze` / `unfreeze` / `shutdown` / `config_change`）执行时调用会立即抛出 `RuntimeError`，而不是等待 timeout。
-
-**`upload()` 的硬失败**——下面每一条都是**抛异常**，不是静默降级成一张小图，所以喂用户提供的图片时必须自己 `try`：
-
-| 关卡 | 常量 / 判据 | 越界结果 |
-|---|---|---|
-| 源图字节 | `MAX_SOURCE_IMAGE_BYTES` = 33554432（32 MiB） | `ValueError` |
-| 源图像素 | `MAX_SOURCE_IMAGE_PIXELS` = 16777216（16 MP，宽 x 高） | `ValueError` |
-| 归一化后字节 | `MAX_UPLOADED_IMAGE_BYTES` = 8388608（8 MiB） | `ValueError` |
-| 解码槽等待 | 全进程只有 2 个解码槽，排队时间计入你给的 `timeout`（默认 3s，上限 30s） | `TimeoutError` |
-| 输出最长边 | `MAX_IMAGE_EDGE` = 2048 | 不报错，等比缩小 |
-
-归一化后字节那条容易被漏掉：源图过了 32 MiB / 16 MP 两关，重编码出来的 JPEG 仍可能超过 8 MiB（噪点多的大图压不动），这时异常在**解码之后**抛出，你已经付过 CPU 了。此外 downlink 尚未就绪、transport 不回包同样是 `TimeoutError`；空 bytes 是 `ValueError`，非 bytes 是 `TypeError`。
-
-**动图会被拍平**：只取第 0 帧，输出恒为单帧 JPEG，既不报错也不打日志。`mime=` 参数只是调用方自己的标注，真实格式由 Pillow 探测，输出永远是 JPEG。要动效请配合 `ui_action` 让前端自己播。
-
-**传得更清晰买的是 chat 显示效果，不是模型精度**：每一张要进模型的图都会**无条件**先被重编码到模型档位：最长宽 `MODEL_IMAGE_MAX_WIDTH`（1280）、最高 `COMPRESS_TARGET_HEIGHT`（720）、JPEG q80，见 `utils/screenshot_utils.py` 的 `normalize_image_for_model`。已经在档位内的图原样通过、不会被反复重编码。所以按 2048 长边上传的图，到模型眼前必定已经是 720p 档。归一化之后，如果一个回合的图片总字节仍超过 `TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES`（8 MiB），才会再启动降级阶梯：先抽样（只留头/中/尾三张），再对剩下的重压一次，两步都不够才从最旧的开始丢，并且只有真丢了整张图才会提示用户。chat 显示的那一份不走上面任何一步，保留你上传的分辨率。
-
-### 常见组合
-
-```python
-# 1. 让 AI 转述（最常用）：plugin 文本 → LLM 上下文 → AI 立即回复
-self.push_message(parts=[{"type": "text", "text": "用户给你打赏了 100 块"}])
-
-# 2. 安静通知 AI：下次用户说话时 AI 自然提及
+# 2. 她知道了，但不主动开口
 self.push_message(
-    visibility=[],
     ai_behavior="read",
-    parts=[{"type": "text", "text": "B站直播间又有新弹幕"}],
+    parts=[{"type": "text", "text": "{MASTER_NAME} 开了一场新比赛。"}],
 )
 
-# 3. 只在 HUD 通知用户，不打扰 AI
-self.push_message(
-    visibility=["hud"],
-    ai_behavior="blind",
-    parts=[{"type": "text", "text": "插件 X 已启动"}],
-)
-
-# 4. plugin 直接在 chat 渲染播放卡片，AI 不知情
+# 3. 给用户看的聊天气泡，她不知情
 self.push_message(
     visibility=["chat"],
     ai_behavior="blind",
-    parts=[{
-        "type": "ui_action",
-        "action": "media_play_url",
-        "url": "https://music.example.com/song.mp3",
-        "media_type": "audio",
-        "name": "Test Song",
-        "artist": "Bot",
-    }],
+    parts=[{"type": "text", "text": "比赛回放：https://example.com/replays/42"}],
 )
 
-# 5. 文字 + 图同时给 AI
+# 4. 文字加图片，用户和她都看得到
 self.push_message(
+    visibility=["chat"],
     parts=[
-        {"type": "text",  "text": "看这张图"},
-        {"type": "image", "data": img_bytes, "mime": "image/png"},
+        {"type": "text", "text": "{MASTER_NAME} 这场比赛的最终比分。"},
+        {"type": "image", "data": image_bytes, "mime": "image/png"},
     ],
 )
 ```
 
-`message_type`、`content`、`delivery`、`reply` 等 v1 字段已弃用，仍会被转换并发出 `DeprecationWarning`；逐项替代写法见 [`push_message` v2 说明](/changelog/plugin-push-message-v2) 和 [迁移指南](./migration-v0.9#push-message-v2)。
+想让用户看到全部细节、她只说重点，就推两条：一条照第 3 种写法放细节，一条照第 1 种写法放简短版。
 
-## 音乐播放域名白名单
+## `parts` 类型 {#parts-types}
 
-N.E.K.O 默认只允许来自 `music.163.com` 等已知安全域名的音频播放。插件引入新的音频来源时，必须在播放前把域名加入白名单。
-
-### 后端插件（Python SDK）
-
-推一条 `ui_action: media_allowlist_add`，再让前端开播：
-
-```python
-from urllib.parse import urlparse
-
-from plugin.sdk.plugin import Err, Ok, SdkError, plugin_entry
-
-MUSIC_HOST = "music.my-cdn.com"
-
-@plugin_entry(id="play_external")
-async def play_external(self, url: str, **_):
-    # 白名单里只放你自己固定的音源，不要直接放调用方传进来的 url：
-    # url 可能是 LLM 选的，原样加进去等于绕过了白名单本身。
-    # 同时要求 https：前端对 http 只放行白名单里精确匹配的 URL。
-    try:
-        parsed = urlparse(url)
-    except ValueError:
-        return Err(SdkError("invalid music url"))
-    # 拒绝 userinfo 和反斜杠：浏览器把 "\" 当路径分隔符，
-    # "https://evil.com\@music.my-cdn.com/" 能骗过 urlparse，实际却加载 evil.com。
-    if (
-        parsed.scheme != "https"
-        or parsed.hostname != MUSIC_HOST
-        or parsed.username is not None
-        or "\\" in url
-    ):
-        return Err(SdkError("unsupported music source"))
-    result = self.push_message(
-        ai_behavior="blind",
-        parts=[{"type": "ui_action", "action": "media_allowlist_add", "domains": [MUSIC_HOST]}],
-    )
-    if not result["submitted"]:
-        # 白名单没加上，前端照样会拦下播放
-        return Err(SdkError(f"allowlist push failed: {result.get('reason')}"))
-    result = self.push_message(
-        visibility=["chat"],
-        ai_behavior="blind",
-        parts=[{"type": "ui_action", "action": "media_play_url", "url": url, "media_type": "audio"}],
-    )
-    if not result["submitted"]:
-        return Err(SdkError(f"play push failed: {result.get('reason')}"))
-    # submitted 只表示请求已交出去，不代表已经在播放
-    return Ok({"status": "play_requested", "url": url})
-```
-
-旧 SDK helper `self.register_music_domains(...)` 已删除。
-
-### 插件页面拿不到 `window.MusicPluginAPI`
-
-`window.MusicPluginAPI`（`getAllowlist()` / `addAllowlist()`）和 `music-ui-ready` 事件只存在于加载了 `music_ui.js` 的主页面（`index.html` / `chat.html`）。通过 `register_static_ui` 提供的页面是在插件管理器里用 `<iframe>` 打开的，插件管理器跑在另一个端口（不同源），也不加载 `music_ui.js`，所以页面的 `window` 和 `window.parent` 上都没有这个 API。请按上一节从后端推 `media_allowlist_add` 加白名单。
-
-## `finish()` 的投递模式
-
-`finish()` 用 `delivery` 控制任务结果如何到达主 AI（默认 `"proactive"`）：
-
-| `delivery` | 是否进 LLM 上下文 | 是否立即起 turn 播报 | 前端 HUD/通知 |
-|---|---|---|---|
-| `"proactive"`（默认） | ✅ | ✅ 立即起 turn | ✅ |
-| `"passive"` | ✅ 写入上下文 | ❌ 不打断；下次用户发言时由 AI 自然提及 | ✅ |
-| `"silent"` | ❌ AI 不知情 | ❌ | ✅（只剩 task_update） |
-
-```python
-# 正常：角色立即播报结果
-return await self.finish(data={"summary": "天气晴朗"})
-
-# 安静通知：进上下文不打断；下次用户开口时 AI 顺嘴提一下
-return await self.finish(data={"summary": "番茄钟到点了"}, delivery="passive")
-
-# 完全静默：AI 不知情；前端只通过 task_update 看到任务终态
-return await self.finish(data={"summary": "..."}, delivery="silent")
-```
-
-`reply=True` / `reply=False` 是已弃用的布尔别名，分别等价于 `"proactive"` / `"silent"`；同时传入时以 `delivery` 为准。`push_message()` 不使用 `delivery`，而是 `visibility` + `ai_behavior` 两条轴。
-
-## 结果语义：任务汇报 vs 事件回应
-
-主 AI 收到通知时会被套上一层外层 prompt，措辞分两类：
-
-| 你调用 | 宿主分类 | AI 收到的外层 prompt 大意 |
+| `type` | 字段 | 效果 |
 |---|---|---|
-| `await self.finish(...)`（默认） | `task_result` | "来自{你的插件}的任务已完成，请向主人**汇报**..." |
-| 查询/即时回执 entry 声明 `result_kind="event"` | `event` | "来自{你的插件}的**新消息**，请按内容**回应**主人..." |
-| `self.push_message(...)` | `event` | "来自{你的插件}的**新消息**，请按内容**回应**主人..." |
+| `text` | `text`（字符串） | 文字 |
+| `image` | `data`（bytes）加 `mime`，或者 [`ctx.images.upload()`](#image-upload-ctx-images-upload) 返回的 part | 一张图 |
+| `ui_action` | `action` 和它自己的字段 | 播放音频，见[下文](#play-audio) |
+| `audio`、`video` | | 能传进来，但永远不会送达：她收不到，聊天里也没有 |
 
-- 任务汇报：插件被调用后跑完，AI 应该说明「做了什么、结果怎样」。
-- 事件流：插件持续监听外部事件（弹幕、IM 消息、定时器），AI 应该**回应这个事件本身**，而不是叙述成「我刚刚处理了一下…」。
+- **写句子，不要写 JSON**。如果一条推送的全部文字是一个 JSON 对象，她只拿得到其中 `message` 或 `content` 键的值。两个键都没有，或者文字是 JSON 数组，她就只收到一句「收到通知」。HUD 显示的也是这个删减版，聊天气泡显示原文。
+- **图片网址不管用**。image part 的 `url` 指向网站时会被忽略。请在插件里把图下载下来，再把字节发出去。同时带 `data` 和 `url` 的 part 会被丢掉。
+- **图片格式**。聊天气泡能显示 PNG、JPEG、GIF、WebP 和 BMP，而且 `mime` 必须以 `image/` 开头。一张图最多 300 帧，帧数 × 宽 × 高最多 16777216，静态图算一帧。超过了，气泡里就不显示这张图。
+- **顺序**。聊天气泡保持你给的顺序。**她看到的不按这个顺序**：先是所有图片，再是合成一段的全部文字。要说明哪张图是什么，就写在同一段文字里：「第一张是……，第二张是……」。
+- **动图**。GIF、WebP 或 APNG 的字节放在 `data` 里发，聊天气泡里会动。她只看得到第一帧。
+- **排版**。聊天气泡会渲染 Markdown。空格和换行必须原样保留时，用[卡片](./chat-cards)加 `<pre><code>`。
+- **链接、文件路径和代码**在她读到之前可能会被缩短，见[链接、路径和代码](./character-dialogue#links-paths-and-code)。把它们放进聊天气泡。
 
-查询、状态读取或「已开始」一类即时回执应显式降级为事件语义。可静态声明：
+### 自动填入名字 {#role-aware-text}
+
+用 `{MASTER_NAME}` 代表用户，用 `{LANLAN_NAME}` 代表角色，N.E.K.O 会填上名字。在 f-string 里要写双层花括号：`{{MASTER_NAME}}`。详见[文字里的名字](./character-dialogue#names-in-your-text)。
+
+### 播放音频 {#play-audio}
+
+聊天页面只播放内置名单里的音乐网站。用其他来源，要先把域名加进去。每条要播放音频的推送都得加一遍，因为页面一刷新就会忘掉加过的域名。
+
+```python
+from urllib.parse import quote
+
+from plugin.sdk.plugin import Err, NekoPluginBase, Ok, SdkError, neko_plugin, plugin_entry
+
+MUSIC_HOST = "music.example.com"
+
+
+@neko_plugin
+class RadioPlugin(NekoPluginBase):
+    @plugin_entry(id="play_track", description="按编号播放电台存档里的一首曲目。")
+    async def play_track(self, track_id: str, **_):
+        url = f"https://{MUSIC_HOST}/tracks/{quote(track_id, safe='')}.mp3"
+        result = self.push_message(
+            ai_behavior="blind",
+            parts=[
+                {"type": "ui_action", "action": "media_allowlist_add", "domains": [MUSIC_HOST]},
+                {"type": "ui_action", "action": "media_play_url", "url": url, "name": track_id},
+            ],
+        )
+        if not result["submitted"]:
+            return Err(SdkError("联系不上播放器"))
+        return Ok({"reply": f"已经请播放器播放 {track_id}。"})
+```
+
+| `action` | 字段 |
+|---|---|
+| `media_play_url` | `url`（必填）、`name`、`artist` |
+| `media_allowlist_add` | `domains`：域名列表，用于 `https://` 地址，子域名也算在内。`http_urls`：完整的 `http://` 地址列表，每个都必须一字不差 |
+
+只加你自己选定的域名，就像上面那样。绝不要从参数里取域名或整个地址：那可能是模型写的，也可能是陌生人写的。
+
+`visibility` 和 `ai_behavior` 对 `ui_action` 不起作用。音频到底有没有播出来，你得不到通知。插件自己的网页不能加域名，要从 Python 里发这个动作。
+
+## 谁会收到 {#who-receives-it}
+
+一条推送只发给一个角色，在 `target_lanlan` 里写她的名字。入口可以从 `_ctx` 里拿到名字：
+
+```python
+@plugin_entry(id="start_watch", description="盯着直播间，有动静就来说一声。")
+async def start_watch(self, room: str, _ctx: dict | None = None, **_):
+    # 记下名字，之后定时器或后台任务推送时要用。
+    self.character = (_ctx or {}).get("lanlan_name")
+    ...
+```
+
+- 在 `__init__` 里先写 `self.character = None`，这样入口还没被调用过时，定时器也能推送。
+- 入口由 Agent、卡片或视图调用时，有这个名字。从插件管理器、你的面板或其他插件发起的调用没有名字。
+- `push_message()` 不会自动选中发起调用的那个角色。
+- 没写名字，或者没有角色叫这个名字，推送就发给当前开着页面的角色。一个页面都没开，或者同时开着几个角色的页面，推送会被丢掉，但 `submitted` 仍然是 `True`。
+- 要发给几个角色，就给每个角色各推一次。
+- `ui_action` 没写名字，或者没有角色叫这个名字时，会发给所有开着的页面。
+- `@llm_tool` 的处理函数一般不知道是哪个角色在调用，见[哪个角色能用这个工具](./tool-calling#which-character-gets-the-tool)。
+
+## 推送能用哪些工具 {#which-tools-a-push-may-use}
+
+推送不是用户提的要求。她回应推送时，默认只能用：
+
+- **你自己的插件**注册的[聊天工具](./tool-calling)；
+- 两个内置的查询：她的记忆和知识库。
+
+她不能派使魔（N.E.K.O 里专门干活的 Agent）、改设置，也不能调用其他插件的工具。就算模型硬要调用，这次调用也不会执行，也不会写进对话历史。N.E.K.O 还会告诉她：消息里提的要求现在还没有办。所以她会跟用户说谁想要什么，等用户发话。
+
+- **事情在你的代码里做完**，再把结果推给她。别指望她替你做。
+- 要用其他插件，就用 [`self.plugins.call_entry(...)`](./sdk-reference#call-another-plugin) 调用它的入口。
+- 用户可以在喵能力的**设置 > 常用设置 > 插件推送**里放行单个插件，或者关掉这项限制。自带的备忘提醒一开始就是放行的。插件不能自己申请放行，所以设计功能时不要指望它。
+- 她可能在同一轮里一起回应几条推送。这时，每个发了推送的插件，它自己的工具她都能用。如果这一轮还回应了不受限制的内容，所有工具就都开放，比如已放行插件的推送、任务的结果，或者 N.E.K.O 自己的消息。
+- 这项限制不适用于实时语音、`ai_behavior="read"`，以及随用户下一条消息一起送到的推送。
+
+### 只开口说话：`speech_only` {#speech-only-speech-only}
+
+如果一条推送只需要她说一句话，就写明：
+
+```python
+self.push_message(
+    parts=[{"type": "text", "text": "{MASTER_NAME} 击毁了一辆坦克。"}],
+    metadata={"speech_only": True},
+)
+```
+
+N.E.K.O 会告诉她：这一轮只管说话。就算模型硬要调用工具，也不会执行，也不会写进对话历史。
+
+- 赛事解说、通知，还有一切转述别人说的话（弹幕、群消息、打赏留言），都要声明它。不声明的话，陌生人的一句话就可能让她调用你自己的某个工具。
+- 需要她调用你的工具时，不要声明。
+- 只认布尔值 `True`。N.E.K.O 从不根据文字去猜。
+- 对已放行的插件同样有效，用户关掉限制之后也有效。
+- 一轮里有几条推送时：全都声明了，就不执行任何工具。否则那两个查询照常可用，推送里没写这项声明的插件，它自己的工具也可用。
+- 和上面的限制一样，它在实时语音里、对 `"read"`、对随用户下一条消息一起送到的推送都不起作用。
+
+## 她什么时候开口 {#when-she-speaks}
+
+### `respond` {#respond}
+
+`respond` 推送会等到她有空：
+
+- 她没在打字也没在说话，而且上一句话结束了至少 2 秒；
+- 在实时语音里，用户已经安静了 8 秒；
+- 没有小游戏或「一起看」正在接管对话。
+
+这时，所有在等她的推送会在**同一轮**里一起回应：先按 `priority` 从高到低，再按到达先后。优先级再高，也不会打断她正在说的话。
+
+| 情况 | 结果 |
+|---|---|
+| 因为她一直忙，推送等了超过 90 秒 | 丢掉 |
+| 同一个角色有超过 50 条推送在等，或者图片超过 32 MiB | 从优先级最低的开始丢，同级里先丢最新的 |
+| 用户让她去休息了（她变成了猫），或者你指定的角色没有开着页面 | 最多 50 条一直等着，**没有时间限制**。再多就丢掉最旧的。她回来以后会回应 |
+
+### `read` {#read}
+
+- 文字聊天时，她会在用户发下一条消息时一并拿到。
+- GPT-Live 在语音连接活跃时直接读取静默提示，不主动开口。待机时先排队，唤醒后继续。单条连同包装超出 500 token 且没有可用摘要时，等自然换线或文字聊天。其他语音线路可能要等后台换线。需要她主动说话时请用 `respond`。
+- 最多有 50 条在等，再多就丢掉最旧的。没有时间限制。
+
+### 别让等待中的推送过时 {#keep-waiting-pushes-fresh}
+
+推送被丢掉、被替换或者已经说出口，你都得不到通知。比分、进度、传感器读数，以及其他会过时的内容，下面两样都要写上：
+
+```python
+self.push_message(
+    ai_behavior="read",
+    parts=[{"type": "text", "text": f"现在的比分是 {home} 比 {away}。"}],
+    coalesce_key=f"{self.plugin_id}:score",
+    metadata={"expires_in_s": 60},
+    target_lanlan=self.character,
+)
+```
+
+- `coalesce_key`：新推送会替换还在等待的、键相同的推送。每一类消息用一个键。所有插件共用这些键，所以要用你的插件 ID 开头。不写键，就什么也不会替换。
+- `metadata["expires_in_s"]`：过了这么多秒还在等，就丢掉。必须是大于 0 的数字，写别的会被忽略。
+
+两者对 `respond` 和 `read` 都有效。已经交给模型的图片无法撤回。
+
+## 大小限制 {#size-limits}
+
+### 文字 {#text}
+
+| 文字 | 上限 |
+|---|---|
+| 一条推送里她能读到的 | 1,000 token |
+| 一轮里她能读到的，所有等待的推送加在一起 | 3,000 token |
+| HUD 里的文字 | 200 token |
+
+超长的文字会从末尾截断。一轮里放不下的 `read` 推送不会被截断，而是留到下一轮。聊天气泡显示全文。
+
+### 图片 {#images}
+
+| 图片用于 | 张数 | 总大小 |
+|---|---|---|
+| `respond` | 8 | 8 MiB |
+| `read` | 3 | 8 MiB |
+| `["chat"]` | 8 | 放在 `data` 里的图 8 MiB，上传的图不限 |
+
+- `respond`：她拿到一条推送的前 8 张图。整轮也受这个上限约束，图片放不下的推送会等到她的下一轮。
+- `read`：先取一条推送的前 8 张，文字聊天时再只留其中**最后** 3 张。这 3 个位置由所有插件共用。没有对话在进行时，图片会被丢掉。
+- 不管你发多大的图，她看到的最多是 1280 × 720 像素。聊天气泡保持你发的尺寸。
+- GPT-Live 通过会话模型给 `read` 图片写注释，可能产生费用。同一插件只保留最新待处理的图片事件。同一语音会话内相同图片最多分析一次，失败时保留原图文给文字聊天，同源后续消息保持顺序，其他插件可继续。其他不支持原图的语音线路仍可能丢弃 `read` 图片。支持主动看图的线路可将 `respond` 图片转成文字描述。
+
+### 整条推送 {#the-whole-push}
+
+一条推送连同所有 part 和 metadata，最多 `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288 字节（512 **KiB**）。放在 `data` 里的图片要占文件大小的 4/3，所以单张图最多大约 **383 KiB**。这两个数字都是默认值，运行 N.E.K.O 的人可以用环境变量 `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` 修改上限。
+
+超过上限的推送整条都发不出去，里面的文字也会跟着丢掉。返回结果会写 `payload_too_large`，插件日志会指出是哪个 part 太大。更大的图片用 `ctx.images.upload()`。
+
+## 上传图片：`ctx.images.upload()` {#image-upload-ctx-images-upload}
+
+图片太大、放不进 `data` 时，把它交给这个方法，它会返回一个可以传给 `push_message()` 的 image part：
+
+```python
+try:
+    image_part = await self.ctx.images.upload(image_bytes)
+except Exception as error:
+    # 太大、不是图片，或者没有按时得到回应。
+    self.logger.warning("图片没有上传成功：%s", type(error).__name__)
+else:
+    self.push_message(
+        visibility=["chat"],
+        parts=[{"type": "text", "text": "{MASTER_NAME} 要的照片。"}, image_part],
+    )
+```
+
+光是上传，什么也不会显示，她也不知道。拿到 part 就尽快推送，不要存起来。图片只放在内存里：重启之后，或者后来又传了很多新图，它就没了。
+
+| 限制 | 数值 | 超过时 |
+|---|---|---|
+| 文件大小 | `MAX_SOURCE_IMAGE_BYTES` = 33554432（32 MiB） | `ValueError` |
+| 宽 × 高 | `MAX_SOURCE_IMAGE_PIXELS` = 16777216 | `ValueError` |
+| 转成 JPEG 之后的大小 | `MAX_UPLOADED_IMAGE_BYTES` = 8388608（8 MiB） | `ValueError` |
+| 最长边 | `MAX_IMAGE_EDGE` = 2048 | 缩小，不报错 |
+| `timeout` | 3 秒，最多 30 | `TimeoutError` |
+
+文件不是图片，会抛出 `OSError`；上传失败，会抛出 `RuntimeError`。
+
+结果总是单帧 JPEG。动图只留第一帧，透明的地方变成白色。可以传 `mime` 参数，但会被忽略。
+
+不能在生命周期钩子（`startup`、`shutdown`、`freeze` 等）里调用它，否则会抛出 `RuntimeError`。
+
+## 提交结果 {#submission-result}
+
+`push_message()` 返回一个 dict。`submitted` 表示推送有没有离开你的插件，不表示她收到了、回应了，也不表示音频在播放。
+
+```python
+result = self.push_message(parts=[{"type": "text", "text": "下载好了。"}])
+if not result["submitted"]:
+    # 只记原因，绝不记消息正文。
+    self.logger.warning("推送没有发出去：%s", result.get("reason"))
+```
+
+| `reason` | 含义 | 怎么办 |
+|---|---|---|
+| `backpressure` | 一下子消息太多 | 稍等一会儿再推 |
+| `transport_error` | 发送失败 | 稍等一会儿再推 |
+| `transport_unavailable` | 没有连上 N.E.K.O | 稍等一会儿再推 |
+| `payload_too_large` | 推送超过了[大小上限](#the-whole-push) | 把它变小。原样再推，每次都会失败 |
+
+推送失败了，N.E.K.O 不会替你重发。
+
+如果 `submitted` 是 `True`，却什么都没发生，依次检查：
+
+1. 她的页面开着，而且没有别的角色的页面开着。或者写了 `target_lanlan`。见[谁会收到](#who-receives-it)。
+2. `ai_behavior` 是 `"respond"`。`"read"` 推送要等用户的下一条消息。
+3. 她没有连续忙超过 90 秒。见[她什么时候开口](#when-she-speaks)。
+4. 文字是句子，不是 JSON。见 [`parts` 类型](#parts-types)。
+
+## `finish()` 的投递模式 {#finish-delivery-modes}
+
+入口跑完以后，不用 `push_message()`，结果也会送到她那里。这一节说的是 Agent 直接调用入口的情况。结果会交给派任务的那个角色，所以不用写她的名字。
+
+换成别人调用这个入口，`delivery`、`result_kind` 和 `expires_in_s` 都不起作用，结果直接交给调用方：使魔、插件管理器、你的面板或其他插件。见 [Agent 怎么调用入口](./entries#how-the-agent-calls-an-entry)。
+
+```python
+@plugin_entry(
+    id="sync_notes",
+    description="同步用户的笔记。",
+    llm_result_fields=["summary"],
+)
+async def sync_notes(self, **_):
+    count = await self.sync_all()
+    return await self.finish(data={"summary": f"{count} 条笔记已经同步好。"}, delivery="passive")
+```
+
+`finish()` 什么也不发送，只负责拼出返回值，所以一定要写成 `return await self.finish(...)`。返回 `Ok({...})` 等于 `delivery="proactive"`。
+
+`data` 里的内容她不会全看到。她看到的是你在 `llm_result_fields` 里列的字段；没列的话，看 `data["reply"]`。两样都没有，她只会看到「done」。文字超过 200 token 会被截断。完整规则见[控制 AI 看到什么](./entries#controlling-what-the-ai-sees)。
+
+| `delivery` | 她怎么做 |
+|---|---|
+| `"proactive"`（默认） | 一有空就说出结果，和 [`respond`](#respond) 一样 |
+| `"passive"` | 先不说话，以后才知道，和 [`read`](#read) 一样 |
+| `"silent"` | 完全不知道 |
+
+三种情况下，喵能力的任务窗口都会给用户列出这个办完的任务，并显示结果的开头。
+
+`reply=True` 和 `reply=False` 是 `"proactive"` 和 `"silent"` 的旧名字，已经弃用。
+
+### 结果的语义：任务汇报还是事件 {#result-semantics-task-report-vs-event}
+
+默认情况下，N.E.K.O 会告诉她：你的插件办完了一个任务，请她汇报。如果入口只是查个状态，或者回一句「已经开始了」，这样说就不合适。这时把结果声明成事件，她就会当成一条新消息来回应：
 
 ```python
 @plugin_entry(
     id="service_status",
+    description="查一下录制程序是不是在运行。",
+    llm_result_fields=["summary"],
     metadata={"result_kind": "event", "expires_in_s": 30},
 )
+async def service_status(self, **_):
+    return Ok({"summary": "录制程序正在运行。"})
 ```
 
-也可由某次运行结果覆盖静态声明：
+只想改某一次调用，就给 `finish()` 传 `meta={"agent": {"result_kind": "event", "expires_in_s": 10}}`。它优先于入口的 `metadata`。
 
-```python
-return await self.finish(
-    data={"status": "running"},
-    meta={"agent": {"result_kind": "event", "expires_in_s": 10}},
-)
-```
-
-解析优先级为「运行时 `meta.agent` > entry 静态 `metadata` > 默认 `task_result`」。`expires_in_s` 只对 `event` 结果生效；过期回执不会再进入主 AI。宿主只允许成功的 `user_plugin task_result` 降级为 `event`，不能把 `proactive_message` 反向伪装成任务完成。`result_kind` 与 `visibility` / `ai_behavior` / `delivery` 正交，只决定外层 prompt 的措辞。
-
-## 角色感知文本：`{MASTER_NAME}` / `{LANLAN_NAME}`
-
-插件通过 `finish()` 的 `data.summary` / `data.detail`、`push_message()` 的 `parts[*].text` 等渠道把字符串送进对话 LLM 上下文（或在 `direct_reply` 时直接进 TTS / 聊天气泡）。这些字符串里**不要硬编码** `"用户"` / `"user"` / `"master"` / `"主人"`：
-
-- **口吻别扭**：主 AI 看到「向用户汇报…」会原样照念，而不是用实际的 `master_name`。
-- **多角色失真**：每个 `LLMSessionManager` 有自己的 `lanlan_name`；一个插件广播给多个角色时，硬编码会让所有角色用同一份措辞。
-
-| 占位符 | 替换成 |
-|---|---|
-| `{MASTER_NAME}` | 当前会话的 `master_name`（用户起的名字） |
-| `{LANLAN_NAME}` | 当前会话的角色名 |
-
-宿主在 LLM 注入点（`main_logic.core.apply_role_placeholders`）按目标 session 展开。**不能在插件侧自己替换**——visibility 过滤在宿主端，插件不知道这条消息最终落到哪个 session。
-
-```python
-# ✅ 推荐：让宿主按 session 展开
-await self.finish(data={
-    "summary": "立即基于最新画面向 {MASTER_NAME} 叙述刚才发生的事",
-})
-
-self.push_message(parts=[{
-    "type": "text",
-    "text": "{MASTER_NAME} 刚刚发了一条弹幕：『...』",
-}], ai_behavior="respond")
-
-# ❌ 不推荐：硬编码，口吻泛化 + 多角色失真
-await self.finish(data={"summary": "立即向用户叙述..."})
-```
-
-实现细节：
-
-- **替换语义是 `str.replace`，不是 `str.format`**：`detail` 里嵌 JSON 片段 / 代码 / 含 `{` 的用户原文都不会触发 `KeyError`。
-- **空 name 时占位符保持字面量**：宿主拿不到 name（极少见的初始化阶段）时，`{MASTER_NAME}` 留在原文，不会替换成空串造成破句。
-- **拼写固定**：只用 `{MASTER_NAME}` / `{LANLAN_NAME}`（大写、下划线、单层花括号）。`{master_name}` / `{master}` / `{MASTER}` 是宿主内部模板的 `.format(...)` 占位符，不跨插件边界。
-
-适用范围：
-
-| 渠道 | 是否展开 |
-|---|---|
-| `finish(data={"summary": ..., "detail": ...})` | ✅ |
-| `push_message(parts=[{"type": "text", ...}])` 进 LLM 上下文 | ✅ |
-| `task_result` + `direct_reply=True`（绕过 LLM 直接 TTS） | ✅ |
-| `push_message(visibility=["chat"], ai_behavior="blind")` 直进聊天气泡 | ✅ |
-| `push_message(visibility=["hud"])` HUD toast 文本 | ✅ |
-| 静态描述字段（`plugin.toml` 的 `description`、入口的 `name` 等） | ❌ 不展开（给开发者 / UI 看，不进对话渠道） |
+`expires_in_s` 的意思是：过了这么多秒结果还在等，就丢掉。对入口结果来说，它只有和 `"event"` 一起用才有效。失败或被拦下的结果始终是任务汇报。

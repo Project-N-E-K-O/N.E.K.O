@@ -2,31 +2,57 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App, {
   COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS,
-  COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS,
-  COMPACT_TOOL_WHEEL_REBOUND_SOUND_SRC,
-  getCompactToolWheelReboundVisualIntensity,
-  playCompactToolWheelDetentSound,
-  playCompactToolWheelReboundSound,
-  resetCompactToolWheelDetentAudioForTests,
 } from './App';
 import {
   COMPACT_HISTORY_SCROLLBAR_VISIBLE_MS,
   computeCompactHistoryEnterDelay,
   computeCompactHistoryExitDelay,
-} from './CompactExportHistoryPanel';
-import MessageList from './MessageList';
-import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY, ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } from './avatarTools';
-import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
+} from './compact/history/CompactExportHistoryPanel';
+import MessageList from './full/MessageList';
+import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY, ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } from './avatar-tools/selection';
+import { COMPACT_TOOLBAR_STORAGE_KEY } from './compact/toolbar/compactToolbarItems';
+import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './compact/chat-copy';
 import { parseChatMessage, parseChatWindowProps, type CompactChatState } from './message-schema';
-import compactChatStyles from './styles.css?raw';
+import compactChatStyles from './styles.css?inline';
+
+// 收放的动画在「减少动效」下直接到位：只关心点了球以后请没请宿主收起的用例用它，不等动画
+function foldInstantly() {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('prefers-reduced-motion'),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+}
+
+// 受控的紧凑条：宿主收到「换状态」就真的换过去，测试看到的是换过去以后的界面
+function ControlledCompactApp({ onCompactChatStateChange }: { onCompactChatStateChange: (next: CompactChatState) => void }) {
+  const [compactChatState, setCompactChatState] = useState<CompactChatState>('input');
+  return (
+    <App
+      chatSurfaceMode="compact"
+      compactChatState={compactChatState}
+      onCompactChatStateChange={(next) => {
+        onCompactChatStateChange(next);
+        setCompactChatState(next);
+      }}
+    />
+  );
+}
 
 describe('App', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
   const COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY = 'neko.reactChatWindow.compactExportHistoryOpen';
   const COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight';
   const COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY = 'neko.reactChatWindow.compactInputToolWheelIndex';
   const DEFAULT_CHAT_EMPTY_STATE_FALLBACK = getChatEmptyStateFallback('en');
   const DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK = getChatCompanionEmptyStateFallback('en');
   const LOCAL_STORAGE_KEYS_TO_RESET = [
+  COMPACT_TOOLBAR_STORAGE_KEY,
     COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY,
     COMPACT_HISTORY_HEIGHT_STORAGE_KEY,
     COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY,
@@ -45,7 +71,6 @@ describe('App', () => {
     delete (window as Window & { NekoGameSystem?: unknown }).NekoGameSystem;
     delete (window as Window & { live2dManager?: unknown }).live2dManager;
     delete (window as Window & { __nekoDesktopCompactLayout?: unknown }).__nekoDesktopCompactLayout;
-    resetCompactToolWheelDetentAudioForTests();
     document.body.style.pointerEvents = '';
     document.body.classList.remove('electron-chat-window');
     document.body.classList.remove('neko-electron-runtime');
@@ -53,64 +78,46 @@ describe('App', () => {
     document.body.classList.remove('yui-guide-standalone-input-shield-active');
   });
 
+  const getCompactToolDrawer = () => document.body.querySelector<HTMLElement>('.compact-input-tool-drawer');
+  // 用户自己摆过的那一串
+  const seedToolbar = (ids: string[]) => {
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, JSON.stringify(ids));
+  };
+  const readToolbar = () => JSON.parse(window.localStorage.getItem(COMPACT_TOOLBAR_STORAGE_KEY) || 'null');
+  const shownToolIds = () => Array.from(getCompactToolDrawer()!.querySelectorAll('[data-compact-tool-id]'))
+    .map(button => button.getAttribute('data-compact-tool-id'));
+  // 那一串开着时：进「整理」，返回候选面板里「管理、自制道具」那颗
+  const enterArrange = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Arrange' }));
+    return screen.getByRole('button', { name: 'Manage, make props' }) as HTMLButtonElement;
+  };
+
+  // 放出那一串圆钮：点右边圆钮（平时是加号），等它们挂好
   const openCompactInputTools = async () => {
     try {
       vi.useFakeTimers();
-      const fan = document.body.querySelector<HTMLElement>('.compact-input-tool-fan');
-      if (fan?.getAttribute('data-compact-input-tool-fan-open') !== 'true') {
+      if (getCompactToolDrawer()?.getAttribute('data-compact-input-tool-drawer-open') !== 'true') {
         fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
       }
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
+        await vi.advanceTimersByTimeAsync(400);
       });
     } finally {
       vi.useRealTimers();
     }
-    const fan = document.body.querySelector<HTMLElement>('.compact-input-tool-fan');
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-interactive', 'true');
+    const drawer = getCompactToolDrawer();
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(drawer).not.toHaveAttribute('data-compact-input-tool-drawer-settling');
   };
 
   const clickCompactExportTool = async () => {
     await openCompactInputTools();
-    const fan = document.body.querySelector<HTMLDivElement>('.compact-input-tool-fan');
     const exportButton = document.body.querySelector<HTMLButtonElement>('.compact-input-tool-item-export');
-    expect(fan).not.toBeNull();
     expect(exportButton).not.toBeNull();
-    for (let index = 0; index < 7 && exportButton!.getAttribute('data-compact-tool-wheel-slot') !== '0'; index += 1) {
-      fireEvent.wheel(fan!, { deltaY: 80 });
-    }
-    expect(exportButton).toHaveAttribute('data-compact-tool-wheel-slot', '0');
     expect(exportButton).not.toBeDisabled();
     fireEvent.click(exportButton!);
     return exportButton!;
   };
-
-  const rotateCompactToolToCenter = (tool: HTMLElement) => {
-    const fan = document.body.querySelector<HTMLDivElement>('.compact-input-tool-fan');
-    expect(fan).not.toBeNull();
-    for (let index = 0; index < 7 && tool.getAttribute('data-compact-tool-wheel-slot') !== '0'; index += 1) {
-      fireEvent.wheel(fan!, { deltaY: 80 });
-    }
-    expect(tool).toHaveAttribute('data-compact-tool-wheel-slot', '0');
-  };
-
-  const mockCompactToolFanRect = (fan: HTMLElement) => vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-    left: 0,
-    top: 0,
-    right: 232,
-    bottom: 232,
-    width: 232,
-    height: 232,
-    x: 0,
-    y: 0,
-    toJSON: () => ({}),
-  } as DOMRect);
-
-  const compactToolWheelPoint = (angleRad: number, radius = 92) => ({
-    clientX: 116 + Math.cos(angleRad) * radius,
-    clientY: 116 + Math.sin(angleRad) * radius,
-  });
 
   it('selects locale-aware chat empty state fallbacks', () => {
     expect(getChatEmptyStateFallback('zh-CN')).toBe('现在开始跟我聊天吧！');
@@ -264,9 +271,9 @@ describe('App', () => {
     expect(screen.queryByPlaceholderText('Type a message...')).toBeNull();
     expect(document.body.querySelector('.compact-chat-stage-default')).not.toBeNull();
     expect(document.body.querySelector('.compact-chat-capsule-button')).not.toBeNull();
-    expect(document.body.querySelector('.compact-chat-capsule-button')).toHaveTextContent(DEFAULT_CHAT_EMPTY_STATE_FALLBACK);
+    expect(document.body.querySelector('.compact-chat-capsule-text')).toHaveTextContent(DEFAULT_CHAT_EMPTY_STATE_FALLBACK);
     expect(screen.getByRole('button', { name: '更多工具' })).toBeInTheDocument();
-    expect(document.body.querySelector('.compact-input-tool-fan')).not.toBeNull();
+    expect(document.body.querySelector('.compact-input-tool-drawer')).not.toBeNull();
   });
 
   it('dispatches the full layout for chatSurfaceMode="full"', () => {
@@ -346,6 +353,7 @@ describe('App', () => {
   );
 
   it('keeps compact cat chat text-only and in input state after submit', () => {
+    foldInstantly();
     const onComposerSubmit = vi.fn();
     const onCompactMinimizeRequest = vi.fn();
     const { container } = renderInputApp({
@@ -1544,6 +1552,7 @@ describe('App', () => {
   });
 
   it('defaults compact history open and preserves history controls through visibility toggles', async () => {
+    seedToolbar(['screenshot', 'export']);
     const onExportConversationClick = vi.fn();
     const message = parseChatMessage({
       id: 'assistant-history-1',
@@ -1829,6 +1838,7 @@ describe('App', () => {
   });
 
   it('restores compact inline history from persisted open state after remount', () => {
+    seedToolbar(['screenshot', 'export']);
     const message = parseChatMessage({
       id: 'assistant-history-persisted',
       role: 'assistant',
@@ -1847,6 +1857,7 @@ describe('App', () => {
     expect(container.querySelector('.compact-export-history-anchor')).not.toBeNull();
     expect(container.querySelector('.compact-export-history-controls')).toBeNull();
     expect(container.querySelector('.compact-history-visibility-handle')).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     expect(container.querySelector('.compact-input-tool-item-export')).toHaveAttribute('aria-pressed', 'false');
   });
 
@@ -1931,6 +1942,7 @@ describe('App', () => {
   });
 
   it('keeps compact export history message actions read-only', async () => {
+    seedToolbar(['screenshot', 'export']);
     const onMessageAction = vi.fn();
     const message = parseChatMessage({
       id: 'assistant-history-action-readonly',
@@ -2043,6 +2055,7 @@ describe('App', () => {
   });
 
   it('keeps compact inline history open without an empty state when there are no messages', async () => {
+    seedToolbar(['screenshot', 'export']);
     const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" messages={[]} />);
 
     await clickCompactExportTool();
@@ -2053,6 +2066,7 @@ describe('App', () => {
   });
 
   it('applies stable casual spacing tokens to compact inline history messages', async () => {
+    seedToolbar(['screenshot', 'export']);
     const firstAssistant = parseChatMessage({
       id: 'assistant-history-casual-1',
       role: 'assistant',
@@ -2171,6 +2185,7 @@ describe('App', () => {
   });
 
   it('opens compact inline preview with disabled final actions when nothing is selected', async () => {
+    seedToolbar(['screenshot', 'export']);
     const message = parseChatMessage({
       id: 'assistant-history-empty-preview',
       role: 'assistant',
@@ -2195,6 +2210,7 @@ describe('App', () => {
   });
 
   it('marks compact history as controls-collapsed so the scroll region receives the freed height', async () => {
+    seedToolbar(['screenshot', 'export']);
     const message = parseChatMessage({
       id: 'assistant-history-controls',
       role: 'assistant',
@@ -2220,6 +2236,7 @@ describe('App', () => {
   });
 
   it('select all after clear selects only newly visible messages', async () => {
+    seedToolbar(['screenshot', 'export']);
     localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
     const old = parseChatMessage({id:'hidden-export',role:'assistant',author:'Neko',time:'',blocks:[{type:'text',text:'Hidden'}]});
     const fresh = parseChatMessage({id:'new-export',role:'assistant',author:'Neko',time:'',blocks:[{type:'text',text:'Visible'}]});
@@ -2234,6 +2251,7 @@ describe('App', () => {
   });
 
   it('selects compact history bubbles and reuses the same selection in inline preview', async () => {
+    seedToolbar(['screenshot', 'export']);
     const assistantMessage = parseChatMessage({
       id: 'assistant-history-select',
       role: 'assistant',
@@ -2309,6 +2327,7 @@ describe('App', () => {
   });
 
   it('keeps compact history bubbles selectable by click while leaving text selectable', async () => {
+    seedToolbar(['screenshot', 'export']);
     const textMessage = parseChatMessage({
       id: 'assistant-history-selectable-text',
       role: 'assistant',
@@ -2341,6 +2360,7 @@ describe('App', () => {
   });
 
   it('rebuilds compact inline preview when a selected message updates without changing id', async () => {
+    seedToolbar(['screenshot', 'export']);
     const buildCompactInlinePreview = vi.fn().mockResolvedValue({
       previewKind: 'document',
       previewDocument: '<!doctype html><html><body>Preview</body></html>',
@@ -2390,6 +2410,7 @@ describe('App', () => {
   });
 
   it('runs compact inline export actions through the windowless export bridge', async () => {
+    seedToolbar(['screenshot', 'export']);
     const assistantMessage = parseChatMessage({
       id: 'assistant-history-export-action',
       role: 'assistant',
@@ -2477,6 +2498,7 @@ describe('App', () => {
   });
 
   it('does not select sending compact history messages', async () => {
+    seedToolbar(['screenshot', 'export']);
     const sendingMessage = parseChatMessage({
       id: 'user-history-sending',
       role: 'user',
@@ -2723,6 +2745,7 @@ describe('App', () => {
   });
 
   it('hides compact inline history outside compact mode and restores it when compact returns', async () => {
+    seedToolbar(['screenshot', 'export']);
     const message = parseChatMessage({
       id: 'assistant-history-close',
       role: 'assistant',
@@ -2771,6 +2794,36 @@ describe('App', () => {
     expect(container.querySelector('.app-shell')).toHaveAttribute('data-compact-chat-state', 'options');
     expect(document.body.querySelector('.compact-chat-choice-anchor')).not.toBeNull();
     expect(container.querySelector('.compact-input-tool-toggle')).not.toBeNull();
+  });
+
+  it('does not show the waiting dots after answering a mini-game invite (it is not a chat turn)', async () => {
+    vi.useFakeTimers();
+    const onChoiceSelect = vi.fn();
+    const { container } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="default"
+        onChoiceSelect={onChoiceSelect}
+        choicePrompt={{
+          source: 'mini_game_invite',
+          options: [
+            { choice: 'accept', label: 'Accept' },
+            { choice: 'decline', label: 'Decline' },
+          ],
+        }}
+      />,
+    );
+    const decline = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.compact-chat-choice-anchor button'))
+      .find(button => /Decline/.test(button.textContent || '') || /Decline/.test(button.getAttribute('aria-label') || ''));
+    expect(decline).toBeTruthy();
+    fireEvent.click(decline as HTMLButtonElement);
+    expect(onChoiceSelect).toHaveBeenCalledTimes(1);
+    // 发出去后的「字飞走」那一小段过去以后再看：也不出三个点
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(container.querySelector('.compact-chat-speech')).not.toHaveAttribute('data-speech-content', 'dots');
+    vi.useRealTimers();
   });
 
   it('marquees overflowing compact galgame option text only while hovered', () => {
@@ -3411,9 +3464,13 @@ describe('App', () => {
           '--compact-choice-surface-width': '430px',
           '--compact-choice-surface-height': '82px',
         });
+        // 壳指定放上方时，历史也要整体让到选项上面（和自己判断放上方时一样写预留量）
+        expect(document.documentElement.style.getPropertyValue('--compact-choice-above-reserve')).toMatch(/^\d+px$/);
+        expect(document.documentElement.style.getPropertyValue('--compact-choice-above-reserve')).not.toBe('0px');
       });
     } finally {
       desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
+      document.documentElement.style.removeProperty('--compact-choice-above-reserve');
     }
   });
 
@@ -3636,63 +3693,6 @@ describe('App', () => {
     expect(onCompactChatStateChange).not.toHaveBeenCalledWith('input');
   });
 
-  it('keeps revealing the final assistant tail after the same streaming message settles', async () => {
-    vi.useFakeTimers();
-    const fullStreamingText = '这是一段很长很长很长很长很长很长很长很长很长很长的正在说的话，不应该丢掉最后几个字';
-    const streamingAssistantMessage = parseChatMessage({
-      id: 'assistant-compact-streaming-tail-follow',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: fullStreamingText }],
-      status: 'streaming',
-    });
-    const settledAssistantMessage = parseChatMessage({
-      ...streamingAssistantMessage,
-      status: 'sent',
-    });
-
-    try {
-      const { container, rerender } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[streamingAssistantMessage]} />,
-      );
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 10,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      const buttonBeforeSettle = container.querySelector('.compact-chat-capsule-button');
-      expect(buttonBeforeSettle).not.toBeNull();
-      expect(buttonBeforeSettle?.textContent?.length ?? 0).toBeGreaterThan(0);
-      expect(buttonBeforeSettle?.textContent?.length ?? 0).toBeLessThan(fullStreamingText.length);
-
-      rerender(
-        <App chatSurfaceMode="compact" composerHidden messages={[settledAssistantMessage]} />,
-      );
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(11000);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-button')).toHaveTextContent(fullStreamingText);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it('focuses the compact textarea immediately after opening input mode', async () => {
     const message = parseChatMessage({
       id: 'assistant-compact-focus',
@@ -3723,1878 +3723,6 @@ describe('App', () => {
     });
   });
 
-  it('does not use historical assistant or user messages as compact speech preview text', () => {
-    const assistantMessage = parseChatMessage({
-      id: 'assistant-compact-priority',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:00',
-      createdAt: 1,
-      blocks: [{ type: 'text', text: '先看我这边的引导内容' }],
-    });
-    const userMessage = parseChatMessage({
-      id: 'user-compact-priority',
-      role: 'user',
-      author: 'You',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: '这是我刚刚发出的内容' }],
-    });
-
-    const { container } = render(
-      <App chatSurfaceMode="compact" composerHidden messages={[assistantMessage, userMessage]} />,
-    );
-
-    expect(container.querySelector('.compact-chat-capsule-button')).toHaveTextContent(DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK);
-    expect(container.querySelector('.compact-chat-capsule-button')).not.toHaveTextContent('先看我这边的引导内容');
-    expect(container.querySelector('.compact-chat-capsule-button')).not.toHaveTextContent('这是我刚刚发出的内容');
-  });
-
-  it('does not reveal streaming compact text before speech playback starts', () => {
-    const streamingText = '这是猫娘正在说的一整段内容，用来确认紧凑态显示当前流式消息时不会先把尾端省略掉。'.repeat(3);
-    const message = parseChatMessage({
-      id: 'assistant-compact-streaming-full',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: streamingText }],
-      status: 'streaming',
-    });
-
-    const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-    const preview = container.querySelector('.compact-chat-capsule-text');
-    expect(preview).toHaveAttribute('data-compact-preview-streaming', 'true');
-    expect(preview?.textContent ?? '').toBe('');
-  });
-
-  it('hides compact empty-state copy when the tutorial takes chat buttons', async () => {
-    const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
-
-    const preview = container.querySelector('.compact-chat-capsule-text');
-    expect(preview).not.toBeNull();
-    expect(preview).toHaveTextContent(DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK);
-
-    act(() => {
-      document.body.classList.add('yui-guide-standalone-input-shield-active');
-    });
-
-    await waitFor(() => {
-      expect(preview?.textContent ?? '').toBe('');
-    });
-    expect(preview).not.toHaveTextContent(DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK);
-  });
-
-  it('keeps tutorial guide streaming text fully readable in the compact capsule', () => {
-    const initialText = '先点这里打开对话。';
-    const updatedText = '先点这里打开对话，然后输入一句问候，后面这一长串教程台词也要自动向左滚动，让最新内容进入胶囊可视区域。';
-    const initialMessage = parseChatMessage({
-      id: 'yui-guide-chat-compact-input',
-      role: 'assistant',
-      author: 'YUI',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: initialText }],
-      status: 'streaming',
-    });
-    const updatedMessage = parseChatMessage({
-      ...initialMessage,
-      blocks: [{ type: 'text', text: updatedText }],
-    });
-
-    const { container, rerender } = render(
-      <App chatSurfaceMode="compact" composerHidden messages={[initialMessage]} />,
-    );
-
-    const preview = container.querySelector('.compact-chat-capsule-text');
-    expect(preview).not.toBeNull();
-    Object.defineProperty(preview, 'scrollWidth', {
-      configurable: true,
-      value: 320,
-    });
-    Object.defineProperty(preview, 'clientWidth', {
-      configurable: true,
-      value: 100,
-    });
-    expect(preview).toHaveAttribute('data-compact-preview-streaming', 'false');
-    expect(preview).toHaveAttribute('data-compact-preview-scrollable', 'true');
-    expect(preview).toHaveTextContent(initialText);
-
-    rerender(<App chatSurfaceMode="compact" composerHidden messages={[updatedMessage]} />);
-
-    expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(updatedText);
-    expect((container.querySelector('.compact-chat-capsule-text') as HTMLSpanElement).scrollLeft).toBe(320);
-  });
-
-  it('does not replay tutorial guide text animation when a later stream patch arrives', async () => {
-    vi.useFakeTimers();
-    try {
-      const partialText = '这一句已经显示到中段。';
-      const fullText = '这一句已经显示到中段。后面继续追加的教程台词应该直接接上当前流式文本，而不是先回到开头再快速滚动。';
-      const partialMessage = parseChatMessage({
-        id: 'yui-guide-progressive-compact-line',
-        role: 'assistant',
-        author: 'YUI',
-        time: '10:01',
-        createdAt: 2,
-        blocks: [{ type: 'text', text: partialText }],
-        status: 'streaming',
-      });
-      const fullMessage = parseChatMessage({
-        ...partialMessage,
-        blocks: [{ type: 'text', text: fullText }],
-      });
-
-      const { container, rerender } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[partialMessage]} />,
-      );
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(120);
-      });
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(partialText);
-
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[fullMessage]} />);
-
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(fullText);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('shows tutorial guide streaming text in the compact capsule immediately', () => {
-    const guideText = '这里是新手教程台词，应该直接进入胶囊预览，不等待普通助手语音播放状态。'.repeat(2);
-    const message = parseChatMessage({
-      id: 'yui-guide-day1-line-1',
-      role: 'assistant',
-      author: '林悠怡',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: guideText }],
-      status: 'streaming',
-    });
-
-    const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-    const preview = container.querySelector('.compact-chat-capsule-text');
-    expect(preview).toHaveAttribute('data-compact-preview-streaming', 'false');
-    expect(preview).toHaveAttribute('data-compact-preview-scrollable', 'true');
-    expect(preview).toHaveTextContent(guideText);
-  });
-
-  it('does not merge the previous tutorial guide line into the next compact capsule line', () => {
-    const firstText = '上一句教程台词已经播放完。';
-    const secondText = '这一句教程台词刚开始流式播放，胶囊里只能看到这一句。';
-    const firstMessage = parseChatMessage({
-      id: 'yui-guide-day1-line-1',
-      role: 'assistant',
-      author: '林悠怡',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: firstText }],
-      status: 'sent',
-    });
-    const secondMessage = parseChatMessage({
-      id: 'yui-guide-day1-line-2',
-      role: 'assistant',
-      author: '林悠怡',
-      time: '10:01',
-      createdAt: 3,
-      blocks: [{ type: 'text', text: secondText }],
-      status: 'streaming',
-    });
-
-    const { container } = render(
-      <App chatSurfaceMode="compact" composerHidden messages={[firstMessage, secondMessage]} />,
-    );
-
-    const preview = container.querySelector('.compact-chat-capsule-text');
-    expect(preview).toHaveTextContent(secondText);
-    expect(preview).not.toHaveTextContent(firstText);
-  });
-
-  it('auto-scrolls long tutorial guide text to the latest capsule text', () => {
-    const firstText = '这是新手教程胶囊里一段较长的台词，刚出现时应该跟随到末尾。';
-    const secondText = `${firstText}后面继续补充更长的说明，胶囊文本需要向左滚动来露出最新内容。`;
-    const firstMessage = parseChatMessage({
-      id: 'yui-guide-scroll-line',
-      role: 'assistant',
-      author: '林悠怡',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: firstText }],
-      status: 'streaming',
-    });
-    const secondMessage = parseChatMessage({
-      ...firstMessage,
-      blocks: [{ type: 'text', text: secondText }],
-    });
-
-    const { container, rerender } = render(
-      <App chatSurfaceMode="compact" composerHidden messages={[firstMessage]} />,
-    );
-    const preview = container.querySelector('.compact-chat-capsule-text') as HTMLSpanElement;
-    expect(preview).not.toBeNull();
-    Object.defineProperty(preview, 'scrollWidth', {
-      configurable: true,
-      value: 420,
-    });
-
-    rerender(<App chatSurfaceMode="compact" composerHidden messages={[secondMessage]} />);
-
-    expect(preview.scrollLeft).toBe(420);
-    expect(preview).toHaveTextContent(secondText);
-  });
-
-  it('falls back to revealing compact streaming text when playback state never arrives', async () => {
-    vi.useFakeTimers();
-    const streamingText = '主动搭话进入紧凑态时，即使语音播放状态没有及时到达，也应该显示这段文本。';
-    const message = parseChatMessage({
-      id: 'assistant-compact-streaming-proactive-fallback',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: streamingText }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe('');
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1400);
-      });
-
-      const visibleLength = container.querySelector('.compact-chat-capsule-text')?.textContent?.length ?? 0;
-      expect(visibleLength).toBeGreaterThan(0);
-      expect(visibleLength).toBeLessThan(streamingText.length);
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(
-        streamingText.slice(0, visibleLength),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps proactive compact speech focused on the current turn instead of an old assistant reply', async () => {
-    vi.useFakeTimers();
-    const previousAssistantText = '上一轮猫娘已经说完的话，不应该混进这次主动搭话。';
-    const currentProactiveText = '现在主动搭话正在说的新内容，紧凑框应该从这里开始显示。';
-    const previousAssistantMessage = parseChatMessage({
-      id: 'assistant-compact-previous-turn',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:00',
-      createdAt: 1,
-      blocks: [{ type: 'text', text: previousAssistantText }],
-      status: 'sent',
-    });
-    const currentProactiveMessage = parseChatMessage({
-      id: 'assistant-compact-current-proactive',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:02',
-      createdAt: 60000,
-      blocks: [{ type: 'text', text: currentProactiveText }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[previousAssistantMessage, currentProactiveMessage]} />,
-      );
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1400);
-      });
-
-      const previewText = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(previewText.length).toBeGreaterThan(0);
-      expect(previewText).toBe(currentProactiveText.slice(0, previewText.length));
-      expect(previewText).not.toContain(previousAssistantText.slice(0, 4));
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('drops the ordinary assistant preview when theater takes over the capsule', async () => {
-    const previousAssistantText = '这是进入小剧场之前残留的猫娘回复。';
-    const previousAssistantMessage = parseChatMessage({
-      id: 'assistant-before-theater',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:00',
-      createdAt: 1,
-      blocks: [{ type: 'text', text: previousAssistantText }],
-      status: 'streaming',
-    });
-    const { container, rerender } = render(
-      <App chatSurfaceMode="compact" messages={[previousAssistantMessage]} />,
-    );
-
-    await waitFor(() => {
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent?.length ?? 0).toBeGreaterThan(0);
-    });
-    const visibleOrdinaryPreview = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-    expect(previousAssistantText.startsWith(visibleOrdinaryPreview)).toBe(true);
-
-    rerender(
-      <App
-        chatSurfaceMode="compact"
-        messages={[previousAssistantMessage]}
-        theaterPresentation={{
-          active: true,
-          phase: 'loading',
-          history: [],
-          suggestedInputs: [],
-        }}
-      />,
-    );
-
-    await waitFor(() => {
-      expect(container.querySelector('.compact-chat-capsule-text')).not.toHaveTextContent(visibleOrdinaryPreview);
-    });
-  });
-
-  it('keeps the compact caption moving forward when a new bubble joins the same turn instead of replaying it', async () => {
-    vi.useFakeTimers();
-    const firstBubbleText = '猫娘先说出来的第一段内容，紧凑输入条会逐字显示这一句。';
-    const secondBubbleText = '紧接着猫娘又补了第二段，字幕应该接着往后追加而不是从头重播。';
-    const makeBubble = (id: string, text: string, status: 'streaming' | 'sent', createdAt: number) =>
-      parseChatMessage({
-        id,
-        role: 'assistant',
-        author: 'Neko',
-        time: '10:01',
-        createdAt,
-        blocks: [{ type: 'text', text }],
-        status,
-      });
-
-    try {
-      const firstStreaming = makeBubble('assistant-compact-turn-bubble-1', firstBubbleText, 'streaming', 2);
-      const { container, rerender } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[firstStreaming]} />,
-      );
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1400);
-      });
-
-      const revealedBefore = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(revealedBefore.length).toBeGreaterThan(0);
-      expect(firstBubbleText.startsWith(revealedBefore)).toBe(true);
-
-      // Same turn (createdAt within the merge window): the merged preview re-keys
-      // to the new bubble's id, but the caption must keep the already-revealed
-      // prefix and continue, not rewind to empty and replay the whole turn.
-      const firstSent = makeBubble('assistant-compact-turn-bubble-1', firstBubbleText, 'sent', 2);
-      const secondStreaming = makeBubble('assistant-compact-turn-bubble-2', secondBubbleText, 'streaming', 5);
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[firstSent, secondStreaming]} />);
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(50);
-      });
-
-      const revealedAfter = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      const combinedText = `${firstBubbleText} ${secondBubbleText}`;
-      // Did not replay from zero, and what stays on screen is a forward
-      // continuation of what was already revealed.
-      expect(revealedAfter.length).toBeGreaterThanOrEqual(revealedBefore.length);
-      expect(revealedAfter.startsWith(revealedBefore)).toBe(true);
-      expect(combinedText.startsWith(revealedAfter)).toBe(true);
-
-      // And it keeps moving forward into the appended bubble — proving the
-      // caption source switched to the merged turn rather than freezing on the
-      // first bubble's revealed prefix.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(8000);
-      });
-
-      const revealedLater = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(revealedLater.length).toBeGreaterThan(firstBubbleText.length);
-      expect(combinedText.startsWith(revealedLater)).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps appending when a new bubble joins a speech-revealed turn with no further playback signal', async () => {
-    vi.useFakeTimers();
-    const firstBubbleText = '第一段由语音播放揭示完。';
-    const secondBubbleText = '第二段同 turn 追加，但这次没有任何播放状态或不可用事件到达。';
-    const makeBubble = (id: string, text: string, status: 'streaming' | 'sent', createdAt: number) =>
-      parseChatMessage({
-        id,
-        role: 'assistant',
-        author: 'Neko',
-        time: '10:01',
-        createdAt,
-        blocks: [{ type: 'text', text }],
-        status,
-      });
-
-    try {
-      const firstStreaming = makeBubble('assistant-compact-speech-turn-bubble-1', firstBubbleText, 'streaming', 2);
-      const { container, rerender } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[firstStreaming]} />,
-      );
-
-      // First bubble is revealed by real speech playback (not the fallback path).
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 1,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1500);
-      });
-      // Playback ends — the first bubble settles to its full text.
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: false,
-            audioContextTime: 1,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 1,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(100);
-      });
-      const revealedBefore = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(revealedBefore.length).toBeGreaterThan(0);
-
-      // Same-turn bubble arrives, but NO further playback state and NO
-      // speech-unavailable event. The fallback safety net must still reveal the
-      // appended text instead of freezing on the seeded prefix.
-      const firstSent = makeBubble('assistant-compact-speech-turn-bubble-1', firstBubbleText, 'sent', 2);
-      const secondStreaming = makeBubble('assistant-compact-speech-turn-bubble-2', secondBubbleText, 'streaming', 5);
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[firstSent, secondStreaming]} />);
-
-      // The same-turn append should start moving immediately from the seeded
-      // prefix instead of waiting for the fallback safety timer.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(250);
-      });
-      const revealedImmediately = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(revealedImmediately.length).toBeGreaterThan(revealedBefore.length);
-      expect(`${firstBubbleText} ${secondBubbleText}`.startsWith(revealedImmediately)).toBe(true);
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(8000);
-      });
-
-      const revealedLater = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(revealedLater.length).toBeGreaterThan(firstBubbleText.length);
-      expect(`${firstBubbleText} ${secondBubbleText}`.startsWith(revealedLater)).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('uses compact caption events as the live same-turn display source without waiting for message bubbles', async () => {
-    vi.useFakeTimers();
-    const firstCaption = '第一句由紧凑字幕事件直接驱动显示。';
-    const secondCaption = '第二句只通过同 turn 字幕事件追加，不等待历史气泡入队。';
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-          detail: {
-            turnId: 'compact-caption-event-turn',
-            source: 'test',
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-          detail: {
-            turnId: 'compact-caption-event-turn',
-            segmentId: 'compact-caption-event-turn:segment:1',
-            text: firstCaption,
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            turnId: 'compact-caption-event-turn',
-            playbackTurnId: 'compact-caption-event-turn',
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 1,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1500);
-      });
-
-      const revealedBefore = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(revealedBefore.length).toBeGreaterThan(0);
-      expect(firstCaption.startsWith(revealedBefore)).toBe(true);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-          detail: {
-            turnId: 'compact-caption-event-turn',
-            segmentId: 'compact-caption-event-turn:segment:2',
-            text: secondCaption,
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(250);
-      });
-
-      const revealedAfter = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      const mergedCaption = `${firstCaption} ${secondCaption}`;
-      expect(revealedAfter.length).toBeGreaterThan(revealedBefore.length);
-      expect(revealedAfter.startsWith(revealedBefore)).toBe(true);
-      expect(mergedCaption.startsWith(revealedAfter)).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('replaces compact caption updates for the same segment instead of repeating prefixes', async () => {
-    vi.useFakeTimers();
-    const firstCaption = '第一句。';
-    const secondPartialCaption = '第二句。';
-    const secondFullCaption = '第二句话补全。';
-    const mergedCaption = `${firstCaption} ${secondFullCaption}`;
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-          detail: {
-            turnId: 'compact-caption-segment-turn',
-            source: 'test',
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-          detail: {
-            turnId: 'compact-caption-segment-turn',
-            segmentId: 'compact-caption-segment-turn:segment:1',
-            text: firstCaption,
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-          detail: {
-            turnId: 'compact-caption-segment-turn',
-            segmentId: 'compact-caption-segment-turn:segment:2',
-            text: secondPartialCaption,
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-          detail: {
-            turnId: 'compact-caption-segment-turn',
-            segmentId: 'compact-caption-segment-turn:segment:2',
-            text: secondFullCaption,
-          },
-        }));
-      });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
-      });
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-speech-unavailable', {
-          detail: {
-            turnId: 'compact-caption-segment-turn',
-            source: 'test',
-          },
-        }));
-      });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3000);
-      });
-
-      const previewText = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(previewText).toBe(mergedCaption);
-      expect(previewText).not.toContain(`${secondPartialCaption} ${secondFullCaption}`);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('reveals compact streaming text when assistant speech is unavailable', async () => {
-    vi.useFakeTimers();
-    const streamingText = '语音不可用时，紧凑态仍然应该用文本速度显示猫娘正在说的内容。';
-    const message = parseChatMessage({
-      id: 'assistant-compact-streaming-speech-unavailable',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: streamingText }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe('');
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-speech-unavailable', {
-          detail: {
-            code: 'TTS_CONNECTION_FAILED',
-            source: 'tts_status',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      const visibleLength = container.querySelector('.compact-chat-capsule-text')?.textContent?.length ?? 0;
-      expect(visibleLength).toBeGreaterThan(0);
-      expect(visibleLength).toBeLessThan(streamingText.length);
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(
-        streamingText.slice(0, visibleLength),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('reveals streaming compact text from actual speech playback at a readable clock', async () => {
-    vi.useFakeTimers();
-    const streamingText = '猫娘正在按语音播放进度显示这一整段内容。';
-    const message = parseChatMessage({
-      id: 'assistant-compact-streaming-progress',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: streamingText }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 1,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      const visibleLength = container.querySelector('.compact-chat-capsule-text')?.textContent?.length ?? 0;
-      expect(visibleLength).toBeGreaterThanOrEqual(7);
-      expect(visibleLength).toBeLessThanOrEqual(8);
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(
-        streamingText.slice(0, visibleLength),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('ignores speech playback state from a different assistant turn', async () => {
-    vi.useFakeTimers();
-    const streamingText = '当前 turn 的语音播放状态才能推动这段紧凑字幕。';
-    const message = parseChatMessage({
-      id: 'assistant-compact-streaming-progress-turn',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      turnId: 'compact-current-playback-turn',
-      blocks: [{ type: 'text', text: streamingText }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            turnId: 'compact-previous-playback-turn',
-            playbackTurnId: 'compact-previous-playback-turn',
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 5,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(500);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe('');
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            turnId: 'compact-current-playback-turn',
-            playbackTurnId: 'compact-current-playback-turn',
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 1,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      const visibleLength = container.querySelector('.compact-chat-capsule-text')?.textContent?.length ?? 0;
-      expect(visibleLength).toBeGreaterThan(0);
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(
-        streamingText.slice(0, visibleLength),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('restores the compact empty state when active-route sync opens after the game turn starts', async () => {
-    vi.useFakeTimers();
-    const gameLine = '哈，这球终于被我拿下了！';
-    const gameMessage = parseChatMessage({
-      id: 'assistant-badminton-exit-line',
-      role: 'assistant',
-      author: 'YUI',
-      time: '12:23',
-      createdAt: 2,
-      turnId: 'badminton-exit-turn',
-      blocks: [{ type: 'text', text: gameLine }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container, rerender } = render(<App chatSurfaceMode="compact" messages={[]} />);
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(
-        DEFAULT_CHAT_EMPTY_STATE_FALLBACK,
-      );
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-          detail: {
-            turnId: 'badminton-exit-turn',
-            source: 'visible_gemini_bubble',
-            meta: {
-              source: 'game_route',
-              kind: 'badminton',
-              session_id: 'badminton-session',
-              mirror: {
-                kind: 'badminton',
-                session_id: 'badminton-session',
-                event: {},
-              },
-            },
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-          detail: {
-            action: 'opened',
-            gameType: 'badminton',
-            sessionId: 'badminton-session',
-          },
-        }));
-      });
-      rerender(<App chatSurfaceMode="compact" messages={[gameMessage]} />);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(20);
-      });
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe('');
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-          detail: {
-            action: 'closed',
-            gameType: 'badminton',
-            sessionId: 'badminton-session',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(
-        DEFAULT_CHAT_EMPTY_STATE_FALLBACK,
-      );
-      expect(container.querySelector('.compact-chat-capsule-text')).not.toHaveTextContent(gameLine);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('restores the compact empty state from an identity-less reconnect close for a tracked game', async () => {
-    vi.useFakeTimers();
-    const gameLine = '比赛已经结束啦！';
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" messages={[]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-          detail: {
-            turnId: 'reconnected-badminton-turn',
-            source: 'gemini_response_first_chunk',
-            meta: {
-              source: 'game_route',
-              kind: 'badminton',
-              session_id: 'reconnected-badminton-session',
-              mirror: {
-                kind: 'badminton',
-                session_id: 'reconnected-badminton-session',
-                event: {},
-              },
-            },
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-          detail: {
-            turnId: 'reconnected-badminton-turn',
-            segmentId: 'reconnected-badminton-turn:segment:1',
-            text: gameLine,
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-assistant-speech-unavailable', {
-          detail: {
-            turnId: 'reconnected-badminton-turn',
-            source: 'test',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3000);
-      });
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').not.toBe('');
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-          detail: {
-            action: 'closed',
-            gameType: '',
-            sessionId: '',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(
-        DEFAULT_CHAT_EMPTY_STATE_FALLBACK,
-      );
-      expect(container.querySelector('.compact-chat-capsule-text')).not.toHaveTextContent(gameLine);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('restores the compact empty state after a text-less assistant turn fully ends', async () => {
-    vi.useFakeTimers();
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" messages={[]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-          detail: {
-            turnId: 'badminton-postgame-turn',
-            source: 'test',
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-ending', {
-          detail: {
-            turnId: 'badminton-postgame-turn',
-            source: 'turn_end_flush',
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', {
-          detail: {
-            turnId: 'badminton-postgame-turn',
-            source: 'turn_end',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(
-        DEFAULT_CHAT_EMPTY_STATE_FALLBACK,
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('does not bind an ordinary assistant caption to a stale active game session', async () => {
-    vi.useFakeTimers();
-    const normalLine = '这是一条与小游戏无关的正常回复。';
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" messages={[]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-          detail: {
-            action: 'opened',
-            gameType: 'badminton',
-            sessionId: 'stale-game-session',
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-          detail: {
-            turnId: 'ordinary-assistant-turn',
-            source: 'gemini_response_first_chunk',
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-          detail: {
-            turnId: 'ordinary-assistant-turn',
-            segmentId: 'ordinary-assistant-turn:segment:1',
-            text: normalLine,
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-assistant-speech-unavailable', {
-          detail: {
-            turnId: 'ordinary-assistant-turn',
-            source: 'test',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3000);
-      });
-      const visibleBeforeSync = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(visibleBeforeSync.length).toBeGreaterThan(0);
-      expect(normalLine.startsWith(visibleBeforeSync)).toBe(true);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-          detail: {
-            action: 'closed',
-            gameType: '',
-            sessionId: '',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(100);
-      });
-
-      const visibleAfterSync = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(visibleAfterSync.length).toBeGreaterThanOrEqual(visibleBeforeSync.length);
-      expect(normalLine.startsWith(visibleAfterSync)).toBe(true);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-          detail: {
-            action: 'opened',
-            gameType: 'badminton',
-            sessionId: 'overlapping-game-session',
-          },
-        }));
-        window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-          detail: {
-            action: 'closed',
-            gameType: 'badminton',
-            sessionId: 'overlapping-game-session',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(100);
-      });
-
-      const visibleAfterRealClose = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(visibleAfterRealClose.length).toBeGreaterThanOrEqual(visibleAfterSync.length);
-      expect(normalLine.startsWith(visibleAfterRealClose)).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('does not flash the previous sentence when the next assistant sentence streams under a new turn id', async () => {
-    vi.useFakeTimers();
-    const firstSentence = '第一句话已经说完了，不能在第二句话开始时闪回来。';
-    const secondSentence = '第二句话现在开始说，紧凑字幕只能显示这句的前缀。';
-    const firstStreaming = parseChatMessage({
-      id: 'assistant-compact-segment-first',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      turnId: 'compact-first-segment-turn',
-      blocks: [{ type: 'text', text: firstSentence }],
-      status: 'streaming',
-    });
-    const firstSent = parseChatMessage({
-      ...firstStreaming,
-      status: 'sent',
-    });
-    const secondStreaming = parseChatMessage({
-      id: 'assistant-compact-segment-second',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:02',
-      createdAt: 5,
-      turnId: 'compact-second-segment-turn',
-      blocks: [{ type: 'text', text: secondSentence }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container, rerender } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[firstStreaming]} />,
-      );
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            turnId: 'compact-first-segment-turn',
-            playbackTurnId: 'compact-first-segment-turn',
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 1,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1500);
-      });
-      const visibleBeforeFirstSettle = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(visibleBeforeFirstSettle.length).toBeGreaterThan(0);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-ending', {
-          detail: {
-            turnId: 'compact-first-segment-turn',
-            source: 'test',
-          },
-        }));
-      });
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[firstSent]} />);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(20);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe(visibleBeforeFirstSettle);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-          detail: {
-            turnId: 'compact-second-segment-turn',
-            source: 'test',
-          },
-        }));
-      });
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[firstSent]} />);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(20);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe('');
-
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[firstSent, secondStreaming]} />);
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            turnId: 'compact-second-segment-turn',
-            playbackTurnId: 'compact-second-segment-turn',
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 1,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(100);
-      });
-
-      const previewText = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(previewText).not.toContain(firstSentence.slice(0, 6));
-      expect(secondSentence.startsWith(previewText)).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('does not use a stale streaming message from an older turn during a new-turn gap', async () => {
-    vi.useFakeTimers();
-    const previousTurnText = '上一轮残留的 streaming 气泡绝不能在新分句空窗里闪出来。';
-    const firstSentence = '当前第一句话刚说完，等待第二句话。';
-    const secondSentence = '当前第二句话开始后才可以显示这里。';
-    const stalePreviousStreaming = parseChatMessage({
-      id: 'assistant-compact-stale-previous-streaming',
-      role: 'assistant',
-      author: 'Neko',
-      time: '09:59',
-      createdAt: 1,
-      turnId: 'compact-stale-previous-turn',
-      blocks: [{ type: 'text', text: previousTurnText }],
-      status: 'streaming',
-    });
-    const firstSent = parseChatMessage({
-      id: 'assistant-compact-current-first-sent',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      turnId: 'compact-current-first-turn',
-      blocks: [{ type: 'text', text: firstSentence }],
-      status: 'sent',
-    });
-    const secondStreaming = parseChatMessage({
-      id: 'assistant-compact-current-second-streaming',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:02',
-      createdAt: 3,
-      turnId: 'compact-current-second-turn',
-      blocks: [{ type: 'text', text: secondSentence }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container, rerender } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[stalePreviousStreaming, firstSent]} />,
-      );
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-ending', {
-          detail: {
-            turnId: 'compact-current-first-turn',
-            source: 'test',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(20);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe('');
-      expect(container.querySelector('.compact-chat-capsule-text')).not.toHaveTextContent(previousTurnText);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-          detail: {
-            turnId: 'compact-current-second-turn',
-            source: 'test',
-          },
-        }));
-      });
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[stalePreviousStreaming, firstSent]} />);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(20);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe('');
-      expect(container.querySelector('.compact-chat-capsule-text')).not.toHaveTextContent(previousTurnText);
-
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[stalePreviousStreaming, firstSent, secondStreaming]} />);
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            turnId: 'compact-current-second-turn',
-            playbackTurnId: 'compact-current-second-turn',
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 1,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      const previewText = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(previewText).not.toContain(previousTurnText.slice(0, 8));
-      expect(secondSentence.startsWith(previewText)).toBe(true);
-      expect(previewText.length).toBeGreaterThan(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps the same-turn compact caption merged after the turn-ending boundary', async () => {
-    vi.useFakeTimers();
-    const firstSentence = '同一轮第一句话已经结束。';
-    const secondSentence = '同一轮第二句话延迟进入队列后才应该显示。';
-    const firstStreaming = parseChatMessage({
-      id: 'assistant-compact-same-turn-first-streaming',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      turnId: 'compact-same-delayed-turn',
-      blocks: [{ type: 'text', text: firstSentence }],
-      status: 'streaming',
-    });
-    const firstSent = parseChatMessage({
-      ...firstStreaming,
-      status: 'sent',
-    });
-    const secondStreaming = parseChatMessage({
-      id: 'assistant-compact-same-turn-second-streaming',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:02',
-      createdAt: 3,
-      turnId: 'compact-same-delayed-turn',
-      blocks: [{ type: 'text', text: secondSentence }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container, rerender } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[firstStreaming]} />,
-      );
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            turnId: 'compact-same-delayed-turn',
-            playbackTurnId: 'compact-same-delayed-turn',
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 1,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-      const visibleBeforeFirstSettle = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(visibleBeforeFirstSettle.length).toBeGreaterThan(0);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-ending', {
-          detail: {
-            turnId: 'compact-same-delayed-turn',
-            source: 'test',
-          },
-        }));
-      });
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[firstSent]} />);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(20);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe(visibleBeforeFirstSettle);
-
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[firstSent, secondStreaming]} />);
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            turnId: 'compact-same-delayed-turn',
-            playbackTurnId: 'compact-same-delayed-turn',
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 1,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      const previewText = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      const mergedText = `${firstSentence} ${secondSentence}`;
-      expect(mergedText.startsWith(previewText)).toBe(true);
-      expect(previewText.length).toBeGreaterThan(0);
-      expect(container.querySelector('[data-compact-export-history-message-id="assistant-compact-same-turn-first-streaming"]')).not.toBeNull();
-      expect(container.querySelector('[data-compact-export-history-message-id="assistant-compact-same-turn-second-streaming"]')).not.toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('ignores speech-unavailable events from a different assistant turn', async () => {
-    vi.useFakeTimers();
-    const streamingText = '当前 turn 的语音不可用事件才能触发紧凑字幕兜底。';
-    const message = parseChatMessage({
-      id: 'assistant-compact-streaming-unavailable-turn',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      turnId: 'compact-current-unavailable-turn',
-      blocks: [{ type: 'text', text: streamingText }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-speech-unavailable', {
-          detail: {
-            turnId: 'compact-previous-unavailable-turn',
-            source: 'test',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(500);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toBe('');
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-assistant-speech-unavailable', {
-          detail: {
-            turnId: 'compact-current-unavailable-turn',
-            source: 'test',
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      const visibleLength = container.querySelector('.compact-chat-capsule-text')?.textContent?.length ?? 0;
-      expect(visibleLength).toBeGreaterThan(0);
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(
-        streamingText.slice(0, visibleLength),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('does not move compact speech text backwards when the scheduled audio window grows', async () => {
-    vi.useFakeTimers();
-    const streamingText = '这段文字用于确认后续音频片段延长总播放窗口时，已经显示的文字不会倒退。';
-    const message = parseChatMessage({
-      id: 'assistant-compact-streaming-monotonic',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: streamingText }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 10,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      const firstVisibleLength = container.querySelector('.compact-chat-capsule-text')?.textContent?.length ?? 0;
-      expect(firstVisibleLength).toBeGreaterThan(0);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 1,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 20,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent?.length ?? 0)
-        .toBeGreaterThanOrEqual(firstVisibleLength);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('does not reveal a long compact speech text too quickly during a short early audio window', async () => {
-    const streamingText = '这是一段比较长的猫娘台词，用来确认音频刚开始只排程了很短一小段时，文字不会突然全部快速打出来。'.repeat(2);
-    const message = parseChatMessage({
-      id: 'assistant-compact-streaming-short-window',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: streamingText }],
-      status: 'streaming',
-    });
-
-    const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-    act(() => {
-      window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-        detail: {
-          active: true,
-          audioContextTime: 0.2,
-          playbackStartAudioTime: 0,
-          playbackEndAudioTime: 0.2,
-          updatedAt: Date.now(),
-        },
-      }));
-    });
-
-    const readableDuration = streamingText.length / 8;
-    const expectedLength = Math.ceil(streamingText.length * (0.2 / readableDuration));
-    await waitFor(() => {
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(
-        streamingText.slice(0, expectedLength),
-      );
-      expect(container.querySelector('.compact-chat-capsule-text')?.textContent?.length).toBeLessThan(streamingText.length);
-    });
-  });
-
-  it('keeps the completed streaming text visible after speech playback ends', async () => {
-    vi.useFakeTimers();
-    const streamingText = '这句话已经跟随语音显示完成，语音结束后仍然应该留在紧凑对话框里。';
-    const message = parseChatMessage({
-      id: 'assistant-compact-streaming-finished',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: streamingText }],
-      status: 'streaming',
-    });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 10,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(11000);
-      });
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: false,
-            audioContextTime: 10,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 10,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(20);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(streamingText);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: false,
-            audioContextTime: 10,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 10,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(streamingText);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('combines consecutive streaming assistant messages as one compact speech text', async () => {
-    vi.useFakeTimers();
-    const firstStreamingMessage = parseChatMessage({
-      id: 'assistant-compact-streaming-combined-1',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: '第一段不要被切走。' }],
-      status: 'streaming',
-    });
-    const secondStreamingMessage = parseChatMessage({
-      id: 'assistant-compact-streaming-combined-2',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 3,
-      blocks: [{ type: 'text', text: '第二段应该接在后面。' }],
-      status: 'streaming',
-    });
-    const combinedText = '第一段不要被切走。 第二段应该接在后面。';
-
-    try {
-      const { container } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[firstStreamingMessage, secondStreamingMessage]} />,
-      );
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 10,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(11000);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(combinedText);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps the settled first assistant sentence with the active streaming sentence in compact speech text', async () => {
-    vi.useFakeTimers();
-    const firstSettledMessage = parseChatMessage({
-      id: 'assistant-compact-streaming-mixed-1',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: '第一句话已经先显示出来。' }],
-      status: 'sent',
-    });
-    const secondStreamingMessage = parseChatMessage({
-      id: 'assistant-compact-streaming-mixed-2',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 3,
-      blocks: [{ type: 'text', text: '第二句话还在继续播报。' }],
-      status: 'streaming',
-    });
-    const combinedText = '第一句话已经先显示出来。 第二句话还在继续播报。';
-
-    try {
-      const { container } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[firstSettledMessage, secondStreamingMessage]} />,
-      );
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 10,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(11000);
-      });
-
-      expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(combinedText);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps compact speech mode when the latest streaming tail settles in a multi-message turn', async () => {
-    vi.useFakeTimers();
-    const firstSettledMessage = parseChatMessage({
-      id: 'assistant-compact-streaming-tail-settle-1',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: '第一句话已经稳定。' }],
-      status: 'sent',
-    });
-    const secondStreamingMessage = parseChatMessage({
-      id: 'assistant-compact-streaming-tail-settle-2',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 3,
-      blocks: [{ type: 'text', text: '第二句话仍在播报，所以不能提前切回普通截断预览。'.repeat(3) }],
-      status: 'streaming',
-    });
-    const secondSentMessage = parseChatMessage({
-      ...secondStreamingMessage,
-      status: 'sent',
-    });
-
-    try {
-      const { container, rerender } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[firstSettledMessage, secondStreamingMessage]} />,
-      );
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 10,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      const visibleBeforeSettle = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(visibleBeforeSettle.length).toBeGreaterThan(0);
-
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[firstSettledMessage, secondSentMessage]} />);
-
-      const preview = container.querySelector('.compact-chat-capsule-text');
-      expect(preview).toHaveAttribute('data-compact-preview-streaming', 'true');
-      expect(preview?.textContent).toBe(visibleBeforeSettle);
-      expect(preview?.textContent?.endsWith('...')).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('does not use a settled assistant message as compact speech preview text', () => {
-    const settledText = '这是猫娘已经说完的一整段内容，用来确认紧凑态在非流式状态下仍然保持有限预览，不重新变成长聊天框。'.repeat(3);
-    const message = parseChatMessage({
-      id: 'assistant-compact-settled-bounded',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: settledText }],
-      status: 'sent',
-    });
-
-    const { container } = render(<App chatSurfaceMode="compact" composerHidden messages={[message]} />);
-
-    const preview = container.querySelector('.compact-chat-capsule-text');
-    expect(preview).toHaveAttribute('data-compact-preview-streaming', 'false');
-    expect(preview).toHaveTextContent(DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK);
-    expect(preview).not.toHaveTextContent(settledText.slice(0, 20));
-  });
-
-  it('keeps compact speech display active when a playing message settles from streaming to sent', async () => {
-    vi.useFakeTimers();
-    const streamingText = '猫娘这一整句还在播报中，消息状态提前变成已发送时也不能闪回旧版普通预览。'.repeat(2);
-    const streamingMessage = parseChatMessage({
-      id: 'assistant-compact-streaming-settles',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: streamingText }],
-      status: 'streaming',
-    });
-    const sentMessage = parseChatMessage({
-      ...streamingMessage,
-      status: 'sent',
-    });
-
-    try {
-      const { container, rerender } = render(<App chatSurfaceMode="compact" composerHidden messages={[streamingMessage]} />);
-
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 10,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-
-      const visibleBeforeSettle = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
-      expect(visibleBeforeSettle.length).toBeGreaterThan(0);
-
-      rerender(<App chatSurfaceMode="compact" composerHidden messages={[sentMessage]} />);
-
-      const preview = container.querySelector('.compact-chat-capsule-text');
-      expect(preview).toHaveAttribute('data-compact-preview-streaming', 'true');
-      expect(preview?.textContent).toBe(visibleBeforeSettle);
-      expect(preview?.textContent?.endsWith('...')).toBe(false);
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(11000);
-      });
-
-      expect(preview).toHaveTextContent(streamingText);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps the latest streaming tail visible when the compact preview grows', async () => {
-    vi.useFakeTimers();
-    const firstStreamingText = '前半段已经正常显示，后半段正在继续';
-    const finalStreamingText = `${firstStreamingText}，最后几个字也要进入可视区域`;
-    const firstStreamingMessage = parseChatMessage({
-      id: 'assistant-compact-streaming-tail',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: firstStreamingText }],
-      status: 'streaming',
-    });
-    const finalStreamingMessage = parseChatMessage({
-      ...firstStreamingMessage,
-      blocks: [{ type: 'text', text: finalStreamingText }],
-    });
-
-    try {
-      const { container, rerender } = render(
-        <App chatSurfaceMode="compact" composerHidden messages={[firstStreamingMessage]} />,
-      );
-      const preview = container.querySelector('.compact-chat-capsule-text') as HTMLSpanElement;
-      expect(preview).not.toBeNull();
-      Object.defineProperty(preview, 'scrollWidth', {
-        configurable: true,
-        value: 320,
-      });
-
-      rerender(
-        <App chatSurfaceMode="compact" composerHidden messages={[finalStreamingMessage]} />,
-      );
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko-speech-playback-state', {
-          detail: {
-            active: true,
-            audioContextTime: 0,
-            playbackStartAudioTime: 0,
-            playbackEndAudioTime: 10,
-            updatedAt: Date.now(),
-          },
-        }));
-      });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(11000);
-      });
-
-      expect(preview.scrollLeft).toBe(320);
-      expect(preview).toHaveTextContent(finalStreamingText);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('scrolls compact subtitle text with the mouse wheel', () => {
-    const onCompactChatStateChange = vi.fn();
-    const longText = '这是一条很长的紧凑字幕，需要通过滚轮横向查看被省略掉的后半段内容。';
-    const message = parseChatMessage({
-      id: 'assistant-compact-wheel-scroll',
-      role: 'assistant',
-      author: 'Neko',
-      time: '10:01',
-      createdAt: 2,
-      blocks: [{ type: 'text', text: longText }],
-      status: 'sent',
-    });
-
-    const { container } = render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="default"
-        messages={[message]}
-        onCompactChatStateChange={onCompactChatStateChange}
-      />,
-    );
-    const preview = container.querySelector('.compact-chat-capsule-text') as HTMLSpanElement;
-    expect(preview).not.toBeNull();
-    Object.defineProperty(preview, 'scrollWidth', {
-      configurable: true,
-      value: 320,
-    });
-    Object.defineProperty(preview, 'clientWidth', {
-      configurable: true,
-      value: 100,
-    });
-
-    fireEvent.wheel(preview, { deltaY: 80 });
-    expect(preview.scrollLeft).toBe(80);
-
-    fireEvent.wheel(preview, { deltaX: 240 });
-    expect(preview.scrollLeft).toBe(220);
-
-    fireEvent.wheel(preview, { deltaY: -50 });
-    expect(preview.scrollLeft).toBe(170);
-    expect(onCompactChatStateChange).not.toHaveBeenCalledWith('input');
-  });
-
   it('renders compact input as the same surface with one inline action button', () => {
     const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
@@ -5611,8 +3739,10 @@ describe('App', () => {
     expect(container.querySelectorAll('.send-button-circle')).toHaveLength(1);
     const actionButton = screen.getByRole('button', { name: '更多工具' });
     expect(actionButton).toBeInTheDocument();
-    expect(actionButton.querySelector('img')).toHaveAttribute('src', '/static/icons/dropdown_arrow.png');
-    expect(actionButton.querySelector('img')).toHaveClass('compact-input-tool-toggle-icon');
+    // 右边圆钮是同一颗钮在加号、叉、肉垫之间变（画出来的，不用图片）
+    expect(actionButton).toHaveAttribute('data-face', 'plus');
+    expect(actionButton.querySelector('img')).toBeNull();
+    expect(actionButton.querySelector('.compact-orb-paw')).not.toBeNull();
   });
 
   it('exposes compact capsule inline tool regions before entering input state', () => {
@@ -5635,7 +3765,7 @@ describe('App', () => {
     expect(container.querySelector('.compact-chat-surface-shell')).not.toBeNull();
     expect(container.querySelector('.compact-chat-surface-frame')).toHaveAttribute('data-compact-geometry-item', 'capsule');
     expect(container.querySelector('.composer-input')).toBeNull();
-    expect(container.querySelector('.compact-chat-capsule-button')).toHaveTextContent(DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK);
+    expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK);
   });
 
   it('does not expose compact galgame choices while voice mode hides the composer', () => {
@@ -5682,12 +3812,13 @@ describe('App', () => {
     );
 
     const capsule = container.querySelector('.compact-chat-capsule-button');
-    expect(capsule).toHaveTextContent(DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK);
+    expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent(DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK);
+    expect(capsule).toHaveAttribute('aria-label', DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK);
     fireEvent.click(capsule as Element);
 
     expect(container.querySelector('.app-shell')).toHaveAttribute('data-compact-chat-state', 'default');
     expect(container.querySelector('.composer-input')).toBeNull();
-    expect(container.querySelector('.compact-input-tool-fan')).toBeNull();
+    expect(container.querySelector('.compact-input-tool-drawer')).not.toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     expect(onCompactChatStateChange).not.toHaveBeenCalled();
   });
 
@@ -5704,40 +3835,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
 
     expect(container.querySelector('.app-shell')).toHaveAttribute('data-compact-chat-state', 'default');
-    expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    expect(onCompactChatStateChange).not.toHaveBeenCalledWith('input');
-  });
-
-  it('opens compact input tools from the default capsule hover ring without entering input state', () => {
-    const onCompactChatStateChange = vi.fn();
-    const { container } = render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="default"
-        onCompactChatStateChange={onCompactChatStateChange}
-      />,
-    );
-
-    const actionButton = screen.getByRole('button', { name: '更多工具' });
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    vi.spyOn(actionButton, 'getBoundingClientRect').mockReturnValue({
-      left: 100,
-      top: 40,
-      right: 148,
-      bottom: 88,
-      width: 48,
-      height: 48,
-      x: 100,
-      y: 40,
-      toJSON: () => ({}),
-    });
-
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-
-    fireEvent.pointerMove(window, { clientX: 124, clientY: 64, pointerType: 'mouse' });
-
-    expect(container.querySelector('.app-shell')).toHaveAttribute('data-compact-chat-state', 'default');
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     expect(onCompactChatStateChange).not.toHaveBeenCalledWith('input');
   });
 
@@ -5752,43 +3850,51 @@ describe('App', () => {
     );
 
     const actionButton = screen.getByRole('button', { name: '更多工具' });
+    // 这一串是聊天条的一部分，不是弹出层：圆钮没有 aria-haspopup（桌面壳只对带它的圆钮做悬停打开）
+    expect(actionButton).not.toHaveAttribute('aria-haspopup');
+    expect(actionButton).toHaveAttribute('aria-expanded', 'false');
+    expect(actionButton).toHaveAttribute('data-face', 'plus');
     fireEvent.click(actionButton);
 
-    const fan = container.querySelector('.compact-input-tool-fan');
-    const shell = container.querySelector('.compact-chat-surface-shell');
+    const drawer = container.querySelector('.compact-input-tool-drawer') as HTMLElement;
+    const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+    const frame = container.querySelector('.compact-chat-surface-frame');
     const appShell = container.querySelector('.app-shell');
-    const inlineInput = container.querySelector('[data-compact-geometry-part="inputBody"]');
     expect(onComposerSubmit).not.toHaveBeenCalled();
-    expect(fan).not.toBeNull();
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'default');
-    expect(fan).toHaveAttribute('data-compact-geometry-owner', 'surface');
-    expect(fan).toHaveAttribute('data-compact-geometry-item', 'toolFan');
-    expect(fan?.parentElement).toBe(shell);
-    expect(inlineInput?.contains(fan)).toBe(false);
-    expect(shell?.contains(fan)).toBe(true);
+    expect(drawer).not.toBeNull();
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    // 圆钮的 aria-controls 指得到这一串
+    expect(drawer.id).toBe(actionButton.getAttribute('aria-controls'));
+    // 挂在玻璃外面、外框里面：跟着条一起走，玻璃不长高
+    expect(frame?.contains(drawer)).toBe(false);
+    expect(shell.contains(drawer)).toBe(true);
+    expect(shell.style.getPropertyValue('--compact-frame-h')).toBe('54px');
+    expect(shell).not.toHaveAttribute('data-compact-tall');
+    // 自己报一组几何：外面那个框只撑桌面窗口的大小，能点的是里面每颗圆钮。
+    // 不能带 data-compact-geometry-item：壳给触屏画输入区域时会把带它的元素整块算进去，空隙就点不穿了
+    expect(drawer).toHaveAttribute('data-compact-geometry-owner', 'surface');
+    expect(drawer).toHaveAttribute('data-compact-geometry-group', 'toolHangers');
+    expect(drawer).toHaveAttribute('data-compact-geometry-hit-scope', 'children');
+    expect(drawer).not.toHaveAttribute('data-compact-geometry-item');
+    expect(drawer).not.toHaveAttribute('data-compact-hit-region');
+    expect(container.querySelector('.compact-input-tool-fan')).toBeNull();
     expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
     expect(appShell).toHaveAttribute('data-compact-tool-layer-open', 'true');
-    expect((fan as HTMLElement).style.getPropertyValue('--compact-tool-wheel-drag-angle')).toBe('0deg');
-    expect((fan as HTMLElement).style.getPropertyValue('--compact-tool-wheel-drag-counter-angle')).toBe('0deg');
-    expect(fan?.querySelector('.compact-input-tool-fan-hit-region')).not.toBeNull();
-    expect(fan?.querySelector('.compact-input-tool-wheel-charge')).not.toBeNull();
-    expect(fan?.querySelectorAll('[data-compact-tool-wheel-slot="-2"], [data-compact-tool-wheel-slot="-1"], [data-compact-tool-wheel-slot="0"], [data-compact-tool-wheel-slot="1"], [data-compact-tool-wheel-slot="2"]')).toHaveLength(5);
-    expect(fan?.querySelectorAll('.compact-input-tool-item[data-compact-tool-wheel-slot="-2"], .compact-input-tool-item[data-compact-tool-wheel-slot="-1"], .compact-input-tool-item[data-compact-tool-wheel-slot="0"], .compact-input-tool-item[data-compact-tool-wheel-slot="1"], .compact-input-tool-item[data-compact-tool-wheel-slot="2"]')).toHaveLength(5);
-    expect(fan?.querySelectorAll('.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"]')).toHaveLength(1);
-    expect(fan?.querySelectorAll('.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"]')).toHaveLength(1);
-    expect(fan?.querySelectorAll('[tabindex="0"]')).toHaveLength(5);
+    expect(actionButton).toHaveAttribute('data-face', 'close');
+    expect(actionButton).toHaveAttribute('aria-expanded', 'true');
+    expect(drawer.querySelectorAll('.compact-input-tool-cell[tabindex="0"]')).toHaveLength(6);
+    expect(drawer.querySelectorAll('[data-compact-tool-wheel-slot]')).toHaveLength(0);
     expect(container.querySelectorAll('.send-button-circle')).toHaveLength(1);
   });
 
-  it('renders stable compact input tool labels instead of native browser titles', () => {
+  it('gives every hanging button a line icon, a short name tag and the full accessible name', () => {
+    seedToolbar(['screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'lollipop', 'fist', 'hammer', 'rps']);
     const { container } = render(
       <App
         chatSurfaceMode="compact"
         compactChatState="input"
         importImageButtonLabel="Import test label"
         screenshotButtonLabel="Screenshot test label"
-        jukeboxButtonLabel="Jukebox test label"
         translateButtonLabel="Translate test label"
         galgameToggleButtonLabel="Galgame test label"
       />,
@@ -5796,426 +3902,70 @@ describe('App', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
 
-    const fan = container.querySelector('.compact-input-tool-fan');
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    const expectedLabels = [
-      ['.compact-input-tool-item-import', 'Import test label'],
-      ['.compact-input-tool-item-screenshot', 'Screenshot test label'],
-      ['.compact-input-tool-item-jukebox', 'Jukebox test label'],
-      ['.compact-input-tool-item-translate', 'Translate test label'],
-      ['.compact-input-tool-item-galgame', 'Galgame test label'],
-      ['.compact-input-tool-item-export', 'Export conversation history'],
-      ['.compact-input-tool-item-avatar', 'Avatar tools'],
+    const drawer = container.querySelector('.compact-input-tool-drawer');
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    // 名字牌用短名（chat.toolDrawer* 文案），鼠标停上去、焦点走到才出；读屏用宿主给的完整说明
+    const expected = [
+      ['screenshot', 'Screenshot', 'Screenshot test label', 'screenshot'],
+      ['import', 'Image', 'Import test label', 'image-add'],
+      ['jukebox', 'Music', 'Jukebox', 'music'],
+      ['galgame', 'Ideas', 'Galgame test label', 'choices'],
+      ['translate', 'Translate', 'Translate test label', 'translate'],
+      ['export', 'Export', 'Export conversation history', 'export'],
+      ['lollipop', '棒棒糖', '棒棒糖', 'lollipop'],
+      ['fist', '猫爪', '猫爪', 'paw'],
+      ['hammer', '锤子', '锤子', 'hammer'],
+      ['rps', '猜拳', '猜拳', 'rps'],
     ];
-
-    expectedLabels.forEach(([selector, label]) => {
-      const item = fan?.querySelector(selector);
-      expect(item).not.toBeNull();
-      expect(item).not.toHaveAttribute('title');
-      expect(item?.querySelector('.compact-input-tool-tooltip')).toHaveTextContent(label);
+    expected.forEach(([toolId, visible, ariaLabel, icon]) => {
+      const cell = drawer?.querySelector(`.compact-input-tool-cell[data-compact-tool-id="${toolId}"]`) as HTMLElement;
+      expect(cell).not.toBeNull();
+      expect(cell).not.toHaveAttribute('title');
+      expect(cell).toHaveAttribute('aria-label', ariaLabel);
+      expect(cell.querySelector('svg.nk-icon')).toHaveAttribute('data-nk-icon', icon);
+      expect(cell.querySelector('img')).toBeNull();
+      fireEvent.pointerOver(cell, { pointerType: 'mouse' });
+      expect(container.querySelector('.compact-tool-tag')).toHaveTextContent(visible);
+      fireEvent.pointerOut(cell, { pointerType: 'mouse', relatedTarget: document.body });
+      expect(container.querySelector('.compact-tool-tag')).toBeNull();
     });
   });
 
-  it('keeps the default compact tool wheel layout on mobile when the original arc fits', () => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    mockMobileMatchMedia();
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 10,
-        top: 10,
-        right: 242,
-        bottom: 242,
-        width: 232,
-        height: 232,
-        x: 10,
-        y: 10,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'default');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-    }
+  it('keeps the star of the round button inside the outline of the bar', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    // 圆钮离外框 6px、和圆角同心：星放在圆钮的盒子里面（不是往外伸 5px），两个尖才不会戳出外框
+    const star = css.match(/\n\.compact-orb-star\s*\{([^}]*)\}/)?.[1] ?? '';
+    const offset = (name: string) => Number(new RegExp(`\\b${name}:\\s*(-?[\\d.]+)px;`).exec(star)?.[1] ?? NaN);
+    expect(offset('top')).toBeGreaterThanOrEqual(0);
+    expect(offset('right')).toBeGreaterThanOrEqual(0);
   });
 
-  it('uses viewport-fit compact tool wheel layout on mobile when the original arc would clip', () => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    mockMobileMatchMedia();
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 220,
-        top: 580,
-        right: 452,
-        bottom: 812,
-        width: 232,
-        height: 232,
-        x: 220,
-        y: 580,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-    }
+  it('puts the typed line on the same centre line as the ball and the round button', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    // 球、圆钮、小加号都按「减掉外框的描边」摆；打字框和点进去打字的那一块也得这样，不然高一个描边
+    const viaStroke = /bottom:\s*calc\(var\(--compact-down\)(?: \+ [^;]*?)? - var\(--nk-stroke\)\);/;
+    expect(rule('.compact-chat-minimize-ball')).toMatch(viaStroke);
+    expect(rule('.compact-chat-surface-frame .send-button-circle.compact-input-tool-toggle')).toMatch(viaStroke);
+    expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input')).toMatch(viaStroke);
+    expect(rule('.compact-chat-capsule-button')).toMatch(viaStroke);
   });
 
-  it('uses viewport-fit compact tool wheel layout in a wide browser viewport when the original arc would clip', () => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    mockMobileMatchMedia(false);
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 720 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 884,
-        top: 544,
-        right: 1116,
-        bottom: 776,
-        width: 232,
-        height: 232,
-        x: 884,
-        y: 544,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-    }
+  it('keeps the top of an overflowing draft clear of the history handle', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    // 字多到在里面滚：上沿让出把手的位置（13px 以上不显字），往下 5px 渐显，滚到底时 16px 起的第一整行不被切
+    const scrolled = rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-top]');
+    expect(scrolled).toMatch(/--compact-mask-t:\s*13px;/);
+    expect(scrolled).toMatch(/--compact-mask-t-fade:\s*5px;/);
+    expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input')).toContain('var(--compact-mask-t-fade, 10px)');
   });
 
-  it('chooses the lower-overflow compact tool wheel layout when neither arc fully fits', () => {
-    // At 94px high, the default arc clips below the viewport and viewport-fit clips above it;
-    // viewport-fit has the smaller total overflow, so this reaches the browser-only tiebreaker.
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    mockMobileMatchMedia(true);
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 532 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 94 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 302,
-        top: -65,
-        right: 534,
-        bottom: 167,
-        width: 232,
-        height: 232,
-        x: 302,
-        y: -65,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-    }
-  });
-
-  it('uses viewport-fit compact tool wheel layout on desktop when the surface is near the taskbar', () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 0, y: 470, width: 700, height: 330 },
-      workArea: { x: 0, y: 0, width: 1000, height: 800 },
-    }, { width: 700, height: 330 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 373,
-        top: 165,
-        right: 605,
-        bottom: 397,
-        width: 232,
-        height: 232,
-        x: 373,
-        y: 165,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('keeps the default compact tool wheel layout when a short desktop work area clips the reversed arc vertically', () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 0, y: 0, width: 430, height: 156 },
-      workArea: { x: 0, y: 0, width: 430, height: 156 },
-    }, { width: 430, height: 156 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 100,
-        top: -60,
-        right: 332,
-        bottom: 172,
-        width: 232,
-        height: 232,
-        x: 100,
-        y: -60,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'default');
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('uses viewport-fit from desktop screen bottom distance before the compact carrier expands', async () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 100, y: 720, width: 430, height: 56 },
-      workArea: { x: 0, y: 0, width: 1000, height: 800 },
-    }, { width: 430, height: 56 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockImplementation(() => {
-        const expanded = (desktopLayout.layout?.windowBounds?.height ?? 0) > 100;
-        const left = expanded ? 373 : 303;
-        const top = expanded ? 165 : 0;
-        return {
-          left,
-          top,
-          right: left + 232,
-          bottom: top + 232,
-          width: 232,
-          height: 232,
-          x: left,
-          y: top,
-          toJSON: () => ({}),
-        } as DOMRect;
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-
-      desktopLayout.setLayout({
-        windowBounds: { x: 0, y: 470, width: 700, height: 330 },
-        workArea: { x: 0, y: 0, width: 1000, height: 800 },
-      });
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change', {
-          detail: desktopLayout.layout,
-        }));
-      });
-
-      await waitFor(() => {
-        expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-      });
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('keeps the default compact tool wheel layout when the desktop bottom reverse arc would clip at a side edge', () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 0, y: 720, width: 430, height: 56 },
-      workArea: { x: 0, y: 0, width: 140, height: 800 },
-    }, { width: 430, height: 56 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 10,
-        top: 0,
-        right: 242,
-        bottom: 232,
-        width: 232,
-        height: 232,
-        x: 10,
-        y: 0,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'default');
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('uses the visual viewport when checking compact tool wheel clipping on mobile', () => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    const originalVisualViewport = window.visualViewport;
-    mockMobileMatchMedia();
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
-    Object.defineProperty(window, 'visualViewport', {
-      configurable: true,
-      value: {
-        width: 390,
-        height: 180,
-        offsetLeft: 0,
-        offsetTop: 0,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      },
-    });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 10,
-        top: 10,
-        right: 242,
-        bottom: 242,
-        width: 232,
-        height: 232,
-        x: 10,
-        y: 10,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-      Object.defineProperty(window, 'visualViewport', { configurable: true, value: originalVisualViewport });
-    }
-  });
-
-  it('keeps the default compact tool wheel layout when viewport-fit would still clip at the top edge', () => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    mockMobileMatchMedia();
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 10,
-        top: -90,
-        right: 242,
-        bottom: 142,
-        width: 232,
-        height: 232,
-        x: 10,
-        y: -90,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'default');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-    }
-  });
-
-  it('anchors compact avatar tool bubbles to the fan origin instead of the rotating tool item', async () => {
-    vi.useFakeTimers();
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-      const fan = container.querySelector('.compact-input-tool-fan');
-      const avatarToolItem = container.querySelector('.compact-input-tool-item-avatar');
-      const popover = container.querySelector('#composer-avatar-tool-quickbar');
-      expect(fan).not.toBeNull();
-      expect(avatarToolItem).not.toBeNull();
-      expect(popover).not.toBeNull();
-      expect(popover?.parentElement).toBe(fan);
-      expect(avatarToolItem?.contains(popover)).toBe(false);
-      expect(popover).toHaveClass('avatar-tool-quickbar');
-    } finally {
-      vi.useRealTimers();
-    }
+  it('keeps the placeholder on the font size of the bar, not on fractions of a pixel', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    // 占位字（这里是透明的）跟打的字一个字号。别处给它的 0.85em 算出来不是整数
+    expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::placeholder')).toMatch(/font-size:\s*1em !important;/);
   });
 
   it('opens compact avatar tool manager near the edit button and supports header dragging', async () => {
@@ -6225,18 +3975,10 @@ describe('App', () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
 
     try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-      const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-      expect(editButton).not.toBeNull();
-      expect(editButton.querySelectorAll('img')).toHaveLength(1);
-      expect(editButton.querySelector('img')).toHaveAttribute(
-        'src',
-        '/static/assets/avatar-tools/ui/edit.png',
-      );
+      const editButton = enterArrange();
       Object.defineProperty(editButton, 'getBoundingClientRect', {
         configurable: true,
         value: () => ({
@@ -6260,12 +4002,11 @@ describe('App', () => {
         '--avatar-tool-manager-left': '286px',
         '--avatar-tool-manager-top': '12px',
       });
-      expect(dialog.querySelectorAll('.avatar-tool-manager-slot')).toHaveLength(3);
-      const hammerImage = dialog.querySelector('[data-avatar-tool-id="hammer"] .avatar-tool-manager-tool-image');
-      expect(hammerImage).toHaveStyle({
-        transform: 'scale(1.38) translate(-14%, 10%)',
-        transformOrigin: 'center center',
-      });
+      // 摆哪几个在条上直接整理：这里没有槽位、不列内置道具、没有「保存」，只剩改自己做的和新做一个
+      expect(dialog.querySelectorAll('.avatar-tool-manager-slot')).toHaveLength(0);
+      expect(dialog.querySelector('[data-avatar-tool-library-id]')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+      expect(dialog.querySelector('[data-avatar-tool-create]')).not.toBeNull();
 
       const header = dialog.querySelector('.avatar-tool-manager-header') as HTMLElement;
       expect(header).not.toBeNull();
@@ -6446,7 +4187,44 @@ describe('App', () => {
     },
   );
 
-  it('lets Compact equip and select rps while preserving the three-slot limit', async () => {
+  it('hangs up translate for people who left it on, and keeps it there after it is switched off', async () => {
+    const { rerender } = renderInputApp({ chatSurfaceMode: 'compact', translateEnabled: true });
+    await openCompactInputTools();
+    expect(shownToolIds()).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'lollipop', 'fist', 'translate']);
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" translateEnabled={false} />);
+    // 在手底下关掉的：那一颗不跟着没了，还能再打开
+    expect(shownToolIds()).toContain('translate');
+    // 没动过手就不写盘：以后默认换了，没摆过的人跟着换
+    expect(readToolbar()).toBeNull();
+  });
+
+  it('does not push translate back on people who arranged their own buttons without it', async () => {
+    seedToolbar(['screenshot', 'fist']);
+    renderInputApp({ chatSurfaceMode: 'compact', translateEnabled: true });
+    await openCompactInputTools();
+    expect(shownToolIds()).toEqual(['screenshot', 'fist']);
+  });
+
+  it('switches a tool off when it is taken off the bar while on', async () => {
+    seedToolbar(['screenshot', 'translate', 'galgame', 'fist']);
+    const onTranslateToggle = vi.fn();
+    const onGalgameModeToggle = vi.fn();
+    const { container } = renderInputApp({
+      chatSurfaceMode: 'compact', translateEnabled: true, galgameModeEnabled: false, onTranslateToggle, onGalgameModeToggle,
+    });
+    await openCompactInputTools();
+    enterArrange();
+    const translate = container.querySelector('.compact-input-tool-drawer [data-compact-tool-id="translate"]') as HTMLButtonElement;
+    fireEvent.keyDown(translate, { key: 'Delete' });
+    expect(onTranslateToggle).toHaveBeenCalledTimes(1);
+    const galgame = container.querySelector('.compact-input-tool-drawer [data-compact-tool-id="galgame"]') as HTMLButtonElement;
+    fireEvent.keyDown(galgame, { key: 'Delete' });
+    // 本来就关着的不去碰
+    expect(onGalgameModeToggle).not.toHaveBeenCalled();
+    expect(readToolbar()).toEqual(['screenshot', 'fist']);
+  });
+
+  it('lets Compact put up rps from the tray and pick it up', async () => {
     const onAvatarToolStateChange = vi.fn();
     const { container } = render(
       <App
@@ -6457,32 +4235,21 @@ describe('App', () => {
     );
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    fireEvent.click(container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement);
+    expect(shownToolIds()).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'lollipop', 'fist']);
+    enterArrange();
+    fireEvent.click(screen.getByRole('button', { name: 'Put up 猜拳' }));
+    expect(shownToolIds()).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'lollipop', 'fist', 'rps']);
+    expect(readToolbar()).toEqual(['screenshot', 'import', 'jukebox', 'galgame', 'lollipop', 'fist', 'rps']);
 
-    const dialog = screen.getByRole('dialog', { name: 'Manage tools' });
-    expect(dialog.querySelector('[data-avatar-tool-library-id="rps"]')).not.toBeNull();
-    fireEvent.click(dialog.querySelector('.avatar-tool-manager-remove') as HTMLButtonElement);
-    fireEvent.click(dialog.querySelector('[data-avatar-tool-library-id="rps"]') as HTMLButtonElement);
-    fireEvent.click(dialog.querySelector('.avatar-tool-manager-action.primary') as HTMLButtonElement);
-
-    const quickbarButtons = container.querySelectorAll('.avatar-tool-quickbar-button');
-    expect(quickbarButtons).toHaveLength(3);
-    const rpsButton = container.querySelector('[data-avatar-tool-id="rps"]') as HTMLButtonElement;
-    expect(rpsButton).not.toBeNull();
+    // 整理时点一下是拿掉，不会拿起来；退出整理以后才是拿起来
+    expect(onAvatarToolStateChange).not.toHaveBeenCalledWith(expect.objectContaining({ active: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     fireEvent.click(container.querySelector('[data-avatar-tool-id="rps"]') as HTMLButtonElement);
     await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
       active: true,
       toolId: 'rps',
     })));
-    expect(JSON.parse(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY) || '[]')).toContain('rps');
-
-    await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
-      active: false,
-      toolId: null,
-    })));
+    expect(container.querySelector('[data-avatar-tool-id="rps"]')).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('keeps a temporarily unavailable local slot when the user saves without touching it', async () => {
@@ -6529,10 +4296,10 @@ describe('App', () => {
     }
   });
 
-  it('never rewrites Compact local slots from the best-effort catalog list', async () => {
+  it('never rewrites the hanging buttons from the best-effort catalog list', async () => {
     const localToolId = 'local-12345678-1234-4123-8123-123456789abc';
     const stored = JSON.stringify([localToolId, 'fist']);
-    window.localStorage.setItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY, stored);
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, stored);
     let listCount = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).endsWith(`/api/avatar-tools/${localToolId}`)) {
@@ -6568,7 +4335,7 @@ describe('App', () => {
     try {
       const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
       await waitFor(() => expect(listCount).toBe(1));
-      expect(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY)).toBe(stored);
+      expect(window.localStorage.getItem(COMPACT_TOOLBAR_STORAGE_KEY)).toBe(stored);
 
       act(() => window.dispatchEvent(new Event('focus')));
       await waitFor(() => expect(listCount).toBe(2));
@@ -6576,26 +4343,25 @@ describe('App', () => {
         String(input).endsWith(`/api/avatar-tools/${localToolId}`)
       ))).toBe(true));
 
-      // 加载成功后内存里不再渲染这个槽位……
+      // 加载成功后不再画这一颗……
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
       await waitFor(() => expect(
         container.querySelector(`[data-avatar-tool-id="${localToolId}"]`),
       ).toBeNull());
-      // ……对照：内置道具照常渲染，否则上面那条只是「快捷栏根本没画」的假绿。
+      // ……对照：内置道具照常渲染，否则上面那条只是「那一串根本没画」的假绿。
       expect(Array.from(container.querySelectorAll<HTMLElement>('[data-avatar-tool-id]'))
         .map(button => button.dataset.avatarToolId)).toEqual(['fist']);
 
       // localStorage 不回写：list_items 会跳过校验失败的道具，「不在列表里」
       // ≠「道具不存在」。详情明确是 record_invalid 而非 tool_not_found，不能
-      // 永久抹掉用户的槽位。
-      expect(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY)).toBe(stored);
+      // 永久抹掉用户摆上去的。
+      expect(window.localStorage.getItem(COMPACT_TOOLBAR_STORAGE_KEY)).toBe(stored);
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('clears a restored Compact slot only after detail proves the tool was deleted', async () => {
+  it('forgets a hanging local tool only after detail proves the tool was deleted', async () => {
     const localToolId = 'local-12345678-1234-4123-8123-123456789abc';
     const stored = JSON.stringify([localToolId, 'fist']);
     const limits = {
@@ -6626,15 +4392,16 @@ describe('App', () => {
         headers: { 'Content-Type': 'application/json' },
       });
     });
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, stored);
+    // 没摆过之前它是从以前的快捷道具来的：那边也摘掉，免得每次打开都去核对一遍
     window.localStorage.setItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY, stored);
     vi.stubGlobal('fetch', fetchMock);
 
     try {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
-      await waitFor(() => expect(
-        JSON.parse(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY) || '[]'),
-      ).toEqual(['fist']));
+      await waitFor(() => expect(readToolbar()).toEqual(['fist']));
+      expect(JSON.parse(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY) || '[]')).toEqual(['fist']);
       expect(fetchMock.mock.calls.some(([input]) => (
         String(input).endsWith(`/api/avatar-tools/${localToolId}`)
       ))).toBe(true);
@@ -6643,7 +4410,7 @@ describe('App', () => {
     }
   });
 
-  it('deletes an equipped local tool from Compact and clears its saved slot', async () => {
+  it('deletes a hanging local tool from Compact and takes it off the bar', async () => {
     const localToolId = 'local-12345678-1234-4123-8123-123456789abc';
     const localItem = {
       id: localToolId,
@@ -6712,7 +4479,7 @@ describe('App', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     try {
-      const { container } = render(
+      render(
         <App
           chatSurfaceMode="compact"
           compactChatState="input"
@@ -6721,32 +4488,33 @@ describe('App', () => {
       );
       await waitFor(() => expect(fetchMock).toHaveBeenCalled());
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Feather' }));
+      // 以前自己挑过快捷道具的人：他挑的那一个换掉默认的两个
+      const feather = await screen.findByRole('button', { name: 'Feather' });
+      expect(shownToolIds()).toEqual(['screenshot', 'import', 'jukebox', 'galgame', localToolId]);
+      // 自己做的道具没有线描图标，用它自己的图
+      expect(feather.querySelector('.compact-tool-photo img')).toHaveAttribute('src', expect.stringContaining(localItem.defaultUrl));
+      fireEvent.click(feather);
       await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
         active: true,
         toolId: localToolId,
       })));
 
-      // The avatar-tool button first exits the active interaction. Opening it
-      // again exposes the equipped-tool manager, matching the actual UI flow.
-      await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+      // 进整理就放下手上的道具
+      const manage = enterArrange();
       await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
         active: false,
         toolId: null,
       })));
-      await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement);
+      fireEvent.click(manage);
       await screen.findByRole('dialog', { name: 'Manage tools' });
       fireEvent.click(screen.getByRole('button', { name: 'Edit Feather' }));
       await screen.findByRole('dialog', { name: 'Edit custom tool' });
       fireEvent.click(screen.getByRole('button', { name: 'Delete tool' }));
 
       await screen.findByRole('dialog', { name: 'Manage tools' });
-      await waitFor(() => expect(document.querySelector(`[data-avatar-tool-library-id="${localToolId}"]`)).toBeNull());
+      await waitFor(() => expect(document.querySelector(`[data-avatar-tool-edit-id="${localToolId}"]`)).toBeNull());
       await waitFor(() => expect(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY)).toBe('[]'));
+      expect(shownToolIds()).toEqual(['screenshot', 'import', 'jukebox', 'galgame']);
       expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true);
       expect(confirm).toHaveBeenCalledTimes(1);
     } finally {
@@ -6779,13 +4547,10 @@ describe('App', () => {
     };
 
     try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-      const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-      expect(editButton).not.toBeNull();
+      const editButton = enterArrange();
       Object.defineProperty(editButton, 'getBoundingClientRect', {
         configurable: true,
         value: () => ({
@@ -6847,27 +4612,14 @@ describe('App', () => {
     }
   });
 
-  it('adds the React chat asset version to compact avatar tool images when provided by the host template', async () => {
+  it('adds the React chat asset version to avatar tool images when provided by the host template', async () => {
     window.__NEKO_REACT_CHAT_ASSET_VERSION__ = 'asset 1';
-    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const { container } = render(<App chatSurfaceMode="full" />);
 
-    await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-    const editImage = editButton?.querySelector('img');
-    const quickbarImage = container.querySelector('.avatar-tool-quickbar-image') as HTMLImageElement;
-    expect(editButton).not.toBeNull();
-    expect(editImage).toHaveAttribute(
-      'src',
-      '/static/assets/avatar-tools/ui/edit.png?v=asset%201',
-    );
-    expect(quickbarImage).toHaveAttribute(
-      'src',
-      '/static/assets/avatar-tools/lollipop/primary-icon.png?v=asset%201',
-    );
-
-    fireEvent.click(editButton);
+    fireEvent.click(screen.getByRole('button', { name: 'Emoji' }));
+    const quickImage = container.querySelector('#composer-tool-popover [data-avatar-tool-id="lollipop"] img') as HTMLImageElement;
+    expect(quickImage).toHaveAttribute('src', '/static/assets/avatar-tools/lollipop/primary-icon.png?v=asset%201');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit quick tools' }));
     const dialog = await screen.findByRole('dialog', { name: 'Manage tools' });
     const managerImage = dialog.querySelector('.avatar-tool-manager-tool-image') as HTMLImageElement;
     expect(managerImage).toHaveAttribute(
@@ -6878,13 +4630,10 @@ describe('App', () => {
 
   it('temporarily restores body pointer events while the avatar tool manager is open', async () => {
     document.body.style.pointerEvents = 'none';
-    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-    expect(editButton).not.toBeNull();
+    const editButton = enterArrange();
     fireEvent.click(editButton);
 
     expect(await screen.findByRole('dialog', { name: 'Manage tools' })).toBeInTheDocument();
@@ -6898,27 +4647,25 @@ describe('App', () => {
   });
 
   it('keeps avatar tool manager focus trapped and restores focus to the edit button on close', async () => {
-    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-    expect(editButton).not.toBeNull();
+    const editButton = enterArrange();
     act(() => editButton.focus());
     expect(editButton).toHaveFocus();
     fireEvent.click(editButton);
 
     const dialog = await screen.findByRole('dialog', { name: 'Manage tools' });
     const closeButton = screen.getByRole('button', { name: 'Close' });
-    const saveButton = screen.getByRole('button', { name: 'Save changes' });
+    // 这里的道具列表读不到（fetch 没有桩），「新做一个」点不了，能走到的只有关闭：焦点留在弹窗里，不跑到条上去
+    expect(dialog.querySelector('[data-avatar-tool-create]')).toBeDisabled();
 
     await waitFor(() => {
       expect(closeButton).toHaveFocus();
     });
 
     fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
-    expect(saveButton).toHaveFocus();
+    expect(closeButton).toHaveFocus();
 
     fireEvent.keyDown(dialog, { key: 'Tab' });
     expect(closeButton).toHaveFocus();
@@ -6932,13 +4679,10 @@ describe('App', () => {
   });
 
   it('clears avatar tool manager state when compact surface closes', async () => {
-    const { container, rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-    expect(editButton).not.toBeNull();
+    const editButton = enterArrange();
     fireEvent.click(editButton);
     expect(await screen.findByRole('dialog', { name: 'Manage tools' })).toBeInTheDocument();
 
@@ -6951,84 +4695,192 @@ describe('App', () => {
     expect(screen.queryByRole('dialog', { name: 'Manage tools' })).toBeNull();
   });
 
-  it('keeps compact avatar tool choices open after the pointer leaves the tool toggle', async () => {
-    vi.useFakeTimers();
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+  it('keeps the hanging buttons out after the pointer leaves the toggle and through presses elsewhere on the bar', async () => {
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
+    expect(actionButton).not.toBeNull();
+    await openCompactInputTools();
 
-      const fan = container.querySelector('.compact-input-tool-fan');
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(container.querySelector('#composer-avatar-tool-quickbar')).not.toBeNull();
+    const drawer = container.querySelector('.compact-input-tool-drawer');
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(shownToolIds()).toContain('lollipop');
 
-      fireEvent.pointerLeave(actionButton, { clientX: 96, clientY: 96, pointerType: 'mouse' });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(180);
-      });
+    fireEvent.pointerLeave(actionButton, { clientX: 96, clientY: 96, pointerType: 'mouse' });
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
 
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(container.querySelector('#composer-avatar-tool-quickbar')).not.toBeNull();
-
-      fireEvent.pointerDown(screen.getByPlaceholderText('Type a message...'), {
-        pointerId: 13,
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-    } finally {
-      vi.useRealTimers();
-    }
+    // 这一串是聊天条的一部分：在条里别处按下不收
+    fireEvent.pointerDown(screen.getByPlaceholderText('Type a message...'), {
+      pointerId: 13,
+      button: 0,
+      buttons: 1,
+      pointerType: 'mouse',
+    });
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
   });
 
-  it('opens compact fan when an external avatar tool menu request arrives during tutorial lock', async () => {
-    const { container, rerender } = render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        composerDisabled
-      />,
+  it('hangs up what the daily guide points at, even while the tutorial locks the input, and never saves it', async () => {
+    // 用户把引导要指的几个都拿掉了
+    seedToolbar(['translate', 'export', 'rps']);
+    const daily = (props: Partial<Parameters<typeof App>[0]>) => (
+      <App chatSurfaceMode="compact" compactChatState="input" composerDisabled {...props} />
     );
+    const { container, rerender } = render(daily({}));
+    const drawer = container.querySelector('.compact-input-tool-drawer') as HTMLElement;
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
-    expect(container.querySelector('.compact-input-tool-fan')).toHaveAttribute(
-      'data-compact-input-tool-fan-open',
-      'false',
-    );
-    expect(container.querySelector('#composer-tool-popover-compact')).toBeNull();
+    rerender(daily({
+      compactToolDrawerOpenRequest: { id: 'fan-open-1', open: true, reason: 'avatar-floating-guide-open-tool-fan' },
+    }));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(shownToolIds()).toEqual(['translate', 'export', 'rps', 'galgame', 'lollipop', 'fist', 'hammer']);
+    // 引导按这几个名字找
+    for (const id of ['lollipop', 'fist', 'hammer']) {
+      expect(drawer.querySelector(`.compact-input-tool-item-avatar[data-avatar-tool-id="${id}"]`)).not.toBeNull();
+    }
+    expect(drawer.querySelector('.compact-input-tool-item-galgame')).not.toBeNull();
 
+    // 「打开道具」「收起道具」：这一串一直开着，引导从道具接着讲到灵感
+    rerender(daily({
+      avatarToolMenuOpenRequest: { id: 'props-open-1', open: true, reason: 'avatar-floating-guide-open-avatar-tool-menu' },
+    }));
+    rerender(daily({
+      avatarToolMenuOpenRequest: { id: 'props-close-1', open: false, reason: 'avatar-floating-guide-close-avatar-tool-menu' },
+    }));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(shownToolIds()).toContain('galgame');
+    // 引导期间不给整理
+    expect(screen.getByRole('button', { name: 'Arrange' })).toBeDisabled();
+
+    // 引导收起来：用户存的那一串没动过，再打开就是他自己的
+    rerender(daily({
+      composerDisabled: false,
+      compactToolFanOpenRequest: { id: 'fan-close-1', open: false, reason: 'avatar-floating-guide-close-tool-fan' },
+    }));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    expect(readToolbar()).toEqual(['translate', 'export', 'rps']);
+    // 不用等收起的动画播完
+    expect(container.querySelector('.compact-tool-hang')).toHaveAttribute('data-hang-phase', 'closing');
+    expect(shownToolIds()).toContain('galgame');
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(shownToolIds()).toEqual(['translate', 'export', 'rps']);
+    expect(screen.getByRole('button', { name: 'Arrange' })).toBeEnabled();
+  });
+
+  it('stops arranging when a guide opens the props, so nothing the guide put up can be saved', () => {
+    seedToolbar(['translate', 'export', 'rps']);
+    const { container, rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    enterArrange();
+    const shell = container.querySelector('.compact-chat-surface-shell')!;
+    expect(shell).toHaveAttribute('data-compact-tool-editing', 'true');
     rerender(
       <App
         chatSurfaceMode="compact"
         compactChatState="input"
-        composerDisabled
-        avatarToolMenuOpenRequest={{
-          id: 'avatar-tools-open-1',
-          open: true,
-          reason: 'avatar-floating-guide-open-avatar-tool-menu',
-        }}
+        avatarToolMenuOpenRequest={{ id: 'props-open-2', open: true, reason: 'avatar-floating-guide-open-avatar-tool-menu' }}
       />,
     );
+    expect(shownToolIds()).toContain('hammer');
+    expect(shell).not.toHaveAttribute('data-compact-tool-editing');
+    fireEvent.keyDown(getCompactToolDrawer()!.querySelector('[data-compact-tool-id="translate"]')!, { key: 'Delete' });
+    expect(readToolbar()).toEqual(['translate', 'export', 'rps']);
+  });
 
+  it('takes the hidden text box out of the tab order while arranging', () => {
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = container.querySelector('.composer-input')!;
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(input).not.toHaveAttribute('inert');
+    enterArrange();
+    expect(input).toHaveAttribute('inert');
+    expect(container.querySelector('.compact-chat-speech')).toHaveAttribute('inert');
+    // 「完成」和附件那一层照常能用
+    const done = screen.getByRole('button', { name: 'Done' });
+    expect(done.closest('[inert]')).toBeNull();
+    expect(container.querySelector('.compact-chat-surface-clip')).not.toHaveAttribute('inert');
+    fireEvent.click(done);
+    expect(input).not.toHaveAttribute('inert');
+    expect(container.querySelector('.compact-chat-speech')).not.toHaveAttribute('inert');
+  });
+
+  it('keeps a plugin pinned during this session on the toolbar when the character changes', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/agent/user_plugin/toolbar_plugins')) {
+        return new Response(JSON.stringify({
+          success: true,
+          nekopower_enabled: true,
+          plugins: [{
+            id: 'lifekit',
+            name: 'LifeKit',
+            description: 'Daily utilities',
+            short_description: 'Utilities',
+            status: 'running',
+            has_panel: true,
+            in_development: false,
+            toolbar: null,
+            quick_actions: [],
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const app = (assistantName: string) => (
+      <App chatSurfaceMode="compact" compactChatState="input" assistantName={assistantName} />
+    );
+
+    const { rerender } = render(app('Alpha'));
+    await openCompactInputTools();
+    enterArrange();
+    await waitFor(() => expect(document.body.querySelector('[data-tray-id="plugin:lifekit"]')).not.toBeNull());
+    fireEvent.click(document.body.querySelector('[data-tray-id="plugin:lifekit"]') as HTMLButtonElement);
+    expect(readToolbar()).toContain('plugin:lifekit');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide tools' }));
+    expect(getCompactToolDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+
+    rerender(app('Beta'));
     await waitFor(() => {
-      expect(container.querySelector('.compact-input-tool-fan')).toHaveAttribute(
-        'data-compact-input-tool-fan-open',
-        'true',
-      );
-      expect(
-        container.querySelectorAll('#composer-tool-popover-compact .composer-icon-button[data-avatar-tool-id]'),
-      ).toHaveLength(3);
+      expect(fetchMock.mock.calls.some(([input]) => (
+        String(input).includes('/toolbar_plugins') && String(input).includes('lanlan_name=Beta')
+      ))).toBe(true);
+      expect(shownToolIds()).toContain('plugin:lifekit');
     });
   });
 
-  it('opens compact input tools on hover-capable pointer enter', () => {
+  it('hangs up the one the click guide is teaching and gives the own buttons back when it ends', async () => {
+    seedToolbar(['rps']);
+    const guide = (reason: string, open = true) => (
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        compactToolDrawerOpenRequest={{ id: `fan-${reason}-${open}`, open, reason }}
+      />
+    );
+    const { container, rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    for (const tool of ['screenshot', 'avatar', 'translate', 'jukebox', 'import', 'export', 'galgame']) {
+      rerender(guide(`click-guide:${tool}`));
+      expect(container.querySelector(`.compact-input-tool-drawer .compact-input-tool-item-${tool}`)).not.toBeNull();
+    }
+    // 引导结束、它来之前这一串本来就开着：留着开，换回用户自己的
+    rerender(guide('click-guide-end'));
+    expect(container.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(shownToolIds()).toEqual(['rps']);
+    expect(readToolbar()).toEqual(['rps']);
+
+    // 引导讲到一半就收起来（跳过、关掉）：自己再点开，看到的是自己的那一串
+    rerender(guide('click-guide:translate'));
+    expect(shownToolIds()).toContain('translate');
+    rerender(guide('click-guide', false));
+    await waitFor(() => expect(shownToolIds()).toEqual([]));
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(shownToolIds()).toEqual(['rps']);
+  });
+
+  it('does not open the compact tool drawer on hover (click only)', () => {
     const originalMatchMedia = window.matchMedia;
     mockHoverCapableMatchMedia();
 
@@ -7036,170 +4888,18 @@ describe('App', () => {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
       const actionButton = screen.getByRole('button', { name: '更多工具' });
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
       fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
+      fireEvent.pointerMove(actionButton, { pointerType: 'mouse', clientX: 10, clientY: 10 });
+      fireEvent.mouseOver(actionButton);
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-    }
-  });
-
-  it('opens compact input tools on mouse hover even when fine-hover media query is false', () => {
-    const originalMatchMedia = window.matchMedia;
-    mockHoverCapableMatchMedia(false);
-
-    try {
-      render(<App chatSurfaceMode="compact" compactChatState="input" />);
-
-      const actionButton = document.body.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      expect(actionButton).not.toBeNull();
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-    }
-  });
-
-  it('opens compact input tools on hover when Electron reports an empty pointer type', () => {
-    render(<App chatSurfaceMode="compact" compactChatState="input" />);
-
-    const actionButton = document.body.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(actionButton).not.toBeNull();
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-
-    fireEvent.pointerEnter(actionButton, { pointerType: '' });
-
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-  });
-
-  it('keeps compact input tools interactive when desktop hover open requests repeat', async () => {
-    vi.useFakeTimers();
-    try {
-      const { rerender } = render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          compactToolFanOpenRequest={{
-            id: 'desktop-hover-open-1',
-            open: true,
-            reason: 'desktop-compact-tool-toggle-cursor-poll',
-          }}
-        />,
-      );
-
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-interactive', 'false');
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(230);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-interactive', 'true');
-
-      rerender(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          compactToolFanOpenRequest={{
-            id: 'desktop-hover-open-2',
-            open: true,
-            reason: 'desktop-compact-tool-toggle-hover-keepalive',
-          }}
-        />,
-      );
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-interactive', 'true');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('closes compact input tools when a click follows hover open', () => {
-    const originalMatchMedia = window.matchMedia;
-    mockHoverCapableMatchMedia();
-
-    try {
-      render(<App chatSurfaceMode="compact" compactChatState="input" />);
-
-      const actionButton = screen.getByRole('button', { name: '更多工具' });
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
       fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     } finally {
       window.matchMedia = originalMatchMedia;
-    }
-  });
-
-  it('allows hover reopen after a click close once the pointer moves outside the hover region', () => {
-    const originalMatchMedia = window.matchMedia;
-    mockHoverCapableMatchMedia();
-
-    try {
-      render(<App chatSurfaceMode="compact" compactChatState="input" />);
-
-      const actionButton = screen.getByRole('button', { name: '更多工具' });
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(actionButton, 'getBoundingClientRect').mockReturnValue({
-        left: 0,
-        top: 0,
-        right: 48,
-        bottom: 48,
-        width: 48,
-        height: 48,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      });
-
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-      fireEvent.click(actionButton);
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-
-      fireEvent.pointerMove(document.body, { clientX: 160, clientY: 160, pointerType: 'mouse' });
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-    }
-  });
-
-  it('closes compact input tools when a tap follows hover open', async () => {
-    vi.useFakeTimers();
-    const originalMatchMedia = window.matchMedia;
-    mockHoverCapableMatchMedia();
-
-    try {
-      render(<App chatSurfaceMode="compact" compactChatState="input" />);
-
-      const actionButton = screen.getByRole('button', { name: '更多工具' });
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-      // A quick tap (press + release) toggles the hover-opened fan shut.
-      fireEvent.pointerDown(actionButton, { pointerId: 8, button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerUp(actionButton, { pointerId: 8, button: 0, pointerType: 'mouse' });
-      fireEvent.click(actionButton);
-      fireEvent.pointerLeave(actionButton, { clientX: 96, clientY: 96, pointerType: 'mouse' });
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(220);
-      });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      vi.useRealTimers();
     }
   });
 
@@ -7207,213 +4907,66 @@ describe('App', () => {
     render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     const actionButton = screen.getByRole('button', { name: '更多工具' });
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
+    const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
     fireEvent.pointerDown(actionButton, { pointerId: 9, button: 0, buttons: 1, pointerType: 'mouse' });
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
     fireEvent.pointerUp(actionButton, { pointerId: 9, button: 0, pointerType: 'mouse' });
     fireEvent.click(actionButton);
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
   });
 
-  it('keeps compact tool actions disabled until the fan finishes opening', async () => {
-    vi.useFakeTimers();
-    const onComposerImportImage = vi.fn();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          onComposerImportImage={onComposerImportImage}
-        />,
-      );
-
-      const toggle = screen.getByRole('button', { name: '更多工具' });
-      fireEvent.pointerDown(toggle, { pointerId: 9, button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerUp(toggle, { pointerId: 9, button: 0, pointerType: 'mouse' });
-      fireEvent.click(toggle);
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const importButton = fan.querySelector('.compact-input-tool-item-import') as HTMLButtonElement;
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-interactive', 'false');
-      fireEvent.click(importButton, { clientX: 140, clientY: 140 });
-      expect(onComposerImportImage).not.toHaveBeenCalled();
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-interactive', 'true');
-      rotateCompactToolToCenter(importButton);
-      fireEvent.click(importButton, { clientX: 140, clientY: 140 });
-      expect(onComposerImportImage).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
+  it('lets the gaps between the hanging buttons be clicked through', () => {
+    // 首页宿主给上报区域里的所有元素写了 pointer-events: auto：外面那一层和里面的包装都要压回 none，只放开圆钮
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const offRule = css.match(/\n\.compact-tool-hang \.compact-tool-hangers,[^{]*\{([^}]*)\}/);
+    expect(offRule?.[0]).toContain('.compact-tool-hang .compact-tool-hangers *,');
+    expect(offRule?.[1]).toMatch(/pointer-events: none !important;/);
+    const onRule = css.match(/\n\.compact-tool-hang:is\(\[data-hang-phase="opening"\], \[data-hang-phase="open"\]\) \.compact-tool-hangers \.compact-tool-orb,[^{]*\{([^}]*)\}/);
+    expect(onRule?.[1]).toMatch(/pointer-events: auto !important;/);
+    // 正在收起的那一段不在放开的名单里：手快再点不会点到正在退场的按钮
+    expect(onRule?.[0]).not.toContain('closing');
   });
 
   it('does not open compact input tools from focus alone', () => {
     render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     const actionButton = screen.getByRole('button', { name: '更多工具' });
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    const drawer = getCompactToolDrawer() as HTMLDivElement;
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
     fireEvent.focus(actionButton);
 
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
   });
 
-  it('keeps compact input tools attached to the compact surface shell when layout changes', async () => {
-    const desktopWindow = window as typeof window & {
-      __nekoDesktopCompactLayout?: {
-        surface?: { left: number; top: number; width: number; height: number };
-        windowBounds?: { x: number; y: number; width: number; height: number };
-      } | null;
-    };
-    const originalDesktopLayout = desktopWindow.__nekoDesktopCompactLayout;
-    try {
-      desktopWindow.__nekoDesktopCompactLayout = {
-        surface: { left: 24, top: 320, width: 420, height: 56 },
-        windowBounds: { x: 10, y: 10, width: 460, height: 90 },
-      };
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const actionButton = screen.getByRole('button', { name: '更多工具' });
-
-      fireEvent.click(actionButton);
-      const shell = container.querySelector('.compact-chat-surface-shell');
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      await waitFor(() => {
-        expect(fan.parentElement).toBe(shell);
-        expect(fan.style.left).toBe('');
-        expect(fan.style.top).toBe('');
-      });
-
-      desktopWindow.__nekoDesktopCompactLayout = {
-        surface: { left: 4, top: 280, width: 420, height: 56 },
-        windowBounds: { x: 30, y: 50, width: 520, height: 220 },
-      };
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change', {
-          detail: desktopWindow.__nekoDesktopCompactLayout,
-        }));
-      });
-      act(() => {
-        window.dispatchEvent(new Event('resize'));
-      });
-
-      desktopWindow.__nekoDesktopCompactLayout = {
-        surface: { left: 42, top: 330, width: 420, height: 56 },
-        windowBounds: { x: 30, y: 50, width: 520, height: 220 },
-      };
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change', {
-          detail: desktopWindow.__nekoDesktopCompactLayout,
-        }));
-      });
-      await waitFor(() => {
-        expect(fan.parentElement).toBe(shell);
-        expect(fan.style.left).toBe('');
-        expect(fan.style.top).toBe('');
-      });
-    } finally {
-      desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
-    }
-  });
-
-  it('keeps compact tool buttons clickable and leaves the fan open after actions', async () => {
-    vi.useFakeTimers();
+  it('closes the drawer after a one-shot tool and keeps it open after a toggle tool', async () => {
     const onComposerImportImage = vi.fn();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          onComposerImportImage={onComposerImportImage}
-        />,
-      );
+    const onTranslateToggle = vi.fn();
+    seedToolbar(['translate', 'import']);
+    render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        onComposerImportImage={onComposerImportImage}
+        onTranslateToggle={onTranslateToggle}
+      />,
+    );
 
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const actionButton = screen.getByRole('button', { name: '更多工具' });
-      vi.spyOn(actionButton, 'getBoundingClientRect').mockReturnValue({
-        left: 0,
-        top: 0,
-        right: 48,
-        bottom: 48,
-        width: 48,
-        height: 48,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      });
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 0,
-        top: 0,
-        right: 232,
-        bottom: 232,
-        width: 232,
-        height: 232,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      const importButton = fan.querySelector('.compact-input-tool-item-import') as HTMLButtonElement;
-      rotateCompactToolToCenter(importButton);
+    await openCompactInputTools();
+    const drawer = getCompactToolDrawer() as HTMLDivElement;
+    fireEvent.click(document.body.querySelector('.compact-input-tool-item-translate') as HTMLButtonElement);
+    expect(onTranslateToggle).toHaveBeenCalledTimes(1);
+    // 开关型的点了不收
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
 
-      fireEvent.pointerDown(importButton, { pointerId: 3, clientX: 55, button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerUp(importButton, { pointerId: 3, clientX: 55, buttons: 0, pointerType: 'mouse' });
-      fireEvent.click(importButton, { clientX: 140, clientY: 140 });
-
-      expect(onComposerImportImage).toHaveBeenCalledTimes(1);
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    } finally {
-      vi.useRealTimers();
-    }
+    fireEvent.click(document.body.querySelector('.compact-input-tool-item-import') as HTMLButtonElement);
+    expect(onComposerImportImage).toHaveBeenCalledTimes(1);
+    // 一次性的工具点完收回
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
   });
 
-  it('keeps compact tool button clicks after sub-detent pointer jitter', async () => {
-    vi.useFakeTimers();
-    const onGalgameModeToggle = vi.fn();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          onGalgameModeToggle={onGalgameModeToggle}
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      try {
-        const galgameButton = fan.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement;
-        expect(galgameButton).toHaveAttribute('data-compact-tool-wheel-slot', '-1');
-        expect(galgameButton).not.toBeDisabled();
-
-        fireEvent.pointerDown(galgameButton, { pointerId: 45, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-        fireEvent.pointerMove(galgameButton, { pointerId: 45, ...compactToolWheelPoint(5 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-        fireEvent.pointerUp(galgameButton, { pointerId: 45, ...compactToolWheelPoint(5 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-        fireEvent.click(galgameButton, { clientX: 140, clientY: 140 });
-
-        expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-        expect(onGalgameModeToggle).toHaveBeenCalledTimes(1);
-      } finally {
-        fanRectSpy.mockRestore();
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps every visible compact tool button keyboard and pointer actionable', async () => {
-    vi.useFakeTimers();
+  it('keeps every compact drawer tool keyboard and pointer actionable', async () => {
     const onExportConversationClick = vi.fn();
     const onGalgameModeToggle = vi.fn();
     const message = parseChatMessage({
@@ -7425,614 +4978,41 @@ describe('App', () => {
       blocks: [{ type: 'text', text: 'Edge tools should be reachable.' }],
       status: 'sent',
     });
-    try {
-      const { container } = render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          messages={[message]}
-          onExportConversationClick={onExportConversationClick}
-          onGalgameModeToggle={onGalgameModeToggle}
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      const exportButton = fan.querySelector('.compact-input-tool-item-export') as HTMLButtonElement;
-      const galgameButton = fan.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement;
-
-      expect(exportButton).toHaveAttribute('data-compact-tool-wheel-slot', '-2');
-      expect(exportButton).toHaveAttribute('tabindex', '0');
-      expect(exportButton).toHaveAttribute('aria-hidden', 'false');
-      expect(exportButton).not.toBeDisabled();
-      expect(galgameButton).toHaveAttribute('data-compact-tool-wheel-slot', '-1');
-      expect(galgameButton).toHaveAttribute('tabindex', '0');
-      expect(galgameButton).toHaveAttribute('aria-hidden', 'false');
-      expect(galgameButton).not.toBeDisabled();
-
-      fireEvent.click(galgameButton, { clientX: 140, clientY: 140 });
-      expect(onGalgameModeToggle).toHaveBeenCalledTimes(1);
-
-      expect(container.querySelector('.compact-export-history-controls')).toBeNull();
-      fireEvent.click(exportButton, { clientX: 140, clientY: 140 });
-      expect(exportButton).toHaveAttribute('aria-pressed', 'true');
-      expect(container.querySelector('.compact-export-history-controls')).not.toBeNull();
-      expect(onExportConversationClick).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('rotates compact input tools by pointer dragging while keeping all visible buttons active', () => {
-    render(
+    seedToolbar(['screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'lollipop']);
+    const { container } = render(
       <App
         chatSurfaceMode="compact"
         compactChatState="input"
+        messages={[message]}
+        onExportConversationClick={onExportConversationClick}
+        onGalgameModeToggle={onGalgameModeToggle}
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    const firstCenter = fan.querySelector('[data-compact-tool-wheel-slot="0"]');
-    expect(firstCenter).toHaveClass('compact-input-tool-item-screenshot');
-
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 1, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 1, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerUp(fan, { pointerId: 1, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-
-      const nextCenter = fan.querySelector('[data-compact-tool-wheel-slot="0"]');
-      expect(nextCenter).toHaveClass('compact-input-tool-item-avatar');
-      expect(fan.querySelectorAll('[tabindex="0"]')).toHaveLength(5);
-      expect(fan.querySelectorAll('[data-compact-tool-wheel-slot="-2"][tabindex="0"]')).toHaveLength(1);
-      expect(fan.querySelectorAll('[data-compact-tool-wheel-slot="2"][tabindex="0"]')).toHaveLength(1);
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('shows continuous compact tool wheel drag offset below the detent threshold and snaps back on release', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-    expect(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle')).toBe('0deg');
-    expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('45deg');
-
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 41, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 41, ...compactToolWheelPoint(15 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-drag-active', 'true');
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-      expect(Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'))).toBeCloseTo(15, 1);
-      expect(Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle'))).toBeCloseTo(60, 1);
-
-      fireEvent.pointerUp(fan, { pointerId: 41, ...compactToolWheelPoint(15 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-drag-active', 'false');
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle')).toBe('0deg');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('45deg');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('keeps residual compact tool wheel drag offset after crossing one detent', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 42, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 42, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      expect(Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'))).toBeGreaterThan(8);
-      expect(Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'))).toBeLessThan(10);
-
-      fireEvent.pointerUp(fan, { pointerId: 42, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('does not carry linear drag remainder into angular compact tool wheel dragging', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-
-    try {
-      fireEvent.pointerDown(fan, {
-        pointerId: 44,
-        clientX: 116,
-        clientY: 116,
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerMove(fan, {
-        pointerId: 44,
-        clientX: 116,
-        clientY: 149,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-      fireEvent.pointerMove(fan, {
-        pointerId: 44,
-        ...compactToolWheelPoint(100 * (Math.PI / 180)),
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      const residualDragAngle = Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'));
-      expect(residualDragAngle).toBeGreaterThan(1);
-      expect(residualDragAngle).toBeLessThan(12);
-
-      fireEvent.pointerUp(fan, {
-        pointerId: 44,
-        ...compactToolWheelPoint(100 * (Math.PI / 180)),
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('adds detent resistance before compact tool wheel drag breaks through', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 43, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 43, ...compactToolWheelPoint(34 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-      const resistedAngle = Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'));
-      expect(resistedAngle).toBeGreaterThan(25);
-      expect(resistedAngle).toBeLessThan(30);
-
-      fireEvent.pointerMove(fan, { pointerId: 43, ...compactToolWheelPoint(37 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      const residualAngle = Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'));
-      expect(residualAngle).toBeGreaterThan(5);
-      expect(residualAngle).toBeLessThan(8);
-
-      fireEvent.pointerUp(fan, { pointerId: 43, ...compactToolWheelPoint(37 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('rotates compact input tools when dragging from a tool button without firing that button', () => {
-    const onComposerImportImage = vi.fn();
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        onComposerImportImage={onComposerImportImage}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    const importButton = fan.querySelector('.compact-input-tool-item-import') as HTMLButtonElement;
-    expect(importButton).toHaveAttribute('data-compact-tool-wheel-slot', 'hidden-backward');
-
-    try {
-      fireEvent.pointerDown(importButton, { pointerId: 4, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(importButton, { pointerId: 4, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerUp(importButton, { pointerId: 4, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-      fireEvent.click(importButton, { clientX: 140, clientY: 140 });
-
-      expect(onComposerImportImage).not.toHaveBeenCalled();
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('anchors compact avatar quickbar above the compact wheel toggle', async () => {
-    vi.useFakeTimers();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const avatarTool = fan.querySelector('.compact-input-tool-item-avatar') as HTMLDivElement;
-      const emojiButton = avatarTool.querySelector('.composer-emoji-btn') as HTMLButtonElement;
-      fireEvent.click(emojiButton);
-
-      expect(avatarTool.querySelector('#composer-avatar-tool-quickbar')).toBeNull();
-      expect(fan.querySelector(':scope > #composer-avatar-tool-quickbar')).not.toBeNull();
-      expect(avatarTool).toHaveAttribute('data-compact-tool-active', 'true');
-      expect(emojiButton).toHaveClass('is-active');
-
-      const lollipopButton = fan.querySelector<HTMLButtonElement>('#composer-avatar-tool-quickbar [data-avatar-tool-id="lollipop"]');
-      expect(lollipopButton).not.toBeNull();
-      fireEvent.click(lollipopButton!);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-      expect(fan.querySelector('#composer-tool-popover-compact')).toBeNull();
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(avatarTool).toHaveAttribute('data-compact-tool-active', 'true');
-      expect(avatarTool.querySelector('.composer-emoji-btn')).toHaveClass('is-active');
-      expect(fan.querySelector('#composer-avatar-tool-quickbar')).toBeNull();
-
-      fireEvent.click(emojiButton);
-
-      expect(queryAvatarToolVisualOverlay()).toBeNull();
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps compact input tools open while an active wheel drag leaves the fan range', async () => {
-    vi.useFakeTimers();
-    let restoreFanRect = () => {};
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      const actionButton = screen.getByRole('button', { name: '更多工具' });
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      restoreFanRect = () => fanRectSpy.mockRestore();
-
-      fireEvent.pointerDown(fan, {
-        pointerId: 18,
-        ...compactToolWheelPoint(45 * (Math.PI / 180)),
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerLeave(fan, {
-        pointerId: 18,
-        clientX: 520,
-        clientY: 980,
-        pointerType: 'mouse',
-      });
-      fireEvent.lostPointerCapture(fan, {
-        pointerId: 18,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerMove(window, {
-        pointerId: 18,
-        clientX: 116,
-        clientY: 980,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      fireEvent.blur(window);
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko:desktop-compact-pointer-outside'));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-
-      fireEvent.pointerUp(window, {
-        pointerId: 18,
-        clientX: 520,
-        clientY: 980,
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko:desktop-compact-pointer-outside'));
-      });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(700);
-      });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-    } finally {
-      restoreFanRect();
-      vi.useRealTimers();
-    }
-  });
-
-  it('opens compact input tools from the larger toggle hover ring', () => {
-    let restoreToggleRect = () => {};
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      const actionButton = screen.getByRole('button', { name: '更多工具' });
-      const toggleRectSpy = vi.spyOn(actionButton, 'getBoundingClientRect').mockReturnValue({
-        left: 100,
-        top: 100,
-        right: 142,
-        bottom: 142,
-        width: 42,
-        height: 42,
-        x: 100,
-        y: 100,
-        toJSON: () => ({}),
-      } as DOMRect);
-      restoreToggleRect = () => toggleRectSpy.mockRestore();
-
-      fireEvent.pointerMove(window, {
-        clientX: 87,
-        clientY: 121,
-        pointerType: 'mouse',
-      });
-
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    } finally {
-      restoreToggleRect();
-    }
-  });
-
-  it('keeps compact input tools open inside the full circular hover range', async () => {
-    vi.useFakeTimers();
-    let restoreFanRect = () => {};
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      const actionButton = screen.getByRole('button', { name: '更多工具' });
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 0,
-        top: 0,
-        right: 232,
-        bottom: 232,
-        width: 232,
-        height: 232,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      } as DOMRect);
-      restoreFanRect = () => fanRectSpy.mockRestore();
-
-      fireEvent.pointerLeave(fan, {
-        clientX: 116,
-        clientY: 8,
-        pointerType: 'mouse',
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-
-      fireEvent.pointerLeave(fan, {
-        clientX: 116,
-        clientY: -20,
-        pointerType: 'mouse',
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(180);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-    } finally {
-      restoreFanRect();
-      vi.useRealTimers();
-    }
-  });
-
-  it('rotates compact input tools with wheel and vertical drag gestures', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    fireEvent.wheel(fan, { deltaY: 80 });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-    expect(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle')).toBe('0deg');
-
-    fireEvent.wheel(fan, { deltaY: -80 });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    fireEvent.wheel(fan, { deltaY: 1 });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-    fireEvent.wheel(fan, { deltaY: -1 });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 7, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 7, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-      fireEvent.pointerMove(fan, { pointerId: 7, ...compactToolWheelPoint(-10 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-      fireEvent.pointerUp(fan, { pointerId: 7, ...compactToolWheelPoint(-10 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('keeps compact tool wheel rotation visually consistent in viewport-fit layout', () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 100, y: 720, width: 430, height: 56 },
-      workArea: { x: 0, y: 0, width: 1000, height: 800 },
-    }, { width: 430, height: 56 });
-
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      const actionButton = document.body.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      fireEvent.click(actionButton);
-
-      try {
-        expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-        expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-        fireEvent.wheel(fan, { deltaY: 80 });
-
-        expect(fan.querySelector('.compact-input-tool-item-screenshot')).toHaveAttribute('data-compact-tool-wheel-slot', '1');
-        expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-galgame');
-      } finally {
-        fanRectSpy.mockRestore();
-      }
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('uses visual charge direction in viewport-fit compact tool wheel layout', () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 100, y: 720, width: 430, height: 56 },
-      workArea: { x: 0, y: 0, width: 1000, height: 800 },
-    }, { width: 430, height: 56 });
-
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      const actionButton = document.body.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      fireEvent.click(actionButton);
-
-      try {
-        expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-        fireEvent.pointerDown(fan, {
-          pointerId: 86,
-          ...compactToolWheelPoint(0),
-          button: 0,
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        for (let index = 1; index <= 28; index += 1) {
-          fireEvent.pointerMove(fan, {
-            pointerId: 86,
-            ...compactToolWheelPoint(index * 0.7),
-            buttons: 1,
-            pointerType: 'mouse',
-          });
-        }
-
-        expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-        expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-direction', 'forward');
-        fireEvent.pointerUp(fan, {
-          pointerId: 86,
-          ...compactToolWheelPoint(28 * 0.7),
-          buttons: 0,
-          pointerType: 'mouse',
-        });
-      } finally {
-        fanRectSpy.mockRestore();
-      }
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('keeps viewport-fit hidden compact tool wheel slots on the reversed arc', () => {
-    expect(compactChatStyles).toMatch(
-      /\[data-compact-tool-wheel-layout="viewport-fit"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="hidden-backward"\][\s\S]*?\{\s*transform:[^}]*-230deg/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /\[data-compact-tool-wheel-layout="viewport-fit"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="hidden-forward"\][\s\S]*?\{\s*transform:[^}]*-50deg/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /\[data-compact-tool-wheel-layout="viewport-fit"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="hidden"[\s\S]*?transition: none;/s,
-    );
+    await openCompactInputTools();
+    const drawer = getCompactToolDrawer() as HTMLDivElement;
+    // 摆着的一直全部露着，先后就是用户摆的先后，Tab 顺着走
+    const cells = Array.from(drawer.querySelectorAll<HTMLButtonElement>('.compact-input-tool-cell'));
+    expect(cells.map(cell => cell.getAttribute('data-compact-tool-id'))).toEqual([
+      'screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'lollipop',
+    ]);
+    cells.forEach((cell) => {
+      expect(cell).toHaveAttribute('tabindex', '0');
+      expect(cell).not.toBeDisabled();
+      expect(cell).not.toHaveAttribute('data-compact-tool-wheel-slot');
+      expect(cell).toHaveAttribute('data-compact-hit-region', 'true');
+    });
+    const exportButton = drawer.querySelector('.compact-input-tool-item-export') as HTMLButtonElement;
+    const galgameButton = drawer.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement;
+
+    fireEvent.click(galgameButton);
+    expect(onGalgameModeToggle).toHaveBeenCalledTimes(1);
+
+    expect(container.querySelector('.compact-export-history-controls')).toBeNull();
+    fireEvent.click(exportButton);
+    expect(exportButton).toHaveAttribute('aria-pressed', 'true');
+    expect(container.querySelector('.compact-export-history-controls')).not.toBeNull();
+    expect(onExportConversationClick).not.toHaveBeenCalled();
   });
 
   it('uses the bundled Yozai font for conversation content while controls keep the UI font', () => {
@@ -8042,7 +5022,11 @@ describe('App', () => {
     expect(compactChatStyles).toContain('--neko-ui-font: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;');
     expect(compactChatStyles).toContain('--neko-chat-content-font: "Neko Chat Hand", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;');
     expect(compactChatStyles).toMatch(
-      /\.message-block-text,\s*\.message-block-markdown,\s*\.composer-input,\s*\.compact-chat-capsule-text\s*\{[\s\S]*?font-family:\s*var\(--nts-font-family, var\(--neko-chat-content-font\)\);/,
+      /\.message-block-text,\s*\.message-block-markdown,\s*\.composer-input\s*\{[\s\S]*?font-family:\s*var\(--nts-font-family, var\(--neko-chat-content-font\)\);/,
+    );
+    // 聊天条中间那一行（她的话）也用聊天内容字体（跟用户设置走），不改成界面字体
+    expect(compactChatStyles).toMatch(
+      /\.compact-chat-speech\s*\{[^}]*?font-family:\s*var\(--nts-font-family, var\(--neko-chat-content-font\)\);/,
     );
     expect(compactChatStyles).toMatch(
       /\.composer-choice-layer,\s*\.composer-visit-layer,\s*\.avatar-tool-manager-dialog\s*\{[\s\S]*?font-family:\s*var\(--neko-ui-font\);/,
@@ -8056,57 +5040,83 @@ describe('App', () => {
     );
   });
 
-  it('gives the compact surface the full chat liquid-glass edge hierarchy', () => {
-    const steadyFrameRule = compactChatStyles.match(/\.compact-chat-surface-frame\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
-    expect(compactChatStyles).toContain(
-      '--compact-chat-surface-edge-top: rgba(255, 255, 255, calc(0.7 * var(--neko-chat-opacity-factor, 1)));',
-    );
-    expect(compactChatStyles).toContain('border-width: 2px 1px 1px 1px;');
-    expect(compactChatStyles).toContain('box-shadow: var(--compact-chat-surface-shadow);');
-    expect(steadyFrameRule).not.toContain('clip-path:');
+  it('keeps the clipped glass layer from being scrolled when the input grows near the window bottom', () => {
+    // hidden 的盒子还能被浏览器滚动：条贴着窗口下沿时打字框长高，浏览器为了露出光标会把这一层往上滚，字错开一行
+    const clipRule = compactChatStyles.match(/\n\.compact-chat-surface-clip\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(clipRule).not.toBe('');
+    expect(clipRule).toMatch(/overflow: clip;\s*\}$/);
+  });
+
+  it('moves the round button and the small plus out of the way while a voice message is recording', () => {
+    // 录音条铺满这一行：圆钮、小加号让开，不盖住录音条右端的停止、发送（也不接点击）
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-frame::after\s*\{[\s\S]*?linear-gradient\(180deg[\s\S]*?inset -2px 0 4px/,
+      /\.compact-chat-surface-frame\[data-audio-message-active="true"\] :is\(\.compact-input-tool-toggle, \.compact-input-tool-plus\) \{\s*visibility: hidden;/,
     );
-    for (const color of ['blue', 'violet', 'rose']) {
-      const keyframes = compactChatStyles.match(new RegExp(`@keyframes compact-chat-refraction-${color} \\{[\\s\\S]*?\\n\\}`))?.[0] ?? '';
-      expect(keyframes).toContain('transform: translate(');
-      expect(keyframes).not.toContain('background-position');
+    expect(compactChatStyles).toMatch(
+      /\.compact-chat-surface-frame\[data-audio-message-active="true"\] :is\(\.compact-input-tool-toggle, \.compact-input-tool-plus\) \*\s*\{\s*pointer-events: none !important;/,
+    );
+  });
+
+  it('keeps the hanging buttons and attachments still relative to the anchor line while the glass grows', () => {
+    // 它们的 bottom 跟着正在过渡的 --compact-down 每帧算；bottom 自己再加过渡就会追着目标跑，晚三百多毫秒才到位
+    const hangRule = compactChatStyles.match(/\n\.compact-tool-hang\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(hangRule).toContain('bottom: calc(var(--compact-down) - var(--compact-shell-down));');
+    expect(hangRule).not.toMatch(/transition/);
+    const attachmentRule = compactChatStyles.match(
+      /\n\.compact-chat-surface-frame \.composer-attachment-viewport\.composer-attachment-viewport-compact\s*\{[\s\S]*?\n\}/,
+    )?.[0] ?? '';
+    for (const rule of [attachmentRule]) {
+      expect(rule).toContain('bottom: calc(var(--compact-down) + ');
+      expect(rule).not.toMatch(/transition:[^;]*\bbottom\b/);
     }
-    expect(compactChatStyles).toContain('animation-duration: 20s;');
-    expect(compactChatStyles).not.toContain('--compact-decoration-play-state');
-    expect(compactChatStyles).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.compact-chat-refraction > span\s*\{\s*animation: none;/,
-    );
-    expect(compactChatStyles).toContain(
-      '--compact-chat-surface-edge-top: rgba(196, 228, 255, calc(0.44 * var(--neko-chat-opacity-factor, 1)));',
-    );
   });
 
-  it('clips the backdrop to the current frame corners while compact reveal masks are active', () => {
+  it('draws the compact surface as a 晴空 glass with theme-package hooks in front', () => {
+    const frameRule = compactChatStyles.match(/\n\.compact-chat-surface-frame\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(frameRule).not.toBe('');
+    // 主题包的阴影、描边、模糊排在前面，没有主题包时是样式库的变量；桌面端模糊不到桌面，默认不 blur
+    expect(frameRule).toContain('box-shadow: var(--nts-shadow, var(--nk-shadow-1), var(--nk-shadow-2));');
+    expect(frameRule).toContain('border: var(--nk-stroke, 1px) solid var(--chat-theme-composer-edge, var(--nk-line-strong));');
+    expect(frameRule).toContain('backdrop-filter: var(--nts-glass-filter, var(--nts-chat-blur, none));');
+    expect(frameRule).toContain('border-radius: var(--compact-radius);');
+    expect(frameRule).not.toContain('clip-path:');
+    // 玻璃的底：样式库的晴空（上蓝下粉），两头的颜色都乘界面不透明度
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-shell\.neko-compact-collapsing > \.compact-chat-surface-frame,\s*\.compact-chat-surface-shell\.neko-compact-expanding > \.compact-chat-surface-frame\s*\{[\s\S]*?-webkit-clip-path: border-box;[\s\S]*?clip-path: border-box;/,
+      /--compact-glass: linear-gradient\(180deg,\s*color-mix\(in srgb, var\(--nk-sky-a\) calc\(100% \* var\(--neko-chat-opacity-factor, 1\)\), transparent\) 20%,\s*color-mix\(in srgb, var\(--nk-sky-b\) calc\(100% \* var\(--neko-chat-opacity-factor, 1\)\), transparent\) 90%\);/,
     );
+    expect(compactChatStyles).toMatch(
+      /\.compact-chat-surface-frame::before\s*\{[^}]*?var\(--chat-theme-compact-input-fill, var\(--chat-theme-compact-background, var\(--compact-glass\)\)\);/,
+    );
+    // 折光图：正片叠底，透明度也乘界面不透明度；晴窗呼吸、星辉没有（变量决定，不按主题写选择器）
+    expect(compactChatStyles).toMatch(
+      /\.compact-chat-surface-refract\s*\{[^}]*?mix-blend-mode: multiply;[^}]*?opacity: calc\(var\(--nk-refract-opacity, 0\) \* var\(--neko-chat-opacity-factor, 1\)\);[^}]*?animation-name: var\(--nk-glass-breathe, none\);/,
+    );
+    // 原来条上那三团漂着的彩色光斑不要了
+    expect(compactChatStyles).not.toMatch(/@keyframes compact-chat-refraction-/);
+    expect(compactChatStyles).not.toContain('.compact-chat-refraction');
   });
 
-  it('frosts the backdrop while strengthening compact surface opacity', () => {
+  it('folds the glass by clipping its layers, never the frame that holds the ball and the round button', () => {
+    // 收放时玻璃的形状只裁它的几层底（::before、::after、斜光）；外框自己不裁，不然球和圆钮会被一起裁掉
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-frame\s*\{[\s\S]*?background-clip: padding-box;[\s\S]*?background-color: rgba\(255, 255, 255, calc\(0\.035 \* var\(--neko-chat-opacity-factor, 1\)\)\);[\s\S]*?backdrop-filter: var\(--nts-glass-filter, var\(--nts-chat-blur, blur\(36px\) saturate\(0\.9\) contrast\(0\.78\) brightness\(1\.08\)\)\);/,
+      /\.compact-chat-surface-shell\[data-compact-yarn-rolling\] > \.compact-chat-surface-frame::before,\s*\.compact-chat-surface-shell\[data-compact-yarn-rolling\] > \.compact-chat-surface-frame::after,\s*\.compact-chat-surface-shell\[data-compact-yarn-rolling\] \.compact-chat-fold-sheen\s*\{\s*clip-path: var\(--compact-fold-clip, none\);/,
     );
-    expect(compactChatStyles).toContain(
-      'linear-gradient(180deg,\n      rgba(255, 255, 255, calc(0.58 * var(--neko-chat-opacity-factor, 1))),\n      rgba(242, 249, 255, calc(0.42 * var(--neko-chat-opacity-factor, 1))) 46%,\n      rgba(219, 238, 253, calc(0.48 * var(--neko-chat-opacity-factor, 1))))',
-    );
-    expect(compactChatStyles).toContain(
-      'linear-gradient(180deg,\n      rgba(31, 48, 66, calc(0.80 * var(--neko-chat-opacity-factor, 1))),\n      rgba(15, 29, 46, calc(0.76 * var(--neko-chat-opacity-factor, 1))) 58%,\n      rgba(8, 17, 30, calc(0.72 * var(--neko-chat-opacity-factor, 1))))',
-    );
-    expect(compactChatStyles).toContain(
-      '--compact-chat-capsule-surface-bg:\n    linear-gradient(180deg,\n      rgba(255, 255, 255, calc(0.78 * var(--neko-chat-opacity-factor, 1))),\n      rgba(242, 249, 255, calc(0.68 * var(--neko-chat-opacity-factor, 1))) 46%,\n      rgba(219, 238, 253, calc(0.72 * var(--neko-chat-opacity-factor, 1))));',
-    );
-    expect(compactChatStyles).toContain(
-      '--compact-chat-capsule-surface-bg:\n    linear-gradient(180deg,\n      rgba(31, 48, 66, calc(0.86 * var(--neko-chat-opacity-factor, 1))),\n      rgba(15, 29, 46, calc(0.82 * var(--neko-chat-opacity-factor, 1))) 58%,\n      rgba(8, 17, 30, calc(0.78 * var(--neko-chat-opacity-factor, 1))));',
-    );
-    expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-frame\[data-compact-chat-state="default"\]::before,[\s\S]*?\.compact-chat-surface-frame\[data-compact-chat-state="options"\]::before,[\s\S]*?\.compact-chat-surface-frame\[data-compact-chat-state="input"\]::before\s*\{[^}]*?var\(--chat-theme-compact-input-fill, var\(--chat-theme-compact-background, var\(--compact-chat-capsule-surface-bg\)\)\);/,
-    );
+    const frameRule = compactChatStyles.match(/\.compact-chat-surface-shell\[data-compact-yarn-rolling\] > \.compact-chat-surface-frame\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(frameRule).toContain('border-color: transparent;');
+    expect(frameRule).not.toContain('clip-path');
+    // 原来那套左右擦除和按下挤压的序列帧都不用了
+    expect(compactChatStyles).not.toContain('neko-compact-collapse-wipe');
+    expect(compactChatStyles).not.toContain('compact-press');
+  });
+
+  it('keeps the compact surface free of per-theme selectors (two themes only swap variables)', () => {
+    // :not(.compact-input-tool-item) 这种「排除聊天条」的写法不算
+    const darkSelectors = (compactChatStyles.match(/\[data-theme="dark"\][^{]*\{/g) ?? [])
+      .map(selector => selector.replace(/:not\([^)]*\)/g, ''));
+    const compactDarkSelectors = darkSelectors.filter(selector => /compact-chat-surface|compact-chat-speech|compact-input-tool|compact-chat-capsule|compact-chat-minimize-ball|compact-history-visibility-handle|compact-chat-resize-handle|compact-chat-choice-anchor/.test(selector));
+    expect(compactDarkSelectors).toEqual([]);
+    expect(compactChatStyles).not.toContain('--compact-chat-capsule-surface-bg');
+    expect(compactChatStyles).not.toContain('--compact-chat-surface-edge-top');
   });
 
   it('adds a restrained edge hierarchy to the export preview stage', () => {
@@ -8207,699 +5217,142 @@ describe('App', () => {
     );
   });
 
-  it('keeps compact composer text legible over both light and dark backdrops', () => {
+  it('keeps compact composer text on the sky-glass ink with theme-package text first', () => {
+    const inputRule = compactChatStyles.match(/\.compact-chat-surface-shell > \.compact-chat-surface-frame \.composer-input\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(inputRule).toContain('color: var(--nts-input-text, var(--chat-theme-workshop-compact-input-text, var(--nk-ink)));');
+    expect(inputRule).toContain('caret-color: var(--nts-input-text, var(--nk-ink));');
+    expect(inputRule).toContain('line-height: var(--compact-line);');
+    // 「回车发送，Shift+回车换行」不占这一行（挪到圆钮的悬停提示里），她的话留在底下当底
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-frame\[data-compact-chat-state="input"\] \.composer-input\s*\{[\s\S]*?color: var\(--nts-input-text, var\(--chat-theme-workshop-compact-input-text, #2f526b\)\);[\s\S]*?caret-color: #167fbd;[\s\S]*?0 1px 1px rgba\(255, 255, 255, 0\.94\),[\s\S]*?0 0 4px rgba\(255, 255, 255, 0\.72\);/,
+      /\.compact-chat-surface-shell > \.compact-chat-surface-frame \.composer-input::placeholder\s*\{\s*color: transparent !important;/,
     );
+    // 聊天条的字跟着晴空玻璃那一组墨色（夜里同一个变量变成星辉的颜色）
     expect(compactChatStyles).toMatch(
-      /\[data-theme="dark"\] \.compact-chat-surface-frame\[data-compact-chat-state="input"\] \.composer-input\s*\{[\s\S]*?color: var\(--nts-input-text, var\(--chat-theme-workshop-compact-input-text, #e9f4ff\)\);[\s\S]*?caret-color: #74d7ff;[\s\S]*?text-shadow: 0 1px 2px rgba\(0, 0, 0, 0\.42\);/,
+      /\n\.compact-chat-surface-shell\s*\{[^}]*?--nk-ink: var\(--nk-ink-sky\);/,
     );
   });
 
-  it('uses the same visual slot stacking hierarchy for both compact tool wheel layouts', () => {
-    expect(compactChatStyles).toMatch(
-      /data-compact-input-tool-fan-open="true"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="-2"\],[\s\S]*?data-compact-tool-wheel-slot="2"\]\s*\{\s*z-index:\s*1;/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /data-compact-input-tool-fan-open="true"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="-1"\],[\s\S]*?data-compact-tool-wheel-slot="1"\]\s*\{\s*z-index:\s*2;/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /data-compact-input-tool-fan-open="true"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="0"\]\s*\{\s*z-index:\s*3;/s,
-    );
+  it('paints tooltip bubbles from the shared theme variables, with no separate dark rules', () => {
+    const rule = compactChatStyles.match(/\n\.neko-chat-tooltip\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(rule).toContain('background: var(--nk-surface-solid);');
+    expect(rule).toContain('color: var(--nk-ink);');
+    expect(compactChatStyles).not.toContain('[data-theme="dark"] .neko-chat-tooltip');
+    // 轮盘自己那套提示气泡没了
+    expect(compactChatStyles).not.toContain('.compact-input-tool-tooltip');
   });
 
-  it('uses dark theme tokens for active compact tool wheel buttons', () => {
-    const darkToolButtonSelector = '[data-theme="dark"] .compact-input-tool-fan .compact-input-tool-item {';
-    const ruleStart = compactChatStyles.indexOf(darkToolButtonSelector);
-    const ruleEnd = compactChatStyles.indexOf('}', ruleStart);
-    const darkToolButtonRule = ruleStart >= 0 && ruleEnd > ruleStart
-      ? compactChatStyles.slice(ruleStart, ruleEnd + 1)
-      : '';
-
-    expect(darkToolButtonRule).toContain('--compact-tool-button-active-fill:');
-    expect(darkToolButtonRule).toContain('rgba(17, 34, 51, 0.98)');
-    expect(darkToolButtonRule).toContain('--compact-tool-button-active-shadow:');
-    expect(darkToolButtonRule).not.toContain('rgba(255, 255, 255, 0.98)');
-  });
-
-  it('uses light tooltip bubbles by default and dark bubbles only in dark mode', () => {
-    expect(compactChatStyles).toMatch(
-      /\.neko-chat-tooltip\s*\{[\s\S]*?linear-gradient\(145deg, rgba\(255, 255, 255, 0\.97\), rgba\(232, 246, 255, 0\.96\)\)[\s\S]*?color: rgba\(43, 72, 96, 0\.96\);/,
-    );
-    expect(compactChatStyles).toMatch(
-      /\.compact-input-tool-fan \.compact-input-tool-tooltip\s*\{[\s\S]*?linear-gradient\(145deg, rgba\(255, 255, 255, 0\.97\), rgba\(232, 246, 255, 0\.96\)\)[\s\S]*?color: rgba\(43, 72, 96, 0\.96\);/,
-    );
-    expect(compactChatStyles).toMatch(
-      /\[data-theme="dark"\] \.neko-chat-tooltip,\s*\[data-theme="dark"\] \.compact-input-tool-fan \.compact-input-tool-tooltip\s*\{[\s\S]*?rgba\(13, 24, 37, 0\.96\)[\s\S]*?color: rgba\(244, 250, 255, 0\.98\);/,
-    );
-    expect(compactChatStyles).toMatch(
-      /\[data-theme="dark"\] \.neko-chat-tooltip::after\s*\{[\s\S]*?background: rgba\(20, 34, 49, 0\.98\);/,
-    );
-  });
-
-  it('shows compact tool wheel tooltips from pointer hover or keyboard-visible focus only', () => {
-    const tooltipVisibilityRule = compactChatStyles.match(
-      /\.compact-input-tool-fan\[data-compact-input-tool-fan-open="true"\]\[data-compact-input-tool-fan-interactive="true"\][^{]+>\s*\.compact-input-tool-tooltip\s*\{/s,
-    )?.[0] ?? '';
-
-    expect(tooltipVisibilityRule).toContain('[data-compact-tool-pointer-hovered="true"]');
-    expect(tooltipVisibilityRule).toContain(':focus-visible');
-    expect(tooltipVisibilityRule).not.toContain(':focus-within');
-    expect(compactChatStyles).not.toMatch(/:focus-within\s*>\s*\.compact-input-tool-tooltip/);
-    expect(compactChatStyles).toMatch(
-      /\.compact-input-tool-fan \.compact-input-tool-tooltip\s*\{[^}]*pointer-events:\s*none\s*!important;/,
-    );
-  });
-
-  it('shows compact tool hover from a window mousemove that misses the wheel node', async () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    await openCompactInputTools();
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    const pointerAtSelectedSlot = compactToolWheelPoint(45 * (Math.PI / 180), 80);
-
-    try {
-      fireEvent.mouseMove(window, {
-        ...pointerAtSelectedSlot,
-        buttons: 0,
-      });
-
-      expect(fan.querySelector('.compact-input-tool-item-screenshot')).toHaveAttribute(
-        'data-compact-tool-pointer-hovered',
-        'true',
-      );
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('clears compact tool hover when a touch lifts on the button it just tapped', async () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    await openCompactInputTools();
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    const pointerAtSelectedSlot = compactToolWheelPoint(45 * (Math.PI / 180), 80);
-
-    try {
-      fireEvent.pointerMove(fan, {
-        pointerId: 82,
-        ...pointerAtSelectedSlot,
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-      const screenshotButton = fan.querySelector('.compact-input-tool-item-screenshot');
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'true');
-
-      fireEvent.pointerLeave(fan, {
-        pointerId: 82,
-        ...pointerAtSelectedSlot,
-        pointerType: 'touch',
-      });
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'false');
-
-      const touchMouseMove = new MouseEvent('mousemove', {
-        bubbles: true,
-        cancelable: true,
-        ...pointerAtSelectedSlot,
-      });
-      Object.defineProperty(touchMouseMove, 'sourceCapabilities', {
-        value: { firesTouchEvents: true },
-      });
-      window.dispatchEvent(touchMouseMove);
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'false');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('retargets every visible compact tool hover to the visual button under the pointer', async () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    await openCompactInputTools();
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    // The default wheel's slot 0 sits at 45deg on the 80px orbit, initially the screenshot tool.
-    const pointerAtEdgeSlot = compactToolWheelPoint(107.35 * (Math.PI / 180), 80);
-    const pointerAtSelectedSlot = compactToolWheelPoint(45 * (Math.PI / 180), 80);
-    const pointerAtPreviousSlot = compactToolWheelPoint(75.82 * (Math.PI / 180), 80);
-
-    try {
-      fireEvent.pointerMove(fan, {
-        pointerId: 81,
-        ...pointerAtEdgeSlot,
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-
-      const exportButton = fan.querySelector('.compact-input-tool-item-export');
-      expect(exportButton).toHaveAttribute('data-compact-tool-wheel-slot', '-2');
-      expect(exportButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'true');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('107.35deg');
-
-      fireEvent.pointerMove(fan, {
-        pointerId: 81,
-        ...pointerAtSelectedSlot,
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-
-      const screenshotButton = fan.querySelector('.compact-input-tool-item-screenshot');
-      const avatarButton = fan.querySelector('.compact-input-tool-item-avatar');
-      const galgameButton = fan.querySelector('.compact-input-tool-item-galgame');
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'true');
-      expect(avatarButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'false');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('45deg');
-
-      fireEvent.pointerMove(fan, {
-        pointerId: 81,
-        ...pointerAtPreviousSlot,
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-
-      expect(galgameButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'true');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('75.82deg');
-
-      fireEvent.wheel(fan, {
-        deltaY: 80,
-        ...pointerAtSelectedSlot,
-      });
-
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'false');
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-wheel-slot', '-1');
-      expect(avatarButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'true');
-      expect(avatarButton).toHaveAttribute('data-compact-tool-wheel-slot', '0');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('45deg');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('forwards a compact wheel background hit to the visible action at the same geometry', async () => {
-    const onTranslateToggle = vi.fn();
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        onTranslateToggle={onTranslateToggle}
-      />,
-    );
-
-    await openCompactInputTools();
-    const fan = document.body.querySelector<HTMLDivElement>('.compact-input-tool-fan')!;
-    const hitRegion = fan.querySelector<HTMLDivElement>('.compact-input-tool-fan-hit-region')!;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    // Initial tool index 0 makes translate (index 2) the faded but actionable
-    // slot +2. Dispatch at the fan background to model Chromium returning the
-    // old compositor hit target while painting the button at this position.
-    const pointerAtTranslate = compactToolWheelPoint(-17.35 * (Math.PI / 180), 80);
-
-    try {
-      expect(fan.querySelector('.compact-input-tool-item-translate')).toHaveAttribute(
-        'data-compact-tool-wheel-slot',
-        '2',
-      );
-      fireEvent.pointerMove(hitRegion, {
-        pointerId: 91,
-        buttons: 0,
-        pointerType: 'mouse',
-        ...pointerAtTranslate,
-      });
-      expect(fan.querySelector('.compact-input-tool-item-translate')).toHaveAttribute(
-        'data-compact-tool-pointer-hovered',
-        'true',
-      );
-      fireEvent.pointerDown(hitRegion, {
-        pointerId: 91,
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-        ...pointerAtTranslate,
-      });
-      fireEvent.pointerUp(hitRegion, {
-        pointerId: 91,
-        button: 0,
-        buttons: 0,
-        pointerType: 'mouse',
-        ...pointerAtTranslate,
-      });
-      fireEvent.click(hitRegion, {
-        button: 0,
-        ...pointerAtTranslate,
-      });
-      expect(fan.querySelector('.compact-input-tool-item-translate')).toHaveAttribute(
-        'data-compact-tool-pointer-hovered',
-        'true',
-      );
-      expect(onTranslateToggle).toHaveBeenCalledTimes(1);
-
-      // The delegation is geometric, not a blanket fan-background click.
-      fireEvent.click(hitRegion, {
-        button: 0,
-        clientX: 116,
-        clientY: 116,
-      });
-      expect(onTranslateToggle).toHaveBeenCalledTimes(1);
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('routes compact tool wheel background scrolling to the open inline history', () => {
-    const previousHistoryOpen = window.localStorage.getItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY);
-    const scrollTopByElement = new WeakMap<HTMLElement, number>();
-    const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
-    const clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
-    const scrollTopDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTop');
-    const originalElementsFromPoint = document.elementsFromPoint;
-    let scrollRectSpy: ReturnType<typeof vi.spyOn> | null = null;
-
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get() {
-        return this.classList.contains('compact-export-history-scroll') ? 900 : 0;
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get() {
-        return this.classList.contains('compact-export-history-scroll') ? 300 : 0;
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
-      configurable: true,
-      get() {
-        return scrollTopByElement.get(this) ?? 0;
-      },
-      set(value: number) {
-        scrollTopByElement.set(this, value);
-      },
-    });
-
-    try {
-      window.localStorage.setItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY, 'true');
-      const messages = Array.from({ length: 8 }, (_, index) => parseChatMessage({
-        id: `compact-history-wheel-${index}`,
-        role: index % 2 === 0 ? 'assistant' : 'user',
-        author: index % 2 === 0 ? 'Neko' : 'You',
-        time: '10:00',
-        createdAt: index,
-        blocks: [{ type: 'text', text: `History row ${index}` }],
-        status: 'sent',
-      }));
-
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          messages={messages}
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector<HTMLDivElement>('.compact-input-tool-fan')!;
-      const fanHitRegion = fan.querySelector<HTMLElement>('.compact-input-tool-fan-hit-region')!;
-      const scroll = document.body.querySelector<HTMLDivElement>('.compact-export-history-scroll')!;
-
-      scrollRectSpy = vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue({
-        left: 20,
-        top: 20,
-        right: 420,
-        bottom: 320,
-        width: 400,
-        height: 300,
-        x: 20,
-        y: 20,
-        toJSON: () => ({}),
-      } as DOMRect);
-      Object.defineProperty(document, 'elementsFromPoint', {
-        configurable: true,
-        value: () => [fanHitRegion, fan, scroll],
-      });
-
-      scroll.scrollTop = 120;
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-      act(() => {
-        fireEvent.wheel(fanHitRegion, { deltaY: 80, clientX: 160, clientY: 160 });
-      });
-
-      expect(scroll.scrollTop).toBe(200);
-      expect(scroll).toHaveAttribute('data-compact-scrollbar-visible', 'true');
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-      scroll.scrollTop = 0;
-      act(() => {
-        fireEvent.wheel(fanHitRegion, { deltaY: -80, clientX: 160, clientY: 160 });
-      });
-
-      expect(scroll.scrollTop).toBe(0);
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-galgame');
-    } finally {
-      if (previousHistoryOpen === null) {
-        window.localStorage.removeItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY);
-      } else {
-        window.localStorage.setItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY, previousHistoryOpen);
-      }
-      if (scrollHeightDescriptor) {
-        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDescriptor);
-      } else {
-        Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
-      }
-      if (clientHeightDescriptor) {
-        Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDescriptor);
-      } else {
-        Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
-      }
-      if (scrollTopDescriptor) {
-        Object.defineProperty(HTMLElement.prototype, 'scrollTop', scrollTopDescriptor);
-      } else {
-        Reflect.deleteProperty(HTMLElement.prototype, 'scrollTop');
-      }
-      Object.defineProperty(document, 'elementsFromPoint', {
-        configurable: true,
-        value: originalElementsFromPoint || (() => []),
-      });
-      scrollRectSpy?.mockRestore();
-    }
-  });
-
-  it('keeps compact tool wheel detent audio silent for an empty URL and plays every detent when configured', () => {
-    const playSfx = vi.fn();
-    const preloadSfx = vi.fn();
-    const GameAudioSystem = vi.fn().mockImplementation(function () { return { playSfx, preloadSfx }; });
-    (window as Window & {
-      NekoGameSystem?: {
-        GameAudioSystem: new () => { playSfx: typeof playSfx; preloadSfx: typeof preloadSfx };
-      };
-    }).NekoGameSystem = { GameAudioSystem };
-
-    playCompactToolWheelDetentSound('');
-    expect(GameAudioSystem).not.toHaveBeenCalled();
-    expect(playSfx).not.toHaveBeenCalled();
-
-    playCompactToolWheelDetentSound('/static/sfx/tool-detent-a.ogg');
-    playCompactToolWheelDetentSound('/static/sfx/tool-detent-a.ogg');
-
-    expect(GameAudioSystem).toHaveBeenCalledTimes(1);
-    expect(preloadSfx).toHaveBeenCalledTimes(1);
-    expect(preloadSfx).toHaveBeenCalledWith(COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS);
-    expect(playSfx).toHaveBeenCalledTimes(2);
-    expect(playSfx).toHaveBeenNthCalledWith(1, {
-      src: '/static/sfx/tool-detent-a.ogg',
-      preload: 'auto',
-    });
-    expect(playSfx).toHaveBeenNthCalledWith(2, {
-      src: '/static/sfx/tool-detent-a.ogg',
-      preload: 'auto',
-    });
-  });
-
-  it('silently skips compact tool wheel audio when the host audio API is malformed', () => {
-    const windowWithAudio = window as Window & { NekoGameSystem?: unknown };
-    const malformedAudioSystems: unknown[] = [
-      {},
-      { GameAudioSystem: 'not-a-constructor' },
-      { GameAudioSystem: vi.fn().mockImplementation(function () { return {}; }) },
-    ];
-
-    malformedAudioSystems.forEach(audioSystemShape => {
-      resetCompactToolWheelDetentAudioForTests();
-      windowWithAudio.NekoGameSystem = audioSystemShape;
-      expect(() => playCompactToolWheelDetentSound('/static/sfx/tool-detent-a.ogg')).not.toThrow();
-      expect(() => {
-        render(
-          <App
-            chatSurfaceMode="compact"
-            compactChatState="input"
-          />,
-        );
-      }).not.toThrow();
-    });
-  });
-
-  it('preloads compact tool wheel sounds when the chat UI mounts before the wheel opens', async () => {
-    const playSfx = vi.fn();
-    const preloadSfx = vi.fn();
-    const GameAudioSystem = vi.fn().mockImplementation(function () { return { playSfx, preloadSfx }; });
-    (window as Window & {
-      NekoGameSystem?: {
-        GameAudioSystem: new () => { playSfx: typeof playSfx; preloadSfx: typeof preloadSfx };
-      };
-    }).NekoGameSystem = { GameAudioSystem };
-
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    await waitFor(() => {
-      expect(GameAudioSystem).toHaveBeenCalledTimes(1);
-    });
-    expect(preloadSfx).toHaveBeenCalledTimes(1);
-    expect(preloadSfx).toHaveBeenCalledWith(COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS);
-    expect(playSfx).not.toHaveBeenCalled();
-    const fan = document.body.querySelector<HTMLElement>('.compact-input-tool-fan');
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-  });
-
-  it('retries compact tool wheel preload if the game audio system appears after chat UI mount', async () => {
-    vi.useFakeTimers();
-    const playSfx = vi.fn();
-    const preloadSfx = vi.fn();
-    const GameAudioSystem = vi.fn().mockImplementation(function () { return { playSfx, preloadSfx }; });
-
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-      expect(GameAudioSystem).not.toHaveBeenCalled();
-
-      (window as Window & {
-        NekoGameSystem?: {
-          GameAudioSystem: new () => { playSfx: typeof playSfx; preloadSfx: typeof preloadSfx };
-        };
-      }).NekoGameSystem = { GameAudioSystem };
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(130);
-      });
-
-      expect(GameAudioSystem).toHaveBeenCalledTimes(1);
-      expect(preloadSfx).toHaveBeenCalledWith(COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS);
-      expect(playSfx).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('retries compact tool wheel preload when the first preload attempt fails', async () => {
-    vi.useFakeTimers();
-    const firstPreloadSfx = vi.fn(() => {
-      throw new Error('preload failed');
-    });
-    const secondPreloadSfx = vi.fn();
-    const playSfx = vi.fn();
-    const GameAudioSystem = vi.fn()
-      .mockImplementationOnce(function () { return { playSfx, preloadSfx: firstPreloadSfx }; })
-      .mockImplementationOnce(function () { return { playSfx, preloadSfx: secondPreloadSfx }; });
-    (window as Window & {
-      NekoGameSystem?: {
-        GameAudioSystem: new () => { playSfx: typeof playSfx; preloadSfx: typeof secondPreloadSfx };
-      };
-    }).NekoGameSystem = { GameAudioSystem };
-
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      expect(GameAudioSystem).toHaveBeenCalledTimes(1);
-      expect(firstPreloadSfx).toHaveBeenCalledWith(COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS);
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(130);
-      });
-
-      expect(GameAudioSystem).toHaveBeenCalledTimes(2);
-      expect(secondPreloadSfx).toHaveBeenCalledWith(COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS);
-      expect(playSfx).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('uses the configured compact tool wheel prompt sound', () => {
-    const playSfx = vi.fn();
-    const GameAudioSystem = vi.fn().mockImplementation(function () { return { playSfx }; });
-    (window as Window & {
-      NekoGameSystem?: {
-        GameAudioSystem: new () => { playSfx: typeof playSfx };
-      };
-    }).NekoGameSystem = { GameAudioSystem };
-
-    playCompactToolWheelDetentSound();
-
-    expect(COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS).toEqual([
-      '/static/sounds/compact-tool-wheel/wheel-prompt.mp3',
-    ]);
-    expect(GameAudioSystem).toHaveBeenCalledWith({
-      config: {
-        audioMix: {
-          sfx: {
-            baseVolume: 0.24,
-            maxVolume: 1,
-          },
-        },
-        sfx: {},
-      },
-    });
-    expect(playSfx).toHaveBeenCalledTimes(1);
-    expect(playSfx).toHaveBeenNthCalledWith(1, {
-      src: COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS[0],
-      preload: 'auto',
-    });
-  });
-
-  it('keeps compact tool wheel rebound audio disabled', () => {
-    const playSfx = vi.fn();
-    const preloadSfx = vi.fn();
-    const GameAudioSystem = vi.fn().mockImplementation(function () { return { playSfx, preloadSfx }; });
-    (window as Window & {
-      NekoGameSystem?: {
-        GameAudioSystem: new () => { playSfx: typeof playSfx; preloadSfx: typeof preloadSfx };
-      };
-    }).NekoGameSystem = { GameAudioSystem };
-
-    playCompactToolWheelReboundSound();
-
-    expect(COMPACT_TOOL_WHEEL_REBOUND_SOUND_SRC).toBe('');
-    expect(GameAudioSystem).not.toHaveBeenCalled();
-    expect(preloadSfx).not.toHaveBeenCalled();
-    expect(playSfx).not.toHaveBeenCalled();
-  });
-
-  it('scales compact tool wheel rebound visual intensity by residual drag distance', () => {
-    expect(getCompactToolWheelReboundVisualIntensity(0)).toBeNull();
-    expect(getCompactToolWheelReboundVisualIntensity(0.199)).toBeNull();
-    expect(getCompactToolWheelReboundVisualIntensity(0.2)).toBe(0.38);
-    expect(getCompactToolWheelReboundVisualIntensity(-0.36)).toBe(0.38);
-    expect(getCompactToolWheelReboundVisualIntensity(0.399)).toBe(0.38);
-    expect(getCompactToolWheelReboundVisualIntensity(0.4)).toBe(0.6);
-    expect(getCompactToolWheelReboundVisualIntensity(-0.62)).toBe(0.6);
-    expect(getCompactToolWheelReboundVisualIntensity(0.699)).toBe(0.6);
-    expect(getCompactToolWheelReboundVisualIntensity(0.7)).toBe(0.85);
-    expect(getCompactToolWheelReboundVisualIntensity(-0.9)).toBe(0.85);
-  });
-
-  it('rotates compact input tools from a guide request', async () => {
-    const { rerender } = render(
+  it('opens and closes the guide drawer explicitly without a wheel position', () => {
+    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    const guideRequest = (open: boolean) => (
       <App
         chatSurfaceMode="compact"
         compactChatState="input"
         compactToolFanOpenRequest={{
-          id: 'compact-tool-fan-open-guide',
-          open: true,
-          reason: 'avatar-floating-guide-open-tool-fan',
-        }}
-      />,
-    );
-
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan.querySelector('.compact-input-tool-item-galgame')).toHaveAttribute('data-compact-tool-wheel-slot', '-1');
-
-    rerender(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        compactToolFanOpenRequest={{
-          id: 'compact-tool-fan-open-guide',
-          open: true,
-          reason: 'avatar-floating-guide-open-tool-fan',
-        }}
-        compactToolWheelRotateRequest={{
-          id: 'compact-tool-wheel-rotate-guide',
-          direction: 1,
-          stepCount: 1,
+          id: open ? 'guide-show-tools' : 'guide-hide-tools',
+          open,
           reason: 'avatar-floating-guide-galgame-drag',
-          forceFast: true,
         }}
-      />,
+      />
     );
-
-    await waitFor(() => {
-      expect(fan.querySelector('.compact-input-tool-item-galgame')).toHaveAttribute('data-compact-tool-wheel-slot', '-2');
-    });
+    rerender(guideRequest(true));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(drawer.querySelector('.compact-input-tool-item-galgame')).not.toHaveAttribute('data-compact-tool-wheel-slot');
+    rerender(guideRequest(false));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
   });
 
-  it('sets compact input tool wheel index from a guide request', async () => {
-    const { rerender } = render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        compactToolFanOpenRequest={{
-          id: 'compact-tool-fan-open-guide',
-          open: true,
-          reason: 'avatar-floating-guide-open-tool-fan',
-        }}
-        compactToolWheelIndexRequest={{
-          id: 'compact-tool-wheel-index-non-default',
-          index: 6,
-          reason: 'test-non-default',
-        }}
-      />,
+  it('only opens the drawer from host requests that are not desktop hover', () => {
+    const request = (id: string, reason: string, open = true) => ({ id, reason, open });
+    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
+    const renderRequest = (compactToolFanOpenRequest: { id: string; reason: string; open: boolean }) => rerender(
+      <App chatSurfaceMode="compact" compactChatState="input" compactToolFanOpenRequest={compactToolFanOpenRequest} />,
     );
 
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    await waitFor(() => {
-      expect(fan.querySelector('.compact-input-tool-item-galgame')).toHaveAttribute('data-compact-tool-wheel-slot', '0');
-    });
+    // 桌面壳（Niri）在鼠标移到圆钮上时发的「打开」：只能点开，这些不理
+    for (const [index, reason] of [
+      'desktop-compact-tool-toggle-pointerover',
+      'desktop-compact-tool-toggle-pointermove',
+      'desktop-compact-tool-toggle-mousemove',
+      'desktop-compact-tool-toggle-hover-pointerover:after-settle',
+      // 壳的悬停那条路没带原因时默认就叫这个；别的后缀也一样不理（只认 -click）
+      'desktop-compact-tool-toggle',
+      'desktop-compact-tool-toggle-enter',
+      'desktop-compact-tool-toggle-focus',
+    ].entries()) {
+      renderRequest(request(`hover-${index}`, reason));
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    }
 
-    rerender(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        compactToolFanOpenRequest={{
-          id: 'compact-tool-fan-open-guide',
-          open: true,
-          reason: 'avatar-floating-guide-open-tool-fan',
-        }}
-        compactToolWheelIndexRequest={{
-          id: 'compact-tool-wheel-index-day3-entry',
-          index: 0,
-          reason: 'avatar-floating-guide-day3-entry-reset',
-        }}
-      />,
+    // 壳把圆钮的点击转成请求：当成点了一下（收着就开）；紧跟着补发的同一次点击（:input-ready）不再算一次
+    renderRequest(request('click-1', 'desktop-compact-tool-toggle-click'));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    renderRequest(request('click-1-retry', 'desktop-compact-tool-toggle-click:input-ready'));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+
+    // 引导、宿主的「关」照办；别的来源的「开」就是打开
+    renderRequest(request('guide-close', 'click-guide-tools', false));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    renderRequest(request('guide-open', 'avatar-floating-guide-open-tool-fan'));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+  });
+
+  it('toggles the drawer once per desktop click request and ignores an immediate duplicate', () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
+      const click = (id: string) => rerender(
+        <App
+          chatSurfaceMode="compact"
+          compactChatState="input"
+          compactToolFanOpenRequest={{ id, reason: 'desktop-compact-tool-toggle-click', open: true }}
+        />,
+      );
+      click('click-open');
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      // 同一次点击页面自己也收到了（或者壳又报了一次）：250ms 内只算一次
+      click('click-open-duplicate');
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      // 开着时壳的点击请求：收起来（壳认不出已经开着，每次点击都报「打开」）
+      click('click-close');
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [1080, 'up'],
+    [1400, 'down'],
+  ])('grows the drawer toward the room on the desktop work area (work area height %i → %s)', (workAreaHeight, direction) => {
+    const desktop = installDesktopCompactLayout(
+      { windowBounds: { x: 0, y: 900, width: 430, height: 200 }, workArea: { x: 0, y: 0, width: 1920, height: workAreaHeight } },
+      { width: 430, height: 200 },
     );
-
-    await waitFor(() => {
-      expect(fan.querySelector('.compact-input-tool-item-galgame')).toHaveAttribute('data-compact-tool-wheel-slot', '-1');
-    });
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+      vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue({
+        left: 0, top: 100, right: 430, bottom: 154, width: 430, height: 54, x: 0, y: 100, toJSON: () => ({}),
+      } as DOMRect);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      const drawer = getCompactToolDrawer() as HTMLElement;
+      // 窗口底边在屏幕 1054：工作区到 1080 时下方只剩 18px，放不下一排圆钮，往上挂
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-direction', direction);
+      expect(container.querySelector('.compact-chat-surface-shell')).toHaveAttribute('data-compact-grow-direction', direction);
+      // 圆钮挂在条外面：往哪边挂，玻璃都不跟着长
+      const shellStyle = (container.querySelector('.compact-chat-surface-shell') as HTMLElement).style;
+      expect(shellStyle.getPropertyValue('--compact-down')).toBe('0px');
+      expect(shellStyle.getPropertyValue('--compact-frame-h')).toBe('54px');
+    } finally {
+      desktop.restore();
+    }
   });
 
   it('toggles compact history from a guide request', async () => {
@@ -8939,387 +5392,26 @@ describe('App', () => {
     expect(window.localStorage.getItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY)).toBe('true');
   });
 
-  // 折中语义（取舍脉络见 App.tsx openCompactInputToolFan 注释）：
-  // 轮盘转角在「会话内」（组件存活期间）延续上次滚到的位置，关闭再展开不弹回默认；
-  // 但「不」持久化到 localStorage —— 页面刷新/组件重挂后随 useState 初值复位到环位 0。
-  it('keeps the compact input tool wheel position within a session but resets after remount', () => {
-    const { unmount } = render(
+  it('opens compact history for a guide request without saving it when the saved preference is closed', async () => {
+    // 存着的是「关」：引导临时打开历史，不能顺手把「开」存下来；引导关掉以后也还是「关」
+    window.localStorage.setItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY, 'false');
+    const { rerender } = render(<App chatSurfaceMode="compact" />);
+    expect(document.body.querySelector('.compact-export-history-anchor')).toBeNull();
+
+    rerender(
       <App
         chatSurfaceMode="compact"
-        compactChatState="input"
+        compactHistoryOpenRequest={{ id: 'compact-history-open-guide', open: true, reason: 'avatar-floating-guide-history' }}
       />,
     );
-
-    const actionButton = screen.getByRole('button', { name: '更多工具' });
-    fireEvent.click(actionButton);
-    let fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    fireEvent.wheel(fan, { deltaY: 80 });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-    // 转角不再写入 localStorage —— 该 key 始终为空。
-    expect(window.localStorage.getItem(COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY)).toBeNull();
-
-    // 会话内关闭再展开：保持上次转出来的位置（avatar 仍在正中槽位 0）。
-    fireEvent.click(actionButton);
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-    fireEvent.click(actionButton);
-    fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-    // 卸载再重挂（模拟页面刷新）：转角复位回默认环位 0（screenshot 居中）。
-    unmount();
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-    // 重挂后依然不产生持久化写入。
-    expect(window.localStorage.getItem(COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY)).toBeNull();
-  });
-
-  it('stops compact input tool wheel motion on pointer release', async () => {
-    vi.useFakeTimers();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-      try {
-        fireEvent.pointerDown(fan, {
-          pointerId: 21,
-          ...compactToolWheelPoint(0),
-          button: 0,
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(16);
-        });
-        fireEvent.pointerMove(fan, {
-          pointerId: 21,
-          ...compactToolWheelPoint(40 * (Math.PI / 180)),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-        fireEvent.pointerUp(fan, {
-          pointerId: 21,
-          ...compactToolWheelPoint(40 * (Math.PI / 180)),
-          buttons: 0,
-          pointerType: 'mouse',
-        });
-
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(900);
-        });
-        expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      } finally {
-        fanRectSpy.mockRestore();
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('charges compact input tool wheel after sustained one-way drag and releases visually without changing the final center', async () => {
-    vi.useFakeTimers();
-    const playSfx = vi.fn();
-    const preloadSfx = vi.fn();
-    const GameAudioSystem = vi.fn().mockImplementation(function () { return { playSfx, preloadSfx }; });
-    (window as Window & {
-      NekoGameSystem?: {
-        GameAudioSystem: new () => { playSfx: typeof playSfx; preloadSfx: typeof preloadSfx };
-      };
-    }).NekoGameSystem = { GameAudioSystem };
-    const pointOnWheel = (angle: number) => ({
-      clientX: 116 + Math.cos(angle) * 92,
-      clientY: 116 + Math.sin(angle) * 92,
+    await waitFor(() => {
+      expect(document.body.querySelector('.compact-export-history-anchor')).not.toBeNull();
     });
-    let restoreFanRect = () => {};
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 0,
-        top: 0,
-        right: 232,
-        bottom: 232,
-        width: 232,
-        height: 232,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      } as DOMRect);
-      restoreFanRect = () => fanRectSpy.mockRestore();
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'false');
-      const start = pointOnWheel(0);
-      fireEvent.pointerDown(fan, {
-        pointerId: 22,
-        ...start,
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      for (let index = 1; index <= 12; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 22,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-      }
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'false');
-
-      for (let index = 13; index <= 24; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 22,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-      }
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-direction', 'forward');
-      const beforeReleaseCenter = fan.querySelector('[data-compact-tool-wheel-slot="0"]')?.className;
-      expect(beforeReleaseCenter).toBeTruthy();
-      const playSfxCallsBeforeRelease = playSfx.mock.calls.length;
-      fireEvent.pointerUp(fan, {
-        pointerId: 22,
-        ...pointOnWheel(24 * 0.7),
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'false');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-active', 'true');
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1);
-      });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')?.className).not.toBe(beforeReleaseCenter);
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-offset', '6');
-
-      for (let timerRun = 0; timerRun < 64 && fan.getAttribute('data-compact-tool-wheel-charge-release-active') === 'true'; timerRun += 1) {
-        await act(async () => {
-          await vi.advanceTimersToNextTimerAsync();
-        });
-      }
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-active', 'false');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-offset', '0');
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')?.className).toBe(beforeReleaseCenter);
-      expect(Math.abs(Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle')))).toBeGreaterThan(4);
-      const releasePlaySfxCalls = playSfx.mock.calls.slice(playSfxCallsBeforeRelease);
-      expect(releasePlaySfxCalls.length).toBeGreaterThan(0);
-      expect(releasePlaySfxCalls.every(([request]) => (
-        typeof request === 'object'
-        && request !== null
-        && 'src' in request
-        && request.src === COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS[0]
-      ))).toBe(true);
-      const playSfxCallsAfterRelease = playSfx.mock.calls.length;
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(120);
-      });
-      expect(playSfx).toHaveBeenCalledTimes(playSfxCallsAfterRelease);
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle')).toBe('0deg');
-    } finally {
-      restoreFanRect();
-      vi.useRealTimers();
-    }
-  });
-
-  it('reduces compact input tool wheel charge on opposite drag before switching direction', async () => {
-    vi.useFakeTimers();
-    const pointOnWheel = (angle: number) => ({
-      clientX: 116 + Math.cos(angle) * 92,
-      clientY: 116 + Math.sin(angle) * 92,
-    });
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const charge = fan.querySelector('.compact-input-tool-wheel-charge') as HTMLDivElement;
-    const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-      left: 0,
-      top: 0,
-      right: 232,
-      bottom: 232,
-      width: 232,
-      height: 232,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
-
-    try {
-      fireEvent.pointerDown(fan, {
-        pointerId: 23,
-        ...pointOnWheel(0),
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      for (let index = 1; index <= 28; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 23,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-      }
-      const chargedFirstAngle = Number.parseFloat(charge.style.getPropertyValue('--compact-tool-wheel-charge-first-angle'));
-      const chargedSecondAngle = Number.parseFloat(charge.style.getPropertyValue('--compact-tool-wheel-charge-second-angle'));
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-direction', 'forward');
-
-      fireEvent.pointerMove(fan, {
-        pointerId: 23,
-        ...pointOnWheel(24 * 0.7),
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      const reducedFirstAngle = Number.parseFloat(charge.style.getPropertyValue('--compact-tool-wheel-charge-first-angle'));
-      const reducedSecondAngle = Number.parseFloat(charge.style.getPropertyValue('--compact-tool-wheel-charge-second-angle'));
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-direction', 'forward');
-      expect(reducedFirstAngle + reducedSecondAngle).toBeLessThan(chargedFirstAngle + chargedSecondAngle);
-      fireEvent.pointerUp(fan, {
-        pointerId: 23,
-        ...pointOnWheel(24 * 0.7),
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2500);
-      });
-    } finally {
-      fanRectSpy.mockRestore();
-      vi.useRealTimers();
-    }
-  });
-
-  it('rattles in two levels before auto releasing at max charge', async () => {
-    vi.useFakeTimers();
-    const pointOnWheel = (angle: number) => ({
-      clientX: 116 + Math.cos(angle) * 92,
-      clientY: 116 + Math.sin(angle) * 92,
-    });
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-      left: 0,
-      top: 0,
-      right: 232,
-      bottom: 232,
-      width: 232,
-      height: 232,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
-
-    try {
-      fireEvent.pointerDown(fan, {
-        pointerId: 24,
-        ...pointOnWheel(0),
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      let index = 1;
-      for (; index <= 80; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 24,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        if (fan.getAttribute('data-compact-tool-wheel-charge-rattle') === 'weak') {
-          break;
-        }
-      }
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-rattle', 'weak');
-
-      for (index += 1; index <= 100; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 24,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        if (fan.getAttribute('data-compact-tool-wheel-charge-rattle') === 'strong') {
-          break;
-        }
-      }
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-rattle', 'strong');
-
-      for (index += 1; index <= 120; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 24,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        if (fan.getAttribute('data-compact-tool-wheel-charge-release-active') === 'true') {
-          break;
-        }
-      }
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'false');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-rattle', 'none');
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(9000);
-      });
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-active', 'false');
-    } finally {
-      fanRectSpy.mockRestore();
-      vi.useRealTimers();
-    }
+    expect(window.localStorage.getItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY)).toBe('false');
   });
 
   it('exposes a yarn-ball minimize entry in compact input and capsule states', () => {
+    foldInstantly();
     const onCompactMinimizeRequest = vi.fn();
     const { container, rerender } = render(
       <App chatSurfaceMode="compact" compactChatState="input" onCompactMinimizeRequest={onCompactMinimizeRequest} />,
@@ -9346,13 +5438,13 @@ describe('App', () => {
     );
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     await waitFor(() => {
       expect(queryAvatarToolVisualOverlay()).not.toBeNull();
     });
 
+    foldInstantly();
     fireEvent.click(container.querySelector('.compact-chat-minimize-ball') as HTMLButtonElement);
 
     expect(onCompactMinimizeRequest).toHaveBeenCalledTimes(1);
@@ -9363,7 +5455,6 @@ describe('App', () => {
     const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
     await waitFor(() => expect(queryAvatarToolVisualOverlay()).not.toBeNull());
 
@@ -9534,6 +5625,42 @@ describe('App', () => {
     }
   });
 
+  it('does not drag the chat when swiping through attachment thumbnails inside the glass', () => {
+    const { container } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        composerAttachments={[
+          { id: 'pending-a', url: 'data:image/png;base64,AA==' },
+          { id: 'pending-b', url: 'data:image/png;base64,AA==' },
+        ]}
+      />,
+    );
+    const strip = container.querySelector('.composer-attachment-viewport') as HTMLElement;
+    expect(strip).not.toBeNull();
+    const card = (strip.querySelector('.composer-attachment-card') ?? strip) as HTMLElement;
+    const grabs: unknown[] = [];
+    const onGrab = (event: Event) => grabs.push((event as CustomEvent).detail);
+    window.addEventListener('neko:compact-surface-drag-grab', onGrab);
+    try {
+      fireEvent.pointerDown(card, {
+        pointerId: 7, clientX: 100, clientY: 200, screenX: 300, screenY: 400,
+        button: 0, buttons: 1, pointerType: 'touch',
+      });
+      fireEvent.pointerMove(card, {
+        pointerId: 7, clientX: 60, clientY: 202, screenX: 260, screenY: 402,
+        buttons: 1, pointerType: 'touch',
+      });
+      fireEvent.pointerMove(document, {
+        pointerId: 7, clientX: 30, clientY: 202, screenX: 230, screenY: 402,
+        buttons: 1, pointerType: 'touch',
+      });
+      expect(grabs).toHaveLength(0);
+    } finally {
+      window.removeEventListener('neko:compact-surface-drag-grab', onGrab);
+    }
+  });
+
   it('starts a new yarn-ball drag when the previous release was lost outside the window', () => {
     render(<App chatSurfaceMode="compact" compactChatState="input" />);
     const minimize = document.body.querySelector('.compact-chat-minimize-ball') as HTMLButtonElement;
@@ -9674,8 +5801,8 @@ describe('App', () => {
       });
       // 拖完补发的 click 被吞掉，不应展开轮盘。
       fireEvent.click(toggle);
-      const fan = document.body.querySelector('.compact-input-tool-fan');
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      const drawer = document.body.querySelector('.compact-input-tool-drawer');
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
     } finally {
       window.removeEventListener('neko:compact-surface-drag-grab', onGrab);
     }
@@ -9733,8 +5860,8 @@ describe('App', () => {
       });
       // 释放后补发的 click 仍应被吞掉，轮盘不被误展开。
       fireEvent.click(toggle);
-      const fan = document.body.querySelector('.compact-input-tool-fan');
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      const drawer = document.body.querySelector('.compact-input-tool-drawer');
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
     } finally {
       vi.useRealTimers();
     }
@@ -9761,14 +5888,14 @@ describe('App', () => {
       });
       expect(grabs).toHaveLength(0);
       fireEvent.click(toggle);
-      const fan = document.body.querySelector('.compact-input-tool-fan');
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      const drawer = document.body.querySelector('.compact-input-tool-drawer');
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     } finally {
       window.removeEventListener('neko:compact-surface-drag-grab', onGrab);
     }
   });
 
-  it('dispatches a drag-grab from the open wheel origin and collapses the wheel', () => {
+  it('drags the whole bar from the toggle while the drawer is open without closing the drawer', () => {
     render(
       <App
         chatSurfaceMode="compact"
@@ -9777,120 +5904,33 @@ describe('App', () => {
     );
     const toggle = document.body.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
     fireEvent.click(toggle);
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-      left: 0, top: 0, right: 232, bottom: 232, width: 232, height: 232, x: 0, y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
+    const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     const grabs: Array<Record<string, number>> = [];
     const onGrab = (event: Event) => grabs.push((event as CustomEvent).detail);
     window.addEventListener('neko:compact-surface-drag-grab', onGrab);
     try {
-      // 在轮盘中心（origin）按下并拖动 → 移动文本框而非旋转轮盘。
-      fireEvent.pointerDown(fan, {
+      fireEvent.pointerDown(toggle, {
         pointerId: 9, clientX: 10, clientY: 10, screenX: 210, screenY: 210,
         button: 0, buttons: 1, pointerType: 'mouse',
       });
-      fireEvent.pointerMove(fan, {
+      fireEvent.pointerMove(toggle, {
         pointerId: 9, clientX: 32, clientY: 16, buttons: 1, pointerType: 'mouse',
       });
       expect(grabs).toHaveLength(1);
       expect(grabs[0]).toMatchObject({ clientX: 10, clientY: 10, screenX: 210, screenY: 210 });
-      // 拖动是移动手势 → 轮盘收起。
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      // 拖动是移动整条：圆钮是条的一部分，跟着走，不收
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      fireEvent.pointerUp(toggle, { pointerId: 9, clientX: 32, clientY: 16, pointerType: 'mouse' });
+      // 拖完松手补发的 click 不算点了圆钮
+      fireEvent.click(toggle);
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     } finally {
       window.removeEventListener('neko:compact-surface-drag-grab', onGrab);
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('keeps angular wheel drag direction while crossing behind the center', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-      left: 0,
-      top: 0,
-      right: 232,
-      bottom: 232,
-      width: 232,
-      height: 232,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
-
-    try {
-      fireEvent.pointerDown(fan, {
-        pointerId: 19,
-        ...compactToolWheelPoint(140 * (Math.PI / 180)),
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerMove(fan, {
-        pointerId: 19,
-        ...compactToolWheelPoint(180 * (Math.PI / 180)),
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerMove(fan, {
-        pointerId: 19,
-        ...compactToolWheelPoint(220 * (Math.PI / 180)),
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerUp(fan, {
-        pointerId: 19,
-        ...compactToolWheelPoint(220 * (Math.PI / 180)),
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-translate');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('only rotates compact input tools during an active pointer drag', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    fireEvent.pointerMove(fan, { pointerId: 7, clientX: 40, buttons: 0, pointerType: 'mouse' });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 7, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 7, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-      fireEvent.pointerUp(fan, { pointerId: 7, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 7, ...compactToolWheelPoint(90 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-    } finally {
-      fanRectSpy.mockRestore();
     }
   });
 
   it('keeps compact toggle tools open and shows their active state after toggling', async () => {
-    vi.useFakeTimers();
     function Harness() {
       const [galgameEnabled, setGalgameEnabled] = useState(false);
       return (
@@ -9903,42 +5943,23 @@ describe('App', () => {
       );
     }
 
-    try {
-      render(<Harness />);
+    render(<Harness />);
+    await openCompactInputTools();
+    const drawer = getCompactToolDrawer() as HTMLDivElement;
+    await act(async () => {
+      fireEvent.click(drawer.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement);
+    });
+    const activeGalgameButton = drawer.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement;
 
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      try {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(240);
-        });
-        // 新工具顺序里 galgame 是环位 6（默认 slot -1）。反向拖一步（wheelIndex 0→6）
-        // 把它转到正中 slot 0，再点击验证 toggle 后 fan 保持展开。
-        fireEvent.pointerDown(fan, { pointerId: 1, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-        fireEvent.pointerMove(fan, { pointerId: 1, ...compactToolWheelPoint(-40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-        fireEvent.pointerUp(fan, { pointerId: 1, ...compactToolWheelPoint(-40 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(activeGalgameButton).toHaveClass('is-active');
+    expect(activeGalgameButton).toHaveAttribute('data-compact-tool-active', 'true');
+    expect(activeGalgameButton).toHaveAttribute('aria-pressed', 'true');
 
-        const galgameButton = fan.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement;
-        expect(galgameButton).toHaveAttribute('data-compact-tool-wheel-slot', '0');
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(0);
-        });
-        await act(async () => {
-          fireEvent.click(galgameButton, { clientX: 140, clientY: 140 });
-        });
-        const activeGalgameButton = fan.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement;
-
-        expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-        expect(activeGalgameButton).toHaveClass('is-active');
-        expect(activeGalgameButton).toHaveAttribute('data-compact-tool-active', 'true');
-        expect(activeGalgameButton).toHaveAttribute('aria-pressed', 'true');
-      } finally {
-        fanRectSpy.mockRestore();
-      }
-    } finally {
-      vi.useRealTimers();
-    }
+    // 收起来以后，开关还开着：加号角上一个小圆点
+    fireEvent.click(screen.getByRole('button', { name: 'Hide tools' }));
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    expect(document.body.querySelector('.compact-input-tool-plus')).toHaveAttribute('data-held', 'true');
   });
 
   it('closes compact input tools on the second button click without leaving input state', () => {
@@ -9955,9 +5976,9 @@ describe('App', () => {
     fireEvent.click(actionButton);
     fireEvent.click(actionButton);
 
-    expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
     fireEvent.click(actionButton);
-    expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     expect(document.body.querySelector('[data-compact-geometry-part="inputBody"]')).not.toBeNull();
     expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
   });
@@ -9966,7 +5987,7 @@ describe('App', () => {
     render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
     const actionButton = document.body.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
+    const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
     expect(actionButton).not.toBeNull();
 
     const tapToggle = (pointerId: number) => {
@@ -9976,44 +5997,16 @@ describe('App', () => {
     };
 
     tapToggle(21);
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
 
     tapToggle(22);
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
     tapToggle(23);
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
   });
 
-  it('signals fan-open solid state to the desktop shell on open and close', () => {
-    const openStates: Array<boolean | undefined> = [];
-    const onOpenState = (event: Event) => openStates.push((event as CustomEvent).detail?.open);
-    window.addEventListener('neko:compact-tool-fan-open-state-change', onOpenState);
-    try {
-      render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const actionButton = document.body.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-
-      const tapToggle = (pointerId: number) => {
-        fireEvent.pointerDown(actionButton, { pointerId, button: 0, buttons: 1, pointerType: 'mouse' });
-        fireEvent.pointerUp(actionButton, { pointerId, button: 0, pointerType: 'mouse' });
-        fireEvent.click(actionButton);
-      };
-
-      tapToggle(51);
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(openStates).toContain(true);
-
-      tapToggle(52);
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-      expect(openStates[openStates.length - 1]).toBe(false);
-    } finally {
-      window.removeEventListener('neko:compact-tool-fan-open-state-change', onOpenState);
-    }
-  });
-
-  it('uses hover for enter and leave while click only toggles compact input tools', async () => {
-    vi.useFakeTimers();
+  it('toggles compact input tools only by click and keeps them open through hover, leave and outside presses', () => {
     const originalMatchMedia = window.matchMedia;
     mockHoverCapableMatchMedia();
 
@@ -10021,148 +6014,44 @@ describe('App', () => {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
       const actionButton = screen.getByRole('button', { name: '更多工具' });
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
+      const drawer = document.body.querySelector('.compact-input-tool-drawer') as HTMLDivElement;
       fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-
-      fireEvent.focus(actionButton);
-      fireEvent.pointerLeave(actionButton, { clientX: 96, clientY: 96, pointerType: 'mouse' });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(180);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(180);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
 
       fireEvent.click(actionButton);
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-
-      fireEvent.pointerMove(actionButton, { clientX: 24, clientY: 24, pointerType: 'mouse' });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-
-      vi.spyOn(actionButton, 'getBoundingClientRect').mockReturnValue({
-        left: 0,
-        top: 0,
-        right: 48,
-        bottom: 48,
-        width: 48,
-        height: 48,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      });
-      fireEvent.pointerLeave(fan, {
-        clientX: 16,
-        clientY: 16,
-        pointerType: 'mouse',
-        relatedTarget: actionButton,
-      });
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-
-      fireEvent.click(actionButton);
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
       fireEvent.pointerLeave(actionButton, { clientX: 96, clientY: 96, pointerType: 'mouse' });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(180);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
 
-      fireEvent.pointerDown(document.body, {
-        pointerId: 13,
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      // 圆钮是聊天条的一部分：点外面不收
+      fireEvent.pointerDown(document.body, { pointerId: 13, button: 0, buttons: 1, pointerType: 'mouse' });
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
 
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      // 圆钮这时是叉：再点一下收起
+      fireEvent.click(screen.getByRole('button', { name: 'Hide tools' }));
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+
+      // Esc 也收
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
     } finally {
       window.matchMedia = originalMatchMedia;
-      vi.useRealTimers();
     }
   });
 
-  it('closes compact input tools without firing a tool when the desktop fan layer covers the toggle origin', async () => {
-    vi.useFakeTimers();
+  it('returns empty compact input to subtitle state when desktop pointer leaves native hit regions but keeps the drawer', () => {
     const onCompactChatStateChange = vi.fn();
-    const onJukeboxClick = vi.fn();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          onCompactChatStateChange={onCompactChatStateChange}
-          onJukeboxClick={onJukeboxClick}
-        />,
-      );
+    const { container } = render(<ControlledCompactApp onCompactChatStateChange={onCompactChatStateChange} />);
 
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      const jukeboxButton = fan.querySelector('.compact-input-tool-item-jukebox') as HTMLButtonElement;
-      fireEvent.pointerDown(jukeboxButton, {
-        pointerId: 12,
-        clientX: 16,
-        clientY: 16,
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.click(jukeboxButton, { clientX: 16, clientY: 16 });
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
 
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-      expect(onJukeboxClick).not.toHaveBeenCalled();
-      expect(document.body.querySelector('[data-compact-geometry-part="inputBody"]')).not.toBeNull();
-      expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('delays tool fan close then returns empty compact input to subtitle state when desktop pointer leaves native hit regions', async () => {
-    vi.useFakeTimers();
-    const onCompactChatStateChange = vi.fn();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          onCompactChatStateChange={onCompactChatStateChange}
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
-
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(320);
-      });
-
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(380);
-      });
-
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-      expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
-    } finally {
-      vi.useRealTimers();
-    }
+    // 空着的输入态照旧收回（界面真的回到字幕态）；圆钮是聊天条的一部分，点外面不收
+    expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
+    expect(container.querySelector('.app-shell')).toHaveAttribute('data-compact-chat-state', 'default');
+    expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
   });
 
   it('keeps compact input open with draft text when desktop compact pointer leaves native hit regions', () => {
@@ -10179,11 +6068,11 @@ describe('App', () => {
     fireEvent.change(input, { target: { value: 'draft' } });
     fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
 
-    expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
     expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
   });
 
-  it('switches the compact action button back to send when text is entered', () => {
+  it('switches the compact action button to the paw when text is entered and moves the plus out', () => {
     const onComposerSubmit = vi.fn();
     render(
       <App
@@ -10198,12 +6087,28 @@ describe('App', () => {
     const input = screen.getByPlaceholderText('Type a message...');
     fireEvent.change(input, { target: { value: 'Test compact send' } });
 
-    expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    // 打了字圆钮照样开着（先打字再加图也行）
+    expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     const sendButton = screen.getByRole('button', { name: 'Send' });
     expect(sendButton).toBe(toolToggle);
-    expect(sendButton.querySelector('.compact-input-tool-toggle-face-send img')).toHaveAttribute('src', '/static/icons/send_new_icon.png');
-    fireEvent.click(sendButton);
+    expect(sendButton).toHaveAttribute('type', 'submit');
+    expect(sendButton).toHaveAttribute('data-face', 'send');
+    expect(sendButton.querySelector('.compact-orb-paw')).not.toBeNull();
+    // 「回车发送，Shift+回车换行」挪到了圆钮的悬停提示里
+    expect(sendButton).toHaveAttribute('data-neko-tooltip', 'Type a message...');
+    // 加号没有消失：缩小挪到圆钮左边成为一颗小钮，圆钮放出来时它是叉
+    const plus = document.body.querySelector('.compact-input-tool-plus') as HTMLButtonElement;
+    expect(plus).toHaveAttribute('data-out', 'true');
+    expect(plus).toHaveAttribute('data-open', 'true');
+    expect(plus).toHaveAttribute('tabindex', '0');
+    expect(plus).toHaveAttribute('aria-label', 'Hide tools');
+    fireEvent.click(plus);
+    expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    expect(plus).toHaveAttribute('aria-label', '更多工具');
+    fireEvent.click(plus);
+    expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
 
+    fireEvent.click(sendButton);
     expect(onComposerSubmit).toHaveBeenCalledWith({ text: 'Test compact send', submitMethod: 'button' });
   });
 
@@ -10297,7 +6202,7 @@ describe('App', () => {
     }
   });
 
-  it.each([false, true])('preserves native guide input and tools across desktop outside events (wheel open: %s)', async (wheelOpen) => {
+  it.each([false, true])('preserves native guide input and tools across desktop outside events (drawer open: %s)', async (drawerOpen) => {
     vi.useFakeTimers();
     const onCompactChatStateChange = vi.fn();
     const layer = document.createElement('div');
@@ -10305,24 +6210,25 @@ describe('App', () => {
     layer.style.visibility = 'hidden';
     document.body.appendChild(layer);
     try {
-      render(<App chatSurfaceMode="compact" compactChatState="input"
-        onCompactChatStateChange={onCompactChatStateChange} />);
+      const { container } = render(<ControlledCompactApp onCompactChatStateChange={onCompactChatStateChange} />);
       const input = screen.getByPlaceholderText('Type a message...');
       input.focus();
-      if (wheelOpen) fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      if (drawerOpen) fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
       onCompactChatStateChange.mockClear();
       fireEvent.blur(input);
       fireEvent(window, new Event('blur'));
       fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', String(wheelOpen));
+      expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', String(drawerOpen));
       layer.remove();
       fireEvent(window, new Event('blur'));
       fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      expect(container.querySelector('.app-shell')).toHaveAttribute('data-compact-chat-state', 'default');
+      // 圆钮是聊天条的一部分：点外面不收（输入态照旧收回）
+      expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', String(drawerOpen));
     } finally {
       layer.remove();
       vi.useRealTimers();
@@ -10730,7 +6636,6 @@ describe('App', () => {
 
     await openCompactInputTools();
     const importButton = document.body.querySelector('.compact-input-tool-item-import') as HTMLButtonElement;
-    rotateCompactToolToCenter(importButton);
     fireEvent.click(importButton);
     expect(onComposerImportImage).toHaveBeenCalledTimes(1);
   });
@@ -10760,13 +6665,11 @@ describe('App', () => {
     await openCompactInputTools();
 
     const importButton = document.body.querySelector('.compact-input-tool-item-import') as HTMLButtonElement;
-    rotateCompactToolToCenter(importButton);
     fireEvent.click(importButton);
     expect(onComposerImportImage).toHaveBeenCalledTimes(1);
 
     await openCompactInputTools();
     const screenshotButton = document.body.querySelector('.compact-input-tool-item-screenshot') as HTMLButtonElement;
-    rotateCompactToolToCenter(screenshotButton);
     fireEvent.click(screenshotButton);
     expect(onComposerScreenshot).toHaveBeenCalledTimes(1);
   });
@@ -10794,7 +6697,7 @@ describe('App', () => {
     expect(onComposerRemoveAttachment).toHaveBeenCalledWith('img-1');
   });
 
-  it('renders a single CSS-drawn remove icon for full chat attachments', () => {
+  it('renders a single shared remove icon for full chat attachments', () => {
     const { container } = render(
       <App
         chatSurfaceMode="full"
@@ -10806,7 +6709,9 @@ describe('App', () => {
 
     const removeButton = screen.getByRole('button', { name: 'Remove image: Screenshot 1' });
     expect(removeButton.textContent).toBe('');
-    expect(removeButton.childElementCount).toBe(0);
+    // 叉是登记表的 x 图标，只有这一个
+    expect(removeButton.childElementCount).toBe(1);
+    expect(removeButton.querySelector(':scope > svg.nk-icon[data-nk-icon="x"]')).not.toBeNull();
     expect(container.querySelector('.composer-panel > .composer-attachments')).not.toBeNull();
   });
 
@@ -10859,8 +6764,7 @@ describe('App', () => {
       const { container } = renderInputApp({ onAvatarInteraction });
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
+        fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
       tapAvatarTool(190, 190);
 
@@ -10911,8 +6815,7 @@ describe('App', () => {
       renderInputApp({ onAvatarInteraction });
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
+        fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
 
       for (let index = 0; index < 6; index += 1) {
         tapAvatarTool(150, 150);
@@ -10980,8 +6883,7 @@ describe('App', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(240);
       });
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
+        fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
       fireEvent.pointerMove(window, { clientX: 150, clientY: 150 });
 
       await act(async () => {
@@ -11037,8 +6939,7 @@ describe('App', () => {
     try {
       renderInputApp({ onAvatarToolStateChange });
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
+        fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
       fireEvent.pointerMove(window, { clientX: 150, clientY: 150 });
 
       await waitFor(() => {
@@ -11110,8 +7011,7 @@ describe('App', () => {
       renderInputApp({ onAvatarInteraction });
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
+        fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
       tapAvatarTool(150, 150);
 
       expect(onAvatarInteraction).not.toHaveBeenCalled();
@@ -11126,96 +7026,95 @@ describe('App', () => {
     }
   });
 
-  it('selects and clears an avatar tool from the quickbar', async () => {
+  it('picks up a prop with one click, puts it down with the next, and holds only one at a time', async () => {
     renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    expect(screen.getByRole('group', { name: 'Avatar quick tools' })).toBeInTheDocument();
-
-    const lollipopButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="lollipop"]');
+    const lollipopButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="lollipop"]')!;
+    const fistButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="fist"]')!;
     expect(lollipopButton).not.toBeNull();
     expect(lollipopButton).toHaveAttribute('aria-pressed', 'false');
 
-    fireEvent.click(lollipopButton!);
-
+    fireEvent.click(lollipopButton);
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
-    expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull();
+    expect(lollipopButton).toHaveAttribute('aria-pressed', 'true');
+    // 拿着道具时这一串不收（道具的效果在她身上，换一样、放下都还要用它）
+    expect(getCompactToolDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(document.body.querySelector('.compact-tool-hint')).toHaveTextContent('棒棒糖');
 
-    await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    // 点另一样就是换
+    fireEvent.click(fistButton);
+    expect(lollipopButton).toHaveAttribute('aria-pressed', 'false');
+    expect(fistButton).toHaveAttribute('aria-pressed', 'true');
 
+    fireEvent.click(fistButton);
     expect(queryAvatarToolVisualOverlay()).toBeNull();
-    expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull();
+    expect(fistButton).toHaveAttribute('aria-pressed', 'false');
   });
 
-  it('closes the transparent compact tool fan after selecting an avatar tool', async () => {
+  it('puts the prop down on Esc first, then folds the buttons', async () => {
     renderInputApp();
-
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
-
-    const fan = document.body.querySelector<HTMLElement>('.compact-input-tool-fan');
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-    expect(fan).toHaveAttribute('aria-hidden', 'true');
+    fireEvent.click(document.body.querySelector('[data-avatar-tool-id="lollipop"]') as HTMLButtonElement);
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
-  });
 
-  it('clears the selected compact avatar tool from the avatar wheel button', async () => {
-    renderInputApp();
-
-    await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-    const lollipopButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="lollipop"]');
-    expect(lollipopButton).not.toBeNull();
-    fireEvent.click(lollipopButton!);
-
-    expect(queryAvatarToolVisualOverlay()).not.toBeNull();
-    expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull();
-
-    await openCompactInputTools();
-    const fan = document.body.querySelector<HTMLElement>('.compact-input-tool-fan');
-    const avatarTool = fan?.querySelector<HTMLElement>('.compact-input-tool-item-avatar');
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    expect(avatarTool).toHaveAttribute('data-compact-tool-active', 'true');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
+    fireEvent.keyDown(document, { key: 'Escape' });
     expect(queryAvatarToolVisualOverlay()).toBeNull();
-    expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull();
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(getCompactToolDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(getCompactToolDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
   });
 
-  it('disables avatar sub-actions only after the avatar wheel slot is hidden', async () => {
+  it('reports every button, the arrange button and the tray as hit regions so the desktop shell lets them be clicked', async () => {
+    renderInputApp();
+    const drawer = getCompactToolDrawer()!;
+    // 收着的时候什么都不报
+    expect(drawer).not.toHaveAttribute('data-compact-geometry-owner');
+    await openCompactInputTools();
+    const regions = () => Array.from(document.body.querySelectorAll('.compact-tool-hang [data-compact-hit-region="true"]'))
+      .map(element => element.getAttribute('data-compact-hit-region-id'));
+    expect(regions()).toEqual([
+      'input:tool:screenshot', 'input:tool:import', 'input:tool:jukebox', 'input:tool:galgame',
+      'input:tool:lollipop', 'input:tool:fist', 'input:tool-arrange',
+    ]);
+
+    enterArrange();
+    expect(regions()).toContain('input:tool-tray');
+    // 候选面板整块是一个区域，里面的格子不另报（自制道具最多 64 个，壳那边总数有上限）
+    const tray = document.body.querySelector('.compact-tool-tray')!;
+    expect(tray.querySelectorAll('[data-compact-hit-region]')).toHaveLength(0);
+    // 外面那一层只撑桌面窗口的大小
+    const float = tray.closest('.compact-tool-float')!;
+    expect(float).toHaveAttribute('data-compact-geometry-owner', 'surface');
+    expect(float).toHaveAttribute('data-compact-geometry-hit-scope', 'children');
+    expect(float).not.toHaveAttribute('data-compact-geometry-item');
+  });
+
+  it('keeps the prop in hand while the buttons are folded, shows a dot on the plus, and lights it again when reopened', async () => {
     const { container } = renderInputApp();
 
     await openCompactInputTools();
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    fireEvent.click(document.body.querySelector('[data-avatar-tool-id="lollipop"]') as HTMLButtonElement);
+    expect(queryAvatarToolVisualOverlay()).not.toBeNull();
 
-    const lollipopButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="lollipop"]');
-    const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-    expect(lollipopButton).not.toBeNull();
-    expect(lollipopButton).not.toBeDisabled();
-    expect(editButton).not.toBeDisabled();
+    fireEvent.click(container.querySelector('.compact-input-tool-toggle') as HTMLElement);
+    expect(getCompactToolDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    expect(queryAvatarToolVisualOverlay()).not.toBeNull();
+    expect(container.querySelector('.compact-input-tool-plus')).toHaveAttribute('data-held', 'true');
 
-    fireEvent.wheel(fan, { deltaY: 80 });
-    fireEvent.wheel(fan, { deltaY: 80 });
-    fireEvent.wheel(fan, { deltaY: 80 });
-    fireEvent.wheel(fan, { deltaY: 80 });
-
-    expect(fan.querySelector('.compact-input-tool-item-avatar')).toHaveAttribute('data-compact-tool-wheel-slot', 'hidden-backward');
-    expect(lollipopButton).toBeDisabled();
-    expect(editButton).toBeDisabled();
+    await openCompactInputTools();
+    const lollipop = document.body.querySelector('[data-avatar-tool-id="lollipop"]') as HTMLButtonElement;
+    expect(lollipop).toHaveAttribute('aria-pressed', 'true');
+    expect(container.querySelector('.compact-input-tool-plus')).not.toHaveAttribute('data-held');
+    // 重新打开时是亮着的，但不重播「刚刚拿起来」那一下
+    expect(lollipop).not.toHaveClass('is-just-lit');
   });
 
   it('clears an active avatar tool when the tutorial interaction shield takes control', async () => {
     renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     const fistButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="fist"]');
     expect(fistButton).not.toBeNull();
     fireEvent.click(fistButton!);
@@ -11229,6 +7128,7 @@ describe('App', () => {
   });
 
   it('emits avatar tool state changes for desktop hosts', async () => {
+    seedToolbar(['screenshot', 'hammer']);
     const onAvatarToolStateChange = vi.fn();
     const { rerender } = renderInputApp({ onAvatarToolStateChange });
 
@@ -11244,7 +7144,6 @@ describe('App', () => {
 
     onAvatarToolStateChange.mockClear();
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '锤子' }), {
       clientX: 240,
       clientY: 320,
@@ -11278,7 +7177,6 @@ describe('App', () => {
     renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }), {
       clientX: 240,
       clientY: 320,
@@ -11307,8 +7205,7 @@ describe('App', () => {
       renderInputApp({ onAvatarToolStateChange });
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '猫爪' }), {
+        fireEvent.click(screen.getByRole('button', { name: '猫爪' }), {
         clientX: 20,
         clientY: 20,
       });
@@ -11343,6 +7240,7 @@ describe('App', () => {
   });
 
   it('expands the desktop hammer overlay on avatar range hover before clicking', async () => {
+    seedToolbar(['screenshot', 'hammer']);
     window.localStorage.setItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY, 'false');
     const onAvatarToolStateChange = vi.fn();
     const live2dContainer = document.createElement('div');
@@ -11358,8 +7256,7 @@ describe('App', () => {
       renderInputApp({ onAvatarToolStateChange });
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '锤子' }), {
+        fireEvent.click(screen.getByRole('button', { name: '锤子' }), {
         clientX: 20,
         clientY: 20,
       });
@@ -11416,7 +7313,6 @@ describe('App', () => {
     const { rerender } = renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
@@ -11430,7 +7326,6 @@ describe('App', () => {
     const { rerender } = renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
@@ -11445,7 +7340,6 @@ describe('App', () => {
     const { rerender } = renderInputApp({ onAvatarToolStateChange });
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     onAvatarToolStateChange.mockClear();
@@ -11471,15 +7365,13 @@ describe('App', () => {
     renderInputApp({ onAvatarToolStateChange });
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
 
     fireEvent.blur(window);
 
-    await openCompactInputTools();
     onAvatarToolStateChange.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     expect(onAvatarToolStateChange).toHaveBeenCalledWith(expect.objectContaining({
       active: false,
@@ -11487,7 +7379,6 @@ describe('App', () => {
       insideHostWindow: true,
     }));
     expect(queryAvatarToolVisualOverlay()).toBeNull();
-    expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull();
   });
 
   it('never changes the page cursor while the avatar-tool overlay follows focus', async () => {
@@ -11497,7 +7388,6 @@ describe('App', () => {
     renderInputApp();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
     fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
@@ -11528,8 +7418,7 @@ describe('App', () => {
       renderInputApp();
 
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
+        fireEvent.click(screen.getByRole('button', { name: '猫爪' }));
 
       expect(queryAvatarToolVisualOverlay()).toBeNull();
       expect(document.documentElement.style.getPropertyValue('cursor')).toBe('text');
@@ -11551,6 +7440,7 @@ describe('App', () => {
   });
 
   it('keeps the hammer outside-click feedback active for 220ms after the latest click', async () => {
+    seedToolbar(['screenshot', 'hammer']);
     const live2dContainer = document.createElement('div');
     live2dContainer.id = 'live2d-container';
     Object.defineProperty(live2dContainer, 'getClientRects', {
@@ -11563,8 +7453,7 @@ describe('App', () => {
     try {
       renderInputApp();
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-      fireEvent.click(screen.getByRole('button', { name: '锤子' }));
+        fireEvent.click(screen.getByRole('button', { name: '锤子' }));
       vi.useFakeTimers();
 
       fireEvent.pointerDown(window, { button: 0, clientX: 20, clientY: 20 });
@@ -11593,5 +7482,1651 @@ describe('App', () => {
       restoreLive2dManager();
       live2dContainer.remove();
     }
+  });
+});
+
+// 体验页里验过、落地时要守住的几类行为（HANDOFF 第 8 节）。jsdom 没有布局：用到的矩形按类名打桩。
+describe('compact composer behaviors kept from the design review', () => {
+  type RectInit = { left: number; top: number; width: number; height: number };
+  const stubRectsByClass = (rects: Record<string, RectInit>) => {
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    return vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      for (const [className, rect] of Object.entries(rects)) {
+        if (this.classList.contains(className)) {
+          return {
+            ...rect,
+            x: rect.left,
+            y: rect.top,
+            right: rect.left + rect.width,
+            bottom: rect.top + rect.height,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+      }
+      return original.call(this);
+    });
+  };
+  const getDrawer = () => document.body.querySelector('.compact-input-tool-drawer') as HTMLElement;
+  const guideLine = (text: string) => parseChatMessage({
+    id: 'yui-guide-compact-behavior-line',
+    role: 'assistant',
+    author: 'YUI',
+    time: '10:00',
+    createdAt: 1,
+    blocks: [{ type: 'text', text }],
+    status: 'streaming',
+  });
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.localStorage.removeItem(COMPACT_TOOLBAR_STORAGE_KEY);
+    // 有的用例换了全局的 ResizeObserver，restoreAllMocks 管不到
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    Reflect.deleteProperty(document, 'elementFromPoint');
+  });
+
+  it.each([
+    // 条宽、摆了几个、露着几个、几排
+    [430, 6, 6, 1],
+    [430, 7, 7, 1],
+    [430, 8, 8, 2],
+    [430, 12, 12, 2],
+    [720, 12, 12, 1],
+    [408, 6, 6, 1],
+    [300, 12, 10, 2],
+    [180, 12, 4, 2],
+  ])('hangs at most two rows at %ipx with %i buttons (%i shown, %i row(s)), every one inside the bar', (width, total, shown, rows) => {
+    const all = ['screenshot', 'import', 'jukebox', 'galgame', 'translate', 'export', 'lollipop', 'fist', 'hammer', 'rps',
+      'local-12345678-1234-4123-8123-123456789abc', 'local-12345678-1234-4123-8123-123456789abd'];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      items: all.slice(10).map(id => ({
+        id, recordVersion: 2, revision: '2-1', name: id.slice(-3), changeMode: 'press-swap',
+        defaultUrl: `/user_avatar_tools/${id}/default.png?v=1`, changeUrls: [`/user_avatar_tools/${id}/change-000.png?v=1`],
+      })),
+      limits: {
+        maxTools: 64, maxNameChars: 20, maxMeaningChars: 100, maxChangeImages: 16, maxImages: 17, maxInteractions: 16, maxLinks: 32,
+        maxDelayMs: 600000, maxImageBytes: 8_388_608, maxImagePixels: 16_000_000, maxAudioBytes: 5_242_880,
+        maxAudioDurationMs: 10_000, maxTotalBytes: 268_435_456,
+      },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+    window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, JSON.stringify(all.slice(0, total)));
+    stubRectsByClass({ 'compact-chat-surface-shell': { left: 0, top: 100, width, height: 54 } });
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    return waitFor(() => {
+      const hangers = Array.from(getDrawer().querySelectorAll<HTMLElement>('.compact-tool-hanger:not(.compact-tool-hanger-tail)'));
+      expect(hangers).toHaveLength(shown);
+      expect(new Set(hangers.map(hanger => hanger.dataset.row)).size).toBe(rows);
+      [...hangers, getDrawer().querySelector<HTMLElement>('.compact-tool-hanger-tail')!].forEach((hanger) => {
+        const x = Number.parseFloat(hanger.style.translate.split(' ')[0]);
+        const size = hanger.classList.contains('compact-tool-hanger-tail') ? 28 : 42;
+        expect(x).toBeGreaterThanOrEqual(0);
+        expect(x + size).toBeLessThanOrEqual(width);
+      });
+      // 放不下的收在加号里，旁边写还有几个
+      expect(container.querySelector('.compact-tool-stowed-count')?.textContent).toBe(total > shown ? `+${total - shown}` : '');
+      // 玻璃不跟着长高
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+      expect((container.querySelector('.compact-chat-surface-shell') as HTMLElement).style.getPropertyValue('--compact-frame-h')).toBe('54px');
+    });
+  });
+
+  it('keeps the glass one row high with the buttons out, and grows it only for the draft', () => {
+    // 按钮挂在玻璃外面：一行时两头还是胶囊圆角（球、圆钮和它同心），草稿折成多行才换卡片圆角（data-compact-tall）
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
+      const style = originalGetComputedStyle(element, pseudo);
+      if (!(element instanceof HTMLTextAreaElement)) return style;
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === 'lineHeight') return '22px';
+          if (key === 'paddingTop' || key === 'paddingBottom') return '16px';
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    });
+    let rows = 1;
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => rows * 22 + 32 });
+    const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+    expect(shell).not.toHaveAttribute('data-compact-tall');
+
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
+    expect(shell).not.toHaveAttribute('data-compact-tall');
+
+    rows = 3;
+    fireEvent.change(input, { target: { value: '折成三行的草稿' } });
+    expect(shell.style.getPropertyValue('--compact-text-h')).toBe('98px');
+    expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
+    expect(shell).toHaveAttribute('data-compact-tall', 'true');
+  });
+
+  it('re-measures the input rows when only the text area inside the input narrows (padding transition)', () => {
+    // 小加号挪出来时右侧内边距在过渡：输入框本身宽度（clientWidth）不变，能放字的内容框变窄，行数要跟着重量
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      targets: Element[] = [];
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe(target: Element) { this.targets.push(target); }
+      unobserve() {}
+      disconnect() {}
+    });
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
+      const style = originalGetComputedStyle(element, pseudo);
+      if (!(element instanceof HTMLTextAreaElement)) return style;
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === 'lineHeight') return '22px';
+          if (key === 'paddingTop' || key === 'paddingBottom') return '16px';
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    });
+    let rows = 1;
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => rows * 22 + 32 });
+    fireEvent.change(input, { target: { value: '一句刚好卡在折行边上的话' } });
+    const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+    expect(shell.style.getPropertyValue('--compact-text-h')).toBe('54px');
+
+    const observer = observers.find(entry => entry.targets.includes(input));
+    expect(observer).toBeTruthy();
+    const notify = (width: number) => act(() => {
+      observer!.callback([{ target: input, contentRect: { width } } as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
+    });
+    // 先来一次初始宽度的通知，记下内容框宽度
+    notify(400);
+    expect(shell.style.getPropertyValue('--compact-text-h')).toBe('54px');
+
+    // 内容框变窄、字折成两行；clientWidth 没变
+    rows = 2;
+    notify(300);
+    expect(shell.style.getPropertyValue('--compact-text-h')).toBe('76px');
+  });
+
+  it('scrolls an overflowing draft to its end while typing at the end, and leaves the scroll alone while editing earlier text', () => {
+    // 字多到在里面滚时浏览器只把光标那一行「刚好滚出来」：正在打的那一行贴着下沿、各行不在整行的位置上。
+    // 光标在最末尾时滚到最底（最后一行落在球和圆钮那一行上）；回头改前面的字时不抢滚动位置
+    render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => 296 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, get: () => 142 });
+
+    fireEvent.change(input, { target: { value: '很长很长的一段话，超过了五行。' } });
+    input.scrollTop = 139;   // 浏览器跟着光标滚到的位置：比最底少一截下内边距
+    fireEvent.change(input, { target: { value: '很长很长的一段话，超过了五行。再打几个字' } });
+    expect(input.selectionStart).toBe(input.value.length);
+    expect(input.scrollTop).toBe(154);
+    expect(input).toHaveAttribute('data-scroll-top');
+    expect(input).not.toHaveAttribute('data-scroll-bottom');
+
+    // 光标挪到前面去改字：滚动位置跟浏览器走
+    input.scrollTop = 40;
+    input.setSelectionRange(3, 3);
+    fireEvent.change(input, { target: { value: '很长很又长的一段话，超过了五行。再打几个字', selectionStart: 4, selectionEnd: 4 } });
+    expect(input.scrollTop).toBe(40);
+    expect(input).toHaveAttribute('data-scroll-bottom');
+
+    // 字不多、不用滚：不动
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => 54 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, get: () => 54 });
+    input.scrollTop = 0;
+    fireEvent.change(input, { target: { value: '短' } });
+    expect(input.scrollTop).toBe(0);
+    expect(input).not.toHaveAttribute('data-scroll-top');
+  });
+
+  it('follows an overflowing draft to its end when the text area narrows and the text wraps into more lines', () => {
+    // 整段粘贴进去时小加号正挪出来（右内边距在过渡）：能放字的宽度变窄、行数变多，字没变、行数早到了上限，
+    // 光标在末尾的话要跟到新的最底，不然最后几行落在下沿以外
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      targets: Element[] = [];
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe(target: Element) { this.targets.push(target); }
+      unobserve() {}
+      disconnect() {}
+    });
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
+      const style = originalGetComputedStyle(element, pseudo);
+      if (!(element instanceof HTMLTextAreaElement)) return style;
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === 'lineHeight') return '22px';
+          if (key === 'paddingTop' || key === 'paddingBottom') return '16px';
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    });
+    let lines = 10;
+    render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => lines * 22 + 32 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, get: () => 142 });
+    fireEvent.change(input, { target: { value: '一整段粘贴进来的话，十行。' } });
+    expect(input.scrollTop).toBe(110);
+
+    const observer = observers.find(entry => entry.targets.includes(input));
+    expect(observer).toBeTruthy();
+    const notify = (width: number) => act(() => {
+      observer!.callback([{ target: input, contentRect: { width } } as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
+    });
+    notify(330);
+    lines = 12;
+    notify(300);
+    expect(input.scrollTop).toBe(154);
+
+    // 光标不在末尾时不跟
+    input.setSelectionRange(2, 2);
+    lines = 13;
+    notify(290);
+    expect(input.scrollTop).toBe(154);
+
+    // 光标在末尾，但人用滚轮把草稿翻上去看了：宽度再变（或字体加载完）也不拽回最底
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.scrollTop = 40;
+    fireEvent.scroll(input);
+    expect(input).toHaveAttribute('data-scroll-bottom');
+    lines = 14;
+    notify(280);
+    expect(input.scrollTop).toBe(40);
+  });
+
+  it('measures which way the attachment row grows when the compact bar mounts with pending images', () => {
+    // 从完整模式切过来：紧凑条带着待发的图新挂上。条底边离窗口下沿只剩 40px，一行附件（70）放不下
+    const bottom = window.innerHeight - 8 - 40;
+    stubRectsByClass({ 'compact-chat-surface-shell': { left: 0, top: bottom - 54, width: 430, height: 54 } });
+    const { container } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        composerAttachments={[{ id: 'pending-compact-image', url: 'data:image/png;base64,AA==' }]}
+      />,
+    );
+    expect(container.querySelector('.compact-chat-surface-shell')).toHaveAttribute('data-compact-grow-direction', 'up');
+  });
+
+  it('opens the drawer upward when an attachment row is already there and both do not fit below', () => {
+    // 条底边离窗口下沿只剩 100px：一行附件（70）放得下，附件加上挂着的一排（约 130）放不下
+    const bottom = window.innerHeight - 8 - 100;
+    stubRectsByClass({ 'compact-chat-surface-shell': { left: 0, top: bottom - 54, width: 430, height: 54 } });
+    render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        composerAttachments={[{ id: 'pending-compact-image', url: 'data:image/png;base64,AA==' }]}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+  });
+
+  it('lets the narrow-bar recording rules size against the compact recording strip', () => {
+    // 那几条 @container audio-composer 规则（窄了发送只留图标、间距收紧）只认声明了这个名字的容器：紧凑条的录音区自己就是
+    const rule = compactChatStyles.match(
+      /\n\.compact-chat-surface-frame > \.audio-message-composer\[data-audio-message-active="true"\]\s*\{[\s\S]*?\n\}/,
+    )?.[0] ?? '';
+    expect(rule).toContain('left: 60px;');
+    expect(rule).toContain('container: audio-composer / inline-size;');
+    // 录音条自己的间距规则更具体，窄的两档要用同样的选择器跟着收，不然 180 宽时停止键挤出条外
+    const containerBlocks = (maxWidth: number) => compactChatStyles
+      .split(`@container audio-composer (max-width: ${maxWidth}px) {`)
+      .slice(1)
+      .map(rest => rest.split('\n}\n')[0]);
+    const activeStrip = '.compact-chat-surface-frame > .audio-message-composer[data-audio-message-active="true"] .audio-message-strip {';
+    expect(containerBlocks(190).some(block => block.includes(activeStrip) && block.includes('gap: 4px;'))).toBe(true);
+    // 窄到发送只留图标：用样式库的肉垫，不用那张实心圆底的图当遮罩
+    const narrowSendIcon = containerBlocks(190).find(block => block.includes('.audio-message-send::before')) ?? '';
+    expect(narrowSendIcon).toContain('mask: var(--nk-paw-mask) center / contain no-repeat;');
+    expect(narrowSendIcon).not.toMatch(/mask:[^;]*send_new_icon\.png/);
+    expect(containerBlocks(140).some(block => block.includes(activeStrip) && block.includes('gap: 3px;'))).toBe(true);
+  });
+
+  describe('keyboard focus around the tool drawer', () => {
+    const firstEnabledTool = () => getDrawer().querySelector<HTMLButtonElement>('button:not(:disabled)');
+
+    it('moves focus into the drawer when opened from the keyboard, and back to the toggle on Esc', () => {
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const toggle = screen.getByRole('button', { name: '更多工具' });
+      toggle.focus();
+      // Enter / 空格按在开关上，接着来的 click 不带点击次数
+      fireEvent.keyDown(toggle, { key: 'Enter' });
+      fireEvent.click(toggle, { detail: 0 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(firstEnabledTool()).not.toBeNull();
+      expect(document.activeElement).toBe(firstEnabledTool());
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+      expect(document.activeElement).toBe(toggle);
+    });
+
+    it('keeps focus in the input when a script clicks the toggle (the tutorials open the drawer this way)', () => {
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const input = screen.getByPlaceholderText('Type a message...');
+      input.focus();
+      // 脚本 .click() 的 detail 也是 0，但前面没有按键
+      act(() => {
+        (screen.getByRole('button', { name: '更多工具' }) as HTMLButtonElement).click();
+      });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(document.activeElement).toBe(input);
+    });
+
+    it('keeps focus in the input when the drawer is opened with the mouse', () => {
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const input = screen.getByPlaceholderText('Type a message...');
+      input.focus();
+      const toggle = screen.getByRole('button', { name: '更多工具' });
+      // 鼠标按下不拿焦点：圆钮把按下的默认动作拦掉，光标留在输入框（真浏览器里按下才会挪焦点）
+      expect(fireEvent.mouseDown(toggle)).toBe(false);
+      fireEvent.click(toggle, { detail: 1 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(document.activeElement).toBe(input);
+    });
+
+    it('arranges from the keyboard: arrows move, Delete takes off, Esc leaves step by step', () => {
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const ids = () => Array.from(getDrawer().querySelectorAll('[data-compact-tool-id]')).map(node => node.getAttribute('data-compact-tool-id'));
+      const focusedId = () => document.activeElement?.getAttribute('data-compact-tool-id');
+      const toggle = screen.getByRole('button', { name: '更多工具' });
+      toggle.focus();
+      fireEvent.keyDown(toggle, { key: 'Enter' });
+      fireEvent.click(toggle, { detail: 0 });
+      const arrange = screen.getByRole('button', { name: 'Arrange' });
+      arrange.focus();
+      fireEvent.click(arrange, { detail: 0 });
+      expect(screen.getByRole('button', { name: 'Done' })).toBe(document.activeElement);
+
+      (getDrawer().querySelector('[data-compact-tool-id="import"]') as HTMLElement).focus();
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+      expect(ids()).toEqual(['screenshot', 'jukebox', 'import', 'galgame', 'lollipop', 'fist']);
+      expect(focusedId()).toBe('import');
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+      // 已经在最前面了：再往前不动
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+      expect(ids()).toEqual(['import', 'screenshot', 'jukebox', 'galgame', 'lollipop', 'fist']);
+
+      fireEvent.keyDown(document.activeElement!, { key: 'Delete' });
+      expect(ids()).toEqual(['screenshot', 'jukebox', 'galgame', 'lollipop', 'fist']);
+      // 焦点落到补上来的那颗，接着还能按
+      expect(focusedId()).toBe('screenshot');
+      // 候选格子是普通按钮，键盘能加回来
+      const back = screen.getByRole('button', { name: 'Put up Image' });
+      back.focus();
+      fireEvent.click(back, { detail: 0 });
+      expect(ids()).toEqual(['screenshot', 'jukebox', 'galgame', 'lollipop', 'fist', 'import']);
+      // 那一格没了：焦点落到刚挂上去的那颗，接着能用方向键挪
+      expect(focusedId()).toBe('import');
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(container.querySelector('.compact-tool-edit-hint')).toBeNull();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    });
+
+    it('opens play and watch popovers, launches games or watch-together, closes on Esc first, and blocks during guide', () => {
+      window.localStorage.setItem(
+        COMPACT_TOOLBAR_STORAGE_KEY,
+        JSON.stringify(['screenshot', 'import', 'jukebox', 'galgame', 'play', 'watch']),
+      );
+      const onMiniGameLaunch = vi.fn();
+      const onWatchTogetherLaunch = vi.fn();
+      render(
+        <App
+          chatSurfaceMode="compact"
+          compactChatState="input"
+          onMiniGameLaunch={onMiniGameLaunch}
+          onWatchTogetherLaunch={onWatchTogetherLaunch}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      const playOrb = getDrawer().querySelector('[data-compact-tool-id="play"]') as HTMLButtonElement;
+      const watchOrb = getDrawer().querySelector('[data-compact-tool-id="watch"]') as HTMLButtonElement;
+
+      // 点「一起玩」出小面板，Esc 先关小面板而不收起挂件串
+      fireEvent.click(playOrb, { detail: 1 });
+      const playDialog = screen.getByRole('dialog', { name: 'Play together' });
+      expect(playDialog).toBeInTheDocument();
+      // 鼠标打开不强夺焦点到第一个游戏格
+      expect(document.activeElement).not.toBe(playDialog.querySelector('[data-play-game-id="soccer"]'));
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(playOrb).toHaveAttribute('aria-expanded', 'false');
+
+      // 键盘打开「一起玩」时聚焦第一个游戏格
+      fireEvent.click(playOrb, { detail: 0 });
+      expect(document.activeElement).toBe(screen.getByRole('dialog', { name: 'Play together' }).querySelector('[data-play-game-id="soccer"]'));
+
+      // 从「一起玩」切换到「一起看」互斥；焦点落在输入框，输入主题词并点开始
+      fireEvent.click(watchOrb, { detail: 1 });
+      const watchDialog = screen.getByRole('dialog', { name: 'Watch together' });
+      const input = watchDialog.querySelector('input') as HTMLInputElement;
+      expect(document.activeElement).toBe(input);
+      // 绝不在外层 composer form 里再嵌套一层 <form>
+      expect(watchDialog.querySelector('form')).toBeNull();
+      fireEvent.change(input, { target: { value: '猫咪' } });
+      fireEvent.click(watchDialog.querySelector('[data-watch-action="start"]') as HTMLButtonElement);
+      expect(onWatchTogetherLaunch).toHaveBeenCalledWith({ mode: 'discover', topic: '猫咪' });
+      // 提交后整串挂件自动收起
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+
+      // 再打开点「一起玩」-> 选足球
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      fireEvent.click(getDrawer().querySelector('[data-compact-tool-id="play"]') as HTMLButtonElement);
+      fireEvent.click(screen.getByRole('dialog', { name: 'Play together' }).querySelector('[data-play-game-id="soccer"]') as HTMLButtonElement);
+      expect(onMiniGameLaunch).toHaveBeenCalledWith('soccer');
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+
+      // 再打开点「一起看」-> 打开片库
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      fireEvent.click(getDrawer().querySelector('[data-compact-tool-id="watch"]') as HTMLButtonElement);
+      fireEvent.click(screen.getByRole('dialog', { name: 'Watch together' }).querySelector('[data-watch-action="open"]') as HTMLButtonElement);
+      expect(onWatchTogetherLaunch).toHaveBeenLastCalledWith({ mode: 'open' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    });
+
+    it('keeps focus in the input when a hanging button is clicked with the mouse', () => {
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const input = screen.getByPlaceholderText('Type a message...');
+      input.focus();
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      const lollipop = getDrawer().querySelector<HTMLButtonElement>('[data-avatar-tool-id="lollipop"]')!;
+      // 鼠标按下不拿焦点：光标留在输入框
+      expect(fireEvent.mouseDown(lollipop)).toBe(false);
+      fireEvent.click(lollipop, { detail: 1 });
+      expect(lollipop).toHaveAttribute('aria-pressed', 'true');
+      expect(document.activeElement).toBe(input);
+    });
+
+    it('hands focus back to the small plus when that is the toggle showing', () => {
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.change(screen.getByPlaceholderText('Type a message...'), { target: { value: 'hi' } });
+      const plus = container.querySelector('.compact-input-tool-plus[data-out="true"]') as HTMLButtonElement;
+      expect(plus).not.toBeNull();
+      plus.focus();
+      fireEvent.keyDown(plus, { key: 'Enter' });
+      fireEvent.click(plus, { detail: 0 });
+      expect(document.activeElement).toBe(firstEnabledTool());
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+      expect(document.activeElement).toBe(plus);
+    });
+  });
+
+  it('moves options placed above out of the way while her line above the bar expands', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      targets: Element[] = [];
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe(target: Element) { this.targets.push(target); }
+      unobserve() {}
+      disconnect() {}
+    });
+    // 条贴着窗口下沿：选项只能放在上方；她那一行在上沿外面（小字），收着时一行高
+    const shellTop = window.innerHeight - 4 - 54;
+    const rects: Record<string, RectInit> = {
+      'compact-chat-surface-shell': { left: 0, top: shellTop, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: shellTop, width: 430, height: 54 },
+      'compact-chat-speech-label': { left: 56, top: shellTop - 30, width: 200, height: 26 },
+    };
+    stubRectsByClass(rects);
+    const { container } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        galgameModeEnabled
+        galgameOptions={[{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }]}
+      />,
+    );
+    const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+    speech.setAttribute('data-speech-position', 'ticker');
+    const layer = document.body.querySelector('body > .compact-chat-choice-anchor') as HTMLElement;
+    const observerOf = (node: Element) => observers.find(entry => entry.targets.includes(node));
+    const notify = (node: Element) => act(() => {
+      const observer = observerOf(node);
+      observer?.callback([{ target: node } as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
+    });
+    notify(speech);
+    await advance(50);
+    expect(layer.style.getPropertyValue('--compact-choice-surface-top')).toBe(`${shellTop - 30}px`);
+
+    // 她那一行展开成几行、往上长：选项跟着让到它上面
+    rects['compact-chat-speech-label'] = { left: 56, top: shellTop - 90, width: 300, height: 86 };
+    expect(observerOf(speech)).toBeTruthy();
+    notify(speech);
+    await advance(50);
+    expect(layer.style.getPropertyValue('--compact-choice-surface-top')).toBe(`${shellTop - 90}px`);
+  });
+
+  describe('moving the bar or shrinking the window while the drawer is open', () => {
+    const openDownThen = async (change: (shellRect: RectInit) => void, eventName: string) => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      // 条底边离窗口下沿 400px：一排（约 105）往下放得下
+      const shellRect: RectInit = { left: 0, top: window.innerHeight - 8 - 400 - 54, width: 430, height: 54 };
+      stubRectsByClass({ 'compact-chat-surface-shell': shellRect });
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+      change(shellRect);
+      fireEvent(window, new Event(eventName));
+      await advance(50);
+    };
+
+    it('flips the drawer up when the bar is moved down to where it no longer fits', async () => {
+      await openDownThen((shellRect) => {
+        // 把条挪到底边只剩 40px
+        shellRect.top = window.innerHeight - 8 - 40 - 54;
+      }, 'neko:compact-surface-layout-change');
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+    });
+
+    it('flips the drawer up when the window shrinks under it', async () => {
+      const originalHeight = window.innerHeight;
+      try {
+        await openDownThen(() => {
+          // 窗口变矮，条底边下面只剩 40px
+          Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight - 360 });
+        }, 'resize');
+        expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+      } finally {
+        Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+      }
+    });
+
+    it('keeps the drawer below when the bar moves but it still fits', async () => {
+      await openDownThen((shellRect) => {
+        shellRect.top = window.innerHeight - 8 - 150 - 54;
+      }, 'neko:compact-surface-layout-change');
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+    });
+
+    it('measures the room below from the anchor line, not from a frame that already wraps the glass', () => {
+      // 桌面端外框包着整块玻璃（往下长的附件在里面）：外框底边贴着窗口下沿，但打字框底边（锚线）下面还有 400px
+      const anchorTop = window.innerHeight - 8 - 400 - 54;
+      stubRectsByClass({
+        'compact-chat-surface-shell': { left: 0, top: anchorTop, width: 430, height: 400 + 54 },
+        'composer-input': { left: 0, top: anchorTop, width: 430, height: 54 },
+      });
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+    });
+
+    it('measures from the anchor line in subtitle state too, where the bar has no text box', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      // 字幕态没有打字框，钉在锚线上的是「点进去打字」的透明按钮；桌面端外框包着往下长的玻璃，底边贴着窗口下沿
+      const anchorTop = window.innerHeight - 8 - 400 - 54;
+      stubRectsByClass({
+        'compact-chat-surface-shell': { left: 0, top: anchorTop, width: 430, height: 400 + 54 },
+        'compact-chat-capsule-button': { left: 56, top: anchorTop, width: 316, height: 54 },
+      });
+      render(<App chatSurfaceMode="compact" compactChatState="default" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+      // 开着时再量一次（条被挪了一下）：也不把往下长的那一截自己算进去
+      fireEvent(window, new Event('neko:compact-surface-layout-change'));
+      await advance(50);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+    });
+  });
+
+  it('hangs beside the column of buttons next to her when it has to go up, not on top of them', async () => {
+    const column = document.createElement('div');
+    column.id = 'live2d-floating-buttons';
+    column.innerHTML = '<div id="live2d-btn-social" class="stub-side-button"></div>';
+    document.body.appendChild(column);
+    try {
+      // 条底边离窗口下沿只有 40px：只能往上；她身边那列圆钮正好压在条的左端上面
+      const bottom = window.innerHeight - 8 - 40;
+      stubRectsByClass({
+        'compact-chat-surface-shell': { left: 100, top: bottom - 54, width: 430, height: 54 },
+        'stub-side-button': { left: 88, top: bottom - 54 - 80, width: 48, height: 48 },
+      });
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+      const lefts = Array.from(getDrawer().querySelectorAll<HTMLElement>('.compact-tool-hanger:not(.compact-tool-hanger-tail)'))
+        .map(node => 100 + Number.parseFloat(node.style.translate.split(' ')[0]));
+      expect(lefts).toHaveLength(6);
+      expect(Math.min(...lefts)).toBeGreaterThan(88 + 48);
+    } finally {
+      column.remove();
+    }
+  });
+
+  it('shows everything the daily guide points at even on the narrowest bar beside her buttons', () => {
+    const column = document.createElement('div');
+    column.id = 'live2d-floating-buttons';
+    column.innerHTML = '<div id="live2d-btn-social" class="stub-side-button"></div>';
+    document.body.appendChild(column);
+    try {
+      const bottom = window.innerHeight - 8 - 40;
+      stubRectsByClass({
+        'compact-chat-surface-shell': { left: 100, top: bottom - 54, width: 180, height: 54 },
+        'stub-side-button': { left: 88, top: bottom - 54 - 80, width: 48, height: 48 },
+      });
+      window.localStorage.setItem(COMPACT_TOOLBAR_STORAGE_KEY, JSON.stringify(['fist', 'lollipop', 'hammer', 'galgame']));
+      const shownIds = () => Array.from(getDrawer().querySelectorAll('[data-compact-tool-id]')).map(node => node.getAttribute('data-compact-tool-id'));
+      const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+      // 平时让开她身边那列，只剩得下两颗
+      expect(shownIds()).toEqual(['fist', 'lollipop']);
+      rerender(
+        <App
+          chatSurfaceMode="compact"
+          compactChatState="input"
+          compactToolDrawerOpenRequest={{ id: 'fan-narrow', open: true, reason: 'avatar-floating-guide-open-tool-fan' }}
+        />,
+      );
+      expect(shownIds().sort()).toEqual(['fist', 'galgame', 'hammer', 'lollipop']);
+    } finally {
+      column.remove();
+    }
+  });
+
+  describe('narrowing the bar while the drawer is open', () => {
+    const openThenNarrow = (spaceBelow: number) => {
+      const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+      vi.stubGlobal('ResizeObserver', class {
+        callback: ResizeObserverCallback;
+        targets: Element[] = [];
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+          observers.push(this);
+        }
+        observe(target: Element) { this.targets.push(target); }
+        unobserve() {}
+        disconnect() {}
+      });
+      const bottom = window.innerHeight - 8 - spaceBelow;
+      const shellRect = { left: 0, top: bottom - 54, width: 430, height: 54 };
+      stubRectsByClass({ 'compact-chat-surface-shell': shellRect });
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+      const rows = () => new Set(Array.from(getDrawer().querySelectorAll<HTMLElement>('.compact-tool-hanger:not(.compact-tool-hanger-tail)')).map(node => node.dataset.row)).size;
+      expect(rows()).toBe(1);
+      // 开着把条拖到 180 宽：一排放不下六颗，折成两排
+      const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+      shellRect.width = 180;
+      act(() => {
+        for (const observer of observers.filter(entry => entry.targets.includes(shell))) {
+          observer.callback(
+            [{ target: shell, contentRect: { width: shellRect.width } } as unknown as ResizeObserverEntry],
+            observer as unknown as ResizeObserver,
+          );
+        }
+      });
+      expect(rows()).toBe(2);
+    };
+
+    it('flips the drawer up once the extra rows no longer fit below', () => {
+      // 条底边离窗口下沿 140px：430 宽时一排（约 105）往下放得下，折成两排（约 150）以后放不下
+      openThenNarrow(140);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+    });
+
+    it('keeps the drawer below while the extra rows still fit there', () => {
+      openThenNarrow(400);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+    });
+  });
+
+  it('keeps her old line away after sending: it lifts out, then the bar shows waiting dots, never the old line', async () => {
+    vi.useFakeTimers();
+    const onComposerSubmit = vi.fn();
+    const { container } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        messages={[guideLine('这是她上一句旧话。')]}
+        onComposerSubmit={onComposerSubmit}
+      />,
+    );
+    const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+    expect(container.querySelector('.compact-chat-capsule-text')).toHaveTextContent('这是她上一句旧话。');
+    expect(speech).toHaveAttribute('data-speech-position', 'inline');
+    const oldLineVisibleInBar = () => speech.getAttribute('data-speech-position') === 'inline'
+      && speech.getAttribute('data-speech-content') === 'text';
+
+    const input = screen.getByPlaceholderText('Type a message...');
+    fireEvent.change(input, { target: { value: 'hi' } });
+    await advance(0);
+    expect(speech).toHaveAttribute('data-speech-position', 'lifted');
+
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+    expect(onComposerSubmit).toHaveBeenCalledTimes(1);
+
+    // 你的字刚飞走、条空出来的这几百毫秒里，她上一句都不许回到条里
+    for (let elapsed = 0; elapsed < 1200; elapsed += 40) {
+      expect(oldLineVisibleInBar()).toBe(false);
+      await advance(40);
+    }
+    expect(speech).toHaveAttribute('data-speech-position', 'inline');
+    expect(speech).toHaveAttribute('data-speech-content', 'dots');
+    // 换成三个点的那一刻旧话那层直接藏掉（不带过渡）：整行正从「让开」淡回条里，旧话慢慢淡出就会在条里叠出一下
+    const dotsHidesText = compactChatStyles.match(
+      /\n\.compact-chat-speech\[data-speech-content="dots"\] :is\(\.compact-chat-capsule-text, \.compact-chat-speech-wrap\)\s*\{[\s\S]*?\n\}/,
+    )?.[0] ?? '';
+    expect(dotsHidesText).toContain('opacity: 0;');
+    expect(dotsHidesText).toContain('transition: none;');
+  });
+
+  it('keeps her old line away even when the wait for her reply runs out', async () => {
+    vi.useFakeTimers();
+    // 露字靠 requestAnimationFrame 一帧一帧走，接到假时钟上
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    const said = (id: string, turnId: string, text: string, status: 'streaming' | 'sent') => parseChatMessage({
+      id,
+      role: 'assistant',
+      author: 'Neko',
+      time: '10:00',
+      createdAt: 1,
+      turnId,
+      blocks: [{ type: 'text', text }],
+      status,
+    });
+    const onComposerSubmit = vi.fn();
+    // 她先说完一句（边说边露字，说完收尾）：条上留着这句
+    const { container, rerender } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        messages={[said('assistant-old-line', 'turn-old', '这是她上一句旧话。', 'streaming')]}
+        onComposerSubmit={onComposerSubmit}
+      />,
+    );
+    await advance(4000);
+    const oldLine = said('assistant-old-line', 'turn-old', '这是她上一句旧话。', 'sent');
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" messages={[oldLine]} onComposerSubmit={onComposerSubmit} />);
+    await advance(5000);
+    const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+    const shownText = () => container.querySelector('.compact-chat-speech-wrap')?.textContent ?? '';
+    expect(shownText()).toContain('这是她上一句旧话。');
+    const input = screen.getByPlaceholderText('Type a message...');
+    fireEvent.change(input, { target: { value: 'hi' } });
+    await advance(0);
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+    expect(onComposerSubmit).toHaveBeenCalledTimes(1);
+    await advance(1200);
+    expect(speech).toHaveAttribute('data-speech-content', 'dots');
+
+    // 一分钟都没等到：三个点收掉，但旧话不回来，条上是平时没话时的提示
+    await advance(60000);
+    expect(speech).not.toHaveAttribute('data-speech-content', 'dots');
+    expect(shownText()).not.toContain('这是她上一句旧话。');
+    expect(speech).toHaveAttribute('data-speech-tone', 'empty');
+    await advance(4000);
+    expect(shownText()).not.toContain('这是她上一句旧话。');
+
+    // 她终于开口了：新的一轮照常出来
+    rerender(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        messages={[oldLine, said('assistant-new-line', 'turn-new', '刚才走神了，你说什么？', 'streaming')]}
+        onComposerSubmit={onComposerSubmit}
+      />,
+    );
+    await advance(2000);
+    // 新回复逐字露出来（露字快慢不在这里管）：条上是新的一轮，不再是提示
+    expect(shownText()).toMatch(/^刚/);
+    expect(shownText()).not.toContain('这是她上一句旧话。');
+    expect(speech).not.toHaveAttribute('data-speech-tone', 'empty');
+    // 等的那一轮已经了结：她这句算「正在说」（逐字露出时看句尾）
+    expect(speech).toHaveAttribute('data-speech-view', 'tail');
+  });
+
+  describe('sending while her previous turn is still on the bar', () => {
+    const fire = (name: string, detail: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new CustomEvent(name, { detail }));
+    });
+    const startSpeaking = (turnId: string) => {
+      fire('neko-assistant-turn-start', { turnId, source: 'test' });
+      fire('neko-compact-caption-update', { turnId, segmentId: `${turnId}:segment:1`, text: '我还在说上一轮的话呢。' });
+    };
+    const sendHi = async () => {
+      const input = screen.getByPlaceholderText('Type a message...');
+      fireEvent.change(input, { target: { value: 'hi' } });
+      await advance(0);
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+      fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+      await advance(1200);
+    };
+
+    it('keeps waiting when the turn that ends is the one from before the send', async () => {
+      vi.useFakeTimers();
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" onComposerSubmit={vi.fn()} />);
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      startSpeaking('turn-before-send');
+      await advance(200);
+      // 她还没说完你就发了：等的是下一轮
+      await sendHi();
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      fire('neko-assistant-turn-ending', { turnId: 'turn-before-send', source: 'turn_end_flush' });
+      fire('neko-assistant-turn-end', { turnId: 'turn-before-send', source: 'turn_end' });
+      await advance(200);
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+    });
+
+    it('treats her caption and her rich message of the same turn as one turn', async () => {
+      vi.useFakeTimers();
+      // 同一轮：字幕预览先上条，这一轮收尾以后带图的消息接手（预览的 turnStartId 前缀会变）
+      const richSameTurn = parseChatMessage({
+        id: 'assistant-rich-same-turn',
+        role: 'assistant',
+        author: 'Neko',
+        time: '10:00',
+        createdAt: 1,
+        turnId: 'turn-before-send',
+        blocks: [{ type: 'image', url: 'https://example.com/neko.png', alt: 'Neko' }],
+        status: 'sent',
+      });
+      const { container } = render(
+        <App chatSurfaceMode="compact" compactChatState="input" messages={[richSameTurn]} onComposerSubmit={vi.fn()} />,
+      );
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      startSpeaking('turn-before-send');
+      fire('neko-assistant-turn-ending', { turnId: 'turn-before-send', source: 'turn_end_flush' });
+      await advance(200);
+      await sendHi();
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      fire('neko-assistant-turn-end', { turnId: 'turn-before-send', source: 'turn_end' });
+      await advance(200);
+      // 换成同一轮的富消息预览，不算「她开口了」
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+    });
+  });
+
+  it('does not let the hint that replaced her old line claim her old caption for the reply tail', async () => {
+    vi.useFakeTimers();
+    const fire = (name: string, detail: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new CustomEvent(name, { detail }));
+    });
+    // 回复尾巴那边按这个事件认「条上现在是哪一轮的字幕」
+    const presented: Array<string | undefined> = [];
+    const notePresentation = (event: Event) => { presented.push((event as CustomEvent).detail?.turnId); };
+    window.addEventListener('neko-reply-tail-presentation', notePresentation);
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" onComposerSubmit={vi.fn()} />);
+    // 她这一句字幕说完了（整轮还没收尾）：条上留着这句，带着这一轮的编号
+    fire('neko-assistant-turn-start', { turnId: 'turn-caption-old', source: 'test' });
+    fire('neko-compact-caption-update', { turnId: 'turn-caption-old', segmentId: 'turn-caption-old:segment:1', text: '这是她上一句旧话。' });
+    fire('neko-assistant-turn-ending', { turnId: 'turn-caption-old', source: 'turn_end_flush' });
+    await advance(2000);
+    const captionNode = () => container.querySelector('.compact-chat-capsule-text');
+    expect(captionNode()).toHaveAttribute('data-reply-tail-caption-turn-id', 'turn-caption-old');
+    expect(presented[presented.length - 1]).toBe('turn-caption-old');
+    const input = screen.getByPlaceholderText('Type a message...');
+    fireEvent.change(input, { target: { value: 'hi' } });
+    await advance(0);
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+    await advance(61200);
+    // 等不到、条上换成了提示：回复尾巴不该再把这一行当成旧一轮的字幕
+    expect(container.querySelector('.compact-chat-speech-wrap')?.textContent ?? '').not.toContain('这是她上一句旧话。');
+    expect(captionNode()).not.toHaveAttribute('data-reply-tail-caption-turn-id');
+    // 也不再向回复尾巴认领旧一轮：迟到的尾巴改走历史里的原消息
+    expect(presented[presented.length - 1]).toBeUndefined();
+    window.removeEventListener('neko-reply-tail-presentation', notePresentation);
+  });
+
+  describe('a send whose result the host reports late', () => {
+    // 她先说完一句留在条上，然后从输入框发消息；宿主的发送结果由测试决定什么时候回来
+    const renderWithHerOldLine = async (onComposerSubmit: (payload: unknown) => unknown) => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      const oldLine = (status: 'streaming' | 'sent') => parseChatMessage({
+        id: 'assistant-old-line',
+        role: 'assistant',
+        author: 'Neko',
+        time: '10:00',
+        createdAt: 1,
+        turnId: 'turn-old',
+        blocks: [{ type: 'text', text: '这是她上一句旧话。' }],
+        status,
+      });
+      const { container, rerender } = render(
+        <App chatSurfaceMode="compact" compactChatState="input" messages={[oldLine('streaming')]} onComposerSubmit={onComposerSubmit} />,
+      );
+      await advance(4000);
+      rerender(<App chatSurfaceMode="compact" compactChatState="input" messages={[oldLine('sent')]} onComposerSubmit={onComposerSubmit} />);
+      await advance(5000);
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      const shownText = () => container.querySelector('.compact-chat-speech-wrap')?.textContent ?? '';
+      expect(shownText()).toContain('这是她上一句旧话。');
+      const send = async (text: string) => {
+        const input = screen.getByPlaceholderText('Type a message...');
+        fireEvent.change(input, { target: { value: text } });
+        await advance(0);
+        fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+        fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+      };
+      return { speech, shownText, send };
+    };
+
+    it('brings her old line back when the host says, after the wait ran out, that the message never went out', async () => {
+      let settle: (sent: boolean) => void = () => {};
+      const { speech, shownText, send } = await renderWithHerOldLine(
+        vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; })),
+      );
+      await send('hi');
+      await advance(1200);
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      await advance(60000);
+      expect(shownText()).not.toContain('这是她上一句旧话。');
+      // 一分钟以后宿主才说没发出去：等于什么都没发生，旧话回来
+      await act(async () => {
+        settle(false);
+        await Promise.resolve();
+      });
+      await advance(50);
+      expect(shownText()).toContain('这是她上一句旧话。');
+    });
+
+    it('does not let an earlier send that failed late cancel the wait for a newer one', async () => {
+      const settles: Array<(sent: boolean) => void> = [];
+      const { speech, send } = await renderWithHerOldLine(
+        vi.fn(() => new Promise<boolean>(resolve => { settles.push(resolve); })),
+      );
+      await send('第一句');
+      await advance(1200);
+      await send('第二句');
+      await advance(1200);
+      expect(settles).toHaveLength(2);
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      await act(async () => {
+        settles[0](false);
+        await Promise.resolve();
+      });
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+    });
+  });
+
+  describe('waiting dots follow what the host says about the send', () => {
+    const sendAndSettle = async (onComposerSubmit: (payload: unknown) => unknown) => {
+      vi.useFakeTimers();
+      const { container } = render(
+        <App chatSurfaceMode="compact" compactChatState="input" onComposerSubmit={onComposerSubmit} />,
+      );
+      const input = screen.getByPlaceholderText('Type a message...');
+      fireEvent.change(input, { target: { value: 'hi' } });
+      await advance(0);
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+      fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+      expect(onComposerSubmit).toHaveBeenCalledTimes(1);
+      // 字飞走的那一小段过去以后再看
+      await advance(1200);
+      return container.querySelector('.compact-chat-speech') as HTMLElement;
+    };
+
+    it('shows no dots when the host refuses the send on the spot', async () => {
+      const speech = await sendAndSettle(vi.fn(() => false));
+      expect(speech).not.toHaveAttribute('data-speech-content', 'dots');
+    });
+
+    it('drops the dots when the host later reports the send failed', async () => {
+      // 只发图片、图片处理失败这类：宿主异步才知道没发出去
+      let settle: (sent: boolean) => void = () => {};
+      const speech = await sendAndSettle(vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; })));
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      await act(async () => {
+        settle(false);
+        await Promise.resolve();
+      });
+      expect(speech).not.toHaveAttribute('data-speech-content', 'dots');
+    });
+
+    it('drops the dots when the host says a picked option did not go out', async () => {
+      vi.useFakeTimers();
+      let settle: (sent: boolean) => void = () => {};
+      const onGalgameOptionSelect = vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; }));
+      const { container } = render(
+        <App
+          chatSurfaceMode="compact"
+          compactChatState="default"
+          galgameModeEnabled
+          galgameOptions={[{ label: 'A', text: '那我们去公园走走吧' }]}
+          onGalgameOptionSelect={onGalgameOptionSelect}
+        />,
+      );
+      const option = document.body.querySelector('.compact-chat-choice-anchor .composer-galgame-option') as HTMLButtonElement;
+      fireEvent.click(option);
+      expect(onGalgameOptionSelect).toHaveBeenCalledTimes(1);
+      await advance(1200);
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      await act(async () => {
+        settle(false);
+        await Promise.resolve();
+      });
+      expect(speech).not.toHaveAttribute('data-speech-content', 'dots');
+    });
+
+    it('keeps the dots when the host confirms the send', async () => {
+      let settle: (sent: boolean) => void = () => {};
+      const speech = await sendAndSettle(vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; })));
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      await act(async () => {
+        settle(true);
+        await Promise.resolve();
+      });
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+    });
+  });
+
+  it('keeps her line on the top edge only while she is still speaking, then lets it fade', async () => {
+    vi.useFakeTimers();
+    // 露字靠 requestAnimationFrame 一帧一帧走（没有语音时按兜底速度），接到假时钟上
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    const said = (status: 'streaming' | 'sent') => parseChatMessage({
+      id: 'assistant-compact-ticker-line',
+      role: 'assistant',
+      author: 'Neko',
+      time: '10:00',
+      createdAt: 1,
+      turnId: 'turn-ticker-line',
+      blocks: [{ type: 'text', text: '今天天气不错，窗边晒着很舒服。' }],
+      status,
+    });
+    const { container, rerender } = render(
+      <App chatSurfaceMode="compact" compactChatState="input" messages={[said('streaming')]} />,
+    );
+    const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+    fireEvent.change(screen.getByPlaceholderText('Type a message...'), { target: { value: 'hi' } });
+    await advance(0);
+    // 她还在说：缩成上沿那行小字接着更新
+    expect(speech).toHaveAttribute('data-speech-position', 'ticker');
+    expect(speech).toHaveAttribute('data-speech-view', 'tail');
+    // 字露完了、这句还没收尾，也还算在说
+    await advance(4000);
+    expect(speech).toHaveAttribute('data-speech-position', 'ticker');
+
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" messages={[said('sent')]} />);
+    // 说完（字也露完）以后停约 3 秒再淡出：不会一说完就没，也不会一直挂在上沿
+    const fullText = '今天天气不错，窗边晒着很舒服。';
+    let revealedAt = -1;
+    let leftTickerAt = -1;
+    for (let elapsed = 0; elapsed <= 10000; elapsed += 100) {
+      if (revealedAt < 0 && speech.querySelector('.compact-chat-capsule-text')?.textContent === fullText) revealedAt = elapsed;
+      if (leftTickerAt < 0 && speech.getAttribute('data-speech-position') !== 'ticker') leftTickerAt = elapsed;
+      await advance(100);
+    }
+    expect(revealedAt).toBeGreaterThanOrEqual(0);
+    expect(leftTickerAt - revealedAt).toBeGreaterThanOrEqual(2500);
+    expect(speech).toHaveAttribute('data-speech-position', 'tickerGone');
+    // 说完以后条里那一行回到句首（说的时候显示句尾，新出来的字看得见）
+    expect(speech).toHaveAttribute('data-speech-view', 'head');
+  });
+
+  it('keeps the paw on the orb through the stamp (a second click mid-stamp does nothing), then goes back to the plus', async () => {
+    vi.useFakeTimers();
+    const onComposerSubmit = vi.fn();
+    render(<App chatSurfaceMode="compact" compactChatState="input" onComposerSubmit={onComposerSubmit} />);
+    fireEvent.change(screen.getByPlaceholderText('Type a message...'), { target: { value: 'hi' } });
+    const orb = screen.getByRole('button', { name: 'Send' });
+    expect(orb).toHaveAttribute('data-face', 'send');
+
+    fireEvent.click(orb);
+    expect(onComposerSubmit).toHaveBeenCalledTimes(1);
+    // 字已经清掉了，圆钮还是肉垫、正在踩：不会一下子变回加号
+    expect(orb).toHaveAttribute('data-face', 'send');
+    expect(orb).toHaveClass('is-stamping');
+    expect(orb).not.toBeDisabled();
+    expect(orb).toHaveAttribute('type', 'button');
+
+    fireEvent.click(orb);
+    expect(onComposerSubmit).toHaveBeenCalledTimes(1);
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+
+    await advance(800);
+    expect(orb).toHaveAttribute('data-face', 'send');
+    await advance(120);
+    expect(orb).toHaveAttribute('data-face', 'plus');
+    expect(orb).not.toHaveClass('is-stamping');
+  });
+
+  it('shields choices that float in under a still mouse, even when they get there a few frames late', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    const rects: Record<string, RectInit> = {
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      // 选项刚摆上去时还贴在条边上，鼠标底下还没有它
+      'composer-galgame-option': { left: 60, top: 160, width: 300, height: 0 },
+    };
+    stubRectsByClass(rects);
+    const options = [{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }];
+    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
+    await advance(100);
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).toBeNull();
+
+    // 过了几帧才浮到鼠标底下：这时也要挡上，鼠标没动之前点不到
+    rects['composer-galgame-option'] = { left: 60, top: 170, width: 300, height: 36 };
+    await advance(50);
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).not.toBeNull();
+  });
+
+  it('shields a mini-game invite that pops up under the still mouse too', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      // 邀请的接受 / 拒绝不是 .composer-galgame-option，也要算
+      'mini-game-invite-action': { left: 60, top: 170, width: 300, height: 36 },
+    });
+    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
+    rerender(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        choicePrompt={{ source: 'mini_game_invite', options: [{ choice: 'accept', label: 'Accept' }, { choice: 'decline', label: 'Decline' }] }}
+      />,
+    );
+    await advance(200);
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).not.toBeNull();
+  });
+
+  it('does not shield the bar when choices appear somewhere the still mouse is not', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      'composer-galgame-option': { left: 60, top: 170, width: 300, height: 36 },
+    });
+    const options = [{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }];
+    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    // 鼠标停在条上的输入框那里，选项在条下方浮出来、没碰到它：照常能点输入框
+    fireEvent.pointerMove(document.body, { clientX: 120, clientY: 127, pointerType: 'mouse' });
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
+    await advance(1200);
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).toBeNull();
+  });
+
+  it.each([
+    ['the composer is disabled (recording)', { composerDisabled: true }],
+    ['new options are still loading', { galgameOptionsLoading: true }],
+  ])('shields options that turn clickable under a still mouse once %s no longer holds', async (_reason, greyProps) => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      'composer-galgame-option': { left: 60, top: 170, width: 300, height: 36 },
+    });
+    const options = [{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }];
+    // 录着音（输入框禁用）、新选项还在加载时，选项是灰的：鼠标停在上面不挡
+    const { rerender } = render(
+      <App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} {...greyProps} />,
+    );
+    fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
+    await advance(1200);
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).toBeNull();
+
+    // 录完、加载完，选项变成能点的：鼠标没动之前点不到
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
+    await advance(200);
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).not.toBeNull();
+  });
+
+  it('shields real options that replace the loading placeholders under a still mouse', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      'composer-galgame-option': { left: 60, top: 170, width: 300, height: 36 },
+    });
+    // 先是灰的加载占位：点不了，停在上面不挡
+    const { rerender } = render(
+      <App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptionsLoading />,
+    );
+    fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
+    await advance(1200);
+    expect(document.body.querySelector('.compact-chat-choice-anchor .is-placeholder')).not.toBeNull();
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).toBeNull();
+
+    // 过了好一会儿真选项才回来，换到同一个位置：鼠标没动之前点不到
+    const options = [{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }];
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
+    await advance(200);
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).not.toBeNull();
+  });
+
+  it('shields an in-place second click after a one-shot tool closes the drawer, until the mouse really moves', async () => {
+    let now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 122 },
+    });
+    const onComposerScreenshot = vi.fn();
+    const onCompactChatStateChange = vi.fn();
+    const { container } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        onComposerScreenshot={onComposerScreenshot}
+        onCompactChatStateChange={onCompactChatStateChange}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    const screenshot = getDrawer().querySelector('.compact-input-tool-item-screenshot') as HTMLButtonElement;
+    fireEvent.pointerMove(screenshot, { clientX: 40, clientY: 180, pointerType: 'mouse' });
+    fireEvent.click(screenshot);
+
+    expect(onComposerScreenshot).toHaveBeenCalledTimes(1);
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+    expect(container.querySelector('.compact-chat-surface-shell')).toHaveAttribute('data-compact-guarded', 'true');
+    // 不盖整页的挡板（挡板会连手指的那一下也截走）
+    expect(document.body.querySelector('.compact-pointer-shield')).toBeNull();
+
+    // 鼠标没动，原地再点：圆钮收走以后鼠标底下多半已经是页面本身了。这一下被吞掉，
+    // 也不算点在条外面（输入态不收回）
+    onCompactChatStateChange.mockClear();
+    expect(fireEvent.pointerDown(document.body, { button: 0, buttons: 1, pointerType: 'mouse' })).toBe(false);
+    expect(fireEvent.click(screenshot)).toBe(false);
+    expect(onComposerScreenshot).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
+
+    now += 300;
+    fireEvent.pointerMove(document.body, { clientX: 60, clientY: 180, pointerType: 'mouse' });
+    expect(container.querySelector('.compact-chat-surface-shell')).not.toHaveAttribute('data-compact-guarded');
+  });
+
+  it('lets a finger through after the mouse put the guard up: the first tap lands, the mouse in place still does not', () => {
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 122 },
+    });
+    const onComposerScreenshot = vi.fn();
+    const { container } = render(
+      <App chatSurfaceMode="compact" compactChatState="input" onComposerScreenshot={onComposerScreenshot} />,
+    );
+    const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    const screenshot = getDrawer().querySelector('.compact-input-tool-item-screenshot') as HTMLButtonElement;
+    fireEvent.pointerMove(screenshot, { clientX: 40, clientY: 180, pointerType: 'mouse' });
+    fireEvent.click(screenshot);
+    expect(shell).toHaveAttribute('data-compact-guarded', 'true');
+
+    // 鼠标原地再点：照旧吞掉
+    expect(fireEvent.click(screen.getByRole('button', { name: '更多工具' }))).toBe(false);
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+
+    // 换成手指点圆钮：第一下就放出圆钮（按下、抬起、点击都落到圆钮上）
+    const orb = screen.getByRole('button', { name: '更多工具' });
+    expect(fireEvent.pointerDown(orb, { button: 0, buttons: 1, pointerType: 'touch' })).toBe(true);
+    expect(shell).not.toHaveAttribute('data-compact-guarded');
+    expect(fireEvent.pointerUp(orb, { button: 0, pointerType: 'touch' })).toBe(true);
+    expect(fireEvent.click(orb)).toBe(true);
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+  });
+
+  describe('her full line on hover', () => {
+    const speechRects = {
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-speech': { left: 64, top: 116, width: 300, height: 22 },
+      'compact-history-visibility-handle': { left: 183, top: 104, width: 64, height: 16 },
+    };
+    const longLine = [guideLine('她说了很长很长的一段话，一行放不下，停一会儿要能往上长成全文看完。')];
+    const renderLongLine = (props: Partial<Parameters<typeof App>[0]> = {}) => {
+      // 折行那一层量出来三行高：一行放不下，可以展开
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('compact-chat-speech-wrap') ? 66 : 0;
+      });
+      stubRectsByClass(speechRects);
+      return render(<App chatSurfaceMode="compact" messages={longLine} {...props} />);
+    };
+    const moveTo = (x: number, y: number) => {
+      // 真的动了（movementX 非 0）才算；只是页面换了内容的那种合成 pointermove 不算
+      fireEvent.pointerMove(document.body, { clientX: x, clientY: y, movementX: 1, movementY: 1, pointerType: 'mouse' });
+    };
+
+    it('asks the host to recollect the clickable area when her line expands outside the frame', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      let refreshes = 0;
+      const countRefresh = () => { refreshes += 1; };
+      window.addEventListener('neko:compact-interaction-geometry-refresh', countRefresh);
+      try {
+        const { container } = renderLongLine();
+        const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+        await advance(200);
+        const before = refreshes;
+        moveTo(150, 140);
+        await advance(300);
+        expect(speech).toHaveAttribute('data-speech-expanded', 'true');
+        // 外框、玻璃都没变高：靠她那一行自己的变化让宿主重新收集（下一帧发出）
+        await advance(100);
+        expect(refreshes).toBeGreaterThan(before);
+      } finally {
+        window.removeEventListener('neko:compact-interaction-geometry-refresh', countRefresh);
+      }
+    });
+
+    it('watches her line itself for size changes along with the frame', () => {
+      const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+      vi.stubGlobal('ResizeObserver', class {
+        callback: ResizeObserverCallback;
+        targets: Element[] = [];
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+          observers.push(this);
+        }
+        observe(target: Element) { this.targets.push(target); }
+        unobserve() {}
+        disconnect() {}
+      });
+      let refreshes = 0;
+      const countRefresh = () => { refreshes += 1; };
+      window.addEventListener('neko:compact-interaction-geometry-refresh', countRefresh);
+      try {
+        const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+        const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+        const frame = container.querySelector('.compact-chat-surface-frame') as HTMLElement;
+        const geometryObserver = observers.find(entry => entry.targets.includes(frame) && entry.targets.includes(speech));
+        expect(geometryObserver).toBeTruthy();
+        const before = refreshes;
+        act(() => {
+          geometryObserver!.callback([{ target: speech } as unknown as ResizeObserverEntry], geometryObserver as unknown as ResizeObserver);
+        });
+        expect(refreshes).toBe(before + 1);
+      } finally {
+        window.removeEventListener('neko:compact-interaction-geometry-refresh', countRefresh);
+      }
+    });
+
+    it('does not expand while the mouse rests on the history handle, but does on the line itself', async () => {
+      vi.useFakeTimers();
+      const { container } = renderLongLine();
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      const handle = container.querySelector('.compact-history-visibility-handle') as HTMLElement;
+      expect(handle).not.toBeNull();
+      const historyOpenBefore = handle.getAttribute('aria-expanded');
+
+      moveTo(215, 112);
+      await advance(600);
+      expect(speech).not.toHaveAttribute('data-speech-expanded');
+      // 停在把手上也不会开关历史（把手只认按下）
+      expect(handle).toHaveAttribute('aria-expanded', historyOpenBefore ?? 'false');
+
+      moveTo(150, 140);
+      await advance(300);
+      expect(speech).toHaveAttribute('data-speech-expanded', 'true');
+    });
+
+    it('after the full line folds back, a click on the unmoved control under the mouse still works; only new things are blocked', async () => {
+      vi.useFakeTimers();
+      const { container } = renderLongLine();
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      const orb = screen.getByRole('button', { name: '更多工具' });
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => orb });
+
+      moveTo(150, 140);
+      await advance(300);
+      expect(speech).toHaveAttribute('data-speech-expanded', 'true');
+
+      // 鼠标自己走到圆钮上停下：全文收回（软挡，不是硬挡）
+      fireEvent.pointerMove(orb, { clientX: 403, clientY: 127, movementX: 4, movementY: 0, pointerType: 'mouse' });
+      await advance(400);
+      expect(speech).not.toHaveAttribute('data-speech-expanded');
+      expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).toBeNull();
+
+      // 换上来的别的东西（这里是收成小球的钮）在鼠标动之前不收点击
+      const ball = container.querySelector('.compact-chat-minimize-ball') as HTMLElement;
+      expect(fireEvent.click(ball)).toBe(false);
+
+      // 原来就在鼠标底下、没动过的圆钮：照常点得开
+      fireEvent.click(orb);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    });
+
+    it('shows her full line from the start once she has finished, and keeps following the newest line while she is still speaking', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      // 全文比能露出来的高：在里面滚
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('compact-chat-speech-scroll') ? 200 : 0;
+      });
+      const view = renderLongLine({ messages: [] });
+      const speech = () => view.container.querySelector('.compact-chat-speech') as HTMLElement;
+      const scroll = () => view.container.querySelector('.compact-chat-speech-scroll') as HTMLElement;
+      const turnId = 'speech-expand-scroll-turn';
+      const said = '她说了很长很长的一段话，一行放不下，停一会儿要能往上长成全文看完，后面还有好几句没有说完呢，慢慢来不着急。';
+
+      // 她正在说（字幕事件一个字一个字出来）：展开就跟到最新一行
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', { detail: { turnId, segmentId: `${turnId}:1`, text: said } }));
+      });
+      await advance(1200);
+      moveTo(150, 140);
+      await advance(320);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      expect(scroll().scrollTop).toBe(200);
+      moveTo(27, 300);
+      await advance(400);
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+
+      // 她说完了：刚说完的那几秒里再展开，也是从开头看起，不停在结尾
+      await advance(12000);
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId, source: 'test' } }));
+      });
+      await advance(200);
+      scroll().scrollTop = 200;
+      moveTo(150, 140);
+      await advance(320);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      expect(scroll().scrollTop).toBe(0);
+    });
+
+    it('still expands when she finishes speaking while the pointer rests on her line and the hover delay is running', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('compact-chat-speech-scroll') ? 200 : 0;
+      });
+      const view = renderLongLine({ messages: [] });
+      const speech = () => view.container.querySelector('.compact-chat-speech') as HTMLElement;
+      const scroll = () => view.container.querySelector('.compact-chat-speech-scroll') as HTMLElement;
+      const turnId = 'speech-expand-at-turn-end';
+      const said = '她说了很长很长的一段话，一行放不下，停一会儿要能往上长成全文看完，后面还有好几句没有说完呢，慢慢来不着急。';
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', { detail: { turnId, segmentId: `${turnId}:1`, text: said } }));
+      });
+      // 等整句逐字露完（没露完的话回合结束了也还算「她还在说」）。分两段等：没有语音时要先过一段延时才开始逐字露，
+      // 中间得让 React 渲染一次。回合还没结束，所以露完以后仍是「她还在说」
+      await advance(1200);
+      await advance(12000);
+
+      // 鼠标停到她那一行上，之后一动不动；展开要等的 0.25 秒还没到，她说完了。
+      // 「她还在说」变了不能让悬停监听重挂：重挂会把这个计时器清掉，鼠标不动就再也不展开
+      moveTo(150, 140);
+      await advance(100);
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId, source: 'test' } }));
+      });
+      await advance(250);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      // 展开的那一刻她已经说完了：从开头看起
+      expect(scroll().scrollTop).toBe(0);
+    });
+
+    // 她的全文展开着时点毛线球。以前外框多高只归 App 管：鼠标从她那一行移到球上已经出了感应区，约 0.3 秒后的
+    // 「收回」落在收球动画中间，外框变矮、上沿下移，而收放控制器还照点球那一刻量的画，线和玻璃掉到球下面。
+    // 现在点球那一下就把全文收回，外框由收放控制器钉在点球那一刻的样子，收到头（交给宿主之前）才换到条眼下的样子
+    const foldFromExpanded = async (props: Partial<Parameters<typeof App>[0]>) => {
+      vi.useFakeTimers();
+      const view = renderLongLine(props);
+      const shell = view.container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+      const ball = view.container.querySelector('.compact-chat-minimize-ball') as HTMLElement;
+      const speech = () => view.container.querySelector('.compact-chat-speech') as HTMLElement;
+      moveTo(150, 140);
+      await advance(300);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      const expandedHeight = shell.style.getPropertyValue('--compact-frame-h');
+      expect(parseFloat(expandedHeight)).toBeGreaterThan(54);
+      fireEvent.pointerMove(ball, { clientX: 27, clientY: 127, movementX: -4, movementY: 0, pointerType: 'mouse' });
+      fireEvent.click(ball);
+      return { view, shell, ball, speech, expandedHeight };
+    };
+    // 浏览器实际排出来的外框高度：钉着时是钉的数（样式表里带 !important 的规则压过行内的数），没钉时是 App 写的数
+    const laidOutHeight = (shell: HTMLElement) => shell.style.getPropertyValue(
+      shell.hasAttribute('data-compact-yarn-pinned') ? '--compact-fold-frame-h' : '--compact-frame-h',
+    );
+
+    it('puts her full line away when the ball is clicked, keeps the frame as tall as it was while it rolls up, and hands over a one-row bar', async () => {
+      let heightAtHandover = '';
+      const onCompactMinimizeRequest = vi.fn(() => {
+        heightAtHandover = laidOutHeight(document.querySelector('.compact-chat-surface-shell') as HTMLElement);
+      });
+      const { view, shell, speech, expandedHeight } = await foldFromExpanded({ onCompactMinimizeRequest });
+
+      // 点下去那一刻：全文收回（App 算的外框已经是一行），但外框还钉在点球那一刻的高度，由控制器自己从整块收到一行
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+      expect(shell.style.getPropertyValue('--compact-frame-h')).toBe('54px');
+      expect(laidOutHeight(shell)).toBe(expandedHeight);
+
+      // 过了以前「移开约 0.3 秒收回」的点，鼠标又扫过她那一行：外框不动，她那一行也不再展开
+      await advance(400);
+      moveTo(150, 140);
+      await advance(300);
+      expect(laidOutHeight(shell)).toBe(expandedHeight);
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+
+      // 收到头请宿主换成小球的那一刻：外框已经是条再放回来时的样子（桌面壳在这一刻量条的位置和大小）
+      await advance(1200);
+      expect(onCompactMinimizeRequest).toHaveBeenCalledTimes(1);
+      expect(heightAtHandover).toBe('54px');
+
+      // 宿主换成小球，再放回来：一行，放完以后不再钉着
+      view.rerender(<App chatSurfaceMode="minimized" messages={longLine} onCompactMinimizeRequest={onCompactMinimizeRequest} />);
+      view.rerender(<App chatSurfaceMode="compact" messages={longLine} onCompactMinimizeRequest={onCompactMinimizeRequest} />);
+      await advance(2000);
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+      const shellAgain = view.container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+      expect(shellAgain).not.toHaveAttribute('data-compact-yarn-pinned');
+      expect(laidOutHeight(shellAgain)).toBe('54px');
+    });
+
+    it('comes back as a one-row bar when the fold is turned around halfway, and her line expands on hover again afterwards', async () => {
+      const onCompactMinimizeRequest = vi.fn();
+      const { shell, ball, speech, expandedHeight } = await foldFromExpanded({ onCompactMinimizeRequest });
+      await advance(500);
+      expect(laidOutHeight(shell)).toBe(expandedHeight);
+      // 掉头：玻璃这时已经收进一行以内，外框当场换到条眼下的样子（一行），不先长回点球前那么高
+      fireEvent.click(ball);
+      expect(laidOutHeight(shell)).toBe('54px');
+      await advance(1600);
+      expect(onCompactMinimizeRequest).not.toHaveBeenCalled();
+      expect(shell).not.toHaveAttribute('data-compact-yarn-rolling');
+      expect(shell).not.toHaveAttribute('data-compact-yarn-pinned');
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+      expect(laidOutHeight(shell)).toBe('54px');
+
+      // 放回来以后鼠标再停到她那一行上：照常展开
+      moveTo(150, 140);
+      await advance(300);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      expect(laidOutHeight(shell)).toBe(expandedHeight);
+    });
   });
 });

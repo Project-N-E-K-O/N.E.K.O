@@ -42,7 +42,7 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2 as httpx
 import pytest
 from sqlalchemy import create_engine, text
 
@@ -696,6 +696,65 @@ def _write_facts_json(tmp_path, name: str, rows: list) -> str:
     return path
 
 
+@pytest.mark.asyncio
+async def test_save_facts_signal_merge_keeps_same_id_private_fact_pending(tmp_path):
+    from memory.scopes import MemorySubject
+
+    store, _ = _make_fact_store(tmp_path)
+    private = dict(id="shared", text="Tea", entity="master", importance=7, signal_processed=False)
+    group = dict(private, **MemorySubject.group_chat("qq", "42").as_entry_fields())
+    path = _write_facts_json(tmp_path, "小天", [private, dict(group, signal_processed=True)])
+    store._facts["小天"] = [private, group]
+    await store.asave_facts("小天")
+
+    with open(path, encoding="utf-8") as fh:
+        assert [row["signal_processed"] for row in json.load(fh)] == [False, True]
+    store._facts.clear()
+    store._aload_signal_targets = AsyncMock(return_value=[{"id": "r1"}])
+    store._allm_detect_signals = AsyncMock(return_value=[])
+    assert await store.adetect_pending_signals("小天") == ([], ["shared"])
+    store._allm_detect_signals.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("disk", "cached", "matches"), [
+    ({"scope": ""}, {}, False),
+    ({}, {"subject_kind": "", "subject_id": "", "scope": ""}, False),
+    ({"entity": "neko"}, {"entity": "master"}, False),
+    ({"id": True}, {"id": 1}, False),
+    ({"id": 1}, {"id": 1.0}, False),
+    ({"id": "1"}, {"id": 1}, False),
+    ({}, {"entity": "master"}, True),
+    ({"entity": "user"}, {"entity": "master"}, True),
+    ({"entity": "ai"}, {"entity": "neko"}, True),
+    ({}, {"entity": "neko"}, False),
+])
+def test_save_facts_signal_merge_uses_only_matching_identities(tmp_path, disk, cached, matches):
+    store, _ = _make_fact_store(tmp_path)
+    path = _write_facts_json(tmp_path, "小天", [{"id": "shared", "signal_processed": True, **disk}])
+    store._facts["小天"] = [{"id": "shared", "signal_processed": False, **cached}]
+    store.save_facts("小天")
+    with open(path, encoding="utf-8") as fh:
+        assert json.load(fh)[0]["signal_processed"] is matches
+
+
+@pytest.mark.parametrize("other_source", ["user_observation", "ai_disclosure"])
+def test_save_facts_signal_merge_reopens_only_the_upgraded_disclosure(tmp_path, other_source):
+    from memory.scopes import MemorySubject
+
+    store, _ = _make_fact_store(tmp_path)
+    private = dict(id="shared", entity="master", source="ai_disclosure", signal_processed=True)
+    group = dict(private, source=other_source, **MemorySubject.group_chat("qq", "42").as_entry_fields())
+    path = _write_facts_json(tmp_path, "小天", [private, group])
+    upgraded = dict(private, source="user_observation", signal_processed=False)
+    upgraded[store._SIGNAL_RESET_PENDING] = True
+    store._facts["小天"] = [upgraded, dict(group, signal_processed=False)]
+    store.save_facts("小天")
+    with open(path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    assert [row["signal_processed"] for row in saved] == [False, True]
+    assert all(store._SIGNAL_RESET_PENDING not in row for row in saved)
+
+
 def test_recheck_manual_sync_methods_survive_non_dict_dirty_rows(tmp_path):
     store, _cm = _make_fact_store(tmp_path)
     dirty_rows = [
@@ -724,6 +783,37 @@ def test_recheck_manual_sync_methods_survive_non_dict_dirty_rows(tmp_path):
     reloaded2 = store.load_facts("小天")
     ok_row2 = next(f for f in reloaded2 if isinstance(f, dict) and f.get("id") == "f_ok")
     assert ok_row2["signal_processed"] is True
+
+
+@pytest.mark.parametrize("flag", ["absorbed", "signal_processed", "synthesis_carried"])
+@pytest.mark.parametrize("bad_id", [["f_ok"], {"id": "f_ok"}], ids=["list", "dict"])
+@pytest.mark.parametrize("include_bad_targets", [False, True], ids=["disk", "disk-and-batch"])
+def test_fact_markers_skip_unreadable_ids_and_persist_valid_rows(
+    tmp_path, flag, bad_id, include_bad_targets,
+):
+    store, _cm = _make_fact_store(tmp_path)
+    untouched = [
+        {"id": bad_id, "text": "unhashable ID"},
+        {"id": "", "text": "blank ID"},
+        {"text": "missing ID"},
+        {"id": "0", "text": "not the numeric ID"},
+    ]
+    targets = [{"id": "f_ok", flag: False}, {"id": 0, flag: False}]
+    path = _write_facts_json(tmp_path, "小天", untouched + targets)
+    ids = ["f_ok", 0]
+    if include_bad_targets:
+        # A batch built from the same file can contain those malformed IDs too.
+        ids.extend([bad_id, "", None])
+
+    if flag == "synthesis_carried":
+        store.mark_synthesis_leftover("小天", ids, "ref_batch_a")
+        expected = "ref_batch_a"
+    else:
+        getattr(store, f"mark_{flag}")("小天", ids)
+        expected = True
+
+    with open(path, encoding="utf-8") as fh:
+        assert json.load(fh) == untouched + [{**row, flag: expected} for row in targets]
 
 
 @pytest.mark.asyncio

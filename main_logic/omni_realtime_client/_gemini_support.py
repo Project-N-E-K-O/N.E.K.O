@@ -16,6 +16,11 @@
 import hashlib
 import uuid
 
+from main_logic.provider_failure_signals import (
+    _is_safety_violation_signal,
+    classify_provider_failure_text,
+    clean_safety_reason_token,
+)
 from ._shared import (
     GEMINI_CANCELLED_TERMINAL_TTL_SECONDS,
     GEMINI_TURN_IMAGE_MIME,
@@ -173,6 +178,12 @@ def _emit_gemini_import_diagnostic(import_error) -> None:
 
 
 class _GeminiMixin:
+    @property
+    def _gemini_live_one_model(self) -> bool:
+        """Only an explicit Live 1 model selects the new Bidi behavior."""
+        model = getattr(self, "model", None)
+        return isinstance(model, str) and model.lower().removeprefix("models/") == "gemini-live-1"
+
     def _tools_for_gemini_live(self) -> List[Any]:
         """Gemini Live SDK ``tools`` config — list of ``types.Tool``.
         Returns ``[]`` if no tools so caller can decide to keep the
@@ -194,7 +205,10 @@ class _GeminiMixin:
 
         try:
             # Create the Gemini client.
-            self._gemini_client = genai.Client(api_key=self.api_key, http_options={"api_version": "v1alpha"})
+            minimal = self._gemini_live_one_model
+            self._gemini_client = genai.Client(
+                api_key=self.api_key, http_options={"api_version": "v1beta" if minimal else "v1alpha"},
+            )
 
             # Configure the session. Gemini Live accepts multiple Tool instances simultaneously,
             # one for google_search and another for custom function_declarations.
@@ -228,6 +242,9 @@ class _GeminiMixin:
                     )
                 ),
             }
+            if minimal:
+                # Bidi minimal preserves one turn_complete per interaction.
+                config["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
             if gemini_tools:
                 config["tools"] = gemini_tools
 
@@ -345,6 +362,8 @@ class _GeminiMixin:
         - OpenAI / Qwen / GLM / Step / Free: ``input_audio_buffer.commit``
           followed by ``response.create``.
         """
+        if getattr(self, "_is_openai_live", False) is True:
+            return
         if self.turn_detection_mode != TurnDetectionMode.MANUAL:
             return
         if self._fatal_error_occurred:
@@ -564,6 +583,9 @@ class _GeminiMixin:
             function_responses.append(types.FunctionResponse(**kw))
         try:
             await session.send_tool_response(function_responses=function_responses)
+            if (getattr(self, "supports_activation_standby", False) is True
+                    and session is self._gemini_session):
+                self._note_live_result_sent()
         except Exception as e:
             logger.error("Gemini send_tool_response failed: %s", e)
 
@@ -577,7 +599,7 @@ class _GeminiMixin:
         the first place. It runs as a task this client owns and every caller
         awaits it through ``shield``, which matters because a caller here can
         genuinely be cancelled: besides ``close()``, the Gemini proactive
-        quarantine in ``_responses.py`` calls this from a fired task.
+        quarantine in ``_responses_gemini_quarantine.py`` calls this from a fired task.
         """
         if (
             not self._gemini_context_manager
@@ -851,8 +873,9 @@ class _GeminiMixin:
                     break
                 except Exception as e:
                     error_msg = str(e)
-                    # Detect normal closure: contains 'closed' or WebSocket normal close code 1000.
-                    if "closed" in error_msg.lower() or "1000" in error_msg:
+                    classified = classify_provider_failure_text(error_msg)
+                    # Detect normal closure only when the exception carries no provider failure signal.
+                    if classified is None and ("closed" in error_msg.lower() or "1000" in error_msg):
                         logger.info("Gemini session closed")
                         break
                     else:
@@ -1142,6 +1165,7 @@ class _GeminiMixin:
                         self._gemini_user_transcript_after_interrupt = False
                         self._is_first_text_chunk = True  # Reset the first-chunk flag.
                         self._gemini_current_transcript = ""  # Clear accumulation.
+                        self._gemini_turn_emitted_output = False
                         if not self._skip_until_next_response and not self._interrupted and self.on_new_message:
                             await self.on_new_message()
                             if not event_owner_is_current():
@@ -1152,6 +1176,9 @@ class _GeminiMixin:
                             # turn, so keep their ownership snapshot aligned.
                             self._current_turn_host_id = self._read_host_turn_id()
                     else:
+                        # A late fragment reopens _is_responding for dispatch,
+                        # but a second turn_complete is not guaranteed.
+                        self._gemini_continuation = (self._connection_generation, self._turn_epoch)
                         observation = getattr(self, "_realtime_conversation_observation", None)
                         if proactive_token is not None and (
                             observation is None or observation.get("_proactive_token") != proactive_token
@@ -1175,6 +1202,7 @@ class _GeminiMixin:
                         text = output_trans.text
                         self._gemini_current_transcript += text
                         if not self._skip_until_next_response and not self._interrupted and self.on_text_delta:
+                            self._gemini_turn_emitted_output = True
                             self._ai_recent_activity_time = time.time()
                             await self._observed_text_callback(self.on_text_delta, text, self._is_first_text_chunk)
                             if not event_owner_is_current():
@@ -1192,6 +1220,7 @@ class _GeminiMixin:
                         if hasattr(part, 'inline_data') and part.inline_data:
                             if isinstance(part.inline_data.data, bytes):
                                 if not self._skip_until_next_response and not self._interrupted and self.on_audio_delta:
+                                    self._gemini_turn_emitted_output = True
                                     self._ai_recent_activity_time = time.time()
                                     await self.on_audio_delta(part.inline_data.data)
                                     if not event_owner_is_current():
@@ -1263,6 +1292,35 @@ class _GeminiMixin:
                         )
                     if not _owed_to_cancelled and event_owner_is_current() and not self._skip_until_next_response:
                         self._close_realtime_conversation_observation("cancelled" if was_interrupted else "completed")
+                        turn_complete_reason = getattr(server_content, 'turn_complete_reason', None)
+                        if (
+                            not was_interrupted
+                            and turn_complete_reason
+                            and _is_safety_violation_signal(turn_complete_reason)
+                            and self.on_status_message
+                        ):
+                            had_output = bool(
+                                getattr(self, '_gemini_turn_emitted_output', False)
+                                or getattr(self, '_audio_delta_count', 0) > 0
+                                or getattr(self, '_output_transcript_buffer', '')
+                                or getattr(self, '_current_response_transcript', '')
+                            )
+                            reason_token = clean_safety_reason_token(turn_complete_reason)
+                            status_code = (
+                                "API_POLICY_VIOLATION_PARTIAL"
+                                if had_output
+                                else "API_POLICY_VIOLATION"
+                            )
+                            details = {"model": getattr(self, "model", None)}
+                            if reason_token:
+                                details["finish_reason"] = reason_token
+                            await self.on_status_message(json.dumps({
+                                "code": status_code,
+                                "details": details,
+                            }))
+                            if not event_owner_is_current():
+                                return
+                    self._gemini_turn_emitted_output = False
                     if self._skip_until_next_response:
                         self._skip_until_next_response = False
                         logger.info("Gemini: skipped response (prime_context priming)")
@@ -1291,6 +1349,7 @@ class _GeminiMixin:
                         logger.info("Gemini: skipped response interrupted, reset skip flag")
                     self._interrupted = True
                     self._is_responding = False
+                    self._gemini_turn_emitted_output = False
                     # Send accumulated user input on interruption too.
                     if self._gemini_user_transcript:
                         self._gemini_user_transcript_after_interrupt = True

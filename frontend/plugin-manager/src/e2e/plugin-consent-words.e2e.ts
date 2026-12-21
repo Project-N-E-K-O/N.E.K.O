@@ -26,8 +26,8 @@ test('the first screen carries no consent words', async ({ page }) => {
   })
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
   await expect(page.locator('.power-home')).toBeVisible()
-  // The sidebar names the privacy page from the first-screen words.
-  await expect(page.getByRole('button', { name: 'Privacy', exact: true })).toBeVisible()
+  // The plugins entry names the privacy page ("Permissions overview", one of its tabs) from the
+  // first-screen words: no consent words are needed for the sidebar or the entries' tabs.
   const bodies = await Promise.all(scripts.map((response) => response.text()))
   // The page shows English; zh-CN is the fallback that always ships.
   for (const locale of ['en-US', 'zh-CN'] as const) {
@@ -43,10 +43,10 @@ test('the first screen carries no consent words', async ({ page }) => {
   await page.route('**/plugin-permissions/**', (route) =>
     route.fulfill({ status: 500, json: { detail: 'unavailable' } })
   )
-  await page.getByRole('button', { name: 'Privacy', exact: true }).click()
-  await expect(
-    page.getByRole('heading', { level: 1, name: allPluginConsentMessages['en-US'].privacy.title })
-  ).toBeVisible()
+  await page.locator('.sidebar').getByRole('button', { name: 'Plugins', exact: true }).click()
+  await page.locator('.console-tabs').getByRole('link', { name: 'Permissions overview', exact: true }).click()
+  // Under the plugins' head the page leaves its own heading out: its words show in what it says.
+  await expect(page.getByText(allPluginConsentMessages['en-US'].privacy.loadFailed)).toBeVisible()
   // ensurePluginConsentMessages awaits only the active locale (en-US) before
   // rendering and loads the fallback locale (zh-CN) in the background, so poll
   // until both deferred script responses have landed.
@@ -86,7 +86,8 @@ for (const locale of ['ja', 'ru', 'zh-TW'] as const) {
   test(`the privacy page opened directly shows its ${locale} words`, async ({ page }) => {
     await openPrivacyPage(page, locale)
     const words = allPluginConsentMessages[locale].privacy
-    await expect(page.getByRole('heading', { level: 1, name: words.title })).toBeVisible()
+    // Under the plugins' head (its own heading left out), on the plugins' "Permissions overview" tab.
+    await expect(page.locator('.console-tabs [aria-current="page"]')).toHaveAttribute('data-tab', 'privacy')
     await expect(page.getByText(words.loadFailed)).toBeVisible()
     await expect(page.locator('body')).not.toContainText('pluginConsent.')
   })
@@ -94,15 +95,10 @@ for (const locale of ['ja', 'ru', 'zh-TW'] as const) {
 
 test('switching language on the privacy page brings that language\'s words', async ({ page }) => {
   await openPrivacyPage(page, 'es')
-  await expect(
-    page.getByRole('heading', { level: 1, name: allPluginConsentMessages.es.privacy.title })
-  ).toBeVisible()
+  await expect(page.getByText(allPluginConsentMessages.es.privacy.loadFailed)).toBeVisible()
   for (const [locale, label] of [['ko', '한국어'], ['pt', 'Português'], ['zh-CN', '简体中文']] as const) {
     await page.getByTestId('language-switcher').click()
     await page.getByRole('menuitem', { name: label }).click()
-    await expect(
-      page.getByRole('heading', { level: 1, name: allPluginConsentMessages[locale].privacy.title })
-    ).toBeVisible()
     await expect(page.getByText(allPluginConsentMessages[locale].privacy.loadFailed)).toBeVisible()
     await expect(page.locator('body')).not.toContainText('pluginConsent.')
   }

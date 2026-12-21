@@ -1,8 +1,9 @@
-import re
+import json
 from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import add_js_parts, add_migrated_domain_bundle
 from tests.yui_guide_director_parts import DIRECTOR_SCRIPT_NAMES
 
 
@@ -32,6 +33,7 @@ _YUI_DIRECTOR_DEPENDENCIES = (
     "tutorial/visual/petal-transition-controller.js",
     "tutorial/visual/highlight-controller.js",
     "tutorial/visual/controllers.js",
+    "dist/app-shell/neko-guide-core.iife.js",
     "tutorial/visual/resistance-controllers.js",
     "tutorial/core/operation-registry.js",
     "tutorial/core/settings-tour-flow.js",
@@ -174,6 +176,10 @@ _AUTOSTART_ELIGIBLE_FETCH_JS = """
 def _expand_script_dependencies(script_names: tuple[str, ...]) -> tuple[str, ...]:
     expanded = []
     for script_name in script_names:
+        if script_name == "app/app-react-chat-window":
+            if script_name not in expanded:
+                expanded.append(script_name)
+            continue
         script_path = PROJECT_ROOT / "static" / script_name
         if script_path.is_dir():
             for part_path in sorted(script_path.glob("*.js")):
@@ -250,6 +256,35 @@ def _bootstrap_page(
         .replace("__FETCH_JS__", fetch_js.strip())
     )
     for script_name in _expand_script_dependencies(script_names):
+        if script_name in {
+            "app/app-autostart-provider.js",
+            "app/app-prompt-shared.js",
+            "app/app-autostart-prompt.js",
+            "app/app-context-prompt.js",
+        }:
+            add_migrated_domain_bundle(mock_page, Path(script_name).stem)
+            continue
+        if script_name == "app/app-interpage":
+            mock_page.evaluate(
+                """() => {
+                    window.appState = window.appState || {};
+                    window.nekoCrossWindowBus = window.nekoCrossWindowBus || {};
+                    window.YuiGuideCommon = window.YuiGuideCommon || {};
+                }"""
+            )
+            add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-interpage")
+            continue
+        if script_name == "app/app-ui":
+            mock_page.evaluate(
+                """() => {
+                    window.appState = window.appState || { dom: {} };
+                }"""
+            )
+            add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-ui")
+            continue
+        if script_name == "app/app-react-chat-window":
+            add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-react-chat-window")
+            continue
         mock_page.add_script_tag(path=str(PROJECT_ROOT / "static" / script_name))
     if init_js:
         mock_page.evaluate(init_js)
@@ -1348,19 +1383,19 @@ def test_home_tutorial_input_lock_temporarily_reveals_hidden_compact_tools(
             host.setHomeTutorialInputLocked(true, 'avatar-floating-guide-day2');
             const hiddenDuringTutorial = window.__lastReactChatProps.composerHidden;
             const attachmentsVisibleDuringTutorial = document.body.classList.contains('composer-has-attachments');
-            host.setCompactToolFanOpen(true, 'avatar-floating-guide-open-tool-fan');
+            host.setCompactToolDrawerOpen(true, 'avatar-floating-guide-open-tool-fan');
             const stateDuringTutorial = host.getState();
             const propsDuringTutorial = window.__lastReactChatProps;
             host.setCompactToolFanOpen(false, 'avatar-floating-guide-close-tool-fan');
             const compactChatStateAfterFanClose = host.getState().compactChatState;
-            host.setCompactToolFanOpen(true, 'avatar-floating-guide-reopen-tool-fan');
+            host.setCompactToolDrawerOpen(true, 'avatar-floating-guide-reopen-tool-fan');
 
             host.setHomeTutorialInputLocked(false, 'avatar-floating-guide-day2-complete');
 
             return {
                 hiddenDuringTutorial,
                 compactChatState: stateDuringTutorial.compactChatState,
-                fanOpen: propsDuringTutorial.compactToolFanOpenRequest.open,
+                fanOpen: propsDuringTutorial.compactToolDrawerOpenRequest.open,
                 compactChatStateAfterFanClose,
                 compactChatStateAfterTutorial: host.getState().compactChatState,
                 hiddenAfterTutorial: window.__lastReactChatProps.composerHidden,
@@ -1424,8 +1459,7 @@ def test_home_tutorial_feature_controller_restores_live_galgame_state(
         """,
         script_names=("tutorial/core/home-tutorial-runtime.js",),
     )
-    for script_name in _expand_script_dependencies(("app/app-react-chat-window",)):
-        mock_page.add_script_tag(path=str(PROJECT_ROOT / "static" / script_name))
+    add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-react-chat-window")
 
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost && window.reactChatWindowHost.isGalgameModeEnabled() === false",
@@ -1518,7 +1552,7 @@ def test_home_tutorial_feature_controller_enforce_stops_runtime_without_rewritin
                 proactivePersonalChatEnabled: true,
                 proactiveMusicEnabled: true,
                 proactiveMemeEnabled: true,
-                proactiveMiniGameInviteEnabled: true,
+                proactiveTheaterInviteEnabled: true,
             };
             window.stopProactiveChatScheduleCalls = 0;
             window.stopProactiveVisionDuringSpeechCalls = 0;
@@ -1537,8 +1571,7 @@ def test_home_tutorial_feature_controller_enforce_stops_runtime_without_rewritin
         }
         """
     )
-    for script_name in _expand_script_dependencies(("app/app-react-chat-window",)):
-        mock_page.add_script_tag(path=str(PROJECT_ROOT / "static" / script_name))
+    add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-react-chat-window")
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost && window.reactChatWindowHost.isGalgameModeEnabled() === false",
         timeout=5000,
@@ -1704,7 +1737,7 @@ def test_avatar_floating_round_starts_cursor_look_at_before_first_scene(
             const events = [];
             let releaseLookAt;
             director.getAvatarFloatingRoundConfig = () => ({
-                scenes: [{ id: 'day2_intro_context', text: '', voiceKey: '' }],
+                scenes: [{ id: 'day2_tool_toggle_intro', text: '', voiceKey: '' }],
             });
             director.ensureAvatarFloatingGuideSurfaceReady = async () => {
                 events.push('surface');
@@ -1728,13 +1761,14 @@ def test_avatar_floating_round_starts_cursor_look_at_before_first_scene(
             director.stopPersistentGhostCursorLookAtPerformance = async (reason) => {
                 events.push('lookAt:stopPersistent:' + reason);
             };
-            director.closeAvatarFloatingGuidePanels = async () => {};
+            director.closeAvatarFloatingGuidePanels = async () => events.push('panels:closed');
             director.playAvatarFloatingScene = async () => {
                 events.push('scene');
                 return true;
             };
 
-            const roundPromise = director.playAvatarFloatingRound(2, { source: 'test' });
+            const roundPromise = director.playAvatarFloatingRound(2, { source: 'test' })
+                .then(() => events.push('round:complete'));
             await new Promise((resolve) => setTimeout(resolve, 0));
             const beforeRelease = events.slice();
             releaseLookAt();
@@ -1748,9 +1782,15 @@ def test_avatar_floating_round_starts_cursor_look_at_before_first_scene(
         """
     )
 
-    assert "lookAt:start" in result["beforeRelease"]
-    assert "scene" not in result["beforeRelease"]
-    assert result["events"].index("lookAt:ready") < result["events"].index("scene")
+    # Startup overlaps the scene. Cleanup must wait for the actual handle,
+    # stop it exactly once and only then let the round finish.
+    assert result["beforeRelease"] == ["surface", "lookAt:start", "scene", "panels:closed"]
+    assert result["events"] == [
+        *result["beforeRelease"],
+        "lookAt:ready",
+        "lookAt:stop:avatar_floating_day2_complete",
+        "round:complete",
+    ]
 
 
 @pytest.mark.frontend
@@ -1766,7 +1806,7 @@ def test_avatar_floating_round_locks_compact_input_until_round_cleanup(mock_page
                 },
             };
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=("tutorial/yui-guide/common.js", "tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
     )
 
     result = mock_page.evaluate(
@@ -1782,7 +1822,10 @@ def test_avatar_floating_round_locks_compact_input_until_round_cleanup(mock_page
             director.stopPersistentGhostCursorLookAtPerformance = async () => {};
             director.stopIntroVoiceCursorLookAtPerformance = async () => {};
             director.closeAvatarFloatingGuidePanels = async () => {};
-            director.playAvatarFloatingScene = async () => true;
+            director.playAvatarFloatingScene = async (scene) => {
+                window.__tutorialInputLocks.push({ scene: scene.id });
+                return true;
+            };
 
             await director.playAvatarFloatingRound(1, { source: 'test' });
             return window.__tutorialInputLocks;
@@ -1790,18 +1833,15 @@ def test_avatar_floating_round_locks_compact_input_until_round_cleanup(mock_page
         """
     )
 
-    assert result[0] == {
-        "locked": True,
-        "reason": "avatar-floating-guide-day1",
-    }
-    assert result[-1] == {
-        "locked": False,
-        "reason": "avatar-floating-guide-day1-complete",
-    }
+    assert result == [
+        {"locked": True, "reason": "avatar-floating-guide-day1"},
+        {"scene": "day1_intro"},
+        {"locked": False, "reason": "avatar-floating-guide-day1-complete"},
+    ]
 
 
 @pytest.mark.frontend
-def test_day3_round_resets_compact_tool_wheel_import_to_slot_zero(mock_page: Page):
+def test_day2_round_does_not_reset_a_compact_tool_wheel_slot(mock_page: Page):
     _bootstrap_page(
         mock_page,
         setup_js="""
@@ -1826,7 +1866,7 @@ def test_day3_round_resets_compact_tool_wheel_import_to_slot_zero(mock_page: Pag
             const director = window.createYuiGuideDirector({ page: 'home' });
             const calls = window.__guideSurfaceCalls;
             director.getAvatarFloatingRoundConfig = () => ({
-                scenes: [{ id: 'day3_tool_toggle_intro', text: '', voiceKey: '', target: 'chat-input' }],
+                scenes: [{ id: 'day2_tool_toggle_intro', text: '', voiceKey: '', target: 'chat-input' }],
             });
             director.ensureAvatarFloatingGuideSurfaceReady = async () => {
                 calls.push({ type: 'surface' });
@@ -1841,20 +1881,15 @@ def test_day3_round_resets_compact_tool_wheel_import_to_slot_zero(mock_page: Pag
                 return true;
             };
 
-            await director.playAvatarFloatingRound(3, { source: 'test' });
+            await director.playAvatarFloatingRound(2, { source: 'test' });
             return calls;
         }
         """
     )
 
-    reset = {
-        "type": "wheelIndex",
-        "index": 0,
-        "reason": "avatar-floating-guide-day3-entry-reset",
-    }
-    assert reset in result
-    assert result.index({"type": "surface"}) < result.index(reset)
-    assert result.index(reset) < result.index({"type": "scene"})
+    # The tool drawer has no slots: a wheel-index request would now just open the drawer at round start.
+    assert not any(call.get("type") == "wheelIndex" for call in result)
+    assert result.index({"type": "surface"}) < result.index({"type": "scene"})
 
 
 @pytest.mark.frontend
@@ -2016,8 +2051,8 @@ def test_avatar_floating_open_agent_clears_button_highlight_for_panel(
     ]
 
 
-@pytest.mark.frontend
-def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page: Page):
+def _run_day6_plugin_flow(mock_page: Page, *, reach_toggle: bool) -> dict:
+    mock_page.route("**/*", lambda route: route.abort())
     _bootstrap_page(
         mock_page,
         setup_js="""
@@ -2034,9 +2069,10 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
         script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
     )
 
-    result = mock_page.evaluate(
+    return mock_page.evaluate(
         """
-        async () => {
+        async (reachToggle) => {
+            let cursorTarget = null;
             const director = window.createYuiGuideDirector({ page: 'home' });
             const calls = [];
             director.waitForSceneDelay = async (durationMs) => {
@@ -2080,6 +2116,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
                 };
             };
             director.moveCursorToElement = async (element, durationMs, options) => {
+                cursorTarget = element.id;
                 calls.push({
                     type: 'move',
                     id: element && element.id,
@@ -2092,6 +2129,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
                 return true;
             };
             director.moveCursorToTrackedElement = async (element, durationMs, options) => {
+                cursorTarget = element.id;
                 calls.push({
                     type: 'trackedMove',
                     id: element && element.id,
@@ -2100,7 +2138,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
                     recheckDelayMs: options && options.recheckDelayMs,
                     settleDelayMs: options && options.settleDelayMs,
                 });
-                return true;
+                return reachToggle;
             };
             director.waitForStableElementRect = async (element, timeoutMs) => {
                 calls.push({
@@ -2126,7 +2164,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
                     });
                     return true;
                 },
-                click: (visibleMs) => calls.push({ type: 'click', visibleMs }),
+                click: (visibleMs) => calls.push({ type: 'click', target: cursorTarget, visibleMs }),
                 wobble: () => calls.push({ type: 'wobble' }),
                 cancel: () => {},
                 hide: () => calls.push({ type: 'cursor:hide' }),
@@ -2210,6 +2248,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
                 voiceKey: 'avatar_floating_day6_plugin_side_panel',
                 operation: 'day6-plugin-open-management-panel-flow',
             }, null, 1700000001000);
+            if (!openedManagement) return { openedAgent, openedManagement, calls };
             const dashboardHandoff = await director.runAvatarFloatingSceneOperation({
                 id: 'day6_plugin_dashboard',
                 text: '有了它们，我不光能看 B 站弹幕，还能帮你关灯开空调…… 本喵就是无所不能的超级猫猫神！哼哼！',
@@ -2218,9 +2257,29 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
             }, null, 1700000002000);
             return { openedAgent, openedManagement, dashboardHandoff, calls };
         }
-        """
+        """,
+        reach_toggle,
     )
 
+
+@pytest.mark.frontend
+def test_day6_cancelled_toggle_move_does_not_open_plugin_management(mock_page: Page):
+    result = _run_day6_plugin_flow(mock_page, reach_toggle=False)
+    assert result["openedAgent"] is True
+    assert not result["openedManagement"]
+    calls = result["calls"]
+    assert [call["id"] for call in calls if call["type"] == "trackedMove"] == [
+        "live2d-toggle-agent-user-plugin"
+    ]
+    assert [call["target"] for call in calls if call["type"] == "click"] == ["live2d-btn-agent"]
+    assert not any(call["type"] in {
+        "api:ensureAgentSidePanel", "api:clickAgentSidePanelAction", "api:waitForPluginDashboardPerformance"
+    } for call in calls)
+
+
+@pytest.mark.frontend
+def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page: Page):
+    result = _run_day6_plugin_flow(mock_page, reach_toggle=True)
     assert result["openedAgent"] is True
     assert result["openedManagement"] is True
     assert result["dashboardHandoff"] is True
@@ -2237,7 +2296,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
             "clamp": True,
             "inset": 4,
         },
-        {"type": "click", "visibleMs": 620},
+        {"type": "click", "target": "live2d-btn-agent", "visibleMs": 620},
         {"type": "api:openAgentPanel"},
         {"type": "api:openAgentPanel"},
         {"type": "stableRect", "id": "live2d-toggle-agent-user-plugin", "timeoutMs": 760},
@@ -2256,6 +2315,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
             "recheckDelayMs": 120,
             "settleDelayMs": 40,
         },
+        {"type": "click", "target": "live2d-toggle-agent-user-plugin", "visibleMs": 480},
         {"type": "api:ensureAgentSidePanel", "toggleId": "user-plugin"},
         {
             "type": "api:ensureActionVisible",
@@ -2297,7 +2357,11 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
             "primaryId": "",
             "persistentId": None,
         },
-        {"type": "click", "visibleMs": 480},
+        {
+            "type": "click",
+            "target": "neko-sidepanel-action-agent-user-plugin-management-panel",
+            "visibleMs": 480,
+        },
         {"type": "api:waitForOpenedWindow", "windowName": "plugin_dashboard", "timeoutMs": 120},
         {
             "type": "api:clickAgentSidePanelAction",
@@ -3489,10 +3553,14 @@ def test_day4_gaze_follow_highlights_mouse_tracking_toggle(mock_page: Page):
                 </section>
             `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=(
+            "tutorial/yui-guide/overlay.js",
+            *_YUI_DIRECTOR_SCRIPTS,
+            "tutorial/yui-guide/days/day4-companion-guide.js",
+        ),
     )
 
-    result = mock_page.evaluate(
+    runs = mock_page.evaluate(
         """
         async () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
@@ -3532,19 +3600,23 @@ def test_day4_gaze_follow_highlights_mouse_tracking_toggle(mock_page: Page):
             };
             director.speakGuideLine = async () => calls.push({ type: 'narration:done' });
 
-            await director.playAvatarFloatingScene({
-                id: 'day4_gaze_follow',
-                text: '开启这个功能后，无论你的鼠标移动到哪里，人家的目光都会紧紧跟随着你哟！是不是有种被时刻关注的幸福感呢？',
-                voiceKey: 'avatar_floating_day4_gaze_follow',
-                target: 'settings-sidepanel:animation-settings',
-                cursorAction: 'tour',
-                operation: 'show-settings-sidepanel:animation-settings',
-            }, 4, 3, 8);
-            return calls;
+            const row = document.getElementById('mouse-tracking-row');
+            const checkbox = document.getElementById('live2d-mouse-tracking-toggle');
+            row.addEventListener('click', () => {
+                checkbox.checked = !checkbox.checked;
+                calls.push({ type: 'toggle', checked: checkbox.checked });
+            });
+            const scenes = window.YuiGuideDailyGuides[4].round.scenes;
+            const index = scenes.findIndex(scene => scene.id === 'day4_gaze_follow');
+            await director.playAvatarFloatingScene(scenes[index], 4, index, scenes.length);
+            const initial = calls.splice(0);
+            await director.playAvatarFloatingScene(scenes[index], 4, index, scenes.length);
+            return { initial, enabled: calls, checked: checkbox.checked };
         }
         """
     )
 
+    result = runs["initial"]
     assert {
         "type": "message",
         "text": "开启这个功能后，无论你的鼠标移动到哪里，人家的目光都会紧紧跟随着你哟！是不是有种被时刻关注的幸福感呢？",
@@ -3560,7 +3632,12 @@ def test_day4_gaze_follow_highlights_mouse_tracking_toggle(mock_page: Page):
         "id": "mouse-tracking-row",
         "durationMs": 620,
     } in result
-    assert {"type": "click"} not in result
+    assert result.count({"type": "click"}) == 1
+    assert next(i for i, call in enumerate(result) if call["type"] == "move") < result.index({"type": "click"})
+    assert result.index({"type": "click"}) < result.index({"type": "toggle", "checked": True})
+    assert runs["enabled"].count({"type": "click"}) == 1
+    assert not any(call["type"] == "toggle" for call in runs["enabled"])
+    assert runs["checked"] is True
 
 
 @pytest.mark.frontend
@@ -3707,14 +3784,12 @@ def test_day4_model_lock_highlights_lock_during_model_lock_line(mock_page: Page)
                 <button id="live2d-lock-icon" style="display:none; position:absolute; left:80px; top:30px; width:44px; height:44px;"></button>
                 <section id="privacy-panel" data-neko-sidepanel data-neko-sidepanel-type="interval-proactive-vision" style="display:flex; opacity:1; position:absolute; left:260px; top:70px; width:260px; height:240px;"></section>
             `;
-            const privacyPanel = document.getElementById('privacy-panel');
-            privacyPanel._collapse = () => {
-                window.__calls.push({ type: 'collapse', id: 'privacy-panel' });
-                privacyPanel.style.display = 'none';
-                privacyPanel.style.opacity = '0';
-            };
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=(
+            "tutorial/yui-guide/overlay.js",
+            *_YUI_DIRECTOR_SCRIPTS,
+            "tutorial/yui-guide/days/day4-companion-guide.js",
+        ),
     )
 
     result = mock_page.evaluate(
@@ -3729,6 +3804,13 @@ def test_day4_model_lock_highlights_lock_during_model_lock_line(mock_page: Page)
             director.waitForSceneDelay = async () => true;
             director.closeSettingsPanel = async () => calls.push({ type: 'api:closeSettingsPanel' });
             director.applyGuideHighlights = (config) => {
+                const privacy = getComputedStyle(document.getElementById('privacy-panel'));
+                calls.push({
+                    type: 'privacy-before-lock',
+                    display: privacy.display,
+                    opacity: privacy.opacity,
+                    pointerEvents: privacy.pointerEvents,
+                });
                 calls.push({
                     type: 'highlight',
                     key: config.key,
@@ -3761,23 +3843,23 @@ def test_day4_model_lock_highlights_lock_during_model_lock_line(mock_page: Page)
             };
             director.speakGuideLine = async () => calls.push({ type: 'narration:done' });
 
-            await director.playAvatarFloatingScene({
-                id: 'day4_model_lock',
-                text: '总是不小心触碰到、把我点歪吗？那就快把我牢牢固定在当前的位置吧！开启锁定后，我就哪儿也不去，乖乖在原地陪着你~',
-                voiceKey: 'avatar_floating_day4_model_lock',
-                target: '#${p}-lock-icon',
-                cursorAction: 'move',
-                cleanupBefore: true,
-            }, 4, 5, 8);
+            const scenes = window.YuiGuideDailyGuides[4].round.scenes;
+            const index = scenes.findIndex(scene => scene.id === 'day4_model_lock');
+            await director.playAvatarFloatingScene(scenes[index], 4, index, scenes.length);
             return calls;
         }
         """
     )
 
-    assert {"type": "collapse", "id": "privacy-panel"} in result
+    assert result.index({"type": "api:closeSettingsPanel"}) < result.index({
+        "type": "privacy-before-lock",
+        "display": "none",
+        "opacity": "0",
+        "pointerEvents": "none",
+    })
     assert {
         "type": "message",
-        "text": "总是不小心触碰到、把我点歪吗？那就快把我牢牢固定在当前的位置吧！开启锁定后，我就哪儿也不去，乖乖在原地陪着你~",
+        "text": "总是不小心触碰到、把我点歪吗？那就快把我牢牢固定在当前的位置吧！开启锁定后，我就哪儿也不去，乖乖在原地陪着你~解锁后把鼠标移动到我身上，滚动滚轮就能把我放大缩小，长按还能给我换个位置。",
     } in result
     assert {
         "type": "highlight",
@@ -4041,7 +4123,11 @@ def test_day2_personalization_detail_clicks_character_settings_then_ellipses_sid
             `;
             document.getElementById('character-settings-panel')._anchorElement = document.getElementById('character-settings-button');
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=(
+            "tutorial/yui-guide/overlay.js",
+            *_YUI_DIRECTOR_SCRIPTS,
+            "tutorial/yui-guide/days/day3-interaction-guide.js",
+        ),
     )
 
     result = mock_page.evaluate(
@@ -4087,6 +4173,7 @@ def test_day2_personalization_detail_clicks_character_settings_then_ellipses_sid
                 hasPosition: () => true,
                 runPauseAwareEllipse: async (x, y, radiusX, radiusY) => {
                     calls.push({ type: 'ellipse', x, y, radiusX, radiusY });
+                    if (releaseNarration) releaseNarration();
                     return true;
                 },
                 cancel: () => calls.push({ type: 'cancel' }),
@@ -4098,21 +4185,18 @@ def test_day2_personalization_detail_clicks_character_settings_then_ellipses_sid
                     releaseNarration = null;
                     resolve();
                 };
+                // Release at the first ellipse, with a fallback if the tour never starts.
                 window.setTimeout(() => {
                     if (releaseNarration) {
                         releaseNarration();
                     }
-                }, 20);
+                }, 1000);
             });
 
-            await director.playAvatarFloatingScene({
-                id: 'day2_personalization_detail',
-                text: '不管是说话的温度、相处的小脾气，还是我每天那些细腻的小心思，都可以一点一点调成你喜欢的样子。',
-                voiceKey: 'takeover_settings_peek_detail',
-                target: '#${p}-menu-character',
-                cursorAction: 'click',
-                operation: 'day2-settings-detail',
-            }, 2, 2, 7);
+            // The personalization and proactive chat scenes moved to Day 3.
+            const scenes = window.YuiGuideDailyGuides[3].round.scenes;
+            const index = scenes.findIndex(scene => scene.id === 'day3_personalization_detail');
+            await director.playAvatarFloatingScene(scenes[index], 3, index, scenes.length);
             return calls;
         }
         """
@@ -4124,8 +4208,8 @@ def test_day2_personalization_detail_clicks_character_settings_then_ellipses_sid
         if call["type"] == "highlight"
     ]
     assert highlights[:2] == [
-        ("day2_personalization_detail-character-settings-button", "character-settings-button"),
-        ("day2_personalization_detail-character-settings-panel", "character-settings-panel"),
+        ("day3_personalization_detail-character-settings-button", "character-settings-button"),
+        ("day3_personalization_detail-character-settings-panel", "character-settings-panel"),
     ]
     assert result.index({"type": "move", "id": "character-settings-button", "durationMs": 620}) < result.index({
         "type": "click:start",
@@ -4226,7 +4310,11 @@ def test_day2_proactive_chat_closes_settings_panel_after_line(mock_page: Page):
                 <button id="proactive-toggle" style="position:absolute; left:280px; top:180px; width:150px; height:42px;"></button>
             `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=(
+            "tutorial/yui-guide/overlay.js",
+            *_YUI_DIRECTOR_SCRIPTS,
+            "tutorial/yui-guide/days/day3-interaction-guide.js",
+        ),
     )
 
     result = mock_page.evaluate(
@@ -4238,7 +4326,10 @@ def test_day2_proactive_chat_closes_settings_panel_after_line(mock_page: Page):
             director.resolveAvatarFloatingPersistent = async () => null;
             director.resolveAvatarFloatingTarget = async () => document.getElementById('proactive-toggle');
             director.resolveAvatarFloatingSceneText = (scene) => scene.text || '';
-            director.speakGuideLine = async () => calls.push({ type: 'narration:done' });
+            director.speakGuideLine = async () => {
+                await new Promise(resolve => window.setTimeout(resolve, 0));
+                calls.push({ type: 'narration:done' });
+            };
             director.waitForSceneDelay = async () => true;
             director.appendGuideChatMessage = () => {};
             director.applyGuideEmotion = () => {};
@@ -4250,14 +4341,10 @@ def test_day2_proactive_chat_closes_settings_panel_after_line(mock_page: Page):
                 hasPanel: !!panel,
             });
 
-            await director.playAvatarFloatingScene({
-                id: 'day2_proactive_chat',
-                text: '这个小按钮也很重要哦，只要你轻轻点一下，我就能在合适的时候跑过去找你啦。',
-                voiceKey: 'takeover_settings_peek_detail_part_2',
-                target: '#${p}-toggle-proactive-chat',
-                cursorAction: 'move',
-            }, 2, 3, 7);
-
+            // The personalization and proactive chat scenes moved to Day 3.
+            const scenes = window.YuiGuideDailyGuides[3].round.scenes;
+            const index = scenes.findIndex(scene => scene.id === 'day3_proactive_chat');
+            await director.playAvatarFloatingScene(scenes[index], 3, index, scenes.length);
             return calls;
         }
         """
@@ -4283,7 +4370,11 @@ def test_day2_personalization_space_opens_settings_on_cursor_click_without_chara
                 <button id="live2d-btn-settings" style="position:absolute; left:20px; top:30px; width:44px; height:44px;"></button>
             `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=(
+            "tutorial/yui-guide/overlay.js",
+            *_YUI_DIRECTOR_SCRIPTS,
+            "tutorial/yui-guide/days/day3-interaction-guide.js",
+        ),
     )
 
     result = mock_page.evaluate(
@@ -4304,33 +4395,32 @@ def test_day2_personalization_space_opens_settings_on_cursor_click_without_chara
             director.appendGuideChatMessage = () => calls.push({ type: 'message' });
             director.applyGuideEmotion = () => {};
             director.applyGuideHighlights = () => {};
-            director.moveAvatarFloatingCursor = async (scene, target, secondary, previousSceneId, options) => {
-                calls.push({ type: 'cursor:move', id: target && target.id });
+            director.moveCursorToElement = async (target) => {
+                calls.push({ type: 'cursor:move', id: target.id });
+                return true;
+            };
+            director.clickCursorAndWait = async () => {
                 calls.push({ type: 'cursor:click:start' });
-                const operationPromise = options && typeof options.onClickStart === 'function'
-                    ? options.onClickStart()
-                    : Promise.resolve();
+                await new Promise(resolve => window.setTimeout(resolve, 0));
                 calls.push({ type: 'cursor:click:done' });
-                await operationPromise;
+                return true;
             };
 
-            await director.playAvatarFloatingScene({
-                id: 'day2_personalization_space',
-                text: '在这个只属于我们的小空间里，你可以由着自己的心意，慢慢描绘出最希望能一直陪着你的那个我。',
-                voiceKey: 'takeover_settings_peek_intro',
-                target: '#${p}-btn-settings',
-                cursorAction: 'click',
-                operation: 'day2-open-settings-personalization',
-            }, 2, 1, 7);
+            // The personalization and proactive chat scenes moved to Day 3.
+            const scenes = window.YuiGuideDailyGuides[3].round.scenes;
+            const index = scenes.findIndex(scene => scene.id === 'day3_personalization_space');
+            await director.playAvatarFloatingScene(scenes[index], 3, index, scenes.length);
             return calls;
         }
         """
     )
 
-    assert {"type": "api:openSettingsPanel"} in result
+    assert result.count({"type": "api:openSettingsPanel"}) == 1
     assert {"type": "api:ensureCharacterSettingsSidePanelVisible"} not in result
     assert result.index({"type": "message"}) < result.index({"type": "cursor:click:start"})
     assert result.index({"type": "cursor:click:start"}) < result.index({"type": "api:openSettingsPanel"})
+    assert result.index({"type": "cursor:move", "id": "live2d-btn-settings"}) < result.index({"type": "cursor:click:start"})
+    assert result.index({"type": "api:openSettingsPanel"}) < result.index({"type": "cursor:click:done"})
 
 
 @pytest.mark.frontend
@@ -4441,9 +4531,8 @@ def test_day2_wrap_intro_cursor_start_prefers_previous_screen_button_anchor(
         """
         () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
-            director.avatarFloatingSceneCursorAnchorPoints = {
-                day2_screen_entry_invite: { x: 720, y: 520 },
-            };
+            director.rememberAvatarFloatingSceneCursorAnchorPoint('day2_screen_entry', { x: 610, y: 430 });
+            director.rememberAvatarFloatingSceneCursorAnchorPoint('day2_screen_entry_invite', { x: 720, y: 520 });
             const chatTarget = document.getElementById('react-chat-window-shell');
             return director.resolveAvatarFloatingCursorStartPoint(
                 { id: 'day2_wrap_intro' },
@@ -4578,50 +4667,68 @@ def test_day2_screen_entry_uses_externalized_intro_cursor_anchor(mock_page: Page
 
 @pytest.mark.frontend
 def test_day2_externalized_intro_records_visible_cursor_anchor(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: () => Promise.resolve({ ok: true }),
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-            };
-            document.body.innerHTML = `
-                <div id="react-chat-window-overlay" style="display:none;"></div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
-    )
-
+    _bootstrap_pc_cursor(mock_page, body='<div id="react-chat-window-overlay" hidden></div>')
     result = mock_page.evaluate(
         """
         async () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
-            const cursorKinds = [];
-            const spotlightKinds = [];
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: (kind) => spotlightKinds.push(kind),
-                setExternalizedChatCursor: (kind) => {
-                    cursorKinds.push(kind);
-                    if (kind) {
-	                        window.localStorage.setItem('neko_yui_guide_external_chat_cursor_screen_point_v1', JSON.stringify({
-	                            x: 640,
-	                            y: 430,
-	                            kind,
-	                            effect: 'move',
-	                            source: 'external-chat',
-	                            at: Date.now(),
-	                        }));
-                    }
-                },
+            const cursors = () => window.__pc.toChat.filter(m => m.action === 'yui_guide_set_chat_cursor');
+            director.speakGuideLine = async () => {
+                // Simulate a chat window persisting its visible point during
+                // narration when the live anchor event is missed.
+                const target = cursors().at(-1);
+                if (!target?.kind) throw new Error('Missing external chat cursor request');
+                localStorage.setItem('neko_yui_guide_external_chat_cursor_screen_point_v1', JSON.stringify({
+                    x: 640, y: 430, kind: target.kind, effect: target.effect,
+                    source: 'external-chat', settled: true, at: Date.now(),
+                }));
             };
+            director.waitForSceneDelay = async () => true;
+            director.appendGuideChatMessage = () => {};
+            director.applyGuideEmotion = () => {};
+            director.prepareAvatarFloatingScene = async () => {};
+            director.resolveAvatarFloatingPersistent = async () => null;
+            director.resolveAvatarFloatingTarget = async () => null;
+            director.runAvatarFloatingSceneOperation = async () => {};
+            const completed = await director.playAvatarFloatingScene({
+                id: 'day2_intro_context', text: 'intro', voiceKey: 'avatar_floating_day2_intro',
+                target: 'chat-window', cursorAction: 'move',
+            }, 2, 0, 6);
+            return {
+                completed,
+                cursors: cursors().map(m => [m.kind, m.effect]),
+                spotlights: window.__pc.toChat.filter(m => m.action === 'yui_guide_set_chat_spotlight')
+                    .map(m => m.kind),
+                anchor: director.getAvatarFloatingSceneCursorAnchor('day2_intro_context'),
+            };
+        }
+        """
+    )
+    assert result["completed"]
+    assert result["cursors"] == [["window", "move"]]
+    assert result["spotlights"][-2:] == ["window", ""]
+    assert result["anchor"] == {"x": 540, "y": 380}
+
+
+@pytest.mark.frontend
+def test_day2_externalized_intro_to_screen_entry_preserves_cursor_visibility(
+    mock_page: Page,
+):
+    mock_page.clock.install()
+    _bootstrap_pc_cursor(
+        mock_page,
+        body=(
+            '<div id="react-chat-window-overlay" hidden></div>'
+            '<button id="live2d-btn-screen" style="position:absolute; left:220px; top:180px; '
+            'width:44px; height:44px;"></button>'
+        ),
+    )
+    mock_page.clock.pause_at((mock_page.evaluate("Date.now()") + 1000) / 1000)
+    # The legacy intro uses the entire chat window as its first target.
+    mock_page.evaluate(
+        """
+        async () => {
+            const director = window.__director = window.createYuiGuideDirector({ page: 'home' });
             director.speakGuideLine = async () => null;
             director.waitForSceneDelay = async () => true;
             director.appendGuideChatMessage = () => {};
@@ -4630,115 +4737,57 @@ def test_day2_externalized_intro_records_visible_cursor_anchor(mock_page: Page):
             director.resolveAvatarFloatingPersistent = async () => null;
             director.resolveAvatarFloatingTarget = async () => null;
             director.runAvatarFloatingSceneOperation = async () => {};
-
             await director.playAvatarFloatingScene({
-	                id: 'day2_intro_context',
-	                text: 'intro',
-	                voiceKey: 'avatar_floating_day2_intro',
-	                target: 'chat-window',
-	                cursorAction: 'move',
-	            }, 2, 0, 6);
-
-            return {
-                cursorKinds,
-                spotlightKinds,
-                anchor: director.avatarFloatingSceneCursorAnchorPoints.day2_intro_context,
-            };
+                id: 'day2_intro_context', text: 'intro', voiceKey: 'avatar_floating_day2_intro',
+                target: 'chat-window', cursorAction: 'move',
+            }, 2, 0, 6);
         }
         """
     )
-
-    assert result["cursorKinds"] == ["input"]
-    assert result["spotlightKinds"] == ["input", ""]
-    assert result["anchor"] == {"x": 540, "y": 380}
-
-
-@pytest.mark.frontend
-def test_day2_externalized_intro_to_screen_entry_preserves_cursor_visibility(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: () => Promise.resolve({ ok: true }),
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-            };
-            document.body.innerHTML = `
-                <div id="react-chat-window-overlay" style="display:none;"></div>
-                <button id="live2d-btn-screen" style="position:absolute; left:220px; top:180px; width:44px; height:44px;"></button>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+    _deliver_pc_relay(mock_page, {
+        "action": "yui_guide_chat_cursor_anchor", "kind": "window", "source": "external-chat",
+        "x": 640, "y": 430, "effect": "move", "settled": True,
+    })
+    start = mock_page.evaluate(
+        """
+        () => {
+            const director = window.__director;
+            const start = director.overlay.getCursorPosition();
+            director.resolveAvatarFloatingTarget = async () => document.getElementById('live2d-btn-screen');
+            window.__screenRun = director.playAvatarFloatingScene({
+                id: 'day2_screen_entry', text: 'screen', voiceKey: 'avatar_floating_day2_screen_entry_intro',
+                target: '#${p}-btn-screen', cursorAction: 'move',
+            }, 2, 1, 6);
+            return start;
+        }
+        """
     )
-
+    assert start == {"x": 540, "y": 380}
+    mock_page.clock.run_for(5000)
+    # Check completion without waiting indefinitely on the paused clock.
     result = mock_page.evaluate(
         """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const cursorKinds = [];
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: () => {},
-                setExternalizedChatCursor: (kind) => {
-                    cursorKinds.push(kind);
-                    if (kind) {
-                        window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-cursor-anchor', {
-                            detail: {
-	                                x: 640,
-	                                y: 430,
-	                                kind,
-	                                effect: 'move',
-	                                source: 'external-chat',
-	                                timestamp: Date.now(),
-	                            },
-                        }));
-                    }
-                },
-            };
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.prepareAvatarFloatingScene = async () => {};
-            director.resolveAvatarFloatingPersistent = async () => null;
-            director.runAvatarFloatingSceneOperation = async () => {};
-
-            await director.playAvatarFloatingScene({
-	                id: 'day2_intro_context',
-	                text: 'intro',
-	                voiceKey: 'avatar_floating_day2_intro',
-	                target: 'chat-window',
-	                cursorAction: 'move',
-	            }, 2, 0, 6);
-
-            director.resolveAvatarFloatingTarget = async () => document.getElementById('live2d-btn-screen');
-            await director.playAvatarFloatingScene({
-	                id: 'day2_screen_entry',
-	                text: 'screen',
-	                voiceKey: 'avatar_floating_day2_screen_entry_intro',
-	                target: '#${p}-btn-screen',
-	                cursorAction: 'move',
-	            }, 2, 1, 6);
-
-            const firstInputIndex = cursorKinds.indexOf('input');
-            return {
-                cursorKinds,
-                afterInput: firstInputIndex >= 0 ? cursorKinds.slice(firstInputIndex + 1) : [],
-            };
-        }
+        async () => ({
+            done: await Promise.race([window.__screenRun, Promise.resolve(false)]),
+            point: window.__director.overlay.getCursorPosition(),
+            visible: window.__director.cursor.hasVisiblePosition(),
+            commands: window.__pc.toChat.filter(m => m.action === 'yui_guide_set_chat_cursor')
+                .map(m => [m.kind, m.preservePcOverlayCursor]),
+            cursors: window.__pc.updates.filter(m => 'cursor' in m.payload).map(m => m.payload.cursor),
+            clears: window.__pc.clears.length,
+        })
         """
     )
-
-    assert "input" in result["cursorKinds"]
-    assert "" not in result["afterInput"]
+    assert result["done"] and result["visible"]
+    assert result["point"] == {"x": 242, "y": 202}
+    assert result["commands"] == [["window", False], ["", True]]
+    assert result["clears"] == 0
+    assert result["cursors"] and all(cursor and cursor["visible"] for cursor in result["cursors"])
+    assert (result["cursors"][0]["x"], result["cursors"][0]["y"]) == (640, 430)
+    assert any(
+        (cursor["x"], cursor["y"]) == (342, 252) and cursor["durationMs"] > 0
+        for cursor in result["cursors"]
+    )
 
 
 @pytest.mark.frontend
@@ -4828,99 +4877,133 @@ def test_externalized_chat_cursor_reports_anchor_back_to_home(mock_page: Page):
     assert cursor_updates[-1].get("effectDurationMs") == 2000
 
 
-@pytest.mark.frontend
-def test_externalized_chat_spotlight_refresh_does_not_override_active_cursor_click(
-    mock_page: Page,
-):
+_PC_TOOL_BUTTON = (
+    '<div id="react-chat-window-root">'
+    '<button class="send-button-circle compact-input-tool-toggle" '
+    'style="position:fixed; left:600px; top:400px; width:42px; height:42px;"></button></div>'
+)
+
+
+def _bootstrap_pc_cursor(page: Page, *, chat: bool = False, body: str = "") -> None:
+    # Use the real interpage code in each window. Drive the native relay explicitly
+    # so BroadcastChannel cannot deliver a duplicate before the test advances time.
+    page.route("**/*", lambda route: route.abort())
+    scripts = ("tutorial/yui-guide/common.js", "app/app-interpage")
+    if not chat:
+        scripts += ("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS)
     _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__externalChatOverlayUpdates = [];
+        page,
+        setup_js=(
+            f"window.history.pushState({{}}, '', {json.dumps('/chat' if chat else '/')});"
+            f"document.body.innerHTML = {json.dumps(body)};"
+            """
+            window.__NEKO_MULTI_WINDOW__ = true;
+            const pc = window.__pc = { updates: [], clears: [], toPet: [], toChat: [], anchors: [] };
+            window.nekoCrossWindowBus = {
+                getTransportMode: () => 'electron-ipc',
+                publish: () => ({ ok: true }),
+                subscribe: () => () => {},
+            };
+            window.localStorage.setItem('yuiGuidePcOverlayRunId', 'test-run');
             window.nekoTutorialOverlay = {
                 getWindowMetricsSync: () => ({
                     bounds: { x: 100, y: 50, width: 1200, height: 800 },
                     contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
                     zoomFactor: 1,
                 }),
-                update: (payload) => {
-                    window.__externalChatOverlayUpdates.push({
-                        at: Date.now(),
-                        payload,
-                    });
-                    return Promise.resolve({ ok: true });
+                begin: async () => ({ ok: true }),
+                update: async (message) => {
+                    pc.updates.push({ at: Date.now(), ...structuredClone(message) });
+                    return { ok: true };
                 },
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-                relayToPet: () => {},
+                clear: async (message) => { pc.clears.push(message); return { ok: true }; },
+                relayToPet: message => { pc.toPet.push(structuredClone(message)); return true; },
+                relayToChat: message => { pc.toChat.push(structuredClone(message)); return true; },
             };
-            window.localStorage.setItem('yuiGuidePcOverlayRunId', 'test-run');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                </div>
-            `;
-        """,
-        script_names=("app/app-interpage",),
+            window.addEventListener('neko:yui-guide:external-chat-cursor-anchor', event => {
+                pc.anchors.push(event.detail);
+            });
+            """
+        ),
+        script_names=scripts,
     )
 
-    result = mock_page.evaluate(
+
+def _deliver_pc_relay(page: Page, message: dict) -> None:
+    page.evaluate(
         """
-        async () => {
-            const sendRelay = (payload) => window.postMessage({
+        payload => new Promise(resolve => {
+            const delivered = event => {
+                if (event.source !== window || !event.data?.__nekoTutorialOverlayRelay) return;
+                if (event.data.payload?.action !== payload.action) return;
+                window.removeEventListener('message', delivered);
+                resolve();
+            };
+            window.addEventListener('message', delivered);
+            window.postMessage({
                 __nekoTutorialOverlayRelay: true,
-                payload: {
-                    tutorialRunId: 'test-run',
-                    timestamp: Date.now(),
-                    ...payload,
-                },
-            }, '*');
-
-            sendRelay({
-                action: 'yui_guide_set_chat_spotlight',
-                kind: 'tool-toggle',
-            });
-            await new Promise((resolve) => setTimeout(resolve, 30));
-
-            sendRelay({
-                action: 'yui_guide_set_chat_cursor',
-                kind: 'tool-toggle',
-                effect: 'click',
-                effectDurationMs: 420,
-            });
-            await new Promise((resolve) => setTimeout(resolve, 180));
-
-            const updates = window.__externalChatOverlayUpdates;
-            const clickIndex = updates.findIndex((entry) => (
-                entry.payload
-                && entry.payload.payload
-                && entry.payload.payload.cursor
-                && entry.payload.payload.cursor.effect === 'click'
-            ));
-            const clickAt = clickIndex >= 0 ? updates[clickIndex].at : 0;
-            const duringClick = clickIndex >= 0
-                ? updates.slice(clickIndex + 1).filter((entry) => entry.at - clickAt < 420)
-                : [];
-            return {
-                clickIndex,
-                duringClick,
-                updates,
-            };
-        }
-        """
+                payload: { tutorialRunId: 'test-run', timestamp: Date.now(), ...payload },
+            }, window.location.origin);
+        })
+        """,
+        message,
     )
 
-    assert result["clickIndex"] >= 0
-    assert all(
-        (
-            not entry.get("payload", {}).get("payload", {}).get("cursor")
-            or entry["payload"]["payload"]["cursor"].get("effect") == "click"
-        )
-        for entry in result["duringClick"]
+
+def _preserves_active_pc_click(click: dict, update: dict) -> bool:
+    # N.E.K.O.-PC/src/tutorial-global-overlay-service.js keeps a click only when
+    # the patch omits the cursor or refreshes the same visible point without
+    # a new effect. Replaying click itself would restart the animation.
+    original = click["payload"]["cursor"]
+    if (
+        update["tutorialRunId"] != click["tutorialRunId"]
+        or update["at"] - click["at"] >= original["effectDurationMs"]
+    ):
+        return False
+    if "cursor" not in update["payload"]:
+        return True
+    cursor = update["payload"]["cursor"]
+    return bool(
+        cursor and cursor.get("visible") is True and not cursor.get("effect")
+        and (cursor["x"], cursor["y"]) == (original["x"], original["y"])
     )
+
+
+@pytest.mark.frontend
+def test_externalized_chat_spotlight_refresh_does_not_override_active_cursor_click(
+    mock_page: Page,
+):
+    mock_page.clock.install()
+    _bootstrap_pc_cursor(mock_page, chat=True, body=_PC_TOOL_BUTTON)
+    mock_page.clock.pause_at((mock_page.evaluate("Date.now()") + 1000) / 1000)
+    _deliver_pc_relay(mock_page, {"action": "yui_guide_set_chat_spotlight", "kind": "tool-toggle"})
+    mock_page.clock.run_for(30)
+    _deliver_pc_relay(mock_page, {
+        "action": "yui_guide_set_chat_cursor", "kind": "tool-toggle",
+        "effect": "click", "effectDurationMs": 420,
+    })
+    click = mock_page.evaluate("window.__pc.updates.at(-1)")
+    cursor = click["payload"]["cursor"]
+    assert cursor["effect"] == "click" and cursor["effectDurationMs"] == 420
+    assert (cursor["x"], cursor["y"]) == (721, 471)
+
+    # Observe several real spotlight ticks before expiration. A missing
+    # refresh must not turn this into a vacuous success.
+    mock_page.clock.run_for(419)
+    refreshes = mock_page.evaluate("since => window.__pc.updates.filter(update => update.at > since)", click["at"])
+    assert len(refreshes) >= 2
+    assert all(update["payload"]["spotlights"] for update in refreshes)
+    assert all(_preserves_active_pc_click(click, update) for update in refreshes)
+
+    # A new target must still be able to supersede the click before its deadline.
+    mock_page.evaluate("document.querySelector('.compact-input-tool-toggle').style.left = '660px'")
+    _deliver_pc_relay(mock_page, {
+        "action": "yui_guide_set_chat_cursor", "kind": "tool-toggle", "durationMs": 0,
+    })
+    moved = mock_page.evaluate("window.__pc.updates.at(-1)")
+    assert moved["at"] - click["at"] == 419
+    assert moved["payload"]["cursor"]["x"] == 781
+    assert not _preserves_active_pc_click(click, moved)
 
 
 @pytest.mark.frontend
@@ -5205,105 +5288,84 @@ def test_externalized_chat_cursor_preserves_click_when_first_placement_fails(moc
 def test_externalized_chat_cursor_anchor_reports_after_pc_move_duration(
     mock_page: Page,
 ):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__externalChatOverlayUpdates = [];
-            window.__externalChatAnchorRelays = [];
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: (payload) => {
-                    window.__externalChatOverlayUpdates.push(payload);
-                    return Promise.resolve({ ok: true });
-                },
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-                relayToPet: (payload) => window.__externalChatAnchorRelays.push(payload),
-            };
-            window.localStorage.setItem('yuiGuidePcOverlayRunId', 'test-run');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:fixed; left:600px; top:400px; width:42px; height:42px;"
-                    ></button>
-                </div>
-            `;
-        """,
-        script_names=("app/app-interpage",),
-    )
+    mock_page.clock.install()
+    _bootstrap_pc_cursor(mock_page, chat=True, body=_PC_TOOL_BUTTON)
+    home = mock_page.context.new_page()
+    try:
+        _bootstrap_pc_cursor(home)
+        mock_page.clock.pause_at((mock_page.evaluate("Date.now()") + 1000) / 1000)
+        anchor_log = "window.__pc.toPet.filter(m => m.action === 'yui_guide_chat_cursor_anchor')"
+        stored = "JSON.parse(localStorage.getItem('neko_yui_guide_external_chat_cursor_screen_point_v1'))"
+        move = home.evaluate(
+            """
+            () => {
+                const director = window.createYuiGuideDirector({ page: 'home' });
+                director.currentSceneId = 'day2_intro_context';
+                director.interactionTakeover.setExternalizedChatCursor('tool-toggle', {
+                    effect: 'move', durationMs: 120,
+                });
+                return window.__pc.toChat.find(message => message.action === 'yui_guide_set_chat_cursor');
+            }
+            """
+        )
+        assert move["durationMs"] == 120
+        _deliver_pc_relay(mock_page, move)
+        [started] = mock_page.evaluate(anchor_log)
+        assert started["settled"] is False
+        assert (started["x"], started["y"]) == (721, 471)
+        assert started["kind"] == "tool-toggle" and started["effect"] == "move"
 
-    result = mock_page.evaluate(
-        """
-        async () => {
-            window.postMessage({
-                __nekoTutorialOverlayRelay: true,
-                payload: {
-                    action: 'yui_guide_set_chat_cursor',
-                    kind: 'tool-toggle',
-                    effect: 'move',
-                    durationMs: 120,
-                    timestamp: Date.now(),
-                    tutorialRunId: 'test-run',
-                },
-            }, '*');
-            await new Promise((resolve) => setTimeout(resolve, 60));
-            const beforeMoveSettled = window.__externalChatAnchorRelays.filter(
-                (relay) => relay && relay.action === 'yui_guide_chat_cursor_anchor'
-            );
-            await new Promise((resolve) => setTimeout(resolve, 120));
-            const afterMoveSettled = window.__externalChatAnchorRelays.filter(
-                (relay) => relay && relay.action === 'yui_guide_chat_cursor_anchor'
-            );
-            const raw = window.localStorage.getItem('neko_yui_guide_external_chat_cursor_screen_point_v1');
-            return {
-                beforeMoveSettled,
-                afterMoveSettled,
-                stored: raw ? JSON.parse(raw) : null,
-            };
+        # Only the receiving Pet writes the handoff. The early target lets
+        # it track the cursor but cannot acknowledge a completed move.
+        assert home.evaluate(stored) is None
+        _deliver_pc_relay(home, started)
+        assert home.evaluate(stored)["settled"] is False
+        mock_page.clock.run_for(119)
+        assert mock_page.evaluate(anchor_log) == [started]
+        mock_page.clock.run_for(1)
+        [first, settled] = mock_page.evaluate(anchor_log)
+        assert first == started
+        assert settled["timestamp"] - started["timestamp"] == 120
+        assert settled["settled"] is True
+        for key in ("x", "y", "kind", "effect", "tutorialRunId"):
+            assert settled[key] == started[key]
+        assert not home.evaluate("window.__pc.updates.some(message => message.payload.cursor?.visible)")
+        _deliver_pc_relay(home, settled)
+        received = home.evaluate("window.__pc.anchors")
+        assert [point["settled"] for point in received] == [False, True]
+        assert home.evaluate(stored) == {
+            "x": 721, "y": 471, "kind": "tool-toggle", "source": "external-chat",
+            "effect": "move", "settled": True, "at": settled["timestamp"],
         }
-        """
-    )
 
-    assert result["beforeMoveSettled"] == []
-    assert result["afterMoveSettled"]
-    assert result["afterMoveSettled"][-1]["kind"] == "tool-toggle"
-    assert result["afterMoveSettled"][-1]["effect"] == ""
-    assert result["afterMoveSettled"][-1]["settled"] is True
-    assert result["stored"]["kind"] == "tool-toggle"
-    assert result["stored"]["settled"] is True
+        # "move" stays on the receipt as provenance. The home overlay syncs
+        # the landed point once, without replaying the movement or an effect.
+        rendered = home.evaluate("window.__pc.updates.at(-1).payload.cursor")
+        assert rendered["visible"] is True
+        assert (rendered["x"], rendered["y"]) == (721, 471)
+        assert rendered["durationMs"] == 0 and not rendered["effect"]
+
+        # Cancelling a later movement invalidates its scheduled completion.
+        _deliver_pc_relay(mock_page, {**move, "timestamp": mock_page.evaluate("Date.now()")})
+        mock_page.clock.run_for(30)
+        _deliver_pc_relay(mock_page, {"action": "yui_guide_set_chat_cursor", "kind": ""})
+        mock_page.clock.run_for(120)
+        assert [message["settled"] for message in mock_page.evaluate(anchor_log)] == [False, True, False]
+    finally:
+        home.close()
 
 
 @pytest.mark.frontend
 def test_home_director_receives_externalized_chat_cursor_anchor_event(
     mock_page: Page,
 ):
-    _bootstrap_page(
+    _bootstrap_pc_cursor(
         mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: () => Promise.resolve({ ok: true }),
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-            };
-            document.body.innerHTML = `
-                <div id="react-chat-window-overlay" style="display:none;"></div>
-                <button id="live2d-btn-screen" style="position:absolute; left:220px; top:180px; width:44px; height:44px;"></button>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        body=(
+            '<div id="react-chat-window-overlay" style="display:none;"></div>'
+            '<button id="live2d-btn-screen" style="position:absolute; left:220px; top:180px; '
+            'width:44px; height:44px;"></button>'
+        ),
     )
 
     result = mock_page.evaluate(
@@ -5311,30 +5373,31 @@ def test_home_director_receives_externalized_chat_cursor_anchor_event(
         () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
             director.currentSceneId = 'day2_intro_context';
-            window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-cursor-anchor', {
-                detail: {
-	                    x: 640,
-	                    y: 430,
-	                    kind: 'window',
-	                    effect: 'move',
-	                    source: 'external-chat',
-	                    timestamp: Date.now(),
-	                },
-            }));
-            return {
-                anchor: director.avatarFloatingSceneCursorAnchorPoints.day2_intro_context,
-                start: director.resolveAvatarFloatingCursorStartPoint(
-                    { id: 'day2_screen_entry' },
-                    [document.getElementById('live2d-btn-screen')],
-                    'day2_intro_context'
-                ),
-            };
+            const anchor = () => director.getAvatarFloatingSceneCursorAnchor(director.currentSceneId);
+            const report = (x, y) => window.dispatchEvent(new CustomEvent(
+                'neko:yui-guide:external-chat-cursor-anchor',
+                { detail: { x, y, kind: 'window', effect: 'move', source: 'external-chat', timestamp: Date.now() } }
+            ));
+            report(140, 180);
+            const beforeOwnership = anchor();
+            director.interactionTakeover.setExternalizedChatCursor('window', { effect: 'move' });
+            report(640, 430);
+            const accepted = anchor();
+            const start = director.resolveAvatarFloatingCursorStartPoint(
+                { id: 'day2_screen_entry' },
+                [document.getElementById('live2d-btn-screen')],
+                'day2_intro_context'
+            );
+            director.releaseExternalizedChatCursorToHome();
+            report(1100, 510);
+            return { beforeOwnership, accepted, start, afterRelease: anchor() };
         }
         """
     )
-
-    assert result["anchor"] == {"x": 540, "y": 380}
-    assert result["start"] == {"x": 540, "y": 380}
+    assert result["beforeOwnership"] is None
+    assert result["accepted"] == {"x": 540, "y": 380}
+    assert result["start"] == result["accepted"]
+    assert result["afterRelease"] == result["accepted"]
 
 
 @pytest.mark.frontend
@@ -5409,57 +5472,44 @@ def test_home_director_accepts_cursor_anchor_while_externalized_chat_owns_pc_cur
 def test_settled_externalized_cursor_anchor_refreshes_home_pc_cursor_cache(
     mock_page: Page,
 ):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            window.__pcOverlayUpdates = [];
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: (payload) => {
-                    window.__pcOverlayUpdates.push(payload);
-                    return Promise.resolve({ ok: true });
-                },
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-            };
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
-    )
-
-    result = mock_page.evaluate(
+    _bootstrap_pc_cursor(mock_page)
+    mock_page.evaluate(
         """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
+        () => {
+            const director = window.__director = window.createYuiGuideDirector({ page: 'home' });
             director.currentSceneId = 'day6_wrap_cleanup';
             director.cursor.showAt(680, 100);
-            window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-cursor-anchor', {
-                detail: {
-                    x: 640,
-                    y: 430,
-                    kind: 'input',
-                    effect: '',
-                    source: 'external-chat',
-                    settled: true,
-                    timestamp: Date.now(),
-                },
-            }));
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            director.overlay.clearActionSpotlight();
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            return window.__pcOverlayUpdates.map((update) => update.payload);
+            director.interactionTakeover.setExternalizedChatCursor('input', { effect: 'move' });
         }
         """
     )
-
-    assert result[-1]["cursor"]["visible"] is True
-    assert result[-1]["cursor"]["x"] == 640
-    assert result[-1]["cursor"]["y"] == 430
+    _deliver_pc_relay(mock_page, {
+        "action": "yui_guide_chat_cursor_anchor", "kind": "input", "source": "external-chat",
+        "x": 640, "y": 430, "effect": "", "settled": True,
+    })
+    result = mock_page.evaluate(
+        """
+        () => {
+            const director = window.__director;
+            const updates = window.__pc.updates;
+            const settled = updates.at(-1).payload.cursor;
+            const refresh = () => {
+                const start = updates.length;
+                director.overlay.clearActionSpotlight();
+                if (updates.length === start) throw new Error('No PC patch after spotlight refresh');
+                return updates.at(-1).payload;
+            };
+            const whileOwned = refresh();
+            director.releaseExternalizedChatCursorToHome();
+            return { settled, whileOwned, restored: refresh().cursor };
+        }
+        """
+    )
+    assert "cursor" not in result["whileOwned"]
+    for cursor in (result["settled"], result["restored"]):
+        assert cursor["visible"] is True
+        assert (cursor["x"], cursor["y"]) == (640, 430)
+        assert cursor["durationMs"] == 0
 
 
 @pytest.mark.frontend
@@ -5563,132 +5613,96 @@ def test_home_petal_update_does_not_replay_stale_cursor_while_externalized_chat_
 def test_home_director_ignores_click_effect_from_externalized_chat_anchor(
     mock_page: Page,
 ):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: () => Promise.resolve({ ok: true }),
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-            };
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
-    )
-
-    result = mock_page.evaluate(
+    _bootstrap_pc_cursor(mock_page)
+    mock_page.evaluate(
         """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const clicks = [];
+        () => {
+            const director = window.__director = window.createYuiGuideDirector({ page: 'home' });
             director.currentSceneId = 'day3_avatar_tools';
-            director.clickCursorAndWait = async (durationMs) => {
-                clicks.push(durationMs);
-                return true;
-            };
-            window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-cursor-anchor', {
-                detail: {
-                    x: 640,
-                    y: 430,
-                    kind: 'tool-toggle',
-                    effect: 'click',
-                    effectDurationMs: 420,
-                    source: 'external-chat',
-                    timestamp: Date.now(),
-                },
-            }));
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            return {
-                clicks,
-                currentPosition: director.overlay.getCursorPosition(),
-            };
+            director.interactionTakeover.setExternalizedChatCursor('tool-toggle', {
+                effect: 'click', effectDurationMs: 420,
+            });
         }
         """
     )
-
-    assert result["clicks"] == []
-    assert result["currentPosition"] == {"x": 540, "y": 380}
+    for settled in (False, True):
+        _deliver_pc_relay(mock_page, {
+            "action": "yui_guide_chat_cursor_anchor", "kind": "tool-toggle", "source": "external-chat",
+            "x": 640, "y": 430, "effect": "click", "effectDurationMs": 420,
+            "settled": settled, "bypassDedup": True,
+        })
+    result = mock_page.evaluate(
+        """
+        () => ({
+            point: window.__director.overlay.getCursorPosition(),
+            requests: window.__pc.toChat.filter(m => m.action === 'yui_guide_set_chat_cursor')
+                .map(m => [m.kind, m.effect]),
+            cursors: window.__pc.updates.map(m => m.payload.cursor).filter(Boolean),
+        })
+        """
+    )
+    assert result["point"] == {"x": 540, "y": 380}
+    assert result["requests"] == [["tool-toggle", "click"]]
+    assert result["cursors"]
+    for cursor in result["cursors"]:
+        assert cursor["visible"] is True
+        assert (cursor["x"], cursor["y"]) == (640, 430)
+        assert not cursor.get("effect")
+        assert cursor["durationMs"] == 0
 
 
 @pytest.mark.frontend
 def test_home_director_smoothly_moves_hidden_cursor_to_externalized_chat_anchor(
     mock_page: Page,
 ):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: () => Promise.resolve({ ok: true }),
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-            };
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
-    )
-
-    result = mock_page.evaluate(
+    mock_page.clock.install()
+    _bootstrap_pc_cursor(mock_page)
+    mock_page.clock.pause_at((mock_page.evaluate("Date.now()") + 1000) / 1000)
+    before = mock_page.evaluate(
         """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const calls = [];
+        () => {
+            const director = window.__director = window.createYuiGuideDirector({ page: 'home' });
             director.currentSceneId = 'day2_wrap_intro';
-            director.overlay.getCursorPosition = () => ({ x: 242, y: 202 });
-            director.cursor = {
-                hasPosition: () => true,
-                hasVisiblePosition: () => false,
-                showAt: (x, y) => calls.push({ type: 'showAt', x, y }),
-                moveToPoint: (x, y, options) => {
-                    calls.push({
-                        type: 'moveToPoint',
-                        x,
-                        y,
-                        durationMs: options && options.durationMs,
-                    });
-                    return Promise.resolve(true);
-                },
-                wobble: () => calls.push({ type: 'wobble' }),
-            };
-
-            window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-cursor-anchor', {
-                detail: {
-	                    x: 640,
-	                    y: 430,
-	                    kind: 'window',
-	                    effect: 'move',
-	                    source: 'external-chat',
-	                    timestamp: Date.now(),
-	                },
-            }));
-            await Promise.resolve();
-
+            director.cursor.showAt(242, 202);
+            director.cursor.hide();
+            director.interactionTakeover.setExternalizedChatCursor('window', { effect: 'move' });
             return {
-                calls,
-                anchor: director.avatarFloatingSceneCursorAnchorPoints.day2_wrap_intro,
+                point: director.overlay.getCursorPosition(),
+                visible: director.cursor.hasVisiblePosition(),
+                updates: window.__pc.updates.length,
             };
         }
         """
     )
+    assert before["point"] == {"x": 242, "y": 202}
+    assert not before["visible"]
 
-    assert result["anchor"] == {"x": 540, "y": 380}
-    assert result["calls"][0] == {"type": "showAt", "x": 242, "y": 202}
-    assert result["calls"][1]["type"] == "moveToPoint"
-    assert result["calls"][1]["x"] == 540
-    assert result["calls"][1]["y"] == 380
-    assert result["calls"][1]["durationMs"] > 0
-    assert len(result["calls"]) == 2
+    _deliver_pc_relay(mock_page, {
+        "action": "yui_guide_chat_cursor_anchor", "kind": "window", "source": "external-chat",
+        "x": 640, "y": 430, "effect": "move", "settled": False,
+    })
+    read = """() => ({
+        point: window.__director.overlay.getCursorPosition(),
+        visible: window.__director.cursor.hasVisiblePosition(),
+        anchor: window.__director.getAvatarFloatingSceneCursorAnchor('day2_wrap_intro'),
+    })"""
+    mock_page.clock.run_for(200)
+    moving = mock_page.evaluate(read)
+    assert moving["visible"]
+    assert moving["anchor"] == {"x": 540, "y": 380}
+    assert 242 < moving["point"]["x"] < 540
+    assert 202 < moving["point"]["y"] < 380
+
+    mock_page.clock.run_for(5000)
+    arrived = mock_page.evaluate(read)
+    assert arrived["visible"]
+    assert arrived["point"] == moving["anchor"]
+    # Chat owns the desktop cursor. Home tracks its position for the next
+    # scene without independently replaying the same move.
+    assert mock_page.evaluate(
+        "start => window.__pc.updates.slice(start).every(m => !('cursor' in m.payload))",
+        before["updates"],
+    )
 
 
 @pytest.mark.frontend
@@ -8408,6 +8422,8 @@ def test_avatar_floating_petal_cue_does_not_wait_for_petal_sequence_preload(
         script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
     )
 
+    # Freeze wall time only. An unresolved preload must not delay the cue.
+    mock_page.clock.set_fixed_time("2026-01-01T00:00:00Z")
     result = mock_page.evaluate(
         """
         async () => {
@@ -8418,7 +8434,9 @@ def test_avatar_floating_petal_cue_does_not_wait_for_petal_sequence_preload(
                 releaseSequence = resolve;
             });
             director.sceneRunId = 9;
-            director.loadReturnPetalSequence = () => {
+            director.shouldReduceTutorialMotion = () => false;
+            director.runReturnControlCueWavePerformance = async () => events.push({ type: 'wave' });
+            director.petalTransitionController.preloadReturnPetalSequence = () => {
                 events.push({ type: 'load-sequence' });
                 return sequencePromise;
             };
@@ -8427,8 +8445,12 @@ def test_avatar_floating_petal_cue_does_not_wait_for_petal_sequence_preload(
                 events.push({ type: 'delay', durationMs });
                 return true;
             };
-            director.playReturnPetalTransition = async (options) => {
-                events.push({ type: 'transition', durationMs: options && options.durationMs });
+            director.petalTransitionController.playReturn = async (options) => {
+                events.push({
+                    type: 'transition',
+                    durationMs: options.durationMs,
+                    sameSequence: options.petalSequencePromise === sequencePromise,
+                });
                 if (options && typeof options.onTransitionStart === 'function') {
                     options.onTransitionStart();
                 }
@@ -8451,8 +8473,7 @@ def test_avatar_floating_petal_cue_does_not_wait_for_petal_sequence_preload(
                 '你可以放心地继续做你自己的事情',
                 Date.now()
             );
-            await Promise.resolve();
-            await Promise.resolve();
+            await new Promise(resolve => setTimeout(resolve, 0));
             const beforeSequenceReady = events.slice();
             releaseSequence(null);
             await playPromise;
@@ -8464,14 +8485,19 @@ def test_avatar_floating_petal_cue_does_not_wait_for_petal_sequence_preload(
         """
     )
 
-    cue_delays = [
-        event["durationMs"]
-        for event in result["beforeSequenceReady"]
-        if event.get("type") == "delay"
+    # A 10s narration reserves the final 2.6s for the transition. All cleanup
+    # runs once at transition start, even when the sequence is still pending.
+    assert result["beforeSequenceReady"] == [
+        {"type": "load-sequence"},
+        {"type": "delay", "durationMs": 7400},
+        {"type": "wave"},
+        {"type": "transition", "durationMs": 2600, "sameSequence": True},
+        {"type": "cursor-hide"},
+        {"type": "clear-external"},
+        {"type": "clear-persistent"},
+        {"type": "clear-action"},
     ]
-    assert any(6990 <= duration_ms <= 7000 for duration_ms in cue_delays)
-    assert {"type": "transition", "durationMs": 3000} in result["beforeSequenceReady"]
-    assert {"type": "cursor-hide"} in result["beforeSequenceReady"]
+    assert result["afterSequenceReady"] == result["beforeSequenceReady"]
 
 
 @pytest.mark.frontend
@@ -8716,9 +8742,7 @@ def test_managed_scene_cursor_start_uses_previous_scene_anchor_when_position_los
             director.speakGuideLine = async () => null;
             director.waitForSceneDelay = async () => true;
             director.currentSceneId = 'previous_scene';
-            director.avatarFloatingSceneCursorAnchorPoints = {
-                previous_scene: { x: 680, y: 460 },
-            };
+            director.rememberAvatarFloatingSceneCursorAnchorPoint('previous_scene', { x: 680, y: 460 });
             await director.playAvatarFloatingScene({
                 id: 'next_scene',
                 target: '#target',
@@ -10664,53 +10688,42 @@ def test_externalized_chat_handoff_remembers_home_cursor_screen_point(mock_page:
 
 @pytest.mark.frontend
 def test_externalized_chat_handoff_does_not_clear_home_cursor_position(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: () => Promise.resolve({ ok: true }),
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-            };
-            window.localStorage.setItem('yuiGuidePcOverlayRunId', 'test-run');
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
-    )
-
+    _bootstrap_pc_cursor(mock_page)
     result = mock_page.evaluate(
         """
         () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
-            const cursorCalls = [];
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: () => {},
-                setExternalizedChatCursor: () => {},
-            };
             director.cursor.showAt(720, 520);
-            director.cursor.hide = () => cursorCalls.push('hide');
-            director.cursor.clearPosition = () => cursorCalls.push('clearPosition');
-
+            const before = director.overlay.getCursorPosition();
             const handled = director.setExternalizedChatGuideTarget('window', { effect: 'wobble' });
+            const key = 'neko_yui_guide_external_chat_cursor_screen_point_v1';
+            const handoff = JSON.parse(localStorage.getItem(key));
+            // The home renderer forgets its local copy to avoid replaying a
+            // second cursor. The screen-space handoff must survive that clear.
+            const localDuringHandoff = director.overlay.getCursorPosition();
+            const released = director.releaseExternalizedChatCursorToHome();
+            const restored = director.restoreCursorFromExternalizedChatAnchor(30000);
+            const after = director.overlay.getCursorPosition();
 
+            director.cursor.clearPosition();
+            localStorage.setItem(key, JSON.stringify({ ...handoff, at: Date.now() - 60000 }));
+            const restoredExpired = director.restoreCursorFromExternalizedChatAnchor(30000);
             return {
-                handled,
-                cursorCalls,
-                currentPosition: director.overlay.getCursorPosition(),
+                before, handled, handoff, localDuringHandoff, released, restored, after, restoredExpired,
+                afterExpiry: director.overlay.getCursorPosition(),
             };
         }
         """
     )
-
-    assert result["handled"] is True
-    assert result["cursorCalls"] == []
-    assert result["currentPosition"] == {"x": 720, "y": 520}
+    assert result["handled"] and result["released"]
+    assert result["before"] == {"x": 720, "y": 520}
+    assert result["localDuringHandoff"] is None
+    assert result["handoff"]["source"] == "home-director-handoff"
+    assert (result["handoff"]["x"], result["handoff"]["y"]) == (820, 570)
+    assert result["restored"] is True
+    assert result["after"] == result["before"]
+    assert result["restoredExpired"] is False
+    assert result["afterExpiry"] is None
 
 
 @pytest.mark.frontend
@@ -10785,37 +10798,72 @@ def test_externalized_chat_cursor_uses_recent_handoff_anchor_for_first_smooth_mo
     assert result["latestCursor"]["effect"] == "wobble"
 
 
+# The Day 3 interaction scenes moved to Day 2 in #2133. The filenames
+# retained their old topics, so select by the registered day and scene IDs.
+_DAY2_INTERACTION_GUIDE = "tutorial/yui-guide/days/day2-screen-voice-guide.js"
+_DAY2_TOOLS_SCRIPTS = (
+    _DAY2_INTERACTION_GUIDE,
+    "tutorial/yui-guide/overlay.js",
+    *_YUI_DIRECTOR_SCRIPTS,
+)
+
+
+# Keep the original scene rejection visible even when the milestone never arrives.
+_GUIDE_EVENT_WAIT_JS = """
+() => {
+    window.waitForGuideEvent = async (name, event, playback) => {
+        let timer;
+        try {
+            await Promise.race([
+                event,
+                playback.then(() => { throw new Error(`Scene finished before ${name}`); }),
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${name}`)), 5000);
+                }),
+            ]);
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+}
+"""
+
+
 @pytest.mark.frontend
-def test_day3_avatar_tools_props_sentence_opens_menu_with_cursor_click(mock_page: Page):
+def test_day2_interaction_guide_targets_the_toggle_and_props_before_galgame(mock_page: Page):
     _bootstrap_page(
         mock_page,
         setup_js="""
             window.history.pushState({}, '', '/');
         """,
-        script_names=("tutorial/yui-guide/days/day3-interaction-guide.js",),
+        script_names=("tutorial/yui-guide/days/day2-screen-voice-guide.js",),
     )
 
     result = mock_page.evaluate(
         """
         () => {
-            const scenes = window.YuiGuideDailyGuides[3].round.scenes;
-            const toggle = scenes.find((scene) => scene.id === 'day3_tool_toggle_intro');
-            const intro = scenes.find((scene) => scene.id === 'day3_avatar_tools');
-            const props = scenes.find((scene) => scene.id === 'day3_avatar_tools_props');
-            const wrap = scenes.find((scene) => scene.id === 'day3_wrap');
-            const wrapReady = scenes.find((scene) => scene.id === 'day3_wrap_ready');
+            const scenes = window.YuiGuideDailyGuides[2].round.scenes;
+            const toggle = scenes.find((scene) => scene.id === 'day2_tool_toggle_intro');
+            const intro = scenes.find((scene) => scene.id === 'day2_avatar_tools');
+            const props = scenes.find((scene) => scene.id === 'day2_avatar_tools_props');
+            const galgame = scenes.find((scene) => scene.id === 'day2_galgame_entry');
+            const wrap = scenes.find((scene) => scene.id === 'day2_wrap');
+            const wrapReady = scenes.find((scene) => scene.id === 'day2_wrap_ready');
             return {
+                order: scenes.slice(0, 4).map(scene => scene.id),
                 toggleTarget: toggle && toggle.target || '',
                 toggleOperation: toggle && toggle.operation || '',
                 toggleCursorAction: toggle && toggle.cursorAction || '',
                 introOperation: intro && intro.operation || '',
                 introTarget: intro && intro.target || '',
                 introCursorAction: intro && intro.cursorAction || '',
-                introHasCursorMoveDurationMs: !!(intro && Object.prototype.hasOwnProperty.call(intro, 'cursorMoveDurationMs')),
+                introMoveMs: intro.cursorMoveDurationMs,
                 propsOperation: props && props.operation || '',
                 propsCursorAction: props && props.cursorAction || '',
                 propsTarget: props && props.target || '',
-                galgameOperation: scenes.find((scene) => scene.id === 'day3_galgame_entry')?.operation || '',
+                galgameTarget: galgame.target,
+                galgameCursorAction: galgame.cursorAction,
+                galgameOperation: galgame.operation || '',
                 wrapTarget: wrap && wrap.target || '',
                 wrapCursorAction: wrap && wrap.cursorAction || '',
                 wrapOperation: wrap && wrap.operation || '',
@@ -10828,17 +10876,20 @@ def test_day3_avatar_tools_props_sentence_opens_menu_with_cursor_click(mock_page
     )
 
     assert result == {
-        "toggleTarget": "chat-input",
-        "toggleOperation": "",
+        "order": ["day2_tool_toggle_intro", "day2_avatar_tools", "day2_avatar_tools_props", "day2_galgame_entry"],
+        "toggleTarget": "chat-capsule-input",
+        "toggleOperation": "daily-intro-avatar-performance",
         "toggleCursorAction": "move",
         "introOperation": "open-compact-tool-fan",
         "introTarget": "chat-tool-toggle",
         "introCursorAction": "click",
-        "introHasCursorMoveDurationMs": False,
+        "introMoveMs": 1480,
         "propsOperation": "show-avatar-tools-then-hide-after-narration",
         "propsCursorAction": "click",
         "propsTarget": "chat-avatar-tools",
-        "galgameOperation": "rotate-galgame-tool-into-center",
+        "galgameTarget": "chat-galgame",
+        "galgameCursorAction": "move",
+        "galgameOperation": "",
         "wrapTarget": "chat-input",
         "wrapCursorAction": "move",
         "wrapOperation": "cleanup",
@@ -10883,7 +10934,7 @@ def test_day3_externalized_cursor_effect_never_defaults_to_wobble(mock_page: Pag
 
 
 @pytest.mark.frontend
-def test_day3_first_line_highlights_capsule_input_and_centers_cursor(mock_page: Page):
+def test_day2_first_line_highlights_capsule_input_and_centers_cursor(mock_page: Page):
     _bootstrap_page(
         mock_page,
         setup_js="""
@@ -10903,7 +10954,7 @@ def test_day3_first_line_highlights_capsule_input_and_centers_cursor(mock_page: 
                 </div>
             `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
+        script_names=_DAY2_TOOLS_SCRIPTS,
     )
 
     result = mock_page.evaluate(
@@ -10911,8 +10962,9 @@ def test_day3_first_line_highlights_capsule_input_and_centers_cursor(mock_page: 
         async () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
             const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_tool_toggle_intro'
+            const scenes = window.YuiGuideDailyGuides[2].round.scenes;
+            const scene = scenes.find(
+                (candidate) => candidate.id === 'day2_tool_toggle_intro'
             );
             director.speakGuideLine = async () => null;
             director.waitForSceneDelay = async () => true;
@@ -10945,7 +10997,7 @@ def test_day3_first_line_highlights_capsule_input_and_centers_cursor(mock_page: 
                 return true;
             };
 
-            await director.playAvatarFloatingScene(scene, 3, 0, 8);
+            await director.playAvatarFloatingScene(scene, 2, 0, scenes.length);
             return events;
         }
         """
@@ -10957,447 +11009,187 @@ def test_day3_first_line_highlights_capsule_input_and_centers_cursor(mock_page: 
         "primaryItem": "input",
     } in result
     assert {"type": "showAt", "x": 280, "y": 118} in result
-    assert not any(event.get("type") == "move" for event in result)
+    # The prelude centers the cursor immediately. Timeline playback must keep it there.
+    assert [event for event in result if event["type"] == "move"] == [
+        {"type": "move", "id": "compact-chat-input", "item": "input", "x": 280, "y": 118, "durationMs": 760}
+    ]
+    assert {"type": "operation", "operation": "daily-intro-avatar-performance"} in result
     assert {"type": "operation", "operation": "open-compact-tool-fan"} not in result
 
 
-@pytest.mark.frontend
-def test_day3_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <div
-                        id="compact-chat-input"
-                        data-compact-geometry-owner="surface"
-                        data-compact-geometry-item="input"
-                        style="position:absolute; left:140px; top:110px; width:360px; height:60px;"
-                    ></div>
-                    <button
-                        class="compact-input-tool-item-galgame"
-                        style="position:absolute; left:560px; top:120px; width:42px; height:42px;"
-                    ></button>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_wrap'
-            );
-            director.currentSceneId = 'day3_galgame_choices';
-            director.cursor.showAt(581, 141);
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.prepareAvatarFloatingScene = async () => {};
-            director.enableInterrupts = () => {};
-            director.applyGuideHighlights = (config) => {
-                events.push({
-                    type: 'highlight',
-                    key: config.key || '',
-                    primaryId: config.primary && config.primary.id,
-                    primaryItem: config.primary && config.primary.getAttribute('data-compact-geometry-item'),
-                });
-            };
-            director.runAvatarFloatingSceneOperation = async (playedScene) => {
-                events.push({ type: 'operation', operation: playedScene.operation || '' });
-                return true;
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                const rect = element.getBoundingClientRect();
-                events.push({
-                    type: 'move',
-                    id: element.id || '',
-                    item: element.getAttribute('data-compact-geometry-item'),
-                    x: rect.left + rect.width / 2,
-                    y: rect.top + rect.height / 2,
-                    durationMs,
-                });
-                return true;
-            };
-
-            await director.playAvatarFloatingScene(scene, 3, 5, 7);
-            return events;
-        }
-        """
-    )
-
-    first_highlight = {
-        "type": "highlight",
-        "key": "day3_wrap",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    settled_highlight = {
-        "type": "highlight",
-        "key": "day3_wrap-settled",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    move = {
-        "type": "move",
-        "id": "compact-chat-input",
-        "item": "input",
-        "x": 320,
-        "y": 140,
-        "durationMs": 760,
-    }
-    operation = {"type": "operation", "operation": "cleanup"}
-    assert first_highlight in result
-    assert move in result
-    assert operation in result
-    assert settled_highlight in result
-    assert result.index(first_highlight) < result.index(move)
-    assert result.index(move) < result.index(operation)
-    assert result.index(operation) < result.index(settled_highlight)
-
-
-@pytest.mark.frontend
-def test_day4_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <div
-                        id="chat-window"
-                        style="position:absolute; left:40px; top:40px; width:560px; height:280px;"
-                    ></div>
-                    <div
-                        id="compact-chat-input"
-                        data-compact-geometry-owner="surface"
-                        data-compact-geometry-item="input"
-                        style="position:absolute; left:140px; top:250px; width:360px; height:60px;"
-                    ></div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day4-companion-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[4].round.scenes.find(
-                (candidate) => candidate.id === 'day4_wrap'
-            );
-            director.currentSceneId = 'day4_return_home';
-            director.cursor.showAt(540, 110);
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.prepareAvatarFloatingScene = async () => {};
-            director.enableInterrupts = () => {};
-            director.playAvatarFloatingPetalTransitionAtCue = async (playedScene) => {
-                events.push({ type: 'petal', sceneId: playedScene.id });
-            };
-            director.applyGuideHighlights = (config) => {
-                events.push({
-                    type: 'highlight',
-                    key: config.key || '',
-                    primaryId: config.primary && config.primary.id,
-                    primaryItem: config.primary && config.primary.getAttribute('data-compact-geometry-item'),
-                });
-            };
-            director.runAvatarFloatingSceneOperation = async (playedScene) => {
-                events.push({ type: 'operation', operation: playedScene.operation || '' });
-                return true;
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                const rect = element.getBoundingClientRect();
-                events.push({
-                    type: 'move',
-                    id: element.id || '',
-                    item: element.getAttribute('data-compact-geometry-item'),
-                    x: rect.left + rect.width / 2,
-                    y: rect.top + rect.height / 2,
-                    durationMs,
-                });
-                return true;
-            };
-
-            await director.playAvatarFloatingScene(scene, 4, 7, 8);
-            return events;
-        }
-        """
-    )
-
-    first_highlight = {
-        "type": "highlight",
-        "key": "day4_wrap",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    settled_highlight = {
-        "type": "highlight",
-        "key": "day4_wrap-settled",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    move = {
-        "type": "move",
-        "id": "compact-chat-input",
-        "item": "input",
-        "x": 320,
-        "y": 280,
-        "durationMs": 760,
-    }
-    operation = {"type": "operation", "operation": "cleanup"}
-    assert first_highlight in result
-    assert move in result
-    assert operation in result
-    assert settled_highlight in result
-    assert result.index(first_highlight) < result.index(move)
-    assert result.index(move) < result.index(operation)
-    assert result.index(operation) < result.index(settled_highlight)
-
-
-@pytest.mark.frontend
-def test_day5_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <div
-                        id="chat-window"
-                        style="position:absolute; left:40px; top:40px; width:560px; height:280px;"
-                    ></div>
-                    <div
-                        id="compact-chat-input"
-                        data-compact-geometry-owner="surface"
-                        data-compact-geometry-item="input"
-                        style="position:absolute; left:140px; top:250px; width:360px; height:60px;"
-                    ></div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day5-personalization-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[5].round.scenes.find(
-                (candidate) => candidate.id === 'day5_wrap'
-            );
-            director.currentSceneId = 'day5_memory_entry';
-            director.cursor.showAt(540, 110);
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.prepareAvatarFloatingScene = async () => {};
-            director.enableInterrupts = () => {};
-            director.playAvatarFloatingPetalTransitionAtCue = async (playedScene) => {
-                events.push({ type: 'petal', sceneId: playedScene.id });
-            };
-            director.applyGuideHighlights = (config) => {
-                events.push({
-                    type: 'highlight',
-                    key: config.key || '',
-                    primaryId: config.primary && config.primary.id,
-                    primaryItem: config.primary && config.primary.getAttribute('data-compact-geometry-item'),
-                });
-            };
-            director.runAvatarFloatingSceneOperation = async (playedScene) => {
-                events.push({ type: 'operation', operation: playedScene.operation || '' });
-                return true;
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                const rect = element.getBoundingClientRect();
-                events.push({
-                    type: 'move',
-                    id: element.id || '',
-                    item: element.getAttribute('data-compact-geometry-item'),
-                    x: rect.left + rect.width / 2,
-                    y: rect.top + rect.height / 2,
-                    durationMs,
-                });
-                return true;
-            };
-
-            await director.playAvatarFloatingScene(scene, 5, 3, 4);
-            return events;
-        }
-        """
-    )
-
-    first_highlight = {
-        "type": "highlight",
-        "key": "day5_wrap",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    settled_highlight = {
-        "type": "highlight",
-        "key": "day5_wrap-settled",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    move = {
-        "type": "move",
-        "id": "compact-chat-input",
-        "item": "input",
-        "x": 320,
-        "y": 280,
-        "durationMs": 760,
-    }
-    operation = {"type": "operation", "operation": "cleanup"}
-    assert first_highlight in result
-    assert move in result
-    assert operation in result
-    assert settled_highlight in result
-    assert result.index(first_highlight) < result.index(move)
-    assert result.index(move) < result.index(operation)
-    assert result.index(operation) < result.index(settled_highlight)
-
-
-@pytest.mark.frontend
-@pytest.mark.parametrize(
-    ("day", "script_name", "scene_id", "current_scene_id", "scene_index", "total_scenes"),
-    [
-        (6, "tutorial/yui-guide/days/day6-agent-guide.js", "day6_wrap", "day6_wrap_cleanup", 7, 8),
-        (7, "tutorial/yui-guide/days/day7-graduation-guide.js", "day7_graduation_wrap", "day7_memory_control", 2, 3),
-    ],
-)
-def test_day6_day7_wrap_highlights_capsule_input_and_keeps_cursor_there(
-    mock_page: Page,
+def _check_daily_input_wrap(
+    page: Page,
     day: int,
     script_name: str,
     scene_id: str,
-    current_scene_id: str,
-    scene_index: int,
-    total_scenes: int,
-):
+    move_ms: int | None,
+    *,
+    timeline: bool,
+) -> None:
+    page.route("**/*", lambda route: route.abort())
     _bootstrap_page(
-        mock_page,
+        page,
         setup_js="""
             window.history.pushState({}, '', '/');
             document.body.innerHTML = `
                 <div id="react-chat-window-root">
-                    <div
-                        id="chat-window"
-                        style="position:absolute; left:40px; top:40px; width:560px; height:280px;"
-                    ></div>
+                    <div id="chat-window" style="position:absolute; left:40px; top:40px; width:560px; height:280px;"></div>
+                    <div id="agent-task-hud" style="position:absolute; left:650px; top:80px; width:260px; height:140px;"></div>
                     <div
                         id="compact-chat-input"
                         data-compact-geometry-owner="surface"
                         data-compact-geometry-item="input"
                         style="position:absolute; left:140px; top:250px; width:360px; height:60px;"
                     ></div>
+                    <button class="compact-input-tool-item-galgame"
+                        style="position:absolute; left:560px; top:120px; width:42px; height:42px;"></button>
                 </div>
             `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, script_name),
+        script_names=(script_name, "tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
     )
-
-    result = mock_page.evaluate(
+    result = page.evaluate(
         """
-        async ({ day, sceneId, currentSceneId, sceneIndex, totalScenes }) => {
+        async ({ day, sceneId, timeline }) => {
             const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[day].round.scenes.find(
-                (candidate) => candidate.id === sceneId
-            );
-            director.currentSceneId = currentSceneId;
-            director.cursor.showAt(540, 110);
+            const scenes = window.YuiGuideDailyGuides[day].round.scenes;
+            const index = scenes.findIndex(candidate => candidate.id === sceneId);
+            const source = scenes[index];
+            if (!source?.timelinePlayback) throw new Error('Missing timeline for ' + sceneId);
+            const scene = timeline ? source : { ...source, timelinePlayback: false };
+            const input = document.getElementById('compact-chat-input');
+            if (day === 3) input.style.top = '110px';
+            director.currentSceneId = scenes[index - 1].id;
             director.speakGuideLine = async () => null;
+            // Keep the cue after the longest move and hold without loading recorded audio.
+            director.getGuideVoiceDurationMs = () => 4600;
+            director.getAvatarFloatingNarrationDurationMs = () => 4600;
             director.waitForSceneDelay = async () => true;
             director.appendGuideChatMessage = () => {};
             director.applyGuideEmotion = () => {};
-            director.prepareAvatarFloatingScene = async () => {};
             director.enableInterrupts = () => {};
-            director.playAvatarFloatingPetalTransitionAtCue = async (playedScene) => {
-                events.push({ type: 'petal', sceneId: playedScene.id });
+            director.runReturnControlCueWavePerformance = async () => {};
+            director.cursor.showAt(581, 141);
+            if (day === 6) {
+                // Day 6 holds the HUD point through both cleanup and wrap.
+                // Move the existing cursor there as the previous scene does.
+                const hud = document.getElementById('agent-task-hud');
+                director.currentSceneId = 'day6_agent_task_hud_control';
+                await director.moveCursorToElement(hud, 0, { exactDuration: true });
+                const cleanup = scenes[index - 1];
+                if (cleanup.id !== 'day6_wrap_cleanup') throw new Error('Missing HUD cleanup');
+                const cleaned = await director.playAvatarFloatingScene(
+                    { ...cleanup, timelinePlayback: timeline }, day, index - 1, scenes.length
+                );
+                if (!cleaned || !director.cursor.hasVisiblePosition()) throw new Error('HUD cursor lost at cleanup');
+            }
+            const events = [];
+            const highlight = director.applyGuideHighlights.bind(director);
+            director.applyGuideHighlights = config => {
+                events.push(['highlight', config.key, config.primary?.id]);
+                return highlight(config);
             };
-            director.applyGuideHighlights = (config) => {
-                events.push({
-                    type: 'highlight',
-                    key: config.key || '',
-                    primaryId: config.primary && config.primary.id,
-                    primaryItem: config.primary && config.primary.getAttribute('data-compact-geometry-item'),
-                });
+            const move = director.moveCursorToElement.bind(director);
+            director.moveCursorToElement = (element, durationMs, options) => {
+                events.push(['move', element.id, durationMs]);
+                return move(element, 0, { ...options, exactDuration: true });
             };
-            director.runAvatarFloatingSceneOperation = async (playedScene) => {
-                events.push({ type: 'operation', operation: playedScene.operation || '' });
-                return true;
+            const operate = director.runAvatarFloatingSceneOperation.bind(director);
+            director.runAvatarFloatingSceneOperation = async (...args) => {
+                const result = await operate(...args);
+                if (args[0].operation) events.push(['operation', args[0].operation]);
+                return result;
             };
-            director.moveCursorToElement = async (element, durationMs) => {
-                const rect = element.getBoundingClientRect();
-                events.push({
-                    type: 'move',
-                    id: element.id || '',
-                    item: element.getAttribute('data-compact-geometry-item'),
-                    x: rect.left + rect.width / 2,
-                    y: rect.top + rect.height / 2,
-                    durationMs,
-                });
-                return true;
+            const state = () => {
+                const point = director.overlay.getCursorPosition();
+                return {
+                    input: director.overlay.actionHighlightedElement === input,
+                    highlighted: !!(director.overlay.actionHighlightedElement || director.overlay.persistentHighlightedElement),
+                    visible: director.cursor.hasVisiblePosition(),
+                    point: point && [point.x, point.y],
+                };
+            };
+            let beforePetals;
+            let afterPetals;
+            const petals = director.petalTransitionController;
+            petals.preloadReturnPetalSequence = () => Promise.resolve(null);
+            petals.playReturn = async options => {
+                events.push(['petal', director.currentSceneId]);
+                beforePetals = state();
+                options.onTransitionStart();
+                afterPetals = state();
             };
 
-            await director.playAvatarFloatingScene(scene, day, sceneIndex, totalScenes);
-            return events;
+            // Legacy playback starts its petal timer alongside narration. Hold the
+            // cue until cleanup completes so the timer stub cannot fire too early.
+            const startCue = director.playAvatarFloatingPetalTransitionAtCue.bind(director);
+            let delayedCue;
+            if (!timeline) {
+                director.playAvatarFloatingPetalTransitionAtCue = async (...args) => { delayedCue = args; };
+            }
+            const completed = await director.playAvatarFloatingScene(scene, day, index, scenes.length);
+            if (delayedCue) await startCue(...delayedCue);
+            return { completed, events, beforePetals, afterPetals };
         }
         """,
-        {
-            "day": day,
-            "sceneId": scene_id,
-            "currentSceneId": current_scene_id,
-            "sceneIndex": scene_index,
-            "totalScenes": total_scenes,
-        },
+        {"day": day, "sceneId": scene_id, "timeline": timeline},
+    )
+    assert result["completed"]
+    expected = [["highlight", scene_id, "compact-chat-input"]]
+    if move_ms is not None:
+        expected.extend([["move", "compact-chat-input", move_ms], ["operation", "cleanup"]])
+        if not timeline:
+            expected.append(["highlight", f"{scene_id}-settled", "compact-chat-input"])
+    expected.append(["petal", scene_id])
+    assert result["events"] == expected
+    input_point = [320, 140 if day == 3 else 280]
+    assert result["beforePetals"] == {
+        "input": True,
+        "highlighted": True,
+        "visible": True,
+        "point": [780, 150] if day == 6 else input_point,
+    }
+    assert result["afterPetals"]["highlighted"] is False
+    assert result["afterPetals"]["visible"] is False
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("timeline", [True, False], ids=["timeline", "legacy"])
+def test_day3_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page, timeline: bool):
+    _check_daily_input_wrap(
+        mock_page, 3, "tutorial/yui-guide/days/day3-interaction-guide.js", "day3_wrap", 760, timeline=timeline,
     )
 
-    first_highlight = {
-        "type": "highlight",
-        "key": scene_id,
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    settled_highlight = {
-        "type": "highlight",
-        "key": f"{scene_id}-settled",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    move = {
-        "type": "move",
-        "id": "compact-chat-input",
-        "item": "input",
-        "x": 320,
-        "y": 280,
-        "durationMs": 760,
-    }
-    operation = {"type": "operation", "operation": "cleanup"}
-    assert first_highlight in result
-    if scene_id == "day7_graduation_wrap":
-        assert move in result
-        assert operation in result
-        assert result.index(move) < result.index(operation)
-        assert result.index(operation) < result.index(settled_highlight)
-        assert settled_highlight in result
-        assert result.index(first_highlight) < result.index(move)
-    else:
-        assert not any(event.get("type") == "move" for event in result)
-    assert {"type": "petal", "sceneId": scene_id} in result
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("timeline", [True, False], ids=["timeline", "legacy"])
+def test_day4_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page, timeline: bool):
+    _check_daily_input_wrap(
+        mock_page, 4, "tutorial/yui-guide/days/day4-companion-guide.js", "day4_wrap", 900, timeline=timeline,
+    )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("timeline", [True, False], ids=["timeline", "legacy"])
+def test_day5_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page, timeline: bool):
+    _check_daily_input_wrap(
+        mock_page, 5, "tutorial/yui-guide/days/day5-personalization-guide.js", "day5_wrap", 760, timeline=timeline,
+    )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("timeline", [True, False], ids=["timeline", "legacy"])
+@pytest.mark.parametrize(
+    ("day", "script_name", "scene_id", "move_ms"),
+    [
+        (6, "tutorial/yui-guide/days/day6-agent-guide.js", "day6_wrap", None),
+        (7, "tutorial/yui-guide/days/day7-graduation-guide.js", "day7_graduation_wrap", 760),
+    ],
+)
+def test_day6_day7_wrap_highlights_capsule_input_and_keeps_cursor_there(
+    mock_page: Page, day: int, script_name: str, scene_id: str, move_ms: int | None, timeline: bool,
+):
+    _check_daily_input_wrap(mock_page, day, script_name, scene_id, move_ms, timeline=timeline)
 
 
 @pytest.mark.frontend
@@ -11552,7 +11344,7 @@ def test_day6_wrap_cleanup_externalized_keeps_input_cursor_target_during_cleanup
 
 
 @pytest.mark.frontend
-def test_day3_first_line_externalized_chat_uses_input_spotlight_and_cursor(
+def test_day2_first_line_externalized_chat_uses_capsule_input_without_opening_tools(
     mock_page: Page,
 ):
     _bootstrap_page(
@@ -11562,7 +11354,7 @@ def test_day3_first_line_externalized_chat_uses_input_spotlight_and_cursor(
             window.__NEKO_MULTI_WINDOW__ = true;
             document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
+        script_names=_DAY2_TOOLS_SCRIPTS,
     )
 
     result = mock_page.evaluate(
@@ -11570,10 +11362,11 @@ def test_day3_first_line_externalized_chat_uses_input_spotlight_and_cursor(
         async () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
             const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_tool_toggle_intro'
+            const scenes = window.YuiGuideDailyGuides[2].round.scenes;
+            const scene = scenes.find(
+                (candidate) => candidate.id === 'day2_tool_toggle_intro'
             );
-            director.interactionTakeover = {
+            Object.assign(director.interactionTakeover, {
                 setExternalizedChatSpotlight: (kind) => events.push('spotlight:' + String(kind || '')),
                 setExternalizedChatCursor: (kind, options) => {
                     events.push(
@@ -11591,11 +11384,13 @@ def test_day3_first_line_externalized_chat_uses_input_spotlight_and_cursor(
                             kind,
                             effect: options && options.effect || '',
                             source: 'external-chat',
+                            settled: true,
                             timestamp: Date.now(),
                         },
                     }));
                 },
-            };
+            });
+            director.overlay.isPcOverlayActive = () => true;
             director.speakGuideLine = async () => null;
             director.waitForSceneDelay = async () => true;
             director.appendGuideChatMessage = () => {};
@@ -11607,14 +11402,16 @@ def test_day3_first_line_externalized_chat_uses_input_spotlight_and_cursor(
                 return true;
             };
 
-            await director.playAvatarFloatingScene(scene, 3, 0, 8);
+            await director.playAvatarFloatingScene(scene, 2, 0, scenes.length);
             return events;
         }
         """
     )
 
-    assert "spotlight:input" in result
-    assert "cursor:input::0" in result
+    assert "spotlight:capsule-input" in result
+    assert "cursor:capsule-input::0" in result
+    assert "cursor:capsule-input:move:760" in result
+    assert not any(event.startswith("cursor:tool-toggle:") for event in result)
     assert "spotlight:tool-toggle" not in result
     assert "operation:open-compact-tool-fan" not in result
 
@@ -11725,7 +11522,7 @@ def test_day2_to_day7_first_line_externalized_chat_uses_capsule_input_spotlight_
 
 
 @pytest.mark.frontend
-def test_day3_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
+def test_day2_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
     mock_page: Page,
 ):
     _bootstrap_page(
@@ -11742,7 +11539,8 @@ def test_day3_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
                 </div>
             `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
+        init_js=_GUIDE_EVENT_WAIT_JS,
+        script_names=_DAY2_TOOLS_SCRIPTS,
     )
 
     result = mock_page.evaluate(
@@ -11752,10 +11550,13 @@ def test_day3_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
             const events = [];
             const toolToggle = document.getElementById('tool-toggle');
             toolToggle.addEventListener('click', () => events.push({ type: 'button:click' }));
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_avatar_tools'
+            const scenes = window.YuiGuideDailyGuides[2].round.scenes;
+            const scene = scenes.find(
+                (candidate) => candidate.id === 'day2_avatar_tools'
             );
             let releaseClick;
+            let notifyOpen;
+            const fanOpened = new Promise((resolve) => { notifyOpen = resolve; });
             const clickStarted = new Promise((resolve) => {
                 director.clickCursorAndWait = (durationMs) => {
                     events.push({ type: 'click:start', durationMs });
@@ -11768,8 +11569,9 @@ def test_day3_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
             director.appendGuideChatMessage = () => {};
             director.applyGuideEmotion = () => {};
             director.enableInterrupts = () => {};
-            director.setCompactToolFanOpen = (open, reason) => {
+            director.setCompactToolDrawerOpen = (open, reason) => {
                 events.push({ type: 'toolFan', open, reason });
+                if (open) notifyOpen();
                 return true;
             };
             director.setChatAvatarToolMenuOpen = (open, reason) => {
@@ -11788,8 +11590,11 @@ def test_day3_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
                 return true;
             };
 
-            const playPromise = director.playAvatarFloatingScene(scene, 3, 1, 8);
-            await clickStarted;
+            const playPromise = director.playAvatarFloatingScene(scene, 2, 1, scenes.length);
+            await window.waitForGuideEvent('clickStarted', clickStarted, playPromise);
+            // The operation runs in parallel with the click animation. Hold the
+            // animation open until the operation actually reaches the host.
+            await window.waitForGuideEvent('fan opened', fanOpened, playPromise);
             const beforeRelease = events.slice();
             releaseClick();
             await playPromise;
@@ -11807,7 +11612,7 @@ def test_day3_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
         "persistentId": "tool-toggle",
         "primaryId": "tool-toggle",
     } in result["beforeRelease"]
-    assert {"type": "move", "id": "tool-toggle", "durationMs": 760} in result["beforeRelease"]
+    assert {"type": "move", "id": "tool-toggle", "durationMs": 1480} in result["beforeRelease"]
     assert {"type": "click:start", "durationMs": 420} in result["beforeRelease"]
     assert {"type": "button:click"} in result["beforeRelease"]
     assert {"type": "toolFan", "open": True, "reason": "avatar-floating-guide-open-tool-fan"} in result["beforeRelease"]
@@ -11816,202 +11621,159 @@ def test_day3_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
         "open": True,
         "reason": "avatar-floating-guide-open-tool-fan",
     })
+    assert result["afterRelease"].count({"type": "button:click"}) == 1
+    assert result["afterRelease"].count({"type": "click:start", "durationMs": 420}) == 1
     assert {"type": "avatarMenu", "open": True, "reason": "avatar-floating-guide-open-avatar-tool-menu"} not in result["afterRelease"]
 
 
 @pytest.mark.frontend
-def test_day3_avatar_tools_externalized_moves_to_toggle_and_opens_tool_fan_on_click(
-    mock_page: Page,
+@pytest.mark.parametrize("timeline", [True, False], ids=["timeline", "legacy"])
+@pytest.mark.parametrize(
+    ("scene_id", "kind", "move_ms"),
+    [
+        ("day2_avatar_tools", "tool-toggle", 1480),
+        ("day2_avatar_tools_props", "avatar-tools", 760),
+    ],
+)
+def test_day2_externalized_tool_click_waits_for_anchor_and_opens_once(
+    mock_page: Page, scene_id: str, kind: str, move_ms: int, timeline: bool,
 ):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
+    _bootstrap_pc_cursor(mock_page)
+    mock_page.add_script_tag(path=str(PROJECT_ROOT / "static" / _DAY2_INTERACTION_GUIDE))
+    mock_page.evaluate(_GUIDE_EVENT_WAIT_JS)
     result = mock_page.evaluate(
         """
-        async () => {
+        async ({ sceneId, timeline }) => {
             const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_avatar_tools'
-            );
-            const toolFanOpened = new Promise((resolve) => {
-                window.__resolveToolFanOpened = resolve;
+            const scenes = window.YuiGuideDailyGuides[2].round.scenes;
+            const index = scenes.findIndex(candidate => candidate.id === sceneId);
+            const source = scenes[index];
+            if (!source?.timelinePlayback) throw new Error('Missing timeline for ' + sceneId);
+            const scene = timeline ? source : { ...source, timelinePlayback: false };
+            const messages = window.__pc.toChat;
+            messages.length = 0;
+            let releaseNarration;
+            const narration = new Promise(resolve => { releaseNarration = resolve; });
+            director.speakGuideLine = () => narration;
+            director.getAvatarFloatingNarrationDurationMs = () => 5000;
+            director.appendGuideChatMessage = () => {};
+            director.applyGuideEmotion = () => {};
+            director.enableInterrupts = () => {};
+            const delays = [];
+            director.waitForSceneDelay = async durationMs => { delays.push(durationMs); return true; };
+            director.clickCursorAndWait = async durationMs => {
+                messages.push({ action: 'home-click', durationMs });
+                return true;
+            };
+
+            // Keep the real takeover, adapter and PC relay. Only the separate window's
+            // settled-anchor reply is held until we have observed the pending move.
+            const wait = director.waitForExternalizedChatCursorMove.bind(director);
+            let notifyWaiting;
+            const waiting = new Promise(resolve => { notifyWaiting = resolve; });
+            director.waitForExternalizedChatCursorMove = (...args) => {
+                const pending = wait(...args);
+                notifyWaiting(args[0]);
+                return pending;
+            };
+            const method = sceneId === 'day2_avatar_tools' ? 'setCompactToolDrawerOpen' : 'setChatAvatarToolMenuOpen';
+            const send = director[method].bind(director);
+            let notifyOpened;
+            const opened = new Promise(resolve => { notifyOpened = resolve; });
+            director[method] = (open, reason) => {
+                const result = send(open, reason);
+                if (open) notifyOpened();
+                return result;
+            };
+            window.addEventListener('neko:yui-guide:external-chat-cursor-anchor', ({ detail }) => {
+                if (detail.settled) messages.push({ action: 'anchor-settled', kind: detail.kind });
             });
-            director.clickCursorAndWait = async (durationMs) => {
-                events.push('click:start:' + String(durationMs || 0));
-                return true;
-            };
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: (kind) => events.push('spotlight:' + String(kind || '')),
-                setExternalizedChatCursor: (kind, options) => {
-                    events.push(
-                        'cursor:'
-                        + String(kind || '')
-                        + ':'
-                        + String(options && options.effect || '')
-                        + ':'
-                        + String(options && options.durationMs || 0)
-                        + ':'
-                        + String(options && options.effectDurationMs || 0)
-                    );
-                    window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-cursor-anchor', {
-                        detail: {
-                            x: 640,
-                            y: 430,
-                            kind,
-                            effect: options && options.effect || '',
-                            source: 'external-chat',
-                            timestamp: Date.now(),
-                        },
-                    }));
+            const playback = director.playAvatarFloatingScene(scene, 2, index, scenes.length);
+            await window.waitForGuideEvent('cursor move', waiting, playback);
+            const beforeAnchor = messages.slice();
+            const move = beforeAnchor.find(m => m.action === 'yui_guide_set_chat_cursor' && m.effect === 'move');
+            window.postMessage({
+                __nekoTutorialOverlayRelay: true,
+                payload: {
+                    action: 'yui_guide_chat_cursor_anchor', tutorialRunId: 'test-run',
+                    x: 640, y: 430, kind: move.kind, effect: 'move',
+                    settled: true, source: 'external-chat', timestamp: Date.now(),
                 },
-                setExternalizedChatCompactToolFanOpen: (open, reason) => {
-                    events.push('toolFan:' + String(open) + ':' + String(reason || ''));
-                    if (open && window.__resolveToolFanOpened) {
-                        window.__resolveToolFanOpened();
-                    }
-                },
-                setExternalizedChatAvatarToolMenuOpen: (open, reason) => events.push(
-                    'avatarMenu:' + String(open) + ':' + String(reason || '')
-                ),
-                clickExternalizedChatAvatarToolButton: (reason) => events.push(
-                    'avatarClick:' + String(reason || '')
-                ),
-            };
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.enableInterrupts = () => {};
-
-            const playPromise = director.playAvatarFloatingScene(scene, 3, 1, 8);
-            await toolFanOpened;
-            const beforeRelease = events.slice();
-            await playPromise;
+            }, window.location.origin);
+            await window.waitForGuideEvent('tool opened', opened, playback);
+            const beforeNarrationEnd = messages.slice();
+            releaseNarration();
+            const completed = await playback;
             return {
-                beforeRelease,
-                afterRelease: events,
+                completed, sceneId: await waiting, beforeAnchor, beforeNarrationEnd,
+                messages, delays, anchors: window.__pc.anchors,
             };
         }
-        """
-    )
-
-    assert "toolFan:true:avatar-floating-guide-prepare-tool-fan" not in result["beforeRelease"]
-    assert "spotlight:tool-toggle" in result["beforeRelease"]
-    assert "cursor:tool-toggle:move:0:0" in result["beforeRelease"]
-    assert "cursor:tool-toggle:click:0:420" not in result["beforeRelease"]
-    assert "click:start:420" in result["beforeRelease"]
-    assert "toolFan:true:avatar-floating-guide-open-tool-fan" in result["beforeRelease"]
-    assert result["beforeRelease"].index("click:start:420") < result["beforeRelease"].index(
-        "toolFan:true:avatar-floating-guide-open-tool-fan"
-    )
-    assert result["afterRelease"].count("click:start:420") == 1
-    assert result["afterRelease"].count("cursor:tool-toggle:click:0:420") == 0
-    assert "avatarMenu:true:avatar-floating-guide-open-avatar-tool-menu" not in result["afterRelease"]
-    assert "spotlight:avatar-tools" not in result["afterRelease"]
-
-
-@pytest.mark.frontend
-def test_day3_avatar_tools_externalized_waits_for_anchor_before_click(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
+        {"sceneId": scene_id, "timeline": timeline},
     )
+    assert result["completed"] and result["sceneId"] == scene_id
+    assert result["anchors"][0]["kind"] == kind and result["anchors"][0]["settled"]
+    moves = [
+        m for m in result["beforeAnchor"]
+        if m["action"] == "yui_guide_set_chat_cursor" and m["effect"] == "move"
+    ]
+    assert [(m["kind"], m.get("durationMs")) for m in moves] == [(kind, move_ms if timeline else None)]
+    assert any(
+        m["action"] == "yui_guide_set_chat_spotlight" and m["kind"] == kind
+        for m in result["beforeAnchor"]
+    )
+    assert move_ms not in result["delays"]
+    fan = "yui_guide_set_compact_tool_fan_open"
+    menu = "yui_guide_set_avatar_tool_menu_open"
+    for message in result["beforeAnchor"]:
+        assert message["action"] != "home-click" and message.get("effect") != "click"
 
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_avatar_tools'
-            );
-            let releaseCursorAnchor;
-            const cursorAnchorReached = new Promise((resolve) => { releaseCursorAnchor = resolve; });
-            director.waitForExternalizedChatCursorMove = async (sceneId, maxWaitMs) => {
-                events.push('anchorWait:' + String(sceneId || '') + ':' + String(maxWaitMs || 0));
-                return cursorAnchorReached;
-            };
-            director.waitForSceneDelay = (durationMs) => {
-                events.push('delay:' + String(durationMs || 0));
-                return Promise.resolve(true);
-            };
-            director.clickCursorAndWait = async (durationMs) => {
-                events.push('click:start:' + String(durationMs || 0));
-                return true;
-            };
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: (kind) => events.push('spotlight:' + String(kind || '')),
-                setExternalizedChatCursor: (kind, options) => events.push(
-                    'cursor:'
-                    + String(kind || '')
-                    + ':'
-                    + String(options && options.effect || '')
-                    + ':'
-                    + String(options && options.durationMs || 0)
-                    + ':'
-                    + String(options && options.effectDurationMs || 0)
-                ),
-                setExternalizedChatCompactToolFanOpen: (open, reason) => events.push(
-                    'toolFan:' + String(open) + ':' + String(reason || '')
-                ),
-                setExternalizedChatAvatarToolMenuOpen: (open, reason) => events.push(
-                    'avatarMenu:' + String(open) + ':' + String(reason || '')
-                ),
-                clickExternalizedChatAvatarToolButton: (reason) => events.push(
-                    'avatarClick:' + String(reason || '')
-                ),
-            };
-            director.speakGuideLine = async () => null;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.enableInterrupts = () => {};
+    # The props scene starts inside the fan. It may prepare the fan to expose
+    # its targets, but the props menu itself must wait for the click.
+    prepared = [
+        (m["action"], m["reason"]) for m in result["beforeAnchor"]
+        if m["action"] in {fan, menu} and m["open"]
+    ]
+    assert prepared == ([] if kind == "tool-toggle" else [(fan, "avatar-floating-guide-prepare-tool-fan")])
 
-            const playPromise = director.playAvatarFloatingScene(scene, 3, 1, 8);
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            const beforeAnchorRelease = events.slice();
-            releaseCursorAnchor(true);
-            await playPromise;
-            return {
-                beforeAnchorRelease,
-                afterRelease: events,
-            };
-        }
-        """
-    )
-
-    assert "cursor:tool-toggle:move:0:0" in result["beforeAnchorRelease"]
-    assert "anchorWait:day3_avatar_tools:0" in result["beforeAnchorRelease"]
-    assert "cursor:tool-toggle:click:0:420" not in result["beforeAnchorRelease"]
-    assert "click:start:420" not in result["beforeAnchorRelease"]
-    assert "toolFan:true:avatar-floating-guide-open-tool-fan" not in result["beforeAnchorRelease"]
-    assert "delay:1480" not in result["afterRelease"]
-    assert "cursor:tool-toggle:click:0:420" not in result["afterRelease"]
-    assert "click:start:420" in result["afterRelease"]
-    assert result["afterRelease"].index("anchorWait:day3_avatar_tools:0") < result["afterRelease"].index(
-        "click:start:420"
-    )
-    assert result["afterRelease"].index("click:start:420") < result["afterRelease"].index(
-        "toolFan:true:avatar-floating-guide-open-tool-fan"
-    )
+    messages = result["messages"]
+    clicks = [m for m in messages if m["action"] == "home-click" or m.get("effect") == "click"]
+    assert len(clicks) == 1
+    click = clicks[0]
+    if timeline:
+        assert click["action"] == "yui_guide_set_chat_cursor"
+        assert click["kind"] == kind and click["effectDurationMs"] == 420
+    else:
+        assert click == {"action": "home-click", "durationMs": 420}
+    opened = [m for m in messages[len(result["beforeAnchor"]):] if m["action"] in {fan, menu} and m["open"]]
+    assert len(opened) == 1
+    settled = {"action": "anchor-settled", "kind": kind}
+    assert messages.index(moves[0]) < messages.index(settled) < messages.index(click) < messages.index(opened[0])
+    assert opened[0] in result["beforeNarrationEnd"]
+    if kind == "tool-toggle":
+        assert opened[0]["action"] == fan
+        assert opened[0]["reason"] == "avatar-floating-guide-open-tool-fan"
+        assert not any(m.get("kind") == "avatar-tools" for m in messages)
+    else:
+        assert opened[0]["action"] == menu
+        assert opened[0]["reason"] == "avatar-floating-guide-open-avatar-tool-menu"
+        # The tutorial points at all three hanging props without picking any up.
+        assert not any(m["action"] == "yui_guide_click_avatar_tool_button" for m in messages)
+        tour = [
+            m for m in messages
+            if m["action"] == "yui_guide_set_chat_cursor" and m["kind"] == "avatar-tool-items"
+        ]
+        assert [(m["effect"], m["targetIndex"]) for m in tour] == [("move", 0), ("move", 1), ("move", 2)]
+        closed = [m for m in messages if m["action"] == menu and not m["open"]]
+        assert len(closed) == 1
+        assert closed[0] not in result["beforeNarrationEnd"]
+        assert closed[0]["reason"] == "avatar-floating-guide-close-avatar-tool-menu-after-narration"
+        assert messages.index(opened[0]) < messages.index(tour[0]) < messages.index(tour[-1]) < messages.index(closed[0])
 
 
 @pytest.mark.frontend
-def test_day3_externalized_click_waits_for_future_anchor_report_before_click(
+def test_day2_externalized_click_waits_for_future_anchor_report_before_click(
     mock_page: Page,
 ):
     _bootstrap_page(
@@ -12020,7 +11782,7 @@ def test_day3_externalized_click_waits_for_future_anchor_report_before_click(
             window.history.pushState({}, '', '/');
             window.__NEKO_MULTI_WINDOW__ = true;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
+        script_names=_DAY2_TOOLS_SCRIPTS,
     )
 
     result = mock_page.evaluate(
@@ -12028,10 +11790,12 @@ def test_day3_externalized_click_waits_for_future_anchor_report_before_click(
         async () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
             const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_avatar_tools'
+            const scenes = window.YuiGuideDailyGuides[2].round.scenes;
+            const scene = scenes.find(
+                (candidate) => candidate.id === 'day2_avatar_tools'
             );
-            director.currentSceneId = 'day3_avatar_tools';
+            director.currentSceneId = scene.id;
+            director.setHomePcCursorOutputSuppressedForExternalizedChat(true);
             director.screenPointToLocalPoint = (point) => ({ x: point.x, y: point.y });
             director.overlay.isPcOverlayActive = () => true;
             director.overlay.getCursorPosition = () => ({ x: 320, y: 280 });
@@ -12078,6 +11842,7 @@ def test_day3_externalized_click_waits_for_future_anchor_report_before_click(
     assert "click:start:420" not in result["beforeAnchor"]
     assert "operation:start" not in result["beforeAnchor"]
     assert "sync:640:430" in result["afterAnchor"]
+    assert "move:640:430" not in result["afterAnchor"]
     assert "click:start:420" in result["afterAnchor"]
     assert result["afterAnchor"].index("sync:640:430") < result["afterAnchor"].index("click:start:420")
     assert result["afterAnchor"].index("click:start:420") < result["afterAnchor"].index("operation:start")
@@ -12132,8 +11897,9 @@ def test_settled_externalized_anchor_syncs_home_cursor_without_second_move(
 
 
 @pytest.mark.frontend
-def test_day3_externalized_click_uses_cursor_move_helper_like_local_click(
-    mock_page: Page,
+@pytest.mark.parametrize("legacy_bridge", [False, True])
+def test_day2_legacy_externalized_click_uses_cursor_move_helper_like_local_click(
+    mock_page: Page, legacy_bridge: bool,
 ):
     _bootstrap_page(
         mock_page,
@@ -12142,16 +11908,17 @@ def test_day3_externalized_click_uses_cursor_move_helper_like_local_click(
             window.__NEKO_MULTI_WINDOW__ = true;
             document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
+        script_names=_DAY2_TOOLS_SCRIPTS,
     )
 
     result = mock_page.evaluate(
         """
-        async () => {
+        async legacyBridge => {
             const director = window.createYuiGuideDirector({ page: 'home' });
             const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_avatar_tools'
+            const scenes = window.YuiGuideDailyGuides[2].round.scenes;
+            const scene = scenes.find(
+                (candidate) => candidate.id === 'day2_avatar_tools'
             );
             director.moveExternalizedChatCursor = async (playedScene, options) => {
                 events.push('externalizedMove:' + String(playedScene && playedScene.id || ''));
@@ -12161,7 +11928,7 @@ def test_day3_externalized_click_uses_cursor_move_helper_like_local_click(
                 events.push('externalizedClickDone');
                 await operationPromise;
             };
-            director.interactionTakeover = {
+            Object.assign(director.interactionTakeover, {
                 setExternalizedChatSpotlight: (kind) => events.push('spotlight:' + String(kind || '')),
                 setExternalizedChatCursor: (kind, options) => events.push(
                     'cursor:'
@@ -12173,520 +11940,82 @@ def test_day3_externalized_click_uses_cursor_move_helper_like_local_click(
                     + ':'
                     + String(options && options.effectDurationMs || 0)
                 ),
-                setExternalizedChatCompactToolFanOpen: (open, reason) => events.push(
-                    'toolFan:' + String(open) + ':' + String(reason || '')
-                ),
-            };
+                setExternalizedChatCompactToolDrawerOpen: legacyBridge ? undefined : (open, reason) =>
+                    events.push('drawer:' + String(open) + ':' + String(reason || '')),
+                setExternalizedChatCompactToolFanOpen: (open, reason) =>
+                    events.push('legacy:' + String(open) + ':' + String(reason || '')),
+            });
             director.speakGuideLine = async () => null;
             director.waitForSceneDelay = async () => true;
             director.appendGuideChatMessage = () => {};
             director.applyGuideEmotion = () => {};
             director.enableInterrupts = () => {};
 
-            await director.playAvatarFloatingScene(scene, 3, 1, 8);
+            // Older directors play the same scene without a command timeline.
+            await director.playAvatarFloatingScene({ ...scene, timelinePlayback: false }, 2, 1, scenes.length);
             return events;
         }
-        """
-    )
-
-    assert "externalizedMove:day3_avatar_tools" in result
-    assert result.index("externalizedMove:day3_avatar_tools") < result.index(
-        "toolFan:true:avatar-floating-guide-open-tool-fan"
-    )
-
-
-@pytest.mark.frontend
-def test_day3_galgame_entry_drags_wheel_down_and_moves_to_centered_galgame(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        id="tool-toggle"
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                    <div
-                        id="tool-fan"
-                        class="compact-input-tool-fan"
-                        style="position:absolute; left:220px; top:120px; width:232px; height:232px;"
-                    >
-                        <button
-                            id="galgame"
-                            class="compact-input-tool-item-galgame composer-galgame-btn"
-                            style="position:absolute; left:164px; top:56px; width:42px; height:42px;"
-                        ></button>
-                    </div>
-                </div>
-            `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
+        legacy_bridge,
     )
 
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.enableInterrupts = () => {};
-            director.applyGuideHighlights = () => {};
-            director.cursor.hasPosition = () => true;
-            director.cursor.click = (durationMs) => events.push({ type: 'click', durationMs });
-            director.cursor.moveToPoint = async (x, y, options) => {
-                events.push({
-                    type: 'drag',
-                    x: Math.round(x),
-                    y: Math.round(y),
-                    durationMs: options && options.durationMs || 0,
-                });
-                return true;
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                events.push({ type: 'move', id: element && element.id, durationMs });
-                return true;
-            };
-            director.setCompactToolFanOpen = (open, reason) => {
-                events.push({ type: 'toolFan', open, reason });
-                return true;
-            };
-            director.rotateCompactToolWheelForGuide = (direction, stepCount, reason) => {
-                events.push({ type: 'rotate', direction, stepCount, reason });
-                return true;
-            };
-
-            await director.playAvatarFloatingScene(scene, 3, 3, 8);
-            return events;
-        }
-        """
-    )
-
-    assert {"type": "move", "id": "galgame", "durationMs": 760} in result
-    assert {"type": "click", "durationMs": 900} in result
-    assert {"type": "drag", "x": 405, "y": 297, "durationMs": 260} in result
-    assert {
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    } in result
-    assert result.index({"type": "click", "durationMs": 900}) < result.index({
-        "type": "drag",
-        "x": 405,
-        "y": 297,
-        "durationMs": 260,
-    })
-    assert result.index({
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }) < result.index({"type": "move", "id": "galgame", "durationMs": 520})
-    assert result[-1] == {"type": "move", "id": "galgame", "durationMs": 520}
-
-
-@pytest.mark.frontend
-def test_day3_galgame_entry_rotates_wheel_before_local_drag_settles(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        id="tool-toggle"
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                    <div
-                        id="tool-fan"
-                        class="compact-input-tool-fan"
-                        style="position:absolute; left:220px; top:120px; width:232px; height:232px;"
-                    >
-                        <button
-                            id="galgame"
-                            class="compact-input-tool-item-galgame composer-galgame-btn"
-                            style="position:absolute; left:164px; top:56px; width:42px; height:42px;"
-                        ></button>
-                    </div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            let releaseDrag;
-            director.waitForSceneDelay = async (durationMs) => {
-                events.push({ type: 'delay', durationMs });
-                return true;
-            };
-            director.cursor.click = (durationMs) => events.push({ type: 'click', durationMs });
-            director.cursor.moveToPoint = async (x, y, options) => {
-                events.push({
-                    type: 'dragStart',
-                    x: Math.round(x),
-                    y: Math.round(y),
-                    durationMs: options && options.durationMs || 0,
-                });
-                return new Promise((resolve) => {
-                    releaseDrag = () => {
-                        events.push({ type: 'dragEnd' });
-                        resolve(true);
-                    };
-                });
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                events.push({ type: 'move', id: element && element.id, durationMs });
-                return true;
-            };
-            director.setCompactToolFanOpen = (open, reason) => {
-                events.push({ type: 'toolFan', open, reason });
-                return true;
-            };
-            director.rotateCompactToolWheelForGuide = (direction, stepCount, reason) => {
-                events.push({ type: 'rotate', direction, stepCount, reason });
-                return true;
-            };
-
-            const runPromise = director.runDay3GalgameWheelDragScene(scene, document.getElementById('galgame'));
-            await Promise.resolve();
-            await Promise.resolve();
-            const beforeDragSettles = events.slice();
-            releaseDrag();
-            const completed = await runPromise;
-            return {
-                completed,
-                beforeDragSettles,
-                afterDragSettles: events.slice(),
-            };
-        }
-        """
-    )
-
-    rotate = {
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }
-    assert result["completed"] is True
-    assert {"type": "dragStart", "x": 405, "y": 297, "durationMs": 260} in result["beforeDragSettles"]
-    assert {"type": "delay", "durationMs": 57} in result["beforeDragSettles"]
-    assert rotate in result["beforeDragSettles"]
-    assert {"type": "dragEnd"} not in result["beforeDragSettles"]
-    assert result["afterDragSettles"].index(rotate) < result["afterDragSettles"].index({"type": "dragEnd"})
-
-
-@pytest.mark.frontend
-def test_day3_galgame_entry_waits_for_rotated_slot_before_final_local_move(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        id="tool-toggle"
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                    <div
-                        id="tool-fan"
-                        class="compact-input-tool-fan"
-                        style="position:absolute; left:220px; top:120px; width:232px; height:232px;"
-                    >
-                        <button
-                            id="galgame"
-                            class="compact-input-tool-item-galgame composer-galgame-btn"
-                            data-compact-tool-wheel-slot="2"
-                            style="position:absolute; left:164px; top:56px; width:42px; height:42px;"
-                        ></button>
-                    </div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            const galgame = document.getElementById('galgame');
-            director.waitForSceneDelay = async () => true;
-            director.cursor.click = () => {};
-            director.cursor.moveToPoint = async () => true;
-            director.cursor.moveToRect = async (rect, options) => {
-                events.push({
-                    type: 'finalMove',
-                    x: Math.round(rect.left + rect.width / 2),
-                    y: Math.round(rect.top + rect.height / 2),
-                    durationMs: options && options.durationMs || 0,
-                    slot: galgame && galgame.getAttribute('data-compact-tool-wheel-slot'),
-                });
-                return true;
-            };
-            director.setCompactToolFanOpen = () => true;
-            director.rotateCompactToolWheelForGuide = () => {
-                events.push({ type: 'rotate' });
-                window.setTimeout(() => {
-                    galgame.setAttribute('data-compact-tool-wheel-slot', '1');
-                    galgame.style.left = '124px';
-                    galgame.style.top = '96px';
-                }, 0);
-                return true;
-            };
-
-            const completed = await director.runDay3GalgameWheelDragScene(scene, galgame);
-            return {
-                completed,
-                events,
-            };
-        }
-        """
-    )
-
-    assert result["completed"] is True
-    assert {"type": "rotate"} in result["events"]
-    assert result["events"][-1] == {
-        "type": "finalMove",
-        "x": 365,
-        "y": 237,
-        "durationMs": 520,
-        "slot": "1",
-    }
-
-
-@pytest.mark.frontend
-def test_day3_galgame_entry_externalized_drags_wheel_before_final_galgame_move(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async (durationMs) => {
-                events.push({ type: 'delay', durationMs });
-                return true;
-            };
-            director.waitForExternalizedChatCursorMove = async (sceneId, maxWaitMs) => {
-                events.push({ type: 'anchorWait', sceneId, maxWaitMs });
-                return true;
-            };
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.enableInterrupts = () => {};
-            director.applyGuideHighlights = () => {};
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: (kind) => events.push({
-                    type: 'spotlight',
-                    kind,
-                }),
-                setExternalizedChatCursor: (kind, options) => events.push({
-                    type: 'cursor',
-                    kind,
-                    effect: options && options.effect || '',
-                    durationMs: options && options.durationMs || 0,
-                    effectDurationMs: options && options.effectDurationMs || 0,
-                }),
-                setExternalizedChatCompactToolFanOpen: (open, reason) => events.push({
-                    type: 'toolFan',
-                    open,
-                    reason,
-                }),
-                dragExternalizedChatCursor: (kind, options) => events.push({
-                    type: 'drag',
-                    kind,
-                    deltaY: options && options.deltaY || 0,
-                    hasDurationMs: !!(options && Object.prototype.hasOwnProperty.call(options, 'durationMs')),
-                    durationMs: options && options.durationMs || 0,
-                    effect: options && options.effect || '',
-                    effectDurationMs: options && options.effectDurationMs || 0,
-                }),
-                rotateExternalizedChatCompactToolWheel: (direction, stepCount, reason) => events.push({
-                    type: 'rotate',
-                    direction,
-                    stepCount,
-                    reason,
-                }),
-            };
-
-            await director.playAvatarFloatingScene(scene, 3, 3, 8);
-            return events;
-        }
-        """
-    )
-
-    initial_move = {
-        "type": "cursor",
-        "kind": "galgame",
-        "effect": "move",
-        "durationMs": 0,
-        "effectDurationMs": 0,
-    }
-    drag = {
-        "type": "drag",
-        "kind": "galgame",
-        "deltaY": 100,
-        "hasDurationMs": True,
-        "durationMs": 260,
-        "effect": "click",
-        "effectDurationMs": 900,
-    }
-    rotate = {
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }
-    final_move = {
-        "type": "cursor",
-        "kind": "galgame",
-        "effect": "move",
-        "durationMs": 520,
-        "effectDurationMs": 0,
-    }
-    initial_move = dict(initial_move)
-    cursor_move_indices = [
-        index
-        for index, event in enumerate(result)
-        if event == initial_move or event == final_move
-    ]
-    assert len(cursor_move_indices) >= 2
-    assert {"type": "anchorWait", "sceneId": "day3_galgame_entry", "maxWaitMs": 1800} in result
-    assert {"type": "anchorWait", "sceneId": "day3_galgame_entry", "maxWaitMs": 1020} in result
-    assert drag in result
-    assert rotate in result
-    assert {"type": "delay", "durationMs": 57} in result
-    assert cursor_move_indices[0] < result.index({
-        "type": "anchorWait",
-        "sceneId": "day3_galgame_entry",
-        "maxWaitMs": 1800,
-    })
-    assert result.index({
-        "type": "anchorWait",
-        "sceneId": "day3_galgame_entry",
-        "maxWaitMs": 1800,
-    }) < result.index(drag)
-    assert result.index(drag) < result.index({"type": "delay", "durationMs": 57})
-    assert result.index({"type": "delay", "durationMs": 57}) < result.index(rotate)
-    assert final_move in result
-    assert result.index(rotate) < cursor_move_indices[-1]
-    assert result.index(final_move) < result.index({
-        "type": "anchorWait",
-        "sceneId": "day3_galgame_entry",
-        "maxWaitMs": 1020,
-    })
-    assert result.index(rotate) < len(result) - 1
+    assert result.count("externalizedMove:day2_avatar_tools") == 1
+    assert not any(":click:" in event for event in result)
+    command = "legacy" if legacy_bridge else "drawer"
+    opened = f"{command}:true:avatar-floating-guide-open-tool-fan"
+    assert [event for event in result if event.endswith(":true:avatar-floating-guide-open-tool-fan")] == [opened]
+    assert result.index("externalizedMove:day2_avatar_tools") < result.index(opened)
 
 
 @pytest.mark.frontend
 def test_externalized_chat_drag_without_duration_uses_default_click_drag_motion(
     mock_page: Page,
 ):
-    _bootstrap_page(
+    mock_page.clock.install()
+    _bootstrap_pc_cursor(
         mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__externalChatOverlayUpdates = [];
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: (payload) => {
-                    window.__externalChatOverlayUpdates.push(payload);
-                    return Promise.resolve({ ok: true });
-                },
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-                relayToPet: () => {},
-            };
-            window.localStorage.setItem('yuiGuidePcOverlayRunId', 'test-run');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        class="compact-input-tool-item-galgame"
-                        style="position:fixed; left:600px; top:400px; width:42px; height:42px;"
-                    ></button>
-                </div>
-            `;
+        chat=True,
+        body="""
+            <div id="react-chat-window-root">
+                <button class="compact-input-tool-item-galgame"
+                    style="position:fixed; left:600px; top:400px; width:42px; height:42px;"></button>
+            </div>
         """,
-        script_names=("app/app-interpage",),
     )
+    mock_page.clock.pause_at((mock_page.evaluate("Date.now()") + 1000) / 1000)
+    _deliver_pc_relay(mock_page, {
+        "action": "yui_guide_drag_chat_cursor",
+        "kind": "galgame",
+        "deltaY": 48,
+        "effect": "click",
+        "effectDurationMs": 900,
+    })
 
-    result = mock_page.evaluate(
-        """
-        async () => {
-            window.postMessage({
-                __nekoTutorialOverlayRelay: true,
-                payload: {
-                    action: 'yui_guide_drag_chat_cursor',
-                    kind: 'galgame',
-                    deltaY: 48,
-                    effect: 'click',
-                    effectDurationMs: 900,
-                    timestamp: Date.now(),
-                    tutorialRunId: 'test-run',
-                },
-            }, '*');
-            await new Promise((resolve) => setTimeout(resolve, 80));
-            return window.__externalChatOverlayUpdates
-                .map((update) => update && update.payload && update.payload.cursor)
-                .filter(Boolean);
-        }
-        """
-    )
-
-    assert len(result) >= 2
-    assert result[0]["effect"] == "click"
-    assert result[0]["durationMs"] == 0
-    assert result[-1]["effect"] == "click"
-    assert result[-1]["durationMs"] == 260
-    assert result[-1]["y"] - result[0]["y"] == 48
-    assert result[-1]["effectDurationMs"] == 900
+    # A drag moves once from the button center in screen coordinates. The
+    # click effect outlives the motion, whose completion has its own receipt.
+    [move] = mock_page.evaluate("window.__pc.updates.map(m => m.payload.cursor).filter(Boolean)")
+    assert move == {
+        "visible": True,
+        "x": 100 + 600 + 21,
+        "y": 50 + 400 + 21 + 48,
+        "durationMs": 240,
+        "effect": "click",
+        "effectDurationMs": 900,
+    }
+    anchors = "window.__pc.toPet.filter(m => m.action === 'yui_guide_chat_cursor_anchor')"
+    [started] = mock_page.evaluate(anchors)
+    assert started["settled"] is False
+    assert started["kind"] == "galgame" and started["effect"] == "click"
+    assert (started["x"], started["y"]) == (move["x"], move["y"])
+    mock_page.clock.run_for(239)
+    assert mock_page.evaluate(anchors) == [started]
+    mock_page.clock.run_for(1)
+    [first, settled] = mock_page.evaluate(anchors)
+    assert first == started
+    assert settled["settled"] is True
+    assert settled["timestamp"] - started["timestamp"] == 240
+    for key in ("x", "y", "kind", "effect", "effectDurationMs", "tutorialRunId"):
+        assert settled[key] == started[key]
 
 
 @pytest.mark.frontend
@@ -12765,7 +12094,8 @@ def test_externalized_chat_cursor_commands_claim_and_release_home_cursor_ownersh
             });
             controller.setExternalizedChatCursor('tool-toggle', { durationMs: 1480 });
             controller.dragExternalizedChatCursor('galgame', { durationMs: 420 });
-            controller.arcExternalizedChatCursor('galgame', { durationMs: 420 });
+            const hasArc = typeof controller.arcExternalizedChatCursor === 'function';
+            events.push({ type: 'arc-api', present: hasArc });
             controller.setExternalizedChatCursor('', { preservePcOverlayCursor: true });
             return events;
         }
@@ -12777,8 +12107,7 @@ def test_externalized_chat_cursor_commands_claim_and_release_home_cursor_ownersh
         {"type": "message", "action": "yui_guide_set_chat_cursor"},
         {"type": "ownership", "owned": True, "kind": "galgame", "action": "drag"},
         {"type": "message", "action": "yui_guide_drag_chat_cursor"},
-        {"type": "ownership", "owned": True, "kind": "galgame", "action": "arc"},
-        {"type": "message", "action": "yui_guide_arc_chat_cursor"},
+        {"type": "arc-api", "present": False},
         {"type": "ownership", "owned": False, "kind": "", "action": "set"},
         {"type": "message", "action": "yui_guide_set_chat_cursor"},
     ]
@@ -12813,7 +12142,7 @@ def test_externalized_chat_commands_keep_tutorial_run_id_after_storage_is_cleare
             controller.setExternalizedChatCursor('history', { durationMs: 760 });
             controller.setExternalizedChatCompactHistoryOpen(true, 'day1-history');
             controller.setExternalizedChatCursor('tool-toggle', { durationMs: 1480 });
-            controller.setExternalizedChatCompactToolFanOpen(true, 'day2-tool-fan');
+            controller.setExternalizedChatCompactToolDrawerOpen(true, 'day2-tool-fan');
             return window.__messages;
         }
         """
@@ -12910,376 +12239,116 @@ def test_external_chat_replaces_temporary_chat_run_with_home_tutorial_run(
     }
 
 
+_DRAWER_REQUEST = {
+    "action": "yui_guide_set_compact_tool_fan_open",
+    "open": True,
+    "reason": "avatar-floating-guide-galgame-drag",
+}
+_DRAWER_HOST = """
+() => {
+    window.__hostRequests = [];
+    window.reactChatWindowHost = {
+        setCompactToolFanOpen: (open, reason) => {
+            window.__hostRequests.push({ open, reason });
+        },
+    };
+}
+"""
+
+
 @pytest.mark.frontend
-def test_externalized_compact_tool_wheel_rotate_request_reaches_chat_host(
-    mock_page: Page,
-):
+@pytest.mark.parametrize("action", ["yui_guide_set_compact_tool_drawer_open", "yui_guide_set_compact_tool_fan_open"])
+@pytest.mark.parametrize("legacy_host", [False, True])
+def test_externalized_drawer_command_reaches_exactly_one_host_method(mock_page: Page, action, legacy_host):
+    _bootstrap_pc_cursor(mock_page, chat=True, body='<div id="react-chat-window-root"></div>')
+    mock_page.evaluate(_DRAWER_HOST)
+    if not legacy_host:
+        mock_page.evaluate('''() => {
+            window.reactChatWindowHost.setCompactToolDrawerOpen = (open, reason) => {
+                window.__hostRequests.push({ open, reason });
+            };
+            window.reactChatWindowHost.setCompactToolFanOpen = () => window.__hostRequests.push("legacy");
+        }''')
+    _deliver_pc_relay(mock_page, {**_DRAWER_REQUEST, "action": action})
+    assert mock_page.evaluate("window.__hostRequests") == [
+        {"open": True, "reason": _DRAWER_REQUEST["reason"]},
+    ]
+
+
+@pytest.mark.frontend
+def test_externalized_compact_tool_drawer_explicit_open_and_close(mock_page: Page):
+    _bootstrap_pc_cursor(mock_page, chat=True, body='<div id="react-chat-window-root"></div>')
+    mock_page.evaluate(_DRAWER_HOST)
+    _deliver_pc_relay(mock_page, _DRAWER_REQUEST)
+    _deliver_pc_relay(mock_page, {**_DRAWER_REQUEST, "open": False})
+    assert mock_page.evaluate("window.__hostRequests") == [
+        {"open": True, "reason": _DRAWER_REQUEST["reason"]},
+        {"open": False, "reason": _DRAWER_REQUEST["reason"]},
+    ]
+
+
+@pytest.mark.frontend
+def test_externalized_compact_tool_drawer_broadcast_reaches_chat_host(mock_page: Page):
     _bootstrap_page(
         mock_page,
         setup_js="""
             window.history.pushState({}, '', '/chat');
-            window.__hostRequests = [];
-            window.reactChatWindowHost = {
-                rotateCompactToolWheel: (direction, stepCount, reason) => {
-                    window.__hostRequests.push({ direction, stepCount, reason });
-                },
-            };
-            document.body.innerHTML = `<div id="react-chat-window-root"></div>`;
+            document.body.innerHTML = '<div id="react-chat-window-root"></div>';
         """,
         script_names=("app/app-interpage",),
+        init_js=_DRAWER_HOST,
     )
-
-    result = mock_page.evaluate(
+    mock_page.evaluate(
         """
-        async () => {
-            window.postMessage({
-                __nekoTutorialOverlayRelay: true,
-                payload: {
-                    action: 'yui_guide_rotate_compact_tool_wheel',
-                    direction: 1,
-                    stepCount: 2,
-                    reason: 'avatar-floating-guide-galgame-drag',
-                    timestamp: Date.now(),
-                },
-            }, '*');
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            return window.__hostRequests;
-        }
-        """
-    )
-
-    assert result == [{
-        "direction": 1,
-        "stepCount": 2,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }]
-
-
-@pytest.mark.frontend
-def test_externalized_compact_tool_wheel_rotate_broadcast_reaches_chat_host(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__hostRequests = [];
-            window.reactChatWindowHost = {
-                rotateCompactToolWheel: (direction, stepCount, reason) => {
-                    window.__hostRequests.push({ direction, stepCount, reason });
-                },
-            };
-            document.body.innerHTML = `<div id="react-chat-window-root"></div>`;
-        """,
-        script_names=("app/app-interpage",),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
+        payload => {
             const channel = new BroadcastChannel('neko_page_channel');
-            channel.postMessage({
-                action: 'yui_guide_rotate_compact_tool_wheel',
-                direction: 1,
-                stepCount: 2,
-                reason: 'avatar-floating-guide-galgame-drag',
-                timestamp: Date.now(),
-            });
-            await new Promise((resolve) => setTimeout(resolve, 80));
+            channel.postMessage({ ...payload, timestamp: Date.now() });
             channel.close();
-            return window.__hostRequests;
         }
-        """
+        """,
+        _DRAWER_REQUEST,
     )
-
-    assert result == [{
-        "direction": 1,
-        "stepCount": 2,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }]
+    mock_page.wait_for_function("window.__hostRequests.length > 0", timeout=5000)
+    assert mock_page.evaluate("window.__hostRequests") == [
+        {"open": True, "reason": _DRAWER_REQUEST["reason"]},
+    ]
 
 
 @pytest.mark.frontend
-def test_externalized_compact_tool_wheel_index_request_reaches_chat_host(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__hostRequests = [];
-            window.reactChatWindowHost = {
-                setCompactToolWheelIndex: (index, reason) => {
-                    window.__hostRequests.push({ index, reason });
-                },
+@pytest.mark.parametrize("action", [
+    "yui_guide_rotate_compact_tool_wheel",
+    "yui_guide_set_compact_tool_wheel_index",
+])
+def test_externalized_compact_tool_drawer_ignores_retired_wheel_commands(mock_page: Page, action: str):
+    _bootstrap_pc_cursor(mock_page, chat=True, body='<div id="react-chat-window-root"></div>')
+    mock_page.evaluate(_DRAWER_HOST)
+    mock_page.evaluate("""
+        () => {
+            const host = window.reactChatWindowHost;
+            host.rotateCompactToolWheel = host.setCompactToolWheelIndex = () => {
+                window.__hostRequests.push('retired');
             };
-            document.body.innerHTML = `<div id="react-chat-window-root"></div>`;
-        """,
-        script_names=("app/app-interpage",),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            window.postMessage({
-                __nekoTutorialOverlayRelay: true,
-                payload: {
-                    action: 'yui_guide_set_compact_tool_wheel_index',
-                    index: 0,
-                    reason: 'avatar-floating-guide-day3-entry-reset',
-                    timestamp: Date.now(),
-                },
-            }, '*');
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            return window.__hostRequests;
         }
-        """
-    )
-
-    assert result == [{
-        "index": 0,
-        "reason": "avatar-floating-guide-day3-entry-reset",
-    }]
+    """)
+    _deliver_pc_relay(mock_page, {"action": action, "index": 0, "direction": 1, "stepCount": 1})
+    assert mock_page.evaluate("window.__hostRequests") == []
 
 
 @pytest.mark.frontend
-def test_externalized_compact_tool_wheel_rotate_retries_until_chat_host_ready(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__hostRequests = [];
-            document.body.innerHTML = `<div id="react-chat-window-root"></div>`;
-        """,
-        script_names=("app/app-interpage",),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            window.postMessage({
-                __nekoTutorialOverlayRelay: true,
-                payload: {
-                    action: 'yui_guide_rotate_compact_tool_wheel',
-                    direction: 1,
-                    stepCount: 2,
-                    reason: 'avatar-floating-guide-galgame-drag',
-                    timestamp: Date.now(),
-                },
-            }, '*');
-            await new Promise((resolve) => setTimeout(resolve, 80));
-            window.reactChatWindowHost = {
-                rotateCompactToolWheel: (direction, stepCount, reason) => {
-                    window.__hostRequests.push({ direction, stepCount, reason });
-                },
-            };
-            await new Promise((resolve) => setTimeout(resolve, 900));
-            return window.__hostRequests;
-        }
-        """
-    )
-
-    assert result == [{
-        "direction": 1,
-        "stepCount": 2,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }]
-
-
-@pytest.mark.frontend
-def test_day3_avatar_tools_props_externalized_uses_single_cursor_click_and_opens_menu(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_avatar_tools_props'
-            );
-            const avatarMenuOpened = new Promise((resolve) => {
-                window.__resolveAvatarMenuOpened = resolve;
-            });
-            director.clickCursorAndWait = async (durationMs) => {
-                events.push('click:start:' + String(durationMs || 0));
-                return true;
-            };
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: (kind) => events.push('spotlight:' + String(kind || '')),
-                setExternalizedChatCursor: (kind, options) => {
-                    events.push(
-                        'cursor:'
-                        + String(kind || '')
-                        + ':'
-                        + String(options && options.effect || '')
-                        + ':'
-                        + String(options && options.durationMs || 0)
-                        + ':'
-                        + String(options && options.effectDurationMs || 0)
-                    );
-                    window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-cursor-anchor', {
-                        detail: {
-                            x: 660,
-                            y: 420,
-                            kind,
-                            effect: options && options.effect || '',
-                            source: 'external-chat',
-                            timestamp: Date.now(),
-                        },
-                    }));
-                },
-                setExternalizedChatCompactToolFanOpen: (open, reason) => events.push(
-                    'toolFan:' + String(open) + ':' + String(reason || '')
-                ),
-                setExternalizedChatAvatarToolMenuOpen: (open, reason) => {
-                    events.push('avatarMenu:' + String(open) + ':' + String(reason || ''));
-                    if (open && window.__resolveAvatarMenuOpened) {
-                        window.__resolveAvatarMenuOpened();
-                    }
-                },
-                clickExternalizedChatAvatarToolButton: (reason) => events.push(
-                    'avatarClick:' + String(reason || '')
-                ),
-            };
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.getAvatarFloatingNarrationDurationMs = () => 1000;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.enableInterrupts = () => {};
-
-            const playPromise = director.playAvatarFloatingScene(scene, 3, 2, 8);
-            await avatarMenuOpened;
-            const beforeRelease = events.slice();
-            await playPromise;
-            return {
-                beforeRelease,
-                afterRelease: events,
-            };
-        }
-        """
-    )
-
-    assert "spotlight:tool-toggle" in result["beforeRelease"]
-    assert "cursor:avatar-tools:move:0:0" in result["beforeRelease"]
-    assert "cursor:avatar-tools:click:0:420" not in result["beforeRelease"]
-    assert "click:start:420" in result["beforeRelease"]
-    assert "toolFan:true:avatar-floating-guide-open-avatar-tool-fan" not in result["beforeRelease"]
-    assert "avatarClick:avatar-floating-guide-open-avatar-tool-menu" in result["beforeRelease"]
-    assert "avatarMenu:true:avatar-floating-guide-open-avatar-tool-menu" in result["beforeRelease"]
-    assert result["beforeRelease"].index("click:start:420") < result["beforeRelease"].index(
-        "avatarMenu:true:avatar-floating-guide-open-avatar-tool-menu"
-    )
-    assert result["afterRelease"].count("click:start:420") == 1
-    assert result["afterRelease"].count("cursor:avatar-tools:click:0:420") == 0
-    assert "avatarMenu:false:avatar-floating-guide-close-avatar-tool-menu-after-narration" in result["afterRelease"]
-    assert "avatarClick:avatar-floating-guide-close-avatar-tool-menu-after-narration" in result["afterRelease"]
-
-
-@pytest.mark.frontend
-def test_day3_avatar_tools_props_externalized_waits_for_cursor_move_before_open_click(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_avatar_tools_props'
-            );
-            let releaseCursorAnchor;
-            const cursorAnchorReached = new Promise((resolve) => { releaseCursorAnchor = resolve; });
-            director.waitForExternalizedChatCursorMove = async (sceneId, maxWaitMs) => {
-                events.push('anchorWait:' + String(sceneId || '') + ':' + String(maxWaitMs || 0));
-                return cursorAnchorReached;
-            };
-            director.waitForSceneDelay = (durationMs) => {
-                events.push('delay:' + String(durationMs || 0));
-                return Promise.resolve(true);
-            };
-            director.clickCursorAndWait = async (durationMs) => {
-                events.push('click:start:' + String(durationMs || 0));
-                return true;
-            };
-            director.getAvatarFloatingNarrationDurationMs = () => 1000;
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: (kind) => events.push('spotlight:' + String(kind || '')),
-                setExternalizedChatCursor: (kind, options) => events.push(
-                    'cursor:'
-                    + String(kind || '')
-                    + ':'
-                    + String(options && options.effect || '')
-                    + ':'
-                    + String(options && options.durationMs || 0)
-                    + ':'
-                    + String(options && options.effectDurationMs || 0)
-                ),
-                setExternalizedChatCompactToolFanOpen: (open, reason) => events.push(
-                    'toolFan:' + String(open) + ':' + String(reason || '')
-                ),
-                setExternalizedChatAvatarToolMenuOpen: (open, reason) => events.push(
-                    'avatarMenu:' + String(open) + ':' + String(reason || '')
-                ),
-                clickExternalizedChatAvatarToolButton: (reason) => events.push(
-                    'avatarClick:' + String(reason || '')
-                ),
-            };
-            director.speakGuideLine = async () => null;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.enableInterrupts = () => {};
-
-            const playPromise = director.playAvatarFloatingScene(scene, 3, 2, 8);
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            const beforeAnchorRelease = events.slice();
-            releaseCursorAnchor(true);
-            await playPromise;
-            return {
-                beforeAnchorRelease,
-                afterRelease: events,
-            };
-        }
-        """
-    )
-
-    assert "cursor:avatar-tools:move:0:0" in result["beforeAnchorRelease"]
-    assert "anchorWait:day3_avatar_tools_props:0" in result["beforeAnchorRelease"]
-    assert "cursor:avatar-tools:click:0:420" not in result["beforeAnchorRelease"]
-    assert "click:start:420" not in result["beforeAnchorRelease"]
-    assert "avatarMenu:true:avatar-floating-guide-open-avatar-tool-menu" not in result["beforeAnchorRelease"]
-    assert "delay:760" not in result["afterRelease"]
-    assert "cursor:avatar-tools:click:0:420" not in result["afterRelease"]
-    assert "click:start:420" in result["afterRelease"]
-    assert result["afterRelease"].index("anchorWait:day3_avatar_tools_props:0") < result["afterRelease"].index(
-        "click:start:420"
-    )
-    assert result["afterRelease"].index("click:start:420") < result["afterRelease"].index(
-        "avatarMenu:true:avatar-floating-guide-open-avatar-tool-menu"
-    )
+def test_externalized_compact_tool_drawer_requires_resend_when_host_was_missing(mock_page: Page):
+    _bootstrap_pc_cursor(mock_page, chat=True, body='<div id="react-chat-window-root"></div>')
+    mock_page.clock.install()
+    _deliver_pc_relay(mock_page, _DRAWER_REQUEST)
+    mock_page.clock.run_for(80)
+    mock_page.evaluate(_DRAWER_HOST)
+    # Preparing the compact chat can retry, but stale state must never reopen the drawer.
+    mock_page.clock.run_for(4500)
+    assert mock_page.evaluate("window.__hostRequests") == []
+    _deliver_pc_relay(mock_page, _DRAWER_REQUEST)
+    mock_page.clock.run_for(4500)
+    assert mock_page.evaluate("window.__hostRequests") == [
+        {"open": True, "reason": _DRAWER_REQUEST["reason"]},
+    ]
 
 
 @pytest.mark.frontend
@@ -13347,9 +12416,9 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
             window.reactChatWindowHost = {
                 setCompactToolFanOpen: (open, reason) => {
                     window.__hostRequests.push({ open, reason });
-                    const fan = document.querySelector('.compact-input-tool-fan');
-                    if (fan) {
-                        fan.dataset.compactInputToolFanOpen = open ? 'true' : 'false';
+                    const drawer = document.querySelector('.compact-input-tool-drawer');
+                    if (drawer) {
+                        drawer.dataset.compactInputToolDrawerOpen = open ? 'true' : 'false';
                     }
                 },
             };
@@ -13362,8 +12431,8 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
                         style="position:absolute; left:100px; top:100px; width:40px; height:40px;"
                     ></button>
                     <div
-                        class="compact-input-tool-fan"
-                        data-compact-input-tool-fan-open="false"
+                        class="compact-input-tool-drawer"
+                        data-compact-input-tool-drawer-open="false"
                     ></div>
                 </div>
             `;
@@ -13386,8 +12455,8 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
             await new Promise((resolve) => setTimeout(resolve, 0));
             return {
                 hostRequests: window.__hostRequests,
-                fanOpen: document.querySelector('.compact-input-tool-fan')
-                    .dataset.compactInputToolFanOpen,
+                fanOpen: document.querySelector('.compact-input-tool-drawer')
+                    .dataset.compactInputToolDrawerOpen,
             };
         }
         """
@@ -13935,7 +13004,15 @@ def test_day1_takeover_operation_uses_round_operation_registry(
             const director = window.createYuiGuideDirector({ page: 'home' });
             const events = [];
             director.sceneRunId = 42;
-            director.getAgentSwitchSnapshot = async () => ({ agent: false });
+            const dispatch = director.operationRegistry.run.bind(director.operationRegistry);
+            director.operationRegistry.run = (scene, ...args) => {
+                events.push('dispatch:' + scene.operation);
+                return dispatch(scene, ...args);
+            };
+            director.getAgentSwitchSnapshot = async () => {
+                events.push('snapshot');
+                return { agentMaster: false, keyboardControl: false, userPlugin: false };
+            };
             director.clearExternalizedChatGuideTarget = () => events.push('clear-external-chat');
             director.runTakeoverKeyboardControlSequence = async (step, performance, runId) => {
                 events.push('keyboard:' + String(step && step.anchor || ''));
@@ -13962,8 +13039,11 @@ def test_day1_takeover_operation_uses_round_operation_registry(
     )
 
     assert result["keepGoing"] is True
-    assert result["sceneRunId"] == 43
+    # Entering a scene increments the run id. Dispatch within that scene must preserve it.
+    assert result["sceneRunId"] == 42
     assert result["events"] == [
+        "dispatch:day1-managed-scene:takeover_capture_cursor",
+        "snapshot",
         "keyboard:#live2d-btn-agent",
         "voice:takeover_capture_cursor",
         "run:42",
@@ -14143,7 +13223,12 @@ def test_day1_intro_basic_voice_waits_for_history_cursor_move_before_voice_butto
                     resolve(true);
                 };
             });
-            director.avatarFloatingSceneCursorAnchorPoints.day1_history_handle = { x: 540, y: 380 };
+            director.rememberAvatarFloatingSceneCursorAnchorPoint('day1_history_handle', { x: 540, y: 380 });
+            const showAt = director.cursor.showAt.bind(director.cursor);
+            director.cursor.showAt = (x, y) => {
+                events.push(['history:anchor', x, y]);
+                return showAt(x, y);
+            };
             director.moveCursorToElement = async (element) => {
                 events.push('move-to:' + element.id);
                 return true;
@@ -14170,6 +13255,7 @@ def test_day1_intro_basic_voice_waits_for_history_cursor_move_before_voice_butto
     assert result["beforeRelease"] == []
     assert result["afterRelease"] == [
         "history:move:done",
+        ["history:anchor", 540, 380],
         "move-to:live2d-btn-mic",
     ]
 
@@ -14394,32 +13480,41 @@ def test_exit_externalized_panel_cleanup_clears_cursor(mock_page: Page):
 
 @pytest.mark.frontend
 def test_cross_window_handoff_does_not_hide_pc_overlay_cursor(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
-    )
-
+    _bootstrap_pc_cursor(mock_page)
     result = mock_page.evaluate(
         """
-        () => {
+        async () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            director.overlay.isPcOverlayActive = () => true;
-            director.overlay.hideCursor = () => events.push('hide-cursor');
-            director.cursor.cancel = () => events.push('cancel-cursor');
-            director.cursor.clearPosition = () => events.push('clear-position');
+            const pc = window.__pc;
+            const frames = () => pc.updates.map(update => update.payload)
+                .filter(payload => Object.hasOwn(payload, 'cursor')).map(payload => payload.cursor);
+            director.cursor.showAt(720, 520);
+            const initial = frames();
+            pc.updates.length = 0;
 
-            director.hideHomeCursorForExternalizedChat();
-            return events;
+            // Observe the real overlay bridge, not the local cursor.hide()
+            // call that clears the home renderer while chat owns the cursor.
+            const handled = director.setExternalizedChatGuideTarget('window', { effect: 'wobble' });
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            const during = frames();
+            const clears = pc.clears.length;
+            const sent = pc.toChat.some(m => m.action === 'yui_guide_set_chat_cursor' && m.kind === 'window');
+            const suppressed = director.isHomePcCursorOutputSuppressedForExternalizedChat();
+
+            director.releaseExternalizedChatCursorToHome();
+            director.cursor.showAt(720, 520);
+            pc.updates.length = 0;
+            director.cursor.hide();
+            return { initial, handled, sent, suppressed, during, clears, after: frames() };
         }
         """
     )
-
-    assert result == ["cancel-cursor", "clear-position"]
+    assert result["initial"][-1]["visible"] is True
+    assert result["handled"] and result["sent"] and result["suppressed"]
+    assert result["clears"] == 0
+    assert all(cursor and cursor["visible"] is True for cursor in result["during"])
+    # A real hide must resume reaching the desktop once ownership returns.
+    assert result["after"][-1]["visible"] is False
 
 
 @pytest.mark.frontend
@@ -14857,7 +13952,7 @@ def test_avatar_floating_open_avatar_tool_menu_retries_until_three_tools_visible
 
 
 @pytest.mark.frontend
-def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narration(
+def test_day3_avatar_tools_props_points_at_each_hanging_prop_without_picking_one_up(
     mock_page: Page,
 ):
     _bootstrap_page(
@@ -14868,7 +13963,8 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
                 <div id="react-chat-window-root">
                     <button
                         id="avatar-tool"
-                        class="compact-input-tool-item-avatar composer-emoji-btn"
+                        class="compact-input-tool-item-avatar composer-tool-btn"
+                        data-avatar-tool-id="fist"
                         style="position:absolute; left:318px; top:198px; width:40px; height:40px;"
                     ></button>
                 </div>
@@ -14890,29 +13986,32 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
                 events.push({ type: 'delay', durationMs });
                 return true;
             };
-            director.setCompactToolFanOpen = (open, reason) => {
+            director.setCompactToolDrawerOpen = (open, reason) => {
                 events.push({ type: 'toolFan', open, reason });
                 return true;
             };
             director.setChatAvatarToolMenuOpen = (open, reason) => {
                 events.push({ type: 'avatarMenu', open, reason });
-                const existing = document.getElementById('composer-tool-popover');
-                if (existing) {
-                    existing.remove();
-                }
+                // The chat window hangs up whatever the line talks about, mixed in with the player's own tools.
+                root.querySelectorAll('[data-hung-for-guide]').forEach((node) => node.remove());
                 if (open) {
-                    const popover = document.createElement('div');
-                    popover.id = 'composer-tool-popover';
-                    ['lollipop', 'fist', 'hammer'].forEach((toolId) => {
+                    ['hammer', 'rps', 'lollipop'].forEach((toolId, index) => {
                         const button = document.createElement('button');
-                        button.className = 'composer-icon-button';
+                        button.className = 'compact-input-tool-item-avatar composer-tool-btn';
                         button.dataset.avatarToolId = toolId;
-                        popover.appendChild(button);
+                        button.dataset.hungForGuide = 'true';
+                        button.style.cssText = `position:absolute; left:${370 + index * 50}px; top:198px; width:40px; height:40px;`;
+                        button.addEventListener('click', () => events.push({ type: 'button:click' }));
+                        root.appendChild(button);
                     });
-                    root.appendChild(popover);
                 }
                 return true;
             };
+            director.moveCursorToElement = async (element) => {
+                events.push({ type: 'cursor', tool: element.dataset.avatarToolId });
+                return true;
+            };
+            director.cursor.wobble = () => {};
             director.keepAvatarToolButtonHighlightedAfterMenuOpen = (target) => {
                 events.push({ type: 'keepHighlight', id: target && target.id });
                 return true;
@@ -14927,7 +14026,7 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
             return {
                 opened,
                 events,
-                toolCount: document.querySelectorAll('#composer-tool-popover .composer-icon-button[data-avatar-tool-id]').length,
+                leftover: root.querySelectorAll('[data-hung-for-guide]').length,
             };
         }
         """
@@ -14935,7 +14034,14 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
 
     assert result["opened"] is True
     assert {"type": "toolFan", "open": True, "reason": "avatar-floating-guide-open-avatar-tool-fan"} not in result["events"]
-    assert {"type": "button:click"} in result["events"]
+    # A hanging prop is picked up by a click: the guide only points, it never clicks for the player.
+    assert {"type": "button:click"} not in result["events"]
+    # Pointed at by name, in the order the line mentions them, whatever the player's own order is.
+    assert [event["tool"] for event in result["events"] if event.get("type") == "cursor"] == [
+        "fist",
+        "lollipop",
+        "hammer",
+    ]
     assert {
         "type": "avatarMenu",
         "open": True,
@@ -14947,19 +14053,19 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
         for event in result["events"]
         if event.get("type") == "delay"
     ]
-    assert any(700 <= duration_ms <= 750 for duration_ms in narration_delays)
+    # No narration promise here: the tour has already used up the fallback wait.
+    assert narration_delays and narration_delays[-1] <= 360
     assert {
         "type": "avatarMenu",
         "open": False,
         "reason": "avatar-floating-guide-close-avatar-tool-menu-after-narration",
     } in result["events"]
-    assert result["events"].count({"type": "button:click"}) == 2
     assert result["events"][-1] == {
         "type": "avatarMenu",
         "open": False,
         "reason": "avatar-floating-guide-close-avatar-tool-menu-after-narration",
     }
-    assert result["toolCount"] == 0
+    assert result["leftover"] == 0
 
 
 @pytest.mark.frontend

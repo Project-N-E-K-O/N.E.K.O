@@ -131,6 +131,7 @@ from .models import (
     Entry,
     DESCRIPTION_AUTHORS,
     Project,
+    ProjectPRDelivery,
     Review,
     _Document,
     _Rested,

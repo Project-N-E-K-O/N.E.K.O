@@ -42,6 +42,7 @@ from main_logic.proactive_chat.music_recommendation import (
     _record_music_played_through,
 )
 from main_logic.proactive_chat.music_refusal import record_music_card_choice
+from utils.takeover_lease import get_takeover_lease_registry
 from utils.theater_activity import is_theater_active
 from main_routers.recommendation_router import capture_owner, attach_music_recommendation, attach_proactive_recommendations
 
@@ -130,14 +131,44 @@ async def _push_mini_game_invite_options(mgr: Any, payload: dict) -> None:
     await websocket.send_json(payload)
 
 
-def _external_route_active_for(lanlan_name: str) -> bool:
+def _is_unpatched_helper(fn: Any, expected_module: str, expected_qualname: str) -> bool:
+    """Return True when ``fn`` is still the unpatched legacy helper from ``expected_module``."""
+    return (
+        callable(fn)
+        and getattr(fn, "__module__", "") == expected_module
+        and getattr(fn, "__qualname__", "") == expected_qualname
+        and not hasattr(fn, "__wrapped__")
+    )
+
+
+def _is_theater_blocking(character_name: str) -> bool:
+    """Query theater activity via TakeoverLeaseRegistry while honoring module-level patches."""
+    if _is_unpatched_helper(is_theater_active, "utils.theater_activity", "is_theater_active"):
+        return get_takeover_lease_registry().is_theater_active(character_name)
+    return bool(is_theater_active(character_name))
+
+
+def _external_route_active_for(character_name: str) -> bool:
     """Proactive chat stays out while any external route owns the character."""
     # Imported lazily to avoid router cycles; importing game_router is what
     # registers the ``game`` kind in the external-route registry.
     from main_routers import game_router  # noqa: F401
     from utils.external_route_registry import is_external_route_active
 
-    return bool(is_external_route_active(lanlan_name))
+    if not _is_unpatched_helper(
+        is_external_route_active,
+        "utils.external_route_registry",
+        "is_external_route_active",
+    ):
+        return bool(is_external_route_active(character_name))
+    return bool(
+        get_takeover_lease_registry().has_blocking_activity(
+            character_name,
+            include_theater=False,
+            include_icebreaker=False,
+        )
+        or is_external_route_active(character_name)
+    )
 
 
 def _adapt_result(result) -> JSONResponse:
@@ -184,7 +215,7 @@ async def proactive_chat(request: Request):
             character_data_2,
             character_data_3,
             character_data_4,
-            lanlan_prompt_map,
+            character_prompt_map,
             character_data_6,
             character_data_7,
             character_data_8,
@@ -195,14 +226,14 @@ async def proactive_chat(request: Request):
             character_data_2,
             character_data_3,
             character_data_4,
-            lanlan_prompt_map,
+            character_prompt_map,
             character_data_6,
             character_data_7,
             character_data_8,
         )
         payload = await request.json()
         command = ProactiveChatCommand.from_payload(payload)
-        lanlan_name = command.lanlan_name or her_name_current
+        character_name = command.lanlan_name or her_name_current
         inactive_reason = _local_system_inactive_reason(
             request,
             # Only a voice-mode request can claim a running voice call; a text
@@ -217,7 +248,7 @@ async def proactive_chat(request: Request):
             # Display off, session locked, asleep, or just back from one of
             # those: nobody is there to hear it. The frontend treats this
             # like a busy server and does not count it as an attempt.
-            logger.info("[%s] 主动搭话本轮未发起：系统处于非活动状态 (%s)", lanlan_name, inactive_reason)
+            logger.info("[%s] 主动搭话本轮未发起：系统处于非活动状态 (%s)", character_name, inactive_reason)
             return JSONResponse(
                 _proactive_pass_body(
                     PROACTIVE_REASON_PASS_SYSTEM_INACTIVE,
@@ -225,10 +256,10 @@ async def proactive_chat(request: Request):
                     system_inactive_reason=inactive_reason,
                 )
             )
-        if is_theater_active(lanlan_name):
+        if _is_theater_blocking(character_name):
             # Server-side backstop for the frontend theater suppression: a
             # performance owns the character, so ordinary proactive chat passes.
-            logger.info("[%s] 主动搭话本轮未发起：小剧场演绎中", lanlan_name)
+            logger.info("[%s] 主动搭话本轮未发起：小剧场演绎中", character_name)
             return JSONResponse(
                 _proactive_pass_body(
                     PROACTIVE_REASON_PASS_ROUTE_ACTIVE,
@@ -254,14 +285,14 @@ async def proactive_chat(request: Request):
         )
         try:
             if recommendation_owner is not None:
-                await attach_music_recommendation(result.body, recommendation_owner, lanlan_name)
+                await attach_music_recommendation(result.body, recommendation_owner, character_name)
         except Exception as exc:
             # Delivery already committed. Evidence failure must not replay the
             # dialogue or silently restore autoplay on the client.
             logger.warning("Music recommendation registration failed: %s", type(exc).__name__)
         try:
             if recommendation_owner is not None:
-                await attach_proactive_recommendations(result.body, recommendation_owner, lanlan_name)
+                await attach_proactive_recommendations(result.body, recommendation_owner, character_name)
         except Exception as exc:
             logger.warning("Proactive recommendation registration failed: %s", type(exc).__name__)
         return _adapt_result(result)
@@ -309,11 +340,11 @@ async def _read_music_feedback(request: Request) -> tuple[dict, str]:
         ) = await config_manager.aget_character_data()
     except Exception:
         her_name_default = ""
-    lanlan_name = str(data.get("lanlan_name") or her_name_default or "").strip()
-    return data, lanlan_name
+    character_name = str(data.get("lanlan_name") or her_name_default or "").strip()
+    return data, character_name
 
 
-def _missing_lanlan_name() -> JSONResponse:
+def _missing_character_name() -> JSONResponse:
     return JSONResponse(
         {"success": False, "error": "lanlan_name missing"},
         status_code=400,
@@ -327,12 +358,12 @@ async def proactive_music_played_through(request: Request):
     if validation_error is not None:
         return validation_error
 
-    _, lanlan_name = await _read_music_feedback(request)
-    if not lanlan_name:
-        return _missing_lanlan_name()
-    cleared = _record_music_played_through(lanlan_name)
+    _, character_name = await _read_music_feedback(request)
+    if not character_name:
+        return _missing_character_name()
+    cleared = _record_music_played_through(character_name)
     return JSONResponse(
-        {"success": True, "cleared": cleared, "lanlan_name": lanlan_name}
+        {"success": True, "cleared": cleared, "lanlan_name": character_name}
     )
 
 
@@ -348,9 +379,9 @@ async def proactive_music_card_decision(request: Request):
     if validation_error is not None:
         return validation_error
 
-    data, lanlan_name = await _read_music_feedback(request)
-    if not lanlan_name:
-        return _missing_lanlan_name()
+    data, character_name = await _read_music_feedback(request)
+    if not character_name:
+        return _missing_character_name()
     decision = data.get("decision")
     card_id = data.get("recommendation_id")
     if decision not in ("skipped", "accepted"):
@@ -363,7 +394,7 @@ async def proactive_music_card_decision(request: Request):
             {"success": False, "error": "recommendation_id missing"},
             status_code=400,
         )
-    cooldown = record_music_card_choice(lanlan_name, card_id, decision)
+    cooldown = record_music_card_choice(character_name, card_id, decision)
     return JSONResponse(
-        {"success": True, "cooldown": cooldown, "lanlan_name": lanlan_name}
+        {"success": True, "cooldown": cooldown, "lanlan_name": character_name}
     )

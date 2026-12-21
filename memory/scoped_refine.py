@@ -111,7 +111,7 @@ except ImportError:
 from memory._embeddings.ranking import cosine_clusters, run_clusters_off_loop
 from memory._reflection.schema import normalize_reflection, refine_reflection_id
 from memory.introspection import is_permanently_suppressed
-from memory.refine import parse_refine_json
+from memory.refine import parse_refine_json, refine_timestamp_key
 from memory.scopes import MemorySubject, entry_matches_subject, subject_from_entry
 from memory.temporal import explicit_event_window, to_naive_local
 from utils.language_utils import language_context
@@ -573,8 +573,7 @@ class ScopedLiteRefineEngine:
 
     @staticmethod
     def _cluster_starvation_key(cluster: list[dict]) -> str:
-        timestamps = [(e.get('last_refine_at') or '') for e in cluster]
-        return min(timestamps) if timestamps else ''
+        return min((refine_timestamp_key(e) for e in cluster), default='')
 
     # ── LLM call + parse + delegate ─────────────────────────────────
 
@@ -621,6 +620,7 @@ class ScopedLiteRefineEngine:
             max_retries=0,
             max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,
             provider_type=api_config.get('provider_type'),
+            api_protocol=api_config.get('api_protocol'),
         )
         try:
             resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # cluster bounded by SCOPED_REFINE_CLUSTER_SIZE_MAX short entries
@@ -880,7 +880,12 @@ async def apply_scoped_persona_merge(
             max_rein = 0.0
             max_disp = 0.0
             max_user_count = 0
-            max_sub_zero_days = 0
+            # The archive countdown follows the liveliest source, and its
+            # debounce date comes with the count (as merged_evidence_state).
+            min_sub_zero_days = min(
+                (int(src.get('sub_zero_days', 0) or 0) for src in semantic_sources),
+                default=0,
+            )
             latest_rein_signal_at: str | None = None
             latest_disp_signal_at: str | None = None
             latest_sub_zero_increment: str | None = None
@@ -923,9 +928,6 @@ async def apply_scoped_persona_merge(
                     max_user_count,
                     int(src.get('user_fact_reinforce_count', 0) or 0),
                 )
-                max_sub_zero_days = max(
-                    max_sub_zero_days, int(src.get('sub_zero_days', 0) or 0),
-                )
                 for key in (
                     'rein_last_signal_at',
                     'disp_last_signal_at',
@@ -940,7 +942,7 @@ async def apply_scoped_persona_merge(
                     elif key == 'disp_last_signal_at':
                         if latest_disp_signal_at is None or v > latest_disp_signal_at:
                             latest_disp_signal_at = v
-                    else:
+                    elif int(src.get('sub_zero_days', 0) or 0) == min_sub_zero_days:
                         if (
                             latest_sub_zero_increment is None
                             or v > latest_sub_zero_increment
@@ -953,7 +955,7 @@ async def apply_scoped_persona_merge(
             merged['reinforcement'] = max_rein
             merged['disputation'] = max_disp
             merged['user_fact_reinforce_count'] = max_user_count
-            merged['sub_zero_days'] = max_sub_zero_days
+            merged['sub_zero_days'] = min_sub_zero_days
             merged['rein_last_signal_at'] = latest_rein_signal_at
             merged['disp_last_signal_at'] = latest_disp_signal_at
             merged['sub_zero_last_increment_date'] = latest_sub_zero_increment

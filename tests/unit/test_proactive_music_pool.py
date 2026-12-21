@@ -172,7 +172,7 @@ async def test_refill_timeout_releases_lock_and_allows_retry(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_unplayable_cached_candidate_is_removed_without_refetching(monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from utils import music_audio as audio
     real_client = httpx.AsyncClient
     requests = []
@@ -196,7 +196,7 @@ async def test_unplayable_cached_candidate_is_removed_without_refetching(monkeyp
 
 @pytest.mark.asyncio
 async def test_account_change_during_audio_probe_does_not_publish(monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from utils import music_audio as audio
     real_client=httpx.AsyncClient
     current=['one']
@@ -212,20 +212,20 @@ async def test_account_change_during_audio_probe_does_not_publish(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_strict_proactive_request_filters_failed_audio(monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from utils import music_audio as audio
     from main_logic.proactive_chat import music_recommendation as recommendation
     real_client=httpx.AsyncClient
     monkeypatch.setattr(audio,'_availability',audio.OrderedDict())
     monkeypatch.setattr(audio.httpx,'AsyncClient',lambda **kwargs:real_client(transport=httpx.MockTransport(lambda req:httpx.Response(403)),**kwargs))
     monkeypatch.setattr(recommendation,'fetch_music_content',AsyncMock(return_value={'success':True,'data':[{'name':'Chill','url':'https://freemusicarchive.org/strict.mp3'}]}))
-    assert await recommendation._fetch_music_with_fallback('song:Chill',lanlan_name='cat') is None
+    assert await recommendation._fetch_music_with_fallback('song:Chill',character_name='cat') is None
     assert not music_requests._recent_music_queries
 
 
 @pytest.mark.asyncio
 async def test_bad_first_batch_uses_other_cached_tracks_without_another_search(monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from utils import music_audio as audio
     real_client=httpx.AsyncClient
     monkeypatch.setattr(audio,'_availability',audio.OrderedDict())
@@ -299,7 +299,7 @@ async def test_pool_backed_music_recommendation_rolls_source_decay_once(monkeypa
         lang='zh',
         source_hash=state._source_hash,
         should_skip_source=tracking_skip,
-        lanlan_name='cat',
+        character_name='cat',
     )
     assert selection.topic_key != ''
     assert len(skip_calls) == calls_from_pool
@@ -320,6 +320,6 @@ async def test_pool_backed_music_recommendation_rolls_source_decay_once(monkeypa
         lang='zh',
         source_hash=state._source_hash,
         should_skip_source=tracking_skip,
-        lanlan_name='cat',
+        character_name='cat',
     )
     assert len(skip_calls) > calls_from_pool

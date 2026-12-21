@@ -34,11 +34,11 @@ const { t } = useI18n()
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
-.panel h2 { margin: 0 0 12px; font-size: 16px; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
+.panel h2 { margin: 0 0 12px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); }
 .rows { width: 100%; border-collapse: collapse; margin-top: 8px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--el-border-color-lighter); }
-.rows th { border-top: 0; font-weight: 500; font-size: 13px; color: var(--el-text-color-secondary); }
+.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); }
+.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
 .block { margin-bottom: 12px; }
 </style>

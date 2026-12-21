@@ -108,3 +108,48 @@ async def test_hot_update_plugin_config_normalizes_mode_and_profile(monkeypatch:
     assert payload == {"success": True}
     assert captured["mode"] == "temporary"
     assert captured["profile"] == "dev"
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_hot_update_plugin_config_accepts_sync_mode_with_empty_updates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = ConfigCommandService()
+    captured: dict[str, object] = {}
+
+    async def _fake_hot_update_plugin_config(
+        *,
+        plugin_id: str,
+        updates: dict[str, object] | None,
+        mode: str,
+        profile: str | None,
+    ) -> dict[str, object]:
+        captured.update({"plugin_id": plugin_id, "updates": updates, "mode": mode, "profile": profile})
+        return {"success": True, "mode": mode}
+
+    monkeypatch.setattr(
+        "plugin.server.application.config.command_service.application_hot_update_plugin_config",
+        _fake_hot_update_plugin_config,
+    )
+
+    payload = await service.hot_update_plugin_config(
+        plugin_id="demo",
+        updates=None,
+        mode="  SYNC ",
+        profile=None,
+    )
+
+    assert payload == {"success": True, "mode": "sync"}
+    assert captured["mode"] == "sync"
+    assert captured["updates"] == {}
+
+    with pytest.raises(ServerDomainError) as exc_info:
+        await service.hot_update_plugin_config(
+            plugin_id="demo",
+            updates={},
+            mode="invalid_mode",
+            profile=None,
+        )
+    assert exc_info.value.code == "INVALID_ARGUMENT"
+    assert exc_info.value.status_code == 400

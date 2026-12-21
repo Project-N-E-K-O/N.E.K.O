@@ -34,9 +34,7 @@ GATED = {
 }
 
 # 有意不挂的 ASGI 应用：文件 → 理由
-EXEMPT = {
-    "app/monitor.py": "Monitor 自带 token / 会话认证（#3235），且 Docker 入口不启动它",
-}
+EXEMPT: dict[str, str] = {}
 
 SCAN_ROOTS = ("app", "plugin")
 

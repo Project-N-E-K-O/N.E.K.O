@@ -1,6 +1,12 @@
 <template>
-  <section class="authoring-details-panel" data-testid="python-package-explorer">
-    <h3>{{ t('pythonPackages.installed') }} ({{ packages.length }})</h3>
+  <section class="authoring-details-panel package-explorer-card nk-card" data-testid="python-package-explorer">
+    <header class="package-explorer-card__header">
+      <h3>
+        <span class="nk-capbox">{{ t('pythonPackages.installed') }}</span>
+        <span class="package-explorer-card__count">({{ packages.length }})</span>
+      </h3>
+    </header>
+
     <div v-if="graph.nodes.length" class="package-explorer">
       <aside class="package-explorer-tree" :aria-label="t('pythonPackages.dependencyTree')">
         <el-input
@@ -44,19 +50,19 @@
                 t('pythonPackages.incompatible')
               }}</span>
               <span v-else class="package-tree-version">{{ nodes.get(data.id)?.version }}</span>
-              <el-tag
+              <span
                 v-if="(nodes.get(data.id)?.required_by.length ?? 0) > 1"
-                size="small"
-                type="info"
-                >{{ t('pythonPackages.sharedDependency') }}</el-tag
+                class="package-tree-shared"
+                >{{ t('pythonPackages.sharedDependency') }}</span
               >
             </span>
           </template>
         </el-tree>
-        <p v-if="searchResults?.truncated" class="authoring-small authoring-muted">
+        <p v-if="searchResults?.truncated" class="authoring-small authoring-muted package-tree-limit">
           {{ t('pythonPackages.searchLimited') }}
         </p>
       </aside>
+
       <article
         class="package-explorer-details"
         aria-live="polite"
@@ -65,67 +71,105 @@
         <template v-if="selected">
           <header class="package-info-heading">
             <h4>{{ selected.name }}</h4>
-            <el-tag :type="selected.version ? 'info' : 'warning'">{{
-              selected.version || t('pythonPackages.missing')
-            }}</el-tag>
+            <span
+              class="package-info-version"
+              :class="{ 'package-info-version--missing': !selected.version }"
+            >
+              <span
+                v-if="!selected.version"
+                class="package-info-dot package-info-dot--warn"
+                aria-hidden="true"
+              />
+              <span>{{ selected.version || t('pythonPackages.missing') }}</span>
+            </span>
           </header>
+
           <p v-if="installedPackage?.summary" class="package-info-summary">
             {{ installedPackage.summary }}
           </p>
-          <el-descriptions :column="1" border>
-            <el-descriptions-item :label="t('pythonPackages.packageKind')">{{
-              t(selected.direct ? 'pythonPackages.direct' : 'pythonPackages.other')
-            }}</el-descriptions-item>
-            <el-descriptions-item
-              v-if="selected.declarations.length"
-              :label="t('pythonPackages.versionConstraint')"
-              ><code v-for="declaration in selected.declarations" :key="declaration">{{
-                declaration
-              }}</code></el-descriptions-item
-            >
-            <el-descriptions-item
-              v-if="installedPackage?.requires_python"
-              :label="t('pythonPackages.requiresPython')"
-              ><code>{{ installedPackage.requires_python }}</code></el-descriptions-item
-            >
-          </el-descriptions>
-          <h5>{{ t('pythonPackages.requiredBy') }}</h5>
-          <div class="package-info-tags">
-            <el-tag v-if="selected.direct" size="small">{{
-              t('pythonPackages.projectUses')
-            }}</el-tag>
-            <el-tag v-for="id in selected.required_by" :key="id" size="small" type="info">{{
-              nodes.get(id)?.name || id
-            }}</el-tag>
-            <span v-if="!selected.direct && !selected.required_by.length" class="authoring-muted">{{
-              t('pythonPackages.noKnownParent')
-            }}</span>
+
+          <dl class="package-info-kv">
+            <div class="package-info-kv__row">
+              <dt>{{ t('pythonPackages.packageKind') }}</dt>
+              <dd>{{ t(selected.direct ? 'pythonPackages.direct' : 'pythonPackages.other') }}</dd>
+            </div>
+            <div v-if="selected.declarations.length" class="package-info-kv__row">
+              <dt>{{ t('pythonPackages.versionConstraint') }}</dt>
+              <dd class="package-info-kv__codes">
+                <code v-for="declaration in selected.declarations" :key="declaration">{{
+                  declaration
+                }}</code>
+              </dd>
+            </div>
+            <div v-if="installedPackage?.requires_python" class="package-info-kv__row">
+              <dt>{{ t('pythonPackages.requiresPython') }}</dt>
+              <dd><code>{{ installedPackage.requires_python }}</code></dd>
+            </div>
+          </dl>
+
+          <div class="package-info-section">
+            <h5>{{ t('pythonPackages.requiredBy') }}</h5>
+            <div class="package-info-parents">
+              <template v-if="selected.direct || selected.required_by.length">
+                <span v-if="selected.direct" class="package-info-parent package-info-parent--direct">{{
+                  t('pythonPackages.projectUses')
+                }}</span>
+                <template v-for="(id, idx) in selected.required_by" :key="id">
+                  <span
+                    v-if="selected.direct || idx > 0"
+                    class="package-info-sep"
+                    aria-hidden="true"
+                    >·</span
+                  >
+                  <code class="package-info-parent">{{ nodes.get(id)?.name || id }}</code>
+                </template>
+              </template>
+              <span v-else class="authoring-muted authoring-small">{{
+                t('pythonPackages.noKnownParent')
+              }}</span>
+            </div>
           </div>
-          <h5>{{ t('pythonPackages.packageNeeds') }} ({{ selected.dependencies.length }})</h5>
-          <ul v-if="selected.dependencies.length" class="package-info-dependencies">
-            <li v-for="edge in selected.dependencies" :key="edge.id">
-              <div>
-                <strong>{{ nodes.get(edge.id)?.name || edge.id }}</strong>
-                <span class="authoring-muted">{{ nodes.get(edge.id)?.version }}</span>
-                <el-tag v-if="edge.status !== 'satisfied'" size="small" type="warning">{{
-                  t(
-                    edge.status === 'missing'
-                      ? 'pythonPackages.missing'
-                      : 'pythonPackages.incompatible'
-                  )
-                }}</el-tag>
-              </div>
-              <code v-for="requirement in edge.requirements" :key="requirement">{{
-                requirement
-              }}</code>
-            </li>
-          </ul>
-          <p v-else class="authoring-muted">{{ t('pythonPackages.noDependencies') }}</p>
+
+          <div class="package-info-section">
+            <h5>
+              <span>{{ t('pythonPackages.packageNeeds') }}</span>
+              <span class="package-info-count">({{ selected.dependencies.length }})</span>
+            </h5>
+            <ul v-if="selected.dependencies.length" class="package-info-dependencies">
+              <li v-for="edge in selected.dependencies" :key="edge.id">
+                <div class="package-info-dep-head">
+                  <span class="package-info-dep-name">{{
+                    nodes.get(edge.id)?.name || edge.id
+                  }}</span>
+                  <span v-if="nodes.get(edge.id)?.version" class="package-info-dep-ver">{{
+                    nodes.get(edge.id)?.version
+                  }}</span>
+                  <span v-if="edge.status !== 'satisfied'" class="package-info-dep-warn">
+                    <span class="package-info-dot package-info-dot--warn" aria-hidden="true" />
+                    <span>{{
+                      t(
+                        edge.status === 'missing'
+                          ? 'pythonPackages.missing'
+                          : 'pythonPackages.incompatible'
+                      )
+                    }}</span>
+                  </span>
+                </div>
+                <code v-for="requirement in edge.requirements" :key="requirement">{{
+                  requirement
+                }}</code>
+              </li>
+            </ul>
+            <p v-else class="authoring-muted authoring-small">{{
+              t('pythonPackages.noDependencies')
+            }}</p>
+          </div>
         </template>
-        <p v-else class="authoring-muted">{{ t('pythonPackages.selectPackage') }}</p>
+        <p v-else class="authoring-muted authoring-small">{{ t('pythonPackages.selectPackage') }}</p>
       </article>
     </div>
-    <p v-else class="authoring-muted">{{ t('pythonPackages.empty') }}</p>
+
+    <p v-else class="package-explorer-empty">{{ t('pythonPackages.empty') }}</p>
   </section>
 </template>
 
@@ -284,116 +328,360 @@ watch(search, () => {
 </script>
 
 <style scoped>
+.package-explorer-card {
+  display: flex;
+  flex-direction: column;
+  padding: var(--nk-s-5);
+  min-width: 0;
+}
+
+.package-explorer-card__header {
+  padding-bottom: var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.package-explorer-card__header h3 {
+  margin: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
+}
+
+.package-explorer-card__count {
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+}
+
+.package-explorer-empty {
+  margin: var(--nk-s-3) 0 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+/* ── Flush two-pane split directly below divider (no nested rounded frame) ── */
 .package-explorer {
   display: grid;
-  grid-template-columns: minmax(240px, 36%) minmax(0, 1fr);
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 12px;
-  overflow: hidden;
+  grid-template-columns: minmax(220px, 38%) minmax(0, 1fr);
+  min-width: 0;
 }
+
 .package-explorer-tree {
   min-width: 0;
-  padding: 14px;
-  border-right: 1px solid var(--el-border-color-lighter);
+  padding: var(--nk-s-4) var(--nk-s-4) 0 0;
+  border-right: 1px solid var(--nk-line);
 }
+
 .package-explorer-tree :deep(.el-tree) {
-  margin-top: 12px;
-  max-height: 430px;
+  margin-top: var(--nk-s-3);
+  max-height: 420px;
   overflow: auto;
   background: transparent;
+  color: var(--nk-ink);
+  --el-tree-node-hover-bg-color: var(--nk-primary-soft);
+  --el-tree-text-color: var(--nk-ink);
+  --el-tree-expand-icon-color: var(--nk-ink-3);
 }
+
 .package-explorer-tree :deep(.el-tree-node__content) {
-  height: 36px;
-  border-radius: 6px;
+  height: 34px;
+  border-radius: var(--nk-r-row);
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
 }
+
+.package-explorer-tree :deep(.el-tree--highlight-current .el-tree-node.is-current > .el-tree-node__content) {
+  background: var(--nk-primary-soft);
+}
+
 .package-tree-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  gap: 6px;
   min-width: 0;
   width: 100%;
-  padding-right: 8px;
-  font-size: 13px;
+  padding-right: var(--nk-s-2);
+  font-size: var(--nk-fs-sm);
 }
+
 .package-tree-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  letter-spacing: 0;
+  color: var(--nk-ink);
 }
+
 .package-tree-row--selected .package-tree-name {
-  color: var(--el-color-primary);
-  font-weight: 600;
+  color: var(--nk-primary-ink);
+  font-weight: 500;
 }
+
 .package-tree-version,
 .package-tree-note {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   white-space: nowrap;
 }
+
 .package-tree-warning {
-  color: var(--el-color-warning-dark-2);
-  font-size: 12px;
+  color: var(--nk-warn);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
   white-space: nowrap;
 }
+
+.package-tree-shared {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-3);
+  white-space: nowrap;
+}
+
+.package-tree-limit {
+  margin: var(--nk-s-2) 0 0;
+}
+
+/* ── Right detail pane ── */
 .package-explorer-details {
-  padding: 18px;
+  padding: var(--nk-s-4) 0 0 var(--nk-s-5);
   min-width: 0;
 }
+
 .package-info-heading {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: var(--nk-s-2) var(--nk-s-3);
 }
+
 .package-info-heading h4 {
   margin: 0;
-  font-size: 19px;
-}
-.package-info-summary {
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-lg);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--nk-ink);
   overflow-wrap: anywhere;
 }
-.package-explorer-details h5 {
-  margin: 20px 0 10px;
-  font-size: 14px;
+
+.package-info-version {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
 }
-.package-info-tags {
+
+.package-info-version--missing {
+  font-family: var(--nk-font);
+  font-weight: 500;
+  color: var(--nk-warn);
+}
+
+.package-info-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.package-info-dot--warn {
+  background: var(--nk-dot-warn);
+}
+
+.package-info-summary {
+  margin: var(--nk-s-2) 0 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  overflow-wrap: anywhere;
+}
+
+/* ── Hairline .nk-kv metadata table ── */
+.package-info-kv {
+  margin: var(--nk-s-3) 0 0;
+  padding: 0;
+  border-top: 1px solid var(--nk-line);
+}
+
+.package-info-kv__row {
+  display: grid;
+  grid-template-columns: minmax(90px, 130px) minmax(0, 1fr);
+  gap: var(--nk-s-1) var(--nk-s-3);
+  align-items: baseline;
+  padding: var(--nk-s-2) 0;
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.package-info-kv__row dt {
+  font: var(--nk-type-note);
+  font-weight: 500;
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+.package-info-kv__row dd {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.package-info-kv__codes {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--nk-s-1) var(--nk-s-2);
 }
+
+.package-info-section {
+  margin-top: var(--nk-s-4);
+}
+
+.package-info-section h5 {
+  margin: 0 0 var(--nk-s-2);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
+  color: var(--nk-ink-2);
+}
+
+.package-info-count {
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-ink-3);
+}
+
+.package-info-parents {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  font-size: var(--nk-fs-sm);
+}
+
+.package-info-parent {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink);
+}
+
+.package-info-parent--direct {
+  font-family: var(--nk-font);
+  font-weight: 500;
+  color: var(--nk-primary-ink);
+}
+
+.package-info-sep {
+  color: var(--nk-ink-3);
+  user-select: none;
+}
+
 .package-info-dependencies {
   padding: 0;
   margin: 0;
   list-style: none;
+  border-top: 1px solid var(--nk-line);
 }
+
 .package-info-dependencies li {
-  padding: 10px 0;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding: var(--nk-s-2) 0;
+  border-bottom: 1px solid var(--nk-line);
 }
-.package-info-dependencies li > div {
+
+.package-info-dep-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  gap: var(--nk-s-2);
 }
+
+.package-info-dep-name {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--nk-ink);
+}
+
+.package-info-dep-ver {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+}
+
+.package-info-dep-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: var(--nk-type-note);
+  font-weight: 500;
+  color: var(--nk-warn);
+}
+
 .package-info-dependencies code {
   display: block;
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  margin-top: var(--nk-s-1);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
   overflow-wrap: anywhere;
 }
-@media (max-width: 700px) {
+
+@media (max-width: 720px) {
+  .package-explorer-card {
+    padding: var(--nk-s-4);
+  }
+
   .package-explorer {
     grid-template-columns: minmax(0, 1fr);
   }
+
   .package-explorer-tree {
+    padding: var(--nk-s-3) 0 var(--nk-s-4);
     border-right: 0;
-    border-bottom: 1px solid var(--el-border-color-lighter);
+    border-bottom: 1px solid var(--nk-line);
   }
+
   .package-explorer-tree :deep(.el-tree) {
     max-height: 260px;
+  }
+
+  .package-explorer-details {
+    padding: var(--nk-s-4) 0 0;
+  }
+
+  .package-info-kv__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .package-explorer-tree :deep(.el-tree-node__content) {
+    transition: none;
   }
 }
 </style>

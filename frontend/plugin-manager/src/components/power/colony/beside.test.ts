@@ -6,7 +6,7 @@
  * and what the user set about it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, markRaw, nextTick, reactive } from 'vue'
+import { createApp, h, markRaw, nextTick, provide, reactive, ref } from 'vue'
 import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
@@ -15,14 +15,19 @@ import type { Board, BoardAsk, BoardCard, CommissionRow } from '@/api/console'
 import AskBox from '../AskBox.vue'
 import { askFacts, askLines, askSummary, besideHint, choiceLabel, isBeside } from '../ask'
 import FamiliarBoard from '../home/FamiliarBoard.vue'
+import { elSelect } from '@/components/console/elSelectTesting'
 import LandingCard from '../LandingCard.vue'
+import { CONSOLE_HEAD } from '@/components/layout/consoleNav'
+import { resetColonyMemory } from './ColonyCanvas.vue'
 import FamiliarColony from './FamiliarColony.vue'
-import { inTerritory } from './layout'
+import type { ColonyEngine } from './canvas/engine'
+import { resetColonyPlaces } from './canvas/places'
 import { BESIDE_POLL_MS, besideAsksOf, besideMayBeAsked, mayBeAsked } from './useBesideAsks'
 
 const api = vi.hoisted(() => ({
   getBoard: vi.fn(), getTimeline: vi.fn(), getTimelineStart: vi.fn(), getWaits: vi.fn(),
   answerCommission: vi.fn(), archiveProject: vi.fn(), listCommissions: vi.fn(), getLanding: vi.fn(), setLanding: vi.fn(),
+  getColonyLayout: vi.fn(), saveColonyLayout: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -77,15 +82,31 @@ async function mount(component: Component, props: Record<string, unknown> = {}) 
   return { container, state }
 }
 const byTest = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
-const cat = (id: string) => document.querySelector(`[data-cat="${id}"]`) as HTMLElement | null
+/** One that is there (one that left walks off for a moment, and is no more there for that). */
+const cat = (id: string) => document.querySelector(`[data-cat="${id}"]:not(.is-leaving)`) as HTMLElement | null
+/** The mark at the shoulder of one that waits for an answer. */
+const mark = (id: string) => document.querySelector(`[data-ask-label="${id}"]`) as HTMLElement | null
 const choice = (option: string, within: ParentNode = document) => within.querySelector(`[data-choice="${option}"]`) as HTMLElement | null
-function pointer(element: Element | null, type: string, x: number, y: number) {
-  expect(element).toBeTruthy()
+function pointer(target: EventTarget | null, type: string, x: number, y: number) {
+  expect(target).toBeTruthy()
   const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 })
   Object.defineProperty(event, 'pointerId', { value: 1 })
-  element!.dispatchEvent(event)
+  target!.dispatchEvent(event)
 }
-const at = (element: HTMLElement | null) => [parseFloat(element?.style.left ?? ''), parseFloat(element?.style.top ?? '')]
+/** The canvas is 800 wide (the page lays nothing out here, so it is told). */
+function sized() {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('cc') ? 800 : 0 })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const box = { left: 0, top: 0, width: 800, height: 500 }
+    return { ...box, right: 800, bottom: 500, x: 0, y: 0, toJSON: () => box } as DOMRect
+  })
+}
+const colonyEngine = () => (document.querySelector('[data-testid="colony-field"]') as (HTMLElement & { __colony?: ColonyEngine }) | null)?.__colony ?? null
+/** Where each one stands now, in pixels of the canvas (the middle of its body, without its strolls). */
+const standing = () => Object.fromEntries((colonyEngine()!.debug().cats as Array<{ id: string; ax: number; ay: number; size: number }>).map(each => [each.id, each]))
+/** The colony under a head that takes the line on where things stand. */
+const status = ref<string | null>(null)
+const UnderHead = { setup: () => { provide(CONSOLE_HEAD, { status, actions: ref(null) }); return () => h(FamiliarColony) } }
 async function click(element: Element | null | undefined) {
   expect(element).toBeTruthy()
   ;(element as HTMLElement).click()
@@ -98,6 +119,11 @@ beforeEach(() => {
   })
   vi.resetAllMocks()
   localStorage.clear()
+  resetColonyMemory()
+  resetColonyPlaces()
+  status.value = null
+  api.getColonyLayout.mockResolvedValue({ positions: {} })
+  api.saveColonyLayout.mockResolvedValue({ positions: {} })
   api.getBoard.mockResolvedValue(board())
   api.getTimelineStart.mockResolvedValue({ after: '', latest: 'e1.m0' })
   api.getTimeline.mockResolvedValue({ entries: [], next: 'e1.m0', more: false, latest: 'e1.m0' })
@@ -216,86 +242,52 @@ describe('where such a question is looked for', () => {
 
 describe('the question in the colony', () => {
   it('is said among those that wait, and the one that would be opened stands beside the busy one, not there yet', async () => {
-    await mount(FamiliarColony)
+    sized()
+    await mount(UnderHead)
     expect(api.listCommissions).toHaveBeenCalledWith({ status: ['waiting_user'] })
-    const line = document.querySelector('[data-beside="c9"]')
-    expect(line?.textContent).toContain(words.colony.besideWho.replace('{name}', 'Shelf keeper'))
-    expect(line?.textContent).toContain('Write the newsletter')
+    // Said first beside the page's title: the project waits for that word.
+    expect(status.value).toContain(words.colony.status.waitingOne.replace('{name}', 'Shop'))
     const ghost = cat('beside:c9')
-    expect(ghost?.closest('[data-territory]')?.getAttribute('data-territory')).toBe('project:Shop')
+    expect(ghost?.getAttribute('data-group')).toBe('project:Shop')
     expect(ghost?.getAttribute('data-look')).toBe('unborn')
-    expect(ghost?.textContent).toContain('Shop/general-2')
-    // What it asks is said when it is pointed at, not in a bubble over the busy one's name.
-    expect(ghost?.getAttribute('title')).toBe(words.colony.besideTip)
-    expect(ghost?.querySelector('.bubble')).toBeNull()
-    expect(ghost?.style.cursor).toBe('pointer')
+    expect(ghost?.classList.contains('cc-cat--unborn')).toBe(true)
     expect(ghost?.getAttribute('aria-label')).toBe(words.colony.unbornLabel.replace('{name}', 'Shop/general-2'))
-    expect(byTest('board-tally')?.textContent).toContain(words.home.waiting.replace('{count}', '1'))
-    // Beside the busy one, as one it started would stand: that one keeps the middle of its territory.
-    expect([cat('shop')?.style.left, cat('shop')?.style.top]).toEqual(['50%', '52%'])
+    // What it asks is said when it is pointed at, not above the busy one's head.
+    expect(document.querySelector('[data-said]')).toBeNull()
+    ghost!.dispatchEvent(new MouseEvent('pointerenter'))
+    await flush()
+    expect(document.querySelector('.cc-tip.is-on')?.textContent).toContain(words.colony.besideTip)
+    // A mark at its shoulder says it waits for an answer.
+    expect(mark('beside:c9')?.getAttribute('aria-label')).toBe(words.colony.askLabel.replace('{name}', 'Shop/general-2'))
+    // Beside the busy one, as one it started would stand.
+    await vi.waitFor(() => expect(colonyEngine()).toBeTruthy(), { timeout: 3000 })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const { shop, 'beside:c9': by } = standing()
+    expect(Math.hypot(by!.ax - shop!.ax, by!.ay - shop!.ay) / Math.min(by!.size, shop!.size)).toBeLessThan(1.1)
   })
 
-  it('stands by the busy one where the user put that one', async () => {
-    // Every territory is 400 by 300 at the top left; the gate is the 100 by 40 at its bottom right.
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const box = this.hasAttribute('data-colony-gate') ? { left: 300, top: 260, width: 100, height: 40 } : { left: 0, top: 0, width: 400, height: 300 }
-      return { ...box, right: box.left + box.width, bottom: box.top + box.height, x: box.left, y: box.top, toJSON: () => box } as DOMRect
-    })
-    // With one the busy one started: that one stays where it stands, as ever.
+  it('moves with the busy one where the user puts that one, and is not moved itself', async () => {
+    sized()
     api.getBoard.mockResolvedValue(board([card(), card({ id: 'kid', name: 'Shop/general', kind: 'child', parent: 'shop', state: 'idle', commission: null })]))
     await mount(FamiliarColony)
-    const [busyX, busyY] = at(cat('shop'))
-    const [ghostX, ghostY] = at(cat('beside:c9'))
-    const kid = at(cat('kid'))
-    pointer(cat('shop'), 'pointerdown', 200, 156)
-    pointer(cat('shop'), 'pointermove', 120, 100)
-    pointer(cat('shop'), 'pointerup', 120, 100)
-    await flush()
-    const [movedX, movedY] = at(cat('shop'))
-    expect(movedX).toBeCloseTo(30, 6)
-    expect(movedY).toBeCloseTo(100 / 3, 6)
-    const [followedX, followedY] = at(cat('beside:c9'))
-    expect(followedX).toBeCloseTo(ghostX + movedX - busyX, 6)
-    expect(followedY).toBeCloseTo(ghostY + movedY - busyY, 6)
-    expect(at(cat('kid'))).toEqual(kid)
-    // Not moved with the keys either: it goes on standing by the busy one.
+    await vi.waitFor(() => expect(colonyEngine()).toBeTruthy(), { timeout: 3000 })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const before = standing()
+    // Not picked up, nor moved with the keys: it goes on standing by the busy one.
     cat('beside:c9')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    pointer(cat('beside:c9'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 100, 100)
+    pointer(window, 'pointerup', 100, 100)
     await flush()
-    expect(at(cat('beside:c9'))).toEqual([followedX, followedY])
-    pointer(cat('shop'), 'pointerdown', 120, 100)
-    pointer(cat('shop'), 'pointermove', 160, 120)
-    pointer(cat('shop'), 'pointerup', 160, 120)
-    await flush()
-    const [againX, againY] = at(cat('shop'))
-    expect(at(cat('beside:c9'))[0]).toBeCloseTo(ghostX + againX - busyX, 6)
-    expect(at(cat('beside:c9'))[1]).toBeCloseTo(ghostY + againY - busyY, 6)
-  })
-
-  it('stands as far from the busy one put by an edge as ever, and not on top of it', async () => {
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const box = this.hasAttribute('data-colony-gate') ? { left: 300, top: 260, width: 100, height: 40 } : { left: 0, top: 0, width: 400, height: 300 }
-      return { ...box, right: box.left + box.width, bottom: box.top + box.height, x: box.left, y: box.top, toJSON: () => box } as DOMRect
-    })
-    await mount(FamiliarColony)
-    const [busyX, busyY] = at(cat('shop'))
-    const [ghostX, ghostY] = at(cat('beside:c9'))
-    // Below the busy one in the middle.
-    expect(ghostX).toBeCloseTo(busyX, 6)
-    expect(ghostY).toBeGreaterThan(busyY)
-    const away = ghostY - busyY
-    // Above it at the bottom edge; beside it at the far left, where the territory is too narrow for either.
-    for (const [x, y, side] of [[200, 299, 'above'], [1, 156, 'beside']] as const) {
-      const [fromX, fromY] = at(cat('shop')).map((value, index) => (value / 100) * (index ? 300 : 400))
-      pointer(cat('shop'), 'pointerdown', fromX, fromY)
-      pointer(cat('shop'), 'pointermove', x, y)
-      pointer(cat('shop'), 'pointerup', x, y)
-      await flush()
-      const [shopX, shopY] = at(cat('shop'))
-      const [edgeX, edgeY] = at(cat('beside:c9'))
-      expect(inTerritory({ x: edgeX / 100, y: edgeY / 100 })).toBe(true)
-      if (side === 'above') expect([edgeX - shopX, edgeY - shopY].map(value => Math.round(value * 1e6))).toEqual([0, Math.round(-away * 1e6)])
-      else expect([edgeX - shopX, edgeY - shopY].map(value => Math.round(value * 1e6))).toEqual([Math.round(away * 1e6), 0])
-    }
+    expect(colonyEngine()!.debug().manual).toBe(false)
+    expect(document.querySelector('.cc-cat.is-held')).toBeNull()
+    // The busy one's group moved with the keys: it goes along, still beside the busy one.
+    cat('shop')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await vi.waitFor(() => {
+      const now = standing()
+      expect(now.shop!.ax - before.shop!.ax).toBeGreaterThan(10)
+      expect(now['beside:c9']!.ax - before['beside:c9']!.ax).toBeCloseTo(now.shop!.ax - before.shop!.ax, 0)
+    }, { timeout: 3000 })
   })
 
   it('is answered with a button from the one not there yet, which is no familiar to open', async () => {
@@ -304,7 +296,7 @@ describe('the question in the colony', () => {
     // Not picked up to be dragged: it is not there.
     cat('beside:c9')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
     await flush()
-    expect(cat('beside:c9')?.className).not.toContain('cat--grabbed')
+    expect(cat('beside:c9')?.className).not.toContain('is-held')
     await click(cat('beside:c9'))
     expect(push).not.toHaveBeenCalled()
     expect(document.querySelector('[data-fact="at_hand"]')?.textContent).toContain('Restock the shelves')
@@ -316,18 +308,40 @@ describe('the question in the colony', () => {
     expect(api.answerCommission).toHaveBeenCalledWith('c9', { choice: 'once', text: undefined, question_id: 'q9' })
     // Read again at once: it is asked no more, and the one not there yet is gone.
     expect(cat('beside:c9')).toBeNull()
-    expect(document.querySelector('[data-beside]')).toBeNull()
+    expect(mark('beside:c9')).toBeNull()
     expect(document.querySelector('[data-fact]')).toBeNull()
   })
 
-  it('is answered from its line as well, and says why when the answer is not taken', async () => {
+  it('is answered from the mark at its shoulder as well, and says why when the answer is not taken', async () => {
     api.answerCommission.mockRejectedValue(refusal('not_taken'))
     await mount(FamiliarColony)
-    await click(document.querySelector('[data-beside="c9"] button'))
+    await click(mark('beside:c9'))
     expect(byTest('colony-ask-title')).toBeNull()
     await click(choice('deny'))
     expect(api.answerCommission).toHaveBeenCalledWith('c9', { choice: 'deny', text: undefined, question_id: 'q9' })
     expect(byTest('colony-ask-error')?.textContent).toContain(words.ask.stale)
+  })
+
+  it('is answered from a line above the canvas where its project is not drawn yet', async () => {
+    const leader = { id: 'q7', kind: 'permission', category: 'staffing', options: ['once', 'deny'], detail: {
+      tool: 'staff', action: 'leader', title: 'Garden', project: 'Garden', reason: 'third_member', by: 'host',
+    } }
+    api.listCommissions.mockResolvedValue(asked([row({ id: 'c7', project: 'Garden', ask: leader })]))
+    api.answerCommission.mockResolvedValue({ success: true })
+    await mount(FamiliarColony)
+    // Nobody of the project on the board yet: nobody to press, so a line of its own.
+    expect(document.querySelector('[data-group="project:Garden"]')).toBeNull()
+    const line = document.querySelector('[data-beside="c7"]') as HTMLElement | null
+    expect(line?.textContent).toContain('Garden')
+    await click(line!.querySelector('button'))
+    await click(choice('once'))
+    expect(api.answerCommission).toHaveBeenCalledWith('c7', { choice: 'once', text: undefined, question_id: 'q7' })
+  })
+
+  it('is no line of its own where its project is drawn', async () => {
+    await mount(FamiliarColony)
+    expect(cat('beside:c9')).toBeTruthy()
+    expect(document.querySelector('[data-beside]')).toBeNull()
   })
 
   it('goes once it is taken back', async () => {
@@ -352,7 +366,7 @@ describe('the question in the colony', () => {
     await vi.advanceTimersByTimeAsync(2100)
     await flush()
     expect(cat('beside:c9')).toBeNull()
-    expect(document.querySelector('[data-beside]')).toBeNull()
+    expect(mark('beside:c9')).toBeNull()
   })
 
   it('is not looked for in a project with a leader', async () => {
@@ -364,9 +378,9 @@ describe('the question in the colony', () => {
 
   it('stands in the territory of its project even where the busy one is not on the board', async () => {
     api.listCommissions.mockResolvedValue(asked([row({ ask: beside({ detail: { ...beside().detail, beside_session: 'gone' } }) })]))
-    await mount(FamiliarColony)
-    expect(cat('beside:c9')?.closest('[data-territory]')?.getAttribute('data-territory')).toBe('project:Shop')
-    expect(document.querySelector('[data-beside="c9"]')?.textContent).toContain(words.colony.besideWho.replace('{name}', words.activity.someone))
+    await mount(UnderHead)
+    expect(cat('beside:c9')?.getAttribute('data-group')).toBe('project:Shop')
+    expect(status.value).toContain(words.colony.status.waitingOne.replace('{name}', 'Shop'))
   })
 })
 
@@ -546,9 +560,10 @@ describe('what the user set about it', () => {
     }
     // What starting one without asking may come to is said beside it before it is chosen.
     expect(byTest('landing-beside-open-hint')?.className).toContain('warn')
-    await click(byTest('landing-beside-queue')?.querySelector('input'))
+    elSelect('[data-testid="landing-beside"]').choose('queue')
+    await flush()
     expect(api.setLanding).toHaveBeenCalledWith({ beside: 'queue' })
-    expect((byTest('landing-beside-queue')?.querySelector('input') as HTMLInputElement).checked).toBe(true)
+    expect(elSelect('[data-testid="landing-beside"]').value).toBe('queue')
   })
 
   it('is not offered by a service that has no such setting', async () => {

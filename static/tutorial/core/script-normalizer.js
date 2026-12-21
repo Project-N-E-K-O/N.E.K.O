@@ -53,13 +53,6 @@
         }
     }
 
-    function isGalgameWheelRotationOperation(scene) {
-        return !!(
-            scene
-            && scene.operation === 'rotate-galgame-tool-into-center'
-        );
-    }
-
     function normalizeExistingTimeline(scene) {
         const timeline = Array.isArray(scene.timeline)
             ? scene.timeline.map(clonePlain)
@@ -160,7 +153,7 @@
                     target: cursorTarget,
                     effectDurationMs: numberOrDefault(scene.cursorClickDurationMs, 420)
                 };
-                if (scene.operation && !isGalgameWheelRotationOperation(scene)) {
+                if (scene.operation) {
                     const operationEvent = {
                         id: sceneId + ':operation',
                         command: 'operation.run',
@@ -186,15 +179,7 @@
             }
         }
 
-        if (isGalgameWheelRotationOperation(scene)) {
-            pushIfCommand(timeline, {
-                id: sceneId + ':galgame-wheel-rotation',
-                at: cursorFollowupMs,
-                command: 'compactToolWheel.rotateGalgameIntoCenter',
-                target: cursorTarget,
-                blocking: true
-            });
-        } else if (scene.operation && cursorAction !== 'click') {
+        if (scene.operation && cursorAction !== 'click') {
             const operationEvent = {
                 id: sceneId + ':operation',
                 at: cursorAction === 'click' ? cursorFollowupMs : cursorFollowupMs,

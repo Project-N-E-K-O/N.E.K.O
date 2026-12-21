@@ -30,21 +30,47 @@
       "enabled": false
     },
     "proactive": {
-      "max_requests_per_linger": 12,
       "vision": false
-    },
-    "routine": {
-      "noon_probability": 0.6,
-      "skip_day_probability": 0.0
     },
     "probes": {
       "enabled": true,
-      "days": [
-        4,
-        6
-      ],
+      "days": [4, 6],
       "per_day": 2,
       "min_age_days": 1
+    },
+    "routine": {
+      "_note": "中午有空的概率调高到 0.6，每天都开软件；其余照默认作息",
+      "monday": [
+        ["morning", "07:50", "08:40", 0.88],
+        ["noon", "12:10", "13:20", 0.6],
+        ["evening", "20:00", "22:10", 0.95],
+        ["late_night", "23:40", "01:30", 0.18]
+      ],
+      "tuesday": [
+        ["morning", "07:50", "08:40", 0.88],
+        ["noon", "12:10", "13:20", 0.6],
+        ["evening", "20:00", "22:10", 0.95],
+        ["late_night", "23:40", "01:30", 0.18]
+      ],
+      "wednesday": [
+        ["morning", "07:50", "08:40", 0.88],
+        ["noon", "12:10", "13:20", 0.6],
+        ["evening", "20:00", "22:10", 0.95],
+        ["late_night", "23:40", "01:30", 0.18]
+      ],
+      "thursday": [
+        ["morning", "07:50", "08:40", 0.88],
+        ["noon", "12:10", "13:20", 0.6],
+        ["evening", "21:40", "23:10", 0.85],
+        ["late_night", "23:40", "01:30", 0.18]
+      ],
+      "friday": [
+        ["morning", "07:50", "08:40", 0.88],
+        ["noon", "12:10", "13:20", 0.6],
+        ["evening", "20:30", "23:30", 0.9],
+        ["late_night", "23:50", "02:00", 0.4]
+      ],
+      "skip_day_probability": [0, 0, 0, 0, 0, 0, 0]
     }
   },
   "judge": {

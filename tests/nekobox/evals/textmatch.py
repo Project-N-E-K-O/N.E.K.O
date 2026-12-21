@@ -231,4 +231,8 @@ def overlap(left: frozenset[str], right: frozenset[str]) -> float:
     return len(left & right) / smaller if smaller else 0.0
 
 
-__all__ = ["Corpus", "chinese_number", "excerpt", "jaccard", "normalize", "overlap", "tokens"]
+#: The function characters, for whoever counts characters rather than word pairs.
+FUNCTION_CHARS = _FUNCTION_CHARS
+
+
+__all__ = ["Corpus", "FUNCTION_CHARS", "chinese_number", "excerpt", "jaccard", "normalize", "overlap", "tokens"]

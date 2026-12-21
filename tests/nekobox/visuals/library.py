@@ -39,6 +39,7 @@ from typing import Any
 
 from tests.nekobox import paths
 from tests.nekobox.atomic_io import atomic_write_json
+from tests.nekobox.config import SLOT_KINDS
 from tests.nekobox.simuser.persona import Persona, known_from_minute
 from tests.nekobox.visuals import templates
 
@@ -46,7 +47,8 @@ SCENES_DIR: Path = Path(__file__).resolve().parent / "data"
 SAMPLES_DIR: Path = Path(__file__).resolve().parent / "samples"
 MANIFEST_NAME = "manifest.json"
 SOURCES = ("template", "generated")
-SESSION_KINDS = ("morning", "noon", "evening", "late_night")
+#: The kinds of moment the routine has (a day-0 screen is the usual picture of some of them).
+SESSION_KINDS = SLOT_KINDS
 #: Her day runs until 04:00; clock times before that belong to the night of the day before.
 _ROLLOVER_MINUTES = 4 * 60
 

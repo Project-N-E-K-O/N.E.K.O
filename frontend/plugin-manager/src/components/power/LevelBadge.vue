@@ -33,7 +33,7 @@ const percent = computed(() => {
 
 <style scoped>
 .level { display: inline-flex; align-items: center; gap: 6px; flex: none; }
-.lv { padding: 0 6px; font-size: 11px; font-weight: 700; line-height: 18px; border-radius: 9px; color: var(--el-color-primary); background: var(--el-color-primary-light-9); white-space: nowrap; }
-.bar { display: inline-block; width: 48px; height: 4px; border-radius: 2px; background: var(--el-fill-color-dark); overflow: hidden; }
-.fill { display: block; height: 100%; border-radius: 2px; background: var(--el-color-primary); }
+.lv { padding: 0 6px; font-family: var(--nk-font-num); font-size: var(--nk-fs-xs); font-weight: 500; line-height: 18px; border-radius: var(--nk-r-pill); color: var(--nk-primary-ink); background: var(--nk-primary-soft); white-space: nowrap; }
+.bar { display: inline-block; width: 48px; height: 4px; border-radius: var(--nk-r-pill); background: var(--nk-groove); overflow: hidden; }
+.fill { display: block; height: 100%; border-radius: var(--nk-r-pill); background: var(--nk-lit); }
 </style>

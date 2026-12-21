@@ -240,6 +240,8 @@ class SourceStore:
                     values.append(value)
             except (KnowledgePackError, ValueError):
                 continue
+            except OSError as error:
+                logger.warning("[Knowledge] skipped unreadable retained source manifest (%s)", type(error).__name__)
         return values
 
     def set_retained(self, pack_id: str, retained: bool) -> None:

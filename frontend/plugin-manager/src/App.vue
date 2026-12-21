@@ -74,7 +74,8 @@ watch(
   min-height: 100vh;
   display: grid;
   place-items: center;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
+  background: var(--nk-glass-ice);
 }
 /* The real dialog owns its modal. Only the loading/error fallback needs a
    viewport host, otherwise the full-height route can place it off-screen. */
@@ -86,10 +87,11 @@ watch(
   z-index: 12000;
   width: min(560px, calc(100vw - 32px));
   box-sizing: border-box;
-  color: var(--el-text-color-primary);
-  background: var(--el-bg-color-overlay);
-  border: 1px solid var(--el-border-color);
-  border-radius: 8px;
-  box-shadow: var(--el-box-shadow);
+  color: var(--nk-ink);
+  background-color: var(--nk-surface-solid);
+  background-image: var(--nk-glass-ice);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  box-shadow: var(--nk-shadow-2);
 }
 </style>

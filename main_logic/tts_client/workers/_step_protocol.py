@@ -34,6 +34,7 @@ from collections import deque
 from urllib.parse import urlparse
 
 from utils.config_manager import get_config_manager
+from utils.free_route import is_free_overseas_route
 from utils.tts.providers.stepfun import STEPFUN_TTS_DEFAULT_VOICE, get_stepfun_tts_default_voice, normalize_stepfun_tts_voice
 
 from .._infra import (
@@ -42,6 +43,7 @@ from .._infra import (
     TTS_SHUTDOWN_SENTINEL,
     _resample_audio,
     _ws_is_open,
+    emit_interrupt_ack,
     make_audio_jitter_buffer,
     _enqueue_error,
 )
@@ -57,6 +59,11 @@ from .._telemetry import _record_tts_telemetry
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
+
+_STEP_REALTIME_TTS_MODEL = "stepaudio-3-tts"
+_STEP_REALTIME_TTS_URL = (
+    f"wss://api.stepfun.com/v1/realtime/audio?model={_STEP_REALTIME_TTS_MODEL}"
+)
 
 _FINISH_RETRY_SENTINEL = "__step_finish_retry__"
 # Request-queue ids that are control messages, not speech rounds.
@@ -134,7 +141,14 @@ def _get_tts_language_code() -> str:
     from utils.language_utils import get_tts_language_code
     return get_tts_language_code()
 
-def _build_step_tts_create_data(sid_: str, voice_id: str, lang_hint, is_lanlan_app: bool) -> dict:
+def _build_step_tts_create_data(
+    sid_: str,
+    voice_id: str,
+    lang_hint,
+    is_lanlan_app: bool,
+    *,
+    is_free: bool = False,
+) -> dict:
     """Assemble the shared wire payload from the endpoint and language hint."""
     data = {
         "session_id": sid_,
@@ -146,8 +160,9 @@ def _build_step_tts_create_data(sid_: str, voice_id: str, lang_hint, is_lanlan_a
         # Send actual voice_id already present in data; www.lanlan.app forwards it to
         # Gemini and maps it, without forcing Leda on the client.
         data["language_code"] = "ja-JP" if lang_hint == "ja" else _get_tts_language_code()
-    else:
-        # lanlan.tech free and standard StepFun currently both accept voice_label.
+    elif is_free:
+        # lanlan.tech free proxy still accepts the legacy voice_label language hint;
+        # standard StepFun (stepaudio-3-tts) does not support voice_label.
         if lang_hint == "ja":
             data["voice_label"] = {"language": "日语"}
     return data
@@ -216,8 +231,8 @@ def run_step_protocol_tts_worker(
         if is_free:
             tts_url = _adjust_free_tts_url("wss://www.lanlan.tech/tts")
         else:
-            tts_url = "wss://api.stepfun.com/v1/realtime/audio?model=step-tts-2"
-        is_lanlan_app = 'lanlan.app' in tts_url
+            tts_url = _STEP_REALTIME_TTS_URL
+        is_lanlan_app = is_free_overseas_route(is_free, tts_url)
         tts_host = urlparse(tts_url).hostname or tts_url
         ws = None
         # Socket opened ahead of the next speech on core's preconnect request,
@@ -370,9 +385,16 @@ def run_step_protocol_tts_worker(
         def _build_tts_create_data(sid_: str, lang_hint):
             """Assemble the tts.create data field from the URL and language hint.
             - lanlan.app: language_code (Gemini streaming-TTS style; overrides the global language on a ja hit)
-            - lanlan.tech / self-hosted StepFun: protocol-symmetric, voice_label.language="Japanese" (on a ja hit)
+            - lanlan.tech free: voice_label.language="Japanese" on a ja hit
+            - standard StepFun (stepaudio-3-tts): omits voice_label, which is unsupported by the model
             """
-            return _build_step_tts_create_data(sid_, voice_id, lang_hint, is_lanlan_app)
+            return _build_step_tts_create_data(
+                sid_,
+                voice_id,
+                lang_hint,
+                is_lanlan_app,
+                is_free=is_free,
+            )
 
         async def _reconnect_after_buffered_delta_failure() -> bool:
             """Replace a dead socket while retaining the current text buffer."""
@@ -401,7 +423,14 @@ def run_step_protocol_tts_worker(
                 session_created = False
                 return False
             try:
-                ws = await websockets.connect(tts_url, additional_headers=headers)
+                # Match SPARE_CLOSE_TIMEOUT_SECONDS (< spare.drain(2.5)) so a
+                # socket later retired via spare.close_tracked() cannot outlive
+                # worker shutdown drain or stall subsequent connects for 10s.
+                ws = await websockets.connect(
+                    tts_url,
+                    additional_headers=headers,
+                    close_timeout=SPARE_CLOSE_TIMEOUT_SECONDS,
+                )
                 session_id = None
                 session_ready.clear()
 
@@ -615,7 +644,7 @@ def run_step_protocol_tts_worker(
                 return False
             if not force and len(pending_text_buffer) < TTS_LANG_DETECT_MIN_CHARS:
                 return False
-            lang_hint = detect_tts_language_hint(pending_text_buffer)
+            lang_hint = detect_tts_language_hint(pending_text_buffer) if is_free else None
             if lang_hint:
                 logger.info("%s TTS 语言提示: %s", provider_label, lang_hint)
             create_data = _build_tts_create_data(session_id, lang_hint)
@@ -835,8 +864,11 @@ def run_step_protocol_tts_worker(
 
                 if sid == TTS_PRECONNECT_SENTINEL:
                     # A reply's LLM request just started; have its socket ready
-                    # before the first text. Touches no speech state.
-                    spare.start(_spare_blocked)
+                    # before the first text. Touches no speech state. Retain
+                    # the request across a background close (after_cleanup=True)
+                    # so an interrupt followed immediately by the next reply
+                    # still preconnects once the retired socket finishes closing.
+                    spare.start(_spare_blocked, after_cleanup=True)
                     continue
 
                 if sid == _FINISH_RETRY_SENTINEL:
@@ -871,10 +903,9 @@ def run_step_protocol_tts_worker(
                                 logger.debug(f"Step TTS interrupted receive task cleanup failed: {e}")
                             receive_task = None
                         if ws:
-                            try:
-                                await ws.close()
-                            except Exception as e:
-                                logger.debug(f"Step TTS interrupted websocket close failed: {e}")
+                            # Off the interrupt path so ack is not delayed by a slow close;
+                            # the next connect waits on spare.await_cleanup() and finally drains.
+                            spare.close_tracked(ws)
                             ws = None
                     finally:
                         session_id = None
@@ -889,6 +920,7 @@ def run_step_protocol_tts_worker(
                         audio_jitter.end_interrupt()
                         audio_done.reset()
                         audio_done.end_interrupt()
+                    emit_interrupt_ack(response_queue, tts_text)
                     continue
 
                 if rejected_speech_id is not None and (
@@ -990,9 +1022,14 @@ def run_step_protocol_tts_worker(
                             if not await spare.await_cleanup():
                                 # A queued interrupt/shutdown owns this boundary.
                                 continue
+                            # Match SPARE_CLOSE_TIMEOUT_SECONDS (< spare.drain(2.5))
+                            # so sockets retired by spare.close_tracked() on
+                            # interrupt finish closing within the shutdown drain
+                            # budget instead of falling back to websockets' 10s default.
                             candidate_ws = await websockets.connect(
                                 tts_url,
                                 additional_headers=headers,
+                                close_timeout=SPARE_CLOSE_TIMEOUT_SECONDS,
                             )
 
                             async def wait_conn():
@@ -1024,13 +1061,21 @@ def run_step_protocol_tts_worker(
                             control_preempted = _defer_queued_work_until_control()
                             retired_candidate_ws = candidate_ws
                             candidate_ws = None
+                            if control_preempted:
+                                # Control already owns this boundary; close in the
+                                # tracked background task so a slow peer close
+                                # cannot delay __interrupt_ack__ while
+                                # await_cleanup() still prevents overlapping connects.
+                                spare.close_tracked(
+                                    retired_candidate_ws,
+                                    "关闭握手超时的 TTS socket 失败",
+                                )
+                                continue
                             await _close_candidate_best_effort(
                                 retired_candidate_ws,
                                 "关闭握手超时的 TTS socket 失败",
                             )
-                            if not control_preempted:
-                                control_preempted = _defer_queued_work_until_control()
-                            if control_preempted:
+                            if _defer_queued_work_until_control():
                                 continue
                             if finish_requested:
                                 await _queue_finish_retry(current_speech_id)
@@ -1040,12 +1085,20 @@ def run_step_protocol_tts_worker(
                             control_preempted = _defer_queued_work_until_control()
                             retired_candidate_ws = candidate_ws
                             candidate_ws = None
+                            if control_preempted:
+                                spare.close_tracked(
+                                    retired_candidate_ws,
+                                    "关闭缺少 session_id 的 TTS socket 失败",
+                                )
+                                if candidate_rejected:
+                                    rejected_speech_id = current_speech_id
+                                    pending_text_buffer = ""
+                                continue
                             await _close_candidate_best_effort(
                                 retired_candidate_ws,
                                 "关闭缺少 session_id 的 TTS socket 失败",
                             )
-                            if not control_preempted:
-                                control_preempted = _defer_queued_work_until_control()
+                            control_preempted = _defer_queued_work_until_control()
                             if candidate_rejected:
                                 # Retrying this speech per chunk (or its finish
                                 # every second) only piles rejected connects on
@@ -1067,10 +1120,12 @@ def run_step_protocol_tts_worker(
                         if _defer_queued_work_until_control():
                             control_candidate_ws = candidate_ws
                             candidate_ws = None
-                            # Control already owns this boundary.  A cleanup
-                            # failure must not re-enter reconnect/backoff before
-                            # the queued interrupt or shutdown is processed.
-                            await _close_candidate_best_effort(
+                            # Control already owns this boundary.  Close in the
+                            # tracked background task so a slow peer close
+                            # cannot delay __interrupt_ack__ or stall shutdown,
+                            # while await_cleanup() still prevents overlapping
+                            # connects.
+                            spare.close_tracked(
                                 control_candidate_ws,
                                 "关闭被控制消息抢占的 TTS socket 失败",
                             )
@@ -1160,14 +1215,21 @@ def run_step_protocol_tts_worker(
                     except Exception as e:
                         failed_candidate_ws = candidate_ws
                         candidate_ws = None
-                        await _close_candidate_best_effort(
-                            failed_candidate_ws,
-                            "关闭失败的新 TTS socket 失败",
-                        )
+                        control_preempted = _defer_queued_work_until_control()
+                        if control_preempted:
+                            spare.close_tracked(
+                                failed_candidate_ws,
+                                "关闭失败的新 TTS socket 失败",
+                            )
+                        else:
+                            await _close_candidate_best_effort(
+                                failed_candidate_ws,
+                                "关闭失败的新 TTS socket 失败",
+                            )
                         ws = None
                         session_id = None
                         logger.error(f"重新建立连接失败: {e}")
-                        if _defer_queued_work_until_control():
+                        if control_preempted or _defer_queued_work_until_control():
                             continue
                         if 'HTTP 503' in str(e):
                             _enqueue_error(response_queue, json.dumps({"code": "UPSTREAM_SERVER_BUSY"}))

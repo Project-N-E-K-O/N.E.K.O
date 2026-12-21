@@ -1,7 +1,7 @@
 {
   "persona": "xiaoman",
   "starts_on_weekday": 0,
-  "_note": "第 1 天必须是周一（starts_on_weekday: 0=周一）。每条 fact 是一条可以被说出口的事实；带 supersedes 的是「改口」，推翻或更正之前说过的那一条。mood 是她一早起来的心情，不能透露当天后面才发生的事；后面的事带来的心情写进 mood_changes，time 的写法和事件一样。time 是她从当天什么时候起知道这件事：morning、day、evening、night（6、12、19、22 点起），或者一个具体时刻比如 21:10；内容里带了钟点的事（「加班到九点」），time 要写在那个钟点之后。share 表示她有多愿意主动提：eager 会主动说，normal 聊到会说，reluctant 被问到或心情到了才说。",
+  "_note": "第 1 天必须是周一（starts_on_weekday: 0=周一）。每条 fact 是一条可以被说出口的事实；带 supersedes 的是「改口」，推翻或更正之前说过的那一条。mood 是她一早起来的心情，不能透露当天后面才发生的事；后面的事带来的心情写进 mood_changes，time 的写法和事件一样。time 是她从当天什么时候起知道这件事：morning、day、evening、night（6、12、19、22 点起），或者一个具体时刻比如 21:10；内容里带了钟点的事（「加班到九点」），time 要写在那个钟点之后。share 表示她有多愿意主动提：eager 会主动说，normal 聊到会说，reluctant 被问到或心情到了才说。schedule 是这一天她什么时候碰得到电脑（不写就是作息里这一天的样子）：busy 是碰不到电脑的时段，作息里和它重叠的时段被裁掉，剩不到一刻钟的就没了；slots 是这一天自己的时段，[种类, 从, 到, 概率]，和作息里同种类的那个替换掉，别的种类就加上。",
   "days": [
     {
       "day": 1,
@@ -22,6 +22,7 @@
     },
     {
       "day": 2,
+      "schedule": {"_note": "下班和阿宁去吃湘菜馆", "busy": [["18:30", "20:30"]]},
       "mood": "周二，一般",
       "mood_changes": [{"time": "day", "mood": "被安排出差，不太情愿"}],
       "events": [
@@ -36,6 +37,7 @@
     },
     {
       "day": 3,
+      "schedule": {"_note": "加班到九点，到家快十点", "busy": [["18:00", "21:50"]]},
       "mood": "周三，一般",
       "mood_changes": [{"time": "21:10", "mood": "加班，累"}],
       "events": [
@@ -73,6 +75,7 @@
     },
     {
       "day": 6,
+      "schedule": {"_note": "下午去宜家", "busy": [["15:00", "17:30"]]},
       "mood": "周六，懒",
       "events": [
         {"id": "d06-mom", "time": "12:50", "share": "reluctant", "summary": "和妈妈视频被催相亲",
@@ -87,6 +90,7 @@
     },
     {
       "day": 7,
+      "schedule": {"_note": "下午一个人去公园", "busy": [["16:00", "17:30"]]},
       "mood": "周日，一般",
       "mood_changes": [{"time": "day", "mood": "和室友吵架，低落"}],
       "events": [
@@ -146,6 +150,7 @@
     },
     {
       "day": 12,
+      "schedule": {"_note": "去杭州出差一天，晚上到家", "busy": [["06:30", "21:40"]]},
       "mood": "出差，起得早",
       "mood_changes": [{"time": "evening", "mood": "出差，累但顺利"}],
       "events": [
@@ -166,6 +171,7 @@
     },
     {
       "day": 13,
+      "schedule": {"_note": "上午第一节普拉提", "busy": [["09:30", "11:30"]]},
       "mood": "周六，轻松",
       "mood_changes": [{"time": "20:30", "mood": "周六，和好，轻松"}],
       "events": [
@@ -196,6 +202,7 @@
     },
     {
       "day": 15,
+      "schedule": {"_note": "感冒请了下午的假，在家", "slots": [["afternoon", "14:00", "17:30", 0.7]]},
       "mood": "没精神",
       "mood_changes": [{"time": "13:00", "mood": "感冒了，没精神"}],
       "events": [
@@ -207,6 +214,7 @@
     },
     {
       "day": 16,
+      "schedule": {"_note": "在家办公", "slots": [["late_morning", "10:00", "11:40", 0.6], ["afternoon", "14:00", "17:30", 0.6]]},
       "mood": "好一点",
       "mood_changes": [{"time": "day", "mood": "在家办公，好一点"}],
       "events": [
@@ -218,6 +226,7 @@
     },
     {
       "day": 17,
+      "schedule": {"_note": "上新活动上线，忙到十点多才收工", "busy": [["18:00", "22:40"]], "slots": [["evening", "22:40", "23:40", 0.9]]},
       "mood": "忙",
       "mood_changes": [{"time": "day", "mood": "活动上线，忙"}],
       "events": [
@@ -233,6 +242,7 @@
     },
     {
       "day": 18,
+      "schedule": {"_note": "感冒刚好没去打球，晚上在家", "slots": [["evening", "20:00", "22:10", 0.95]]},
       "mood": "周四，一般",
       "mood_changes": [{"time": "evening", "mood": "周四，没去打球，想家"}],
       "events": [

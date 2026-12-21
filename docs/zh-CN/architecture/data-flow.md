@@ -53,7 +53,7 @@
 | 类型 | 用途 |
 |---|---|
 | `session_preparing`、`session_started`、`session_failed` | 带 `input_mode` 的启动状态 |
-| `gemini_response` | 流式助手文本；历史名称在不同 provider 下继续沿用 |
+| `gemini_response` | 所有 provider 的流式助手文本（历史名称）。客户端也认 `assistant_response`；下一个桌面版本发出后服务端改发它 |
 | `user_transcript` | 识别出的用户语音 |
 | `audio_chunk` | 包含 `speech_id` 的头；下一帧是二进制 PCM |
 | `system` + `turn end` 或 `turn end agent_callback` | 轮次完成 |
@@ -85,21 +85,21 @@
 主对话模型
         │ dispatch_task / query_tasks（工具调用）
         ▼
-tool_calling.py ── HTTP :48915 /nekopower/* ──> 喵能力宿主 ──> 回执交还给模型
+tool_calling.py ── ASGI / HTTP /nekopower/* ──> 喵能力宿主 ──> 回执交还给模型
 
 cross_server 的 turn end（这一轮没有调用会动手的工具）
         │ 用户原话 + 她的回复
         ▼
-MainServerAgentBridge ── ZMQ :48963 ──> AgentServerEventBridge ──> 事后检查
+MainServerAgentBridge ── local / ZMQ ──> AgentServerEventBridge ──> 事后检查
         ▲                                      │
         │ ACK / task_update / 汇报             ▼
-        └──────────── ZMQ :48962 ───── 喵能力宿主（outbox）
+        └──────────── local / ZMQ ───── 喵能力宿主（outbox）
         │
         ├─ task_update ──> WebSocket ──> Task HUD
         └─ task_result / proactive_message ──> LLMSessionManager 回调队列 ──> 聊天投递
 ```
 
-派发和查询是主服务器对 Agent Server 的普通 HTTP 调用。会话广播使用独立的 48961 PUB/SUB 地址。事后检查请求使用 48963 的可靠 PUSH/PULL 队列，并经 48962 的 Agent → 主通道确认。宿主收到之后怎么处理，见 [Agent 系统](/zh-CN/architecture/agent-system)。
+[合并模式](/zh-CN/architecture/three-servers)下，任务工具默认直连 Agent 的 ASGI 路由，事件由桥在进程内投递。多进程下使用 HTTP 和 ZeroMQ。宿主的处理流程见 [Agent 系统](/zh-CN/architecture/agent-system)。
 
 ## TTS 数据流
 

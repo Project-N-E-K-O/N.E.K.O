@@ -20,7 +20,7 @@ function loadReloadControllerWindow() {
             proactivePersonalChatEnabled: false,
             proactiveMusicEnabled: true,
             proactiveMemeEnabled: false,
-            proactiveMiniGameInviteEnabled: true
+            proactiveTheaterInviteEnabled: true
         },
         proactiveChatEnabled: true,
         proactiveVisionEnabled: true,
@@ -30,7 +30,7 @@ function loadReloadControllerWindow() {
         proactivePersonalChatEnabled: false,
         proactiveMusicEnabled: true,
         proactiveMemeEnabled: false,
-        proactiveMiniGameInviteEnabled: true,
+        proactiveTheaterInviteEnabled: true,
         stopCalls: [],
         stopProactiveChatSchedule() {
             this.stopCalls.push('chat');

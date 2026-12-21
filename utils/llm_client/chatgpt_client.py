@@ -11,8 +11,10 @@ from typing import Any
 from utils.chatgpt_auth import ChatGPTAuthError, get_store
 from utils.chatgpt_auth.store import RESOURCE
 from utils.http.url import same_endpoint
-from .messages import LLMResponse, LLMStreamChunk
+from .messages import LLMResponse, LLMStreamChunk, _usage_with_openai_aliases
 from .openai_client import ChatOpenAI
+
+_orphan_close_tasks: set[asyncio.Future[Any]] = set()
 
 
 class ChatGPTResponseError(RuntimeError):
@@ -114,12 +116,23 @@ class ResponseState:
         if kind in ("response.failed", "response.incomplete", "error") and not limited:
             response = event.get("response") or {}
             error = response.get("error") or event.get("error") or {}
-            code = str(error.get("code") or event.get("code") or kind)
+            incomplete_reason = str((response.get("incomplete_details") or {}).get("reason") or "")
+            code = str(error.get("code") or incomplete_reason or event.get("code") or kind)
             # Only known codes are exposed; upstream messages can contain input.
             if code.startswith("subscription_sharing_"):
                 raise ChatGPTResponseError(
                     "ChatGPT plan usage is unavailable or its limit was reached. Check ChatGPT Settings → Usage.",
                     status_code=429,
+                )
+            lowered_code = f"{code} {incomplete_reason}".lower()
+            if any(marker in lowered_code for marker in ("content_filter", "content_policy", "safety")):
+                reason_detail = (
+                    code
+                    if any(marker in code.lower() for marker in ("content_filter", "content_policy", "safety"))
+                    else (incomplete_reason or code)
+                )
+                raise ChatGPTResponseError(
+                    f"ChatGPT blocked the response due to {reason_detail}."
                 )
             raise ChatGPTResponseError(
                 "ChatGPT did not complete the response. Try again or check the selected model."
@@ -136,18 +149,7 @@ class ResponseState:
                 "ChatGPT returned an unsuccessful terminal response."
             )
         self.id = response.get("id", "")
-        usage = response.get("usage") or {}
-        self.usage = {
-            **usage,
-            "prompt_tokens": usage.get("input_tokens", 0),
-            "completion_tokens": usage.get("output_tokens", 0),
-            "prompt_tokens_details": usage.get("input_tokens_details"),
-            "completion_tokens_details": usage.get("output_tokens_details"),
-            "total_tokens": usage.get(
-                "total_tokens",
-                usage.get("input_tokens", 0) + usage.get("output_tokens", 0),
-            ),
-        }
+        self.usage = _usage_with_openai_aliases(response.get("usage") or {})
         output = response.get("output") or []
         # Terminal snapshots can contain text without preceding deltas. Never
         # execute function calls from an incomplete response, even valid JSON.
@@ -202,13 +204,19 @@ class ResponseState:
     def raw(self, model):
         from openai.types.chat import ChatCompletion
 
-        return ChatCompletion.model_validate(
+        # ChatCompletion requires three counts, even when none were reported.
+        # Treat compatibility zeros as defaults when serializing the normalized reply.
+        defaults = {
+            key: 0 for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            if key not in self.usage
+        }
+        raw = ChatCompletion.model_validate(
             {
                 "id": self.id,
                 "object": "chat.completion",
                 "created": 0,
                 "model": model,
-                "usage": self.usage,
+                "usage": {**defaults, **self.usage},
                 "choices": [
                     {
                         "index": 0,
@@ -226,6 +234,8 @@ class ResponseState:
                 ],
             }
         )
+        raw.usage.model_fields_set.difference_update(defaults)
+        return raw
 
 
 class ChatChatGPT(ChatOpenAI):
@@ -315,11 +325,20 @@ class ChatChatGPT(ChatOpenAI):
         # once per request, including usage reported on an incomplete response.
         from utils.token_tracker.hooks import _record_usage_from_response
         from utils.token_tracker.call_context import _current_call_type
-        if state.usage:
-            _record_usage_from_response(
-                SimpleNamespace(model=self.model, usage=state.usage),
-                _current_call_type.get('unknown'),
-            )
+        usage = state.usage
+        # Count completed calls even when no usage was reported. The daily
+        # recorder accepts an empty dict without changing the public receipt.
+        if not usage and not state.completed:
+            return
+        # Keep the daily ledger's known subtotal local to its one write. The
+        # stream and normalized reply must retain the original partial receipt.
+        if "total_tokens" not in usage and ("prompt_tokens" in usage or "completion_tokens" in usage):
+            subtotal = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+            usage = {**usage, "total_tokens": subtotal}
+        _record_usage_from_response(
+            SimpleNamespace(model=self.model, usage=usage),
+            _current_call_type.get('unknown'),
+        )
 
     async def _events(self, messages, **overrides):
         token = await asyncio.to_thread(self.credential_store.access_token)
@@ -361,7 +380,10 @@ class ChatChatGPT(ChatOpenAI):
                 status_code=429,
             ) from None
 
-    async def astream(self, messages: Any, **overrides):
+    async def astream(self, messages: Any, *, before_cache_retry=None, **overrides):
+        # ``before_cache_retry`` (see ChatOpenAI.astream) has nothing to guard:
+        # this client never resends a request on its own.
+        del before_cache_retry
         state = ResponseState()
         events = self._events(messages, **overrides)
         try:
@@ -410,7 +432,7 @@ class ChatChatGPT(ChatOpenAI):
             response_metadata={
                 "model_name": raw.model,
                 "finish_reason": raw.choices[0].finish_reason,
-                "token_usage": raw.usage.model_dump() if raw.usage else {},
+                "token_usage": raw.usage.model_dump(exclude_unset=True) if raw.usage else {},
             },
         )
 
@@ -456,6 +478,8 @@ async def acreate_chatgpt_client(**kwargs) -> ChatChatGPT:
     except asyncio.CancelledError:
         def close_orphan(task):
             if not task.cancelled() and task.exception() is None:
-                asyncio.ensure_future(task.result().aclose())
+                close_task = asyncio.ensure_future(task.result().aclose())
+                _orphan_close_tasks.add(close_task)
+                close_task.add_done_callback(_orphan_close_tasks.discard)
         construction.add_done_callback(close_orphan)
         raise

@@ -1,5 +1,7 @@
 # Standard Image-Generation / Editing Plugin Contract & Task-Agent Media Loop
 
+**Status: current contract** for the media loop in section 1. The request and result shapes in section 2 are a convention for plugins: the validators exist, but N.E.K.O does not run them on a plugin's call.
+
 This document specifies N.E.K.O.'s vendor-agnostic contract for optional image-generation / image-editing plugins and the core task-agent inline media artifact loop.
 
 > Core runtime never hardcodes vendor image-generation APIs or adds a core settings model slot. Any image generator/editor lives in a user plugin (or external MCP/CLI tool invoked by a task agent) and plugs into the shared local artifact loop below.
@@ -17,14 +19,14 @@ Plugin / Tool writes image into commission workdir or session outputs/
   -> `app/main_server/character_runtime.py` re-validates bytes + sha256 off the event loop,
      registers opaque ID in bounded LRU+TTL store (`main_routers/agent_media_router.py`)
   -> `mgr.render_chat_blocks(...)` sends `chat_blocks` with `/api/agent/media/{artifact_id}`
-  -> `static/app/app-chat-adapter.js` renders once (full & compact, skipping Electron Pet window,
+  -> `frontend/app-shell/src/chat/app-chat-adapter.ts` renders once (full & compact, skipping Electron Pet window,
      deduplicated per report by `task-media:<task_id>:<report_id>`) via `MessageImageBlock`
   -> Companion callback receives `output_hint` ONLY when inline rendering succeeded
 ```
 
 ## 2. Standard Image-Gen / Image-Edit Plugin Contract
 
-Plugins implementing image generation or editing should expose a tool/entry conforming to the schema validated by `validate_image_gen_request` and `validate_image_gen_result` in `nekopower/host/media_artifacts.py`.
+A plugin that generates or edits images offers a [`@plugin_entry`](/plugins/entries) with these parameters and this result, so that a task agent can pass its picture on to the chat. The shapes are written down as code in `validate_image_gen_request` and `validate_image_gen_result` in `nekopower/host/media_artifacts.py`. That module is host-internal: plugins do not import it.
 
 ### Request Schema
 
@@ -34,7 +36,7 @@ Plugins implementing image generation or editing should expose a tool/entry conf
 | `prompt` | `string` | Yes | Non-empty natural-language generation or editing instruction. |
 | `referenced_image_paths` | `string[]` | Conditional | Explicit local image paths. Mutually exclusive with `num_last_images_to_include`. At most `IMAGE_GEN_MAX_REFERENCE_IMAGES` (5) paths. Every path must resolve strictly inside approved workspace/outputs roots. |
 | `num_last_images_to_include` | `integer` | Conditional | Include the last *N* images from recent session context (`1..5`). Mutually exclusive with `referenced_image_paths`. Booleans and non-positive values are rejected. |
-| `output_path` | `string` | No | Preferred output path inside the session `outputs/` directory or workspace. |
+| `output_path` | `string` | No | Preferred output path inside the session `outputs/` directory or workspace. A plugin does not know these folders, so it may make the parameter required, as the example below does. |
 | `size` | `string` | No | Optional provider-supported resolution hint (for example `"1024x1024"`). |
 | `aspect_ratio` | `string` | No | Optional aspect ratio hint (for example `"16:9"`, `"1:1"`). |
 | `background` | `"auto" \| "opaque" \| "transparent"` | No | Defaults to `"auto"`. |
@@ -44,12 +46,42 @@ Plugins implementing image generation or editing should expose a tool/entry conf
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
 | `output_path` | `string` | Yes | Local path to the saved raster image inside approved workspace/`outputs/` roots. |
-| `output_hint` | `string` | Yes | Companion-facing hint (defaults to `MEDIA_ARTIFACTS_OUTPUT_HINT`): *"The generated image(s) have already been displayed inline to the user; do not repeat raw local file paths or paste duplicate image links."* |
+| `output_hint` | `string` | No | Companion-facing hint. Suggested text (`MEDIA_ARTIFACTS_OUTPUT_HINT`): *"The generated image(s) have already been displayed inline to the user; do not repeat raw local file paths or paste duplicate image links."* A plugin leaves it out: when it returns, nothing has been shown yet. The host adds the suggested text once the image is in the chat. |
 | `mime` | `string` | No | One of `image/png`, `image/jpeg`, `image/webp`, `image/gif`. |
 | `width` / `height` | `integer` | No | Positive pixel dimensions (used by `MessageImageBlock` to preserve layout aspect ratio). |
 | `alt` | `string` | No | Short accessible description (capped at 200 characters). |
 
-Use `build_image_gen_result(output_path, allowed_roots=..., alt=...)` inside Python plugins or host adapters to verify the written file and construct the canonical result envelope.
+A plugin returns these fields as a plain dict and lists the ones the task agent must read:
+
+```python
+from pathlib import Path
+
+from plugin.sdk.plugin import Err, NekoPluginBase, Ok, SdkError, neko_plugin, plugin_entry
+
+
+@neko_plugin
+class SketchPlugin(NekoPluginBase):
+    @plugin_entry(
+        id="generate_image",
+        description="Create an image from a description and save it at output_path.",
+        llm_result_fields=["output_path", "alt"],
+        timeout=120,
+    )
+    async def generate_image(self, mode: str, prompt: str, output_path: str, **_):
+        if mode != "generate":
+            return Err(SdkError("only mode='generate' is supported"))
+        target = Path(output_path)
+        await self._render(prompt, target)  # your generator writes a PNG here
+        return Ok({
+            "output_path": str(target),
+            "mime": "image/png",
+            "alt": prompt[:200],
+        })
+```
+
+Write to the `output_path` the caller gave. A file anywhere else, for example in the plugin's own data folder, is outside the approved roots and is not shown. Declare `system.fs:write`, because that path is outside the plugin's own folders, and whatever the generator itself needs ([permissions](/plugins/permissions)).
+
+`build_image_gen_result(...)` in the same module verifies a written file and builds the result. It is for host adapters only.
 
 ## 3. Security & Resource Limits
 

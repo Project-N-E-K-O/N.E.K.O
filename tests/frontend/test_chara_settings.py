@@ -7,7 +7,7 @@ from playwright.sync_api import Page, expect
 def test_character_card_manager_load(mock_page: Page, running_server: str):
     """Test that the character card manager page loads and displays character list."""
     # Verify server is reachable
-    import httpx
+    import httpx2 as httpx
     try:
         with httpx.Client(proxy=None) as client:
             resp = client.get(f"{running_server}/character_card_manager", timeout=5)

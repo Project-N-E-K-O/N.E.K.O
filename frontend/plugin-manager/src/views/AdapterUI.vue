@@ -2,7 +2,7 @@
   <div class="adapter-ui" :class="{ 'adapter-ui--focused': displayFocused }">
     <!-- Loading 状态 -->
     <div v-if="loading" class="loading-container">
-      <el-icon class="is-loading" :size="32"><Loading /></el-icon>
+      <el-icon class="is-loading" :size="32"><SpinnerIcon /></el-icon>
       <span>{{ $t('common.loading') }}</span>
     </div>
 
@@ -14,8 +14,10 @@
       <template #header>
         <div class="card-header">
           <div class="header-left">
-            <el-button :icon="ArrowLeft" @click="goBack">{{ $t('common.back') }}</el-button>
-            <h2>{{ adapter.name }}</h2>
+            <el-button :icon="ChevLeftIcon" @click="goBack">{{ $t('common.back') }}</el-button>
+            <h2>
+              <span class="nk-capbox">{{ adapter.name }}</span>
+            </h2>
             <el-tag type="warning" size="small">{{ $t('plugins.typeAdapter') }}</el-tag>
           </div>
           <div class="header-right">
@@ -54,7 +56,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, Loading } from '@element-plus/icons-vue'
+import { iconChevLeft, iconSpinner } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { usePluginStore } from '@/stores/plugin'
 import { getPluginUiSurfaceInfo } from '@/api/plugins'
 import PluginUIFrame from '@/components/plugin/PluginUIFrame.vue'
@@ -70,6 +73,8 @@ import type { PluginUiSurface } from '@/types/api'
 import { PANEL_HOST_MIN_HEIGHT } from '@/utils/constants'
 import { providePluginDisplayPage } from '@/composables/usePluginDisplay'
 import { useWorkspaceFocusOwner } from '@/composables/useWorkspaceFocus'
+const ChevLeftIcon = nekoElIcon(iconChevLeft)
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 const route = useRoute()
 const router = useRouter()
@@ -188,12 +193,16 @@ watch(locale, () => {
 .adapter-ui--focused :deep(.el-card__header) { display: none; }
 .adapter-ui--focused :deep(.el-card__body) { padding: 0; }
 .adapter-ui {
-  padding: 0;
+  padding: var(--content-padding);
+  box-sizing: border-box;
   /* 插件 UI frame 用 height:100% 填满容器：这里提供确定高度（理由见 utils/constants.ts） */
   height: 100%;
   display: flex;
   flex-direction: column;
   min-height: v-bind('PANEL_HOST_MIN_HEIGHT');
+}
+.adapter-ui.adapter-ui--focused {
+  padding: 0;
 }
 
 .adapter-ui :deep(.el-card) {
@@ -221,13 +230,18 @@ watch(locale, () => {
 
 .header-left h2 {
   margin: 0;
-  font-size: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
 }
 
 .header-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .adapter-ui-container {
@@ -243,7 +257,14 @@ watch(locale, () => {
   align-items: center;
   justify-content: center;
   min-height: 200px;
-  gap: 12px;
-  color: var(--el-text-color-secondary);
+  gap: var(--nk-s-3);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+}
+
+@media (max-width: 640px) {
+  .adapter-ui:not(.adapter-ui--focused) {
+    padding: var(--content-padding-compact);
+  }
 }
 </style>

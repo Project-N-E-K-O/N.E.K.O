@@ -87,7 +87,7 @@ async def test_combined_source_provider_receives_shared_task_without_approving_i
     calls = []
 
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_key": "test"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen", "api_key": "test"}
 
     class Client:
         async def __aenter__(self): return self

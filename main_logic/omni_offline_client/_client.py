@@ -30,7 +30,7 @@ from ._shared import (
     create_chat_llm,
 )
 
-from ._genai_support import (
+from utils.llm_client.genai_support import (
     _should_use_genai_sdk,
 )
 
@@ -102,6 +102,10 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         vision_api_key: str = "",   # Independent vision-model API key
         provider_type: str | None = None,
         vision_provider_type: str | None = None,
+        # Interface protocol of each slot (config.providers.API_PROTOCOLS); None
+        # for the vision route means "same as the conversation route".
+        api_protocol: str | None = None,
+        vision_api_protocol: str | None = None,
         voice: str = "",  # Unused for text mode but kept for compatibility
         turn_detection_mode = None,  # Unused for text mode
         on_text_delta: Optional[Callable[[str, bool], Awaitable[None]]] = None,
@@ -117,11 +121,12 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         on_status_message: Optional[Callable[[str], Awaitable[None]]] = None,
         extra_event_handlers: Optional[Dict[str, Callable[[Dict[str, Any]], Awaitable[None]]]] = None,
         max_response_length: Optional[int] = None,
-        lanlan_name: str = "",
+        character_name: str = "",
         master_name: str = "",
         on_tool_call: Optional[OnToolCallCallback] = None,
         tool_definitions: Optional[List[ToolDefinition]] = None,
         max_tool_iterations: int = 3,
+        screen_tool_iterations: Optional[int] = None,
         enable_long_response_summary: bool = False,
         user_language_provider: Optional[Callable[[], Optional[str]]] = None,
         image_choice: Any = None,
@@ -158,6 +163,10 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
             self.vision_api_key = vision_api_key or None
         self.provider_type = provider_type
         self.vision_provider_type = vision_provider_type or provider_type
+        self.api_protocol = api_protocol or ''
+        self.vision_api_protocol = (
+            self.api_protocol if vision_api_protocol is None else (vision_api_protocol or '')
+        )
         self._model_switch_lock = asyncio.Lock()
         self._multimodal_submit_lock = asyncio.Lock()
         self.on_text_delta = on_text_delta
@@ -238,6 +247,7 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
             timeout=DIALOG_LLM_STREAM_TIMEOUT_SECONDS,  # hang-guard; generous so normal/long replies aren't truncated
             keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
             provider_type=self.provider_type,
+            api_protocol=self.api_protocol,
             explicit_cache=self._explicit_cache,
             cache_conversation=self._cache_conversation,
         )
@@ -257,11 +267,14 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         # (main program) don't need it — their text is already on screen.
         self.on_tool_round_start: Optional[Callable[[], Awaitable[None]]] = None
         self._tool_definitions: List[ToolDefinition] = list(tool_definitions or [])
-        # Called at the start of each reply for that reply's read-only context
-        # tools (``ContextTool``); see ``_turn_context``.
-        self.context_tools_provider: Optional[Callable[[], Any]] = None
         self.max_tool_iterations = max(1, int(max_tool_iterations))
-        self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url)
+        # A reply that captured the screen may go on to a window, a crop and a
+        # re-check; only such a reply gets these extra rounds.
+        self.screen_tool_iterations = max(
+            self.max_tool_iterations,
+            int(screen_tool_iterations or 0),
+        )
+        self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url, dialect=self.api_protocol)
         self._genai_client = None  # initialized lazily inside _stream_text_genai
         self._genai_tools_unsupported = False  # set True if genai path falls back at runtime
         # Set True after an OpenAI-compatible endpoint explicitly rejects tools (e.g. Ollama llava returns
@@ -348,6 +361,6 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         self._max_recent_responses = OMNI_RECENT_RESPONSES_MAX  # Maximum stored replies.
 
         # ========== Output-prefix detection ==========
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self.master_name = master_name
-        self._prefix_buffer_size = max(len(lanlan_name), len(master_name)) + 3 if (lanlan_name or master_name) else 0
+        self._prefix_buffer_size = max(len(character_name), len(master_name)) + 3 if (character_name or master_name) else 0

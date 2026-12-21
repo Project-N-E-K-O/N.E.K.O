@@ -47,6 +47,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 CUSTOM_AREA_ID = "custom_repro_stale_area_1"
 CUSTOM_RECT = {"x": 0.4, "y": 0.3, "width": 0.2, "height": 0.2}
 PROBE_NX = 0.5  # probe point = rect center, normalized within model bounds
@@ -825,7 +827,7 @@ def test_character_switch_load_sites_wire_touch_refresh_hook():
     # the hook the switched-to character keeps the previous character's in-memory
     # touch set and unwired native HitAreas.
     """
-    app_character = Path(__file__).resolve().parents[2] / "static" / "app" / "app-character.js"
+    app_character = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-character.js")
     source = app_character.read_text(encoding="utf-8")
     load_sites = [m.start() for m in re.finditer(
         r"await window\.live2dManager\.loadModel\(", source

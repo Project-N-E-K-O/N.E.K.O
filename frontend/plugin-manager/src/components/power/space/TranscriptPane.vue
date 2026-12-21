@@ -29,7 +29,7 @@
             <span class="who">{{ who({ role: hit.role, tool: hit.tool, failed: false }) }}</span>
             <time v-if="hit.time" class="muted">{{ clockTime(hit.time, true) }}</time>
             <span class="grow" />
-            <el-button size="small" link type="primary" :loading="opening === hit.at" :data-hit-open="hit.at" @click="openHit(hit.at)">
+            <el-button size="small" :disabled="searching" :loading="openingHit === hit.at" :data-hit-open="hit.at" @click="openHit(hit.at)">
               {{ shownHit === hit.at ? t('power.transcript.hitClose') : t('power.transcript.hitOpen') }}
             </el-button>
           </header>
@@ -42,7 +42,7 @@
             </template>
             <p v-if="hitEntry.text" class="text">{{ hitEntry.text }}</p>
             <details v-for="(call, index) in hitEntry.calls" :key="index" class="call">
-              <summary>{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
+              <summary><NekoIcon :icon="iconChevDown" class="call__chev" />{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
               <pre>{{ call.arguments }}</pre>
             </details>
           </template>
@@ -61,7 +61,7 @@
       <article v-for="entry in entries" :key="entry.at" class="entry" :class="`entry--${entry.role}`" :data-entry="entry.at" :data-role="entry.role">
         <!-- What the host told it by itself is part of the record, and folded: it is not what anyone said. -->
         <details v-if="entry.role === 'notice'" class="call">
-          <summary>{{ who(entry) }}<template v-if="entry.tool"> · {{ entry.tool }}</template></summary>
+          <summary><NekoIcon :icon="iconChevDown" class="call__chev" />{{ who(entry) }}<template v-if="entry.tool"> · {{ entry.tool }}</template></summary>
           <pre>{{ entry.text }}</pre>
         </details>
         <template v-else>
@@ -73,12 +73,12 @@
         </template>
         <p v-if="entry.pictures" class="muted">{{ t('power.transcript.pictures', { count: entry.pictures }) }}</p>
         <details v-for="(call, index) in entry.calls" :key="index" class="call">
-          <summary>{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
+          <summary><NekoIcon :icon="iconChevDown" class="call__chev" />{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
           <pre>{{ call.arguments }}</pre>
         </details>
         <el-button
           v-if="entry.cut || entry.calls.some(call => call.cut)"
-          size="small" link type="primary" :loading="opening === entry.at" :data-whole="entry.at" @click="open(entry)"
+          size="small" :disabled="loading || searching" :loading="openingEntries.has(entry.at)" :data-whole="entry.at" @click="open(entry)"
         >{{ t('power.transcript.whole') }}</el-button>
       </article>
       </template>
@@ -87,10 +87,12 @@
 </template>
 
 <script setup lang="ts">
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTranscript, searchTranscript } from '@/api/console'
-import type { TranscriptEntry, TranscriptSearch } from '@/api/console'
+import type { TranscriptEntry, TranscriptPage, TranscriptSearch } from '@/api/console'
 import { clockTime } from '../colony/activity'
 import { describeConsoleError } from '../powerFormat'
 
@@ -101,7 +103,8 @@ const entries = ref<TranscriptEntry[]>([])
 const before = ref<number | null>(null)
 const loaded = ref(false)
 const loading = ref(false)
-const opening = ref<number | null>(null)
+const openingEntries = ref(new Set<number>())
+const openingHit = ref<number | null>(null)
 const unreadable = ref('')
 const error = ref('')
 let turn = 0
@@ -112,9 +115,21 @@ const searching = ref(false)
 const found = ref<TranscriptSearch | null>(null)
 const shownHit = ref<number | null>(null)
 const hitEntry = ref<TranscriptEntry | null>(null)
-let searchTurn = 0
-// Which place was asked to be opened whole last: an answer for an earlier one is not shown.
-let hitTurn = 0
+let openTurn = 0
+
+function cancelOpening() {
+  ++openTurn
+  openingEntries.value.clear()
+  openingHit.value = null
+}
+
+// Both operations replace the view. A page and a search can be in flight together.
+function beginView(kind: 'page' | 'search') {
+  cancelOpening()
+  loading.value = kind === 'page'
+  searching.value = kind === 'search'
+  return ++turn
+}
 
 function who(entry: Pick<TranscriptEntry, 'role' | 'tool' | 'failed'>): string {
   if (entry.role === 'tool_result') {
@@ -124,23 +139,28 @@ function who(entry: Pick<TranscriptEntry, 'role' | 'tool' | 'failed'>): string {
   return te(key) ? t(key) : entry.role
 }
 
+// The record can move or be cleared between a page, a search and opening one result.
+function showUnavailable(page: Pick<TranscriptPage, 'readable' | 'reason'>): boolean {
+  if (page.readable !== false) return false
+  endSearch()
+  unreadable.value = page.reason === 'dsh' ? 'inDsh' : page.reason === 'other_runtime' ? 'inOtherRuntime' : 'empty'
+  entries.value = []
+  before.value = null
+  error.value = ''
+  return true
+}
+
 async function read(from: number | null): Promise<void> {
-  const mine = ++turn
-  loading.value = true
+  const mine = beginView('page')
   try {
     const page = await getTranscript(props.sessionId, { before: from })
     if (mine !== turn) return
     error.value = ''
-    if (!page.readable) {
-      unreadable.value = page.reason === 'dsh' ? 'inDsh' : 'empty'
-      entries.value = []
-      before.value = null
-    } else {
-      unreadable.value = ''
-      // The page before the ones shown goes above them.
-      entries.value = from === null ? page.entries : [...page.entries, ...entries.value]
-      before.value = page.before
-    }
+    if (showUnavailable(page)) return
+    unreadable.value = ''
+    // The page before the ones shown goes above them.
+    entries.value = from === null ? page.entries : [...page.entries, ...entries.value]
+    before.value = page.before
   } catch (failure) {
     if (mine !== turn) return
     error.value = describeConsoleError(failure, t, te)
@@ -156,50 +176,49 @@ const earlier = () => (before.value === null ? Promise.resolve() : read(before.v
 
 /** Read one entry whole and put it in the place of the cut one. */
 async function open(entry: TranscriptEntry) {
-  // Asked of this familiar: places are counted in each conversation from its own beginning, so
-  // an answer that comes after another familiar was opened has a place there too, and is not its.
-  const session = props.sessionId
-  opening.value = entry.at
+  if (loading.value || searching.value || openingEntries.value.has(entry.at)) return
+  const view = turn
+  const mine = ++openTurn
+  openingEntries.value.add(entry.at)
   try {
-    const page = await getTranscript(session, { at: entry.at })
-    if (session !== props.sessionId) return
-    const whole = page.entries[0]
-    if (whole) entries.value = entries.value.map(item => (item.at === entry.at ? whole : item))
-    error.value = ''
+    const page = await getTranscript(props.sessionId, { at: entry.at })
+    if (view !== turn) return
+    // Distinct entries can finish independently. Only the latest may change pane-wide state.
+    if (mine === openTurn) {
+      if (showUnavailable(page)) return
+      error.value = ''
+    }
+    const whole = page.readable && page.entries[0]
+    if (whole) entries.value = entries.value.map(item => (item === entry ? whole : item))
   } catch (failure) {
-    if (session === props.sessionId) error.value = describeConsoleError(failure, t, te)
+    if (mine === openTurn) error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (session === props.sessionId) opening.value = null
+    if (view === turn) openingEntries.value.delete(entry.at)
   }
 }
 
 async function search() {
   const words = query.value.trim()
   if (!words) return
-  // Another search, or another familiar (which ends this one), makes what this one finds stale;
-  // so does it what was asked to be opened of what was found before.
-  const mine = ++searchTurn
-  ++hitTurn
-  opening.value = null
-  searching.value = true
+  const mine = beginView('search')
   try {
     const answer = await searchTranscript(props.sessionId, words)
-    if (mine !== searchTurn) return
+    if (mine !== turn || showUnavailable(answer)) return
     found.value = answer
     shownHit.value = null
     hitEntry.value = null
     error.value = ''
   } catch (failure) {
-    if (mine === searchTurn) error.value = describeConsoleError(failure, t, te)
+    if (mine === turn) error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === searchTurn) searching.value = false
+    if (mine === turn) searching.value = false
   }
 }
 
 function endSearch() {
-  ++searchTurn
-  ++hitTurn
-  opening.value = null
+  // Clearing typed text alone must not cancel a page that is still loading.
+  if (searching.value) ++turn
+  if (searching.value || found.value) cancelOpening()
   searching.value = false
   found.value = null
   shownHit.value = null
@@ -209,24 +228,26 @@ function endSearch() {
 
 /** Show one place found whole, where it was said; asked again, fold it back to its line. */
 async function openHit(at: number) {
+  if (searching.value) return
   if (shownHit.value === at) {
+    cancelOpening()
     shownHit.value = null
     hitEntry.value = null
     return
   }
   // Another familiar ends the search, and what it found with it.
-  const mine = ++hitTurn
-  opening.value = at
+  const mine = ++openTurn
+  openingHit.value = at
   try {
     const page = await getTranscript(props.sessionId, { at })
-    if (mine !== hitTurn) return
+    if (mine !== openTurn || showUnavailable(page)) return
     hitEntry.value = page.entries[0] ?? null
     shownHit.value = hitEntry.value ? at : null
     error.value = ''
   } catch (failure) {
-    if (mine === hitTurn) error.value = describeConsoleError(failure, t, te)
+    if (mine === openTurn) error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === hitTurn) opening.value = null
+    if (mine === openTurn) openingHit.value = null
   }
 }
 
@@ -236,7 +257,6 @@ watch(() => props.sessionId, () => {
   entries.value = []
   before.value = null
   loaded.value = false
-  opening.value = null
   unreadable.value = ''
   error.value = ''
   void latest()
@@ -244,22 +264,191 @@ watch(() => props.sessionId, () => {
 </script>
 
 <style scoped>
-.talk { display: flex; flex-direction: column; gap: 8px; }
-.search { display: flex; align-items: center; gap: 6px; }
-.search .el-input { max-width: 320px; }
-.search .el-button + .el-button { margin-left: 0; }
-.hit { padding: 6px 12px; border-left: 2px solid var(--el-color-primary-light-5); }
-.hit header { display: flex; gap: 8px; align-items: baseline; }
-.more { display: flex; align-items: center; gap: 8px; }
-.grow { flex: 1; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; }
-.entry { max-width: 88%; padding: 8px 12px; border-radius: 10px; background: var(--el-fill-color-light); }
-.entry--user { align-self: flex-end; background: var(--el-color-primary-light-9); }
-.entry--tool_result, .entry--notice, .entry--summary { max-width: 100%; background: none; border-left: 2px solid var(--el-border-color); border-radius: 0; padding: 2px 12px; }
-.entry header { display: flex; gap: 8px; align-items: baseline; }
-.who { font-size: 12px; font-weight: 600; color: var(--el-text-color-secondary); }
-.text { margin: 4px 0 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.entry--tool_result .text { font: 12.5px/1.6 Consolas, Menlo, monospace; max-height: 240px; overflow: auto; }
-.call summary { cursor: pointer; font: 12.5px Consolas, Menlo, monospace; color: var(--el-text-color-secondary); }
-.call pre { margin: 4px 0; padding: 8px 10px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 12.5px/1.6 Consolas, Menlo, monospace; border-radius: 8px; background: var(--el-fill-color); }
+.talk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
+}
+
+.search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.search .el-input {
+  flex: 1 1 200px;
+  max-width: 340px;
+  min-width: 0;
+}
+
+.search .el-button + .el-button {
+  margin-left: 0;
+}
+
+.hit {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-left: 3px solid var(--nk-primary);
+  border-radius: 0 var(--nk-r-row) var(--nk-r-row) 0;
+  background: var(--nk-surface-2);
+}
+
+.hit header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+  align-items: baseline;
+}
+
+.more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.grow {
+  flex: 1;
+}
+
+.muted {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+time.muted {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-ink-3);
+}
+
+.entry {
+  max-width: 88%;
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-2);
+}
+
+.entry--user {
+  align-self: flex-end;
+  background: var(--nk-primary-soft);
+}
+
+.entry--tool_result,
+.entry--notice,
+.entry--summary {
+  max-width: 100%;
+  background: transparent;
+  border-left: 2px solid var(--nk-line);
+  border-radius: 0;
+  padding: var(--nk-s-1) var(--nk-s-3);
+}
+
+.entry header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+  align-items: baseline;
+}
+
+.who {
+  font: var(--nk-type-note);
+  font-weight: 500;
+  color: var(--nk-ink-2);
+}
+
+.text {
+  margin: var(--nk-s-1) 0 0;
+  font-size: var(--nk-fs-sm);
+  line-height: 1.65;
+  color: var(--nk-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.entry--tool_result .text {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  line-height: 1.6;
+  letter-spacing: 0;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.call {
+  margin-top: var(--nk-s-1);
+}
+
+.call summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+  border-radius: var(--nk-r-mark);
+}
+
+.call summary::-webkit-details-marker {
+  display: none;
+}
+
+.call__chev {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--nk-ink-3);
+  transform: rotate(-90deg);
+  transition: transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.call[open] > summary > .call__chev {
+  transform: none;
+}
+
+.call summary:hover {
+  color: var(--nk-ink);
+}
+
+.call summary:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+.call pre {
+  margin: var(--nk-s-1) 0;
+  padding: var(--nk-s-2) var(--nk-s-3);
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  line-height: 1.6;
+  letter-spacing: 0;
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
+}
+
+@media (max-width: 640px) {
+  .entry {
+    max-width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call__chev {
+    transition: none;
+  }
+}
 </style>

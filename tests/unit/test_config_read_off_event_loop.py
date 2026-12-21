@@ -19,7 +19,7 @@ from tests.fake_clock import patch_module_clock
 from utils.config_manager import core_config as core_config_module
 from utils.config_manager.core_config import CoreConfigMixin
 
-from tests.repo_ast_cache import parse_source_file
+from tests.repo_ast_cache import parse_source_file, source_mentions
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -28,7 +28,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # (_get_text_guard_max_length / _start_tts_thread etc.) belong to later batches, outside this gate.
 GUARDED_DIRS = ("app", "main_logic", "main_routers", "memory", "utils")
 
-SYNC_CONFIG_READERS = frozenset({"get_core_config", "get_model_api_config"})
+SYNC_CONFIG_READERS = frozenset({
+    "get_core_config", "get_model_api_config",
+    # Read the same files indirectly, by asking the TTS registry which service is usable.
+    "chosen_settings_tts_voice_id", "settings_voice_over_default",
+})
 
 # The async counterpart itself: aget_model_api_config parses synchronously when given a snapshot (no I/O),
 # which is its intended implementation, not a violation.
@@ -214,8 +218,10 @@ def _sync_config_reads_inside_async_defs(path: Path) -> list[tuple[int, str, str
     it. The one exception is a callable handed to ``to_thread`` / ``run_in_executor``:
     that one genuinely runs on a worker thread, and a sync read inside it is correct.
     """
-    tree = parse_source_file(path)
     hits: list[tuple[int, str, str]] = []
+    if not source_mentions(path, *SYNC_CONFIG_READERS):
+        return hits
+    tree = parse_source_file(path)
 
     def walk(node: ast.AST, on_loop: bool, enclosing: str, exempt: frozenset[str]) -> None:
         if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef, ast.Lambda)):

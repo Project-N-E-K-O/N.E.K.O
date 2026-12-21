@@ -165,6 +165,8 @@ async def test_pending_profile_does_not_keep_waking_a_declined_retry(tmp_path, m
 
 
 def test_write_from_separate_memory_process_reaches_local_host_without_content(tmp_path):
+    from tests.process_isolation import child_process_env
+
     calls = []
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -182,20 +184,35 @@ from types import SimpleNamespace
 sys.modules['config'] = SimpleNamespace(MAIN_SERVER_PORT=int(sys.argv[2]))
 from services.chat_sync.recent_wake import forward_recent_memory_changes
 from utils.recent_file import write_recent_payload
-from utils.internal_http_client import aclose_internal_http_client_current_loop
+from utils.internal_http_client import aclose_internal_http_client_current_loop, get_internal_http_client
 async def main():
-    task = asyncio.create_task(forward_recent_memory_changes())
-    await asyncio.sleep(0)
-    await asyncio.to_thread(write_recent_payload, sys.argv[1], [{'content': 'private memo'}])
-    await asyncio.sleep(0.6)
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    await aclose_internal_http_client_current_loop()
+    delivered = asyncio.Event()
+
+    async def on_response(response):
+        await response.aread()
+        response.raise_for_status()
+        delivered.set()
+
+    get_internal_http_client().event_hooks['response'].append(on_response)
+    try:
+        async with asyncio.TaskGroup() as group:
+            task = group.create_task(forward_recent_memory_changes())
+            await asyncio.sleep(0)  # Let the forwarder subscribe before the write.
+            await asyncio.to_thread(write_recent_payload, sys.argv[1], [{'content': 'private memo'}])
+            # Wait for the loopback server's actual acknowledgement before
+            # cancelling the forwarder, even if its debounce timer ran late.
+            await asyncio.wait_for(delivered.wait(), timeout=5)
+            task.cancel()
+    finally:
+        await aclose_internal_http_client_current_loop()
 asyncio.run(main())
 '''
     try:
-        result = subprocess.run([sys.executable, '-c', script, str(tmp_path / 'recent.json'), str(server.server_port)],
-                                capture_output=True, text=True, timeout=5)
+        # Bound interpreter startup/imports separately from the delivery wait.
+        result = subprocess.run(
+            [sys.executable, '-c', script, str(tmp_path / 'recent.json'), str(server.server_port)],
+            env=child_process_env(tmp_path / 'child-runtime'), capture_output=True, text=True, timeout=20,
+        )
         assert result.returncode == 0, result.stderr
         assert calls == [('/api/chat-sync/recent-changed', b'')]
     finally:
@@ -206,12 +223,15 @@ asyncio.run(main())
 
 @pytest.mark.asyncio
 async def test_saved_chat_and_compaction_sync_once_without_idle_reads_or_upload_echo(tmp_path, monkeypatch):
-    import httpx
+    import httpx2 as httpx
     from memory.recent_sync import RecentMemoryAdapter
     from tests.unit.test_chat_sync_runtime import SyntheticService, setup_runtime
     from tests.unit.test_recent_memory_sync import Server, OWNER, UID, row
 
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)
+    # Only the save notification may wake the scheduler here, so settle() can wait as long as a
+    # busy Windows runner needs without the fallback interval ever passing the test on its own.
+    monkeypatch.setattr('services.chat_sync.runtime._RECENT_FALLBACK_SECONDS', 3600)
     path = tmp_path / 'memory' / 'Neko' / 'recent.json'
     recent_file.write_recent_payload(path, [row('system', 'memo'), row('human', 'current chat')])
     remote = Server()
@@ -234,7 +254,7 @@ async def test_saved_chat_and_compaction_sync_once_without_idle_reads_or_upload_
     async def settle(receipts):
         # Each finished pass wakes the loop once more to re-inspect and decline. Count idle
         # reads only once the loop blocks with no pending hint and no running flight.
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(30):
             while (len(remote.receipts) < receipts or wake.is_set() or not wake.waiting
                    or not all(flight.done() for flight in runtime._flights.values())):
                 await asyncio.sleep(0.01)

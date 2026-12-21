@@ -117,6 +117,12 @@ function getScreenshotLocalSaveEntries() {
 
 function syncScreenshotLocalSaveEntry(entry) {
     if (!entry) return;
+    // 声明式控件（avatar-ui-menu.js 的 checkCell）由 NekoSettingsStore 与自身 _nkSync 管理显隐与禁用态，
+    // 绝不向其写入旧内联样式（opacity/cursor/tabIndex/display），避免双 Tab 停靠或旧状态闪隐。
+    if (typeof entry._nkSync === 'function') {
+        entry._nkSync();
+        return;
+    }
     const isVisible = screenshotLocalSaveState.available === true;
     const isChecked = isVisible && screenshotLocalSaveState.enabled === true;
     const isSaving = screenshotLocalSaveState.saving === true;
@@ -150,14 +156,68 @@ function syncScreenshotLocalSaveEntries() {
     getScreenshotLocalSaveEntries().forEach(syncScreenshotLocalSaveEntry);
 }
 
+let emittingScreenshotLocalSaveEvent = false;
+let subscribedPopupScreenshotStore = null;
+let unsubscribePopupScreenshotStore = null;
+
+function getPageSettingsStoreForPopup() {
+    const settingsStore = typeof window !== 'undefined' ? window.NekoSettingsStore : null;
+    if (!settingsStore || settingsStore.provider !== 'page') return null;
+    return settingsStore;
+}
+
+function ensurePopupScreenshotStoreSubscription(settingsStore) {
+    if (!settingsStore || typeof settingsStore.subscribe !== 'function') return;
+    if (subscribedPopupScreenshotStore === settingsStore) return;
+    if (typeof unsubscribePopupScreenshotStore === 'function') {
+        try { unsubscribePopupScreenshotStore(); } catch (_) {}
+    }
+    subscribedPopupScreenshotStore = settingsStore;
+    unsubscribePopupScreenshotStore = settingsStore.subscribe((detail) => {
+        if (detail && detail.key && detail.key !== 'screenshotLocalSave') return;
+        if (getPageSettingsStoreForPopup() !== settingsStore) return;
+        syncScreenshotLocalSaveStateFromStore(settingsStore);
+        syncScreenshotLocalSaveEntries();
+        const isStillPending = screenshotLocalSaveState.saving
+            || (typeof settingsStore.isPending === 'function' && settingsStore.isPending('screenshotLocalSave') === true);
+        if (
+            screenshotLocalSaveState.pendingRefreshAfterSave === true
+            && !isStillPending
+        ) {
+            screenshotLocalSaveState.pendingRefreshAfterSave = false;
+            void refreshScreenshotLocalSaveToggles({ force: true });
+        }
+    });
+}
+
+function syncScreenshotLocalSaveStateFromStore(settingsStore) {
+    if (!settingsStore) return;
+    const display = typeof settingsStore.getDisplayState === 'function'
+        ? settingsStore.getDisplayState('screenshotLocalSave')
+        : {
+            available: typeof settingsStore.isAvailable === 'function' && settingsStore.isAvailable('screenshotLocalSave'),
+            value: typeof settingsStore.get === 'function' && settingsStore.get('screenshotLocalSave') === true,
+            pending: typeof settingsStore.isPending === 'function' && settingsStore.isPending('screenshotLocalSave')
+        };
+    screenshotLocalSaveState.available = display.available === true;
+    screenshotLocalSaveState.enabled = screenshotLocalSaveState.available && display.value === true;
+    screenshotLocalSaveState.saving = display.pending === true;
+    screenshotLocalSaveState.hydrated = true;
+}
+
 function notifyScreenshotLocalSaveChanged(enabled) {
     const normalized = enabled === true;
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-        try {
-            window.dispatchEvent(new CustomEvent('neko-screenshot-local-save-changed', {
-                detail: { enabled: normalized }
-            }));
-        } catch (_) { /* ignore */ }
+    emittingScreenshotLocalSaveEvent = true;
+    try {
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            try {
+                window.dispatchEvent(new CustomEvent('neko-screenshot-local-save-changed', {
+                    detail: { enabled: normalized }
+                }));
+            } catch (_) { /* ignore */ }
+        }
+    } finally {
+        emittingScreenshotLocalSaveEvent = false;
     }
     try {
         if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.setItem === 'function') {
@@ -170,6 +230,27 @@ function notifyScreenshotLocalSaveChanged(enabled) {
 }
 
 function refreshScreenshotLocalSaveToggles(options) {
+    const settingsStore = getPageSettingsStoreForPopup();
+    if (settingsStore && typeof settingsStore.refreshScreenshotLocalSave === 'function') {
+        ensurePopupScreenshotStoreSubscription(settingsStore);
+        const isPendingSave = screenshotLocalSaveState.saving
+            || (typeof settingsStore.isPending === 'function' && settingsStore.isPending('screenshotLocalSave') === true);
+        if (isPendingSave) {
+            screenshotLocalSaveState.pendingRefreshAfterSave = true;
+            return Promise.resolve(screenshotLocalSaveState);
+        }
+        return Promise.resolve(settingsStore.refreshScreenshotLocalSave())
+            .then(() => {
+                syncScreenshotLocalSaveStateFromStore(settingsStore);
+                syncScreenshotLocalSaveEntries();
+                return screenshotLocalSaveState;
+            })
+            .catch(() => screenshotLocalSaveState);
+    }
+    // 非 page provider（如独立设置窗 / desktop provider）严格 fail-closed，不绕过 store 发 GET。
+    if (typeof window !== 'undefined' && window.NekoSettingsStore) {
+        return Promise.resolve(screenshotLocalSaveState);
+    }
     if (typeof fetch !== 'function') {
         return Promise.resolve(screenshotLocalSaveState);
     }
@@ -235,6 +316,46 @@ function showScreenshotLocalSaveUpdateFailedToast() {
 }
 
 function updateScreenshotLocalSaveSetting(nextEnabled) {
+    const settingsStore = getPageSettingsStoreForPopup();
+    if (settingsStore && typeof settingsStore.set === 'function') {
+        ensurePopupScreenshotStoreSubscription(settingsStore);
+        syncScreenshotLocalSaveStateFromStore(settingsStore);
+        if (screenshotLocalSaveState.saving || !screenshotLocalSaveState.available) {
+            syncScreenshotLocalSaveEntries();
+            return Promise.resolve(false);
+        }
+        const targetEnabled = nextEnabled === true;
+        screenshotLocalSaveState.pendingRefreshAfterSave = false;
+        screenshotLocalSaveState.saving = true;
+        screenshotLocalSaveState.enabled = targetEnabled;
+        syncScreenshotLocalSaveEntries();
+        return Promise.resolve(settingsStore.set('screenshotLocalSave', targetEnabled))
+            .then((result) => {
+                syncScreenshotLocalSaveStateFromStore(settingsStore);
+                if (result && result.ok === true) {
+                    return true;
+                }
+                if (!result || result.stale !== true) {
+                    showScreenshotLocalSaveUpdateFailedToast();
+                }
+                return false;
+            })
+            .catch(() => {
+                syncScreenshotLocalSaveStateFromStore(settingsStore);
+                showScreenshotLocalSaveUpdateFailedToast();
+                return false;
+            })
+            .finally(() => {
+                const shouldRefresh = screenshotLocalSaveState.pendingRefreshAfterSave === true;
+                screenshotLocalSaveState.pendingRefreshAfterSave = false;
+                syncScreenshotLocalSaveStateFromStore(settingsStore);
+                screenshotLocalSaveState.saving = false;
+                syncScreenshotLocalSaveEntries();
+                if (shouldRefresh) {
+                    void refreshScreenshotLocalSaveToggles({ force: true });
+                }
+            });
+    }
     if (typeof fetch !== 'function' || screenshotLocalSaveState.saving || !screenshotLocalSaveState.available) {
         syncScreenshotLocalSaveEntries();
         return Promise.resolve(false);
@@ -294,7 +415,7 @@ function updateScreenshotLocalSaveSetting(nextEnabled) {
             screenshotLocalSaveState.pendingRefreshAfterSave = false;
             screenshotLocalSaveState.saving = false;
             syncScreenshotLocalSaveEntries();
-            if (shouldRefresh && getScreenshotLocalSaveEntries().length > 0) {
+            if (shouldRefresh) {
                 void refreshScreenshotLocalSaveToggles({ force: true });
             }
         });
@@ -317,14 +438,60 @@ if (typeof window !== 'undefined') {
         window.addEventListener('neko-avatar-popup-opening', (event) => {
             const detail = event && event.detail;
             if (detail && detail.buttonId === 'settings' && getScreenshotLocalSaveEntries().length > 0) {
+                const settingsStore = getPageSettingsStoreForPopup();
+                if (settingsStore) {
+                    ensurePopupScreenshotStoreSubscription(settingsStore);
+                    syncScreenshotLocalSaveStateFromStore(settingsStore);
+                }
                 syncScreenshotLocalSaveEntries();
                 void refreshScreenshotLocalSaveToggles({ force: true });
             }
         });
         window.addEventListener('storage', (event) => {
-            if (event && event.key === SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY && getScreenshotLocalSaveEntries().length > 0) {
-                void refreshScreenshotLocalSaveToggles({ force: true });
+            if (!event || event.key !== SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY) {
+                return;
             }
+            const settingsStore = getPageSettingsStoreForPopup();
+            if (settingsStore) {
+                // 若本窗口存在在途写入（无论来自声明式勾选格、旧开关或外部 store.set，也无论设置窗此刻是否仍打开），
+                // app-settings-store.js 会跳过本次 storage 探测；此处登记待对账标记，待在途写入落定
+                // （特别是 HTTP 500 回滚）后补发唯一一次 /api/screenshot/available 刷新。
+                const isPendingSave = screenshotLocalSaveState.saving
+                    || (typeof settingsStore.isPending === 'function' && settingsStore.isPending('screenshotLocalSave') === true);
+                if (isPendingSave) {
+                    ensurePopupScreenshotStoreSubscription(settingsStore);
+                    screenshotLocalSaveState.pendingRefreshAfterSave = true;
+                } else if (getScreenshotLocalSaveEntries().length > 0) {
+                    ensurePopupScreenshotStoreSubscription(settingsStore);
+                }
+                return;
+            }
+            // 非 page provider（如独立设置窗 / desktop provider）严格 fail-closed，不绕过 store 发 GET。
+            if (typeof window !== 'undefined' && window.NekoSettingsStore) {
+                return;
+            }
+            if (getScreenshotLocalSaveEntries().length === 0) {
+                return;
+            }
+            void refreshScreenshotLocalSaveToggles({ force: true });
+        });
+        window.addEventListener('neko-screenshot-local-save-changed', (event) => {
+            if (emittingScreenshotLocalSaveEvent) return;
+            const detail = event && event.detail;
+            if (!detail || typeof detail.enabled !== 'boolean') return;
+            const anyStore = typeof window !== 'undefined' ? window.NekoSettingsStore : null;
+            if (anyStore) {
+                // 非 page provider（如独立设置窗 / desktop provider）严格 fail-closed，绝不凭跨源事件误标 available=true。
+                const pageStore = getPageSettingsStoreForPopup();
+                if (!pageStore) return;
+                syncScreenshotLocalSaveStateFromStore(pageStore);
+                syncScreenshotLocalSaveEntries();
+                return;
+            }
+            screenshotLocalSaveState.available = true;
+            screenshotLocalSaveState.enabled = detail.enabled === true;
+            screenshotLocalSaveState.hydrated = true;
+            syncScreenshotLocalSaveEntries();
         });
     }
 }
@@ -387,7 +554,7 @@ function injectPopupStyles(prefix) {
             min-width: 180px;
             max-height: 200px;
             overflow-y: auto;
-            pointer-events: auto !important; /* 【维护注意】此 !important 会与拖动屏蔽机制冲突。拖动期间由 body.neko-model-dragging 选择器覆盖（见下方及 avatar-ui-drag.js），其 body.class .popup 特异性更高。修改此处特异性时需同步检查拖动屏蔽规则。 */
+            pointer-events: auto; /* Declarative baseline: body.neko-model-dragging and [data-neko-pe-blocked="true"] override via !important */
             opacity: 0;
             transform: translateX(-10px);
             transition: opacity 0.2s cubic-bezier(0.1, 0.9, 0.2, 1), transform 0.2s cubic-bezier(0.1, 0.9, 0.2, 1);
@@ -567,7 +734,7 @@ function injectPopupStyles(prefix) {
             font-size: 13px;
             white-space: nowrap;
             color: var(--neko-popup-text, #333);
-            pointer-events: auto !important;
+            pointer-events: auto;
             position: relative;
             z-index: 100002;
             -webkit-user-select: none;
@@ -708,7 +875,45 @@ function finalizePopupClosedState(popup) {
 /**
  * 创建设置弹窗内容（通用）
  */
+// 设置弹窗用哪一套：'quick' 新的快捷面板，'legacy' 原来的多级菜单。
+// 新手教程（第三、四天那几幕）还在找、还在操作原来的侧面板（character-settings、animation-settings、
+// 间隔那几个），教程进行中照旧用原来那一套，等教程改到新界面再拿掉这条路
+function settingsPopupLayout() {
+    if (window.isInTutorial === true) return 'legacy';
+    return window.NekoAvatarMenu && typeof window.NekoAvatarMenu.buildQuickPanel === 'function' ? 'quick' : 'legacy';
+}
+
+// 弹窗是页面加载时建好的，教程可能晚于那时才开始（结束也一样）：每次打开前看一眼，套数不对就整个重建。
+// 原来那一套的侧面板挂在 body 上，按归属一并拆掉
+function isSettingsPopupLayoutStale(popup) {
+    return !!popup && !!popup.dataset.nekoSettingsLayout
+        && popup.dataset.nekoSettingsLayout !== settingsPopupLayout();
+}
+
+function syncSettingsPopupLayout(manager, prefix, popup) {
+    if (!isSettingsPopupLayoutStale(popup)) return;
+    if (popup.id) {
+        document.querySelectorAll(`[data-neko-sidepanel-owner="${popup.id}"]`).forEach((panel) => {
+            if (window.AvatarPopupUI && typeof window.AvatarPopupUI.unregisterSidePanel === 'function') {
+                window.AvatarPopupUI.unregisterSidePanel(panel);
+            }
+            panel.remove();
+        });
+    }
+    while (popup.firstChild) popup.removeChild(popup.firstChild);
+    createSettingsPopupContent(manager, prefix, popup);
+}
+
 function createSettingsPopupContent(manager, prefix, popup) {
+    // 首页用新的快捷面板（static/avatar/avatar-ui-menu.js）：喵能力、三行常用设置加一组磁贴，其余设置在「设置」窗口里。
+    // 没加载那个模块的页面、以及新手教程进行中，仍走下面原来的多级菜单（见 settingsPopupLayout）。
+    const layout = settingsPopupLayout();
+    popup.dataset.nekoSettingsLayout = layout;
+    if (layout === 'quick') {
+        window.NekoAvatarMenu.buildQuickPanel(manager, prefix, popup);
+        return;
+    }
+
     // 1. 对话设置按钮
     const chatSettingsBtn = manager._createSettingsMenuButton({
         label: window.t ? window.t('settings.toggles.chatSettings') : '对话设置',
@@ -890,12 +1095,33 @@ function dispatchAvatarPopupLifecycleEvent(eventName, buttonId, popup, prefix) {
     dispatchAvatarOverlayVisibilityChanged(prefix);
 }
 
+function setAvatarPopupPointerBlocked(element, reason, blocked, options) {
+    if (!element) return;
+    if (window.NekoPointerGate && typeof window.NekoPointerGate.setElementBlocked === 'function') {
+        window.NekoPointerGate.setElementBlocked(element, reason, blocked, options);
+        return;
+    }
+    if (blocked) {
+        if (typeof element.setAttribute === 'function') element.setAttribute('data-neko-pe-blocked', 'true');
+        if (element.style) element.style.pointerEvents = 'none';
+    } else {
+        if (typeof element.removeAttribute === 'function') element.removeAttribute('data-neko-pe-blocked');
+        if (element.style && typeof element.style.getPropertyValue === 'function' &&
+            typeof element.style.removeProperty === 'function' &&
+            element.style.getPropertyValue('pointer-events') === 'none') {
+            element.style.removeProperty('pointer-events');
+        }
+    }
+}
+
 function dispatchAvatarOverlayVisibilityChanged(prefix) {
     if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+    const detail = { prefix: prefix || '' };
     try {
-        window.dispatchEvent(new CustomEvent('neko-avatar-overlay-visibility-changed', {
-            detail: { prefix: prefix || '' }
-        }));
+        window.dispatchEvent(new CustomEvent('neko-avatar-overlay-visibility-changed', { detail }));
+    } catch (_) {}
+    try {
+        window.dispatchEvent(new CustomEvent('neko:popup-visibility-changed', { detail }));
     } catch (_) {}
 }
 
@@ -1504,19 +1730,19 @@ function createSidePanelMenuItem(manager, prefix, item) {
             let features;
 
             if ((item.id === `${prefix}-manage` || item.id === 'live2d-manage' || item.id === 'vrm-manage' || item.id === 'mmd-manage') && item.urlBase) {
-                const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-                finalUrl = `${item.urlBase}?lanlan_name=${encodeURIComponent(lanlanName)}`;
+                const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                finalUrl = `${item.urlBase}?lanlan_name=${encodeURIComponent(characterName)}`;
                 isOpening = true;
-                windowName = `neko_${item.id}_${encodeURIComponent(lanlanName || 'default')}`;
+                windowName = `neko_${item.id}_${encodeURIComponent(characterName || 'default')}`;
                 features = buildAvatarFullscreenWindowFeatures();
                 dispatchAvatarPopupNavigateEvent(item, finalUrl, windowName, 'sidepanel-model-manager');
                 openModelManagerWindow(finalUrl, windowName, features);
                 setTimeout(() => { isOpening = false; }, 500);
             } else if (item.id === 'voice-clone' && item.url) {
-                const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-                const lanlanNameForKey = lanlanName || 'default';
-                finalUrl = `${item.url}?lanlan_name=${encodeURIComponent(lanlanName)}`;
-                windowName = `neko_voice_clone_${encodeURIComponent(lanlanNameForKey)}`;
+                const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                const characterNameForKey = characterName || 'default';
+                finalUrl = `${item.url}?lanlan_name=${encodeURIComponent(characterName)}`;
+                windowName = `neko_voice_clone_${encodeURIComponent(characterNameForKey)}`;
 
                 const width = 700;
                 const height = 750;
@@ -2326,12 +2552,12 @@ function createSidePanelContainer(manager, prefix, options = {}) {
         boxShadow: 'var(--neko-popup-shadow, 0 2px 4px rgba(0,0,0,0.04), 0 8px 16px rgba(0,0,0,0.08), 0 16px 32px rgba(0,0,0,0.04))',
         transition: 'opacity 0.2s cubic-bezier(0.1, 0.9, 0.2, 1), transform 0.2s cubic-bezier(0.1, 0.9, 0.2, 1)',
         transform: 'translateX(-6px)',
-        pointerEvents: 'auto',
         cursor: 'pointer',
         flexWrap: options.flexWrap || 'wrap',
         width: options.width || 'auto',
         maxWidth: '300px'
     });
+    setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);
 
     const stopEventPropagation = (e) => {
         if (document.body.classList.contains('neko-model-dragging')) return;
@@ -2425,7 +2651,8 @@ function createSidePanelContainer(manager, prefix, options = {}) {
         if (container._visibilitySettledTimer) { clearTimeout(container._visibilitySettledTimer); container._visibilitySettledTimer = null; }
 
         container.style.display = 'flex';
-        container.style.pointerEvents = alreadyVisible ? 'auto' : 'none';
+        setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', false);
+        setAvatarPopupPointerBlocked(container, 'sidepanel-guard', !alreadyVisible, alreadyVisible ? { clearLegacyInlineNone: true } : undefined);
         if (!alreadyVisible) {
             const savedTransition = container.style.transition;
             container.style.transition = 'none';
@@ -2441,7 +2668,8 @@ function createSidePanelContainer(manager, prefix, options = {}) {
         if (!positioned) {
             container.style.opacity = '0';
             container.style.display = 'none';
-            container.style.pointerEvents = 'none';
+            setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false);
+            setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);
             container._visibilityRevision = visibilityRevision + 1;
             dispatchAvatarSidePanelVisibilityChanged(container);
             return false;
@@ -2457,17 +2685,17 @@ function createSidePanelContainer(manager, prefix, options = {}) {
             dispatchAvatarSidePanelVisibilityChanged(container);
             scheduleAvatarSidePanelVisibilitySettled(container, visibilityRevision);
             if (alreadyVisible) {
-                container.style.pointerEvents = 'auto';
+                setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false, { clearLegacyInlineNone: true });
                 return;
             }
             const interactionGuardDelay = getInteractionGuardDelay();
             if (interactionGuardDelay > 0) {
                 container._interactionGuardTimer = setTimeout(() => {
-                    container.style.pointerEvents = 'auto';
+                    setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false, { clearLegacyInlineNone: true });
                     container._interactionGuardTimer = null;
                 }, interactionGuardDelay);
             } else {
-                container.style.pointerEvents = 'auto';
+                setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false, { clearLegacyInlineNone: true });
             }
         });
         return true;
@@ -2484,7 +2712,8 @@ function createSidePanelContainer(manager, prefix, options = {}) {
         if (container._collapseTimeout) { clearTimeout(container._collapseTimeout); container._collapseTimeout = null; }
         if (container._interactionGuardTimer) { clearTimeout(container._interactionGuardTimer); container._interactionGuardTimer = null; }
         if (container._visibilitySettledTimer) { clearTimeout(container._visibilitySettledTimer); container._visibilitySettledTimer = null; }
-        container.style.pointerEvents = 'none';
+        setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false);
+        setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);
         container.style.opacity = '0';
         applyAvatarSidePanelTransform(container, getAvatarSidePanelExitMotion(container));
         dispatchAvatarSidePanelVisibilityChanged(container);
@@ -2721,12 +2950,12 @@ function createIntervalControl(manager, prefix, toggle) {
         boxShadow: 'var(--neko-popup-shadow, 0 2px 4px rgba(0,0,0,0.04), 0 8px 16px rgba(0,0,0,0.08), 0 16px 32px rgba(0,0,0,0.04))',
         transition: 'opacity 0.2s cubic-bezier(0.1, 0.9, 0.2, 1), transform 0.2s cubic-bezier(0.1, 0.9, 0.2, 1)',
         transform: 'translateX(-6px)',
-        pointerEvents: 'auto',
         cursor: 'pointer',
         flexWrap: 'nowrap',
         width: 'max-content',
         maxWidth: 'min(320px, calc(100vw - 24px))'
     });
+    setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);
 
     const stopEventPropagation = (e) => {
         if (document.body.classList.contains('neko-model-dragging')) return;
@@ -2900,7 +3129,8 @@ function createIntervalControl(manager, prefix, toggle) {
         if (container._visibilitySettledTimer) { clearTimeout(container._visibilitySettledTimer); container._visibilitySettledTimer = null; }
 
         container.style.display = 'flex';
-        container.style.pointerEvents = 'none';
+        setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', false);
+        setAvatarPopupPointerBlocked(container, 'sidepanel-guard', true);
         const savedTransition = container.style.transition;
         container.style.transition = 'none';
         container.style.opacity = '0';
@@ -2921,7 +3151,7 @@ function createIntervalControl(manager, prefix, toggle) {
             if (container._visibilityRevision !== visibilityRevision || container.style.display === 'none') {
                 return;
             }
-            container.style.pointerEvents = 'auto';
+            setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false, { clearLegacyInlineNone: true });
             container.style.opacity = '1';
             applyAvatarSidePanelTransform(container, 'none');
             dispatchAvatarSidePanelVisibilityChanged(container);
@@ -2939,7 +3169,8 @@ function createIntervalControl(manager, prefix, toggle) {
         }
         if (container._collapseTimeout) { clearTimeout(container._collapseTimeout); container._collapseTimeout = null; }
         if (container._visibilitySettledTimer) { clearTimeout(container._visibilitySettledTimer); container._visibilitySettledTimer = null; }
-        container.style.pointerEvents = 'none';
+        setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false);
+        setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);
         container.style.opacity = '0';
         applyAvatarSidePanelTransform(container, getAvatarSidePanelExitMotion(container));
         dispatchAvatarSidePanelVisibilityChanged(container);
@@ -3166,8 +3397,47 @@ function createToggleItem(manager, prefix, toggle, popup) {
     return toggleItem;
 }
 
+// 向后兼容旧开关（教程旧布局 / 预览页 / 旧单测）与 NekoSettingsStore 的键映射：
+// 已加载 NekoSettingsStore 时读写与业务副作用全部委托给 store，避免在 popup 层重复执行副作用。
+const LEGACY_TOGGLE_STORE_KEYS = Object.freeze({
+    'merge-messages': { key: 'mergeMessagesEnabled', invertFromToggle: false },
+    'focus-mode': { key: 'allowInterrupt', invertFromToggle: true },
+    'avatar-reaction-bubble': { key: 'avatarReactionBubbleEnabled', invertFromToggle: false },
+    'focus-cognition': { key: 'focusCognitionEnabled', invertFromToggle: false },
+    'auto-memory-recall': { key: 'autoMemoryRecallEnabled', invertFromToggle: false },
+    'slop-filter': { key: 'slopFilterEnabled', invertFromToggle: false },
+    'visit-enabled': { key: 'visitEnabled', invertFromToggle: false },
+    'visit-voice': { key: 'visitVoiceEnabled', invertFromToggle: false },
+    'proactive-chat': { key: 'proactiveChatEnabled', invertFromToggle: false },
+    'proactive-vision': { key: 'proactiveVisionEnabled', invertFromToggle: false },
+    'capture-self-ui-mask': { key: 'captureSelfUiMaskEnabled', invertFromToggle: false },
+    'screenshot-local-save': { key: 'screenshotLocalSave', invertFromToggle: false },
+    'fullscreen-tracking': { key: 'live2dFullscreenTrackingEnabled', invertFromToggle: false },
+    'auto-cat': { key: 'autoCatEnabled', invertFromToggle: false },
+    'gravity-cat': { key: 'gravityCatEnabled', invertFromToggle: false },
+    'cat-audio': { key: 'catAudioEnabled', invertFromToggle: false }
+});
+
+function getLegacyToggleStoreBinding(toggle) {
+    if (!toggle || !toggle.id) return null;
+    const spec = LEGACY_TOGGLE_STORE_KEYS[toggle.id];
+    if (!spec) return null;
+    const settingsStore = typeof window !== 'undefined' ? window.NekoSettingsStore : null;
+    if (!settingsStore || typeof settingsStore.has !== 'function' || !settingsStore.has(spec.key)) {
+        return null;
+    }
+    if (typeof settingsStore.isAvailable === 'function' && !settingsStore.isAvailable(spec.key)) {
+        return null;
+    }
+    return {
+        store: settingsStore,
+        key: spec.key,
+        invert: spec.invertFromToggle ? !toggle.inverted : !!toggle.inverted
+    };
+}
+
 /**
- * 创建设置开关项
+ * 创建设置开关项（向后兼容入口：供新手教程旧布局、预览页与旧单测使用）
  */
 function createSettingsToggleItem(manager, prefix, toggle) {
     const usesSliderControl = toggle.controlStyle === 'slider';
@@ -3210,8 +3480,21 @@ function createSettingsToggleItem(manager, prefix, toggle) {
     });
     checkbox.setAttribute('aria-hidden', 'true');
     checkbox.setAttribute('tabindex', '-1');
+    // 这个开关是不是反着显示的（checked = 底层值取反）。弹窗打开时的同步逻辑按它对齐，不再写死在同步代码里。
+    checkbox.dataset.nekoInverted = toggle.inverted ? 'true' : 'false';
+    if (toggle && toggle.id && LEGACY_TOGGLE_STORE_KEYS[toggle.id]) {
+        checkbox.dataset.nekoSetting = LEGACY_TOGGLE_STORE_KEYS[toggle.id].key;
+    }
 
-    if (toggle.id === 'merge-messages') {
+    const initialStoreBinding = getLegacyToggleStoreBinding(toggle);
+    if (initialStoreBinding) {
+        const rawStoreValue = typeof initialStoreBinding.store.getDisplayState === 'function'
+            ? initialStoreBinding.store.getDisplayState(initialStoreBinding.key).value
+            : initialStoreBinding.store.get(initialStoreBinding.key);
+        if (typeof rawStoreValue === 'boolean') {
+            checkbox.checked = initialStoreBinding.invert ? !rawStoreValue : rawStoreValue;
+        }
+    } else if (toggle.id === 'merge-messages') {
         if (typeof window.mergeMessagesEnabled !== 'undefined') {
             checkbox.checked = window.mergeMessagesEnabled;
         }
@@ -3358,6 +3641,29 @@ function createSettingsToggleItem(manager, prefix, toggle) {
 
     const handleToggleChange = (isChecked) => {
         updateStyle();
+
+        if (toggle.id === 'screenshot-local-save') {
+            void updateScreenshotLocalSaveSetting(isChecked);
+            return;
+        }
+
+        const activeStoreBinding = getLegacyToggleStoreBinding(toggle);
+        if (activeStoreBinding && typeof activeStoreBinding.store.set === 'function') {
+            const storeValue = activeStoreBinding.invert ? !isChecked : isChecked;
+            const pending = activeStoreBinding.store.set(activeStoreBinding.key, storeValue);
+            if (pending && typeof pending.then === 'function') {
+                pending.then(() => {
+                    const settled = typeof activeStoreBinding.store.getDisplayState === 'function'
+                        ? activeStoreBinding.store.getDisplayState(activeStoreBinding.key).value
+                        : activeStoreBinding.store.get(activeStoreBinding.key);
+                    if (typeof settled === 'boolean') {
+                        checkbox.checked = activeStoreBinding.invert ? !settled : settled;
+                        updateStyle();
+                    }
+                }, () => {});
+            }
+            return;
+        }
 
         if (toggle.id === 'merge-messages') {
             window.mergeMessagesEnabled = isChecked;
@@ -3742,15 +4048,15 @@ const AvatarPopupMixin = {
                     let features;
 
                     if ((item.id === `${prefix}-manage` || item.id === 'live2d-manage') && item.urlBase) {
-                        const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-                        finalUrl = `${item.urlBase}?lanlan_name=${encodeURIComponent(lanlanName)}`;
+                        const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                        finalUrl = `${item.urlBase}?lanlan_name=${encodeURIComponent(characterName)}`;
                         dispatchAvatarPopupNavigateEvent(item, finalUrl, windowName, 'settings-model-manager');
                         window.location.href = finalUrl;
                     } else if (item.id === 'voice-clone' && item.url) {
-                        const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-                        const lanlanNameForKey = lanlanName || 'default';
-                        finalUrl = `${item.url}?lanlan_name=${encodeURIComponent(lanlanName)}`;
-                        windowName = `neko_voice_clone_${encodeURIComponent(lanlanNameForKey)}`;
+                        const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                        const characterNameForKey = characterName || 'default';
+                        finalUrl = `${item.url}?lanlan_name=${encodeURIComponent(characterName)}`;
+                        windowName = `neko_voice_clone_${encodeURIComponent(characterNameForKey)}`;
 
                         const width = 700, height = 750;
                         const left = Math.max(0, Math.floor((screen.width - width) / 2));
@@ -3814,6 +4120,10 @@ const AvatarPopupMixin = {
             return false;
         }
 
+        ManagerProto.isSettingsPopupLayoutStale = function (popup) {
+            return isSettingsPopupLayoutStale(popup);
+        };
+
         // 新增的核心方法
         ManagerProto.showPopup = function (buttonId, popup) {
             const isVisible = popup.style.display === 'flex' && !popup._hideTimeoutId;
@@ -3824,7 +4134,9 @@ const AvatarPopupMixin = {
                 window.dispatchEvent(new CustomEvent('neko-popup-opening'));
             }
 
-            if (isVisible) {
+            // 面板开着、但套数不对（开着的时候教程开始或结束了）：不关，按打开走一遍，重建内容并重新定位
+            const relayout = isVisible && buttonId === 'settings' && isSettingsPopupLayoutStale(popup);
+            if (isVisible && !relayout) {
                 if (isTutorialGuardedSettingsClose(buttonId)) return;
 
                 // 关闭弹窗
@@ -3870,9 +4182,10 @@ const AvatarPopupMixin = {
                 }
 
                 this.closeAllPopupsExcept(buttonId);
-                // goodbye 隐藏路径（app-ui）会给弹窗 inline pointer-events:none!important，
-                // 返回路径负责成对清除；此处自愈兜底，与 display/opacity/visibility 的覆盖行为对齐
-                popup.style.removeProperty('pointer-events');
+                if (buttonId === 'settings') syncSettingsPopupLayout(this, prefix, popup);
+                // Self-heal goodbye block token and any legacy inline pointer-events: none
+                // without clearing unrelated NekoPointerGate reasons or writing inline auto.
+                setAvatarPopupPointerBlocked(popup, 'goodbye', false, { clearLegacyInlineNone: true });
                 popup.style.display = 'flex';
                 popup.style.opacity = '0';
                 popup.style.visibility = 'visible';
@@ -3904,8 +4217,10 @@ const AvatarPopupMixin = {
                                 topMargin: 8,
                                 gap: 8,
                                 // 移动端不为侧面板预留宽度：侧面板此时向下展开（goDown），
-                                // 右侧预留 320px 会让 opensLeft 误判把弹窗推出屏幕左缘
-                                sidePanelWidth: (buttonId === 'settings' || buttonId === 'agent')
+                                // 右侧预留 320px 会让 opensLeft 误判把弹窗推出屏幕左缘。
+                                // 快捷面板（data-nk-quick）没有侧面板，也不预留，否则她在屏幕中间时面板会被挤到她身上。
+                                sidePanelWidth: (buttonId === 'agent'
+                                    || (buttonId === 'settings' && !popup.querySelector('[data-nk-quick]')))
                                     && !(typeof window.isMobileWidth === 'function' && window.isMobileWidth()) ? 320 : 0
                             });
                             popup.dataset.opensLeft = String(!!(pos && pos.opensLeft));
@@ -4019,7 +4334,7 @@ const AvatarPopupMixin = {
             }
 
             const settingsItems = [
-                { id: 'api-keys', label: window.t ? window.t('settings.menu.apiKeys') : 'API密钥', labelKey: 'settings.menu.apiKeys', icon: '/static/icons/api_key_icon.png', action: 'navigate', url: '/api_key' },
+                { id: 'api-keys', label: window.t ? window.t('settings.menu.apiKeys') : 'AI 服务', labelKey: 'settings.menu.apiKeys', icon: '/static/icons/api_key_icon.png', action: 'navigate', url: '/api_key' },
             { id: 'voice-identity', label: window.t ? window.t('settings.menu.voiceIdentity') : '声纹身份', labelKey: 'settings.menu.voiceIdentity', icon: '/static/icons/voice_clone_icon.png', action: 'navigate', url: '/voice_identity' },
                 { id: 'memory', label: window.t ? window.t('settings.menu.memoryBrowser') : '记忆浏览', labelKey: 'settings.menu.memoryBrowser', icon: '/static/icons/memory_icon.png', action: 'navigate', url: '/memory_browser' },
             ];
@@ -4301,3 +4616,16 @@ const AvatarPopupMixin = {
 };
 
 window.AvatarPopupMixin = AvatarPopupMixin;
+
+// 给「设置」窗口（avatar-ui-menu.js）用的两个零件：这两处的显示条件由后端状态决定，逻辑只留在本文件一份。
+window.NekoAvatarPopupParts = {
+    // 「保存截图到本地」：只在本机直连时显示，开关状态跟后端同步
+    attachScreenshotLocalSaveEntry(toggleItem) {
+        if (!toggleItem) return;
+        toggleItem.setAttribute(SCREENSHOT_LOCAL_SAVE_ENTRY_ATTR, '');
+        syncScreenshotLocalSaveEntry(toggleItem);
+        void refreshScreenshotLocalSaveToggles();
+    },
+    // 「声纹身份」：功能关闭且没有录过声纹时隐藏入口
+    hideVoiceIdentityEntryWhenDisabled: hideAvatarVoiceIdentityEntryWhenDisabled
+};

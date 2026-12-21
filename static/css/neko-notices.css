@@ -1,0 +1,522 @@
+/* =====================================================================
+   提示条和强提醒：首页、聊天窗、桌面端的提示小窗（/toast）共用这一份
+   ---------------------------------------------------------------------
+   - 依赖 static/css/neko-ui.css（--nk-* 变量、.nk-glass--sky、.nk-card、.nk-btn）。
+   - 小弹窗整块是晴空（总纲规矩 5），内容放进卡片。玻璃是画出来的（不透明渐变加折光图），不用 backdrop-filter。
+   - 桌面端的宿主是透明窗口：夜间的暗色玻璃浮在浅色桌面上不做透明度淡入淡出，改用 clip-path 裁切显隐。
+   - Theme Studio 主题包变量（--nts-*）优先，回退到 --nk-*。
+   - 桌面壳按 #status-toast、#voice-preparing-toast、#voice-ready-toast、#prominent-notice-overlay > [role="dialog"]
+     认可点区域；Wayland 上壳还会直接往首页的 #status-toast 里写字，这些 id 和结构不能改名。
+   ===================================================================== */
+
+:root {
+  --notice-radius: var(--nts-modal-radius, 28px);
+  --notice-refract: var(--nk-menu-refract-opacity, calc(var(--nk-refract-opacity, 0) * .26));
+  --notice-bg: var(--nts-modal-bg, var(--nk-glass-sky));
+  --notice-border: var(--nts-modal-border, var(--nk-line-strong));
+  --notice-ink: var(--nts-modal-text, var(--nk-ink-sky));
+  --notice-dialog-radius: var(--nts-modal-radius, var(--nk-r-panel));
+  --notice-overlay-bg: var(--nts-overlay-bg, var(--nk-scrim));
+  --notice-symbol-ink: var(--nts-accent, var(--nk-primary-ink));
+  --notice-symbol-ring-stroke: color-mix(in srgb, var(--nts-accent, var(--nk-primary)) 58%, var(--nk-line-strong));
+  --notice-symbol-ring-bg: color-mix(in srgb, var(--nts-accent, var(--nk-primary)) 14%, transparent);
+}
+
+/* ---------- 共用：左边那颗圆记号 ----------
+   没有种类时是粉肉垫；有种类（data-kind）时里面放登记表的图标，颜色跟种类走。 */
+.neko-notice-mark {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--nk-orb-bg, var(--nk-surface-solid));
+  box-shadow: 0 0 0 1px var(--nk-card-edge), var(--nk-shadow-1);
+  color: var(--nk-pink);
+  user-select: none;
+  pointer-events: none;
+}
+
+.neko-notice-mark:not(:has(> svg))::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+  mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+/* 夜间 dark-mode.css 会把类名里带 -icon 的整片压暗，记号的颜色是说明种类的，不跟着压 */
+:root .neko-notice-mark > svg.nk-icon {
+  display: block;
+  width: 19px;
+  height: 19px;
+  filter: none;
+}
+
+.neko-notice-mark[data-kind="warn"] { color: var(--nk-warn); }
+.neko-notice-mark[data-kind="error"] { color: var(--nk-danger); }
+.neko-notice-mark[data-kind="success"] { color: var(--nk-ok); }
+.neko-notice-mark:is([data-kind="busy"], [data-kind="info"]) { color: var(--nk-icon); }
+.neko-notice-mark[data-kind="busy"] > svg.nk-icon { animation: neko-notice-spin .9s linear infinite; }
+
+@keyframes neko-notice-spin { to { transform: rotate(360deg); } }
+
+/* =====================================================================
+   1. 右上角状态提示条（#status-toast）
+   ===================================================================== */
+
+#status-toast {
+  position: fixed;
+  --neko-status-toast-crop-safe-area-top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);
+  top: calc(20px + var(--neko-status-toast-crop-safe-area-top));
+  right: 20px;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 260px;
+  max-width: min(440px, calc(100vw - 40px));
+  padding: 9px 10px;
+  border-radius: var(--notice-radius);
+  border: var(--nk-stroke) solid var(--notice-border);
+  background: var(--notice-bg);
+  color: var(--notice-ink);
+  box-shadow: var(--nk-shadow-2);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.55 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  text-align: left;
+  --nk-refract-opacity: var(--notice-refract);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * -1));
+  pointer-events: none;
+  transition:
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease),
+    visibility 0s linear var(--nk-t-base);
+}
+
+#status-toast.show {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  pointer-events: auto;
+  transition:
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease),
+    visibility 0s linear 0s;
+}
+
+#status-toast.hide {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * -1));
+  pointer-events: none;
+}
+
+/* 夜间暗色玻璃浮在透明桌面上不做透明度淡入淡出，改由右侧裁切显隐（保留阴影留白） */
+[data-theme="dark"] #status-toast {
+  opacity: 1;
+  transform: none;
+  visibility: hidden;
+  clip-path: inset(-40px -40px -40px 100%);
+  transition:
+    clip-path var(--nk-t-base) var(--nk-ease),
+    visibility 0s linear var(--nk-t-base);
+}
+
+[data-theme="dark"] #status-toast.show {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  clip-path: inset(-40px -40px -40px -40px);
+  transition:
+    clip-path var(--nk-t-base) var(--nk-ease),
+    visibility 0s linear 0s;
+}
+
+[data-theme="dark"] #status-toast.hide {
+  opacity: 1;
+  transform: none;
+  visibility: hidden;
+  clip-path: inset(-40px -40px -40px 100%);
+}
+
+#status-toast-text {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 4px;
+  color: inherit;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: copy;
+  user-select: text;
+  -webkit-user-select: text;
+  border-radius: var(--nk-r-mark);
+  transition: color var(--nk-t-fast) var(--nk-ease);
+}
+
+:root #status-toast-text:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+#status-toast-text.status-toast-copy-success {
+  color: var(--nk-ok);
+  animation: neko-notice-copy-pulse var(--nk-t-base) var(--nk-ease);
+}
+
+@keyframes neko-notice-copy-pulse {
+  0%, 100% { background-color: transparent; }
+  40% { background-color: var(--nk-ok-soft); }
+}
+
+#status-toast-close {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  padding: 0;
+  background: transparent;
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  pointer-events: none;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+#status-toast.show #status-toast-close { pointer-events: auto; }
+:root #status-toast-close > svg { display: block; width: 16px; height: 16px; filter: none; pointer-events: none; }
+/* 登记表没加载到时钮里没有图标，用两条斜线补一个叉 */
+#status-toast-close:not(:has(> svg))::before,
+#status-toast-close:not(:has(> svg))::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 1.5px;
+  border-radius: var(--nk-r-pill);
+  background: currentColor;
+  rotate: 45deg;
+}
+#status-toast-close:not(:has(> svg))::after { rotate: -45deg; }
+#status-toast-close:hover {
+  background: var(--nk-glass-raise);
+  border-color: var(--nk-line);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-hover-ring);
+}
+#status-toast-close:active { transform: scale(var(--nk-press-sm)); }
+:root #status-toast-close:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* =====================================================================
+   2. 底部语音准备 / 就绪提示条（#voice-preparing-toast / #voice-ready-toast）
+   ===================================================================== */
+
+#voice-preparing-toast.nk-glass--sky,
+#voice-ready-toast.nk-glass--sky {
+  position: fixed;
+  bottom: 18%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10000;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(380px, calc(100vw - 32px));
+  padding: 9px 22px 9px 10px;
+  border-radius: var(--notice-radius);
+  border: var(--nk-stroke) solid var(--notice-border);
+  background: var(--notice-bg);
+  color: var(--notice-ink);
+  box-shadow: var(--nk-shadow-2);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.55 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  --nk-refract-opacity: var(--notice-refract);
+  pointer-events: none;
+  animation: neko-notice-voice-in var(--nk-t-base) var(--nk-ease) both;
+}
+
+#voice-preparing-toast.is-leaving,
+#voice-ready-toast.is-leaving {
+  animation: neko-notice-voice-out var(--nk-t-fast) var(--nk-ease) forwards;
+}
+
+#voice-preparing-toast.is-hidden,
+#voice-ready-toast.is-hidden { display: none; }
+
+[data-theme="dark"] #voice-preparing-toast,
+[data-theme="dark"] #voice-ready-toast {
+  animation: neko-notice-voice-clip-in var(--nk-t-base) var(--nk-ease) both;
+}
+
+[data-theme="dark"] #voice-preparing-toast.is-leaving,
+[data-theme="dark"] #voice-ready-toast.is-leaving {
+  animation: neko-notice-voice-clip-out var(--nk-t-fast) var(--nk-ease) forwards;
+}
+
+.voice-status-label { min-width: 0; overflow-wrap: anywhere; }
+
+@keyframes neko-notice-voice-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(var(--nk-rise-shift, 14px)); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+@keyframes neko-notice-voice-out {
+  from { opacity: 1; transform: translateX(-50%) translateY(0); }
+  to { opacity: 0; transform: translateX(-50%) translateY(var(--nk-rise-shift, 14px)); }
+}
+@keyframes neko-notice-voice-clip-in {
+  from { clip-path: inset(-40px 50% -40px 50%); }
+  to { clip-path: inset(-40px -40px -40px -40px); }
+}
+@keyframes neko-notice-voice-clip-out {
+  from { clip-path: inset(-40px -40px -40px -40px); }
+  to { clip-path: inset(-40px 50% -40px 50%); }
+}
+
+/* =====================================================================
+   3. 居中的强提醒和更新说明（#prominent-notice-overlay）
+   ===================================================================== */
+
+#prominent-notice-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+  background: var(--notice-overlay-bg);
+  pointer-events: auto;
+  animation: neko-notice-overlay-in var(--nk-t-fast) var(--nk-ease) both;
+}
+
+/* 退场这 200 毫秒里遮罩照样拦着点击：脚本要等它摘掉才还焦点、放下一条，提前放开的话连点会落到页面上 */
+#prominent-notice-overlay.is-leaving {
+  animation: neko-notice-overlay-out var(--nk-t-fast) var(--nk-ease) forwards;
+}
+
+[data-theme="dark"] #prominent-notice-overlay { animation: none; }
+[data-theme="dark"] #prominent-notice-overlay.is-leaving { background: transparent; animation: none; }
+
+.prominent-notice-dialog {
+  position: relative;
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 32px));
+  max-height: min(82vh, 680px);
+  display: flex;
+  flex-direction: column;
+  padding: 18px 16px 16px;
+  border-radius: var(--notice-dialog-radius);
+  border: var(--nk-stroke) solid var(--notice-border);
+  background: var(--notice-bg);
+  color: var(--notice-ink);
+  box-shadow: var(--nk-shadow-2);
+  font-family: var(--nk-font);
+  text-align: left;
+  --nk-refract-opacity: var(--notice-refract);
+  pointer-events: auto;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.prominent-notice-dialog.is-changelog { width: min(600px, calc(100vw - 32px)); max-height: min(82vh, 720px); }
+
+/* 弹窗容器仅作程序性焦点锚点（tabindex=-1），不画外置焦点框；Tab 到确认钮仍保留标准焦点环 */
+:root .prominent-notice-dialog:focus,
+:root .prominent-notice-dialog:focus-visible,
+:root[data-theme="dark"] .prominent-notice-dialog:focus,
+:root[data-theme="dark"] .prominent-notice-dialog:focus-visible {
+  outline: none;
+  box-shadow: var(--nk-shadow-2);
+}
+
+[data-theme="dark"] .prominent-notice-dialog {
+  animation: neko-notice-dialog-clip-in var(--nk-t-base) var(--nk-ease) both;
+}
+[data-theme="dark"] #prominent-notice-overlay.is-leaving .prominent-notice-dialog {
+  animation: neko-notice-dialog-clip-out var(--nk-t-fast) var(--nk-ease) forwards;
+}
+
+.prominent-notice-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 14px;
+  flex-shrink: 0;
+}
+
+.prominent-notice-symbol {
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border: var(--nk-stroke) solid var(--notice-symbol-ring-stroke);
+  border-radius: 50%;
+  background: var(--notice-symbol-ring-bg);
+  color: var(--notice-symbol-ink);
+  user-select: none;
+  pointer-events: none;
+}
+:root .prominent-notice-symbol > .nk-icon { display: block; width: 18px; height: 18px; filter: none; }
+/* 首页用的是产品自己的形象（带「!」的小猫脸），不套圈 */
+.prominent-notice-face { flex: none; display: block; width: 30px; height: 30px; }
+.prominent-notice-header > .nk-star { flex: none; }
+
+.prominent-notice-title {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--notice-ink);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  overflow-wrap: anywhere;
+}
+
+.prominent-notice-version {
+  flex: none;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-value);
+  letter-spacing: .06em;
+}
+
+.prominent-notice-body {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+  max-height: min(54vh, 420px);
+  padding: 14px 18px;
+  border-radius: var(--nk-r-card);
+  color: var(--nts-modal-text, var(--nk-ink));
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.prominent-notice-body strong { font-weight: 500; color: inherit; }
+.prominent-notice-body li { margin-left: 18px; list-style: disc; text-align: left; }
+
+/* 更新说明：一条一行，行间只用细线 */
+.prominent-notice-changelog-list { margin: 0; padding: 0; list-style: none; }
+.prominent-notice-changelog-item {
+  display: grid;
+  grid-template-columns: 12px 1fr;
+  gap: 12px;
+  align-items: start;
+  padding: 12px 0;
+}
+.prominent-notice-body .prominent-notice-changelog-item { margin: 0; list-style: none; }
+.prominent-notice-changelog-item + .prominent-notice-changelog-item {
+  border-top: 1px solid color-mix(in srgb, var(--nk-line) 60%, transparent);
+}
+.prominent-notice-changelog-item:first-child { padding-top: 2px; }
+.prominent-notice-changelog-item:last-child { padding-bottom: 2px; }
+.prominent-notice-changelog-dot {
+  width: 12px;
+  height: 12px;
+  margin-top: 6px;
+  background: var(--nk-icon);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+  mask: var(--nk-star-mask) center / contain no-repeat;
+}
+.prominent-notice-changelog-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.prominent-notice-changelog-copy:only-child { grid-column: 1 / -1; }
+.prominent-notice-changelog-copy > strong { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
+.prominent-notice-changelog-copy > strong + span { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); }
+
+.prominent-notice-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--nk-s-3);
+  padding: 14px 6px 0;
+  flex-shrink: 0;
+}
+.prominent-notice-confirm-btn { min-width: 112px; pointer-events: auto; }
+
+@keyframes neko-notice-overlay-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes neko-notice-overlay-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes neko-notice-dialog-clip-in {
+  from { clip-path: inset(-40px -40px 100% -40px); }
+  to { clip-path: inset(-40px -40px -40px -40px); }
+}
+@keyframes neko-notice-dialog-clip-out {
+  from { clip-path: inset(-40px -40px -40px -40px); }
+  to { clip-path: inset(-40px -40px 100% -40px); }
+}
+
+/* =====================================================================
+   4. 窄屏适配、减少动效、强制配色
+   ===================================================================== */
+
+@media (max-width: 600px) {
+  #status-toast {
+    top: calc(10px + var(--neko-status-toast-crop-safe-area-top));
+    right: 10px;
+    left: 10px;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neko-notice-mark[data-kind="busy"] > svg.nk-icon { animation: none; }
+  #status-toast,
+  #status-toast-text,
+  #status-toast-close,
+  #voice-preparing-toast,
+  #voice-ready-toast,
+  #prominent-notice-overlay,
+  .prominent-notice-dialog {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  #status-toast,
+  #voice-preparing-toast,
+  #voice-ready-toast,
+  .prominent-notice-dialog {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+  #status-toast-close { border: 1px solid ButtonText; color: ButtonText; }
+}

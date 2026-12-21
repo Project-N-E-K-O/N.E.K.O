@@ -29,11 +29,12 @@ from main_routers import capture_router as capture_router_module
 from main_routers.local_access import is_direct_loopback_request
 from utils import capture_bridge
 
+from tests.support.websocket_source_harness import read_websocket_source
+
 
 CAPTURE_HEALTH = "/api/capture/health"
 CAPTURE_SHOT = "/api/capture/screenshot"
 COMPUTER_USE_SHOT = "/api/capture/computer-use"
-APP_WEBSOCKET_JS = Path(__file__).resolve().parents[2] / "static" / "app" / "app-websocket.js"
 
 
 @pytest.fixture(autouse=True)
@@ -85,7 +86,7 @@ def test_proxy_forwarded_loopback_cannot_capture_renderer(endpoint, monkeypatch)
 
 
 def test_capture_bridge_renderer_ignores_placeholder_target_id_before_source_match():
-    source = APP_WEBSOCKET_JS.read_text(encoding="utf-8")
+    source = read_websocket_source()
     placeholder_guard = ("targetId === '0'", "targetId === '<target_id>'")
     guard_index = source.index(placeholder_guard[0])
     placeholder_index = source.index(placeholder_guard[1], guard_index)
@@ -96,7 +97,7 @@ def test_capture_bridge_renderer_ignores_placeholder_target_id_before_source_mat
 
 
 def test_capture_bridge_renderer_uses_exact_target_id_source_matching():
-    source = APP_WEBSOCKET_JS.read_text(encoding="utf-8")
+    source = read_websocket_source()
     matcher_index = source.index("var sourceIdMatchesTarget = function")
     exact_match_index = source.index("sourceId === expected", matcher_index)
     token_match_index = source.index("tokens[idx] === expected", exact_match_index)
@@ -109,7 +110,7 @@ def test_capture_bridge_renderer_uses_exact_target_id_source_matching():
 
 
 def test_capture_bridge_renderer_pid_matching_ignores_source_id_tokens():
-    source = APP_WEBSOCKET_JS.read_text(encoding="utf-8")
+    source = read_websocket_source()
     pid_matcher_index = source.index("var sourcePidMatches = function")
     target_matcher_index = source.index("var sourceIdMatchesTarget = function", pid_matcher_index)
     pid_matcher_source = source[pid_matcher_index:target_matcher_index]
@@ -124,7 +125,7 @@ def test_capture_bridge_renderer_pid_matching_ignores_source_id_tokens():
 
 
 def test_capture_bridge_renderer_normalises_structured_capture_results_before_response():
-    source = APP_WEBSOCKET_JS.read_text(encoding="utf-8")
+    source = read_websocket_source()
     normalizer_index = source.index("var normalizeCaptureBridgeImage = function")
     string_branch_index = source.index("typeof result === 'string'", normalizer_index)
     object_branch_index = source.index("result.dataUrl", string_branch_index)
@@ -150,10 +151,10 @@ def test_capture_bridge_renderer_normalises_structured_capture_results_before_re
 
 
 def test_capture_bridge_renderer_advertises_and_handles_distinct_region_capture():
-    source = APP_WEBSOCKET_JS.read_text(encoding="utf-8")
+    source = read_websocket_source()
     assert "captureDesktopRegionAsDataUrl: !!(dc && dc.captureDesktopRegionAsDataUrl)" in source
     assert "|| dc.captureDesktopRegionAsDataUrl" in source
-    region_start = source.index("response.type === 'capture_bridge_region_request'")
+    region_start = source.index("capture_bridge_region_request(response, _thisSocket)")
     region_end = source.index("capture_bridge_request (galgame OCR window capture)", region_start)
     region_block = source[region_start:region_end]
     assert "capture_bridge_region_response" in region_block
@@ -183,10 +184,10 @@ class _DummyWebSocket:
         self.sent.append(payload)
 
 
-def _register_dummy_renderer(lanlan_name: str = "neko") -> _DummyWebSocket:
+def _register_dummy_renderer(character_name: str = "neko") -> _DummyWebSocket:
     ws = _DummyWebSocket()
     capture_bridge.mark_capture_client(
-        lanlan_name,
+        character_name,
         ws,
         {
             "available": True,

@@ -128,7 +128,7 @@ async def _setup(monkeypatch):
     manager._register_task_tools()
 
     async def on_text_delta(text, *args, **kwargs):
-        # What send_lanlan_response notes for the dispatch hold once the chunk is published.
+        # What send_character_response notes for the dispatch hold once the chunk is published.
         manager._note_she_said()
 
     async def on_input_transcript(text, *args, **kwargs):

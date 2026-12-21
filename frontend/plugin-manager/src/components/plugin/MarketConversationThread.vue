@@ -15,7 +15,6 @@
         <p>{{ messageText(message) }}</p>
         <el-button
           v-if="canWrite && !message.is_hidden"
-          text
           size="small"
           :disabled="sending || restoring"
           @click="replyTo = message"
@@ -334,7 +333,7 @@ async function submit() {
 <style scoped>
 .market-messages {
   display: grid;
-  gap: 12px;
+  gap: var(--nk-s-3);
   list-style: none;
   padding: 0;
 }
@@ -350,6 +349,9 @@ async function submit() {
   margin: 6px 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  color: var(--nk-ink);
+  -webkit-user-select: text;
+  user-select: text;
 }
 .market-message__meta {
   display: flex;
@@ -359,18 +361,20 @@ async function submit() {
 }
 .market-message__meta time,
 .market-message__context {
-  font-size: 0.85rem;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 .market-message-form {
   display: grid;
-  gap: 8px;
+  gap: var(--nk-s-2);
   justify-items: start;
-  margin-top: 16px;
+  margin-top: var(--nk-s-4);
 }
 .market-message-form label {
   display: grid;
-  gap: 4px;
+  gap: var(--nk-s-1);
   width: 100%;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 </style>

@@ -38,11 +38,9 @@ TASK_ERROR_MAX_TOKENS = 350
 
 AGENT_CALLBACK_TEXT_MAX_TOKENS = 1000
 """Per-item token ceiling for agent callback summary/detail injected into the LLM.
-- Purpose: `Core.enqueue_agent_callback` truncates each callback's summary/detail
-  before enqueueing. task_result returns are already capped in the host report with TASK_*_MAX_TOKENS
-  (≤1000); alignment with TASK_LARGE_DETAIL avoids needless truncation. The real fallback target is
-  the **push_message / proactive_message** plugin event stream: proactive_bridge
-  directly aggregates text parts into summary/detail, previously without any cap.
+- Purpose: the plugin bridge caps model-facing push text before sending it to the
+  main server; `Core.enqueue_agent_callback` uses the same ceiling for summary/detail.
+  Task results also follow their separate TASK_*_MAX_TOKENS report limits.
 - Upstream: plugin SDK push_message() text parts / external notifications."""
 
 AGENT_CALLBACK_TOTAL_MAX_TOKENS = 3000
@@ -66,6 +64,9 @@ USER_NOTIFICATION_ERROR_MAX_CHARS = 500
 - Purpose: main_server EventBus hard-caps error_message when forwarding agent_notification over frontend WS.
 - Why characters: pure frontend display, outside LLM context; the field goes
   directly into browser WS frames."""
+
+AGENT_PLUGIN_FIELD_DESCRIPTION_MAX_TOKENS = 80
+"""Per-property description ceiling in the planner's schema projection."""
 
 AGENT_PLUGIN_DESC_BM25_THRESHOLD = 3000
 """plugins_desc token threshold enabling parallel stage1 BM25 + LLM coarse screening.

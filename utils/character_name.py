@@ -77,6 +77,7 @@ RESERVED_ROUTE_NAMES = frozenset({
     "watch_together",
     "jukebox",
     "theme_studio",
+    "settings_window",
     # Static resources / mount paths
     "static",
     "user_live2d",

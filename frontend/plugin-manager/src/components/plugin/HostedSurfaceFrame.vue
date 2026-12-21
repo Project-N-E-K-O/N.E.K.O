@@ -40,18 +40,23 @@
       :srcdoc="hostedDocument"
       :title="surfaceTitle"
       class="hosted-surface-frame__iframe"
-      sandbox="allow-scripts"
+      :sandbox="surface.mode === 'hosted-tsx' ? HOSTED_TSX_SANDBOX : HOSTED_MARKDOWN_SANDBOX"
       @load="handleLoad"
       @error="handleError"
     />
 
     <!-- A replacement load starts at the top instead of inheriting the previous wait's scroll position. -->
     <div v-else :key="currentLoadId" class="hosted-surface-frame__placeholder" :class="{ 'is-unavailable': surface.available === false }" data-testid="surface-placeholder" :data-load-phase="loadPhase">
-      <el-icon :size="42" class="hosted-surface-frame__icon">
-        <Loading v-if="loading" class="is-loading" />
-        <WarningFilled v-else-if="surface.available === false || error" />
-        <Document v-else />
+      <el-icon v-if="loading" :size="42" class="hosted-surface-frame__icon is-loading">
+        <SpinnerIcon />
       </el-icon>
+      <NekoIcon
+        v-else
+        :icon="surface.available === false || error ? iconWarningEntry : iconPanelEntry"
+        :size="42"
+        class="hosted-surface-frame__icon"
+        :class="{ 'nk-icon--mono': surface.available === false || error }"
+      />
       <h3 aria-live="polite" aria-atomic="true">{{ placeholderTitle }}</h3>
       <p>{{ placeholderText }}</p>
       <p v-if="loading" class="hosted-surface-frame__slow-message" aria-live="polite">
@@ -75,9 +80,9 @@
         </template>
       </div>
       <div class="hosted-surface-frame__meta">
-        <el-tag size="small" effect="plain">{{ surface.kind }}</el-tag>
-        <el-tag size="small" type="info" effect="plain">{{ surface.mode }}</el-tag>
-        <el-tag v-if="surface.entry" size="small" type="success" effect="plain">
+        <el-tag class="nk-mono" size="small" effect="plain">{{ surface.kind }}</el-tag>
+        <el-tag class="nk-mono" size="small" type="info" effect="plain">{{ surface.mode }}</el-tag>
+        <el-tag v-if="surface.entry" class="nk-mono" size="small" type="success" effect="plain">
           {{ surface.entry }}
         </el-tag>
       </div>
@@ -107,7 +112,7 @@
           <li v-for="(name, index) in dialog.fileNames" :key="index">{{ name }}</li>
         </ul>
         <template #footer>
-          <el-button :data-testid="`${dialog.testIdPrefix}-cancel`" @click="dialog.cancel">
+          <el-button text :data-testid="`${dialog.testIdPrefix}-cancel`" @click="dialog.cancel">
             {{ t('common.cancel') }}
           </el-button>
           <el-button type="primary" :data-testid="`${dialog.testIdPrefix}-ok`" @click="dialog.accept">
@@ -123,9 +128,12 @@
 import { getActivePinia } from 'pinia'
 import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Document, Loading, WarningFilled } from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
+import { iconPanelEntry, iconSpinner, iconWarningEntry } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { callPluginHostedSurfaceAction, getPluginHostedSurfaceContext, getPluginHostedSurfaceSource, parseHostedDocument } from '@/api/plugins'
 import { loadTsxRenderer, loadMarkdownRenderer } from '@/components/plugin/hosted/rendererModules'
+import { HOSTED_MARKDOWN_SANDBOX, HOSTED_TSX_SANDBOX } from '@/components/plugin/hosted/hostedSandbox'
 import {
   MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE,
   PARSE_DOCUMENT_COLLECT_MS,
@@ -141,6 +149,7 @@ import { displayRevision } from '@/composables/usePluginDisplayDialog'
 import { usePluginStartGate } from '@/composables/usePluginStartGate'
 import { showActionError } from '@/composables/usePluginStopAction'
 import { usePluginStore } from '@/stores/plugin'
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 const props = withDefaults(defineProps<{
   pluginId: string
@@ -498,13 +507,8 @@ const surfaceUrl = computed(() => {
 })
 
 const shouldRenderExternalIframe = computed(() => (
-  (props.surface.mode === 'static' && Boolean(surfaceUrl.value))
-  || (
-    props.surface.mode === 'service'
-    && props.surface.available !== false
-    && isPluginRunning.value
-    && Boolean(surfaceUrl.value)
-  )
+  props.surface.available !== false && Boolean(surfaceUrl.value)
+  && (props.surface.mode === 'static' || (props.surface.mode === 'service' && isPluginRunning.value))
 ))
 
 // PR #1480 review-fix 1.30: trust boundary for postMessage between this
@@ -765,7 +769,19 @@ async function loadHostedTsx() {
       const context = split.context
       enterLoadPhase('render', loadId)
       document = (module as Awaited<ReturnType<typeof loadTsxRenderer>>).buildHostedTsxDocument({
-        source: response.source, dependencies: response.dependencies, pluginId, surface, context, locale: requestLocale,
+        source: response.source,
+        sourcePath: response.source_path,
+        dependencies: response.dependencies,
+        pluginId,
+        surface,
+        context,
+        locale: requestLocale,
+        errorLabels: {
+          renderFailed: t('plugins.hostedUi.renderFailed'),
+          rerender: t('plugins.hostedUi.rerender'),
+          copyError: t('plugins.hostedUi.copyError'),
+          openLogs: t('plugins.hostedUi.openLogs'),
+        },
       })
     }
     if (!isCurrent()) return
@@ -807,8 +823,10 @@ function handleMessage(event: MessageEvent) {
   })) return
   if (data && typeof data === 'object' && data.type === 'neko-hosted-surface-error') {
     const message = typeof data.payload?.message === 'string' ? data.payload.message : t('plugins.ui.loadError')
+    // The same failure in the panel's language; the log keeps the stable `message`.
+    const shown = typeof data.payload?.displayMessage === 'string' ? data.payload.displayMessage : message
     const fatal = data.payload?.fatal !== false
-    runtimeError.value = message
+    runtimeError.value = shown
     runtimeErrorFatal.value = fatal
     console.error('[HostedSurfaceFrame] plugin UI error', {
       pluginId: props.pluginId,
@@ -818,7 +836,7 @@ function handleMessage(event: MessageEvent) {
       details: data.payload?.details,
       message,
     })
-    if (fatal) error.value = message
+    if (fatal) error.value = shown
     emit('error', message)
     return
   }
@@ -1326,20 +1344,37 @@ defineExpose({
   flex-direction: column;
   width: 100%;
   min-height: 0;
-  border: 1px solid color-mix(in srgb, var(--el-border-color) 72%, transparent);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--el-bg-color) 92%, transparent);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
   overflow: hidden;
 }
 
-.hosted-surface-frame:fullscreen { height: 100% !important; background: var(--el-bg-color); }
-.plugin-display-exit { flex: none; padding: 6px 10px; text-align: right; background: var(--el-bg-color); }
+.hosted-surface-frame:fullscreen { height: 100% !important; background: var(--nk-surface-solid); }
+.plugin-display-exit { flex: none; padding: 6px 10px; text-align: right; background: var(--nk-surface-solid); border-bottom: 1px solid var(--nk-line); }
 
-.hosted-surface-frame__locale-notice { position: absolute; bottom: 8px; right: 8px; z-index: 1; max-width: calc(100% - 16px); padding: 8px; border: 1px solid var(--el-border-color); border-radius: 8px; background: var(--el-bg-color-overlay); color: var(--el-text-color-primary); font-size: 12px; }
+.hosted-surface-frame__locale-notice {
+  position: absolute;
+  bottom: var(--nk-s-2);
+  right: var(--nk-s-2);
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+  max-width: calc(100% - 16px);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-xs);
+}
 
 .hosted-surface-frame__runtime-alert {
   flex-shrink: 0;
-  margin: 12px;
+  margin: var(--nk-s-3);
 }
 
 .hosted-surface-frame__iframe {
@@ -1360,10 +1395,10 @@ defineExpose({
   align-items: center;
   justify-content: safe center;
   overflow: auto;
-  gap: 12px;
-  padding: 32px;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-8);
   text-align: center;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .hosted-surface-frame__placeholder > * {
@@ -1374,8 +1409,9 @@ defineExpose({
 
 .hosted-surface-frame__placeholder h3 {
   margin: 0;
-  color: var(--el-text-color-primary);
-  font-size: 17px;
+  color: var(--nk-ink);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
 }
 
 .hosted-surface-frame__placeholder p {
@@ -1385,7 +1421,7 @@ defineExpose({
 }
 
 .hosted-surface-frame__icon {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
 }
 
 .hosted-surface-frame__slow-message {
@@ -1397,7 +1433,7 @@ defineExpose({
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 
 .hosted-surface-frame__load-actions .el-button + .el-button {
@@ -1405,30 +1441,33 @@ defineExpose({
 }
 
 .hosted-surface-frame__placeholder.is-unavailable .hosted-surface-frame__icon {
-  color: var(--el-color-warning);
+  color: var(--nk-warn);
 }
 
 .hosted-surface-frame__meta {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 
 .hosted-surface-frame__confirm-message {
   margin: 0;
   line-height: 1.6;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
   word-break: break-word;
 }
 
 .hosted-surface-frame__confirm-files {
-  margin: 8px 0 0;
-  padding-left: 20px;
+  margin: var(--nk-s-2) 0 0;
+  padding-left: var(--nk-s-5);
   max-height: 160px;
   overflow-y: auto;
   line-height: 1.6;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   word-break: break-all;
 }
 </style>

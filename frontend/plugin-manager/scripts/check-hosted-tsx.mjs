@@ -1,12 +1,16 @@
+import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import process from 'node:process'
+import vm from 'node:vm'
 import ts from 'typescript'
 import {
   assertHostedExportContract,
   assertHostedImportContract,
+  assertHostedReservedBindings,
+  compileHostedTsxBundle,
   findHostedRelativeImportSpecifiers,
 } from '../src/components/plugin/hosted/hostedTsxModule.mjs'
 
@@ -185,10 +189,9 @@ function isRelativeSpecifier(specifier) {
   return specifier.startsWith('./') || specifier.startsWith('../')
 }
 
-// `.d.ts` declaration files may re-export types from a sibling
-// (`export type { Base } from './base'`). Runtime modules can't (the contract
-// rejects re-exports), but type files are only type-checked, so the type-decl
-// copier must follow these specifiers or TypeScript reports a missing module.
+// Follow relative `export ... from` / `export type ... from` declarations in
+// `.d.ts` files via the TS AST alongside `findHostedRelativeImportSpecifiers`
+// so ambient declaration chains are copied completely into the temp program.
 function findRelativeReExportSpecifiers(sourcePath, source) {
   const sourceFile = sourceFileFor(sourcePath, source)
   const specifiers = []
@@ -214,244 +217,204 @@ function replaceRangesWithWhitespace(source, ranges) {
   return chars.join('')
 }
 
-function parseTomlSurfaces(text) {
-  const surfaces = []
-  let current = null
-  let inPlugin = false
-  let inPluginUi = false
-  let pendingInline = null
-  let pluginUiDisabled = false
+const PYTHON_TOML_EXTRACTOR = `
+import json
+import pathlib
+import sys
+import tomllib
 
-  const stripComment = (line) => {
-    let quote = null
-    for (let index = 0; index < line.length; index += 1) {
-      const char = line[index]
-      if (quote) {
-        if (char === quote && line[index - 1] !== '\\') quote = null
+results = {}
+# Node writes the path list as UTF-8; do not depend on the locale stdin encoding.
+# The output stays ASCII because json.dumps escapes non-ASCII by default.
+for raw_path in json.loads(sys.stdin.buffer.read().decode("utf-8")):
+    try:
+        raw_bytes = pathlib.Path(raw_path).read_bytes()
+        if raw_bytes.startswith(b"\\xef\\xbb\\xbf"):
+            raise ValueError("plugin.toml starts with a UTF-8 BOM; save it as UTF-8 without BOM")
+        data = tomllib.loads(raw_bytes.decode("utf-8"))
+        plugin_section = data.get("plugin")
+        ui_section = plugin_section.get("ui") if isinstance(plugin_section, dict) else None
+        if not isinstance(ui_section, dict):
+            results[raw_path] = {"ok": True, "disabled": False, "surfaces": []}
+            continue
+        enabled = ui_section.get("enabled", True)
+        disabled = (enabled is False) or (
+            isinstance(enabled, str) and enabled.strip().lower() in {"0", "false", "no", "off"}
+        )
+        surfaces = []
+        for kind in ("panel", "guide", "docs"):
+            raw_items = ui_section.get(kind)
+            if isinstance(raw_items, dict):
+                raw_items = [raw_items]
+            if not isinstance(raw_items, list):
+                continue
+            for item in raw_items:
+                if not isinstance(item, dict):
+                    continue
+                surface = {"kind": kind}
+                for field in ("id", "entry", "mode"):
+                    val = item.get(field)
+                    if isinstance(val, str):
+                        surface[field] = val
+                surfaces.append(surface)
+        results[raw_path] = {"ok": True, "disabled": disabled, "surfaces": surfaces}
+    except Exception as exc:
+        results[raw_path] = {"ok": False, "error": str(exc)}
+
+sys.stdout.write(json.dumps(results))
+`
+
+let cachedPythonCommand = null
+
+function resolvePythonForTomllib() {
+  if (cachedPythonCommand) return cachedPythonCommand
+  const candidates = [
+    process.env.PYTHON,
+    join(repoRoot, '.venv', 'Scripts', 'python.exe'),
+    join(repoRoot, '.venv', 'bin', 'python'),
+    'python3',
+    'python',
+  ].filter(Boolean)
+
+  for (const candidate of candidates) {
+    if (isAbsolute(candidate) && !existsSync(candidate)) continue
+    const probe = spawnSync(candidate, ['-c', 'import tomllib'], { encoding: 'utf8' })
+    if (probe.status === 0) {
+      cachedPythonCommand = candidate
+      return candidate
+    }
+  }
+  throw new Error('Python 3.11+ with stdlib tomllib is required to parse plugin.toml in check-hosted-tsx.')
+}
+
+function parsePluginTomlsBatch(tomlPaths) {
+  const results = new Map()
+  const readablePaths = []
+  for (const tomlPath of tomlPaths) {
+    try {
+      const stat = statPath(tomlPath, 'plugin.toml')
+      if (stat.size > maxPluginTomlBytes) {
+        results.set(tomlPath, {
+          ok: false,
+          error: `plugin.toml is too large: ${tomlPath} (${stat.size} bytes, limit ${maxPluginTomlBytes} bytes)`,
+        })
         continue
       }
-      if (char === '"' || char === "'") {
-        quote = char
-        continue
-      }
-      if (char === '#') return line.slice(0, index)
-    }
-    return line
-  }
-
-  const inlineNestingDelta = (line) => {
-    let quote = null
-    let delta = 0
-    for (let index = 0; index < line.length; index += 1) {
-      const char = line[index]
-      if (quote) {
-        if (char === quote && line[index - 1] !== '\\') quote = null
-        continue
-      }
-      if (char === '"' || char === "'") {
-        quote = char
-      } else if (char === '[' || char === '{') {
-        delta += 1
-      } else if (char === ']' || char === '}') {
-        delta -= 1
-      }
-    }
-    return delta
-  }
-
-  const splitInlineFields = (body) => {
-    const fields = []
-    let quote = null
-    let bracketDepth = 0
-    let braceDepth = 0
-    let start = 0
-    for (let index = 0; index < body.length; index += 1) {
-      const char = body[index]
-      if (quote) {
-        if (char === quote && body[index - 1] !== '\\') quote = null
-        continue
-      }
-      if (char === '"' || char === "'") {
-        quote = char
-      } else if (char === '[') {
-        bracketDepth += 1
-      } else if (char === ']') {
-        bracketDepth -= 1
-      } else if (char === '{') {
-        braceDepth += 1
-      } else if (char === '}') {
-        braceDepth -= 1
-      } else if (char === ',' && bracketDepth === 0 && braceDepth === 0) {
-        fields.push(body.slice(start, index).trim())
-        start = index + 1
-      }
-    }
-    fields.push(body.slice(start).trim())
-    return fields.filter(Boolean)
-  }
-
-  const parseTomlStringValue = (rawValue) => {
-    const value = String(rawValue || '').trim()
-    if (value.startsWith('"') && value.endsWith('"')) {
-      return value.slice(1, -1).replace(/\\"/g, '"')
-    }
-    if (value.startsWith("'") && value.endsWith("'")) {
-      return value.slice(1, -1)
-    }
-    return null
-  }
-
-  const parseInlineTable = (body, kind) => {
-    const surface = { kind }
-    for (const field of splitInlineFields(body)) {
-      const match = field.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/)
-      if (!match) continue
-      const value = parseTomlStringValue(match[2])
-      if (value !== null) surface[match[1]] = value
-    }
-    return surface
-  }
-
-  const addInlineSurfaces = (kind, rawValue) => {
-    const textValue = rawValue.trim()
-    let quote = null
-    let depth = 0
-    let tableStart = -1
-    for (let index = 0; index < textValue.length; index += 1) {
-      const char = textValue[index]
-      if (quote) {
-        if (char === quote && textValue[index - 1] !== '\\') quote = null
-        continue
-      }
-      if (char === '"' || char === "'") {
-        quote = char
-      } else if (char === '{') {
-        if (depth === 0) tableStart = index + 1
-        depth += 1
-      } else if (char === '}') {
-        depth -= 1
-        if (depth === 0 && tableStart >= 0) {
-          surfaces.push(parseInlineTable(textValue.slice(tableStart, index), kind))
-          tableStart = -1
-        }
-      }
+      readablePaths.push(tomlPath)
+    } catch (error) {
+      results.set(tomlPath, { ok: false, error: formatError(error) })
     }
   }
+  if (readablePaths.length === 0) return results
 
-  const addInlineUiTable = (rawValue) => {
-    const value = rawValue.trim()
-    if (!value.startsWith('{') || !value.endsWith('}')) return
-    for (const field of splitInlineFields(value.slice(1, -1))) {
-      const match = field.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/)
-      if (!match) continue
-      if (match[1] === 'enabled') {
-        const enabledMatch = match[2].trim().match(/^(true|false)\b/)
-        if (enabledMatch) pluginUiDisabled = enabledMatch[1] === 'false'
-        continue
-      }
-      const surfaceMatch = match[1].match(/^(?:ui\.)?(panel|guide|docs)$/)
-      if (surfaceMatch) addInlineSurfaces(surfaceMatch[1], match[2])
-    }
+  const pythonCmd = resolvePythonForTomllib()
+  const proc = spawnSync(pythonCmd, ['-c', PYTHON_TOML_EXTRACTOR], {
+    input: JSON.stringify(readablePaths),
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+  })
+  if (proc.status !== 0) {
+    throw new Error(`Failed to parse plugin.toml batch via Python tomllib: ${(proc.stderr || proc.stdout || '').trim()}`)
   }
-
-  for (const rawLine of text.split(/\r?\n/)) {
-    const lineWithoutComment = stripComment(rawLine)
-    if (pendingInline) {
-      pendingInline.value += `\n${lineWithoutComment}`
-      pendingInline.depth += inlineNestingDelta(lineWithoutComment)
-      if (pendingInline.depth <= 0) {
-        if (pendingInline.uiTable) {
-          addInlineUiTable(pendingInline.value)
-        } else {
-          addInlineSurfaces(pendingInline.kind, pendingInline.value)
-        }
-        pendingInline = null
-      }
+  const parsedBatch = JSON.parse(proc.stdout)
+  for (const tomlPath of readablePaths) {
+    const entry = parsedBatch[tomlPath]
+    if (!entry || !entry.ok) {
+      results.set(tomlPath, { ok: false, error: entry?.error || `Invalid TOML in ${tomlPath}` })
       continue
     }
-    const line = lineWithoutComment.trim()
-    if (!line) continue
-    const arrayTableMatch = line.match(/^\[\[plugin\.ui\.(panel|guide|docs)\]\]$/)
-    if (arrayTableMatch) {
-      inPlugin = false
-      inPluginUi = false
-      current = { kind: arrayTableMatch[1] }
-      surfaces.push(current)
-      continue
-    }
-    const singleTableMatch = line.match(/^\[plugin\.ui\.(panel|guide|docs)\]$/)
-    if (singleTableMatch) {
-      inPlugin = false
-      inPluginUi = false
-      current = { kind: singleTableMatch[1] }
-      surfaces.push(current)
-      continue
-    }
-    const tableHeaderMatch = line.match(/^\[([^\]]+)\]$/)
-    if (tableHeaderMatch) {
-      inPlugin = tableHeaderMatch[1] === 'plugin'
-      inPluginUi = tableHeaderMatch[1] === 'plugin.ui'
-      current = null
-    }
-    if (inPlugin) {
-      const dottedEnabledMatch = line.match(/^ui\.enabled\s*=\s*(true|false)\b/)
-      if (dottedEnabledMatch) {
-        pluginUiDisabled = dottedEnabledMatch[1] === 'false'
-        continue
+    const surfaces = Array.isArray(entry.surfaces) ? entry.surfaces : []
+    surfaces.pluginUiDisabled = Boolean(entry.disabled)
+    results.set(tomlPath, { ok: true, surfaces })
+  }
+  return results
+}
+
+function normalizeDiagnosticFileKey(filePath) {
+  const normalized = resolve(filePath).replace(/\\/g, '/')
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+// Same rule as isJsxHostedPath in hostedTsxModule.mjs: only `.ts` (and `.d.ts`)
+// parse without JSX; `.js` helpers may contain JSX.
+function isJsxFilePath(filePath) {
+  return !/\.ts$/i.test(filePath)
+}
+
+function inspectHostedSurfaceAstRules(sourcePath, source) {
+  const sourceFile = sourceFileFor(sourcePath, source)
+  let usesAlert = false
+  let firstUnshadowedGlobalApiPos = null
+
+  function collectScopeBindings(node, boundNames) {
+    if (ts.isFunctionLike(node)) {
+      for (const param of node.parameters) {
+        collectBindingNames(param.name, boundNames)
       }
-      const inlineUiMatch = line.match(/^ui\s*=\s*(.+)$/)
-      if (inlineUiMatch) {
-        const value = inlineUiMatch[1]
-        const depth = inlineNestingDelta(value)
-        if (depth > 0) {
-          pendingInline = { value, depth, uiTable: true }
-        } else {
-          addInlineUiTable(value)
+    }
+    if (ts.isBlock(node) || ts.isSourceFile(node)) {
+      for (const stmt of node.statements) {
+        if (ts.isVariableStatement(stmt)) {
+          for (const decl of stmt.declarationList.declarations) {
+            collectBindingNames(decl.name, boundNames)
+          }
+        } else if (
+          (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt))
+          && stmt.name
+        ) {
+          boundNames.add(stmt.name.text)
+        } else if (ts.isImportDeclaration(stmt) && stmt.importClause && !stmt.importClause.isTypeOnly) {
+          if (stmt.importClause.name) boundNames.add(stmt.importClause.name.text)
+          const named = stmt.importClause.namedBindings
+          if (named && ts.isNamespaceImport(named)) {
+            boundNames.add(named.name.text)
+          } else if (named && ts.isNamedImports(named)) {
+            for (const el of named.elements) {
+              if (!el.isTypeOnly) boundNames.add(el.name.text)
+            }
+          }
         }
-        continue
-      }
-      const inlineSurfaceMatch = line.match(/^ui\.(panel|guide|docs)\s*=\s*(.+)$/)
-      if (inlineSurfaceMatch) {
-        const kind = inlineSurfaceMatch[1]
-        const value = inlineSurfaceMatch[2]
-        const depth = inlineNestingDelta(value)
-        if (depth > 0) {
-          pendingInline = { kind, value, depth, uiTable: false }
-        } else {
-          addInlineSurfaces(kind, value)
-        }
-        continue
       }
     }
-    if (inPluginUi) {
-      const enabledMatch = line.match(/^enabled\s*=\s*(true|false)\b/)
-      if (enabledMatch) {
-        pluginUiDisabled = enabledMatch[1] === 'false'
-        continue
-      }
-      const inlineMatch = line.match(/^(panel|guide|docs)\s*=\s*(.+)$/)
-      if (inlineMatch) {
-        const kind = inlineMatch[1]
-        const value = inlineMatch[2]
-        const depth = inlineNestingDelta(value)
-        if (depth > 0) {
-          pendingInline = { kind, value, depth, uiTable: false }
-        } else {
-          addInlineSurfaces(kind, value)
-        }
-        continue
-      }
-    }
-    const keyValueMatch = line.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/)
-    if (current && keyValueMatch) {
-      const value = parseTomlStringValue(keyValueMatch[2])
-      if (value !== null) current[keyValueMatch[1]] = value
+    if (ts.isCatchClause(node) && node.variableDeclaration) {
+      collectBindingNames(node.variableDeclaration.name, boundNames)
     }
   }
-  // `[plugin.ui] enabled = false` means the server never exposes these surfaces,
-  // so the checker should not validate them. Flag it on the returned array.
-  surfaces.pluginUiDisabled = pluginUiDisabled
-  return surfaces
+
+  function visit(node, hasLocalApi) {
+    let nextHasLocalApi = hasLocalApi
+    if (
+      !nextHasLocalApi
+      && (ts.isSourceFile(node) || ts.isBlock(node) || ts.isFunctionLike(node) || ts.isCatchClause(node))
+    ) {
+      const scopeBindings = new Set()
+      collectScopeBindings(node, scopeBindings)
+      if (scopeBindings.has('api')) nextHasLocalApi = true
+    }
+
+    if (
+      ts.isCallExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'alert'
+    ) {
+      usesAlert = true
+    }
+
+    if (
+      firstUnshadowedGlobalApiPos === null
+      && !nextHasLocalApi
+      && ts.isPropertyAccessExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'api'
+    ) {
+      firstUnshadowedGlobalApiPos = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
+    }
+
+    ts.forEachChild(node, (child) => visit(child, nextHasLocalApi))
+  }
+
+  visit(sourceFile, false)
+  return { usesAlert, firstUnshadowedGlobalApiPos }
 }
 
 function inferMode(entry) {
@@ -516,6 +479,18 @@ function hasDefaultExport(sourcePath, source) {
   return sourceFile.statements.some((statement) => {
     if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
       return true
+    }
+    // `export { Panel as default }` and `export { default } from './view'`:
+    // the runtime links both as the entry's default export.
+    if (
+      ts.isExportDeclaration(statement)
+      && !statement.isTypeOnly
+      && statement.exportClause
+      && ts.isNamedExports(statement.exportClause)
+    ) {
+      return statement.exportClause.elements.some(
+        (element) => !element.isTypeOnly && element.name.text === 'default',
+      )
     }
     const modifierKinds = new Set((statement.modifiers || []).map((modifier) => modifier.kind))
     return modifierKinds.has(ts.SyntaxKind.ExportKeyword) && modifierKinds.has(ts.SyntaxKind.DefaultKeyword)
@@ -820,9 +795,13 @@ function copyRelativeTypeDeclaration(sourcePath, tempDir, pluginRoot, copiedDecl
   writeTextFile(targetPath, source, 'hosted TSX type declaration copy')
   copiedDeclarations.add(resolvedPath)
 
-  const { runtime: runtimeSpecifiers, typeOnly: typeOnlySpecifiers } = findHostedRelativeImportSpecifiers(source)
+  const { runtime: runtimeSpecifiers, typeOnly: typeOnlySpecifiers } = findHostedRelativeImportSpecifiers(
+    source,
+    // A type-only import can point at a `.tsx` component file; parse it with JSX.
+    { allowJsx: isJsxFilePath(resolvedPath), path: resolvedPath },
+  )
   const reExportSpecifiers = findRelativeReExportSpecifiers(resolvedPath, source)
-  for (const specifier of [...runtimeSpecifiers, ...typeOnlySpecifiers, ...reExportSpecifiers]) {
+  for (const specifier of new Set([...runtimeSpecifiers, ...typeOnlySpecifiers, ...reExportSpecifiers])) {
     const dependencyPath = resolveRelativeTypeDeclaration(resolvedPath, specifier, pluginRoot)
     if (dependencyPath) {
       copyRelativeTypeDeclaration(dependencyPath, tempDir, pluginRoot, copiedDeclarations)
@@ -838,30 +817,41 @@ function copyRelativeDependencies(
   visiting = [],
   depth = 0,
   copiedDeclarations = new Set(),
+  graphState = { bundledDependencies: new Map(), hasMissingRuntimeDependency: false },
 ) {
   const resolvedPath = assertPathInsideRepo(sourcePath, 'Source path')
   const cycleStart = visiting.indexOf(resolvedPath)
   if (cycleStart >= 0) {
     const cycle = [...visiting.slice(cycleStart), resolvedPath]
-    throw new Error(`Circular hosted TSX dependency: ${dependencyCycleMessage(cycle)}`)
+    throw new Error(
+      `Circular hosted TSX dependency: ${dependencyCycleMessage(cycle)}; `
+      + 'if these modules only import types from each other, write `import type { ... }` so the import is erased',
+    )
   }
-  if (copied.has(resolvedPath)) return
+  if (copied.has(resolvedPath)) return graphState
   if (depth > maxRelativeImportDepth) {
     throw new Error(`Relative import depth exceeded ${maxRelativeImportDepth}: ${resolvedPath}`)
   }
   visiting.push(resolvedPath)
   const source = readSourceFile(resolvedPath)
-  assertHostedExportContract(source)
-  assertHostedImportContract(source)
+  const allowJsx = isJsxFilePath(resolvedPath)
+  assertHostedReservedBindings(source, { allowJsx, path: resolvedPath })
+  assertHostedExportContract(source, { allowJsx, path: resolvedPath })
+  assertHostedImportContract(source, { allowJsx, path: resolvedPath })
   assertNoDynamicImport(resolvedPath, source)
   if (depth > 0) {
     const targetPath = tempPathForSource(resolvedPath, tempDir)
     mkdirForFile(targetPath, 'hosted TSX copy')
     writeTextFile(targetPath, source, 'hosted TSX dependency copy')
+    const relDepPath = relative(pluginRoot, resolvedPath).replace(/\\/g, '/')
+    graphState.bundledDependencies.set(relDepPath, { path: relDepPath, source })
   }
 
   try {
-    const { runtime: runtimeSpecifiers, typeOnly: typeOnlySpecifiers } = findHostedRelativeImportSpecifiers(source)
+    const { runtime: runtimeSpecifiers, typeOnly: typeOnlySpecifiers } = findHostedRelativeImportSpecifiers(
+      source,
+      { allowJsx, path: resolvedPath },
+    )
     for (const specifier of runtimeSpecifiers) {
       const dependencyPath = resolveRelativeImport(resolvedPath, specifier, pluginRoot)
       if (dependencyPath) {
@@ -873,7 +863,10 @@ function copyRelativeDependencies(
           visiting,
           depth + 1,
           copiedDeclarations,
+          graphState,
         )
+      } else {
+        graphState.hasMissingRuntimeDependency = true
       }
     }
     for (const specifier of typeOnlySpecifiers) {
@@ -885,6 +878,20 @@ function copyRelativeDependencies(
     copied.add(resolvedPath)
   } finally {
     visiting.pop()
+  }
+  return graphState
+}
+
+// The surface iframe runs the linked bundle as a classic `<script>`
+// (tsxRuntime.ts). Sucrase output that is valid per module can still be
+// invalid once linked into that script (e.g. `import.meta`, top-level
+// `await`), so compile the final bundle as a script without running it:
+// `vm.Script` only parses/compiles, it never evaluates plugin code.
+function assertHostedBundleParses(bundle, entryPath) {
+  try {
+    new vm.Script(bundle, { filename: `${entryPath} (hosted bundle)` })
+  } catch (error) {
+    throw new Error(`Hosted TSX final bundle does not parse as a browser script: ${entryPath}: ${formatError(error)}`)
   }
 }
 
@@ -938,7 +945,20 @@ function createCheckFile(entryPath, tempDir, surface, tomlPath, entryIndex) {
     && (!localValues.has('Fragment') || explicitUnaliasedValues.has('Fragment'))
     ? 'declare const Fragment: any;'
     : ''
-  copyRelativeDependencies(resolvedEntryPath, tempDir, pluginRoot)
+  const dependencyGraph = copyRelativeDependencies(resolvedEntryPath, tempDir, pluginRoot)
+  const relativeEntryPath = relative(pluginRoot, resolvedEntryPath).replace(/\\/g, '/')
+  // Smoke-compile through the exact browser Sucrase + CJS bundle pipeline when
+  // the entire transitive runtime dependency graph exists on disk (if any
+  // direct or transitive import is missing, skip the smoke bundle so TypeScript
+  // reports the missing module at its exact file:line:col below).
+  if (!dependencyGraph.hasMissingRuntimeDependency) {
+    const bundle = compileHostedTsxBundle(
+      source,
+      Array.from(dependencyGraph.bundledDependencies.values()),
+      relativeEntryPath,
+    )
+    assertHostedBundleParses(bundle, resolvedEntryPath)
+  }
   mkdirForFile(checkPath, 'hosted TSX check')
   writeTextFile(
     checkPath,
@@ -960,7 +980,7 @@ function formatDiagnostic(diagnostic, metaByCheckPath) {
   const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')
   const hintedMessage = withHostedHint(message)
   if (diagnostic.file && diagnostic.start !== undefined) {
-    const meta = metaByCheckPath.get(diagnostic.file.fileName)
+    const meta = metaByCheckPath.get(normalizeDiagnosticFileKey(diagnostic.file.fileName))
     const pos = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start)
     if (meta) {
       const sourceLine = Math.max(1, pos.line + 1 - meta.prefixLines)
@@ -1016,15 +1036,16 @@ function main() {
       'hosted TSX ambient globals',
     )
 
+    const parsedTomls = parsePluginTomlsBatch(pluginTomls)
+
     for (const tomlPath of pluginTomls) {
       const pluginDir = dirname(tomlPath)
-      let surfaces
-      try {
-        surfaces = parseTomlSurfaces(readTextFile(tomlPath, 'plugin.toml', maxPluginTomlBytes))
-      } catch (error) {
-        errors.push(`${tomlPath}:1:1 - ${formatError(error)}`)
+      const parsedToml = parsedTomls.get(tomlPath)
+      if (!parsedToml || !parsedToml.ok) {
+        errors.push(`${tomlPath}:1:1 - ${parsedToml?.error || 'Failed to parse plugin.toml'}`)
         continue
       }
+      const surfaces = parsedToml.surfaces
       // Skip plugins whose UI manifest is disabled — the server won't expose
       // these surfaces, so they shouldn't be able to fail the check.
       if (surfaces.pluginUiDisabled) continue
@@ -1067,11 +1088,14 @@ function main() {
         if (!checkFile.hasDefaultExport) {
           errors.push(`${entryPath}:1:1 [${label}] - ${withHostedHint('Hosted TSX must export a default function component.')}`)
         }
-        if (/\balert\s*\(/.test(checkFile.source)) {
+        const astRules = inspectHostedSurfaceAstRules(checkedEntryPath, checkFile.source)
+        if (astRules.usesAlert) {
           warnings.push(`${entryPath} [${label}] - Prefer inline UI errors over alert(); use ActionForm/ActionButton onError or InlineError.`)
         }
-        if (/(^|[^\w.])api\./m.test(checkFile.source)) {
-          errors.push(`${entryPath}:1:1 [${label}] - ${withHostedHint('Use props.api from PluginSurfaceProps instead of the global api object.')}`)
+        if (astRules.firstUnshadowedGlobalApiPos) {
+          const line = astRules.firstUnshadowedGlobalApiPos.line + 1
+          const col = astRules.firstUnshadowedGlobalApiPos.character + 1
+          errors.push(`${entryPath}:${line}:${col} [${label}] - ${withHostedHint('Use props.api from PluginSurfaceProps instead of the global api object.')}`)
         }
       }
     }
@@ -1084,7 +1108,7 @@ function main() {
     let diagnostics = []
     let metaByCheckPath = new Map()
     if (checkFiles.length > 0) {
-      metaByCheckPath = new Map(checkFiles.map((item) => [item.checkPath, item]))
+      metaByCheckPath = new Map(checkFiles.map((item) => [normalizeDiagnosticFileKey(item.checkPath), item]))
       const program = ts.createProgram([ambientGlobalsPath, ...checkFiles.map((item) => item.checkPath)], {
         jsx: ts.JsxEmit.React,
         jsxFactory: 'h',
@@ -1102,6 +1126,10 @@ function main() {
         skipLibCheck: true,
         esModuleInterop: true,
         allowSyntheticDefaultImports: true,
+        // A missing side-effect import (`import './setup'`) skips the smoke
+        // bundle above; without this flag TypeScript would not report it either,
+        // and the gate would pass a surface whose backend lookup 404s.
+        noUncheckedSideEffectImports: true,
         // The dependency resolver bundles .js/.jsx/.mjs helpers; include them in
         // the program so a syntactically broken JS helper is diagnosed here
         // instead of passing the check and failing in the iframe.

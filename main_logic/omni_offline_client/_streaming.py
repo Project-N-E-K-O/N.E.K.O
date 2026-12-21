@@ -25,7 +25,8 @@ from main_logic.proactive_delivery import (
     fit_images_to_turn_budget,
 )
 
-from ._turn_context import _mark as _mark_turn_context
+from ._reply_lines import HISTORY_SYSTEM_LABELS, ReplyLineScreen
+from ._turn_context import TurnContext, _mark as _mark_turn_context
 from ._shared import (
     _cancelled_turn_end,
     _chat_route_config,
@@ -50,6 +51,8 @@ from ._shared import (
     _SUMMARY_LATE_FINISH_SLACK,
     _UNLIMITED_BUDGET,
     _budget_to_max_tokens,
+    _clean_safety_reason_token,
+    _extract_safety_violation_error_code,
     _find_summary_terminator,
     _is_api_key_rejected_error,
     _is_gibberish_response,
@@ -84,9 +87,10 @@ from ._media import (
     _IMAGE_KIND_UNKNOWN,
     _history_image_kinds,
     _is_live_history_image,
+    _take_pending_images,
 )
 
-from ._genai_support import (
+from utils.llm_client.genai_support import (
     _should_use_genai_sdk,
 )
 from ._lifecycle import (
@@ -204,11 +208,16 @@ class _StreamingMixin:
     @staticmethod
     def _build_initial_system_message(instructions: str) -> SystemMessage:
         from config.prompts.prompts_memory import find_static_prefix_end
-        from utils.llm_client import CACHE_STATIC_PREFIX_LEN_KEY
+        from utils.llm_client import CACHE_STATIC_PREFIX_LEN_KEY, StaticPrefixText
 
-        split_pos = find_static_prefix_end(instructions)
+        if isinstance(instructions, StaticPrefixText):
+            # The session's assembler says where the head that stays the same
+            # between sessions ends (``NotifyMixin._compose_session_prompt``).
+            split_pos = instructions.static_prefix_len
+        else:
+            split_pos = find_static_prefix_end(instructions)
         metadata = {CACHE_STATIC_PREFIX_LEN_KEY: split_pos} if split_pos else {}
-        return SystemMessage(content=instructions, metadata=metadata)
+        return SystemMessage(content=str(instructions), metadata=metadata)
 
     async def connect(self, instructions: str, native_audio=False) -> None:
         """Initialize the client with system instructions."""
@@ -272,10 +281,12 @@ class _StreamingMixin:
                 base_url = self.vision_base_url
                 api_key = self.vision_api_key if self.vision_api_key and self.vision_api_key != '' else None
                 provider_type = getattr(self, "vision_provider_type", None)
+                api_protocol = getattr(self, "vision_api_protocol", "")
             else:
                 base_url = self.base_url
                 api_key = self.api_key
                 provider_type = getattr(self, "provider_type", None)
+                api_protocol = getattr(self, "api_protocol", "")
 
             # Matching model IDs alone cannot return early: vision and conversation may share an ID but use
             # different URL / key / protocol (e.g. a local Ollama multimodal host, or an Anthropic-style
@@ -284,7 +295,7 @@ class _StreamingMixin:
             if new_model == self.model and _same_route(
                 base_url, api_key, provider_type,
                 self.base_url, self.api_key, getattr(self, "provider_type", None),
-            ):
+            ) and (api_protocol or "") == (getattr(self, "api_protocol", "") or ""):
                 return True
 
             logger.info(f"Switching model from {self.model} to {new_model}")
@@ -323,6 +334,7 @@ class _StreamingMixin:
                 timeout=DIALOG_LLM_STREAM_TIMEOUT_SECONDS,  # hang-guard; generous so normal/long replies aren't truncated
                 keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
                 provider_type=provider_type,
+                api_protocol=api_protocol,
                 explicit_cache=bool(getattr(self, "_explicit_cache", True)),
                 cache_conversation=bool(getattr(self, "_cache_conversation", True)),
             )
@@ -360,6 +372,7 @@ class _StreamingMixin:
             # Sync protocol with route too: next switch_model no-op check and conversation branch
             # both read it; stale values make an already-switched session appear unswitched.
             self.provider_type = provider_type
+            self.api_protocol = api_protocol
             if route_changed:
                 # Defensive getattr matches this file: test stubs using __new__ to bypass __init__
                 # lack this field, and the helper is also a no-op for None.
@@ -377,7 +390,7 @@ class _StreamingMixin:
             # a leak, but closing early releases connections promptly. Responses use its .aio half,
             # which synchronous close() cannot close; close both halves (_close_genai_client).
             old_genai = self._genai_client
-            self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url)
+            self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url, dialect=self.api_protocol)
             self._genai_client = None
             self._genai_tools_unsupported = False
             # Give tools another chance after switching: tools rejection was the prior model's capability limit.
@@ -627,7 +640,7 @@ class _StreamingMixin:
         callback: Optional[
             Callable[[str, int, int, bool, Optional[str]], Awaitable[None]]
         ] = None,
-    ) -> None:
+    ) -> bool:
         """
         Notify the upper layer that the current reply was discarded, so the frontend bubble can be cleared / the user informed
         """
@@ -635,8 +648,10 @@ class _StreamingMixin:
         if discard_callback:
             try:
                 await discard_callback(reason, attempt, max_attempts, will_retry, message)
+                return True
             except Exception as e:
                 logger.warning(f"通知 response_discarded 失败: {e}")
+        return False
 
     async def _summarize_tail_for_tts(self, prefix: str, tail: str) -> Optional[str]:
         """Small-model call for the long-reply summary path.
@@ -727,6 +742,7 @@ class _StreamingMixin:
                 max_completion_tokens=400,
                 timeout=30,
                 provider_type=emotion_provider_type,
+                api_protocol=emotion_config.get('api_protocol'),
             )
         except Exception as e:
             logger.warning("summary: 构造 emotion LLM 失败: %s", e)
@@ -777,7 +793,7 @@ class _StreamingMixin:
     @staticmethod
     def _focus_stream_overrides(
         thinking_on: bool, model: str, base_max_tokens: int | None = None,
-        base_url: str | None = None,
+        api_protocol: str | None = None,
     ) -> dict:
         """Per-call streaming overrides for a Focus turn.
 
@@ -797,7 +813,9 @@ class _StreamingMixin:
         unknown models → None, non-thinking providers only preserving their
         non-thinking extras) there is no reasoning to reserve for, and a needless
         +800 could push a request past a model's output ceiling near the cap /
-        summary floor. The bump is layered on ``base_max_tokens`` (the live
+        summary floor. A ``chat_template`` slot is the exception: it turns thinking
+        on through ``chat_template_kwargs`` even for an unknown model, so it gets the
+        headroom unless the model's own explicit switch keeps thinking off. The bump is layered on ``base_max_tokens`` (the live
         instance ceiling, already reflecting summary-mode lift / vision-model
         switch), so it composes with both. ``base_max_tokens=None`` (unlimited
         budget) omits the field — the request stays uncapped. The Python-side
@@ -812,9 +830,20 @@ class _StreamingMixin:
         """
         if not thinking_on:
             return {}
-        from config.providers import focus_extra_body, get_extra_body
-        fb = focus_extra_body(model, base_url)
-        overrides: dict = {"extra_body": fb}
+        from config.providers import (
+            API_PROTOCOL_CHAT_TEMPLATE,
+            apply_api_protocol_thinking,
+            focus_extra_body,
+            get_extra_body,
+            normalize_api_protocol,
+        )
+        fb = focus_extra_body(model, api_protocol)
+        # ``thinking_on`` tells a chat_template slot that this is a thinking-on
+        # turn. It is set on every Focus turn, not only when the current slot has
+        # a protocol: a tool loop can switch to a vision slot mid-turn and reuses
+        # these overrides. Every client drops the marker before the request is
+        # built, so slots without a protocol send exactly what they sent before.
+        overrides: dict = {"extra_body": fb, "thinking_on": True}
         # Headroom only when Focus actually enables thinking for this provider:
         # ``fb is None`` ⇒ no thinking-enable override at all (unknown model);
         # ``fb == get_extra_body(model)`` ⇒ focus form equals the regular
@@ -822,11 +851,16 @@ class _StreamingMixin:
         # preserving their own extras). Either way there's no reasoning to
         # reserve for, and a needless +800 could push a request past a model's
         # output ceiling.
-        if (
-            base_max_tokens is not None
-            and fb is not None
-            and fb != get_extra_body(model, base_url)
-        ):
+        thinking_engaged = fb is not None and fb != get_extra_body(model, api_protocol)
+        if not thinking_engaged and normalize_api_protocol(api_protocol) == API_PROTOCOL_CHAT_TEMPLATE:
+            # A chat_template slot turns thinking on through chat_template_kwargs
+            # even for an unregistered model (fb None), unless the model's own
+            # explicit switch keeps it off; reserve the same headroom then.
+            kwargs = (apply_api_protocol_thinking(api_protocol, fb, thinking_on=True) or {}).get(
+                "chat_template_kwargs"
+            )
+            thinking_engaged = isinstance(kwargs, dict) and kwargs.get("enable_thinking") is True
+        if base_max_tokens is not None and thinking_engaged:
             overrides["max_completion_tokens"] = base_max_tokens + FOCUS_THINKING_EXTRA_TOKENS
         return overrides
 
@@ -838,6 +872,7 @@ class _StreamingMixin:
         *,
         system_prefix: str | None = None,
         system_prefix_images: Optional[list[str]] = None,
+        reserved_image_ids: frozenset[int] = frozenset(),
         turn_images: Optional[Sequence[str]] = None,
         # Capture channel for this turn's turn_images ("screen" / "camera"). Independent ASR frames
         # arrive here as base64 strings with no visible screen/camera distinction; without metadata,
@@ -857,6 +892,8 @@ class _StreamingMixin:
         auto_capture_epoch: Optional[int] = None,
         turn_id: Optional[str] = None,
         on_turn_committed: Optional[Callable[[], None]] = None,
+        on_attachments_restored: Optional[Callable[[], None]] = None,
+        check_submission: Optional[Callable[[], None]] = None,
         thinking_on: bool = False,
         input_transcript_callback: Optional[Callable[[str], Awaitable[None]]] = None,
         history_replacement_text: str | None = None,
@@ -888,7 +925,7 @@ class _StreamingMixin:
         override is a no-op there.
 
         Purpose of ``system_prefix``: the caller (typically SessionManager rendering a
-        passive agent callback into watermarked ``======[系统通知] xxx======`` text)
+        passive agent callback into framed ``======[系统通知] xxx======`` text)
         splices this neutral system-notice text **in place, as a prefix to this turn's
         user message content** — the LLM treats it as \"extra context attached at the
         moment the user spoke\" and mentions it naturally within the same turn, without
@@ -923,6 +960,14 @@ class _StreamingMixin:
         displacing begin), ``InterruptedReply.owner`` hands it back, so the
         caller closes this reply and not whatever its shared state holds then.
 
+        ``on_attachments_restored`` lets the caller synchronously reserve
+        returned photos before closing a replaced client can yield to the
+        next request.
+
+        ``check_submission`` raises if a later text reached this client while
+        images or the transcript were pending. Once generation starts, the
+        normal generation owner handles interruption and completion.
+
         ``system_prefix_images`` binds passive callback media to the same
         invocation as ``system_prefix``.  Unlike ``_pending_images``, this list
         cannot be consumed by a concurrently scheduled text request while Core
@@ -955,10 +1000,19 @@ class _StreamingMixin:
         # another concurrent plain-text request can copy the same attachments, sending the same images twice;
         # later prefix deletion could then remove someone else's queue entries.
         if own_images:
-            attachment_images = []
+            attachment_images, restore_images = (), None
         else:
-            attachment_images = list(self._pending_images)
-            del self._pending_images[:len(attachment_images)]
+            attachment_images, restore_images = _take_pending_images(self, reserved_image_ids)
+
+        def _restore_attachments() -> None:
+            nonlocal restore_images
+            if restore_images is None:
+                return
+            restore_images()
+            restore_images = None
+            if on_attachments_restored is not None:
+                on_attachments_restored()
+
         if not text or not text.strip():
             # If only images without text, use a default prompt
             if (
@@ -1049,7 +1103,7 @@ class _StreamingMixin:
             or bool(attachment_images)
             or len(getattr(self, "_pending_plugin_images", None) or []) > 0
         )
-        # Inject system_prefix in place, before the user content's text segment (its watermark
+        # Inject system_prefix in place, before the user content's text segment (its frame
         # distinguishes it without another separator). Callback text persists in history with HumanMessage,
         # symmetrically with voice-mode user-role injection.
         _user_text = text.strip()
@@ -1072,14 +1126,15 @@ class _StreamingMixin:
                 logger.info(f"🖼️ Temporarily switching to vision model: {self.vision_model} (from {self.model})")
                 try:
                     await self.switch_model(self.vision_model, use_vision_config=True)
+                    if check_submission:
+                        check_submission()
                     _note_legacy_vision(self, "offline chat")
                 except BaseException:
                     # Attachments were atomically dequeued above. This is the sole await between dequeue
                     # and message assembly: vision switching creates an LLM client, so network faults /
                     # invalid keys can raise. Without restoration the user's selected image is neither sent nor
                     # queued. Use the same failure-rollback criterion as submit_multimodal_turn.
-                    if attachment_images:
-                        self._pending_images[0:0] = attachment_images
+                    _restore_attachments()
                     raise
 
             # Multi-modal message: images + text
@@ -1176,8 +1231,7 @@ class _StreamingMixin:
                 teardown landing on one of the awaits below would otherwise
                 lose them from every future turn.
                 """
-                if attachment_images:
-                    self._pending_images[0:0] = attachment_images
+                _restore_attachments()
                 if plugin_images:
                     _queue = getattr(self, "_pending_plugin_images", None)
                     if _queue is not None:
@@ -1188,6 +1242,8 @@ class _StreamingMixin:
                     _ordered_images,
                     TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES,
                 )
+                if check_submission:
+                    check_submission()
             except BaseException:
                 _restore_consumed_queues()
                 raise
@@ -1250,6 +1306,12 @@ class _StreamingMixin:
                             "could not report the image trim to the user: %s",
                             _notice_error,
                         )
+                    if check_submission:
+                        try:
+                            check_submission()
+                        except BaseException:
+                            _restore_consumed_queues()
+                            raise
             for img_b64 in _attached_images:
                 content.append({
                     "type": "image_url",
@@ -1258,7 +1320,7 @@ class _StreamingMixin:
                     }
                 })
 
-            # Add text (already includes system_prefix watermark when present).
+            # Add text (already includes system_prefix when present).
             content.append({
                 "type": "text",
                 "text": _user_text_with_prefix,
@@ -1299,7 +1361,7 @@ class _StreamingMixin:
             if getattr(self, "_proactive_image_to_inject", None) is proactive_image:
                 self.set_proactive_screenshot(None)
         else:
-            # Text-only message (already includes system_prefix watermark when present).
+            # Text-only message (already includes system_prefix when present).
             user_message = HumanMessage(content=_user_text_with_prefix)
         # Normalize history_replacement_text upfront: turns whose sent prompt or live
         # share frames will be replaced before the next request must be marked
@@ -1331,6 +1393,7 @@ class _StreamingMixin:
         # A concurrent turn still heading to the provider keeps its own frames.
         self._strip_answered_live_frames(skip_in_flight=True)
         self._conversation_history.append(user_message)
+        restore_images = None
         history_replacement_index = len(self._conversation_history) - 1
         user_message_ref = [user_message]
         # Drop the bare local binding once boxed into user_message_ref so any
@@ -1498,6 +1561,8 @@ class _StreamingMixin:
             transcript_callback = input_transcript_callback or self.on_input_transcript
             if transcript_callback:
                 await transcript_callback(text.strip())
+                if check_submission:
+                    check_submission()
 
             # Retry policy: two retries, after 1 second and 2 seconds
             max_retries = 3
@@ -1573,6 +1638,17 @@ class _StreamingMixin:
             if _ephemeral_context is not None:
                 # Internal marker (not sent to provider): request views must not treat this as the user's turn.
                 _mark_turn_context(_ephemeral_context, "ephemeral")
+            proposal = turn_context.proposal if isinstance(turn_context, TurnContext) else None
+            if proposal is not None and (
+                not proposal.claim() or has_images or not _user_text or history_replacement_text
+            ):
+                turn_context = replace(turn_context, proposal=None)
+                proposal = None
+            if isinstance(turn_context, TurnContext) and (
+                turn_context.read_advice is not None or turn_context.task_note
+            ):
+                # Put together per request (``request_ephemeral``).
+                _ephemeral_context = turn_context
         except BaseException:
             _active_user_message_refs.pop(id(user_message_ref), None)
             if _in_flight_user_messages_owner is not None:
@@ -1639,6 +1715,9 @@ class _StreamingMixin:
                     status_reported = True
                     break
                 try:
+                    self._last_finish_reason = None
+                    self._last_block_reason = None
+                    self._last_prompt_tokens = None
                     assistant_message = ""
                     assistant_message_total = ""
                     guard_attempt = 0
@@ -1651,14 +1730,20 @@ class _StreamingMixin:
                         if not self._resume_response_generation(response_generation):
                             status_reported = True
                             break
+                        self._last_finish_reason = None
+                        self._last_block_reason = None
                         tail = getattr(reply_owner, "reply_tail", None)
                         if tail is not None:
                             tail.discard_attempt()
                         assistant_message = ""           # Final unpersisted text segment only, used for final AIMessage append.
                         assistant_message_total = ""     # Whole-turn accumulation for _check_repetition / length guard.
                         is_first_chunk = True
-                        pipe_count = 0  # Fence: count occurrences of | characters.
-                        fence_triggered = False  # Whether the fence triggered.
+                        # Ends the reply where it starts writing the user's line.
+                        line_screen = ReplyLineScreen(
+                            getattr(self, "lanlan_name", ""),
+                            (getattr(self, "master_name", ""), *HISTORY_SYSTEM_LABELS),
+                            on_discard_blank=proposal.discard_blank if proposal is not None else None,
+                        )
                         guard_triggered = False
                         discard_reason = None
                         length_guard_recovery_text = ""
@@ -1730,34 +1815,40 @@ class _StreamingMixin:
                                 summary_next_gibberish_check = tail_tokens + _SUMMARY_GIBBERISH_RECHECK_TOKENS
 
                         async def _flush_prefix_buffer() -> None:
+                            """Emit what the prefix buffer and the line screen
+                            still hold once their segment ends."""
                             nonlocal prefix_buffer, prefix_checked, guard_triggered, discard_reason
-                            nonlocal pipe_count, fence_triggered, assistant_message, assistant_message_total
+                            nonlocal assistant_message, assistant_message_total
                             nonlocal summary_state, summary_trigger_tokens, summary_overflow_offset
                             nonlocal length_guard_original_tokens, length_guard_recovery_text
                             nonlocal summary_prefix_for_history, summary_tail_buffer, is_first_chunk
-                            if not prefix_buffer or prefix_checked:
-                                return
-                            prefix_checked = True
-                            master_match = self._match_name_prefix(prefix_buffer, self.master_name)
-                            lanlan_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
-                            if master_match:
-                                guard_triggered = True
-                                discard_reason = "role_hallucination"
-                                logger.info(f"OmniOfflineClient: 流结束时检测到主人名前缀 '{prefix_buffer[:master_match]}'，触发重试")
-                                return
-                            flush_text = prefix_buffer
-                            if lanlan_match:
-                                logger.info(f"OmniOfflineClient: 流结束时剥离角色名前缀 '{prefix_buffer[:lanlan_match]}'")
-                                flush_text = prefix_buffer[lanlan_match:]
-                            # fence + length guard
-                            for idx, char in enumerate(flush_text):
-                                if char == '|':
-                                    pipe_count += 1
-                                    if pipe_count >= 2:
-                                        flush_text = flush_text[:idx]
-                                        fence_triggered = True
-                                        break
-                            if not flush_text or not flush_text.strip():
+                            if guard_triggered or summary_state == 'gibberish_fallback':
+                                return  # The reply was stopped: held text goes with it.
+                            flush_text = ""
+                            if prefix_buffer and not prefix_checked:
+                                prefix_checked = True
+                                master_match = self._match_name_prefix(prefix_buffer, self.master_name)
+                                character_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
+                                if master_match:
+                                    guard_triggered = True
+                                    discard_reason = "role_hallucination"
+                                    logger.info(f"OmniOfflineClient: 流结束时检测到主人名前缀 '{prefix_buffer[:master_match]}'，触发重试")
+                                    return
+                                flush_text = prefix_buffer
+                                if character_match:
+                                    logger.info(f"OmniOfflineClient: 流结束时剥离角色名前缀 '{prefix_buffer[:character_match]}'")
+                                    flush_text = prefix_buffer[character_match:]
+                                flush_text = line_screen.feed(flush_text)
+                                if line_screen.triggered:
+                                    logger.info("OmniOfflineClient: 回复写到了别人的台词，从那一行截断")
+                            # line screen + length guard
+                            flush_text += line_screen.flush()
+                            if not flush_text:
+                                if line_screen.triggered and not assistant_message_total:
+                                    # Nothing but somebody else's line: reject it like a
+                                    # reply opening with the user's name, not as empty.
+                                    guard_triggered = True
+                                    discard_reason = "role_hallucination"
                                 return
                             emit_flush_text = flush_text
                             if self.enable_response_guard:
@@ -1880,7 +1971,7 @@ class _StreamingMixin:
                         # appending results to ``_conversation_history`` IN
                         # PLACE). The yielded chunks are exactly the same
                         # shape as raw ``self.llm.astream``, so the existing
-                        # prefix/fence/length-guard logic below is untouched.
+                        # prefix/line-screen/length-guard logic below is untouched.
                         # Focus mode: thinking_on threads ``extra_body=None``.
                         # down to ``astream`` (per-call override) so this turn
                         # reasons freely; regular turns pass nothing → the
@@ -1894,7 +1985,8 @@ class _StreamingMixin:
                         # summary-mode lift / vision switch), ``None`` stays
                         # uncapped.
                         _focus_overrides = self._focus_stream_overrides(
-                            thinking_on, self.model, base_url=getattr(self, "base_url", None),
+                            thinking_on, self.model,
+                            api_protocol=getattr(self, "api_protocol", None),
                             base_max_tokens=(
                                 getattr(getattr(self, "llm", None), "max_completion_tokens", None)
                             ),
@@ -1923,6 +2015,8 @@ class _StreamingMixin:
                             _withhold_revoked_proactive_image()
                             _attempt_sent_message = user_message_ref[0]
 
+                        if proposal is not None and (attempt or guard_attempt or _turn_tool_rounds):
+                            proposal.invalidate()
                         _prepare_attempt_request()
                         async for chunk in self._astream_visible_with_tools(
                             self._conversation_history,
@@ -2035,7 +2129,7 @@ class _StreamingMixin:
                                     # never emitted </think>, the stripper is still
                                     # holding real answer text it withheld from
                                     # TTS/UI. Feed it back through prefix_buffer
-                                    # so it goes through prefix/fence/length-guard
+                                    # so it goes through prefix/line-screen/length-guard
                                     # and accounting symmetrically with end-of-stream.
                                     _pretool_residual = think_stripper.flush()
                                     think_stripper.reset()
@@ -2046,16 +2140,16 @@ class _StreamingMixin:
                                     await _flush_prefix_buffer()
                                 # Always align the persisted tool-round message
                                 # with what actually reached UI/TTS (stripped,
-                                # fenced, guarded, or empty on cancellation).
+                                # screened, guarded, or empty on cancellation).
                                 segment_round = self._last_tool_round_of(_turn_tool_rounds)
                                 if summary_state == 'gibberish_fallback' and segment_round is not None:
                                     assistant_message = summary_prefix_for_history
                                     summary_prefix_persisted = True
                                 self._trim_cancelled_round_text(assistant_message, _turn_tool_rounds)
-                                # Reset fence / prefix buffer: the next segment is a new semantic
+                                # Reset line screen / prefix buffer: the next segment is a new semantic
                                 # unit (model text based on tool results) and must not
-                                # reuse the preceding fence / prefix state.
-                                pipe_count = 0
+                                # reuse the preceding line / prefix state.
+                                line_screen.reset()
                                 prefix_buffer = ""
                                 prefix_checked = not bool(self._prefix_buffer_size)
                                 if guard_triggered or summary_state == 'gibberish_fallback':
@@ -2098,13 +2192,13 @@ class _StreamingMixin:
                                 summary_next_gibberish_check = _SUMMARY_GIBBERISH_RECHECK_TOKENS
                                 summary_trigger_tokens = 0
                                 summary_overflow_offset = 0
-                                if fence_triggered:
+                                if line_screen.triggered:
                                     break
                                 continue
                             if not self._response_generation_is_active(response_generation):
                                 break
 
-                            if fence_triggered:
+                            if line_screen.triggered:
                                 break
 
                             content = chunk.content if hasattr(chunk, 'content') else str(chunk)
@@ -2113,7 +2207,14 @@ class _StreamingMixin:
                                 # buffering so the empty-content guard below skips it.
                                 content = think_stripper.feed(content)
 
-                            if content and content.strip():
+                            if content and not prefix_checked and not prefix_buffer and not content.strip():
+                                # A blank before the first text would hide a name prefix.
+                                if proposal is not None:
+                                    proposal.discard_blank(content, trailing=False)
+                                logger.debug(f"OmniOfflineClient: 过滤空白内容 - content_repr: {repr(content)[:100]}")
+                            elif content:
+                                # A blank chunk after that is often the line break of a table or
+                                # code block: the line screen adds it to the text that follows.
                                 truncated_content = content
 
                                 # ── Prefix detection: buffer initial output and detect character-name prefixes ──
@@ -2122,34 +2223,27 @@ class _StreamingMixin:
                                     if len(prefix_buffer) >= self._prefix_buffer_size:
                                         prefix_checked = True
                                         master_match = self._match_name_prefix(prefix_buffer, self.master_name)
-                                        lanlan_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
+                                        character_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
                                         if master_match:
                                             guard_triggered = True
                                             discard_reason = "role_hallucination"
                                             logger.info(f"OmniOfflineClient: 检测到主人名前缀 '{prefix_buffer[:master_match]}'，触发重试")
                                             self._pause_response_generation(response_generation)
                                             break
-                                        elif lanlan_match:
-                                            logger.info(f"OmniOfflineClient: 剥离角色名前缀 '{prefix_buffer[:lanlan_match]}'")
-                                            truncated_content = prefix_buffer[lanlan_match:]
+                                        elif character_match:
+                                            logger.info(f"OmniOfflineClient: 剥离角色名前缀 '{prefix_buffer[:character_match]}'")
+                                            truncated_content = prefix_buffer[character_match:]
                                         else:
                                             truncated_content = prefix_buffer
                                         # Prefix parsing complete; pass result into the generic emit/guard path below.
-                                        if not (truncated_content and truncated_content.strip()):
-                                            continue
                                     else:
                                         continue  # Buffer not full; await more chunks.
 
-                                for idx, char in enumerate(truncated_content):
-                                    if char == '|':
-                                        pipe_count += 1
-                                        if pipe_count >= 2:
-                                            truncated_content = truncated_content[:idx]
-                                            fence_triggered = True
-                                            logger.info("OmniOfflineClient: 围栏触发 - 检测到第二个 | 字符，截断输出")
-                                            break
+                                truncated_content = line_screen.feed(truncated_content)
+                                if line_screen.triggered:
+                                    logger.info("OmniOfflineClient: 回复写到了别人的台词，从那一行截断")
 
-                                if truncated_content and truncated_content.strip():
+                                if truncated_content:
                                     emit_content = truncated_content
                                     if self.enable_response_guard:
                                         # Length guard counts tokens for the entire turn, including pre-tool.
@@ -2291,8 +2385,6 @@ class _StreamingMixin:
                                     if summary_state == 'gibberish_fallback':
                                         # Leave guard_triggered unset so epilogue takes the summary-fallback path.
                                         break
-                            elif content and not content.strip():
-                                logger.debug(f"OmniOfflineClient: 过滤空白内容 - content_repr: {repr(content)[:100]}")
 
                         # A guard pause still owns this generation. Cancellation
                         # or replacement does not: discard every un-emitted
@@ -2646,19 +2738,27 @@ class _StreamingMixin:
                     # Whole-turn decision: any generated text (including pre-tool) completes
                     # the retry loop successfully. final-segment would incorrectly retry turns where
                     # max_tool_iterations exhausted after persisting pre-tool text without a final reply.
-                    if assistant_message_total:
+                    if assistant_message_total or (proposal is not None and proposal.redacted):
+                        break
+                    if _is_safety_violation_signal(
+                        getattr(self, "_last_finish_reason", None),
+                        getattr(self, "_last_block_reason", None),
+                    ):
+                        observation_failed = True
                         break
 
                 except _llm_retry_error_types() as e:
                     # Synchronously, before any await below: a retry resends
                     # this turn's message. Not when this error ends the turn
-                    # (last attempt, arrears, rejected key; same tests as below).
+                    # (last attempt, arrears, rejected key, safety block; same tests as below).
                     _resend_error_lower = str(e).lower()
+                    _safety_code = _extract_safety_violation_error_code(e)
                     if (
                         attempt < max_retries - 1
                         and '欠费' not in _resend_error_lower
                         and 'standing' not in _resend_error_lower
                         and not _is_api_key_rejected_error(e)
+                        and _safety_code is None
                     ):
                         _hold_in_flight_for_resend()
                     else:
@@ -2698,7 +2798,7 @@ class _StreamingMixin:
                             # Best-effort telemetry must never affect error reporting / retry flow.
                             pass
 
-                    # Report billing/API-key errors immediately and terminate; report quota errors but keep retrying.
+                    # Report billing/API-key/safety errors immediately and terminate; report quota errors but keep retrying.
                     if '欠费' in error_str_lower or 'standing' in error_str_lower:
                         logger.error(f"OmniOfflineClient: 检测到欠费错误，直接上报: {e}")
                         _count_llm_error()
@@ -2711,6 +2811,38 @@ class _StreamingMixin:
                         _count_llm_error(api_key_rejected=True)
                         if self.on_status_message:
                             await self.on_status_message(json.dumps({"code": "API_KEY_REJECTED"}))
+                            status_reported = True
+                        break
+                    elif _safety_code is not None:
+                        logger.warning(
+                            "OmniOfflineClient: upstream safety policy blocked request (%s): %s",
+                            _safety_code, error_type,
+                        )
+                        _count_llm_error()
+                        safety_payload = {
+                            "code": "API_POLICY_VIOLATION",
+                            "details": {
+                                "finish_reason": _safety_code,
+                                "error_type": error_type,
+                                "model": getattr(self, "model", None),
+                            },
+                        }
+                        if assistant_message_total and discard_callback:
+                            status_reported = await self._notify_response_discarded(
+                                f"safety_filter:{error_type}",
+                                attempt + 1,
+                                max_retries,
+                                will_retry=False,
+                                message=json.dumps(safety_payload),
+                                callback=discard_callback,
+                            )
+                        if not status_reported and self.on_status_message:
+                            status_payload = (
+                                {**safety_payload, "code": "API_POLICY_VIOLATION_PARTIAL"}
+                                if assistant_message_total
+                                else safety_payload
+                            )
+                            await self.on_status_message(json.dumps(status_payload))
                             status_reported = True
                         break
                     elif 'quota' in error_str_lower or 'time limit' in error_str_lower:
@@ -2778,6 +2910,28 @@ class _StreamingMixin:
                         status_error_payload = {"code": "API_KEY_REJECTED"}
                         discard_error_payload = status_error_payload
                         error_msg = f"💥 文本生成异常: 检测到 API Key 被拒绝: {type(e).__name__}: {e}"
+                    elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
+                        _safety_details = {
+                            "finish_reason": safety_code,
+                            "error_type": type(e).__name__,
+                            "model": getattr(self, "model", None),
+                        }
+                        status_error_payload = {
+                            "code": (
+                                "API_POLICY_VIOLATION_PARTIAL"
+                                if assistant_message_total
+                                else "API_POLICY_VIOLATION"
+                            ),
+                            "details": _safety_details,
+                        }
+                        discard_error_payload = {
+                            "code": "API_POLICY_VIOLATION",
+                            "details": _safety_details,
+                        }
+                        error_msg = (
+                            f"🛡️ 文本生成被上游安全策略拦截 ({safety_code}): "
+                            f"{type(e).__name__}: {e}"
+                        )
                     elif is_image_unsupported_error(e) and not (
                         getattr(self, "vision_model", "")
                         and self.model == self.vision_model
@@ -2837,21 +2991,14 @@ class _StreamingMixin:
                     # Whole-turn decision: _total covers tool_round_persisted resetting
                     # final-segment while pre-tool text remains in frontend.
                     if assistant_message_total and discard_callback:
-                        try:
-                            await self._notify_response_discarded(
-                                f"text_gen_error:{type(e).__name__}",
-                                attempt + 1,
-                                max_retries,
-                                will_retry=False,
-                                message=json.dumps(discard_error_payload),
-                                callback=discard_callback,
-                            )
-                            status_reported = True
-                        except Exception as _notify_err:
-                            logger.warning(
-                                "通知 response_discarded(after partial) 失败: %s",
-                                _notify_err,
-                            )
+                        status_reported = await self._notify_response_discarded(
+                            f"text_gen_error:{type(e).__name__}",
+                            attempt + 1,
+                            max_retries,
+                            will_retry=False,
+                            message=json.dumps(discard_error_payload),
+                            callback=discard_callback,
+                        )
                     if not status_reported and self.on_status_message:
                         await self.on_status_message(json.dumps(status_error_payload))
                         status_reported = True
@@ -2897,6 +3044,10 @@ class _StreamingMixin:
                 self._settle_memory_turn_context(
                     user_message_ref[0], _turn_context_memory_ids, delivered=True,
                 )
+                if not response_cancelled and not task_cancelled:
+                    self._note_spoken_turn(
+                        user_message_ref[0], getattr(turn_context, "turn_key", ""),
+                    )
 
             _active_user_message_refs.pop(id(user_message_ref), None)
             self._finalize_history_replacement(
@@ -2947,18 +3098,54 @@ class _StreamingMixin:
                         prompt_tokens = getattr(self, "_last_prompt_tokens", None)
                         model = getattr(self, "model", None)
                         if _is_safety_violation_signal(finish_reason, block_reason):
+                            cleaned_finish = _clean_safety_reason_token(finish_reason)
+                            cleaned_block = _clean_safety_reason_token(block_reason)
                             await self.on_status_message(json.dumps({
                                 "code": "API_POLICY_VIOLATION",
                                 "details": {
-                                    "msg": "LLM completion was blocked by upstream safety policy.",
-                                    "finish_reason": finish_reason,
-                                    "block_reason": block_reason,
+                                    "finish_reason": cleaned_finish if cleaned_finish is not None else finish_reason,
+                                    "block_reason": cleaned_block if cleaned_block is not None else block_reason,
                                     "prompt_tokens": prompt_tokens,
                                     "model": model,
                                 },
                             }))
                         else:
                             await self.on_status_message(json.dumps({"code": "LLM_NO_RESPONSE"}))
+                elif (
+                    not response_cancelled
+                    and not task_cancelled
+                    and bool(assistant_message_total)
+                    and not guard_exhausted
+                    and not status_reported
+                    and _is_safety_violation_signal(
+                        getattr(self, "_last_finish_reason", None),
+                        getattr(self, "_last_block_reason", None),
+                    )
+                ):
+                    finish_reason = getattr(self, "_last_finish_reason", None)
+                    block_reason = getattr(self, "_last_block_reason", None)
+                    prompt_tokens = getattr(self, "_last_prompt_tokens", None)
+                    model = getattr(self, "model", None)
+                    logger.warning(
+                        "OmniOfflineClient.stream_text: 回复在流式输出途中触发安全过滤截断 "
+                        "(finish_reason=%s block_reason=%s prompt_tokens=%s model=%s)",
+                        finish_reason,
+                        block_reason,
+                        prompt_tokens,
+                        model,
+                    )
+                    if self.on_status_message:
+                        cleaned_finish = _clean_safety_reason_token(finish_reason)
+                        cleaned_block = _clean_safety_reason_token(block_reason)
+                        await self.on_status_message(json.dumps({
+                            "code": "API_POLICY_VIOLATION_PARTIAL",
+                            "details": {
+                                "finish_reason": cleaned_finish if cleaned_finish is not None else finish_reason,
+                                "block_reason": cleaned_block if cleaned_block is not None else block_reason,
+                                "prompt_tokens": prompt_tokens,
+                                "model": model,
+                            },
+                        }))
             finally:
                 completion_taken_over = not self._take_completion(response_generation)
 
@@ -2986,3 +3173,6 @@ class _StreamingMixin:
             done_callback = response_done_callback or self.on_response_done
             if not completion_taken_over and done_callback:
                 await done_callback()
+        if (proposal is not None and observation_reason == "completed" and not completion_taken_over
+                and not _turn_tool_rounds and assistant_message_total.strip()):
+            proposal.confirm(assistant_message_total)

@@ -1,0 +1,213 @@
+/* 体验页自己的外壳：朴素、中性，不和要展示的东西抢。
+   要展示的东西（玻璃、点亮、控件、面板、动画）全部来自 static/css 下的样式库，这里不重画任何一样。
+   类名都以 pg- 开头。 */
+
+.pg {
+  --pg-bg: #eef0f3; --pg-panel: #ffffff; --pg-fg: #1d2433; --pg-fg-2: #5b6577; --pg-line: #d7dce4;
+  --pg-code-bg: #f1f3f6; --pg-accent: #2f5fd0; --pg-desk: linear-gradient(160deg, #cfd6df 0%, #b4bdc9 100%);
+  margin: 0; background: var(--pg-bg); color: var(--pg-fg);
+  font: 14px/1.6 "Microsoft YaHei UI", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+  color-scheme: light;
+}
+html[data-theme="dark"] .pg {
+  --pg-bg: #14151b; --pg-panel: #1d1f27; --pg-fg: #dfe2ea; --pg-fg-2: #9ba3b4; --pg-line: #323644;
+  --pg-code-bg: #262934; --pg-accent: #8fb0ff; --pg-desk: linear-gradient(160deg, #1b1d26 0%, #0f1016 100%);
+  color-scheme: dark;
+}
+/* 黑金：外壳也换成不偏蓝的中性深灰，免得一圈蓝灰把墨黑衬得发褐 */
+html[data-theme="dark"][data-nk-palette="blackgold"] .pg {
+  --pg-bg: #151515; --pg-panel: #1e1e1e; --pg-fg: #e4e2de; --pg-fg-2: #a39f97; --pg-line: #353432;
+  --pg-code-bg: #292826; --pg-accent: #e0b866; --pg-desk: linear-gradient(160deg, #1c1c1c 0%, #0c0c0c 100%);
+}
+.pg code, .pg .pg-code {
+  font: 12px/1.5 "Cascadia Mono", Consolas, Menlo, monospace; background: var(--pg-code-bg);
+  padding: 1px 5px; border-radius: 4px; color: var(--pg-fg); overflow-wrap: anywhere;
+}
+.pg h1, .pg h2, .pg h3, .pg p { margin: 0; }
+
+/* 顶栏 */
+.pg-top {
+  position: sticky; top: 0; z-index: 50; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px;
+  padding: 10px 24px; background: var(--pg-panel); border-bottom: 1px solid var(--pg-line);
+}
+.pg-top h1 { font-size: 16px; font-weight: 600; margin-right: 6px; }
+.pg-top nav { display: flex; gap: 12px; margin-left: auto; }
+.pg-top nav a { color: var(--pg-fg-2); text-decoration: none; }
+.pg-top nav a:hover { color: var(--pg-accent); }
+.pg-seg { display: inline-flex; border: 1px solid var(--pg-line); border-radius: 6px; overflow: hidden; }
+.pg-seg > button {
+  font: inherit; color: var(--pg-fg); background: transparent; border: 0; padding: 4px 12px; cursor: pointer;
+}
+.pg-seg > button + button { border-left: 1px solid var(--pg-line); }
+.pg-seg > button[aria-pressed="true"] { background: var(--pg-fg); color: var(--pg-panel); }
+.pg-seg > button:disabled { opacity: .45; cursor: default; }
+.pg-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+.pg-chip { padding: 2px 8px; border-radius: 10px; border: 1px solid var(--pg-line); color: var(--pg-fg-2); font-size: 12px; }
+.pg-chip[data-on="true"] { border-color: #c98a1b; color: #a26a05; }
+
+/* 版面：左边是内容，右边是一直跟着的调节面板 */
+.pg-layout { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 20px; padding: 20px 24px 60px; align-items: start; }
+.pg-main { display: grid; gap: 28px; min-width: 0; }
+.pg-sec { scroll-margin-top: 70px; }
+.pg-sec > h2 { font-size: 18px; font-weight: 600; margin-bottom: 4px; }
+.pg-sec > p.pg-lead { color: var(--pg-fg-2); margin-bottom: 14px; max-width: 76em; }
+.pg-sub { font-size: 14px; font-weight: 600; margin: 18px 0 8px; }
+.pg-note { color: var(--pg-fg-2); font-size: 12.5px; }
+.pg-fail { padding: 8px 12px; border: 1px dashed #c0392b; color: #c0392b; border-radius: 6px; font-size: 12.5px; }
+.pg-btn {
+  font: inherit; color: var(--pg-fg); background: var(--pg-panel); border: 1px solid var(--pg-line);
+  border-radius: 6px; padding: 4px 12px; cursor: pointer;
+}
+.pg-btn:hover { border-color: var(--pg-accent); color: var(--pg-accent); }
+.pg-btn:disabled { opacity: .45; cursor: default; }
+.pg-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+
+/* 一、四样东西 */
+.pg-things { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.pg-thing { background: var(--pg-panel); border: 1px solid var(--pg-line); border-radius: 10px; padding: 12px; display: grid; gap: 10px; align-content: start; }
+.pg-thing > h3 { font-size: 14px; font-weight: 600; }
+.pg-thing > h3 > small { font-weight: 400; color: var(--pg-fg-2); margin-left: 6px; }
+.pg-vars { display: grid; gap: 3px; }
+.pg-vars > div { display: flex; gap: 6px; align-items: baseline; font-size: 12px; color: var(--pg-fg-2); }
+.pg-swatch { display: flex; align-items: center; gap: 12px; min-height: 96px; padding: 16px 18px; border-radius: 22px; border: 1px solid var(--nk-line-strong); }
+.pg-swatch .pg-swatch__text { display: grid; gap: 2px; }
+.pg-swatch .pg-swatch__name { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); }
+.pg-swatch .pg-swatch__hint { font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); }
+.pg-swatch .nk-icon { width: 26px; height: 26px; color: var(--nk-primary-ink); }
+.pg-swatch--plain { border: 0; padding: 14px; }
+.pg-swatch .nk-card { padding: 14px 16px; border-radius: 22px; flex: 1; }
+.pg-lit {
+  display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 22px; border-radius: 14px;
+  background: var(--nk-lit); color: var(--nk-on-lit); box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+  font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track);
+}
+.pg-knob { display: inline-grid; place-items: center; width: 52px; height: 38px; border-radius: 19px; background: var(--nk-knob-on, #fff); box-shadow: 0 1px 3px rgb(10 20 60 / .3); }
+.pg-paw { display: inline-block; width: 26px; height: 26px; background: var(--nk-pink); -webkit-mask: var(--nk-paw-mask) center / contain no-repeat; mask: var(--nk-paw-mask) center / contain no-repeat; }
+.pg-star-lg { width: 28px !important; height: 28px !important; color: var(--nk-star); }
+.pg-row { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+
+/* 二、控件：同一套控件放在两种玻璃上 */
+.pg-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.pg-glass { border-radius: 28px; border: 1px solid var(--nk-line-strong); padding: 18px 20px 20px; min-width: 0; }
+.pg-glass > h3 { font: 600 13px/1.4 var(--nk-font); letter-spacing: .08em; color: var(--nk-ink-2); margin: 0 0 8px; }
+.pg-ctl { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 12px; align-items: center; padding: 9px 0; border-top: 1px solid var(--nk-line); }
+.pg-ctl:first-of-type { border-top: 0; }
+.pg-ctl__name { display: grid; gap: 2px; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); }
+.pg-ctl__name > small { font: 11px/1.4 "Cascadia Mono", Consolas, monospace; letter-spacing: 0; color: var(--nk-ink-2); overflow-wrap: anywhere; }
+.pg-ctl__body { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; min-width: 0; }
+.pg-ctl__body > .nk-checks, .pg-ctl__body > .nk-disclosure { flex: 1 1 100%; }
+.pg-ctl__body .nk-slider { width: 190px; }
+.pg-volline { display: flex; align-items: center; gap: 10px; flex: 1 1 100%; min-width: 0; }
+.pg-volline .nk-slider { flex: 1 1 auto; width: auto; min-width: 0; }
+
+/* 三、面板 */
+.pg-desk { position: relative; background: var(--pg-desk); border-radius: 12px; border: 1px solid var(--pg-line); overflow: hidden; }
+.pg-desk[data-desk="light"] { background: linear-gradient(160deg, #f4f6f9 0%, #dfe5ec 100%); }
+.pg-desk[data-desk="dark"] { background: linear-gradient(160deg, #23262f 0%, #101117 100%); }
+.pg-side { display: flex; justify-content: center; padding: 56px 24px 40px; min-height: 560px; box-sizing: border-box; }
+/* 真页面里圆钮栏和弹窗的位置是别的脚本算的；这里固定摆开：面板在左，圆钮一列在右（和美术稿的摆法一样） */
+.pg-side .nk-orbs-host { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-left: 340px; }
+.pg-side [data-nk-orb-wrap] { position: relative; display: flex; align-items: center; gap: 8px; }
+.pg-side .nk-orb { cursor: pointer; }
+/* 弹窗的基础样子：照 static/avatar/avatar-ui-popup.js 运行时注入的那一段抄的（那个脚本这里不加载） */
+:where(.pg-side) .live2d-popup {
+  position: absolute; right: calc(100% + 18px); top: 0; z-index: 5;
+  background: var(--neko-popup-bg, rgba(255, 255, 255, 0.65));
+  border: var(--neko-popup-border, 1px solid rgba(255, 255, 255, 0.18));
+  border-radius: 8px; padding: 8px;
+  box-shadow: var(--neko-popup-shadow, 0 2px 4px rgba(0,0,0,0.04));
+  display: flex; flex-direction: column; gap: 6px; min-width: 180px;
+}
+.pg-side #live2d-lock-icon { position: relative; width: 32px; height: 32px; margin-left: 8px; cursor: pointer; }
+.pg-stage { position: relative; height: 800px; }
+.pg-stage > .nk.nk-set-scrim { position: absolute; inset: 0; z-index: 1; }
+.pg-stage__empty { position: absolute; inset: 0; display: grid; place-items: center; }
+.pg-toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 200000; background: #1d2433; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s; }
+.pg-toast[data-show="true"] { opacity: .94; }
+
+/* 四、动效台 */
+.pg-fx { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.pg-fxcard { background: var(--pg-panel); border: 1px solid var(--pg-line); border-radius: 10px; padding: 14px; display: grid; gap: 10px; align-content: start; }
+.pg-fxcard > h3 { font-size: 14px; font-weight: 600; }
+.pg-fxcard > h3 > code { margin-left: 6px; }
+.pg-fxdemo { border-radius: 22px; border: 1px solid var(--nk-line-strong); padding: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 22px; min-height: 110px; }
+.pg-fxdemo .nk-orbs-host { position: relative; display: flex; }
+/* 导航项的样式都写在「设置窗口里」这个前提下：演示用的这一小段借它的类名，把定位、底色这些摘掉 */
+.pg .pg-mini-scrim { position: static !important; display: block !important; padding: 0 !important; background: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; animation: none !important; z-index: auto !important; }
+.pg-mini-nav { display: grid; gap: 4px; padding: 12px 16px; }
+.pg-risebox { width: 230px; padding: 16px 18px; border-radius: 22px; border: 1px solid var(--nk-line-strong); display: grid; gap: 4px; }
+.pg-risebox b { font: var(--nk-type-row); color: var(--nk-ink); }
+.pg-risebox span { font: var(--nk-type-hint); color: var(--nk-ink-2); }
+.pg-risebox.is-in { animation: nk-rise var(--nk-t-slow) var(--nk-ease) both, var(--nk-rise-extra, none) var(--nk-t-glow, 900ms) ease-out both; }
+.pg-risebox.is-out { animation: pg-sink var(--nk-t-base) ease-in both; }
+@keyframes pg-sink { to { opacity: 0; translate: 0 8px; } }
+.pg-breathebox { width: 260px; height: 130px; border-radius: 22px; border: 1px solid var(--nk-line-strong); display: grid; place-items: center; font: var(--nk-type-hint); color: var(--nk-ink-2); }
+.pg-twinkle.is-on { animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both; }
+
+/* 并排对比：左边晴窗、右边星辉。两块容器上各挂各的主题属性，主题变量在容器上重新算 */
+.pg-fxcard--wide { grid-column: 1 / -1; }
+.pg-cmp { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.pg-cmp__side { border-radius: 14px; padding: 14px 16px 18px; display: grid; gap: 12px; align-content: start; border: 1px solid var(--pg-line); }
+.pg-cmp__side[data-theme="light"] { background: linear-gradient(160deg, #f4f6f9 0%, #dde4ec 100%); }
+.pg-cmp__side[data-theme="dark"] { background: linear-gradient(160deg, #15142c 0%, #090915 100%); }
+.pg-cmp__name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font: 13px/1.5 "Microsoft YaHei UI", "Noto Sans SC", sans-serif; letter-spacing: 0; }
+.pg-cmp__name > b { font-size: 15px; font-weight: 600; color: var(--nk-ink); }
+.pg-cmp__name > span { color: var(--nk-ink-2); }
+.pg-cmp__body { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: start; }
+.pg-cmp__sky { border-radius: 22px; border: 1px solid var(--nk-line-strong); padding: 6px 0 14px; display: grid; justify-items: center; gap: 6px; }
+.pg-cmp__sky .nk-orbs-host { position: relative; display: flex; }
+.pg-cmp__sky .nk-orb { cursor: pointer; }
+.pg-cmp__ice { border-radius: 22px; border: 1px solid var(--nk-line-strong); padding: 12px; }
+.pg-cmp__card { display: grid; gap: 4px; padding: 10px 16px 12px; }
+.pg-cmp__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; border-bottom: 1px solid var(--nk-line); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); }
+.pg-cmp__row--end { justify-content: flex-end; border-bottom: 0; padding-top: 8px; }
+.pg-cmp__card > .nk-checks { margin: 4px -8px; }
+.pg-cmp__panel { position: relative; grid-column: 1 / -1; border-radius: 22px; border: 1px solid var(--nk-line-strong); padding: 12px 18px 14px; display: grid; gap: 4px; box-shadow: var(--nk-shadow-2); }
+.pg-cmp__ptitle { position: relative; display: flex; align-items: center; gap: 8px; font: var(--nk-type-title); letter-spacing: var(--nk-type-title-track); color: var(--nk-ink); border-radius: 8px; }
+.pg-cmp__ptitle > .nk-star { width: 12px; height: 12px; }
+.pg-cmp__pline { font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); }
+.pg-pawcard { flex: 1 1 100%; padding: 8px 16px; }
+.pg-pawcard > .nk-checks { margin: 0 -8px; }
+/* 把东西悄悄拨回「关着」时用：过渡、动画都停一下 */
+.pg-notrans, .pg-notrans *, .pg-notrans::before, .pg-notrans::after, .pg-notrans *::before, .pg-notrans *::after { transition: none !important; animation: none !important; }
+@media (max-width: 1100px) { .pg-cmp { grid-template-columns: minmax(0, 1fr); } }
+
+/* 调节面板 */
+.pg-tune {
+  position: sticky; top: 62px; max-height: calc(100vh - 78px); overflow: hidden auto;
+  background: var(--pg-panel); border: 1px solid var(--pg-line); border-radius: 10px; padding: 14px 14px 18px;
+  display: grid; gap: 14px; font-size: 13px; scrollbar-width: thin;
+}
+.pg-tune > h2 { font-size: 15px; font-weight: 600; display: flex; align-items: baseline; gap: 8px; }
+.pg-tune > h2 > small { font-weight: 400; color: var(--pg-fg-2); font-size: 12px; }
+.pg-group { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--pg-line); }
+.pg-group > h3 { font-size: 13px; font-weight: 600; }
+.pg-group > p { color: var(--pg-fg-2); font-size: 12px; }
+.pg-knobrow { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; }
+.pg-knobrow > label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.pg-knobrow > output { font: 12px/1.4 "Cascadia Mono", Consolas, monospace; color: var(--pg-fg-2); text-align: right; }
+.pg-knobrow > input[type="range"] { grid-column: 1 / -1; width: 100%; margin: 0; }
+.pg-knobrow[data-tuned="true"] > label::after { content: "已调"; font-size: 11px; color: #b06a00; border: 1px solid currentColor; border-radius: 8px; padding: 0 5px; }
+.pg-knobrow .pg-reset { font: inherit; font-size: 12px; background: none; border: 0; color: var(--pg-accent); cursor: pointer; padding: 0; visibility: hidden; }
+.pg-knobrow[data-tuned="true"] .pg-reset { visibility: visible; }
+.pg-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pg-inline input[type="number"] { width: 58px; font: inherit; }
+.pg-inline input[type="color"] { width: 38px; height: 26px; padding: 0; border: 1px solid var(--pg-line); background: none; }
+.pg-inline select { font: inherit; max-width: 100%; flex: 1 1 100%; }
+html[data-theme="dark"] .pg-day-only, html:not([data-theme="dark"]) .pg-night-only { display: none; }
+.pg-contrast { display: grid; grid-template-columns: 1fr repeat(3, auto); gap: 3px 10px; font-size: 12px; align-items: baseline; }
+.pg-contrast > b { font-weight: 400; color: var(--pg-fg-2); }
+.pg-contrast > span { font: 12px/1.4 "Cascadia Mono", Consolas, monospace; text-align: right; }
+.pg-contrast > span[data-ok="false"] { color: #c0392b; }
+.pg-contrast > span[data-ok="mid"] { color: #b06a00; }
+.pg-contrast > em { font-style: normal; color: var(--pg-fg-2); text-align: right; font-size: 11px; }
+.pg-out { width: 100%; min-height: 140px; box-sizing: border-box; font: 12px/1.5 "Cascadia Mono", Consolas, monospace; color: var(--pg-fg); background: var(--pg-code-bg); border: 1px solid var(--pg-line); border-radius: 6px; padding: 8px; resize: vertical; }
+
+@media (max-width: 1280px) {
+  .pg-layout { grid-template-columns: minmax(0, 1fr); }
+  .pg-tune { position: static; max-height: none; }
+  .pg-two, .pg-fx { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 只在某一套皮下才有意义的预设钮，别的时候收起（.pg-btn 自己写了 display，得盖过去） */
+.pg .pg-btn[hidden] { display: none; }

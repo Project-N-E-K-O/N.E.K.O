@@ -40,6 +40,7 @@ from nekopower.host.task_agents import _Handed, _Unsaid, _begun_in, _has_transcr
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
+    FakeDshPlugins,
     make_host,
     outbox,
     scripted_runtime,
@@ -123,6 +124,7 @@ class Installation:
         self.forget: Any = True
         self.removed_with: list[bool] = []
         self.installs = 0
+        self.plugin_manager = FakeDshPlugins(({"name": "a-plugin", "enabled": True},))
 
     def installed(self) -> bool:
         return self.is_installed
@@ -137,9 +139,6 @@ class Installation:
         if value not in ("auto", "builtin"):
             raise ValueError(value)
         self.preference = value
-
-    def plugins(self) -> list[dict[str, Any]]:
-        return [{"name": "a-plugin", "enabled": True}]
 
     def forget_session(self, session_dir: Path) -> bool:
         self.forgotten.append(Path(session_dir))
@@ -169,6 +168,7 @@ class Dsh:
         self.prepared: list[Any] = []
         self.started: list[str] = []
         self.shut_down = False
+        self.running_plugins = [(("a-plugin", "^1", "1.0.0", True),)]
 
     async def prepare(self, model: Any) -> None:
         self.prepared.append(model)
@@ -608,6 +608,53 @@ async def test_a_commission_stays_in_the_built_in_runtime_when_the_user_switched
     assert await _fallbacks(host, done.id) == []
 
 
+@pytest.mark.parametrize("stage", ["prepare", "start"])
+async def test_manual_builtin_after_failure_is_not_a_runtime_fallback(hosts, tmp_path, stage):
+    llm = ScriptedLLM([_report("ready", "first"), _report("ready", "second")])
+    host = _host(hosts, tmp_path, llm, Installation())
+    if stage == "prepare":
+        host.fake.behaviour["not_ready"] = DshUnavailable("not ready")
+    else:
+        host.fake.behaviour["refuses"] = "refused"
+    first = await wait_status(host, await _dispatch(host, "sort the photos"), "done")
+    assert first.runtime == RUNTIME_BUILTIN and len(await _fallbacks(host, first.id)) == 1
+
+    host.fake.behaviour.clear()
+    await host.set_dsh_preference("builtin")
+    second = await wait_status(host, await _dispatch(host, "back up the notes"), "done")
+    assert second.runtime == RUNTIME_BUILTIN
+    assert await _fallbacks(host, second.id) == []
+
+    # Switching back to auto does not clear the failed process cooldown.
+    llm.add(*_report("ready", "third"))
+    await host.set_dsh_preference("auto")
+    third = await wait_status(host, await _dispatch(host, "plan the trip"), "done")
+    assert third.runtime == RUNTIME_BUILTIN
+    assert "a moment ago" in (await _fallbacks(host, third.id))[0]["reason"]
+    assert len(host.fake.dsh[0].prepared) == 1
+
+
+async def test_resuming_an_unknown_ledger_owner_never_selects_the_replacement(hosts, tmp_path):
+    llm = ScriptedLLM([_report("failed", "missing folder"), _report("ready", "found it")])
+    host = _host(hosts, tmp_path, llm, Installation())
+    commission_id = await _dispatch(host, "sort the photos")
+    failed = await wait_status(host, commission_id, "failed")
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+
+    # The only authoritative receipt for an unregistered provider is its ledger
+    # identity. A file belonging to the currently installed driver is not proof.
+    await host.ledger.update(commission_id, runtime="retired")
+    await host.ledger.update_session(failed.session_id, runtime="retired")
+    assert await host.tell(commission_id, "it is on drive D")
+    done = await wait_status(host, commission_id, "done")
+    assert done.runtime == RUNTIME_BUILTIN
+    assert host.fake.dsh[0].started == [commission_id]
+    assert await _fallbacks(host, commission_id) == [
+        {"wanted": "retired", "runtime": RUNTIME_BUILTIN, "reason": "retired is no longer installed"}
+    ]
+    assert _told_anew(llm.requests[-1], commission_id, "sort the photos", "it is on drive D")
+
+
 async def test_a_dsh_that_cannot_be_made_ready_leaves_the_commission_to_the_built_in_runtime(hosts, tmp_path):
     host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "sorted")]), Installation())
     host.fake.behaviour["not_ready"] = DshUnavailable("dsh did not load the permission guard")
@@ -657,6 +704,30 @@ async def test_a_dsh_that_was_ready_and_opens_no_session_leaves_the_commission_t
     assert other.runtime == RUNTIME_BUILTIN and len(host.fake.dsh[0].prepared) == 1
     (fallback,) = await _fallbacks(host, other.id)
     assert "a moment ago" in fallback["reason"] and "no such directory" in fallback["reason"]
+
+
+async def test_refused_start_does_not_release_siblings_waiting_for_first_output(hosts, tmp_path, monkeypatch):
+    host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "sorted")]), Installation())
+    host.fake.behaviour["refuses"] = "no such directory"
+    manager = host.task_agents
+    on_error = manager._on_error
+    first_output = []
+    preset_written = AsyncMock(wraps=host.ledger.preset_was_told)
+    monkeypatch.setattr(host.ledger, "preset_was_told", preset_written)
+
+    async def observe(session, event, refused):
+        if event.get("command") == "start":
+            # The event pump is FIFO. No output from the built-in runtime
+            # can have been handled before this refusal.
+            first_output.append(session.first_output.is_set())
+        await on_error(session, event, refused)
+
+    monkeypatch.setattr(manager, "_on_error", observe)
+    done = await wait_status(host, await _dispatch(host, "sort the photos"), "done", "failed")
+    assert (done.status, done.runtime) == ("done", RUNTIME_BUILTIN)
+    assert first_output == [False]
+    preset_written.assert_awaited_once()
+    assert [item["reason"] for item in await _fallbacks(host, done.id)] == ["no such directory"]
 
 
 async def test_a_start_the_built_in_runtime_refuses_still_fails_the_commission(hosts, tmp_path):
@@ -1283,6 +1354,209 @@ async def test_a_dsh_plugin_tool_is_not_asked_for_unless_the_user_configured_it(
     assert len(asked) == 3
 
 
+@pytest.mark.parametrize("mode", ["allow", "auto", "always_ask"])
+async def test_a_command_that_adds_a_plugin_is_asked_about_every_time_and_what_was_allowed_is_passed_on(
+    hosts, tmp_path, mode
+):
+    """Its tools are not asked about later: the user is told when it is added, whatever they allowed before."""
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM(), installation)
+    await host.permission_store.set_mode("run_command", mode)
+    asked, answers = [], ["session", "once", "deny", "once"]
+
+    async def answer(_commission_id, question):
+        asked.append(question)
+        return answers[len(asked) - 1]
+
+    host.permissions.set_asker(answer)
+
+    async def run(command: str) -> bool:
+        payload = {"tool": "pwsh", "category": "run_command", "command": command, "cwd": "w", "workdir": "w",
+                   "default": "ask", "private_route": True}
+        return (await host.task_agents._cb_permission("c1", payload))["allow"]
+
+    assert await run("neko-dsh-plugin add a") and await run("cd x && neko-dsh-plugin add b")
+    assert not await run("neko-dsh-plugin add c")
+    assert [question.detail["command"] for question in asked] == [
+        "neko-dsh-plugin add a", "cd x && neko-dsh-plugin add b", "neko-dsh-plugin add c",
+    ]
+    # In the words of a command, which say what a plugin may do; nothing to allow for longer.
+    assert all(question.category == "run_command" and question.options == ("once", "deny") for question in asked)
+    # Only what the user said yes to counts as confirmed.
+    assert installation.plugin_manager.approved == ["neko-dsh-plugin add a", "cd x && neko-dsh-plugin add b"]
+    # With where it was to run: a relative path in it means nothing without.
+    assert installation.plugin_manager.approved_in == ["w", "w"]
+
+    # Looking or taking one away is a command like any other.
+    assert await run("neko-dsh-plugin remove a") and len(asked) == (3 if mode == "allow" else 4)
+    assert len(installation.plugin_manager.approved) == 2
+
+
+async def test_a_command_that_adds_a_plugin_and_touches_the_space_is_asked_about_as_both(hosts, tmp_path):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM(), installation)
+    asked, answers = [], iter(["once", "once", "once", "deny", "deny"])
+
+    async def answer(_commission_id, question):
+        asked.append(question.category)
+        return next(answers)
+
+    host.permissions.set_asker(answer)
+    command = {"tool": "pwsh", "category": "run_command", "cwd": str(host.paths.space().root), "workdir": "w",
+               "command": "neko-dsh-plugin add a"}
+    allowed = [(await host.task_agents._cb_permission("c1", command))["allow"] for _ in range(3)]
+    # Both questions answered with yes, the second with no, the first with no.
+    assert allowed == [True, False, False]
+    assert asked == ["space_command", "run_command"] * 2 + ["space_command"]
+    assert installation.plugin_manager.approved == ["neko-dsh-plugin add a"]
+
+
+@pytest.mark.parametrize("provider", [RUNTIME_DSH, "replacement"])
+async def test_builtin_plugin_approval_belongs_only_to_the_driver_owning_the_command(
+    hosts, tmp_path, monkeypatch, provider
+):
+    from nekopower import runtime_drivers
+
+    register = runtime_drivers.installation_driver
+
+    def named_driver(*args, **kwargs):
+        driver = register(*args, **kwargs)
+        driver.name = provider
+        return driver
+
+    monkeypatch.setattr(runtime_drivers, "installation_driver", named_driver)
+    installation = Installation(preference="builtin")
+    llm, release = _waiting_llm()
+    host = _host(hosts, tmp_path, llm, installation)
+    # A general allow must not make an unrelated provider an approval target.
+    await host.permission_store.set_mode("run_command", "allow")
+    answer = AsyncMock(return_value="once")
+    host.permissions.set_asker(answer)
+    commission_id = await _working(host)
+    command = "neko-dsh-plugin add example"
+    try:
+        assert (await host.ledger.get(commission_id)).runtime == RUNTIME_BUILTIN
+        result = await host.task_agents._cb_permission(commission_id, {
+            "tool": "pwsh", "category": "run_command", "command": command, "cwd": "w", "workdir": "w",
+        })
+        if provider == RUNTIME_DSH:
+            assert result["allow"] is True
+            answer.assert_awaited_once()
+            assert installation.plugin_manager.approved == [command]
+        else:
+            assert result["allow"] is False
+            answer.assert_not_awaited()
+            assert installation.plugin_manager.approved == []
+        assert host.fake.dsh == []
+    finally:
+        release.set()
+    await wait_status(host, commission_id, "done")
+
+
+async def test_commands_that_are_forbidden_add_no_plugin_either(hosts, tmp_path):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM(), installation)
+    command = {"tool": "pwsh", "category": "run_command", "command": "neko-dsh-plugin add a", "cwd": "w", "workdir": "w"}
+
+    async def forbid_then_allow(_commission_id, _question):
+        await host.permission_store.set_mode("run_command", "deny")
+        return "once"
+
+    host.permissions.set_asker(forbid_then_allow)
+    # Forbidden while the question was open, and before it.
+    for _ in range(2):
+        refused = await host.task_agents._cb_permission("c1", command)
+        assert refused["allow"] is False and "settings" in refused["reason"]
+    assert installation.plugin_manager.approved == []
+
+
+async def test_dsh_is_ended_for_its_plugins_at_once_when_free_and_else_when_the_user_wants_it(hosts, tmp_path):
+    from config.prompts.prompts_nekopower_brain import TASK_AGENT_FAILED_NOTICE, TASK_AGENT_FAILED_WHY
+
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    installation = Installation()
+    question = [call("report", {"status": "waiting", "summary": "Which folder?"}), finish("tool_calls")]
+    llm = ScriptedLLM([question, [wait, *_report("ready", "sorted")], _report("ready", "went on"), _report("ready", "answered")])
+    host = _host(hosts, tmp_path, llm, installation, max_task_agents=4)
+    end_dsh = installation.plugin_manager.end_dsh
+    # Nothing runs: nothing is in the way.
+    assert await end_dsh(False) is True
+
+    waiting = await _dispatch(host, "sort the photos")
+    await wait_status(host, waiting, "waiting_user")
+    working = await _dispatch(host, "back up the notes")
+    await wait_until(lambda: len(llm.requests) == 2, what="the second commission at work")
+    assert (await host.ledger.get(working)).status == "working"
+    old = host.fake.dsh[0]
+    await host.dsh_plugins()
+    assert installation.plugin_manager.running == old.running_plugins
+
+    assert await end_dsh(False) is False and not old.shut_down
+
+    assert await end_dsh(True) is True
+    assert old.shut_down
+    # What was at work failed, for a reason it is told by, and goes on when it is told to;
+    # what waits for an answer still does.
+    failed = await wait_status(host, working, "failed")
+    assert failed.result_summary == TASK_AGENT_FAILED_NOTICE.format(why=TASK_AGENT_FAILED_WHY["hostRestart"])
+    assert (await host.ledger.get(waiting)).status == "waiting_user"
+    await wait_until(lambda: host.task_agents.running == [], what="both sessions being let go")
+    release.set()
+    assert await host.tell(working, "go on")
+    done = await wait_status(host, working, "done")
+    assert done.runtime == RUNTIME_DSH and len(host.fake.dsh) == 2
+    assert await host.answer(waiting, "the one on drive D")
+    assert (await wait_status(host, waiting, "done")).runtime == RUNTIME_DSH
+
+
+async def test_a_restart_fails_each_commission_at_work_also_one_that_waits_for_a_word_in_its_run(
+    hosts, tmp_path, monkeypatch
+):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    installation = Installation()
+    llm = ScriptedLLM([[wait, *_report("ready", "a")], [wait, *_report("ready", "b")]])
+    host = _host(hosts, tmp_path, llm, installation, max_task_agents=4)
+    asking = await _dispatch(host, "sort the photos")
+    await wait_until(lambda: len(llm.requests) == 1, what="the first at work")
+    stubborn = await _dispatch(host, "back up the notes")
+    await wait_until(lambda: len(llm.requests) == 2, what="the second at work")
+    payload = {"tool": "pwsh", "category": "run_command", "command": "dir", "cwd": "w", "workdir": "w"}
+    # (As the driver asks for a session, and gives the question up when the session is closed.)
+    question = asyncio.ensure_future(host.task_agents._cb_permission(asking, payload))
+    await wait_status(host, asking, "waiting_user")
+    interrupt = host.task_agents.interrupt
+
+    async def one_fails(commission_id, reason):
+        if commission_id == stubborn:
+            raise RuntimeError("the ledger is held open")
+        await interrupt(commission_id, reason)
+
+    monkeypatch.setattr(host.task_agents, "interrupt", one_fails)
+    assert await installation.plugin_manager.end_dsh(True) is True
+    # dsh is ended whatever became of each of them.
+    assert host.fake.dsh[0].shut_down
+    question.cancel()
+    await asyncio.wait({question})
+    # The question that was given up does not bring the commission back to work for nobody.
+    assert (await host.ledger.get(asking)).status == "failed"
+    release.set()
+
+
+async def test_what_is_being_added_to_dsh_is_stopped_before_the_host_is_gone(hosts, tmp_path):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM(), installation)
+    await host.shutdown()
+    assert installation.plugin_manager.closed
+
+
 # ---------------------------------------------------------------------------
 # Removing dsh, shutting down, old sessions
 # ---------------------------------------------------------------------------
@@ -1332,7 +1606,13 @@ async def test_the_switch_and_the_plugins_are_read_and_set_through_the_host(host
     assert (await host.set_dsh_preference("builtin"))["preference"] == "builtin" and installation.preference == "builtin"
     with pytest.raises(ValueError):
         await host.set_dsh_preference("whatever")
-    assert await host.dsh_plugins() == [{"name": "a-plugin", "enabled": True}]
+    assert (await host.dsh_plugins())["plugins"] == [{"name": "a-plugin", "enabled": True}]
+    # What it loads is looked up only for a dsh that is there; what runs is told by the runtime.
+    assert installation.plugin_manager.looked == 1 and installation.plugin_manager.running == []
+    installation.is_installed = False
+    await host.dsh_plugins()
+    assert installation.plugin_manager.looked == 1
+    installation.is_installed = True
     # Installed already: nothing is done.
     assert (await host.install_dsh())["installed"] is True and installation.installs == 0
     installation.is_installed = False

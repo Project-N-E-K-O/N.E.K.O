@@ -29,10 +29,10 @@ class _PersistHarness(FactStore):
         super().__init__(time_indexed_memory=time_indexed)
         self._mem: list[dict] = []
 
-    async def aload_facts(self, lanlan_name):
+    async def aload_facts(self, character_name):
         return self._mem
 
-    async def asave_facts(self, lanlan_name):
+    async def asave_facts(self, character_name):
         return None
 
 
@@ -40,10 +40,10 @@ class _FakeTimeIndexed:
     def __init__(self):
         self.hits: list[tuple[str, float]] = []
 
-    async def asearch_similar_facts(self, lanlan_name, text, limit):
+    async def asearch_similar_facts(self, character_name, text, limit):
         return list(self.hits)[:limit]
 
-    async def aindex_fact(self, lanlan_name, fact_id, text):
+    async def aindex_fact(self, character_name, fact_id, text):
         return None
 
 
@@ -61,7 +61,7 @@ class _PersonaHarness(FactsMixin, RenderingMixin):
     def save_persona(self, name, persona=None):
         return None
 
-    def _get_entity_stop_names(self, lanlan_name=None):
+    def _get_entity_stop_names(self, character_name=None):
         return []
 
     def _queue_correction(self, name, old_text, new_text, entity):
@@ -74,7 +74,10 @@ class _ScopedSynthesisHarness(SynthesisMixin):
         self._fact_store.aload_facts = AsyncMock(return_value=facts)
         self.seen: list[MemorySubject] = []
 
-    async def synthesize_reflections(self, lanlan_name, *, subject=None):
+    async def aload_reflections(self, *args, **kwargs):
+        return getattr(self, 'reflections', [])
+
+    async def synthesize_reflections(self, character_name, *, subject=None):
         self.seen.append(subject)
         return [{"scope": subject.scope}]
 
@@ -235,7 +238,8 @@ async def test_stage2_dequeues_scoped_strays_and_keeps_legacy_batch():
     harness._allm_extract_facts = AsyncMock(return_value=[])
     marked: list[str] = []
 
-    async def _record_mark(name, fact_ids):
+    async def _record_mark(name, fact_ids, *, legacy_private):
+        assert not legacy_private
         marked.extend(fact_ids)
 
     harness.amark_signal_processed = _record_mark
@@ -319,7 +323,7 @@ async def test_hybrid_recall_filters_scope_before_rankers():
     with patch("memory.hybrid_recall._cosine_rank", new=AsyncMock(return_value=[])), \
          patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
         result = await hybrid_recall(
-            lanlan_name="Neko",
+            character_name="Neko",
             query="周五 开黑",
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -641,8 +645,8 @@ async def test_scoped_synthesis_rotates_between_subjects():
     # Simulate group_a synthesis failure (dead letter returns empty); still cannot monopolize slots.
     original = harness.synthesize_reflections
 
-    async def _flaky(lanlan_name, *, subject=None):
-        await original(lanlan_name, subject=subject)
+    async def _flaky(character_name, *, subject=None):
+        await original(character_name, subject=subject)
         return []
 
     harness.synthesize_reflections = _flaky
@@ -1538,7 +1542,7 @@ async def test_extraction_prompt_uses_speaker_label(tmp_path):
 
     captured = {}
 
-    async def _capture(prompt, lanlan_name, **kwargs):
+    async def _capture(prompt, character_name, **kwargs):
         captured["prompt"] = prompt
         return []
 
@@ -1571,7 +1575,7 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
     fs._config_manager = mock_cm
     msg = SimpleNamespace(type="human", content="hi")
 
-    async def _terminal_failure(prompt, lanlan_name, **kwargs):
+    async def _terminal_failure(prompt, character_name, **kwargs):
         return None
 
     fs._allm_call_with_retries = _terminal_failure
@@ -1583,7 +1587,7 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
         # Exact empty wrapper {"facts": []} is an explicit no-facts reply and
         # succeeds as [] even under fail_closed=True, whereas malformed wrapper
         # shapes (blank-only entries or extra top-level keys) still fail closed.
-        async def _empty_wrapper(prompt, lanlan_name, **kwargs):
+        async def _empty_wrapper(prompt, character_name, **kwargs):
             return {"facts": []}
 
         fs._allm_call_with_retries = _empty_wrapper
@@ -1593,7 +1597,7 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
             {"facts": [{"text": ""}]},
             {"facts": [], "error": "partial"},
         ):
-            async def _malformed(prompt, lanlan_name, _payload=bad_wrapper, **kwargs):
+            async def _malformed(prompt, character_name, _payload=bad_wrapper, **kwargs):
                 return _payload
 
             fs._allm_call_with_retries = _malformed
@@ -1603,7 +1607,7 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
         # A NON-EMPTY array of malformed elements (e.g. bare strings) would
         # be silently skipped by persist and read as a genuine empty
         # extraction — fail_closed must reject it as retryable too.
-        async def _malformed_items(prompt, lanlan_name, **kwargs):
+        async def _malformed_items(prompt, character_name, **kwargs):
             return ["Alice likes tea"]
 
         fs._allm_call_with_retries = _malformed_items
@@ -1615,7 +1619,7 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
         # drop the malformed element and the advanced cursor would lose
         # whatever it carried; a retry re-extracts and dedup absorbs the
         # valid duplicates.
-        async def _mixed(prompt, lanlan_name, **kwargs):
+        async def _mixed(prompt, character_name, **kwargs):
             return [{"text": "有效条目", "importance": 5}, "畸形"]
 
         fs._allm_call_with_retries = _mixed
@@ -1626,7 +1630,7 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
         # but persistence calls .strip() on the ORIGINAL value and raises
         # mid-batch, after earlier entries already mutated the in-memory
         # list and FTS index — reject it up front as retryable.
-        async def _nonstring_text(prompt, lanlan_name, **kwargs):
+        async def _nonstring_text(prompt, character_name, **kwargs):
             return [{"text": 123, "importance": 5}]
 
         fs._allm_call_with_retries = _nonstring_text
@@ -1637,7 +1641,7 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
         # rollback a retry hits the content-hash dedup in the still-mutated
         # cache, returns an empty success, and the caller advances its
         # cursor over facts that never reached disk.
-        async def _valid(prompt, lanlan_name, **kwargs):
+        async def _valid(prompt, character_name, **kwargs):
             return [{"text": "有效事实", "importance": 6}]
 
         fs._allm_call_with_retries = _valid
@@ -1674,7 +1678,7 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
         # Cancellation must roll back too: CancelledError does not pass
         # through except Exception, and a retained cache entry makes the
         # retry dedup into an empty success.
-        async def _cancel_text(prompt, lanlan_name, **kwargs):
+        async def _cancel_text(prompt, character_name, **kwargs):
             return [{"text": "取消时的事实", "importance": 6}]
 
         fs._allm_call_with_retries = _cancel_text
@@ -1692,7 +1696,7 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
         # An indexing failure (maintenance mode etc.) happens BEFORE the
         # save and must roll back the same way — the row is already in the
         # cache and hash set at that point.
-        async def _another(prompt, lanlan_name, **kwargs):
+        async def _another(prompt, character_name, **kwargs):
             return [{"text": "索引失败的事实", "importance": 6}]
 
         fs._allm_call_with_retries = _another
@@ -1746,7 +1750,7 @@ async def test_batch_extraction_attributes_facts_to_correct_subjects(tmp_path):
 
     captured = {}
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         captured["prompt"] = prompt
         # ⚠️ Segment order deliberately [3,1,2], neither identity nor reverse permutation,
         # making output-order per_segment[i], round-robin
@@ -1856,7 +1860,7 @@ async def test_batch_extraction_missing_segment_fails_that_segment(tmp_path):
         _batch_segment("7788", "1003", "Carol(1003)", ["c"]),
     ]
 
-    async def _only_segment_one(prompt, lanlan_name, **kwargs):
+    async def _only_segment_one(prompt, character_name, **kwargs):
         return [{"segment": 1, "facts": [
             {"text": "Alice 对花生过敏", "importance": 7},
             {"text": "Bob 的生日是 3 月 5 日", "importance": 10},
@@ -1875,7 +1879,7 @@ async def test_batch_extraction_missing_segment_fails_that_segment(tmp_path):
     # Explicit no-facts answers alone count ok: facts: [] canonical; naming segment only
     # without facts key means same conclusion, since model explicitly referenced segment with no
     # Content differs from not mentioning this section at all.
-    async def _explicit_empty(prompt, lanlan_name, **kwargs):
+    async def _explicit_empty(prompt, character_name, **kwargs):
         return [
             {"segment": 1, "facts": []},
             {"segment": 2},
@@ -1889,7 +1893,7 @@ async def test_batch_extraction_missing_segment_fails_that_segment(tmp_path):
     assert all(r["created"] == [] for r in results)
 
     # An empty array for the whole batch is valid: all segments are ok (otherwise quiet group chats retry forever).
-    async def _empty(prompt, lanlan_name, **kwargs):
+    async def _empty(prompt, character_name, **kwargs):
         return []
 
     fs._allm_call_with_retries = _empty
@@ -1931,7 +1935,7 @@ async def test_batch_extraction_raises_when_an_entry_cannot_be_placed(
         _batch_segment("7788", "1002", "Bob(1002)", ["b"]),
     ]
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             {"segment": 1, "facts": [{"text": "正常事实", "importance": 5}]},
             {"segment": 2, "facts": []},
@@ -1961,7 +1965,7 @@ async def test_batch_entry_absorbs_bare_strings_and_the_object_own_text(tmp_path
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             {
                 "segment": 1,
@@ -2017,7 +2021,7 @@ async def test_batch_entry_with_unreadable_shape_holding_text_fails_the_segment(
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             {"segment": 1, "facts": [
                 {"text": "认得出的事实", "importance": 5},
@@ -2059,7 +2063,7 @@ async def test_batch_entry_stray_text_on_the_segment_object_fails_the_segment(
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             # No facts array or readable fact, just an unused text field.
             {"segment": 1, "note": "Alice 养猫"},
@@ -2080,7 +2084,7 @@ async def test_batch_entry_stray_text_on_the_segment_object_fails_the_segment(
     # Control 1: a facts array counts as an answer (even empty means no facts in this segment); extra
     # explanatory fields are only logged. Failing whenever the model adds reason would keep
     # this member from ever settling.
-    async def _answered_with_metadata(prompt, lanlan_name, **kwargs):
+    async def _answered_with_metadata(prompt, character_name, **kwargs):
         return [
             {"segment": 1, "facts": [], "reason": "本段没有值得记的事实"},
             {"segment": 2, "facts": []},
@@ -2092,7 +2096,7 @@ async def test_batch_entry_stray_text_on_the_segment_object_fails_the_segment(
     assert [r["status"] for r in results] == ["ok", "ok"]
 
     # Control 2: extra nontext fields such as scores carry no content; the segment remains ok.
-    async def _numeric_leftover(prompt, lanlan_name, **kwargs):
+    async def _numeric_leftover(prompt, character_name, **kwargs):
         return [
             {"segment": 1, "facts": [{"text": "认得出的事实", "importance": 5}],
              "confidence": 0.9},
@@ -2107,7 +2111,7 @@ async def test_batch_entry_stray_text_on_the_segment_object_fails_the_segment(
     # text contains content but is not a string: unreadable as a fact, yet content exists.
     # Excluding text from the extra-field check would classify this as no facts, pop the bucket,
     # and lose the content.
-    async def _non_string_text(prompt, lanlan_name, **kwargs):
+    async def _non_string_text(prompt, character_name, **kwargs):
         return [
             {"segment": 1, "text": ["Alice 养猫"]},
             {"segment": 2, "facts": []},
@@ -2137,7 +2141,7 @@ async def test_flat_fact_own_schema_fields_are_not_stray_text(tmp_path):
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             {
                 "segment": 1, "text": "Alice 昨晚没睡好", "importance": 6,
@@ -2183,7 +2187,7 @@ async def test_map_shaped_malformed_fact_is_not_treated_as_an_empty_shell(
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             {"segment": 1, "facts": [
                 {"Alice 喜欢猫": 7},
@@ -2268,7 +2272,7 @@ async def test_extra_fields_on_an_accepted_fact_are_logged_not_retried(
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [payload, {"segment": 2, "facts": []}]
 
     fs._allm_call_with_retries = _llm
@@ -2305,7 +2309,7 @@ async def test_canonical_nested_payload_is_not_flagged(tmp_path):
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             {"segment": 1, "facts": [
                 {"text": "Alice 昨晚没睡好", "importance": 6,
@@ -2447,7 +2451,7 @@ async def test_batch_extraction_drops_only_content_free_junk(tmp_path):
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             {"segment": 1, "facts": [
                 {"text": "   ", "importance": 5},
@@ -2489,7 +2493,7 @@ async def test_batch_extraction_fails_closed_when_nothing_attributable(tmp_path)
         _batch_segment("7788", "1002", "Bob(1002)", ["b"]),
     ]
 
-    async def _all_unattributable(prompt, lanlan_name, **kwargs):
+    async def _all_unattributable(prompt, character_name, **kwargs):
         return [{"text": "没有段号的事实", "importance": 5}]
 
     fs._allm_call_with_retries = _all_unattributable
@@ -2497,14 +2501,14 @@ async def test_batch_extraction_fails_closed_when_nothing_attributable(tmp_path)
         with pytest.raises(FactExtractionFailed):
             await fs.extract_facts_batch(segments, "Neko")
 
-        async def _terminal(prompt, lanlan_name, **kwargs):
+        async def _terminal(prompt, character_name, **kwargs):
             return None
 
         fs._allm_call_with_retries = _terminal
         with pytest.raises(FactExtractionFailed):
             await fs.extract_facts_batch(segments, "Neko")
 
-        async def _non_list(prompt, lanlan_name, **kwargs):
+        async def _non_list(prompt, character_name, **kwargs):
             return {"facts": []}
 
         fs._allm_call_with_retries = _non_list
@@ -2512,7 +2516,7 @@ async def test_batch_extraction_fails_closed_when_nothing_attributable(tmp_path)
             await fs.extract_facts_batch(segments, "Neko")
 
         # Truly empty extraction is valid: all segments ok, zero facts, caller may pop.
-        async def _empty(prompt, lanlan_name, **kwargs):
+        async def _empty(prompt, character_name, **kwargs):
             return []
 
         fs._allm_call_with_retries = _empty
@@ -2528,7 +2532,7 @@ async def test_batch_extraction_persist_failure_is_per_segment(tmp_path):
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             {"text": "A 的事实", "importance": 5, "segment": 1},
             {"text": "B 的事实", "importance": 5, "segment": 2},
@@ -2541,11 +2545,11 @@ async def test_batch_extraction_persist_failure_is_per_segment(tmp_path):
     ]
     real_persist = fs._apersist_new_facts
 
-    async def _persist_b_fails(lanlan_name, extracted, **kwargs):
+    async def _persist_b_fails(character_name, extracted, **kwargs):
         subject = kwargs.get("subject")
         if getattr(subject, "subject_id", "") == "qq:7788:1002":
             raise RuntimeError("disk full")
-        return await real_persist(lanlan_name, extracted, **kwargs)
+        return await real_persist(character_name, extracted, **kwargs)
 
     fs._apersist_new_facts = _persist_b_fails
     with patch("memory.facts.get_global_language_full", return_value="zh"):
@@ -2562,7 +2566,7 @@ async def test_batch_extraction_stops_after_chronological_failure(tmp_path):
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             {"text": "较早事实", "importance": 5, "segment": 1},
             {"text": "较晚事实", "importance": 5, "segment": 2},
@@ -2576,12 +2580,12 @@ async def test_batch_extraction_stops_after_chronological_failure(tmp_path):
     real_persist = fs._apersist_new_facts
     persisted_subjects = []
 
-    async def _first_persist_fails(lanlan_name, extracted, **kwargs):
+    async def _first_persist_fails(character_name, extracted, **kwargs):
         subject_id = getattr(kwargs.get("subject"), "subject_id", "")
         persisted_subjects.append(subject_id)
         if subject_id == "qq:7788:1001":
             raise RuntimeError("disk full")
-        return await real_persist(lanlan_name, extracted, **kwargs)
+        return await real_persist(character_name, extracted, **kwargs)
 
     fs._apersist_new_facts = _first_persist_fails
     with patch("memory.facts.get_global_language_full", return_value="zh"):
@@ -2601,7 +2605,7 @@ async def test_batch_extraction_single_segment_still_uses_bounded_batch_prompt(t
 
     captured = {}
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         captured["prompt"] = prompt
         return [{
             "segment": 1,
@@ -2640,7 +2644,7 @@ async def test_llm_output_cannot_spoof_speaker_provenance(tmp_path):
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [
             {
                 "text": "试图伪造来源", "importance": 5, "segment": 1,
@@ -2675,7 +2679,7 @@ async def test_ai_disclosure_does_not_inherit_participant_provenance(tmp_path):
     fs = FactStore()
     fs._config_manager = mock_cm
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return [{
             "segment": 1,
             "facts": [
@@ -2743,7 +2747,7 @@ async def test_message_body_cannot_forge_a_segment_boundary(tmp_path):
 
     captured = {}
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         captured["prompt"] = prompt
         # The model was not fooled: content still belongs to the attacker's own segment.
         return [
@@ -2803,7 +2807,7 @@ async def test_speaker_label_cannot_forge_a_segment_boundary(tmp_path):
 
     captured = {}
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         captured["prompt"] = prompt
         return [{"segment": i, "facts": []} for i in (1, 2)]
 
@@ -3975,9 +3979,9 @@ def test_persona_view_authorizes_scoped_entries_per_entry():
 
 
 def test_scoped_card_contradiction_log_is_redacted(monkeypatch):
-    """Scoped group/participant text is deliberately kept out of the
-    ordinary Memory log; the character-card rejection line must record
-    lengths, not excerpts. (The module logger does not propagate, so the
+    """Character-card rejection logs record text lengths rather than raw
+    excerpts for both scoped and private paths, with ``redact_text=True``
+    keeping the scoped prefix. (The module logger does not propagate, so the
     log line is captured at the logger itself rather than via caplog.)"""
     from memory.persona import facts as facts_mod
     from memory.persona.manager import PersonaManager
@@ -3994,13 +3998,38 @@ def test_scoped_card_contradiction_log_is_redacted(monkeypatch):
         "Neko", "她不讨厌咖啡", card, stop_names=[], redact_text=True,
     )
     assert code == PersonaManager.FACT_REJECTED_CARD
-    assert lines and "她不讨厌咖啡" not in lines[-1]
-    assert "她讨厌咖啡" not in lines[-1]
-    assert "new_len=" in lines[-1] and "card_len=" in lines[-1]
+    assert lines == [
+        "[Persona] Neko: scoped/常驻区新条目与角色卡矛盾，无条件拒绝: card_len=5 new_len=6",
+    ]
 
-    # The legacy private path keeps its excerpts (unchanged behaviour).
+    # The legacy private path also redacts raw text, without the scoped prefix.
     lines.clear()
-    mixin._evaluate_fact_contradiction(
+    code, _ = mixin._evaluate_fact_contradiction(
         "Neko", "她不讨厌咖啡", card, stop_names=[],
     )
-    assert lines and "她不讨厌咖啡" in lines[-1]
+    assert code == PersonaManager.FACT_REJECTED_CARD
+    assert lines == [
+        "[Persona] Neko: 新条目与角色卡矛盾，无条件拒绝: card_len=5 new_len=6",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [True, False])
+async def test_scoped_scheduler_allows_receipt_recovery_below_synthesis_threshold(partial):
+    from memory._reflection.schema import reflection_id_from_facts
+
+    owner = MemorySubject.group_chat("qq", "paper")
+    row = {"id": "f", "entity": "master", "importance": 7, **owner.as_entry_fields()}
+    harness = _ScopedSynthesisHarness([row])
+    assert await harness.synthesize_scoped_reflections("Neko") == []
+    receipt = {"id": reflection_id_from_facts(["f"]), "source_fact_ids": ["f"], **owner.as_entry_fields()}
+    if partial:
+        receipt["_sync_metadata"] = {"synthesisBatchId": "partial:v2:abc", "evidenceReview": "supported"}
+    else:
+        receipt["_synthesis_sources"] = [["master", "f", "digest"]]
+    harness.reflections = [dict(receipt, voided_at="2026-09-01")]
+    assert await harness.synthesize_scoped_reflections("Neko") == []
+    assert harness.seen == []
+    harness.reflections = [receipt]
+    await harness.synthesize_scoped_reflections("Neko")
+    assert harness.seen == [owner]

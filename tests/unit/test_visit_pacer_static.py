@@ -32,11 +32,13 @@
 import re
 from pathlib import Path
 
+from tests.support.shell_template import expand_init_domains
+from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 VISIT_DIR = PROJECT_ROOT / "static" / "visit"
 PACER = VISIT_DIR / "visit-pacer.js"
 MOUTH = VISIT_DIR / "text-mouth-driver.js"
-WEBSOCKET = PROJECT_ROOT / "static" / "app" / "app-websocket.js"
 INDEX = PROJECT_ROOT / "templates" / "index.html"
 CHAT = PROJECT_ROOT / "templates" / "chat.html"
 
@@ -79,16 +81,14 @@ def test_pacer_listens_by_speech_id_not_by_turn():
 
 
 def test_audio_done_branch_dispatches_stream_closed_before_the_player():
-    src = _read(WEBSOCKET)
-    branch = src[src.index("response.type === 'audio_done'"):]
-    branch = branch[:branch.index("} else if (response.type ===")]
+    branch = websocket_handlers()["audio_done"]
     dispatch = branch.index("new CustomEvent('neko-audio-stream-closed'")
     assert "speechId: response.speech_id" in branch[dispatch:dispatch + 200]
     assert dispatch < branch.index("noteAssistantAudioStreamClosed(response.speech_id)")
 
 
 def test_visit_frames_are_redispatched_without_returning():
-    src = _read(WEBSOCKET)
+    src = read_websocket_source()
     start = src.index("response.type.indexOf('visit_') === 0")
     block = src[start:src.index("} catch", start)]
     assert "detail: response" in block
@@ -109,10 +109,10 @@ def test_no_visit_script_touches_the_speaker_gain():
 
 
 def test_only_index_loads_pacer_and_mouth_driver():
-    index = _read(INDEX)
+    index = expand_init_domains(_read(INDEX))
     chat = _read(CHAT)
     for name in ("visit-pacer.js", "text-mouth-driver.js"):
         assert f'src="/static/visit/{name}' in index, name
         assert name not in chat, name
     # Load after app-websocket.js: dispatch and listeners share one page.
-    assert index.index("/static/app/app-websocket.js") < index.index("/static/visit/visit-pacer.js")
+    assert index.index('data-init-domain="websocket"') < index.index("/static/visit/visit-pacer.js")

@@ -405,24 +405,28 @@ async def async_cloud_apply_fence(
     """Enter the cloud apply fence without blocking the event-loop thread.
 
     Windows mutex ownership is thread-affine, so acquisition and release stay
-    on the event-loop thread. Contention is handled by short non-blocking polls
-    instead of an infinite OS wait that would stall every task on that loop.
+    on the event-loop thread. A worker may hold the process guard for the
+    duration of an archive import. Poll both locks without blocking the loop
+    and hold neither lock across the retry sleep.
     """
     _ensure_local_state_directory_or_raise(
         config_manager,
         "entering async_cloud_apply_fence",
     )
     while True:
-        with _cloud_apply_process_guard:
-            if acquire_cloud_apply_lock(config_manager, blocking=False):
-                try:
-                    with _cloud_apply_fence_state(
-                        config_manager,
-                        mode=mode,
-                        reason=reason,
-                    ) as state:
-                        yield state
-                finally:
-                    release_cloud_apply_lock(config_manager)
-                return
+        if _cloud_apply_process_guard.acquire(blocking=False):
+            try:
+                if acquire_cloud_apply_lock(config_manager, blocking=False):
+                    try:
+                        with _cloud_apply_fence_state(
+                            config_manager,
+                            mode=mode,
+                            reason=reason,
+                        ) as state:
+                            yield state
+                    finally:
+                        release_cloud_apply_lock(config_manager)
+                    return
+            finally:
+                _cloud_apply_process_guard.release()
         await asyncio.sleep(poll_interval)

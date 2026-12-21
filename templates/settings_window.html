@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<!--
+  设置页的独立窗口：桌面壳的设置窗加载这一页。
+  界面和她身边的内置设置页是同一套（static/avatar/avatar-ui-menu.js），值通过壳的接口读写
+  （frontend/app-shell/src/settings/app-settings-shell-provider.ts），启动见 frontend/app-shell/src/settings/app-settings-window.ts。
+  浏览器里直接打开这个地址（没有壳）会回到主页。
+  neko-avatar-menu-app.css、app-settings-desktop-keys.ts、avatar-ui-menu-app.js、avatar-ui-menu-hotkeys.js
+  提供桌面端才有的分区和键；其中哪个加载不到都不影响别的。
+-->
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title data-i18n="avatarMenu.quick.tiles.settings">设置</title>
+    <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
+    <!-- 壳的快照到之前先按系统的深浅色画；之后以快照里的 darkMode 为准 -->
+    <script src="/static/dist/app-shell/neko-settings-window.iife.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="settings-window-theme"></script>
+    <!-- 文案：语言按地址里的 ui_lang 定（壳加载这一页时带上它自己的界面语言） -->
+    <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-avatar-menu.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-avatar-menu-app.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-settings-window.css?v={{ static_asset_version }}">
+</head>
+
+<body class="nk-settings-window">
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-store"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-desktop-keys"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-shell-provider"></script>
+    <script src="/static/avatar/avatar-ui-menu.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-menu-app.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-menu-hotkeys.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-window"></script>
+</body>
+</html>

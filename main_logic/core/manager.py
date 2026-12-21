@@ -28,11 +28,23 @@ from main_logic.session_state import SessionStateMachine, SessionEvent
 from main_logic.lifecycle_bus import LifecycleEventBus
 from main_logic.proactive_delivery import ProactiveDeliveryManager
 from config import MEMORY_SERVER_PORT, AVATAR_INTERACTION_DEDUPE_MAX_ITEMS
+from config.ws_events import WsEventType
 from utils.config_manager import get_config_manager
 from queue import Queue
+from threading import Thread
 import soxr
-from ._shared import logger, ContextAppendResult, _ReplyTurn
+from ._shared import logger, ContextAppendResult
 
+from main_logic.dialogue_output import DialogueOutput
+
+from .proactive_context import ProactiveContextAssembler
+from .proactive_stream import ProactiveDeliveryCoordinator
+from .session_shutdown import SessionShutdownCoordinator
+from .client_bootstrap import ClientBootstrapCoordinator
+from .reply_turn import ReplyTurnCoordinator
+from .tool_dispatch import ToolDispatchCoordinator
+from .tts_pipeline import TtsPipelineCoordinator
+from .asr_pipeline import AsrPipelineCoordinator
 from .context_append import ContextAppendMixin
 from .focus import FocusMixin
 from .tts_runtime import TtsRuntimeMixin
@@ -75,12 +87,24 @@ class LLMSessionManager(
     # signal lost" case. Mirror of ProactiveDeliveryManager.max_play_s.
     _VOICE_PLAYBACK_STALE_S = 45.0
 
-    def __init__(self, sync_message_queue, lanlan_name, lanlan_prompt):
+    def __init__(
+        self, sync_message_queue, character_name, character_prompt,
+        *, dialogue_output: DialogueOutput | None = None,
+    ):
+        # Host-owned output; None preserves the desktop transport.
+        self._dialogue_output = dialogue_output
+        self.lanlan_name = character_name
+        # Event-driven state machine centralizes turn-ownership & Stage 2
+        # playback/lifecycle flags. Initialized first so every Stage 2
+        # property assignment in __init__ writes directly into self.state
+        # without touching the __new__ test-double fallback.
+        self.state = SessionStateMachine(lanlan_name=character_name)
         self.websocket = None
         self.sync_message_queue = sync_message_queue
         self.session = None
         self._init_session_lifecycle_state()
         self._init_tts_lifecycle_state()
+        self._voice_pipeline = AsrPipelineCoordinator(self)
         self._init_asr_runtime_state()
         self.last_time = None
         self.is_active = False
@@ -90,6 +114,13 @@ class LLMSessionManager(
         self.tts_response_queue = Queue()  # TTS response (thread queue).
         self.tts_thread = None  # TTS thread.
         self._tts_runtime_key = None
+        # Following the saved "disable TTS" switch in a live session
+        # (schedule_tts_switch_follow): the follower task, the end of the
+        # cooldown and a count of the requests, which tells a request that
+        # came in while the worker was being rebuilt.
+        self._tts_switch_follow_task = None
+        self._tts_switch_quiet_until = 0.0
+        self._tts_switch_requests = 0
         # Runtime fallback excludes only providers that failed in this session;
         # the remaining dispatcher order is never rewritten.
         # Runtime fallback excludes only providers failing this session; preserve remaining dispatch order.
@@ -117,7 +148,8 @@ class LLMSessionManager(
         self.lock = asyncio.Lock()  # Use asynchronous rather than synchronous lock.
         self.websocket_lock = None  # Shared WebSocket-operation lock, assigned by main_server.
         self._bg_tasks: set = set()  # Prevent garbage collection of fire-and-forget tasks.
-        self._screenshot_future: asyncio.Future | None = None
+        # Pending frontend screenshot requests by request ID (see request_fresh_screenshot).
+        self._screenshot_requests: dict = {}
         self._proactive_screenshot_request_id: str | None = None
         # Live browser consent can arrive before the settings POST is persisted.
         self._proactive_vision_enabled: bool | None = None
@@ -126,12 +158,6 @@ class LLMSessionManager(
         # declined proactive screenshot); voice-turn live frames are fenced by it.
         self._screen_consent_revocation_epoch: int = 0
         self._avatar_position: dict | None = None  # Frontend normalized Avatar coordinates {centerX, centerY, width, height}.
-        # One-shot handoff slot between request_fresh_screenshot and resolve_screenshot_request.
-        # Deliberately separate from _avatar_position, overwritten by every stream_data (screen-share frames,
-        # proactive single-frame vision). Pairing it with Phase 2 screenshot would let intervening frames
-        # replace coordinates or clear them to None. Only resolve_screenshot_request writes, and only its paired
-        # request reads.
-        self._pending_screenshot_avatar_position: dict | None = None
         self.current_speech_id = None
         # Per-speech playback overrides are bounded and released on audio_done,
         # interruption, or session teardown. Ordinary speech is absent and
@@ -174,8 +200,7 @@ class LLMSessionManager(
                            "]+", flags=re.UNICODE)
         self.emotion_pattern = re.compile('<(.*?)>')
 
-        self.lanlan_prompt = lanlan_prompt
-        self.lanlan_name = lanlan_name
+        self.character_prompt = character_prompt
         # Get character-related configuration.
         self._config_manager = get_config_manager()
 
@@ -183,9 +208,9 @@ class LLMSessionManager(
             self.master_name,
             self.her_name,
             self.master_basic_config,
-            self.lanlan_basic_config,
+            self.character_basic_config,
             self.name_mapping,
-            self.lanlan_prompt_map,
+            self.character_prompt_map,
             self.time_store,
             self.setting_store,
             self.recent_log
@@ -196,11 +221,12 @@ class LLMSessionManager(
         self.core_api_type = realtime_config.get('api_type', '') or self._config_manager.get_core_config().get('CORE_API_TYPE', '')
         self.memory_server_port = MEMORY_SERVER_PORT
         self.audio_api_key = self._config_manager.get_core_config()['AUDIO_API_KEY']  # For CosyVoice custom voices.
-        self._apply_voice_id_for_route()
+        self._apply_voice_id_for_route(self.settings_voice_over_default(self._get_voice_id()))
         # Note: start_session resets use_tts according to input_mode.
         self.use_tts = False
         self.generation_config = {}  # Currently unused for Qwen.
         self.message_cache_for_new_session = []
+        self._memory_summary_boundary_id = None
         self.next_session_context_messages: list[dict] = []
         self.is_preparing_new_session = False
         self.summary_triggered_time = None
@@ -264,6 +290,16 @@ class LLMSessionManager(
             name=self.lanlan_name,
             can_release=self._can_release_proactive,
         )
+        self._task_outcome = self._init_task_outcome_coordinator()
+        self._session_start_guard = self._init_session_start_guard_coordinator()
+        self._session_renewal = self._init_session_renewal_coordinator()
+        self._tts_pipeline = TtsPipelineCoordinator(self)
+        self._reply_turn = ReplyTurnCoordinator(self)
+        self._tool_dispatch = ToolDispatchCoordinator(self)
+        self._session_shutdown = SessionShutdownCoordinator(self)
+        self._client_bootstrap = ClientBootstrapCoordinator(self)
+        self._proactive_context = ProactiveContextAssembler(self)
+        self._proactive_delivery = ProactiveDeliveryCoordinator(self)
         self.lifecycle_bus.subscribe("voice_play_start", self.proactive_manager.on_playback_start)
         self.lifecycle_bus.subscribe("voice_play_end", self.proactive_manager.on_playback_end)
         self.lifecycle_bus.subscribe("text_start", self.proactive_manager.on_text_start)
@@ -324,6 +360,36 @@ class LLMSessionManager(
         self._turn_acted_through_tools = False
         self._turn_has_spoken = False
         self._tool_wait_bubble = False
+        # The speech id of the latest turn she started herself (proactive
+        # chat, greetings, avatar interactions, agent callbacks). The toolkit
+        # refuses calls belonging to it (TurnMixin._carry_reply_turn keeps it
+        # across the rotations that start no turn).
+        self._assistant_turn_speech_id = None
+        # Realtime turns that called a tool, and which turn continues which
+        # after such a call (ToolCallingMixin._link_tool_continuation).
+        self._tool_call_turn_ids = {}
+        # Provisional acted marks of calls under a name another source holds
+        # (ToolCallingMixin._on_tool_call); the turn counts them as acted.
+        self._turn_provisional_acts = set()
+        # Bumped by every toolkit music stop: a play still resolving drops.
+        self._toolkit_music_stop_generation = 0
+        # The track the toolkit last handed to the player, until a stop or
+        # the player's ended / error receipt for it.
+        self._toolkit_music_handed_name = None
+        # Counts the user's turns (TurnMixin._note_user_turn): a post-turn
+        # follow-up is good only while no newer user turn came.
+        self._user_turn_serial = 0
+        # ("component.action", status) of each toolkit call in the current
+        # turn; moved to _last_closed_turn_toolkit (serial, calls) when the
+        # turn closes, for the builtin post-turn check.
+        self._turn_toolkit_outcomes = []
+        self._last_closed_turn_toolkit = None
+        # (user turn serial, monotonic expiry) while a builtin follow-up may
+        # use the toolkit in a turn she starts (main_logic.toolkit.turn_check).
+        self._toolkit_followup_grant = None
+        # The user turn serial the latest builtin follow-up notice was queued
+        # for: one notice per user turn (main_logic.toolkit.turn_check).
+        self._toolkit_followup_serial = None
         # The user's own words of the current turn (text input or transcript).
         self._latest_user_utterance = ''
         # The hold on dispatch after an external chat answered (ask_task_agent; see
@@ -387,7 +453,13 @@ class LLMSessionManager(
         # worker respawn. Entries are released by audio_done or session reset.
         self._tts_notified_error_keys: set[tuple[str, str]] = set()
         self._tts_done_queued_for_turn: bool = False  # Prevent duplicate TTS end signals within one turn.
+        self._tts_retry_waiting_for_text: str | None = None
         self._tts_done_pending_until_ready: bool = False  # If TTS not ready, enqueue end signal only after pending flush.
+        self._tts_audio_done_speech_id: Optional[str] = None  # Last speech_id whose TTS generation reached audio_done.
+        self._pending_sticker_items: list[dict] = []  # Non-interrupting stickers queued while assistant is speaking.
+        self._pending_sticker_meta: Optional[dict] = None  # Latest transport metadata for queued sticker batch.
+        self._pending_sticker_flush_scheduled: bool = False  # Prevent duplicate deferred sticker flush tasks.
+        self._pending_sticker_epoch: int = 0  # Monotonic generation bumped whenever pending stickers are cleared.
         # Text-idle soft flush: with realtime voice + custom TTS, transcription pauses ~1s while
         # provider response.done has not arrived; ask worker to synthesize buffered final phrase first.
         # Every queued text chunk resets timer; done enqueue / interruption / teardown cancels it.
@@ -411,21 +483,16 @@ class LLMSessionManager(
         # preventing Voice ID and custom credentials from reaching unrelated providers such as CosyVoice.
         self._tts_fallback_uses_default_voice: bool = False
         self._active_text_request_id: Optional[str] = None
-        self._turn_wrap_up_owed = False
-        # Typed inputs being handled (StreamingMixin._process_stream_input):
-        # an owed wrap-up waits for their reply rather than running before it.
-        self._reply_setup_depth = 0
         # The independent-ASR voice turn (its id) holding an owed wrap-up from
         # its speech onset until it ends (TurnMixin._voice_turn_holds_owed_wrap_up).
         self._voice_turn_wrap_up_hold: Optional[str] = None
-        # Last response handed to Offline client (see _shared._ReplyTurn). Hot-swap
-        # promotion uses it to carry in-flight responses across speech-id rotation.
-        self._open_reply_turn: Optional[_ReplyTurn] = None
         self._magic_command_image_drop_request_ids: set[str] = set()
         self._magic_command_image_drop_request_order: deque[str] = deque()
         # (request_id, staged image) pairs for offline attachments still queued in
         # the session's _pending_images; pruned whenever a new image is recorded.
         self._request_staged_images: deque[tuple[str, object]] = deque()
+        # Direct stream_data callers have no per-WebSocket pairing table.
+        self._awaiting_caption: dict[str, object] = {}
         
         # Input buffering prevents loss during session initialization.
         self.session_ready = False  # Whether session is fully ready.
@@ -477,9 +544,9 @@ class LLMSessionManager(
         # See docs/design/user-activity-tracker.md.
         from main_logic.activity import FocusScorer, MasterEmotionTracker, UserActivityTracker
         from main_logic.conversation_turns import create_default_turn_dispatcher
-        self._activity_tracker = UserActivityTracker(lanlan_name)
+        self._activity_tracker = UserActivityTracker(character_name)
         self._turn_dispatcher = create_default_turn_dispatcher(
-            lanlan_name,
+            character_name,
             self._activity_tracker,
         )
 
@@ -488,7 +555,7 @@ class LLMSessionManager(
         # hysteresis state machine to decide whether this turn enables thinking. Per-session instance retaining only
         # rolling cadence-baseline buffer. Both triggers (inline stream_text / idle
         # proactive) share one scorer for consistent behavior.
-        self._focus_scorer = FocusScorer(lanlan_name)
+        self._focus_scorer = FocusScorer(character_name)
         # Edge flag for purging historical thinking / completed tool-call residue on focus exit: arm on FOCUS
         # entry, disarm after exit cleanup (see _maybe_purge_focus_artifacts).
         self._focus_artifacts_pending = False
@@ -497,9 +564,9 @@ class LLMSessionManager(
 
         # Master emotion profile (infrastructure; config MASTER_EMOTION_* docs): asynchronous valence-arousal analysis of
         # user utterances, sole authority. Focus is first consumer (_focus_scorer's
-        # emotion signal reads latest result). Never reuse lanlan avatar outward-emotion pipeline.
+        # emotion signal reads latest result). Never reuse character avatar outward-emotion pipeline.
         # Privacy-independent (input is conversation, not screen), unaffected by privacy gate.
-        self._master_emotion = MasterEmotionTracker(lanlan_name)
+        self._master_emotion = MasterEmotionTracker(character_name)
         # Emotion snapshot for inline focus scoring: _note_user_turn refreshes before
         # starting this turn's analysis, guaranteeing a deterministic one-turn lag.
         self._focus_emotion_reading = None
@@ -519,10 +586,7 @@ class LLMSessionManager(
             ):
                 return
             try:
-                await ws.send_json({
-                    'type': 'activity_context_prompt',
-                    'context': context,
-                })
+                await ws.send_json(WsEventType.ACTIVITY_CONTEXT_PROMPT.frame(context=context))
             except Exception as e:
                 logger.debug(
                     '[%s] activity_context_prompt WS send failed: %s',
@@ -543,7 +607,7 @@ class LLMSessionManager(
             self._should_suppress_activity_narration
         )
 
-        # Current AI-turn text buffer: accumulate send_lanlan_response chunks, then at turn end
+        # Current AI-turn text buffer: accumulate send_character_response chunks, then at turn end
         # send one conversation turn to dispatcher. Activity sink uses trailing
         # text to detect questions and trigger unfinished_thread (at most two follow-ups within 5 minutes);
         # topic sink independently consumes the same turn without activity-tracker coupling.
@@ -563,11 +627,6 @@ class LLMSessionManager(
         self._pending_ai_voice_echo_chunks = deque()
         self._confirmed_ai_voice_echo_audio_speech_ids: set[str] = set()
 
-        # Event-driven state machine centralizes turn-ownership signals, letting proactive pipeline
-        # frequently check is_proactive_preempted with O(1) reads. Emission sites include
-        # handle_new_message / stream_text entry / prepare_proactive_delivery /
-        # finish_proactive_delivery / system_router.proactive_chat, etc.
-        self.state = SessionStateMachine(lanlan_name=lanlan_name)
         # Focus mode: mirror enter/exit to the frontend as a subtle cognition
         # indicator (very faint glow badge; see react-neko-chat). Inert by default: the
         # SM only enters Focus when FOCUS_MODE_ENABLED. The badge needs only
@@ -581,17 +640,17 @@ class LLMSessionManager(
         # _push_focus_indicator is idempotent on this cached state so the two
         # layers never double-fire.
         self._focus_indicator_active = False
+        self._focus_thinking_lock = asyncio.Lock()
         self.state.subscribe(SessionEvent.FOCUS_ENTER, self._on_focus_transition)
         self.state.subscribe(SessionEvent.FOCUS_EXIT, self._on_focus_transition)
+        self.state.subscribe(SessionEvent.PROACTIVE_DONE, self._on_proactive_done_for_stickers)
 
         # User language, set by start_session or frontend set_user_language(), initially None.
         self.user_language = None
         self._user_language_explicit = False
         self._conversation_render_language = None
         self._conversation_turn_language = None
-        # Translation service (lazy initialization).
-        self._translation_service = None
-        
+
         # Log-throttling mechanism.
         self.session_closed_by_server = False  # Server-closed session flag.
         self.last_audio_send_error_time = 0.0  # Last audio-send-error timestamp.
@@ -631,3 +690,11 @@ class LLMSessionManager(
         # refresh before actual session entry to align descriptions with
         # then-known user_language.
         self._register_builtin_tools()
+
+        # A character keeps its kernel across text sessions and provider switches.
+        from main_logic.role_runtime.settings import enabled as role_runtime_enabled
+
+        if role_runtime_enabled():
+            from main_logic.role_runtime.runtime import get_runtime
+
+            get_runtime(self)

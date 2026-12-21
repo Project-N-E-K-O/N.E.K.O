@@ -73,9 +73,6 @@ class _DisabledEmbeddingService:
     def model_id(self) -> str | None:
         return None
 
-    def knowledge_model_id(self) -> str | None:
-        return None
-
     def dim(self) -> int | None:
         return None
 

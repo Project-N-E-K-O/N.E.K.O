@@ -8,8 +8,6 @@
     // --- 集中配置中心 ---
     const MUSIC_CONFIG = {
         dom: {
-            containerId: 'chat-container',
-            insertBeforeId: 'text-input-area',
             barId: 'music-player-bar'
         },
         assets: {
@@ -18,9 +16,6 @@
             uiCssPath: '/static/css/music_ui.css',
             defaultCoverPath: '/static/assets/music/music-cover-placeholder.png'
         },
-        themeColors: ['#667eea', '#764ba2', '#f093fb', '#f5576c', '#4facfe', '#00f2fe', '#a8edea', '#fed6e3'],
-        primaryColor: '#667eea',
-        secondaryColor: '#764ba2',
         // 主动分享音乐的兜底默认音量：刻意放得很低，避免突然冒出来的歌吓到人。
         // 用户手动调过的音量由 APlayer 自己持久化（aplayer-setting），会覆盖这个默认值。
         defaultVolume: 0.2,
@@ -99,12 +94,50 @@
         musicBar.classList.add(`is-${state}`);
     };
 
+    // 图标统一走登记表（window.NekoIcons，static/avatar/avatar-ui-icons.js）。聊天窗页面里登记表比这个脚本晚加载，
+    // 所以每次用到时现取路径（下面是 getter），不在加载时取。
+    // 尺寸写在 music_ui.css（.music-bar-play / .music-bar-volume-btn / .music-bar-close 的 svg）：播放、暂停、关闭 14px，音量三态 15px。
+    // 14px 的几颗带样式库 nk-icon--xs（线画到 2 格），不自己写线宽
+    const MUSIC_UI_XS_ICONS = new Set(['media-play', 'media-pause', 'x']);
+    const musicUiIconSvg = (name) => {
+        const icons = window.NekoIcons;
+        const inner = icons && typeof icons.path === 'function' ? icons.path(name) : '';
+        const cls = MUSIC_UI_XS_ICONS.has(name) ? 'nk-icon nk-icon--xs' : 'nk-icon';
+        return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-nk-icon="${name}">${inner}</svg>`;
+    };
+    // 换状态：按钮里已经有登记表的 <svg> 就原地换（NekoIcons.set），没有就整颗重写
+    const setMusicButtonIcon = (button, name) => {
+        if (!button) return;
+        const svg = button.querySelector('svg.nk-icon[data-nk-icon]');
+        const icons = window.NekoIcons;
+        if (svg && icons && typeof icons.set === 'function') {
+            if (svg.getAttribute('data-nk-icon') !== name || !svg.childElementCount) icons.set(svg, name);
+            svg.classList.toggle('nk-icon--xs', MUSIC_UI_XS_ICONS.has(name));
+            return;
+        }
+        button.innerHTML = musicUiIconSvg(name);
+    };
+    const MUSIC_UI_ICONS = {
+        get play() { return musicUiIconSvg('media-play'); },
+        get pause() { return musicUiIconSvg('media-pause'); },
+        get volumeHigh() { return musicUiIconSvg('volume'); },
+        get volumeLow() { return musicUiIconSvg('volume-low'); },
+        get volumeMute() { return musicUiIconSvg('volume-off'); },
+        get close() { return musicUiIconSvg('x'); }
+    };
+
+    const getVolumeIconName = (vol) => {
+        if (vol === 0) return 'volume-off';
+        if (vol < 0.5) return 'volume-low';
+        return 'volume';
+    };
+
     const setMusicPlayButtonState = (musicBar, isPlaying) => {
         if (!musicBar) return;
         const apBtn = musicBar.querySelector('.music-bar-play');
         if (apBtn) {
             const tText = musicT(isPlaying ? 'music.pause' : 'music.play', isPlaying ? 'Pause' : 'Play');
-            apBtn.textContent = isPlaying ? '⏸' : '▶';
+            setMusicButtonIcon(apBtn, isPlaying ? 'media-pause' : 'media-play');
             apBtn.setAttribute('title', tText);
             apBtn.setAttribute('aria-label', tText);
         }
@@ -413,6 +446,12 @@
     }
 
     function reportMusicPlaybackState(state, track, playbackContext, failureReason) {
+        // A ready media element can still be canceled before its first play.
+        if (state === 'playing' && playbackContext && playbackContext.source === 'proactive'
+            && !playbackContext.recommendationCounted) {
+            playbackContext.recommendationCounted = true;
+            markProactiveMusicRecommended();
+        }
         reportRecommendationPlaybackState(state, playbackContext, failureReason);
         try {
             // After a character switch the old playback's receipts must not reach
@@ -750,93 +789,26 @@
         return currentMusicPlaybackId || '';
     }
 
-    // --- 跨窗口 React 聊天镜像：把本窗口写入 reactChatWindowHost 的
-    // append/update 动作同步广播给其他窗口，解决 PR #780 之后的问题 ——
-    // proactive 聊天只在 leader（通常是 Pet/index.html）触发，后端下发的
-    // 音乐卡片 / meme 气泡只会出现在 leader 的 React chat 里，chat.html
-    // 作为 follower 不再发 /api/proactive_chat 也就收不到响应，它的 React
-    // chat 里只能看到 WS 推的纯文字消息。通过这里的 mirror 把 leader 的
-    // 卡片/气泡广播到 follower，让 chat.html 也能同步渲染。
-    //
-    // 不走 'neko_music_coord' 是为了职责分离：那个 channel 仅用于
-    // "谁在播音乐/是否占用"的互斥协调，这里是 UI 层消息镜像，语义不同。
-    const CHAT_MIRROR_CHANNEL_NAME = 'neko_chat_ui_mirror';
-    function applyChatMirror(data) {
-        if (!data || typeof data !== 'object') return;
-        if (data.target && data.target !== MUSIC_COORD_SENDER_ID) return;
-        if (data.type === 'listening_context_request' || data.type === 'listening_context_response') {
-            window.dispatchEvent(new CustomEvent('neko:listening-context', { detail: data }));
-            return;
-        }
-        if (data.type === 'recommendation_request' || data.type === 'recommendation_snapshot' || data.type === 'recommendation_reset') {
-            window.dispatchEvent(new CustomEvent('neko:chat-mirror', { detail: data }));
-            return;
-        }
-        const host = window.reactChatWindowHost;
-        if (!host) return;
-        try {
-            if (data.type === 'append' && typeof host.appendMessage === 'function' && data.message) {
-                host.appendMessage(data.message);
-            } else if (data.type === 'update' && typeof host.updateMessage === 'function' && data.messageId) {
-                host.updateMessage(data.messageId, data.patch || {});
-            } else return;
-            window.dispatchEvent(new CustomEvent('neko:chat-mirror', { detail: data }));
-        } catch (e) {
-            console.warn('[Music UI] 镜像 React chat 消息失败:', e);
-        }
-    }
-    let chatMirrorChannel = null;
-    try {
-        if (typeof BroadcastChannel !== 'undefined') {
-            chatMirrorChannel = new BroadcastChannel(CHAT_MIRROR_CHANNEL_NAME);
-            chatMirrorChannel.onmessage = (event) => {
-                const data = event && event.data;
-                if (!data || typeof data !== 'object') return;
-                if (!data.sender || data.sender === MUSIC_COORD_SENDER_ID) return;
-                applyChatMirror(data);
-            };
-            window.addEventListener('pagehide', (event) => {
-                if (event.persisted) return;
-                try {
-                    if (chatMirrorChannel) { chatMirrorChannel.close(); chatMirrorChannel = null; }
-                } catch (_) { /* ignore */ }
-            });
-        }
-    } catch (e) {
-        console.log('[Music UI] chat mirror channel 不可用:', e);
-    }
-
-    const broadcastChatMirror = (payload) => {
-        if (getMusicIpcBridge()) {
-            postMusicPlayerBridgeEvent('chat_mirror', payload);
-            return;
-        }
-        if (!chatMirrorChannel) return;
-        try {
-            chatMirrorChannel.postMessage(Object.assign({ sender: MUSIC_COORD_SENDER_ID, ts: Date.now() }, payload));
-        } catch (_) { /* ignore */ }
-    };
-    window.__nekoBroadcastChatMirror = broadcastChatMirror;
-
-    // 对外暴露的"本地 append + 广播镜像"两合一 helper —— 供 app-proactive.js
-    // 等下游在想让一条消息同时落到所有窗口的 React chat 时使用。
-    // 下游不要直接调 reactChatWindowHost.appendMessage，否则就只在本窗口显示。
+    // 跨窗口 React 聊天镜像总线已独立到 static/app/cross-window-chat-mirror.js；
+    // 这里仅保留消费侧薄封装，在未加载总线脚本的隔离单测中回退到本地 host 写入。
     const mirrorHostAppend = (host, message) => {
-        if (!message) return;
-        if (host && typeof host.appendMessage === 'function') {
+        if (typeof window.__nekoMirrorChatAppend === 'function') {
+            window.__nekoMirrorChatAppend(host, message);
+            return;
+        }
+        if (message && host && typeof host.appendMessage === 'function') {
             host.appendMessage(message);
         }
-        broadcastChatMirror({ type: 'append', message: message });
     };
     const mirrorHostUpdate = (host, messageId, patch) => {
-        if (!messageId) return;
-        if (host && typeof host.updateMessage === 'function') {
+        if (typeof window.__nekoMirrorChatUpdate === 'function') {
+            window.__nekoMirrorChatUpdate(host, messageId, patch);
+            return;
+        }
+        if (messageId && host && typeof host.updateMessage === 'function') {
             host.updateMessage(messageId, patch || {});
         }
-        broadcastChatMirror({ type: 'update', messageId: messageId, patch: patch || {} });
     };
-    window.__nekoMirrorChatAppend = mirrorHostAppend;
-    window.__nekoMirrorChatUpdate = mirrorHostUpdate;
 
     // --- 跨窗口 player bar 镜像 ---
     // 继承 PR #780 "leader 独占 audio" 的设计：只有一个窗口持有 APlayer 实例
@@ -1049,7 +1021,7 @@
         const state = local ? computeCurrentBarState() : mirrorBarLastState;
         if (!state) {
             return { track: null, playbackId: '', paused: true, ended: false,
-                buffering: false, audible: false, source: 'none' };
+                buffering: false, audible: false, volume: null, muted: false, source: 'none' };
         }
         const track = state.track ? {
             name: String(state.track.name || ''),
@@ -1063,8 +1035,13 @@
             && (remoteMusicSenders.get(mirrorBarLeaderSender) || 0) > Date.now());
         const audible = !!track && ownerAlive && !state.initial && !paused && !ended
             && !state.loadError && !buffering;
+        // 音量单独给出：audible 只表示「在播放」，音量拉到 0 时也为真；
+        // 需要「真能听见」的读者（如听歌律动）自己再看 muted。
+        const volume = typeof state.volume === 'number' && isFinite(state.volume)
+            ? Math.max(0, Math.min(1, state.volume)) : null;
+        const muted = volume !== null && volume <= 0;
         return { track, playbackId: String(state.playbackId || ''), paused, ended,
-            buffering, audible, source: local ? 'local' : 'mirror' };
+            buffering, audible, volume, muted, source: local ? 'local' : 'mirror' };
     }
 
     // Fires only when something a reader cares about changes, not on every progress tick.
@@ -1080,8 +1057,9 @@
             mirrorOwnerExpiryTimer = setTimeout(notifyMusicPlaybackChange,
                 Math.max(0, expiresAt - Date.now()) + 1);
         }
+        // 音量只在「静音 / 不静音」翻转时算变化，拖音量条不会连发事件。
         const signature = JSON.stringify([snapshot.source, snapshot.playbackId, snapshot.track,
-            snapshot.paused, snapshot.ended, snapshot.buffering, snapshot.audible]);
+            snapshot.paused, snapshot.ended, snapshot.buffering, snapshot.audible, snapshot.muted]);
         if (signature === lastMusicPlaybackSignature) return;
         lastMusicPlaybackSignature = signature;
         window.dispatchEvent(new CustomEvent('neko-music-playback-change'));
@@ -1360,7 +1338,7 @@
     function getPreferredMusicMountTarget(options = {}) {
         const renderHere = shouldRenderMusicBarInThisSurface();
         const allowInactiveOwner = !!options.allowInactiveOwner;
-        if (!renderHere && !allowInactiveOwner) return { mountTarget: null, insertBeforeEl: null };
+        if (!renderHere && !allowInactiveOwner) return { mountTarget: null };
 
         const mode = getChatMusicSurfaceMode();
         let reactMount = null;
@@ -1369,13 +1347,7 @@
 
         if (!reactMount && mode !== 'compact') reactMount = getFullMusicMountTarget();
         if (!reactMount && mode !== 'full') reactMount = getCompactMusicMountTarget();
-        if (reactMount) return { mountTarget: reactMount, insertBeforeEl: null };
-
-        const legacyMount = document.getElementById(MUSIC_CONFIG.dom.containerId);
-        return {
-            mountTarget: legacyMount,
-            insertBeforeEl: legacyMount ? document.getElementById(MUSIC_CONFIG.dom.insertBeforeId) : null
-        };
+        return { mountTarget: reactMount || null };
     }
 
     function requestCompactMusicGeometrySync() {
@@ -1431,11 +1403,7 @@
             requestCompactMusicGeometrySync();
             return true;
         }
-        if (target.insertBeforeEl && target.insertBeforeEl.parentNode === target.mountTarget) {
-            target.mountTarget.insertBefore(musicBar, target.insertBeforeEl);
-        } else {
-            target.mountTarget.appendChild(musicBar);
-        }
+        target.mountTarget.appendChild(musicBar);
         requestCompactMusicGeometrySync();
         return true;
     }
@@ -1606,6 +1574,7 @@
             const sender = mirrorBarLeaderSender;
             const playbackId = mirrorBarLastState && mirrorBarLastState.playbackId;
             rememberClosedMusicPlayback(sender, playbackId);
+            window.dispatchEvent(new CustomEvent('neko:music-stop'));
             broadcastBarCtrl('close');
             // Dismiss locally even if the owner cannot respond. These checks
             // only guard synchronous bridge re-entry; asynchronous stale controls
@@ -1630,9 +1599,7 @@
                 if (volumeFill) volumeFill.style.height = (per * 100) + '%';
                 if (volumeHandle) volumeHandle.style.bottom = (per * 100) + '%';
                 if (volumeBtn) {
-                    if (per === 0) volumeBtn.textContent = '🔇';
-                    else if (per < 0.5) volumeBtn.textContent = '🔉';
-                    else volumeBtn.textContent = '🔊';
+                    setMusicButtonIcon(volumeBtn, getVolumeIconName(per));
                 }
             };
             const adjustVolume = (clientY) => {
@@ -1791,11 +1758,6 @@
             mirrorBarElement = musicBar;
             if (!mountMusicBar(musicBar)) return false;
 
-            const randomColor = MUSIC_CONFIG.themeColors[Math.floor(Math.random() * MUSIC_CONFIG.themeColors.length)];
-            musicBar.style.setProperty('--dynamic-random-color', randomColor);
-            musicBar.style.setProperty('--dynamic-primary-color', MUSIC_CONFIG.primaryColor);
-            musicBar.style.setProperty('--dynamic-secondary-color', MUSIC_CONFIG.secondaryColor);
-
             musicBar.innerHTML = `
                 <div class="music-bar-cover" aria-hidden="true">
                     <span class="music-bar-equalizer">
@@ -1819,9 +1781,9 @@
                     </div>
                     <div class="music-bar-artist"></div>
                 </div>
-                <button type="button" class="music-bar-play">▶</button>
+                <button type="button" class="music-bar-play">${MUSIC_UI_ICONS.play}</button>
                 <div class="music-bar-volume-container">
-                    <button type="button" class="music-bar-volume-btn">🔊</button>
+                    <button type="button" class="music-bar-volume-btn">${MUSIC_UI_ICONS.volumeHigh}</button>
                     <div class="music-bar-volume-slider-wrapper" data-compact-hit-region="true" data-compact-hit-region-id="music-player:volume" data-compact-hit-region-kind="music-volume">
                         <div class="music-bar-volume-slider">
                             <div class="music-bar-volume-slider-fill"></div>
@@ -1829,7 +1791,7 @@
                         </div>
                     </div>
                 </div>
-                <button type="button" class="music-bar-close">✕</button>
+                <button type="button" class="music-bar-close">${MUSIC_UI_ICONS.close}</button>
             `;
             applyMusicBarAccessibilityLabels(musicBar);
             ensureTitleMarqueeObserver(musicBar);
@@ -1868,9 +1830,8 @@
         const apBtn = musicBar.querySelector('.music-bar-play');
         if (apBtn) {
             const playing = !state.paused && !state.loadError;
-            const icon = playing ? '⏸' : '▶';
             const tText = musicT(playing ? 'music.pause' : 'music.play', playing ? 'Pause' : 'Play');
-            apBtn.textContent = icon;
+            setMusicButtonIcon(apBtn, playing ? 'media-pause' : 'media-play');
             apBtn.setAttribute('title', tText);
             apBtn.setAttribute('aria-label', tText);
         }
@@ -1889,9 +1850,7 @@
             if (volumeFill) volumeFill.style.height = per + '%';
             if (volumeHandle) volumeHandle.style.bottom = per + '%';
             if (volumeBtn) {
-                if (state.volume === 0) volumeBtn.textContent = '🔇';
-                else if (state.volume < 0.5) volumeBtn.textContent = '🔉';
-                else volumeBtn.textContent = '🔊';
+                setMusicButtonIcon(volumeBtn, getVolumeIconName(state.volume));
             }
         }
         return true;
@@ -2023,10 +1982,7 @@
         if (!sender || sender === MUSIC_COORD_SENDER_ID) return false;
         const payload = event.payload || {};
         try {
-            if (event.type === 'chat_mirror') {
-                applyChatMirror(Object.assign({}, payload, { sender }));
-                return true;
-            } else if (event.type === 'coord') {
+            if (event.type === 'coord') {
                 if (payload.coordType === 'request_state') {
                     // 晚加入的窗口请求当前 owner 状态：我是 owner 就立即补发一帧 bar_state，
                     // 让它无需等下一次 timeupdate / 心跳就能镜像出播放器条。
@@ -2161,14 +2117,12 @@
         const host = window.reactChatWindowHost;
         if (!host || typeof host.updateMessage !== 'function') return;
 
-        let prefix = '❓';
         let text = musicT('music.unknownState', 'Unknown state');
-        if (state === 'loading') { prefix = '⏳'; text = musicT('music.loading', 'Loading'); }
-        else if (state === 'playing') { prefix = '🎵'; text = musicT('music.playing', 'Playing'); }
-        else if (state === 'paused') { prefix = '⏸'; text = musicT('music.paused', 'Paused'); }
-        else if (state === 'ended') { prefix = '✅'; text = musicT('music.ended', 'Ended'); }
-        else if (state === 'error') { prefix = '❌'; text = musicT('music.playError', 'Playback failed'); }
-        else { prefix = '❓'; text = musicT('music.unknownState', 'Unknown state'); }
+        if (state === 'loading') { text = musicT('music.loading', 'Loading'); }
+        else if (state === 'playing') { text = musicT('music.playing', 'Playing'); }
+        else if (state === 'paused') { text = musicT('music.paused', 'Paused'); }
+        else if (state === 'ended') { text = musicT('music.ended', 'Ended'); }
+        else if (state === 'error') { text = musicT('music.playError', 'Playback failed'); }
 
         // 镜像到所有窗口：leader 本地 update + 广播给 follower
         mirrorHostUpdate(host, musicCardMessageId, {
@@ -2177,7 +2131,7 @@
                 url: track?.url || '#',
                 title: track?.name || musicT('music.unknownTrack', 'Unknown Track'),
                 description: track?.artist || musicT('music.unknownArtist', 'Unknown Artist'),
-                siteName: prefix + ' ' + text,
+                siteName: text,
                 thumbnailUrl: getMusicCoverUrl(track?.cover)
             }]
         });
@@ -2197,8 +2151,8 @@
 
     // --- 主动推荐频率限流 ---
     // 用户反馈"推荐太频繁"，加一层硬性最小间隔：任意一次 proactive 推荐
-    // 成功派发后，接下来 RECOMMEND_COOLDOWN_MS 内不再放行新的 proactive 推荐。
-    // 非 proactive 来源（用户主动点播、插件直推、[play_music:] 指令）不受影响。
+    // 在播放器确认起播后，接下来 RECOMMEND_COOLDOWN_MS 内不再放行新的 proactive 推荐。
+    // 非 proactive 来源（用户主动点播、插件直推、对话里的 toolkit 点歌）不受影响。
     const RECOMMEND_COOLDOWN_MS = 18000;
     let lastProactiveRecommendAt = 0;
 
@@ -2299,7 +2253,7 @@
         }
         lastMusicPlayedThroughKey = trackKey;
         lastMusicPlayedThroughAt = now;
-        const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+        const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
         // fire-and-forget：用 async IIFE 包一层，让 getMutationHeaders 能 await
         // 但不阻塞外层调用方（aplayer 'ended' 回调本身不关心后端是否成功）。
         (async () => {
@@ -2313,7 +2267,7 @@
                     method: 'POST',
                     headers: playedHeaders,
                     body: JSON.stringify({
-                        lanlan_name: lanlanName,
+                        lanlan_name: characterName,
                         track: track ? { name: track.name, artist: track.artist, url: track.url } : null
                     })
                 });
@@ -2696,6 +2650,7 @@
 
 
     function closeLocalMusicPlayer() {
+        window.dispatchEvent(new CustomEvent('neko:music-stop'));
         recordMusicCloseFeedback(playbackStartedAt);
         playbackStartedAt = 0;
         destroyMusicPlayer(true, true, true);
@@ -2924,7 +2879,7 @@
 
         // --- 1. DOM 基础架构 ---
         if (isFirstRender) {
-            // 优先使用紧凑历史目标，其次 React composer 挂载点，最后回退旧 chat-container。
+            // 优先使用紧凑表面挂载点，其次 React composer 挂载点。
             const mountTarget = getPreferredMusicMountTarget({ allowInactiveOwner: true }).mountTarget;
             if (!mountTarget) return musicPlayResult(false, 'player_error');
 
@@ -2932,11 +2887,6 @@
             musicBar.id = MUSIC_CONFIG.dom.barId;
             musicBar.className = 'music-player-bar';
             mountMusicBar(musicBar);
-
-            const randomColor = MUSIC_CONFIG.themeColors[Math.floor(Math.random() * MUSIC_CONFIG.themeColors.length)];
-            musicBar.style.setProperty('--dynamic-random-color', randomColor);
-            musicBar.style.setProperty('--dynamic-primary-color', MUSIC_CONFIG.primaryColor);
-            musicBar.style.setProperty('--dynamic-secondary-color', MUSIC_CONFIG.secondaryColor);
 
             musicBar.innerHTML = `
                 <div class="music-bar-cover" aria-hidden="true">
@@ -2961,9 +2911,9 @@
                     </div>
                     <div class="music-bar-artist"></div>
                 </div>
-                <button type="button" class="music-bar-play">▶</button>
+                <button type="button" class="music-bar-play">${MUSIC_UI_ICONS.play}</button>
                 <div class="music-bar-volume-container">
-                    <button type="button" class="music-bar-volume-btn">🔊</button>
+                    <button type="button" class="music-bar-volume-btn">${MUSIC_UI_ICONS.volumeHigh}</button>
                     <div class="music-bar-volume-slider-wrapper" data-compact-hit-region="true" data-compact-hit-region-id="music-player:volume" data-compact-hit-region-kind="music-volume">
                         <div class="music-bar-volume-slider">
                             <div class="music-bar-volume-slider-fill"></div>
@@ -2971,7 +2921,7 @@
                         </div>
                     </div>
                 </div>
-                <button type="button" class="music-bar-close">✕</button>
+                <button type="button" class="music-bar-close">${MUSIC_UI_ICONS.close}</button>
                 <div class="aplayer-internal-container" style="display: none;"></div>
             `;
             applyMusicBarAccessibilityLabels(musicBar);
@@ -3051,7 +3001,7 @@
                                 url: (previousTrackForCard && previousTrackForCard.url) || '#',
                                 title: (previousTrackForCard && previousTrackForCard.name) || musicT('music.unknownTrack', 'Unknown Track'),
                                 description: (previousTrackForCard && previousTrackForCard.artist) || musicT('music.unknownArtist', 'Unknown Artist'),
-                                siteName: '✅ ' + musicT('music.ended', 'Ended'),
+                                siteName: musicT('music.ended', 'Ended'),
                                 thumbnailUrl: getMusicCoverUrl(previousTrackForCard && previousTrackForCard.cover)
                             }]
                         });
@@ -3091,7 +3041,7 @@
                             url: trackInfo.url || '#',
                             title: trackInfo.name || musicT('music.unknownTrack', 'Unknown Track'),
                             description: trackInfo.artist || musicT('music.unknownArtist', 'Unknown Artist'),
-                            siteName: '⏳ ' + musicT('music.loading', 'Loading'),
+                            siteName: musicT('music.loading', 'Loading'),
                             thumbnailUrl: displayCoverUrl
                         }],
                         status: 'sent'
@@ -3113,7 +3063,7 @@
                 const container = musicBar.querySelector('.aplayer-internal-container');
                 const playerConfig = {
                     container: container,
-                    theme: MUSIC_CONFIG.primaryColor,
+                    theme: 'var(--nk-primary)',
                     loop: 'none',
                     preload: shouldAutoPlay ? 'auto' : 'metadata',
                     // Playback starts below, only after validating this request.
@@ -3327,9 +3277,7 @@
                     volumeFill.style.height = percent + '%';
                     volumeHandle.style.bottom = percent + '%';
 
-                    if (vol === 0) volumeBtn.textContent = '🔇';
-                    else if (vol < 0.5) volumeBtn.textContent = '🔉';
-                    else volumeBtn.textContent = '🔊';
+                    setMusicButtonIcon(volumeBtn, getVolumeIconName(vol));
 
                     const volText = musicT('music.volume', 'Volume: ') + Math.round(percent) + '%';
                     volumeBtn.setAttribute('title', volText);

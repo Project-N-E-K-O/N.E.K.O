@@ -107,6 +107,17 @@ reported as it stands, because a second run would stall in the same place --
 unless the caller declares the script ``rerun_safe`` (it touches nothing
 outside node), in which case it gets one more run (``_STARTED_RERUNS``).
 
+A stall after the script started does not have to last until the ceiling.  One
+that ends between the deadline and the ceiling lets the script finish, and the
+``exit`` hook then fails it for being late: a 0.2s in-memory script was red that
+way after the runner froze it for over 10s (#5050).  The preload tells this from
+a script that never settles by the clock: the script came to its own end past
+the deadline, or the watchdog could only run well after it was due, so the
+thread was blocked.  Either leaves a second file next to the marker, and a
+``rerun_safe`` script gets its one more run there too.  A watchdog that fires on
+time means the loop was alive and something in the script is pending: that is
+never re-run.
+
 A cold node binary stalls a process on both sides of that line, and neither
 the marker nor the watchdog can see it for what it is.  On a freshly
 provisioned Windows runner the first node process of the job pages its own
@@ -126,13 +137,31 @@ pages in the file cache, so no attempt's budget is charged for a cold disk.
 three more fresh runners the read took 0.72-1.0s for the 87 MB binary, after
 which the first process reached the preload in 36ms and ran that first
 ``vm.runInContext`` in 27ms -- what every later process already got.
+
+A slow spawn that finishes *before* the outer ceiling but *after*
+``_SPAWN_SLACK_SECONDS`` exposes a clock-origin gap between the two timers: the
+outer ceiling starts at process creation, whereas the watchdog and the marker
+start at ``Module.prototype._compile``.  With a 2s script deadline and 5s
+slack, a 5.5s pre-script delay (for example, Windows Defender scanning a newly
+written ``.js`` temp file under ``-n auto`` load) leaves node writing the
+marker at 5.5s and arming the watchdog for 7.5s -- only to be killed by the
+7.0s outer ceiling with ``started=True`` and empty stderr, misdiagnosed as a
+synchronous script block.  Two defenses close that gap: ``run_node_script``
+stages scripts as ``.cjs`` (matching ``_preload_path`` and avoiding the Windows
+Script Host ``.js`` association in ``%TEMP%``), and ``_run_subprocess``
+checks the marker's ``st_mtime`` on a first timeout and extends the wait once
+so the script still receives its full ``timeout + _SPAWN_SLACK_SECONDS`` budget
+measured from script start.
 """
 
 import atexit
 import os
 import subprocess
+import sys
 import tempfile
 import threading
+import time
+import warnings
 
 
 # Script deadline for callers that pass no ``timeout`` of their own.  Their
@@ -166,6 +195,9 @@ _PREWARM_CHUNK_BYTES = 1 << 20
 # ceiling (65s for the settings harnesses) -- spending all three on it would let
 # a genuine hang push a shard toward its own timeout.
 _STARTED_RERUNS = 1
+# A watchdog firing this much after it was due found the thread blocked.
+_LATE_WATCHDOG_MS = 1000
+_LATE_SUFFIX = ".late"
 
 _prewarm_guard = threading.Lock()
 _prewarmed_binaries: set[str] = set()
@@ -377,6 +409,7 @@ const activeResources = typeof nativeProcess.getActiveResourcesInfo === 'functio
 
 const deadlineMs = Number(nativeProcess.env.NEKO_NODE_HARNESS_DEADLINE_MS || 0);
 const EXIT_CODE = __EXIT_CODE__;
+const LATE_WATCHDOG_MS = __LATE_WATCHDOG_MS__;
 
 // The budget starts when node compiles the harness script, not when this
 // preload runs and not at process start.  A `--require` module is loaded before
@@ -426,12 +459,26 @@ function diagnose(prefix) {
   }
 }
 
+// The thread was held past the deadline rather than the script left pending; the
+// launcher may run a script that is safe to repeat once more.
+function noteLate() {
+  try {
+    const marker = nativeProcess.env.NEKO_NODE_HARNESS_STARTED_MARKER;
+    if (marker) writeFileSync(marker + '__LATE_SUFFIX__', '1');
+  } catch (err) {
+    // Best effort, like the marker itself: without it the failure stands.
+  }
+}
+
+let watchdogFired = false;
+
 if (deadlineMs > 0) {
   // Covers every way out of node: the loop draining, an explicit process.exit()
   // in the script, an uncaught throw.  An exitCode assigned in an 'exit'
   // listener overrides even process.exit(0).
   nativeProcess.on('exit', function () {
     if (overdue()) {
+      if (!watchdogFired) noteLate();
       diagnose('the script was still running');
       nativeProcess.exitCode = EXIT_CODE;
     }
@@ -484,7 +531,13 @@ if (deadlineMs > 0) {
       // watchdog is never itself the reason node stays up: with nothing else
       // holding the loop, node exits first and the hook above does the
       // checking.
+      //
+      // Lateness counts from here, not from startedAt: a marker write that
+      // stalled delays the timer too, and must not make a leak look late.
+      const armedAt = millisNow();
       const deadline = armTimer(function () {
+        watchdogFired = true;
+        if (millisNow() - armedAt - deadlineMs > LATE_WATCHDOG_MS) noteLate();
         diagnose('the script still had pending work');
         exitNow(EXIT_CODE);
       }, deadlineMs);
@@ -504,8 +557,14 @@ def _rendered_preload() -> str:
     which is a drift waiting to happen between the guard and every test that
     asserts on the code it exits with.
     """
-    rendered = _PRELOAD_SOURCE.replace("__EXIT_CODE__", str(_WATCHDOG_EXIT_CODE))
-    assert "__EXIT_CODE__" not in rendered
+    rendered = _PRELOAD_SOURCE
+    for placeholder, value in (
+        ("__EXIT_CODE__", str(_WATCHDOG_EXIT_CODE)),
+        ("__LATE_WATCHDOG_MS__", str(_LATE_WATCHDOG_MS)),
+        ("__LATE_SUFFIX__", _LATE_SUFFIX),
+    ):
+        rendered = rendered.replace(placeholder, value)
+        assert placeholder not in rendered
     return rendered
 
 
@@ -571,6 +630,11 @@ def _script_started(marker: str) -> bool:
     return os.path.exists(marker)
 
 
+def _finished_late(marker: str, returncode: int) -> bool:
+    """Did the guard fail this run because the thread was held past the deadline?"""
+    return returncode == _WATCHDOG_EXIT_CODE and os.path.exists(marker + _LATE_SUFFIX)
+
+
 def _guarded(merged: dict, deadline_seconds: float, marker: str) -> tuple[list[str], dict]:
     """The ``--require`` argument and the environment carrying the deadline."""
     base = merged.get("env")
@@ -580,6 +644,122 @@ def _guarded(merged: dict, deadline_seconds: float, marker: str) -> tuple[list[s
     # rounding it to 0 is how the preload gets switched off by accident.
     environment[_DEADLINE_ENV] = str(max(1, int(deadline_seconds * 1000)))
     return ["--require", _preload_path()], dict(merged, env=environment)
+
+
+def _remaining_script_ceiling(
+    marker: str | None, ceiling: float | None, spawn_mono: float
+) -> float | None:
+    """How much of ``ceiling`` remains from the moment node reached the script.
+
+    The preload arms the in-node watchdog when ``Module.prototype._compile``
+    runs on the harness script and writes ``marker`` at the same instant,
+    whereas the first ``communicate`` timeout starts at process spawn.  If
+    pre-script startup (V8 bootstrap, preload loading, or antivirus scanning
+    the staged script) burns more than ``_SPAWN_SLACK_SECONDS`` while staying
+    below ``ceiling``, the first timeout expires *after* the script started and
+    *before* the watchdog can fire -- killing a script whose budget has not
+    even elapsed and misreporting it as a synchronous hang.
+
+    ``st_mtime`` (not ``st_ctime``, which Windows NTFS preserves across
+    delete-and-recreate via filesystem tunneling) records when the preload
+    wrote the marker.  Clamping elapsed script time to ``[0, total_elapsed]``
+    keeps a wall-clock jump from either inflating the grace window past one
+    full ``ceiling`` or producing a negative duration.
+    """
+    if not marker or ceiling is None or ceiling <= 0:
+        return None
+    try:
+        marker_mtime = os.stat(marker).st_mtime
+    except OSError:
+        return None
+    total_elapsed = max(0.0, time.monotonic() - spawn_mono)
+    script_elapsed = max(0.0, min(total_elapsed, time.time() - marker_mtime))
+    remaining = ceiling - script_elapsed
+    return remaining if remaining > 0 else 0.0
+
+
+def _kill_and_collect(
+    process: subprocess.Popen, exc: subprocess.TimeoutExpired
+) -> None:
+    """Kill a timed-out child and drain its pipes the way ``subprocess.run`` does."""
+    process.kill()
+    if sys.platform == "win32":
+        exc.stdout, exc.stderr = process.communicate()
+    else:
+        process.wait()
+
+
+def _run_subprocess(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+    """Run ``argv`` like ``subprocess.run``, extending once if startup ate the slack.
+
+    Matches ``subprocess.run``'s keyword contract (``input``,
+    ``capture_output``, ``timeout``, ``check``, and ``Popen`` kwargs).  When
+    the first ``communicate`` hits ``timeout`` and the preload's started marker
+    is already on disk, the process gets the remaining portion of ``timeout``
+    measured from the marker's write time so a slow spawn cannot cut off the
+    script before its in-node watchdog fires.  Never extends more than once,
+    and never extends when the marker is absent (a genuine spawn stall must be
+    killed and retried promptly).
+    """
+    popen_kwargs = dict(kwargs)
+    input_data = popen_kwargs.pop("input", None)
+    capture_output = popen_kwargs.pop("capture_output", False)
+    timeout = popen_kwargs.pop("timeout", None)
+    check = popen_kwargs.pop("check", False)
+
+    if input_data is not None:
+        if popen_kwargs.get("stdin") is not None:
+            raise ValueError("stdin and input arguments may not both be used.")
+        popen_kwargs["stdin"] = subprocess.PIPE
+
+    if capture_output:
+        if (
+            popen_kwargs.get("stdout") is not None
+            or popen_kwargs.get("stderr") is not None
+        ):
+            raise ValueError(
+                "stdout and stderr arguments may not be used with capture_output."
+            )
+        popen_kwargs["stdout"] = subprocess.PIPE
+        popen_kwargs["stderr"] = subprocess.PIPE
+
+    env = popen_kwargs.get("env")
+    marker = env.get(_MARKER_ENV) if env is not None else None
+    spawn_mono = time.monotonic()
+
+    with subprocess.Popen(argv, **popen_kwargs) as process:
+        try:
+            try:
+                stdout, stderr = process.communicate(input_data, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                remaining = _remaining_script_ceiling(marker, timeout, spawn_mono)
+                if remaining is not None and remaining > 0:
+                    try:
+                        stdout, stderr = process.communicate(timeout=remaining)
+                    except subprocess.TimeoutExpired as second_exc:
+                        _kill_and_collect(process, second_exc)
+                        # Keep the caller-visible ceiling on the exception
+                        # rather than the leftover grace slice (e.g. 0.04s).
+                        raise subprocess.TimeoutExpired(
+                            second_exc.cmd,
+                            timeout,
+                            output=second_exc.output,
+                            stderr=second_exc.stderr,
+                        ) from None
+                else:
+                    _kill_and_collect(process, exc)
+                    raise
+        except subprocess.TimeoutExpired:
+            raise
+        except BaseException:
+            process.kill()
+            raise
+        retcode = process.poll()
+        if check and retcode:
+            raise subprocess.CalledProcessError(
+                retcode, process.args, output=stdout, stderr=stderr
+            )
+    return subprocess.CompletedProcess(process.args, retcode, stdout, stderr)
 
 
 def _run_retrying_spawn_stalls(next_attempt, cmd_for_error, *, rerun_safe=False):
@@ -593,6 +773,9 @@ def _run_retrying_spawn_stalls(next_attempt, cmd_for_error, *, rerun_safe=False)
     settings harness and sat 60s without the watchdog firing, while the same
     script finishes in ~0.1s locally and passed 1216 runs under 16-way load:
     the runner stalled the synchronous file reads or compilation at the top.
+    A stall that ended before the ceiling, so that the script finished late or
+    the watchdog ran late, counts as the same stall (see ``_finished_late``).
+    The re-run's outcome stands, whatever it is, and a warning records it.
 
     ``next_attempt`` is called per attempt so a caller that stages a temp file
     gets a fresh one, rather than a second attempt inheriting whatever state
@@ -602,8 +785,37 @@ def _run_retrying_spawn_stalls(next_attempt, cmd_for_error, *, rerun_safe=False)
     attempts_started = []
     for attempt in range(1, _SPAWN_ATTEMPTS + 1):
         argv, run_kwargs, marker = next_attempt()
+        began = time.monotonic()
         try:
-            return subprocess.run(argv, **run_kwargs)
+            try:
+                result = _run_subprocess(argv, **run_kwargs)
+            except subprocess.CalledProcessError as exc:  # the caller passed check=True
+                late = exc
+                if not _finished_late(marker, exc.returncode):
+                    raise
+            else:
+                late = result
+                if not _finished_late(marker, result.returncode):
+                    return result
+            elapsed = time.monotonic() - began
+            if (
+                not rerun_safe
+                or attempt == _SPAWN_ATTEMPTS
+                or sum(attempts_started) >= _STARTED_RERUNS
+            ):
+                if isinstance(late, subprocess.CalledProcessError):
+                    raise late
+                return late
+            attempts.append(late)
+            attempts_started.append(True)
+            # pytest lists warnings for passing tests too, so a script that is
+            # slow in itself and only scrapes through on its re-run shows up.
+            warnings.warn(
+                f"node_harness: the script passed its deadline after {elapsed:.1f}s "
+                f"(exit {late.returncode}) and is being re-run once",
+                RuntimeWarning,
+                stacklevel=3,
+            )
         except subprocess.TimeoutExpired as exc:
             attempts.append(exc)
             started = _script_started(marker)
@@ -619,13 +831,14 @@ def _run_retrying_spawn_stalls(next_attempt, cmd_for_error, *, rerun_safe=False)
                     attempts_started=attempts_started,
                 ) from exc
         finally:
-            try:
-                os.unlink(marker)
-            except OSError:
-                # Absent is the normal case: the preload only creates it once
-                # node reaches the script, and there is nothing to clean up
-                # otherwise.
-                pass
+            for path in (marker, marker + _LATE_SUFFIX):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    # Absent is the normal case: the preload only creates them
+                    # once node reaches the script or ends late, and there is
+                    # nothing to clean up otherwise.
+                    pass
     raise AssertionError("unreachable")  # pragma: no cover
 
 
@@ -647,8 +860,12 @@ def run_node_script(
     def _attempt():
         marker = _new_marker()
         preload, merged = _guarded(budget, deadline_seconds, marker)
+        # ``.cjs``, not ``.js``: every harness here is CommonJS (matching the
+        # preload's compile hook and ``_preload_path``), and on Windows ``.js``
+        # is a Windows Script Host executable extension (``JSFile``) whose
+        # temp-directory churn triggers multi-second Defender real-time scans.
         with tempfile.NamedTemporaryFile(
-            "w", suffix=".js", delete=False, encoding="utf-8"
+            "w", suffix=".cjs", delete=False, encoding="utf-8"
         ) as handle:
             handle.write(script)
             staged.append(handle.name)

@@ -1,11 +1,37 @@
+import { expect, expectTypeOf, it } from 'vitest';
+import type { ChatSurfaceMode, CompactChatState } from '@neko/shared-contracts';
+import { VALID_CHAT_SURFACE_MODES, VALID_COMPACT_CHAT_STATES } from '@neko/shared-contracts/chat-surface-protocol';
 import { ZodError, z } from 'zod';
-import { chatWindowPropsSchema, parseChatMessage, parseChatWindowProps } from './message-schema';
+import { chatWindowPropsSchema, parseChatMessage, parseChatWindowProps, type ChatWindowSchemaProps } from './message-schema';
 
 // zod 4 的函数包装器（z.function().implement）在调用时用核心层 parse，抛的是
 // z.core.$ZodError（classic ZodError 的父类），不是 ZodError 本身。
 const ZodCallbackError = z.core.$ZodError;
 
 describe('message-schema', () => {
+  it('uses the same window modes and compact states in the shell and at the React boundary', () => {
+    expectTypeOf<ChatWindowSchemaProps['chatSurfaceMode']>().toEqualTypeOf<ChatSurfaceMode | undefined>();
+    expectTypeOf<ChatWindowSchemaProps['compactChatState']>().toEqualTypeOf<CompactChatState | undefined>();
+    const { chatSurfaceMode, compactChatState } = chatWindowPropsSchema.shape;
+    expect(chatSurfaceMode.unwrap().options).toEqual(VALID_CHAT_SURFACE_MODES);
+    expect(compactChatState.unwrap().options).toEqual(VALID_COMPACT_CHAT_STATES);
+    expect(chatSurfaceMode.safeParse('input').success).toBe(false);
+    expect(compactChatState.safeParse('compact').success).toBe(false);
+  });
+
+  it('hands the host send result back through the parsed submit callbacks', async () => {
+    // 宿主用 false（或兑现为 false 的 Promise）说没发出去；包装过的回调要原样交回，不能当成 void 校验掉
+    const sync = parseChatWindowProps({ onComposerSubmit: () => false, onGalgameOptionSelect: () => false });
+    expect(sync.onComposerSubmit?.({ text: 'hi', submitMethod: 'button' })).toBe(false);
+    expect(sync.onGalgameOptionSelect?.({ label: 'A', text: 'hi' })).toBe(false);
+    const later = parseChatWindowProps({
+      onComposerSubmit: () => Promise.resolve(false),
+      onGalgameOptionSelect: () => Promise.resolve(false),
+    });
+    await expect(Promise.resolve(later.onComposerSubmit?.({ text: 'hi', submitMethod: 'button' }))).resolves.toBe(false);
+    await expect(Promise.resolve(later.onGalgameOptionSelect?.({ label: 'A', text: 'hi' }))).resolves.toBe(false);
+  });
+
   it('parses a valid chat message', () => {
     const message = parseChatMessage({
       id: 'msg-1',
@@ -217,11 +243,23 @@ describe('message-schema', () => {
       return inner instanceof z.ZodFunction ? [[key, inner] as const] : [];
     });
     // 精确数量：新增 / 删除回调时同步更新，防止覆盖面静默缩水。
-    expect(callbacks.map(([key]) => key)).toHaveLength(25);
+    expect(callbacks.map(([key]) => key)).toHaveLength(31);
     for (const [key, fn] of callbacks) {
       const input = fn._zod.def.input as z.core.$ZodTuple;
       expect(input._zod.def.rest, key).toBeInstanceOf(z.ZodUnknown);
     }
+  });
+
+  it('validates mini-game and watch-together launch callbacks at the schema boundary', () => {
+    const onMiniGameLaunch = vi.fn();
+    const onWatchTogetherLaunch = vi.fn();
+    const props = parseChatWindowProps({ onMiniGameLaunch, onWatchTogetherLaunch });
+    props.onMiniGameLaunch?.('soccer');
+    props.onWatchTogetherLaunch?.({ mode: 'discover', topic: '猫咪' });
+    expect(onMiniGameLaunch).toHaveBeenCalledWith('soccer');
+    expect(onWatchTogetherLaunch).toHaveBeenCalledWith({ mode: 'discover', topic: '猫咪' });
+    expect(() => props.onMiniGameLaunch?.('theater' as never)).toThrow(ZodCallbackError);
+    expect(() => props.onWatchTogetherLaunch?.({ mode: 'invalid' } as never)).toThrow(ZodCallbackError);
   });
 
   it('tolerates extra trailing arguments on validated host callbacks like zod 3 did', () => {

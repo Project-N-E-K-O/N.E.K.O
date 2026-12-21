@@ -288,7 +288,10 @@ async def _wardrobe_vision_config(config_manager) -> dict:
     except ValueError:
         raise WardrobeError("wardrobe_vision_unavailable") from None
     configured = config.get("model") and (config.get("api_key") or config.get("is_custom"))
-    if config.get("model") and config["model"] != "free-vision-model":
+    # A configured vision model is used as is, whatever its provider. (A model
+    # named "free-vision-model" used to skip to the image slot below; no
+    # provider profile names its vision model that, so this changes nothing.)
+    if config.get("model"):
         if configured:
             return config
         raise WardrobeError("wardrobe_vision_unavailable")
@@ -308,6 +311,8 @@ async def _wardrobe_vision_config(config_manager) -> dict:
         "base_url": IMAGE_PROVIDERS[provider]["base_url"] + "/compatible-mode/v1",
         "api_key": image["api_key"],
         "provider_type": "openai_compatible",
+        # The image provider's DashScope chat endpoint, in that provider's dialect.
+        "api_protocol": provider,
     }
 
 
@@ -324,7 +329,7 @@ async def _read_wardrobe_appearance(
         async with asyncio.timeout(30):
             llm = await create_chat_llm_async(
                 model=config["model"], base_url=config.get("base_url") or None,
-                api_key=config.get("api_key") or None, provider_type=config.get("provider_type") or None,
+                api_key=config.get("api_key") or None, provider_type=config.get("provider_type") or None, api_protocol=config.get("api_protocol") or None,
                 max_retries=0, max_completion_tokens=384, timeout=30,
             )
             with llm_call_context("vision"):

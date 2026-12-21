@@ -169,6 +169,69 @@ async def test_trigger_plugin_records_redacted_args_but_executes_with_raw_args(
     assert result.args == captured_event["args"]
 
 
+@pytest.mark.plugin_unit
+def test_redact_trigger_args_fails_closed_for_placeholder_or_missing_preview_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.core.packaged_metadata import PLACEHOLDER_INPUT_SCHEMA
+
+    monkeypatch.setattr(
+        module.state,
+        "get_event_handlers_snapshot_cached",
+        lambda timeout=1.0: {},
+    )
+    monkeypatch.setattr(
+        module.state,
+        "get_plugins_snapshot_cached",
+        lambda timeout=1.0: {
+            "unknown_plugin": {
+                "id": "unknown_plugin",
+                "entries_preview": [
+                    {"id": "save", "input_schema": dict(PLACEHOLDER_INPUT_SCHEMA)},
+                    {"id": "no_schema"},
+                ],
+            },
+            "known_plugin": {
+                "id": "known_plugin",
+                "entries_preview": [
+                    {
+                        "id": "save",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {
+                                "opaque_val": {"type": "string", "x-sensitive": True},
+                                "mode": {"type": "string"},
+                            },
+                        },
+                    }
+                ],
+            },
+        },
+    )
+
+    assert module._entry_write_only_arguments("unknown_plugin", "save") is None
+    assert module._entry_write_only_arguments("unknown_plugin", "no_schema") is None
+    assert module._entry_write_only_arguments("unknown_plugin", "missing_entry") is None
+    assert module._redact_trigger_args(
+        plugin_id="unknown_plugin",
+        entry_id="save",
+        args={"opaque_val": "secret-data", "mode": "safe"},
+    ) == {
+        "opaque_val": "<redacted>",
+        "mode": "<redacted>",
+    }
+
+    assert module._entry_write_only_arguments("known_plugin", "save") == {"opaque_val"}
+    assert module._redact_trigger_args(
+        plugin_id="known_plugin",
+        entry_id="save",
+        args={"opaque_val": "secret-data", "mode": "safe"},
+    ) == {
+        "opaque_val": "<redacted>",
+        "mode": "safe",
+    }
+
+
 class _FailingHost:
     def __init__(self, error: Exception) -> None:
         self.error = error

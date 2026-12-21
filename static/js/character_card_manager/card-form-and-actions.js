@@ -84,8 +84,22 @@ function _isCharacterLanguageHydrationCurrent(select, hydrationId) {
     return select.dataset.languageHydrationId === hydrationId;
 }
 
+// A name may be reused while the detail panel is open. Keep the card's
+// original identity even when a later lookup resolves to a replacement.
+function _rememberCharacterLanguageUid(select, uid) {
+    if (typeof uid !== 'string' || !/^[0-9a-f]{32}$/.test(uid)) return;
+    if (select.dataset.characterUid && select.dataset.characterUid !== uid) {
+        select.dataset.languageTargetChanged = 'true';
+        return;
+    }
+    select.dataset.characterUid = uid;
+}
+
 function _setCharacterLanguageDurableEvidence(select, language) {
     const normalizedLanguage = String(language || '').trim();
+    if (select.dataset.cleanupRetryLanguage !== normalizedLanguage) {
+        delete select.dataset.cleanupRetryLanguage;
+    }
     if (
         normalizedLanguage
         && !CHARACTER_LANGUAGE_OPTIONS.some(option => option.code === normalizedLanguage)
@@ -100,12 +114,14 @@ function _setCharacterLanguageDurableEvidence(select, language) {
 }
 
 function _canPersistDisplayedCharacterLanguage(select, language) {
-    return select.dataset.durableLanguagePreference === ''
-        && select.value === language
+    const durable = select.dataset.durableLanguagePreference;
+    return select.value === language
+        && (durable === '' || (durable === language && select.dataset.cleanupRetryLanguage === language))
         && CHARACTER_LANGUAGE_OPTIONS.some(option => option.code === language);
 }
 
 function _applyCharacterLanguagePreferenceEvent(select, selectUi, language) {
+    if (select.dataset.languageTargetChanged) return;
     _nextCharacterLanguageHydrationId(select);
     select.value = language;
     select.dataset.previousValue = language;
@@ -145,11 +161,13 @@ async function _hydrateCharacterLanguagePreference(name, select, selectUi) {
             throw new Error(payload.error || ('HTTP ' + response.status));
         }
         if (!_isCharacterLanguageHydrationCurrent(select, hydrationId)) return;
+        _rememberCharacterLanguageUid(select, payload.character_uid);
         const explicitNow = typeof window.getExplicitConversationLanguagePreference === 'function'
             ? window.getExplicitConversationLanguagePreference(name)
             : '';
         if (
-            explicitNow !== explicitAtStart
+            !select.dataset.languageTargetChanged
+            && explicitNow !== explicitAtStart
             && CHARACTER_LANGUAGE_OPTIONS.some(option => option.code === explicitNow)
         ) {
             // A sibling window persisted a newer value while this GET was in
@@ -161,6 +179,11 @@ async function _hydrateCharacterLanguagePreference(name, select, selectUi) {
         }
         const language = payload.language || payload.effective_language;
         _setCharacterLanguageDurableEvidence(select, payload.language);
+        if (payload.recovery_backup_cleanup_pending === true && payload.language) {
+            select.dataset.cleanupRetryLanguage = payload.language;
+        } else {
+            delete select.dataset.cleanupRetryLanguage;
+        }
         if (!payload.language && typeof window.clearConversationLanguagePreference === 'function') {
             // A successful empty response is authoritative even if a malformed
             // effective fallback cannot be shown by the control.
@@ -175,15 +198,9 @@ async function _hydrateCharacterLanguagePreference(name, select, selectUi) {
             }
         }
         select.dataset.previousValue = select.value;
-        if (selectUi) selectUi.setDisabled(false);
-        else select.disabled = false;
     } catch (error) {
         if (!_isCharacterLanguageHydrationCurrent(select, hydrationId)) return;
         console.warn('[ConversationLanguage] load failed:', error);
-        // Keep the control usable: its current value is the local/UI fallback,
-        // and a subsequent selection can still be persisted with PUT.
-        if (selectUi) selectUi.setDisabled(false);
-        else select.disabled = false;
         delete select.dataset.i18nTitle;
         select.title = _characterLanguageT(
             'character.languagePreferenceLoadFailed',
@@ -191,10 +208,15 @@ async function _hydrateCharacterLanguagePreference(name, select, selectUi) {
         );
     } finally {
         if (timeoutId !== null) clearTimeout(timeoutId);
-        if (
-            selectUi
-            && _isCharacterLanguageHydrationCurrent(select, hydrationId)
-        ) selectUi.refresh();
+        if (_isCharacterLanguageHydrationCurrent(select, hydrationId)) {
+            // A failed GET may still use the card's original UID. A confirmed
+            // replacement needs a newly opened panel before it can be edited.
+            const disabled = !!select.dataset.languageTargetChanged;
+            if (selectUi) {
+                selectUi.setDisabled(disabled);
+                selectUi.refresh();
+            } else select.disabled = disabled;
+        }
     }
 }
 
@@ -213,8 +235,14 @@ function _distrustCachedLanguageBeforeRehydration(name) {
 }
 
 async function _saveCharacterLanguagePreference(name, select, selectUi) {
+    if (select.dataset.languageTargetChanged) return;
     const previous = select.dataset.previousValue || select.value;
     const language = select.value;
+    const retryCleanup = select.dataset.cleanupRetryLanguage === language
+        && select.dataset.durableLanguagePreference === language;
+    const body = { language };
+    if (select.dataset.characterUid) body.character_uid = select.dataset.characterUid;
+    if (retryCleanup) body.retry_cleanup_only = true;
     const saveId = String((Number(select.dataset.languageSaveId) || 0) + 1);
     let rolledBack = false;
     select.dataset.languageSaveId = saveId;
@@ -226,21 +254,39 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ language })
+                body: JSON.stringify(body)
             }
         );
         const payload = await response.json().catch(() => ({}));
         // A cross-window event or a newer local request may have superseded this
         // response while it was in flight. Never roll back or cache stale data.
         if (select.dataset.languageSaveId !== saveId || select.value !== language) return;
+        if (
+            retryCleanup && response.status === 409
+            && payload.error_code === 'recovery_backup_cleanup_unavailable'
+        ) {
+            delete select.dataset.cleanupRetryLanguage;
+            const warning = _characterLanguageT(
+                'memory.recoveryBackupCleanupUnavailable',
+                '未找到可重试的清理记录，无法确认恢复副本是否已全部清理。'
+            );
+            if (typeof showAlert === 'function') await showAlert(warning);
+            else showMessage(warning, 'warning');
+            return;
+        }
+        const partialSave = response.ok && payload.partial_success === true;
+        const durableSave = response.ok && (payload.success === true || partialSave);
+        if (durableSave && payload.character_uid) {
+            _rememberCharacterLanguageUid(select, payload.character_uid);
+        }
         // Only this endpoint's causal-order conflict means "re-read the state".
         // Both servers also answer 409 for storage-limited startup and for the
         // cloudsave maintenance fence; those persisted nothing, so they must
         // fall through to the failure path below (roll back + report) instead
         // of leaving an unsaved selection on screen.
         if (
-            response.status === 409
-            && payload.error_code === 'language_preference_superseded'
+            select.dataset.languageTargetChanged
+            || (response.status === 409 && payload.error_code === 'language_preference_superseded')
         ) {
             // Designed race, not a failure: another window persisted a newer
             // preference. Rolling back to this window's previous value would
@@ -256,39 +302,44 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             await _hydrateCharacterLanguagePreference(name, select, selectUi);
             return;
         }
-        const partialSave = response.ok && payload.partial_success === true;
-        const durableSave = response.ok && (
-            payload.success === true || payload.partial_success === true
-        );
+        const cleanupFailed = durableSave && payload.recovery_backup_cleanup_failed === true;
+        if (cleanupFailed && payload.recovery_backup_cleanup_pending === true) {
+            select.dataset.cleanupRetryLanguage = language;
+        } else if (durableSave) {
+            delete select.dataset.cleanupRetryLanguage;
+        }
+        const warnings = [];
         if (durableSave && payload.freshness_unverified === true) {
             // The write landed, but the server could not confirm it is still the
             // durable value. Publishing it to the cross-window cache could pin a
             // stale preference that a later session would re-persist, so re-read
             // instead of caching this response.
-            showMessage(
-                _characterLanguageT(
-                    'character.languagePreferenceUnverified',
-                    '语言偏好已保存，但暂时无法确认是否为最新'
-                ),
-                'warning'
-            );
+            warnings.push(_characterLanguageT(
+                'character.languagePreferenceUnverified',
+                '语言偏好已保存，但暂时无法确认是否为最新'
+            ));
             _distrustCachedLanguageBeforeRehydration(name);
             await _hydrateCharacterLanguagePreference(name, select, selectUi);
-            return;
-        }
-        if (durableSave && payload.language === language) {
+        } else if (durableSave && payload.language === language) {
             select.dataset.previousValue = language;
             select.dataset.durableLanguagePreference = language;
             _cacheCharacterLanguagePreference(name, language, 'character-card-manager');
         }
-        if (partialSave) {
-            showMessage(
-                _characterLanguageT(
-                    'character.languagePreferencePartiallySaved',
-                    '语言偏好已保存，但当前会话同步未完全完成'
-                ),
-                'warning'
-            );
+        if (cleanupFailed) {
+            warnings.push(payload.recent_history_cleared === true
+                ? _characterLanguageT('memory.recoveryBackupCleanupFailed', '对话已清空，但恢复副本未能全部清理。')
+                : _characterLanguageT('memory.recoveryBackupCleanupIncomplete', '恢复副本未能全部清理。'));
+        }
+        if (partialSave && (payload.session_sync_failed === true || !warnings.length)) {
+            warnings.push(_characterLanguageT(
+                'character.languagePreferencePartiallySaved',
+                '语言偏好已保存，但当前会话同步未完全完成'
+            ));
+        }
+        if (warnings.length) {
+            const message = warnings.join('\n');
+            if (cleanupFailed && typeof showAlert === 'function') await showAlert(message);
+            else showMessage(message, 'warning');
             return;
         }
         if (!response.ok || payload.success !== true) {
@@ -319,9 +370,68 @@ async function _saveCharacterLanguagePreference(name, select, selectUi) {
             );
         }
     } finally {
-        if (select.dataset.languageSaveId === saveId) {
+        if (select.dataset.languageSaveId === saveId && !select.dataset.languageTargetChanged) {
             if (selectUi) selectUi.setDisabled(false);
             else select.disabled = false;
+        }
+    }
+}
+
+const _PANEL_SHORT_EMPTY_FIELD_KEYS = new Set([
+    '昵称', '性别', '年龄', '生日', '身高', '星座', '种族', '血型',
+    'nickname', 'gender', 'age', 'birthday', 'height', 'zodiac', 'race', 'blood_type',
+]);
+
+const _PANEL_LONG_TEXT_FIELD_KEYS = new Set([
+    '性格', '核心特质', '行为特点', '描述', '设定', '背景', '经历', '介绍', '外貌', '爱好', '口癖',
+    'system_prompt', 'personality', 'description', 'background', 'bio', 'appearance',
+]);
+
+function _isShortSingleLineFieldRow(row) {
+    if (!row || !row.classList || !row.classList.contains('setting-field-row')) return false;
+    const ta = typeof row.querySelector === 'function' ? row.querySelector('textarea') : null;
+    if (!ta) return false;
+    const rawKey = String(ta.name || '').trim();
+    const lowerKey = rawKey.toLowerCase();
+    if (_PANEL_LONG_TEXT_FIELD_KEYS.has(rawKey) || _PANEL_LONG_TEXT_FIELD_KEYS.has(lowerKey)) {
+        return false;
+    }
+    const val = String(ta.value || '');
+    if (val.includes('\n') || val.includes('\r')) return false;
+    const trimmed = val.trim();
+    if (!trimmed) {
+        return _PANEL_SHORT_EMPTY_FIELD_KEYS.has(rawKey) || _PANEL_SHORT_EMPTY_FIELD_KEYS.has(lowerKey);
+    }
+    return trimmed.length <= 14;
+}
+
+function _syncProfileFieldsGridLayout(listEl) {
+    if (!listEl || !listEl.children) return;
+    const rows = Array.from(listEl.children);
+    rows.forEach((row) => {
+        if (!row || !row.classList) return;
+        row.classList.remove('is-paired-half', 'is-paired-left', 'is-paired-right', 'is-last-visual-row');
+    });
+    const visibleFieldRows = rows.filter(
+        (row) => row && row.classList && row.classList.contains('setting-field-row')
+    );
+    let idx = 0;
+    while (idx < visibleFieldRows.length) {
+        const currentRow = visibleFieldRows[idx];
+        const nextRow = visibleFieldRows[idx + 1];
+        if (_isShortSingleLineFieldRow(currentRow) && nextRow && _isShortSingleLineFieldRow(nextRow)) {
+            currentRow.classList.add('is-paired-half', 'is-paired-left');
+            nextRow.classList.add('is-paired-half', 'is-paired-right');
+            idx += 2;
+        } else {
+            idx += 1;
+        }
+    }
+    if (visibleFieldRows.length > 0) {
+        const lastRow = visibleFieldRows[visibleFieldRows.length - 1];
+        lastRow.classList.add('is-last-visual-row');
+        if (lastRow.classList.contains('is-paired-right') && visibleFieldRows.length >= 2) {
+            visibleFieldRows[visibleFieldRows.length - 2].classList.add('is-last-visual-row');
         }
     }
 }
@@ -354,6 +464,22 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     form._isNew = !!isNew;
     form.onsubmit = function (e) { e.preventDefault(); };
 
+    // Card 1：人设档案卡（复用 .nk-card 六成白 / 星图微亮暗卡材质，短属性成对双列 + 长属性通栏）
+    const profileSection = document.createElement('section');
+    profileSection.className = 'panel-dossier-section panel-dossier-profile panel-dossier-card nk-card';
+
+    const profileFieldsList = document.createElement('div');
+    profileFieldsList.className = 'panel-profile-fields-list';
+    const handleProfileFieldLayoutCommit = function (event) {
+        if (event && event.target && event.target.tagName === 'TEXTAREA') {
+            _syncProfileFieldsGridLayout(profileFieldsList);
+        }
+    };
+    profileFieldsList.addEventListener('change', handleProfileFieldLayoutCommit);
+    profileFieldsList.addEventListener('focusout', handleProfileFieldLayoutCommit);
+    profileSection.appendChild(profileFieldsList);
+    form.appendChild(profileSection);
+
     // 档案名
     const baseWrapper = document.createElement('div');
     baseWrapper.className = 'field-row-wrapper profile-row';
@@ -361,7 +487,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     const baseLabel = document.createElement('label');
     const profileNameText = (window.t && typeof window.t === 'function') ? window.t('character.profileName') : '档案名';
     const requiredText = (window.t && typeof window.t === 'function') ? window.t('character.required') : '*';
-    baseLabel.innerHTML = '<span data-i18n="character.profileName">' + profileNameText + '</span><span style="color:red" data-i18n="character.required">' + requiredText + '</span>';
+    baseLabel.innerHTML = '<span data-i18n="character.profileName">' + profileNameText + '</span><span class="field-required-mark" data-i18n="character.required">' + requiredText + '</span>';
     baseWrapper.appendChild(baseLabel);
 
     const fieldRow = document.createElement('div');
@@ -372,14 +498,14 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     nameInput.required = true;
     nameInput.value = name || '';
     if (!isNew) nameInput.readOnly = true;
-    // 新建猫娘时，名称变化后重置自动创建状态
+    // 新建猫娘时，补充引导占位文案并在名称变化后重置自动创建状态
     if (isNew) {
+        nameInput.placeholder = (window.t && typeof window.t === 'function')
+            ? window.t('character.enterNewProfileName')
+            : '请输入新的猫娘档案名';
+        nameInput.dataset.i18nPlaceholder = 'character.enterNewProfileName';
         nameInput.addEventListener('change', function () {
-            if (form._autoCreated && form._autoCreatedName !== nameInput.value.trim()) {
-                form._autoCreatedDetachedName = form._autoCreatedName;
-                form._autoCreated = false;
-                form._autoCreatedName = '';
-            }
+            if (form._autoCreated?.name !== nameInput.value.trim()) form._autoCreated = null;
         });
     }
     _panelAttachProfileNameLimiter(nameInput);
@@ -390,12 +516,13 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     if (!isNew) {
         const renameBtn = document.createElement('button');
         renameBtn.type = 'button';
-        renameBtn.className = 'btn sm row-action-btn rename-action';
+        renameBtn.className = 'btn sm row-action-btn rename-action nk-btn nk-btn--secondary';
         renameBtn.id = 'rename-catgirl-btn';
         const renameText = (window.t && typeof window.t === 'function')
-            ? '<img src="/static/icons/edit.png" alt="" class="edit-icon"> <span data-i18n="character.rename">' + window.t('character.rename') + '</span>'
-            : '<img src="/static/icons/edit.png" alt="" class="edit-icon"> 修改名称';
+            ? '<svg class="nk-icon nk-icon--sm edit-icon" data-nk-icon="edit" aria-hidden="true"></svg><span data-i18n="character.rename">' + window.t('character.rename') + '</span>'
+            : '<svg class="nk-icon nk-icon--sm edit-icon" data-nk-icon="edit" aria-hidden="true"></svg><span>修改名称</span>';
         renameBtn.innerHTML = renameText;
+        if (window.NekoIcons) window.NekoIcons.hydrate(renameBtn);
         renameBtn.addEventListener('click', async function () {
             let newName;
             if (typeof showPrompt === 'function') {
@@ -419,6 +546,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                     body: JSON.stringify({ new_name: normalizedNewName })
                 });
                 const result = await resp.json();
+                _broadcastCommittedRename(result);
                 if (result.success) {
                     if (typeof window.clearConversationLanguagePreference === 'function') {
                         window.clearConversationLanguagePreference(name);
@@ -446,7 +574,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         });
         baseWrapper.appendChild(renameBtn);
     }
-    form.appendChild(baseWrapper);
+    profileFieldsList.appendChild(baseWrapper);
 
     // Language preference for internal templates (native labels intentionally bypass i18n).
     // Build it here so hydration can start early, but mount it later beside the
@@ -474,7 +602,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const languageHelpButton = document.createElement('button');
         languageHelpButton.type = 'button';
         languageHelpButton.className = 'language-preference-help-button';
-        languageHelpButton.textContent = '?';
+        if (window.NekoIcons) languageHelpButton.appendChild(window.NekoIcons.create('question', { className: 'nk-icon--bold' }));
         languageHelpButton.dataset.i18nAria = 'character.languagePreferenceDescription';
         languageHelpButton.setAttribute(
             'aria-label',
@@ -503,6 +631,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const languageSelect = document.createElement('select');
         languageSelect.className = 'conversation-language-select voice-native-select';
         languageSelect.dataset.testid = 'character-language-preference';
+        _rememberCharacterLanguageUid(languageSelect, cat._reserved?.character_uid ?? cat.character_uid);
         languageSelect.disabled = true;
         languageSelect.tabIndex = -1;
         languageSelect.setAttribute('aria-hidden', 'true');
@@ -542,7 +671,11 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             languageSelectHeader.setAttribute('aria-describedby', languageTooltip.id);
         }
         languageField.appendChild(languageSelectUi.container);
-        form._languageSelectCleanup = languageSelectUi.destroy;
+        form._languageSelectCleanup = function () {
+            _nextCharacterLanguageHydrationId(languageSelect);
+            delete languageSelect.dataset.languageSaveId;
+            languageSelectUi.destroy();
+        };
         languagePreferenceWrapper.appendChild(languageField);
 
         form._conversationLanguageUpdateHandler = function (event) {
@@ -589,15 +722,24 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             : '可输入详细描述';
         textareaEl.dataset.i18nPlaceholder = 'character.detailDescriptionPlaceholder';
         textareaEl.value = cat[k];
+        textareaEl.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                textareaEl.blur();
+            }
+        });
         fr.appendChild(textareaEl);
         wrapper.appendChild(fr);
 
+        wrapper.appendChild(_panelCreateFieldEditButton(textareaEl));
+
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className = 'btn sm delete row-action-btn delete-action setting-field-delete';
+        delBtn.className = 'btn sm delete row-action-btn delete-action setting-field-delete nk-btn nk-btn--danger';
         _panelConfigureFieldDeleteButton(delBtn);
         delBtn.addEventListener('click', function () {
             wrapper.remove();
+            _syncProfileFieldsGridLayout(profileFieldsList);
             const sb = form.querySelector('#save-button');
             const cb = form.querySelector('#cancel-button');
             if (sb) sb.style.display = '';
@@ -605,45 +747,35 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         });
         wrapper.appendChild(delBtn);
 
-        form.appendChild(wrapper);
+        profileFieldsList.appendChild(wrapper);
 
-        // textarea自动调整高度
+        // textarea自动调整高度（短/长字段双列重排由 profileFieldsList 的 change/focusout 委托统一触发，避免输入中途跳动）
         _panelAttachTextareaAutoResize(textareaEl);
     });
 
-    // 新增设定按钮区
+    _syncProfileFieldsGridLayout(profileFieldsList);
+    profileFieldsList._syncGridLayout = function () {
+        _syncProfileFieldsGridLayout(profileFieldsList);
+    };
+
+    // 字段操作条：归位至基础属性列表正下方、风格/音色双卡正上方（新建阶段锁定并给出清晰解锁提示）
     const addFieldArea = document.createElement('div');
-    addFieldArea.className = 'btn-area add-field-area settings-toolbar-row';
-    addFieldArea.style.display = 'flex';
-    addFieldArea.style.alignItems = 'center';
-    addFieldArea.style.marginTop = '10px';
-    addFieldArea.style.marginBottom = '10px';
-    addFieldArea.style.gap = '12px';
+    addFieldArea.className = 'btn-area add-field-area settings-toolbar-row panel-field-actions-bar';
+    if (isNew) {
+        addFieldArea.classList.add('is-locked-for-new');
+    }
 
-    const addFieldLabelPlaceholder = document.createElement('div');
-    addFieldLabelPlaceholder.style.minWidth = '80px';
-    addFieldLabelPlaceholder.style.flexShrink = '0';
-    addFieldArea.appendChild(addFieldLabelPlaceholder);
-
-    const addFieldSpacer = document.createElement('div');
-    addFieldSpacer.style.flex = '1';
-    addFieldArea.appendChild(addFieldSpacer);
-
-    // 猫猫辅助生成按钮（位于「新增设定」左侧）。
-    // `settings-secondary-action` 是 grid placement marker —— 详情面板的 settings
-    // toolbar row 用 CSS Grid 把 `.btn.sm` 默认塞到 grid-column: 4；不显式标 col
-    // 的话 AI 按钮和 Add 按钮会在同一列里堆成上下两行。靠这个 class 把它推到
-    // col 3，跟 `.settings-save-action` / `.settings-cancel-action` 是同一套 pattern。
     const aiAssistBtn = document.createElement('button');
     aiAssistBtn.type = 'button';
-    aiAssistBtn.className = 'btn sm ai-assist settings-secondary-action';
+    aiAssistBtn.className = 'btn sm ai-assist settings-secondary-action nk-btn nk-btn--tonal';
     aiAssistBtn.id = 'panel-ai-assist-catgirl-btn';
-    aiAssistBtn.style.minWidth = '140px';
+    aiAssistBtn.disabled = !!isNew;
     const aiAssistText = (window.t && typeof window.t === 'function')
-        ? '<span class="ai-assist-icon" aria-hidden="true">✨</span> <span data-i18n="character.aiAssist">' + window.t('character.aiAssist') + '</span>'
-        : '<span class="ai-assist-icon" aria-hidden="true">✨</span> <span data-i18n="character.aiAssist">猫猫辅助生成</span>';
+        ? '<span class="ai-assist-icon" aria-hidden="true"></span><span data-i18n="character.aiAssist">' + window.t('character.aiAssist') + '</span>'
+        : '<span class="ai-assist-icon" aria-hidden="true"></span><span data-i18n="character.aiAssist">猫猫辅助生成</span>';
     aiAssistBtn.innerHTML = aiAssistText;
     aiAssistBtn.onclick = function () {
+        if (isNew) return;
         try {
             openCardAssistCompanion(form, name, isNew);
         } catch (err) {
@@ -653,17 +785,20 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
         }
     };
-    addFieldArea.appendChild(aiAssistBtn);
 
     const addFieldBtn = document.createElement('button');
     addFieldBtn.type = 'button';
-    addFieldBtn.className = 'btn sm add settings-primary-action';
+    addFieldBtn.className = 'btn sm add settings-primary-action nk-btn nk-btn--secondary';
     addFieldBtn.id = 'panel-add-catgirl-field-btn';
-    const addFieldText = (window.t && typeof window.t === 'function')
-        ? '<img src="/static/icons/add.png" alt="" class="add-icon"> <span data-i18n="character.addField">' + window.t('character.addField') + '</span>'
-        : '<img src="/static/icons/add.png" alt="" class="add-icon"> 新增设定';
-    addFieldBtn.innerHTML = addFieldText;
+    addFieldBtn.disabled = !!isNew;
+    const addFieldSvg = '<svg class="nk-icon nk-icon--sm add-icon" data-nk-icon="plus" aria-hidden="true"></svg>';
+    const addFieldLabel = (window.t && typeof window.t === 'function')
+        ? window.t('character.addField')
+        : '新增设定';
+    addFieldBtn.innerHTML = addFieldSvg + '<span data-i18n="character.addField">' + addFieldLabel + '</span>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(addFieldBtn);
     addFieldBtn.onclick = async function () {
+        if (isNew) return;
         let key;
         if (typeof showPrompt === 'function') {
             key = await showPrompt(
@@ -701,22 +836,32 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             ? window.t('character.detailDescriptionPlaceholder')
             : '可输入详细描述';
         textareaEl.dataset.i18nPlaceholder = 'character.detailDescriptionPlaceholder';
+        textareaEl.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                textareaEl.blur();
+            }
+        });
         fr.appendChild(textareaEl);
         wrapper.appendChild(fr);
 
+        wrapper.appendChild(_panelCreateFieldEditButton(textareaEl));
+
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className = 'btn sm delete row-action-btn delete-action setting-field-delete';
+        delBtn.className = 'btn sm delete row-action-btn delete-action setting-field-delete nk-btn nk-btn--danger';
         _panelConfigureFieldDeleteButton(delBtn);
         delBtn.addEventListener('click', function () {
             wrapper.remove();
+            _syncProfileFieldsGridLayout(profileFieldsList);
             if (saveButton) saveButton.style.display = '';
             if (cancelButton) cancelButton.style.display = '';
         });
         wrapper.appendChild(delBtn);
 
-        form.insertBefore(wrapper, addFieldArea);
+        profileFieldsList.appendChild(wrapper);
         _panelAttachTextareaAutoResize(textareaEl);
+        _syncProfileFieldsGridLayout(profileFieldsList);
         if (!isNew && name) {
             panelAttachAutoSaveListener(textareaEl, name);
         }
@@ -724,7 +869,26 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         if (cancelButton) cancelButton.style.display = '';
     };
     addFieldArea.appendChild(addFieldBtn);
-    form.appendChild(addFieldArea);
+    addFieldArea.appendChild(aiAssistBtn);
+    if (isNew) {
+        const lockHint = document.createElement('span');
+        lockHint.className = 'panel-new-lock-hint';
+        lockHint.dataset.i18n = 'character.createRoleUnlockHint';
+        const unlockFallback = '先填写档案名并确认创建，随后可继续补充设定、风格与音色';
+        const unlockTranslated = (window.t && typeof window.t === 'function')
+            ? window.t('character.createRoleUnlockHint', unlockFallback)
+            : unlockFallback;
+        lockHint.textContent = (unlockTranslated && unlockTranslated !== 'character.createRoleUnlockHint')
+            ? unlockTranslated
+            : unlockFallback;
+        addFieldArea.appendChild(lockHint);
+    }
+    profileSection.appendChild(addFieldArea);
+
+    const V2_ONLY_PERSONA_PRESETS = {
+        natural_chat: true,
+        caring_assistant: true,
+    };
 
     function readCharacterPersonalitySelection(characterData) {
         const reserved = characterData && typeof characterData === 'object' ? characterData['_reserved'] : null;
@@ -746,11 +910,36 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 displayName = fallbackName;
             }
         }
+        const meta = form._personaVersionMeta && typeof form._personaVersionMeta === 'object'
+            ? form._personaVersionMeta
+            : null;
+        const isV2OnlyPreset = !!(hasOverride && V2_ONLY_PERSONA_PRESETS[presetId]);
+        const rawOverrideVersion = override && typeof override === 'object'
+            ? String(override.prompt_version || '').trim().toLowerCase()
+            : '';
+        const rawBaseVersion = reserved && typeof reserved === 'object'
+            ? String(reserved.persona_prompt_version || '').trim().toLowerCase()
+            : '';
+        const fallbackPromptVersion = isV2OnlyPreset
+            ? 'v2'
+            : ((hasOverride ? rawOverrideVersion : rawBaseVersion) === 'v1' ? 'v1' : 'v2');
+        const promptVersion = meta && (meta.promptVersion === 'v1' || meta.promptVersion === 'v2')
+            ? (isV2OnlyPreset ? 'v2' : meta.promptVersion)
+            : fallbackPromptVersion;
+        const hasVersionMeta = !!meta;
+        const hasCustomSystemPrompt = meta ? Boolean(meta.hasCustomSystemPrompt) : false;
+        const supportsV1Fallback = meta
+            ? Boolean(meta.supportsV1Fallback)
+            : (!hasCustomSystemPrompt && !isV2OnlyPreset);
         return {
             hasOverride,
             presetId,
             profile,
             displayName: displayName,
+            promptVersion,
+            supportsV1Fallback,
+            hasCustomSystemPrompt,
+            hasVersionMeta,
         };
     }
 
@@ -758,6 +947,28 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const reserved = cat['_reserved'] && typeof cat['_reserved'] === 'object'
             ? cat['_reserved']
             : (cat['_reserved'] = {});
+        if (selection && typeof selection === 'object') {
+            const normalizedVersion = String(selection.prompt_version || '').trim().toLowerCase() === 'v1'
+                ? 'v1'
+                : 'v2';
+            const hasMetaFields = (
+                typeof selection.supports_v1_fallback === 'boolean'
+                || typeof selection.has_custom_system_prompt === 'boolean'
+                || typeof selection.prompt_version === 'string'
+            );
+            if (hasMetaFields) {
+                form._personaVersionMeta = {
+                    promptVersion: normalizedVersion,
+                    supportsV1Fallback: typeof selection.supports_v1_fallback === 'boolean'
+                        ? selection.supports_v1_fallback
+                        : !V2_ONLY_PERSONA_PRESETS[String(selection.preset_id || '').trim()],
+                    hasCustomSystemPrompt: Boolean(selection.has_custom_system_prompt),
+                };
+            }
+            if (selection.mode !== 'override' && typeof selection.prompt_version === 'string') {
+                reserved['persona_prompt_version'] = normalizedVersion;
+            }
+        }
         if (!selection || selection.mode !== 'override') {
             delete reserved['persona_override'];
             if (!Object.keys(reserved).length) {
@@ -770,6 +981,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             preset_id: String(selection.preset_id || '').trim(),
             source: String(selection.source || '').trim(),
             selected_at: String(selection.selected_at || '').trim(),
+            prompt_version: String(selection.prompt_version || '').trim().toLowerCase() === 'v1' ? 'v1' : 'v2',
             profile: selection.profile && typeof selection.profile === 'object'
                 ? { ...selection.profile }
                 : {},
@@ -787,39 +999,37 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     }
 
     const personalityWrapper = document.createElement('div');
-    personalityWrapper.className = 'field-row-wrapper personality-row';
+    personalityWrapper.className = 'field-row-wrapper personality-row panel-runtime-row';
+    const personalityInfo = document.createElement('div');
+    personalityInfo.className = 'panel-runtime-info';
     const personalityLabel = document.createElement('label');
     personalityLabel.dataset.i18n = 'character.personalitySetting';
-    personalityLabel.textContent = window.t ? window.t('character.personalitySetting') : '人格设定';
-    personalityLabel.style.fontSize = '1rem';
-    personalityWrapper.appendChild(personalityLabel);
+    personalityLabel.textContent = window.t ? window.t('character.personalitySetting') : '风格设定';
+    personalityInfo.appendChild(personalityLabel);
 
     const personalityRow = document.createElement('div');
     personalityRow.className = 'field-row';
     const personalitySummary = document.createElement('div');
-    personalitySummary.style.flex = '1';
-    personalitySummary.style.padding = '0 12px';
-    personalitySummary.style.color = '#40C5F1';
-    personalitySummary.style.fontSize = '0.95rem';
-    personalitySummary.style.whiteSpace = 'nowrap';
-    personalitySummary.style.overflow = 'hidden';
-    personalitySummary.style.textOverflow = 'ellipsis';
+    personalitySummary.className = 'personality-summary-value';
     const personalitySelection = readCharacterPersonalitySelection(cat);
     personalitySummary.textContent = personalitySelection.hasOverride
         ? personalitySelection.displayName
         : (window.t ? window.t('character.personalityUseDefault') : '跟随角色卡默认设定');
-    if (!personalitySelection.hasOverride) {
+    if (personalitySelection.hasOverride) {
+        personalitySummary.classList.add('is-overridden');
+    } else {
         personalitySummary.dataset.i18n = 'character.personalityUseDefault';
     }
     personalityRow.appendChild(personalitySummary);
-    personalityWrapper.appendChild(personalityRow);
+    personalityInfo.appendChild(personalityRow);
+    personalityWrapper.appendChild(personalityInfo);
 
     const personalitySelectBtn = document.createElement('button');
     personalitySelectBtn.type = 'button';
-    personalitySelectBtn.className = 'btn sm row-action-btn personality-select-action';
+    personalitySelectBtn.className = 'btn sm row-action-btn personality-select-action nk-btn nk-btn--secondary';
     personalitySelectBtn.dataset.testid = 'character-personality-select';
     personalitySelectBtn.innerHTML = '<img src="/static/icons/character_icon.png" alt="" class="personality-icon"> <span data-i18n="character.personalitySelect">'
-        + (window.t ? window.t('character.personalitySelect') : '选择人格') + '</span>';
+        + (window.t ? window.t('character.personalitySelect') : '选择风格') + '</span>';
     personalitySelectBtn.disabled = !!isNew;
     personalitySelectBtn.addEventListener('click', async function () {
         if (isNew) {
@@ -827,36 +1037,231 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         }
         if (!window.CharacterPersonalityOnboarding || typeof window.CharacterPersonalityOnboarding.openFromSettings !== 'function') {
             if (typeof showAlert === 'function') {
-                await showAlert(window.t ? window.t('character.personalityModuleUnavailable') : '人格选择模块尚未加载');
+                await showAlert(window.t ? window.t('character.personalityModuleUnavailable') : '风格选择模块尚未加载');
             }
             return;
         }
         await window.CharacterPersonalityOnboarding.openFromSettings(name);
     });
-    personalityWrapper.appendChild(personalitySelectBtn);
 
     const personalityClearBtn = document.createElement('button');
     personalityClearBtn.type = 'button';
-    personalityClearBtn.className = 'btn sm delete row-action-btn personality-clear-action';
+    personalityClearBtn.className = 'btn sm delete row-action-btn personality-clear-action nk-btn nk-btn--secondary';
     personalityClearBtn.dataset.testid = 'character-personality-clear';
-    personalityClearBtn.innerHTML = '<img src="/static/icons/roload_icon.png" alt="" class="restore-icon"> <span data-i18n="character.personalityClear">'
-        + (window.t ? window.t('character.personalityClear') : '恢复默认') + '</span>';
+    const personalityClearLabel = window.t ? window.t('character.personalityClear') : '恢复默认';
+    personalityClearBtn.dataset.i18nTitle = 'character.personalityClear';
+    personalityClearBtn.dataset.i18nAria = 'character.personalityClear';
+    personalityClearBtn.title = personalityClearLabel;
+    personalityClearBtn.setAttribute('aria-label', personalityClearLabel);
+    personalityClearBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="undo" aria-hidden="true"></svg>'
+        + '<span class="sr-only" data-i18n="character.personalityClear">' + personalityClearLabel + '</span>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(personalityClearBtn);
+    personalityWrapper.appendChild(personalityClearBtn);
+    personalityWrapper.appendChild(personalitySelectBtn);
     form._personalitySyncSequence = 0;
     form._personalityUpdateEventSeq = 0;
+    form._lastCommittedPersonalitySyncSeq = 0;
+    form._personalitySyncFailed = false;
+
+    // 人设版本滑钮（默认 v2，支持为老预设和默认底板角色一键切回原版 v1）
+    const promptVersionRow = document.createElement('div');
+    promptVersionRow.className = 'field-row-wrapper persona-prompt-version-row';
+    promptVersionRow.dataset.testid = 'character-persona-prompt-version-row';
+
+    const promptVersionLabel = document.createElement('label');
+    promptVersionLabel.className = 'persona-prompt-version-label';
+    promptVersionLabel.dataset.i18n = 'character.personaPromptVersionLabel';
+    promptVersionLabel.textContent = window.t ? window.t('character.personaPromptVersionLabel') : '新版人设（v2）';
+
+    const promptVersionControlWrap = document.createElement('div');
+    promptVersionControlWrap.className = 'field-row persona-prompt-version-control';
+
+    const promptVersionHint = document.createElement('span');
+    promptVersionHint.className = 'persona-prompt-version-hint';
+    promptVersionHint.dataset.testid = 'character-persona-prompt-version-hint';
+
+    const promptVersionChoice = document.createElement('label');
+    promptVersionChoice.className = 'character-chat-sync-choice persona-prompt-version-choice';
+    const promptVersionToggle = document.createElement('input');
+    promptVersionToggle.type = 'checkbox';
+    promptVersionToggle.className = 'persona-prompt-version-toggle';
+    promptVersionToggle.setAttribute('role', 'switch');
+    promptVersionToggle.id = form.id + '-persona-prompt-version';
+    promptVersionToggle.dataset.testid = 'character-persona-prompt-version-toggle';
+    promptVersionLabel.htmlFor = promptVersionToggle.id;
+    const promptVersionTrack = document.createElement('span');
+    promptVersionTrack.className = 'character-chat-sync-track';
+    promptVersionTrack.setAttribute('aria-hidden', 'true');
+    promptVersionToggle.addEventListener('change', () => {
+        if (window.NekoUI) {
+            if (promptVersionToggle.checked && typeof window.NekoUI.flash === 'function') {
+                window.NekoUI.flash(promptVersionTrack);
+            } else if (!promptVersionToggle.checked && typeof window.NekoUI.flashOff === 'function') {
+                window.NekoUI.flashOff(promptVersionTrack);
+            }
+        }
+    });
+    promptVersionChoice.append(promptVersionToggle, promptVersionTrack);
+
+    promptVersionControlWrap.append(promptVersionHint, promptVersionChoice);
+    promptVersionRow.append(promptVersionLabel, promptVersionControlWrap);
+
     function refreshPersonalityDisplay() {
         const currentPersonality = readCharacterPersonalitySelection(cat);
         if (currentPersonality.hasOverride) {
             delete personalitySummary.dataset.i18n;
             personalitySummary.textContent = currentPersonality.displayName;
+            personalitySummary.classList.add('is-overridden');
         } else {
             personalitySummary.dataset.i18n = 'character.personalityUseDefault';
             personalitySummary.textContent = window.t
                 ? window.t('character.personalityUseDefault')
                 : '跟随角色卡默认设定';
+            personalitySummary.classList.remove('is-overridden');
         }
         personalityClearBtn.disabled = !currentPersonality.hasOverride;
+        personalityClearBtn.hidden = !currentPersonality.hasOverride;
+
+        const shouldShowVersionToggle = !isNew
+            && currentPersonality.hasVersionMeta
+            && Boolean(currentPersonality.supportsV1Fallback);
+        promptVersionRow.hidden = !shouldShowVersionToggle;
+        const isV2 = currentPersonality.promptVersion !== 'v1';
+        promptVersionToggle.checked = isV2;
+        const labelText = window.t ? window.t('character.personaPromptVersionLabel') : '新版人设（v2）';
+        promptVersionLabel.textContent = labelText;
+        promptVersionToggle.setAttribute('aria-label', labelText);
+        promptVersionHint.textContent = isV2
+            ? (window.t ? window.t('character.personaPromptVersionV2Hint') : '当前使用新版 v2，关闭可切回原版 v1')
+            : (window.t ? window.t('character.personaPromptVersionV1Hint') : '当前使用原版 v1，开启可恢复新版 v2');
     }
+
+    async function resyncPromptVersionFromServer() {
+        const resyncSeq = (form._personalitySyncSequence || 0) + 1;
+        form._personalitySyncSequence = resyncSeq;
+        try {
+            const resp = await fetch(`/api/characters/character/${encodeURIComponent(name)}/persona-prompt-version`, {
+                cache: 'no-store',
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data || !data.success || !data.selection) {
+                throw new Error(data && data.error ? data.error : `Request failed: ${resp.status}`);
+            }
+            if (form._personalitySyncSequence !== resyncSeq) {
+                return true;
+            }
+            form._lastCommittedPersonalitySyncSeq = resyncSeq;
+            form._personalitySyncFailed = false;
+            applyCharacterPersonalitySelection(data.selection);
+            if (isPersonalityPanelAlive() && form.isConnected) {
+                refreshPersonalityDisplay();
+            }
+            return true;
+        } catch (resyncError) {
+            console.warn('重新拉取人设版本状态失败:', resyncError);
+            if (form._personalitySyncSequence === resyncSeq) {
+                form._personalitySyncFailed = true;
+            }
+            return false;
+        }
+    }
+
+    promptVersionToggle.addEventListener('change', async function () {
+        if (!name || isNew || promptVersionToggle.disabled) {
+            return;
+        }
+        const targetVersion = promptVersionToggle.checked ? 'v2' : 'v1';
+        const previousChecked = !promptVersionToggle.checked;
+        const syncSequence = (form._personalitySyncSequence || 0) + 1;
+        form._personalitySyncSequence = syncSequence;
+        promptVersionToggle.disabled = true;
+        let serverRejected = false;
+        try {
+            const currentLang = (window.i18n && typeof window.i18n.language === 'string')
+                ? window.i18n.language
+                : '';
+            const response = await fetch(
+                `/api/characters/character/${encodeURIComponent(name)}/persona-prompt-version`,
+                {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        prompt_version: targetVersion,
+                        i18n_language: currentLang,
+                    }),
+                }
+            );
+            const result = await response.json();
+            if (!response.ok || !result.success) {
+                serverRejected = true;
+                throw new Error(result && result.error ? result.error : `Request failed: ${response.status}`);
+            }
+            if (form._personalitySyncSequence !== syncSequence) {
+                return;
+            }
+            form._lastCommittedPersonalitySyncSeq = syncSequence;
+            form._personalitySyncFailed = false;
+            applyCharacterPersonalitySelection(result.selection);
+            if (isPersonalityPanelAlive() && form.isConnected) {
+                refreshPersonalityDisplay();
+            }
+            if (typeof loadCharacterCards === 'function') {
+                loadCharacterCards().catch(e => console.warn('刷新角色列表失败:', e));
+            }
+            const toastKey = targetVersion === 'v2'
+                ? 'character.personaPromptVersionSavedV2'
+                : 'character.personaPromptVersionSavedV1';
+            const toastFallback = targetVersion === 'v2'
+                ? '已切换至新版 v2 人设'
+                : '已切回原版 v1 人设';
+            showMessage(window.t ? window.t(toastKey) : toastFallback, 'success');
+            // The base switch already queued its value. Only preset edits change the shared card.
+            if (result.selection?.mode === 'override' && window.nekoCharacterProfileSync) {
+                try {
+                    await window.nekoCharacterProfileSync.afterSave(name);
+                } catch (syncError) {
+                    console.warn('同步人设版本变更失败:', syncError);
+                    showMessage(
+                        window.t ? window.t('chatSync.profileSaveFailed') : '人设同步未完成，本机保存与两份版本均保留。',
+                        'warning'
+                    );
+                }
+            }
+        } catch (e) {
+            console.error('切换人设版本失败:', e);
+            if (form._personalitySyncSequence !== syncSequence) {
+                if (form._personalitySyncFailed) {
+                    await resyncPromptVersionFromServer();
+                } else if (
+                    form._lastCommittedPersonalitySyncSeq === form._personalitySyncSequence
+                    && isPersonalityPanelAlive()
+                    && form.isConnected
+                ) {
+                    refreshPersonalityDisplay();
+                }
+                return;
+            }
+            if (serverRejected) {
+                promptVersionToggle.checked = previousChecked;
+            } else {
+                // Network/transport failure: server commit outcome is unknown.
+                // Re-read authoritative server state instead of snapping back to stale cache.
+                form._personalitySyncFailed = true;
+                await resyncPromptVersionFromServer();
+            }
+            if (typeof showAlert === 'function') {
+                await showAlert(window.t ? window.t('character.personaPromptVersionSaveFailed') : '切换人设版本失败');
+            }
+        } finally {
+            if (promptVersionToggle.isConnected) {
+                promptVersionToggle.disabled = false;
+            }
+        }
+    });
+
+    refreshPersonalityDisplay();
     personalityClearBtn.disabled = !personalitySelection.hasOverride;
+    personalityClearBtn.hidden = !personalitySelection.hasOverride;
     personalityClearBtn.addEventListener('click', async function () {
         if (!name || personalityClearBtn.disabled) {
             return;
@@ -873,6 +1278,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
             const commitSeq = (form._personalitySyncSequence || 0) + 1;
             form._personalitySyncSequence = commitSeq;
+            form._lastCommittedPersonalitySyncSeq = commitSeq;
+            form._personalitySyncFailed = false;
             applyCharacterPersonalitySelection(result.selection);
             if (isPersonalityPanelAlive() && form.isConnected) {
                 refreshPersonalityDisplay();
@@ -880,7 +1287,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             if (typeof loadCharacterCards === 'function') {
                 loadCharacterCards().catch(e => console.warn('刷新角色列表失败:', e));
             }
-            showMessage(window.t ? window.t('character.personalityCleared') : '已恢复角色卡默认人格', 'success');
+            showMessage(window.t ? window.t('character.personalityCleared') : '已恢复角色卡默认风格', 'success');
             if ((form._personalityUpdateEventSeq || 0) > updateEventSeqAtDeleteStart
                 && form._personalitySyncSequence === commitSeq
                 && isPersonalityPanelAlive()
@@ -902,18 +1309,62 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
         } catch (e) {
             console.error('清除人格设定失败:', e);
+            form._personalitySyncFailed = true;
             if (typeof showAlert === 'function') {
-                await showAlert(window.t ? window.t('character.personalityClearFailed') : '清除人格设定失败');
+                await showAlert(window.t ? window.t('character.personalityClearFailed') : '清除风格设定失败');
             }
         }
     });
-    personalityWrapper.appendChild(personalityClearBtn);
-    form.appendChild(personalityWrapper);
+    // Card 2：表现与偏好卡（统一分组卡：左双行对偶 + 右列 subgrid 严格等宽动作钮 + 进阶设定折叠组）
+    const runtimeCard = document.createElement('section');
+    runtimeCard.className = 'panel-runtime-card nk-card';
+    if (isNew) {
+        runtimeCard.classList.add('is-locked-for-new');
+    }
 
-    // Language is a conversation behavior preference, so it sits between
-    // personality and voice rather than among the editable character-card fields.
+    const runtimePrimaryGrid = document.createElement('div');
+    runtimePrimaryGrid.className = 'panel-runtime-primary-grid';
+
+    // Card 2 第三行：进阶设定折叠组（默认收起：新版人设 v2、语言偏好、聊天同步）
+    const advancedDisclosure = document.createElement('details');
+    advancedDisclosure.className = 'panel-advanced-disclosure';
+    const advancedSummary = document.createElement('summary');
+    advancedSummary.className = 'panel-advanced-summary';
+    const advancedTitle = document.createElement('span');
+    advancedTitle.className = 'panel-advanced-title';
+    advancedTitle.dataset.i18n = 'character.advancedSettings';
+    advancedTitle.textContent = (window.t && typeof window.t === 'function')
+        ? window.t('character.advancedSettings')
+        : '进阶设定';
+    const advancedMeta = document.createElement('span');
+    advancedMeta.className = 'panel-advanced-meta';
+    const metaParts = [];
+    if (!isNew) {
+        metaParts.push('<span data-i18n="character.personaPromptVersionLabel">'
+            + (window.t ? window.t('character.personaPromptVersionLabel') : '新版人设（v2）') + '</span>');
+        metaParts.push('<span data-i18n="character.languagePreference">'
+            + (window.t ? window.t('character.languagePreference') : '语言偏好') + '</span>');
+    }
+    metaParts.push('<span data-i18n="chatSync.title">'
+        + (window.t ? window.t('chatSync.title') : '聊天同步') + '</span>');
+    advancedMeta.innerHTML = metaParts.join(' · ');
+    advancedSummary.append(advancedTitle, advancedMeta);
+    // 行尾展开箭头：登记表 chev-down，展开时转半圈（以前是两条边框拼的折角）
+    if (window.NekoIcons) {
+        advancedSummary.appendChild(window.NekoIcons.create('chev-down', { className: 'nk-icon--sm panel-advanced-caret' }));
+    }
+    advancedDisclosure.appendChild(advancedSummary);
+
+    const advancedBody = document.createElement('div');
+    advancedBody.className = 'panel-advanced-body';
+    advancedDisclosure.appendChild(advancedBody);
+
+    runtimePrimaryGrid.appendChild(personalityWrapper);
+    advancedBody.appendChild(promptVersionRow);
+
     if (languagePreferenceWrapper) {
         form.appendChild(languagePreferenceWrapper);
+        advancedBody.appendChild(languagePreferenceWrapper);
     }
 
     // 模型信息仅用于保存时保留 Live2D 待机动作，模型管理入口已移到卡面按钮。
@@ -930,17 +1381,18 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     const normalizedModelType = modelType === 'vrm' ? 'live3d' : modelType;
     const live2dPath = validateModelPath(cat['live2d']);
 
-    // 音色设定
+    // Card 2 第二行：音色设定（与风格设定严格对偶：左双行标题 + 贴字轻胶囊音色选择器，右列与选择风格等宽对齐）
     const voiceWrapper = document.createElement('div');
-    voiceWrapper.className = 'field-row-wrapper voice-row';
+    voiceWrapper.className = 'field-row-wrapper voice-row panel-runtime-row';
+    const voiceInfo = document.createElement('div');
+    voiceInfo.className = 'panel-runtime-info';
     const voiceLabel = document.createElement('label');
     voiceLabel.dataset.i18n = 'character.voiceSetting';
     voiceLabel.textContent = window.t ? window.t('character.voiceSetting') : '音色设定';
-    voiceLabel.style.fontSize = '1rem';
-    voiceWrapper.appendChild(voiceLabel);
+    voiceInfo.appendChild(voiceLabel);
 
     const voiceRow = document.createElement('div');
-    voiceRow.className = 'field-row';
+    voiceRow.className = 'field-row voice-inline-picker-row';
     voiceRow.style.overflow = 'visible';
     voiceRow.style.position = 'relative';
     voiceRow.style.alignItems = 'center';
@@ -975,19 +1427,26 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     });
     voiceRow.appendChild(voiceSelect);
     const voiceSelectUi = _panelCreateVoiceSelectUi(voiceSelect);
+    if (isNew) {
+        voiceSelect.disabled = true;
+        voiceSelectUi.setDisabled(true);
+    }
     voiceRow.appendChild(voiceSelectUi.container);
     form._voiceSelectCleanup = voiceSelectUi.destroy;
-    voiceWrapper.appendChild(voiceRow);
+    voiceInfo.appendChild(voiceRow);
+    voiceWrapper.appendChild(voiceInfo);
 
     // 注册新声音按钮
     const registerVoiceBtn = document.createElement('button');
     registerVoiceBtn.type = 'button';
-    registerVoiceBtn.className = 'btn sm row-action-btn voice-register-action';
+    registerVoiceBtn.className = 'btn sm row-action-btn voice-register-action nk-btn nk-btn--secondary';
+    registerVoiceBtn.disabled = !!isNew;
     const registerVoiceText = (window.t && typeof window.t === 'function')
         ? '<img src="/static/icons/sound.png" alt="" class="sound-icon"> <span data-i18n="character.registerNewVoice">' + window.t('character.registerNewVoice') + '</span>'
-        : '<img src="/static/icons/sound.png" alt="" class="sound-icon"> 注册新声音';
+        : '<img src="/static/icons/sound.png" alt="" class="sound-icon"> 注册音色';
     registerVoiceBtn.innerHTML = registerVoiceText;
     registerVoiceBtn.addEventListener('click', async function () {
+        if (isNew || registerVoiceBtn.disabled) return;
         const catgirlName = form.querySelector('[name="档案名"]').value;
         if (!catgirlName) {
             if (typeof showAlert === 'function') {
@@ -1013,7 +1472,10 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         }
     });
     voiceWrapper.appendChild(registerVoiceBtn);
-    form.appendChild(voiceWrapper);
+    runtimePrimaryGrid.appendChild(voiceWrapper);
+    runtimeCard.appendChild(runtimePrimaryGrid);
+    runtimeCard.appendChild(advancedDisclosure);
+    form.appendChild(runtimeCard);
 
     // 操作按钮区
     {
@@ -1036,6 +1498,15 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const track = document.createElement('span');
         track.className = 'character-chat-sync-track';
         track.setAttribute('aria-hidden', 'true');
+        toggle.addEventListener('change', () => {
+            if (window.NekoUI) {
+                if (toggle.checked && typeof window.NekoUI.flash === 'function') {
+                    window.NekoUI.flash(track);
+                } else if (!toggle.checked && typeof window.NekoUI.flashOff === 'function') {
+                    window.NekoUI.flashOff(track);
+                }
+            }
+        });
         control.append(toggle, track);
         row.append(title, control);
         if (!isNew) {
@@ -1058,24 +1529,23 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
     const btnArea = document.createElement('div');
     btnArea.className = 'btn-area settings-action-row';
-    btnArea.style.display = 'flex';
-    btnArea.style.alignItems = 'center';
-    btnArea.style.marginTop = '10px';
-    btnArea.style.gap = '12px';
 
-    const labelPlaceholder = document.createElement('div');
-    labelPlaceholder.style.minWidth = '80px';
-    labelPlaceholder.style.flexShrink = '0';
-    btnArea.appendChild(labelPlaceholder);
-
-    const spacer = document.createElement('div');
-    spacer.style.flex = '1';
-    btnArea.appendChild(spacer);
+    // 将前文独立块（供 test_character_profile_ui.py 切片验证）追加的同步行移入进阶设定折叠卡
+    const chatSyncRowEl = form.querySelector(':scope > .character-chat-sync-row');
+    if (chatSyncRowEl) {
+        const moreOptionsBtn = typeof chatSyncRowEl.querySelector === 'function'
+            ? chatSyncRowEl.querySelector('button')
+            : null;
+        if (moreOptionsBtn && moreOptionsBtn.classList && typeof moreOptionsBtn.classList.add === 'function') {
+            moreOptionsBtn.classList.add('nk-btn', 'nk-btn--secondary');
+        }
+        advancedBody.appendChild(chatSyncRowEl);
+    }
 
     const saveButton = document.createElement('button');
     saveButton.type = 'button';
     saveButton.id = 'save-button';
-    saveButton.className = 'btn sm settings-save-action';
+    saveButton.className = 'btn sm settings-save-action nk-btn nk-btn--primary';
     if (!isNew) saveButton.style.display = 'none';
     const saveButtonI18nKey = isNew ? 'character.confirmNewCatgirl' : 'character.saveChanges';
     saveButton.innerHTML = '<img src="/static/icons/set_on.png" alt="" class="save-icon"> <span data-i18n="' + saveButtonI18nKey + '">'
@@ -1083,36 +1553,89 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             ? (window.t ? window.t('character.confirmNewCatgirl') : '确认新猫娘')
             : (window.t ? window.t('character.saveChanges') : '保存修改'))
         + '</span>';
-    saveButton.onclick = function () { saveCatgirlFromPanel(form, name, isNew); };
-    btnArea.appendChild(saveButton);
+    saveButton.onclick = function () { trackCatgirlSave(name, saveCatgirlFromPanel(form, name, isNew)); };
 
     const cancelButton = document.createElement('button');
     cancelButton.type = 'button';
     cancelButton.id = 'cancel-button';
-    cancelButton.className = 'btn sm settings-cancel-action';
+    cancelButton.className = 'btn sm settings-cancel-action nk-btn nk-btn--ghost';
+    cancelButton.setAttribute('data-nk-ghost-exit', 'true');
     if (!isNew) cancelButton.style.display = 'none';
     cancelButton.innerHTML = '<img src="/static/icons/close_button.png" alt="" class="cancel-icon"> <span data-i18n="character.cancel">'
         + (window.t ? window.t('character.cancel') : '取消') + '</span>';
     cancelButton.onclick = function () {
+        // 手动保存已经交出去了：存上会自己换一张新表单，没存上按钮还在，可以再点取消
+        if (!isNew && form.dataset.submitting === 'true') return;
         if (saveButton) saveButton.style.display = 'none';
         if (cancelButton) cancelButton.style.display = 'none';
         if (isNew) {
             closeCatgirlPanel();
-        } else {
-            const container = form.parentNode;
-            try {
-                buildCatgirlDetailForm(name, cat, false, container);
-            } catch (e) {
-                console.error('恢复猫娘数据失败:', e);
-                closeCatgirlPanel();
-            }
+            return;
         }
+        reloadCatgirlForm(form, name, cat);
     };
     btnArea.appendChild(cancelButton);
+    btnArea.appendChild(saveButton);
 
     form.appendChild(btnArea);
     container.innerHTML = '';
     container.appendChild(form);
+
+    // 将既有角色的档案名停靠到左侧角色铭牌（input[name="档案名"] 仍留在 form 内，100% 兼容 FormData 与既有查询）
+    const panelWrapperEl = typeof container.closest === 'function'
+        ? container.closest('.catgirl-panel-wrapper')
+        : null;
+    const nameplateEl = panelWrapperEl ? panelWrapperEl.querySelector('#card-nameplate') : null;
+    if (nameplateEl) {
+        const nameplateTitleEl = nameplateEl.querySelector('.card-nameplate-title');
+        nameplateEl.querySelectorAll('.card-nameplate-rename-btn').forEach(el => el.remove());
+        if (!isNew && name) {
+            baseWrapper.classList.add('is-docked-to-nameplate');
+            baseWrapper.setAttribute('aria-hidden', 'true');
+            nameInput.tabIndex = -1;
+            if (nameplateTitleEl) {
+                nameplateTitleEl.removeAttribute('data-i18n');
+                nameplateTitleEl.textContent = name;
+                nameplateTitleEl.classList.remove('is-placeholder');
+                nameplateTitleEl.title = name;
+            }
+            const dockedRenameBtn = baseWrapper.querySelector('#rename-catgirl-btn');
+            if (dockedRenameBtn) {
+                const renameLabel = window.t ? window.t('character.rename') : '修改名称';
+                dockedRenameBtn.className = 'card-nameplate-rename-btn';
+                dockedRenameBtn.dataset.i18nTitle = 'character.rename';
+                dockedRenameBtn.dataset.i18nAria = 'character.rename';
+                dockedRenameBtn.title = renameLabel;
+                dockedRenameBtn.setAttribute('aria-label', renameLabel);
+                dockedRenameBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="edit" aria-hidden="true"></svg>'
+                    + '<span class="sr-only" data-i18n="character.rename">' + renameLabel + '</span>';
+                if (window.NekoIcons) window.NekoIcons.hydrate(dockedRenameBtn);
+                nameplateEl.appendChild(dockedRenameBtn);
+            }
+        } else if (nameplateTitleEl) {
+            const syncNewNameplate = () => {
+                const currentVal = (nameInput.value || '').trim();
+                if (currentVal) {
+                    nameplateTitleEl.removeAttribute('data-i18n');
+                    nameplateTitleEl.textContent = currentVal;
+                    nameplateTitleEl.title = currentVal;
+                    nameplateTitleEl.classList.remove('is-placeholder');
+                } else {
+                    const translatedPlaceholder = typeof window.t === 'function' ? window.t('character.profileName') : '';
+                    const placeholderText = (translatedPlaceholder && translatedPlaceholder !== 'character.profileName')
+                        ? translatedPlaceholder
+                        : '档案名';
+                    nameplateTitleEl.setAttribute('data-i18n', 'character.profileName');
+                    nameplateTitleEl.textContent = placeholderText;
+                    nameplateTitleEl.title = placeholderText;
+                    nameplateTitleEl.classList.add('is-placeholder');
+                }
+            };
+            form._syncNewNameplate = syncNewNameplate;
+            syncNewNameplate();
+            nameInput.addEventListener('input', syncNewNameplate);
+        }
+    }
 
     if (!isNew && name) {
         const handleCharacterPersonalityUpdated = async function (event) {
@@ -1134,6 +1657,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 if (form._personalitySyncSequence !== syncSequence) {
                     return;
                 }
+                form._lastCommittedPersonalitySyncSeq = syncSequence;
+                form._personalitySyncFailed = false;
                 applyCharacterPersonalitySelection(result.selection);
                 if (isPersonalityPanelAlive() && form.isConnected) {
                     refreshPersonalityDisplay();
@@ -1143,10 +1668,35 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 }
             } catch (e) {
                 console.warn('刷新人格设定展示失败:', e);
+                if (form._personalitySyncSequence === syncSequence) {
+                    form._personalitySyncFailed = true;
+                }
             }
         };
         form._characterPersonalityUpdateHandler = handleCharacterPersonalityUpdated;
         window.addEventListener('neko:character-personality-updated', handleCharacterPersonalityUpdated);
+
+        // 打开面板时拉取权威 persona-prompt-version 状态（含 supports_v1_fallback 与 custom system_prompt 判定）
+        const initialHydrateSeq = (form._personalitySyncSequence || 0);
+        fetch(`/api/characters/character/${encodeURIComponent(name)}/persona-prompt-version`, {
+            cache: 'no-store',
+        })
+            .then(resp => resp.json().then(data => ({ ok: resp.ok, data })))
+            .then(({ ok, data }) => {
+                if (!ok || !data || !data.success || !data.selection) {
+                    return;
+                }
+                if ((form._personalitySyncSequence || 0) !== initialHydrateSeq) {
+                    return;
+                }
+                form._lastCommittedPersonalitySyncSeq = initialHydrateSeq;
+                form._personalitySyncFailed = false;
+                applyCharacterPersonalitySelection(data.selection);
+                if (isPersonalityPanelAlive() && form.isConnected) {
+                    refreshPersonalityDisplay();
+                }
+            })
+            .catch(() => { /* Keep optimistic local display on transient load errors. */ });
     }
 
     // 绑定变化监听以显隐保存/取消按钮（新建猫娘始终显示）
@@ -1155,12 +1705,19 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             if (saveButton) saveButton.style.display = '';
             if (cancelButton) cancelButton.style.display = '';
         }
-        form.querySelectorAll('input, textarea, select:not(.conversation-language-select)').forEach(input => {
-            input.addEventListener('change', showCatgirlActionButtons);
-            if (input.type === 'text' || input.tagName === 'TEXTAREA') {
-                input.addEventListener('input', showCatgirlActionButtons);
+        // 挂在表单上，打开面板以后才新增的设定也算
+        function handleCatgirlEdit(event) {
+            const input = event.target;
+            if (!input.matches('input, textarea, select:not(.conversation-language-select)')
+                || input.classList.contains('persona-prompt-version-toggle')) {
+                return;
             }
-        });
+            // 音色和同步开关只有点保存才会存，文字自动保存成功后不能把按钮收起来
+            if (input.type !== 'text' && input.tagName !== 'TEXTAREA') form._hasManualOnlyEdits = true;
+            showCatgirlActionButtons();
+        }
+        form.addEventListener('input', handleCatgirlEdit);
+        form.addEventListener('change', handleCatgirlEdit);
         form.querySelectorAll('.btn.delete').forEach(btn => {
             btn.addEventListener('click', showCatgirlActionButtons);
         });
@@ -1173,11 +1730,11 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         return _loadPanelVoices(voiceSelect, selectedVoiceId).then(() => {
             if (form._voiceLocaleRefreshSequence !== refreshSequence || !form.isConnected) return;
             voiceSelectUi.refresh();
-            voiceSelectUi.setDisabled(false);
+            voiceSelectUi.setDisabled(Boolean(isNew));
         }, () => {
             if (form._voiceLocaleRefreshSequence !== refreshSequence || !form.isConnected) return;
             voiceSelectUi.refresh();
-            voiceSelectUi.setDisabled(false);
+            voiceSelectUi.setDisabled(Boolean(isNew));
         });
     };
 
@@ -1195,6 +1752,10 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             _panelSetFieldLabel(label, label.dataset.characterFieldName || '');
         });
         form.querySelectorAll('.setting-field-delete').forEach(_panelConfigureFieldDeleteButton);
+        form.querySelectorAll('.setting-field-edit-btn').forEach(_panelConfigureFieldEditButton);
+        if (typeof form._syncNewNameplate === 'function') {
+            form._syncNewNameplate();
+        }
 
         refreshPersonalityDisplay();
 
@@ -1288,6 +1849,37 @@ function _panelSetFieldLabel(labelEl, key) {
     }
 }
 
+function _panelConfigureFieldEditButton(button) {
+    const editText = (window.t && typeof window.t === 'function')
+        ? window.t('common.edit')
+        : '编辑';
+    button.removeAttribute('title');
+    button.dataset.i18nAria = 'common.edit';
+    button.setAttribute('aria-label', editText);
+    button.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="edit" aria-hidden="true"></svg>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(button);
+}
+
+function _panelCreateFieldEditButton(textareaEl) {
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'setting-field-edit-btn';
+    editBtn.tabIndex = -1;
+    _panelConfigureFieldEditButton(editBtn);
+    editBtn.addEventListener('mousedown', function (e) {
+        e.preventDefault();
+    });
+    editBtn.addEventListener('click', function () {
+        if (!textareaEl || textareaEl.disabled) return;
+        textareaEl.focus();
+        const len = String(textareaEl.value || '').length;
+        if (typeof textareaEl.setSelectionRange === 'function') {
+            try { textareaEl.setSelectionRange(len, len); } catch (_) {}
+        }
+    });
+    return editBtn;
+}
+
 function _panelConfigureFieldDeleteButton(button) {
     const deleteText = (window.t && typeof window.t === 'function')
         ? window.t('character.deleteField')
@@ -1304,9 +1896,12 @@ function _panelResizeTextarea(textarea) {
     const style = getComputedStyle(textarea);
     const minHeight = parseInt(style.minHeight) || 30;
 
-    // 计算内容高度，考虑padding
-    const paddingTop = parseInt(style.paddingTop) || 0;
-    const paddingBottom = parseInt(style.paddingBottom) || 0;
+    // 计算内容高度，考虑 padding 与 border-box 边框
+    const paddingTop = parseFloat(style.paddingTop) || 0;
+    const paddingBottom = parseFloat(style.paddingBottom) || 0;
+    const borderY = style.boxSizing === 'border-box'
+        ? ((parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0))
+        : 0;
 
     const scrollHeight = textarea.scrollHeight;
     const contentHeight = scrollHeight - paddingTop - paddingBottom;
@@ -1318,7 +1913,11 @@ function _panelResizeTextarea(textarea) {
     const threeLinesHeight = lineHeight * 3;
     const maxContentHeight = threeLinesHeight;
     const newContentHeight = Math.min(maxContentHeight, contentHeight);
-    const newHeight = Math.max(minHeight, newContentHeight + paddingTop + paddingBottom);
+    // 超过三行时，输入框的下内边距里照样会画出第四行的上半截：这时下面只留行间那点空
+    const bottomRoom = contentHeight > maxContentHeight
+        ? Math.min(paddingBottom, Math.max(0, Math.floor((lineHeight - fontSize) / 2)))
+        : paddingBottom;
+    const newHeight = Math.max(minHeight, Math.ceil(newContentHeight + paddingTop + bottomRoom + borderY));
 
     textarea.style.height = newHeight + 'px';
 
@@ -1574,8 +2173,14 @@ function _panelCreateVoiceSelectUi(selectEl) {
         applyDropdownDirection();
         startTransformGeometryTracking();
 
+        // 只滚列表自己：scrollIntoView 会带着外面的面板一起滚，把这颗按钮顶出去
         const selectedItem = options.querySelector('.voice-select-option.selected:not(.disabled)');
-        if (selectedItem) selectedItem.scrollIntoView({ block: 'nearest' });
+        if (selectedItem) {
+            const item = selectedItem.getBoundingClientRect();
+            const list = options.getBoundingClientRect();
+            if (item.top < list.top) options.scrollTop -= list.top - item.top;
+            else if (item.bottom > list.bottom) options.scrollTop += item.bottom - list.bottom;
+        }
     }
 
     function toggleDropdown() {
@@ -1592,6 +2197,7 @@ function _panelCreateVoiceSelectUi(selectEl) {
         const displayText = selectedOption ? selectedOption.textContent : '';
         selectedText.textContent = displayText;
         header.title = selectedOption ? (selectedOption.title || displayText) : '';
+        container.classList.toggle('has-value', Boolean(selectEl.value));
 
         // 只高亮第一个值匹配项：海外免费列表里 default(pin) 与 Leda(原生) voice_id
         // 同为 "Leda"（刻意不去重），若按 value 全量比较会多项同时选中。原生
@@ -2115,12 +2721,78 @@ async function _loadPanelGsvVoices(selectEl, currentVoiceId, isLatestLoad) {
     }
 }
 
+// 角色名 → 这张卡在本页发出过的所有保存都有结果。新建的卡还没有名字，不记。
+// 有了结果也留着：存过以后列表里那份只是推测，再打开这张卡、或点取消，都要以后端存着的为准
+const _catgirlSaves = new Map();
+
+function trackCatgirlSave(name, saving) {
+    if (!name) return saving;
+    _catgirlSaves.set(name, Promise.allSettled([_catgirlSaves.get(name), saving]));
+    return saving;
+}
+
+/** 重读这张卡在后端存着的内容 */
+async function loadStoredCatgirl(name) {
+    try {
+        const resp = await fetch('/api/characters', { cache: 'no-store' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return (await resp.json())['猫娘']?.[name];
+    } catch (e) {
+        console.error('重读角色卡失败:', e);
+        return null;
+    }
+}
+
+function listedCatgirl(name) {
+    return window.characterCards?.find?.(card => card?.originalName === name)?.rawData;
+}
+
+/**
+ * 锁住表单，等这张卡的保存都有了结果，再按后端存着的内容换一张新表单。
+ * 没有存过东西就不用重读；读不到，或同名的已经是另一张卡，就用手上的
+ */
+function reloadCatgirlForm(form, name, opened) {
+    const identityOf = card => catgirlDeleteIdentity(card?._reserved);
+    const isOpenedCard = card => {
+        const [before, now] = [identityOf(opened), identityOf(card)];
+        return card && before?.expected_character_uid === now?.expected_character_uid
+            && before?.expected_character_id === now?.expected_character_id;
+    };
+    form.inert = true;
+    form._reloading = (async () => {
+        let card = opened;
+        if (_catgirlSaves.has(name)) {
+            let waited;
+            while (waited !== _catgirlSaves.get(name)) {
+                waited = _catgirlSaves.get(name);
+                await waited;
+            }
+            const stored = await loadStoredCatgirl(name);
+            card = [stored, listedCatgirl(name)].find(isOpenedCard) || opened;
+        }
+        if (form._cardPanelClosed) return;
+        try {
+            if (card !== opened) {
+                // 面板显示的换成了现在这一版，删除和之后的保存也跟着认这一版
+                const selection = form.closest('.catgirl-panel-wrapper')
+                    ?.querySelector('.card-panel-actions .delete-btn')?._deleteSelection;
+                if (selection?.name === name) selection.expected = identityOf(card);
+                syncCharacterCardCache(name, card);
+            }
+            buildCatgirlDetailForm(name, card, false, form.parentNode);
+        } catch (e) {
+            console.error('恢复猫娘数据失败:', e);
+            closeCatgirlPanel();
+        }
+    })();
+}
+
 async function rebuildSavedCatgirlPanel(form, catgirlName) {
     const container = form?.parentNode;
     if (!container || !catgirlName) return;
     try {
-        const freshData = await loadCharacterData();
-        const rawData = freshData?.['猫娘']?.[catgirlName] || {};
+        // 读不到就用刚存下、已经放进列表的那份，不能给一张空表单，不然下次保存会把内容清掉
+        const rawData = await loadStoredCatgirl(catgirlName) || listedCatgirl(catgirlName) || {};
         const wrapper = container.closest('.catgirl-panel-wrapper');
         // 新建→已创建 原地切换：跟 openCatgirlPanel 那条路径对偶，给 wrapper 也补上
         // dataset.catgirlName，否则 _refreshOpenCatgirlPanelActions 找不到面板对应的角色名、
@@ -2135,7 +2807,7 @@ async function rebuildSavedCatgirlPanel(form, catgirlName) {
         }
         if (leftSection) {
             leftSection.querySelector('.card-panel-actions')?.remove();
-            leftSection.appendChild(buildCreatedCatgirlPanelActions(catgirlName));
+            leftSection.appendChild(buildCreatedCatgirlPanelActions(catgirlName, rawData));
         }
         buildCatgirlDetailForm(catgirlName, rawData, false, container);
     } catch (e) {
@@ -2143,15 +2815,23 @@ async function rebuildSavedCatgirlPanel(form, catgirlName) {
     }
 }
 
-async function saveCatgirlFromPanel(form, originalName, isNew) {
+async function saveCatgirlFromPanel(form, originalName, isNew, options = {}) {
     // 返回 true 表示真正落库成功；false 表示任一失败/早退分支（重复提交、
     // 校验失败、HTTP 错、success:false）。调用方（如 card-assist 的"应用并保存"）
     // 依赖这个返回值决定是否关闭面板/弹成功提示，否则会出现保存失败但 UI 报成功的假象。
-    if (form.dataset.submitting === 'true') {
+    // 点了取消的表单（inert）马上会换成新的，不能再从它保存。
+    if (form.dataset.submitting === 'true' || form._creatingTemporary || form.inert) {
         console.log('表单正在提交中，忽略重复提交');
         return false;
     }
     form.dataset.submitting = 'true';
+    // 没存上、或只存上一部分时怎么告诉用户。这一页的 showMessage 会丢掉这些，所以弹窗；
+    // 猫猫辅助生成自己写在聊天里，写了就返回真值，不再弹。弹窗不等人点掉，免得表单一直算在提交中
+    const tellProblem = message => {
+        if (options.tellProblem?.(message)) return;
+        tellCardSaveProblem(originalName || form.querySelector('input[name="档案名"]')?.value.trim(), message);
+    };
+    const pendingCreation = form._autoCreated;
     // Save grants only the choice visible at this click, before any async form work.
     // A disabled/loading preference stays unknown; a late load cannot authorize history.
     const syncChoice = form.querySelector('[name="chat_sync_enabled"]');
@@ -2188,58 +2868,114 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             : String(voiceSelect?.value || form._selectedVoiceId || '').trim();
         const previousVoiceId = form._previousVoiceId || '';
         const { data, duplicateKey, fieldOrder } = collectCharacterFields(form, {
-            baseData: { '档案名': nameInput.value.trim() },
+            // 旧档案的原名可能带空格。更新和后续单独保存必须使用同一个名册键。
+            baseData: { '档案名': isNew || pendingCreation ? nameInput.value.trim() : originalName },
             excludeFieldNames: ['档案名', 'voice_id', 'chat_sync_enabled'],
         });
         if (duplicateKey) {
-            showMessage(window.t ? window.t('character.fieldExists') : '该设定已存在', 'error');
-            return;
+            tellProblem(window.t ? window.t('character.fieldExists') : '该设定已存在');
+            return false;
         }
         attachCharacterFieldOrderPayload(data, fieldOrder);
 
-        // 如果新建猫娘已被临时保存（自动创建），则改用 PUT 更新
+        // 助手保存后留在当前面板，但临时卡仍必须按最初的创建回执更新。
         const shouldSelectAfterSave = !!isNew;
-        const effectiveIsNew = isNew && !form._autoCreated;
-        const url = '/api/characters/catgirl' + (effectiveIsNew ? '' : '/' + encodeURIComponent(effectiveIsNew ? '' : (form._autoCreatedName || originalName)));
+        const profileName = data['档案名'];
+        let temporary = form._autoCreated;
+        if (!isNew && (temporary !== pendingCreation || (temporary
+                ? temporary.name !== profileName
+                : !originalName || form._isNew))) {
+            tellProblem(catgirlDeleteTargetChangedMessage());
+            return false;
+        }
+        if (isNew && temporary?.name !== profileName) {
+            // Editing the name and changing it back must not turn a failed
+            // cleanup into a POST that silently creates another copy.
+            const matching = [...(form._temporaryCatgirls || [])].filter(item => item.name === profileName);
+            if (matching.length > 1) {
+                tellProblem(catgirlDeleteTargetChangedMessage());
+                return false;
+            }
+            temporary = matching[0];
+        }
+        const effectiveIsNew = isNew && !temporary;
+        let url = '/api/characters/catgirl';
+        if (temporary) {
+            if (temporary.deleting || temporary.targetUnavailable || !catgirlDeleteIdentity({ character_uid: temporary.uid })) {
+                tellProblem(catgirlDeleteTargetChangedMessage());
+                return false;
+            }
+            url += '/' + encodeURIComponent(temporary.name) + '/profile/checked?expected_character_uid='
+                + encodeURIComponent(temporary.uid);
+        } else if (!isNew) {
+            url += '/' + encodeURIComponent(originalName);
+        }
+        const body = JSON.stringify(data);
+        form._submittedFields = { ...data };
+        const panelSave = trackCatgirlPanelSave(form, isNew || temporary ? null : originalName);
+        // The backend persists the profile before refreshing its runtime.
+        // A lost response or a failed refresh cannot authorize deleting it.
+        const earlierSaveUncertain = temporary?.saveUnconfirmed;
+        if (temporary) temporary.saveUnconfirmed = true;
         const response = await fetch(url, {
             method: effectiveIsNew ? 'POST' : 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(data)
+            body
         });
 
         if (!response.ok) {
             const errorText = await response.text();
-            let errorMessage = errorText;
+            let errorJson;
             try {
-                const errorJson = JSON.parse(errorText);
-                if (errorJson.error) errorMessage = errorJson.error;
-            } catch (e) { /* keep original */ }
-            showMessage(window.t ? window.t('character.saveFailedWithError', { error: errorMessage }) : '保存失败: ' + errorMessage, 'error');
+                errorJson = JSON.parse(errorText);
+            } catch (e) { /* keep the original text */ }
+            if (temporary && isTemporaryCatgirlTargetUnavailable(response.status, errorJson)) {
+                temporary.targetUnavailable = true;
+                tellProblem(catgirlDeleteTargetChangedMessage());
+                return false;
+            }
+            // Only an explicit pre-write rejection resolves this attempt.
+            // It cannot resolve an earlier PUT whose response was lost.
+            if (temporary && !earlierSaveUncertain && response.status === 400 && errorJson?.success === false) {
+                temporary.saveUnconfirmed = false;
+            }
+            const errorMessage = errorJson?.error || errorText;
+            tellProblem(window.t ? window.t('character.saveFailedWithError', { error: errorMessage }) : '保存失败: ' + errorMessage);
             return false;
         }
 
         const result = await response.json();
-        if (result.success === false) {
-            showMessage(result.error || (window.t ? window.t('character.saveFailed') : '保存失败'), 'error');
+        if (result?.success === false || (temporary && result?.success !== true)) {
+            const reason = result?.error;
+            tellProblem(reason
+                ? (window.t ? window.t('character.saveFailedWithError', { error: reason }) : '保存失败: ' + reason)
+                : (window.t ? window.t('character.saveFailed') : '保存失败'));
             return false;
         }
-        const savedCatgirlName = String(result.character_name || data['档案名'] || '').trim();
+        // 只保留本次实际提交的临时卡，其他改名留下的回执仍按各自的窗口归属收尾。
+        if (temporary) {
+            form._temporaryCatgirls.delete(temporary);
+            if (form._autoCreated === temporary) form._autoCreated = null;
+        }
+        const savedCatgirlName = effectiveIsNew ? String(result.character_name || profileName).trim() : profileName;
+        panelSave.accept(result);
         if (savedCatgirlName && savedCatgirlName !== data['档案名']) {
             data['档案名'] = savedCatgirlName;
             if (nameInput) nameInput.value = savedCatgirlName;
         }
         const localRawData = buildLocalCatgirlRawData(savedCatgirlName, data, fieldOrder);
+        if (isNew || temporary) {
+            const uid = effectiveIsNew ? result.character_uid : temporary.uid;
+            if (uid) {
+                localRawData._reserved = { ...localRawData._reserved, character_uid: uid };
+            }
+        }
         let savedVoiceIdForLocalRawData = null;
         let savedRawDataForCache = localRawData;
-        syncCharacterCardCache(savedCatgirlName, localRawData, { render: !shouldSelectAfterSave });
-        if (form._autoCreatedDetachedName) {
-            await rollbackAutoCreatedCatgirl(form, form._autoCreatedDetachedName);
-            form._autoCreated = false;
-            form._autoCreatedName = '';
-        } else if (form._autoCreated) {
-            form._autoCreated = false;
-            form._autoCreatedName = '';
-        }
+        // 资料存上了、但别的没跟上的地方，最后合在一起说
+        const partialProblems = [];
+        panelSave.publish(savedCatgirlName, localRawData, { render: !shouldSelectAfterSave });
+        if (form._temporaryCatgirls?.size) await rollbackAutoCreatedCatgirl(form);
 
         // voice_id 通过专用接口更新
         if (selectedVoiceId !== previousVoiceId) {
@@ -2269,18 +3005,17 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                         if (voiceResult && Array.isArray(voiceResult.available_voices)) {
                             console.warn('[character voice PUT] backend 当前合法音色:', voiceResult.available_voices);
                         }
-                        showMessage(
-                            window.t ? window.t('character.partialSaveVoiceFailed', { error: detail }) : '角色已保存，但音色更新失败: ' + detail,
-                            'error'
+                        partialProblems.push(
+                            window.t ? window.t('character.partialSaveVoiceFailed', { error: detail }) : '角色已保存，但音色更新失败: ' + detail
                         );
                     } else {
+                        panelSave.accept(voiceResult);
                         savedVoiceIdForLocalRawData = selectedVoiceId;
                         applyLocalVoiceIdToRawData(localRawData, savedVoiceIdForLocalRawData);
                     }
                 } catch (voiceErr) {
-                    showMessage(
-                        window.t ? window.t('character.partialSaveVoiceFailed', { error: voiceErr.message || String(voiceErr) }) : '角色已保存，但音色更新失败: ' + (voiceErr.message || String(voiceErr)),
-                        'error'
+                    partialProblems.push(
+                        window.t ? window.t('character.partialSaveVoiceFailed', { error: voiceErr.message || String(voiceErr) }) : '角色已保存，但音色更新失败: ' + (voiceErr.message || String(voiceErr))
                     );
                 } finally {
                     notifyVoiceConfigSwitching(savedCatgirlName, false, voiceSwitchOpId);
@@ -2295,18 +3030,17 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                     const clearResult = await clearResp.json().catch(() => ({}));
                     if (!clearResp.ok || clearResult.success === false) {
                         const detail = (clearResult && clearResult.error) || (clearResp.status + ' ' + clearResp.statusText);
-                        showMessage(
-                            window.t ? window.t('character.partialSaveVoiceFailed', { error: detail }) : '角色已保存，但音色更新失败: ' + detail,
-                            'error'
+                        partialProblems.push(
+                            window.t ? window.t('character.partialSaveVoiceFailed', { error: detail }) : '角色已保存，但音色更新失败: ' + detail
                         );
                     } else {
+                        panelSave.accept(clearResult);
                         savedVoiceIdForLocalRawData = '';
                         applyLocalVoiceIdToRawData(localRawData, savedVoiceIdForLocalRawData);
                     }
                 } catch (clearErr) {
-                    showMessage(
-                        window.t ? window.t('character.partialSaveVoiceFailed', { error: clearErr.message || String(clearErr) }) : '角色已保存，但音色更新失败: ' + (clearErr.message || String(clearErr)),
-                        'error'
+                    partialProblems.push(
+                        window.t ? window.t('character.partialSaveVoiceFailed', { error: clearErr.message || String(clearErr) }) : '角色已保存，但音色更新失败: ' + (clearErr.message || String(clearErr))
                     );
                 } finally {
                     notifyVoiceConfigSwitching(savedCatgirlName, false, voiceSwitchOpId);
@@ -2365,10 +3099,20 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                         });
                         const l2dResult = await l2dResp.json().catch(() => ({}));
                         if (!l2dResp.ok || l2dResult.success === false) {
-                            console.warn('[saveCatgirlFromPanel] 保存待机动作失败:', l2dResult.error || l2dResp.statusText);
+                            throw new Error(l2dResult.error || (l2dResp.status + ' ' + l2dResp.statusText));
                         }
+                        panelSave.accept(l2dResult);
+                        // 等的时候又换了一个的话，新选的还没存
+                        if ((motionSelect.value || '') === idleAnimation) motionSelect.dataset.userChanged = 'false';
                     } catch (l2dErr) {
-                        console.warn('[saveCatgirlFromPanel] 保存待机动作请求失败:', l2dErr);
+                        console.warn('[saveCatgirlFromPanel] 保存待机动作失败:', l2dErr);
+                        // 没动过动作的话，存着的还是原来那个，不用打扰
+                        if (motionUserChanged) {
+                            const detail = l2dErr.message || String(l2dErr);
+                            partialProblems.push(
+                                window.t ? window.t('character.partialSaveMotionFailed', { error: detail }) : '角色已保存，但待机动作保存失败: ' + detail
+                            );
+                        }
                     }
                 }
             }
@@ -2379,21 +3123,22 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
             try {
                 selectedAfterSave = await applyCurrentCatgirlSelection(savedCatgirlName, { showError: false });
                 if (!selectedAfterSave) {
-                    showMessage(
-                        window.t ? window.t('character.switchFailed') : '切换失败',
-                        'warning'
-                    );
+                    partialProblems.push(window.t ? window.t('character.switchFailed') : '切换失败');
                 }
             } catch (switchError) {
                 console.warn('[角色面板] 新建角色已保存，但自动切换当前角色失败:', switchError);
-                showMessage(
-                    window.t ? window.t('character.switchError') : '切换猫娘时发生错误',
-                    'warning'
-                );
+                partialProblems.push(window.t ? window.t('character.switchError') : '切换猫娘时发生错误');
             }
         }
+        if (partialProblems.length) tellProblem(partialProblems.join('\n'));
 
-        if (!shouldSelectAfterSave || selectedAfterSave) {
+        if (result.recovery_backup_cleanup_failed) {
+            // Show the warning before refresh requests can stall, without waiting for dismissal.
+            void showAlertDialog(
+                window.t ? window.t('memory.recoveryBackupCleanupFailed') : '对话已清空，但恢复副本未能全部清理。',
+                { type: 'warning' }
+            );
+        } else if (!shouldSelectAfterSave || selectedAfterSave) {
             showMessage(isNew
                 ? (window.t ? window.t('character.newCatgirlSuccess') : '新猫娘创建成功')
                 : (window.t ? window.t('character.saveSuccess') : '保存成功'), 'success');
@@ -2438,12 +3183,14 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                 const freshRawData = freshData && freshData['猫娘'] && freshData['猫娘'][savedCatgirlName]
                     ? freshData['猫娘'][savedCatgirlName]
                     : {};
-                savedRawDataForCache = mergeFreshCatgirlRawDataWithLocal(freshRawData, localRawData);
+                if (panelSave.matches(freshRawData)) {
+                    savedRawDataForCache = mergeFreshCatgirlRawDataWithLocal(freshRawData, localRawData);
+                }
                 if (savedVoiceIdForLocalRawData !== null) {
                     applyLocalVoiceIdToRawData(savedRawDataForCache, savedVoiceIdForLocalRawData);
                 }
                 setLocalRawDataFieldOrder(savedRawDataForCache, fieldOrder);
-                syncCharacterCardCache(savedCatgirlName, savedRawDataForCache);
+                panelSave.publish(savedCatgirlName, savedRawDataForCache);
                 buildCatgirlDetailForm(savedCatgirlName, savedRawDataForCache, false, container);
             } catch (e) {
                 console.error('重新加载猫娘数据失败:', e);
@@ -2455,16 +3202,58 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
         }
         await loadCharacterCards();
         setLocalRawDataFieldOrder(savedRawDataForCache, fieldOrder);
-        syncCharacterCardCache(savedCatgirlName, savedRawDataForCache);
+        panelSave.publish(savedCatgirlName, savedRawDataForCache);
         return true;
     } catch (error) {
         console.error('保存猫娘失败:', error);
         const errorMessage = error.message || String(error);
-        showMessage(window.t ? window.t('character.saveError', { error: errorMessage }) : '保存时发生错误: ' + errorMessage, 'error');
+        tellProblem(window.t ? window.t('character.saveError', { error: errorMessage }) : '保存时发生错误: ' + errorMessage);
         return false;
     } finally {
         form.dataset.submitting = 'false';
+        if (form._cardPanelClosed) await rollbackAutoCreatedCatgirl(form);
     }
+}
+
+function trackCatgirlPanelSave(form, name) {
+    // 使用打开面板时选中的身份，不能按名从刚刷新的列表领取同名新卡的版本。
+    const panel = form.closest?.('.catgirl-panel-wrapper');
+    const selection = panel?.querySelector('.card-panel-actions .delete-btn')?._deleteSelection;
+    let expected = name && selection?.name === name ? selection.expected : null;
+    const previous = new Set();
+
+    function matches(rawData) {
+        if (!expected?.expected_character_id) return true;
+        const candidate = catgirlDeleteIdentity(rawData?._reserved);
+        return candidate?.expected_character_id === expected.expected_character_id
+            && (candidate.expected_character_revision === expected.expected_character_revision
+                || previous.has(candidate.expected_character_revision));
+    }
+
+    function accept(result) {
+        const snapshot = result?.delete_snapshot;
+        if (result?.success !== true || !expected?.expected_character_id) return;
+        // 同一面板可能已经收到前一笔失焦保存的回执。只允许从该面板确认的版本继续。
+        const current = form._cardPanelClosed ? expected : selection.expected;
+        if (snapshot?.previous_revision !== current.expected_character_revision) return;
+        const next = catgirlDeleteIdentity(snapshot);
+        if (next?.expected_character_id !== expected.expected_character_id) return;
+        previous.add(current.expected_character_revision);
+        if (!form._cardPanelClosed) selection.expected = next;
+        expected = next;
+    }
+
+    function publish(savedName, rawData, options) {
+        // 列表刷新可能落后于回执，也可能已经加载了同名新卡。只更新本次写入涉及的版本。
+        if (expected?.expected_character_id) {
+            const cached = window.characterCards?.find?.(card => card?.originalName === name);
+            if (savedName !== name || !matches(cached?.rawData) || !matches(rawData)) return;
+            rawData._reserved = { ...rawData._reserved, delete_revision: expected.expected_character_revision };
+        }
+        syncCharacterCardCache(savedName, rawData, options);
+    }
+
+    return { accept, matches, publish };
 }
 
 async function ensureCanModifyCardsOutsideVoiceMode() {
@@ -2539,25 +3328,277 @@ function isUnsafeCharacterPathSegment(name) {
 // 主窗口未必握着 session（比如还没点过开始），WebSocket 路径会沉默。BroadcastChannel
 // 兜底覆盖这一情况，且对端 handleCatgirlSwitch 自带 isSwitchingCatgirl/同名跳过的去重。
 let _nekoPageChannelForCharaSwitch = null;
-function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0) {
+let _workshopCrossWindowRetrySeq = 0;
+const _WORKSHOP_CROSS_WINDOW_RETRY_TIMEOUT_MS = 60000;
+
+function _clearPendingCrossWindowRetry() {
+    const pending = window._workshopPendingCrossWindowRetry;
+    if (pending && pending.timeoutId) {
+        clearTimeout(pending.timeoutId);
+    }
+    window._workshopPendingCrossWindowRetry = null;
+}
+
+function _getWorkshopRecoveryBySource() {
+    if (!window._workshopSwitchRecoveryBySource || typeof window._workshopSwitchRecoveryBySource !== 'object') {
+        window._workshopSwitchRecoveryBySource = Object.create(null);
+    }
+    return window._workshopSwitchRecoveryBySource;
+}
+
+function _getLocalModelRecoverySourceId() {
+    if (typeof window.appCharacter?.getModelRecoverySourceId === 'function') {
+        return String(window.appCharacter.getModelRecoverySourceId() || '__local__');
+    }
+    return '__local__';
+}
+
+function _pruneClearedLocalRecoverySource() {
+    if (typeof window.appCharacter?.needsModelRecovery !== 'function') return;
+    const bySource = _getWorkshopRecoveryBySource();
+    const localId = _getLocalModelRecoverySourceId();
+    const entry = bySource[localId];
+    if (entry && entry.name && !window.appCharacter.needsModelRecovery(entry.name)) {
+        delete bySource[localId];
+    }
+}
+
+function _syncWorkshopRecoverySummary() {
+    _pruneClearedLocalRecoverySource();
+    const bySource = _getWorkshopRecoveryBySource();
+    const current = String(window._workshopCurrentCatgirl || '').trim();
+    let chosenName = '';
+    let chosenRev = 0;
+    for (const sourceId of Object.keys(bySource)) {
+        const entry = bySource[sourceId];
+        if (!entry || !entry.name) continue;
+        const rev = Number.isSafeInteger(entry.revision) && entry.revision > 0 ? entry.revision : 0;
+        if (current && entry.name === current) {
+            if (chosenName !== current || rev >= chosenRev) {
+                chosenName = entry.name;
+                chosenRev = rev;
+            }
+        } else if ((!current || chosenName !== current) && (!chosenName || rev >= chosenRev)) {
+            chosenName = entry.name;
+            chosenRev = rev;
+        }
+    }
+    const prevTarget = window._workshopSwitchRecoveryTarget || '';
+    const prevRev = window._workshopSwitchRecoveryRevision || 0;
+    window._workshopSwitchRecoveryTarget = chosenName;
+    window._workshopSwitchRecoveryRevision = chosenRev;
+    return prevTarget !== chosenName || prevRev !== chosenRev;
+}
+
+function _isRetryTargetStillCurrent(targetName, retryRevision) {
+    const latestName = String(window._workshopCurrentCatgirl || '').trim();
+    const latestRev = Number.isSafeInteger(window._workshopCurrentCatgirlRevision)
+        ? window._workshopCurrentCatgirlRevision
+        : 0;
+    if (latestName && latestName !== targetName) return false;
+    if (retryRevision > 0 && latestRev > retryRevision) return false;
+    return true;
+}
+
+function _handleCharaSwitchChannelMessage(event) {
+    const msg = event && event.data;
+    if (!msg) return;
+    if (msg.action === 'catgirl_switch_recovery_retry_superseded') {
+        const msgRetryId = typeof msg.retry_id === 'string' ? msg.retry_id : '';
+        const pendingRetry = window._workshopPendingCrossWindowRetry;
+        if (pendingRetry && msgRetryId && pendingRetry.retryId === msgRetryId) {
+            _clearPendingCrossWindowRetry();
+        }
+        return;
+    }
+    if (msg.action !== 'catgirl_switch_recovery_state') return;
+    const catgirlName = String(msg.catgirl_name || '').trim();
+    const sourceId = String(msg.source_id || '__legacy__').trim() || '__legacy__';
+    const msgRev = Number.isSafeInteger(msg.switch_revision) && msg.switch_revision > 0 ? msg.switch_revision : 0;
+    const bySource = _getWorkshopRecoveryBySource();
+
+    if (msg.needs_recovery && catgirlName) {
+        const existing = bySource[sourceId];
+        const existingRev = Number.isSafeInteger(existing?.revision) && existing.revision > 0 ? existing.revision : 0;
+        if (existingRev > 0 && msgRev > 0 && msgRev < existingRev) {
+            return;
+        }
+        const changedEntry = !existing || existing.name !== catgirlName || existing.revision !== msgRev;
+        bySource[sourceId] = { name: catgirlName, revision: msgRev };
+        const summaryChanged = _syncWorkshopRecoverySummary();
+        if (changedEntry || summaryChanged) {
+            if (typeof renderCharaCardsView === 'function') renderCharaCardsView();
+            _refreshOpenCatgirlPanelActions();
+        }
+        const pendingRetry = window._workshopPendingCrossWindowRetry;
+        const msgReason = typeof msg.reason === 'string' ? msg.reason : '';
+        const msgRetryId = typeof msg.retry_id === 'string' ? msg.retry_id : '';
+        const isFailureOutcomeForPending = !!pendingRetry
+            && pendingRetry.name === catgirlName
+            && msgReason !== 'snapshot'
+            && (
+                (pendingRetry.retryId && msgRetryId === pendingRetry.retryId)
+                || (!msgRetryId && (msgReason === 'retry_failed' || msgReason === 'roll_forward' || msgReason === 'watchdog'))
+            );
+        if (isFailureOutcomeForPending) {
+            _clearPendingCrossWindowRetry();
+            showMessage(window.t ? window.t('character.switchFailed') : '切换失败', 'error');
+        }
+    } else if (!msg.needs_recovery) {
+        let deleted = false;
+        if (Object.prototype.hasOwnProperty.call(bySource, sourceId)) {
+            const entry = bySource[sourceId];
+            const entryRev = Number.isSafeInteger(entry?.revision) && entry.revision > 0 ? entry.revision : 0;
+            const sameCharacter = !catgirlName || !entry || entry.name === catgirlName;
+            const revisionCoversEntry = entryRev === 0 || msgRev === 0 || msgRev >= entryRev;
+            const otherCharacterCovered = sourceId !== '__legacy__'
+                && (entryRev === 0 || (msgRev > 0 && msgRev >= entryRev));
+            if (sameCharacter ? revisionCoversEntry : otherCharacterCovered) {
+                delete bySource[sourceId];
+                deleted = true;
+            }
+        }
+        const summaryChanged = _syncWorkshopRecoverySummary();
+        if (deleted || summaryChanged) {
+            if (typeof renderCharaCardsView === 'function') renderCharaCardsView();
+            _refreshOpenCatgirlPanelActions();
+        }
+        const pendingRetry = window._workshopPendingCrossWindowRetry;
+        const msgReason = typeof msg.reason === 'string' ? msg.reason : '';
+        const msgRetryId = typeof msg.retry_id === 'string' ? msg.retry_id : '';
+        const isMatchingRecoveryClear = !!pendingRetry
+            && (!catgirlName || pendingRetry.name === catgirlName)
+            && msgReason !== 'snapshot'
+            && (!msgRetryId || !pendingRetry.retryId || msgRetryId === pendingRetry.retryId)
+            && !isCatgirlSwitchRetryable(pendingRetry.name);
+        if (isMatchingRecoveryClear) {
+            _clearPendingCrossWindowRetry();
+            if (msgReason !== 'pagehide') {
+                showMessage(window.t ? window.t('character.switchSuccess') : '切换成功', 'success');
+            }
+        }
+    }
+}
+
+function _ensureCharaSwitchChannel() {
+    if (typeof BroadcastChannel === 'undefined') return null;
+    if (!_nekoPageChannelForCharaSwitch) {
+        try {
+            _nekoPageChannelForCharaSwitch = new BroadcastChannel('neko_page_channel');
+            if (typeof _nekoPageChannelForCharaSwitch.addEventListener === 'function') {
+                _nekoPageChannelForCharaSwitch.addEventListener('message', _handleCharaSwitchChannelMessage);
+            } else {
+                _nekoPageChannelForCharaSwitch.onmessage = _handleCharaSwitchChannelMessage;
+            }
+            _nekoPageChannelForCharaSwitch.postMessage({
+                action: 'request_catgirl_switch_recovery_state',
+                timestamp: Date.now()
+            });
+        } catch (e) {
+            console.warn('[CharaCardManager] 初始化 BroadcastChannel 失败:', e);
+            _nekoPageChannelForCharaSwitch = null;
+        }
+    }
+    return _nekoPageChannelForCharaSwitch;
+}
+
+function isCatgirlSwitchRetryable(name) {
+    const target = String(name || '').trim();
+    if (!target) return false;
+    if (typeof window.appCharacter?.needsModelRecovery === 'function'
+        && window.appCharacter.needsModelRecovery(target)) {
+        return true;
+    }
+    _pruneClearedLocalRecoverySource();
+    const bySource = window._workshopSwitchRecoveryBySource;
+    if (bySource && typeof bySource === 'object') {
+        for (const sourceId of Object.keys(bySource)) {
+            if (bySource[sourceId]?.name === target) return true;
+        }
+    }
+    if (typeof window.appCharacter?.needsModelRecovery === 'function'
+        && (!bySource || Object.keys(bySource).length === 0)) {
+        return false;
+    }
+    return (window._workshopSwitchRecoveryTarget || '') === target;
+}
+
+_ensureCharaSwitchChannel();
+
+// A card refresh can confirm a rename without going through this page's edit form.
+// Compare only the installed roles. Imported templates are not role identities.
+let _listedRoleNames = new Map();
+
+function _observeListedRoleNames(roles) {
+    if (window.document?.documentElement?.dataset?.nekoRoleRuntime !== '1') return;
+    const next = new Map();
+    for (const [name, role] of Object.entries(roles)) {
+        const uid = role?._reserved?.character_uid;
+        if (typeof uid === 'string' && uid) next.set(uid, next.has(uid) ? null : name);
+    }
+    for (const [uid, name] of next) {
+        const before = _listedRoleNames.get(uid);
+        if (before && name && before !== name) _broadcastCatgirlSwitched(name, before, 0, uid);
+    }
+    _listedRoleNames = next;
+}
+
+function _broadcastCommittedRename(result) {
+    const renamed = result?.success && result.renamed_role;
+    if (renamed?.character_uid) {
+        // The edit form refreshes the list immediately after this receipt.
+        if (_listedRoleNames.get(renamed.character_uid) === renamed.old_catgirl) {
+            _listedRoleNames.set(renamed.character_uid, renamed.new_catgirl);
+        }
+        _broadcastCatgirlSwitched(renamed.new_catgirl, renamed.old_catgirl,
+            renamed.switch_revision, renamed.character_uid);
+    }
+}
+
+function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0, renamedUid = '') {
     if (!newCatgirl || newCatgirl === oldCatgirl) return;
     if (typeof BroadcastChannel === 'undefined') return;
     try {
-        if (!_nekoPageChannelForCharaSwitch) {
-            _nekoPageChannelForCharaSwitch = new BroadcastChannel('neko_page_channel');
-        }
+        const channel = _ensureCharaSwitchChannel();
+        if (!channel) return;
         const message = {
-            action: 'catgirl_switched',
+            action: renamedUid ? 'catgirl_renamed' : 'catgirl_switched',
             new_catgirl: newCatgirl,
             old_catgirl: oldCatgirl,
+            timestamp: Date.now()
+        };
+        if (renamedUid) message.character_uid = renamedUid;
+        if (Number.isSafeInteger(switchRevision) && switchRevision > 0) {
+            message.switch_revision = switchRevision;
+        }
+        channel.postMessage(message);
+    } catch (e) {
+        console.warn('[CharaCardManager] catgirl_switched 广播失败:', e);
+    }
+}
+
+function _broadcastCatgirlRecoveryRetry(catgirlName, switchRevision = 0, retryId = '') {
+    if (!catgirlName) return;
+    if (typeof BroadcastChannel === 'undefined') return;
+    try {
+        const channel = _ensureCharaSwitchChannel();
+        if (!channel) return;
+        const message = {
+            action: 'catgirl_switch_recovery_retry',
+            catgirl_name: catgirlName,
+            new_catgirl: catgirlName,
+            old_catgirl: catgirlName,
             timestamp: Date.now()
         };
         if (Number.isSafeInteger(switchRevision) && switchRevision > 0) {
             message.switch_revision = switchRevision;
         }
-        _nekoPageChannelForCharaSwitch.postMessage(message);
+        if (retryId) {
+            message.retry_id = retryId;
+        }
+        channel.postMessage(message);
     } catch (e) {
-        console.warn('[CharaCardManager] catgirl_switched 广播失败:', e);
+        console.warn('[CharaCardManager] catgirl_switch_recovery_retry 广播失败:', e);
     }
 }
 
@@ -2580,9 +3621,79 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
         }
     }
 
-    if (oldCatgirl === targetName) {
+    const retrySameTarget = oldCatgirl === targetName && isCatgirlSwitchRetryable(targetName);
+    if (oldCatgirl === targetName && !retrySameTarget) {
         // A no-op preflight is still a read and may predate a newer switch POST.
         return applyWorkshopCurrentCatgirlSnapshot(targetName, oldRevision);
+    }
+
+    if (retrySameTarget) {
+        const retryRevision = Number.isSafeInteger(oldRevision) && oldRevision > 0
+            ? oldRevision
+            : (Number.isSafeInteger(window._workshopCurrentCatgirlRevision) && window._workshopCurrentCatgirlRevision > 0
+                ? window._workshopCurrentCatgirlRevision
+                : 0);
+        // Advance a stale local cache (e.g. A/11) when preflight confirmed a newer
+        // authoritative target (e.g. B/12), while still rejecting older targets against C/13.
+        if (retryRevision > 0) {
+            if (!applyWorkshopCurrentCatgirlSnapshot(targetName, retryRevision)) {
+                return false;
+            }
+        } else if (!_isRetryTargetStillCurrent(targetName, 0)) {
+            return false;
+        }
+        if (typeof window.handleCatgirlSwitch === 'function') {
+            let localSwitchOk = true;
+            try {
+                const ok = await window.handleCatgirlSwitch(targetName, oldCatgirl, {
+                    switchRevision: retryRevision,
+                    recoveryRetry: true
+                });
+                if (ok === false) localSwitchOk = false;
+            } catch (e) {
+                localSwitchOk = false;
+                console.warn('[CharaCardManager] 同页重试角色切换失败:', e);
+            }
+            if (!_isRetryTargetStillCurrent(targetName, retryRevision)) {
+                return false;
+            }
+            const bySource = _getWorkshopRecoveryBySource();
+            const localSourceId = _getLocalModelRecoverySourceId();
+            if (localSwitchOk) {
+                delete bySource[localSourceId];
+                _syncWorkshopRecoverySummary();
+            } else {
+                bySource[localSourceId] = { name: targetName, revision: retryRevision };
+                _syncWorkshopRecoverySummary();
+            }
+            renderCharaCardsView();
+            _refreshOpenCatgirlPanelActions();
+            _broadcastCatgirlRecoveryRetry(targetName, retryRevision);
+            return localSwitchOk;
+        }
+        _clearPendingCrossWindowRetry();
+        const retryId = `retry_${Date.now()}_${++_workshopCrossWindowRetrySeq}`;
+        const retryTimeoutMs = Number.isFinite(window._workshopCrossWindowRetryTimeoutMs)
+            && window._workshopCrossWindowRetryTimeoutMs > 0
+            ? window._workshopCrossWindowRetryTimeoutMs
+            : _WORKSHOP_CROSS_WINDOW_RETRY_TIMEOUT_MS;
+        const timeoutId = setTimeout(() => {
+            if (window._workshopPendingCrossWindowRetry?.retryId !== retryId) return;
+            _clearPendingCrossWindowRetry();
+            showMessage(window.t ? window.t('character.switchFailed') : '切换失败', 'error');
+        }, retryTimeoutMs);
+        window._workshopPendingCrossWindowRetry = {
+            name: targetName,
+            revision: retryRevision,
+            retryId,
+            timeoutId
+        };
+        _broadcastCatgirlRecoveryRetry(targetName, retryRevision, retryId);
+        showMessage(
+            window.t ? window.t('app.switchingCatgirl', { name: targetName }) : `正在切换到 ${targetName}...`,
+            'info'
+        );
+        return 'requested';
     }
 
     const response = await fetch('/api/characters/current_catgirl', {
@@ -2598,6 +3709,10 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
         return false;
     }
 
+    if (result.runtime_refresh_failed) {
+        console.warn('[CharaCardManager] 后端运行时刷新未完全成功，继续同步前端切换:', targetName);
+    }
+
     const switchRevision = Number.isSafeInteger(result.switch_revision) && result.switch_revision > 0
         ? result.switch_revision
         : 0;
@@ -2605,16 +3720,38 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
     renderCharaCardsView();
     _refreshOpenCatgirlPanelActions();
 
+    let localSwitchOk = true;
     if (typeof window.handleCatgirlSwitch === 'function') {
         const currentName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-        if (currentName !== targetName) {
-            await Promise.resolve(window.handleCatgirlSwitch(targetName, oldCatgirl, { switchRevision })).catch(e => {
+        const needsLocalRecovery = typeof window.appCharacter?.needsCurrentCharacterRecovery === 'function'
+            && window.appCharacter.needsCurrentCharacterRecovery(targetName, { switchRevision });
+        if (currentName !== targetName || needsLocalRecovery) {
+            try {
+                const ok = await window.handleCatgirlSwitch(targetName, oldCatgirl, { switchRevision });
+                if (ok === false) localSwitchOk = false;
+            } catch (e) {
+                localSwitchOk = false;
                 console.warn('[CharaCardManager] 同页角色切换失败:', e);
-            });
+            }
+            const bySource = _getWorkshopRecoveryBySource();
+            const localSourceId = _getLocalModelRecoverySourceId();
+            if (!localSwitchOk && typeof window.appCharacter?.needsModelRecovery === 'function'
+                && window.appCharacter.needsModelRecovery(targetName)) {
+                bySource[localSourceId] = { name: targetName, revision: switchRevision };
+                _syncWorkshopRecoverySummary();
+                renderCharaCardsView();
+                _refreshOpenCatgirlPanelActions();
+            } else if (localSwitchOk) {
+                delete bySource[localSourceId];
+                if (_syncWorkshopRecoverySummary()) {
+                    renderCharaCardsView();
+                    _refreshOpenCatgirlPanelActions();
+                }
+            }
         }
     }
     _broadcastCatgirlSwitched(targetName, oldCatgirl, switchRevision);
-    return true;
+    return localSwitchOk;
 }
 
 // 角色卡详情面板（modal）目前只读取 _workshopCurrentCatgirl 的初始值来决定按钮态，
@@ -2631,14 +3768,21 @@ function _refreshOpenCatgirlPanelActions() {
     const isCurrent = (window._workshopCurrentCatgirl || '') === panelName;
     const switchBtn = wrapper.querySelector('.card-panel-actions .switch-btn');
     if (switchBtn) {
-        switchBtn.disabled = isCurrent;
+        switchBtn.disabled = isCurrent && !isCatgirlSwitchRetryable(panelName);
     }
     const deleteBtn = wrapper.querySelector('.card-panel-actions .delete-btn');
     if (deleteBtn) {
         deleteBtn.classList.toggle('disabled', isCurrent);
-        deleteBtn.title = isCurrent
+        const deleteKey = isCurrent
+            ? 'character.cannotDeleteCurrentCard'
+            : 'character.deleteCard';
+        const deleteLabel = isCurrent
             ? (window.t ? window.t('character.cannotDeleteCurrentCard') : '当前正在使用的角色卡无法删除，请先切换到其他角色卡')
             : (window.t ? window.t('character.deleteCard') : '删除角色卡');
+        deleteBtn.dataset.i18nTitle = deleteKey;
+        deleteBtn.dataset.i18nAria = deleteKey;
+        deleteBtn.title = deleteLabel;
+        deleteBtn.setAttribute('aria-label', deleteLabel);
     }
 }
 
@@ -2653,7 +3797,7 @@ async function workshopSwitchCatgirl(name) {
 
     try {
         const switched = await applyCurrentCatgirlSelection(name, { oldCatgirl, oldRevision: guard.switchRevision });
-        if (switched) {
+        if (switched === true) {
             showMessage(window.t ? window.t('character.switchSuccess') : '切换成功', 'success');
         }
     } catch (error) {
@@ -2662,9 +3806,44 @@ async function workshopSwitchCatgirl(name) {
     }
 }
 
+function catgirlDeleteIdentity(reserved) {
+    const uid = reserved?.character_uid;
+    if (typeof uid === 'string' && /^[0-9a-f]{32}$/.test(uid)) return { expected_character_uid: uid };
+    const id = reserved?.character_id;
+    const revision = reserved?.delete_revision;
+    if (typeof id === 'string' && /^character_[0-9a-f]{32}$/.test(id)
+            && typeof revision === 'string' && /^[0-9a-f]{64}$/.test(revision)) {
+        return { expected_character_id: id, expected_character_revision: revision };
+    }
+    return null;
+}
+
+function requestCatgirlDeletion(name, expected, purpose) {
+    if (!name || !expected || !purpose) throw new Error('Missing character identity or intent');
+    // 旧后端会忽略额外的身份字段。使用独立入口，回退版本时也不能变成按名删除。
+    return fetch('/api/characters/catgirl/delete-checked', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, purpose, ...expected })
+    });
+}
+
+function catgirlDeleteTargetChangedMessage() {
+    return window.t ? window.t('cloudsave.error.localCharacterChanged') : '本地角色已变更，请刷新列表后重试。';
+}
+
 // 删除猫娘
 // 返回值约定：成功删除返回 true；任何早退/失败/用户取消都返回 false——给调用方据此决定是否关面板
-async function workshopDeleteCatgirl(name, options = {}) {
+function workshopDeleteCatgirl(card, options) {
+    // 只读用户点击的存档，跨窗口改名或同名重建时不能从最新名单按名补身份。
+    return confirmCatgirlDeletion(card?.originalName, catgirlDeleteIdentity(card?.rawData?._reserved), options);
+}
+
+async function confirmCatgirlDeletion(name, expected, options = {}) {
+    if (!name || !expected) {
+        await showAlertDialog(catgirlDeleteTargetChangedMessage(), { type: 'warning' });
+        return false;
+    }
     const shouldReload = options && options.skipReload ? false : true;
     // 先做语音态预检并拿到权威当前角色名，避免别窗口切换后本地缓存失效
     const guard = await ensureCanModifyCardsOutsideVoiceMode();
@@ -2720,22 +3899,14 @@ async function workshopDeleteCatgirl(name, options = {}) {
     if (!confirmed) return false;
 
     try {
-        const useBodyDelete = isUnsafeCharacterPathSegment(name);
-        const resp = await fetch(
-            useBodyDelete ? '/api/characters/catgirl/delete' : '/api/characters/catgirl/' + encodeURIComponent(name),
-            useBodyDelete
-                ? {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name })
-                }
-                : { method: 'DELETE' }
-        );
+        const resp = await requestCatgirlDeletion(name, expected, 'confirmed');
         if (!resp.ok) {
             let serverMsg = '';
             try {
                 const data = await resp.json();
-                serverMsg = data?.error || data?.message || '';
+                serverMsg = data?.error_code === 'character_delete_target_changed'
+                    ? catgirlDeleteTargetChangedMessage()
+                    : data?.error || data?.message || '';
             } catch (_) { /* 响应不是 JSON 就退回到默认文案 */ }
             const msg = serverMsg || (window.t ? window.t('character.deleteError') : '删除猫娘时发生错误');
             showMessage(msg, 'error', 6000);

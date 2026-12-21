@@ -3,6 +3,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 from .test_avatar_ui_buttons_split import playground_lifecycle_page
 from .test_cat_playground_basic_interactions import _cat_point, _enter, _settle, basic_interaction_page
 
@@ -17,7 +19,7 @@ def yarn_action_page(basic_interaction_page: Page):
         shell.id = 'react-chat-window-shell'; shell.className = 'is-minimized';
         Object.assign(shell.style, {position:'fixed',left:'400px',top:'200px',width:'58px',height:'58px'});
         const icon = document.createElement('img'); icon.className = 'react-chat-minimized-icon';
-        icon.src = '/static/assets/neko-idle/chat-minimized-yarn-ball-compact-press-1x.png';
+        icon.src = '/static/assets/neko-idle/chat-minimized-yarn-ball-body.png';
         Object.assign(icon.style, {display:'block',width:'58px',height:'58px'});
         shell.appendChild(icon); overlay.appendChild(shell); document.body.appendChild(overlay);
         window.playPhases = []; window.playResults = []; window.playVisibility = [];
@@ -59,6 +61,32 @@ def _assert_ball_returned(page: Page):
     assert page.evaluate("getComputedStyle(playYarn.element).visibility !== 'hidden'")
     assert page.evaluate("session.active && !session.released && session.bodies.get('cat') === catBody")
     assert page.evaluate("playVisibility.length === 0")
+
+
+def test_dragging_playing_cat_charges_only_the_actual_interruption(yarn_action_page: Page):
+    page = yarn_action_page
+    add_migrated_domain_bundle(page, "app-cat-mind")
+    page.evaluate("""() => {
+        window.dispatchEvent(new CustomEvent('neko:cat-local-active-change', {
+            detail: {active: true, source: 'manual-goodbye', timestamp: Date.now()}
+        }));
+    }""")
+    assert page.evaluate("startYarnPlay()")
+    _wait_started(page)
+    x, y = _cat_point(page)
+    page.mouse.move(x, y)
+    before = page.evaluate("nekoCatMind.getState()")
+    page.mouse.down()
+    assert page.evaluate("nekoCatMind.getState().fields") == before["fields"]
+    assert page.evaluate("nekoCatMind.getState().emotions.angry") == 0
+    page.mouse.move(x + 35, y - 40)
+    page.mouse.up()
+    assert page.evaluate("manualFacts.some(f => f.reason === 'return-ball-drag-active' && f.interruptedYarn)")
+    assert page.evaluate("nekoCatMind.getState().emotions") == {
+        "happy": max(0, before["emotions"]["happy"] - 8), "angry": 16, "sad": 0,
+    }
+    assert page.evaluate("playResults.length === 1 && playResults[0].result !== 'done'")
+    _assert_ball_returned(page)
 
 
 def test_play_uses_the_loaded_full_cycle_then_restores_the_same_ball(yarn_action_page: Page):

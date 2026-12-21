@@ -275,6 +275,10 @@ def build_host_tools(
                 artifacts = [str(item).strip() for item in raw_artifacts if isinstance(item, str) and item.strip()]
                 if artifacts:
                     payload["artifacts"] = artifacts
+            if args.get("create_pr") is True:
+                if not ctx.top_level or status != "ready":
+                    raise ToolError("create_pr is only available in a top-level ready report")
+                payload["create_pr"] = True
             told = dict(payload)
             if args.get("duty"):
                 # What the session says it takes from now on: for the host,
@@ -294,6 +298,7 @@ def build_host_tools(
             from config.prompts.prompts_nekopower_tools import (
                 REPORT_ARTIFACTS_PARAMETER,
                 REPORT_DUTY_PARAMETER,
+                REPORT_PR_PARAMETER,
             )
 
             parameters = dict(schema["parameters"])
@@ -301,6 +306,7 @@ def build_host_tools(
                 **parameters["properties"],
                 "artifacts": REPORT_ARTIFACTS_PARAMETER,
                 "duty": REPORT_DUTY_PARAMETER,
+                "create_pr": REPORT_PR_PARAMETER,
             }
             schema = {**schema, "parameters": parameters}
         tools.append(define_tool(schema, report))

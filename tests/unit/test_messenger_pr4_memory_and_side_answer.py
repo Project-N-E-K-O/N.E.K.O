@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -257,6 +258,43 @@ def test_owner_dm_extract_route_verifies_live_owner_fail_closed(monkeypatch):
     assert r_err.status_code == 503
 
 
+def test_owner_dm_extract_route_defers_while_inbox_is_pending(tmp_path, monkeypatch):
+    from app.memory_server import extraction_handoff, routes, runtime
+    from memory import trust_store
+
+    app = FastAPI()
+    app.post("/internal/memory/{lanlan_name}/owner_dm_extract")(routes.api_owner_dm_extract)
+    monkeypatch.setattr(
+        trust_store,
+        "trust_snapshot",
+        lambda: SimpleNamespace(loaded=True, profile=lambda acc: {"is_owner": acc == "qq:owner1"}),
+    )
+    monkeypatch.setattr(routes, "_resolve_foreground_memory_language", AsyncMock(return_value="zh"))
+    monkeypatch.setattr(runtime, "_config_manager", SimpleNamespace(memory_dir=tmp_path))
+    store = SimpleNamespace(extract_facts=AsyncMock())
+    monkeypatch.setattr(runtime, "fact_store", store)
+    inbox = tmp_path / "cat1.incoming.json"
+    inbox.write_text("{}", encoding="utf-8")
+    incoming_path = Mock(return_value=inbox)
+    grant = SimpleNamespace(
+        binding={"character_uid": "cat1"}, domain="private", adapter=SimpleNamespace(incoming_path=incoming_path),
+    )
+    monkeypatch.setattr(extraction_handoff, "current_grant", lambda _name: nullcontext(grant))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/internal/memory/小满/owner_dm_extract",
+            json={
+                "platform": "qq", "sender_id": "owner1", "messages": ["I like green tea."],
+                "message_provenance": [{"source_id": "dm-1"}],
+            },
+        )
+    incoming_path.assert_called_once_with("cat1")
+    store.extract_facts.assert_not_awaited()
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"ok": False, "reason": "extraction_failed"}}
+
+
 def test_side_answer_caps_60k_new_dialog_and_strips_privacy():
     # Build a realistic 60,000+ token /new_dialog payload with persona, opening memo, and huge history.
     persona_header = (
@@ -305,7 +343,7 @@ def test_collect_unflushed_live_tail_dedupes_and_respects_privacy():
         mgr,
         existing_context="Alice | already flushed message in new_dialog",
         master_name="Alice",
-        lanlan_name="小满",
+        character_name="小满",
         privacy_mode=True,
     )
     assert "already flushed message" not in tail
@@ -373,7 +411,7 @@ async def test_run_main_side_answer_silent_zero_side_effects(monkeypatch):
     )
 
     res = await run_main_side_answer(
-        lanlan_name="小满",
+        character_name="小满",
         question="When is the airport pickup?",
         caller_label="owner_dm:qq:u1",
         session_manager={"小满": mgr},
@@ -415,7 +453,7 @@ def test_for_owner_block_placed_between_rendered_and_trigger_and_survives_privac
         output_format_section="fmt",
     )
     payload = build_messenger_turn_payload(
-        lanlan_name="小满",
+        character_name="小满",
         master_name="Alice",
         proactive_lang="en",
         full_locale="en",
@@ -570,7 +608,7 @@ async def test_side_answer_privacy_fail_closed_and_recall_stripping(monkeypatch)
         ),
     )
     res = await run_main_side_answer(
-        lanlan_name="小满",
+        character_name="小满",
         question="What is on the calendar?",
         session_manager=MappingView({"小满": mgr}),
         config_manager=cm,

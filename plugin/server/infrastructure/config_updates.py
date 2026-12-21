@@ -7,14 +7,24 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from plugin.logging_config import get_logger
+from plugin.server.application.config.validation import validate_config_updates
+from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.config_locking import file_lock, get_plugin_update_lock, plugin_config_file_lock
-from plugin.server.infrastructure.config_merge import deep_merge, strip_reserved_sections
-from plugin.server.infrastructure.config_paths import ensure_plugin_runtime_config
-from plugin.server.infrastructure.config_protected import validate_protected_fields_unchanged
+from plugin.server.infrastructure.config_merge import deep_merge
+from plugin.server.infrastructure.config_paths import (
+    ensure_plugin_runtime_config,
+    get_plugin_manifest_path,
+)
+from plugin.server.infrastructure.config_protected import (
+    MANIFEST_ONLY_TOP_LEVEL_SECTIONS,
+    strip_manifest_only_sections,
+    validate_protected_fields_unchanged,
+)
 from plugin.server.infrastructure.config_queries import load_plugin_config
 from plugin.server.infrastructure.config_storage import ConfigCommitGuard, atomic_write_bytes, atomic_write_text
 from plugin.server.infrastructure.config_toml import (
     dump_toml_bytes,
+    load_toml_from_file,
     load_toml_from_stream,
     parse_toml_text,
 )
@@ -34,39 +44,56 @@ def _ensure_string_key_mapping(value: object, *, field: str) -> dict[str, object
         normalized[key_obj] = item
     return normalized
 
-def _fill_plugin_protected_fields(
+
+def _validate_toml_config_updates(
     *,
-    current_config: Mapping[str, object],
-    incoming_config: dict[str, object],
-) -> dict[str, object]:
-    result: dict[str, object] = dict(incoming_config)
-    plugin_section_obj = result.get("plugin")
-    if isinstance(plugin_section_obj, Mapping):
-        plugin_section: dict[str, object] = {}
-        for key_obj, value in plugin_section_obj.items():
-            if isinstance(key_obj, str):
-                plugin_section[key_obj] = value
-    else:
-        plugin_section = {}
+    manifest_config: Mapping[str, object],
+    parsed_new: Mapping[str, object],
+) -> None:
+    """Validate raw TOML payload with both manifest protected-field checks and schema rules."""
+    validate_protected_fields_unchanged(
+        manifest_config=manifest_config,
+        new_config=parsed_new,
+    )
+    # Build a validation copy where unchanged manifest plugin.id / plugin.entry
+    # (already verified equal to manifest above) are removed before running
+    # validate_config_updates, which forbids modifying protected paths while
+    # still validating plugin.name/version/author/sdk/dependency and root types.
+    validation_payload: dict[str, object] = dict(parsed_new)
+    manifest_plugin = manifest_config.get("plugin")
+    incoming_plugin = parsed_new.get("plugin")
+    if isinstance(manifest_plugin, Mapping) and isinstance(incoming_plugin, Mapping):
+        filtered_plugin = dict(incoming_plugin)
+        for protected_key in ("id", "entry"):
+            if (
+                protected_key in filtered_plugin
+                and manifest_plugin.get(protected_key) is not None
+                and filtered_plugin.get(protected_key) == manifest_plugin.get(protected_key)
+            ):
+                filtered_plugin.pop(protected_key, None)
+        validation_payload["plugin"] = filtered_plugin
+    try:
+        validate_config_updates(updates=validation_payload)
+    except ServerDomainError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
-    current_plugin_obj = current_config.get("plugin")
-    current_plugin: Mapping[str, object]
-    if isinstance(current_plugin_obj, Mapping):
-        current_plugin = current_plugin_obj
-    else:
-        current_plugin = {}
 
-    if plugin_section.get("id") is None:
-        existing_id = current_plugin.get("id")
-        if existing_id is not None:
-            plugin_section["id"] = existing_id
-    if plugin_section.get("entry") is None:
-        existing_entry = current_plugin.get("entry")
-        if existing_entry is not None:
-            plugin_section["entry"] = existing_entry
-
-    result["plugin"] = plugin_section
-    return result
+def _load_manifest_config_for_update(*, operation: str, plugin_id: str) -> dict[str, object]:
+    try:
+        manifest_path = get_plugin_manifest_path(plugin_id)
+        return load_toml_from_file(manifest_path)
+    except HTTPException as exc:
+        _log_config_path_resolution_failure(operation=operation, plugin_id=plugin_id, exc=exc)
+        raise
+    except _CONFIG_UPDATE_RUNTIME_ERRORS as exc:
+        _log_config_path_resolution_failure(operation=operation, plugin_id=plugin_id, exc=exc)
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Failed to load manifest config for {plugin_id} "
+                f"while {operation}: {type(exc).__name__}: {exc}"
+            ),
+        ) from exc
 
 
 def _probe_path_value(probe: object) -> object:
@@ -170,6 +197,7 @@ def replace_plugin_config(
 ) -> dict[str, object]:
     normalized_new_config = _ensure_string_key_mapping(new_config, field="config")
     operation = "replace"
+    manifest_config = _load_manifest_config_for_update(operation=operation, plugin_id=plugin_id)
     config_path = _resolve_config_path_for_update(operation=operation, plugin_id=plugin_id)
     lock = get_plugin_update_lock(plugin_id)
     with lock:
@@ -180,20 +208,15 @@ def replace_plugin_config(
                 with config_path.open("r+b") as file_obj:
                     stage = "lock"
                     with file_lock(file_obj):
-                        stage = "read"
-                        current_config = load_toml_from_stream(file_obj, context=f"{plugin_id}.plugin.toml")
                         stage = "validate"
                         validate_protected_fields_unchanged(
-                            current_config=current_config,
+                            manifest_config=manifest_config,
                             new_config=normalized_new_config,
                         )
-                        stage = "fill_protected_fields"
-                        completed_config = _fill_plugin_protected_fields(
-                            current_config=current_config,
-                            incoming_config=normalized_new_config,
-                        )
+                        stage = "purify"
+                        purified_config = strip_manifest_only_sections(normalized_new_config)
                         stage = "serialize"
-                        payload = dump_toml_bytes(completed_config)
+                        payload = dump_toml_bytes(purified_config)
                 stage = "atomic_write"
                 atomic_write_bytes(
                     target=config_path,
@@ -269,11 +292,9 @@ def update_plugin_config(
     *,
     commit_guard: ConfigCommitGuard | None = None,
 ) -> dict[str, object]:
-    # Reserved tables are never part of the effective config; do not persist them.
-    normalized_updates = strip_reserved_sections(
-        _ensure_string_key_mapping(updates, field="updates")
-    )
+    normalized_updates = _ensure_string_key_mapping(updates, field="updates")
     operation = "update"
+    manifest_config = _load_manifest_config_for_update(operation=operation, plugin_id=plugin_id)
     config_path = _resolve_config_path_for_update(operation=operation, plugin_id=plugin_id)
     lock = get_plugin_update_lock(plugin_id)
     with lock:
@@ -286,12 +307,16 @@ def update_plugin_config(
                     with file_lock(file_obj):
                         stage = "read"
                         current_config = load_toml_from_stream(file_obj, context=f"{plugin_id}.plugin.toml")
-                        stage = "merge"
-                        merged = deep_merge(current_config, normalized_updates)
                         stage = "validate"
                         validate_protected_fields_unchanged(
-                            current_config=current_config,
-                            new_config=merged,
+                            manifest_config=manifest_config,
+                            new_config=normalized_updates,
+                        )
+                        stage = "merge"
+                        purified_current = strip_manifest_only_sections(current_config)
+                        purified_updates = strip_manifest_only_sections(normalized_updates)
+                        merged = strip_manifest_only_sections(
+                            deep_merge(purified_current, purified_updates)
                         )
                         stage = "serialize"
                         payload = dump_toml_bytes(merged)
@@ -370,6 +395,7 @@ def update_plugin_config_toml(plugin_id: str, toml_text: str) -> dict[str, objec
 
     parsed_new = parse_toml_text(toml_text, context=f"{plugin_id}.plugin.toml")
     operation = "toml_update"
+    manifest_config = _load_manifest_config_for_update(operation=operation, plugin_id=plugin_id)
     config_path = _resolve_config_path_for_update(operation=operation, plugin_id=plugin_id)
     lock = get_plugin_update_lock(plugin_id)
     with lock:
@@ -380,19 +406,33 @@ def update_plugin_config_toml(plugin_id: str, toml_text: str) -> dict[str, objec
                 with config_path.open("r+b") as file_obj:
                     stage = "lock"
                     with file_lock(file_obj):
-                        stage = "read"
-                        current_config = load_toml_from_stream(file_obj, context=f"{plugin_id}.plugin.toml")
                         stage = "validate"
-                        validate_protected_fields_unchanged(
-                            current_config=current_config,
-                            new_config=parsed_new,
+                        _validate_toml_config_updates(
+                            manifest_config=manifest_config,
+                            parsed_new=parsed_new,
+                        )
+                        stage = "purify"
+                        has_manifest_only = any(
+                            section in parsed_new for section in MANIFEST_ONLY_TOP_LEVEL_SECTIONS
+                        )
+                        purified_payload = (
+                            dump_toml_bytes(strip_manifest_only_sections(parsed_new))
+                            if has_manifest_only
+                            else None
                         )
                 stage = "atomic_write"
-                atomic_write_text(
-                    target=config_path,
-                    text=toml_text,
-                    prefix=".plugin_config_",
-                )
+                if purified_payload is not None:
+                    atomic_write_bytes(
+                        target=config_path,
+                        payload=purified_payload,
+                        prefix=".plugin_config_",
+                    )
+                else:
+                    atomic_write_text(
+                        target=config_path,
+                        text=toml_text,
+                        prefix=".plugin_config_",
+                    )
             _log_config_update_success(operation=operation, plugin_id=plugin_id, config_path=config_path)
         except HTTPException as exc:
             _log_config_update_failure(

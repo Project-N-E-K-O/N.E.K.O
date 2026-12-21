@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 import config
@@ -93,7 +93,7 @@ class _FakeStreamingLLM:
     async def aclose(self) -> None:
         return None
 
-    async def astream(self, messages: list[object]):
+    async def astream(self, messages: list[object], *, before_cache_retry=None):
         self._seen_messages.append(list(messages))
         for chunk in self._chunks:
             yield SimpleNamespace(content=chunk)
@@ -782,6 +782,152 @@ async def test_nekopower_on_with_screenshot_and_privacy_off_sends_bounded_image(
     assert "VS Code" not in payload["system_context"]
 
 
+# The screen section tells the model where the screenshot is. These tests find
+# the hint and the image in the messages the model actually receives and check
+# that the word the hint uses matches the side the image is on.
+_SCREENSHOT_HINT_LANGUAGES = (
+    ("zh-CN", "zh"),
+    ("zh-TW", "zh-TW"),
+    ("en", "en"),
+    ("ja", "ja"),
+    ("ko", "ko"),
+    ("ru", "ru"),
+    ("es", "es"),
+    ("pt", "pt"),
+)
+_SCREENSHOT_HINT_BELOW = {
+    "zh": "下方", "zh-TW": "下面", "en": "below", "ja": "下に",
+    "ko": "아래에", "ru": "Ниже", "es": "abajo", "pt": "abaixo",
+}
+_SCREENSHOT_HINT_ABOVE = {
+    "zh": "上方", "zh-TW": "上面", "en": "above", "ja": "上に",
+    "ko": "위에", "ru": "Выше", "es": "arriba", "pt": "acima",
+}
+
+
+def _message_parts_in_order(messages: list[object]) -> list[tuple[str, str]]:
+    """Flatten chat messages (LangChain objects or wire dicts) into ordered text/image parts."""
+    parts: list[tuple[str, str]] = []
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else message.content
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        for block in blocks:
+            if block.get("type") == "image_url":
+                parts.append(("image", ""))
+            elif block.get("type") == "text":
+                parts.append(("text", block["text"]))
+    return parts
+
+
+def _assert_screenshot_hint_matches_image_side(
+    messages: list[object], prompt_key: str
+) -> None:
+    from config.prompts.prompts_proactive import SCREEN_IMG_HINT
+
+    hint = SCREEN_IMG_HINT[prompt_key].format(master="Master")
+    parts = _message_parts_in_order(messages)
+    hint_at = [i for i, (kind, text) in enumerate(parts) if kind == "text" and hint in text]
+    image_at = [i for i, (kind, _text) in enumerate(parts) if kind == "image"]
+    assert len(hint_at) == 1, f"{prompt_key}: screenshot hint not found once in {parts!r}"
+    assert len(image_at) == 1, f"{prompt_key}: expected one image part, got {image_at}"
+    if image_at[0] > hint_at[0]:
+        said, wrong = _SCREENSHOT_HINT_BELOW[prompt_key], _SCREENSHOT_HINT_ABOVE[prompt_key]
+    else:
+        said, wrong = _SCREENSHOT_HINT_ABOVE[prompt_key], _SCREENSHOT_HINT_BELOW[prompt_key]
+    assert said in hint and wrong not in hint, (
+        f"{prompt_key}: image is part {image_at[0]}, hint is part {hint_at[0]}, "
+        f"so the hint should say {said!r}: {hint!r}"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("user_language", "prompt_key"), _SCREENSHOT_HINT_LANGUAGES)
+async def test_phase2_screenshot_hint_points_to_where_the_image_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    user_language: str,
+    prompt_key: str,
+) -> None:
+    jpeg_b64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc="
+    harness = _build_service_harness(
+        monkeypatch,
+        tmp_path,
+        agent_enabled=False,
+        privacy_mode=False,
+        vision_enabled=True,
+        conversation_model_supports_vision=True,
+        sources_override=(
+            ["vision"],
+            {"vision": {"window_title": "PhotoApp", "screenshot_b64": jpeg_b64}},
+            False,
+        ),
+        fresh_screenshot_b64=jpeg_b64,
+    )
+    harness.mgr.user_language = user_language
+
+    result = await _invoke_proactive(harness, enabled_modes=["vision"])
+
+    assert result.body["action"] == "chat"
+    assert len(harness.seen_legacy_messages) == 1
+    _assert_screenshot_hint_matches_image_side(harness.seen_legacy_messages[0], prompt_key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("user_language", "prompt_key"), _SCREENSHOT_HINT_LANGUAGES)
+async def test_messenger_screenshot_hint_points_to_where_the_runtime_puts_the_image(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    user_language: str,
+    prompt_key: str,
+) -> None:
+    from nekopower.runtime.protocol import ModelConfig
+    from tests.unit.nekopower.fakes import ScriptedLLM, finish, make_spec, open_session, say
+
+    jpeg_b64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc="
+    harness = _build_service_harness(
+        monkeypatch,
+        tmp_path,
+        agent_enabled=True,
+        privacy_mode=False,
+        vision_enabled=True,
+        sources_override=(
+            ["vision"],
+            {"vision": {"window_title": "VS Code", "screenshot_b64": jpeg_b64}},
+            False,
+        ),
+        fresh_screenshot_b64=jpeg_b64,
+    )
+    harness.mgr.user_language = user_language
+
+    result = await _invoke_proactive(harness, enabled_modes=["vision"])
+
+    assert result.body["action"] == "chat"
+    messenger_posts = [
+        c for c in harness.post_calls if "/nekopower/dialogue/proactive_turn" in str(c["url"])
+    ]
+    assert len(messenger_posts) == 1
+    payload = messenger_posts[0]["json"]
+    assert payload["images"] == [{"data": jpeg_b64, "mime_type": "image/jpeg"}]
+
+    # Hand the same text and image to a real Messenger session and read what reaches the model.
+    llm = ScriptedLLM([[say("ok"), finish()]])
+    messenger_dir = tmp_path / "messenger"
+    messenger_dir.mkdir()
+    spec = make_spec(
+        messenger_dir,
+        prompt_profile="dialogue",
+        model=ModelConfig(model="vision-model", api_key="k", supports_images=True),
+    )
+    session, events = await open_session(spec, llm)
+    try:
+        session.prompt(payload["prompt_text"], images=payload["images"])
+        ended = await events.wait_ended()
+        assert ended["reason"] == "completed"
+    finally:
+        await session.close()
+    _assert_screenshot_hint_matches_image_side(llm.requests[0], prompt_key)
+
+
 @pytest.mark.asyncio
 async def test_privacy_mode_on_at_entry_strips_screen_context_and_images(
     monkeypatch: pytest.MonkeyPatch,
@@ -1212,6 +1358,40 @@ async def test_user_preemption_during_messenger_await_aborts_without_fallback_or
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["success", "timeout", "cancel"])
+async def test_messenger_starts_in_calling_task_and_preserves_deadlines(monkeypatch, mode):
+    started = asyncio.Event()
+    callers = []
+
+    async def post(_url, **kwargs):
+        callers.append(asyncio.current_task())
+        started.set()
+        if mode == "success":
+            return _FakeResponse(json_data={"ok": True, "text": "hello"})
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(messenger, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    if mode == "timeout":
+        # Expire at the next suspension without a wall-clock delay.
+        monkeypatch.setattr(messenger, "PROACTIVE_MESSENGER_TIMEOUT_SECONDS", 0)
+
+    turn = asyncio.create_task(messenger.request_messenger_proactive_turn({}, character_name="Yui"))
+    if mode == "cancel":
+        async with asyncio.timeout(2):
+            await started.wait()
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    else:
+        result = await turn
+        if mode == "timeout":
+            assert result.fallback and result.reason == "timeout"
+        else:
+            assert result.succeeded and result.text == "hello"
+    assert callers == [turn]
+
+
+@pytest.mark.asyncio
 async def test_cancelled_error_during_messenger_await_propagates_and_cleans_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1324,7 +1504,7 @@ async def test_preemption_before_messenger_request_skips_http_and_fallback(
             conversation_api_key="sk-chat",
             conversation_provider_type="openai_compatible",
         ),
-        lanlan_name="Yui",
+        character_name="Yui",
         proactive_lang="en",
         master_name="Master",
         system_prompt="sys",
@@ -1620,7 +1800,7 @@ async def test_vision_consent_revoked_during_privacy_recheck_passes_without_call
             conversation_model="conv-model",
             vision_model="vis-model",
         ),
-        lanlan_name="Yui",
+        character_name="Yui",
         proactive_lang="en",
         master_name="Master",
         system_prompt="You are Yui.",
@@ -1658,7 +1838,7 @@ async def test_finalize_messenger_output_catches_pass_after_intent_label_strip()
     res_pass = await generation._finalize_messenger_phase2_output(
         mgr=mgr,
         proactive_sid="sid-pass-strip",
-        lanlan_name="Yui",
+        character_name="Yui",
         raw_text="用户当前操作: PASS",
     )
     assert res_pass.result is not None
@@ -1668,7 +1848,7 @@ async def test_finalize_messenger_output_catches_pass_after_intent_label_strip()
     res_normal = await generation._finalize_messenger_phase2_output(
         mgr=mgr,
         proactive_sid="sid-pass-strip",
-        lanlan_name="Yui",
+        character_name="Yui",
         raw_text="Pass me the jasmine tea when you take a break!",
     )
     assert res_normal.result is None
@@ -1963,7 +2143,7 @@ async def test_user_takeover_during_messenger_turn_records_commitment_only_when_
                 conversation_api_key="sk-chat",
                 conversation_provider_type="openai_compatible",
             ),
-            lanlan_name="Yui",
+            character_name="Yui",
             proactive_lang="en",
             master_name="Master",
             system_prompt="You are Yui.",

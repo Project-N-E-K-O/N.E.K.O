@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 from PIL import Image
@@ -751,6 +751,15 @@ async def test_agent_router_dashboard_deeplink_whitelist(monkeypatch: pytest.Mon
             assert parsed5.path == "/ui/familiars/space"
             assert parse_qs(parsed5.query) == {"tab": ["familiars"]}
 
+        # The knowledge base opens on its own page; what the opener adds to the link comes along.
+        knowledge = await client.get(
+            "/api/agent/user_plugin/dashboard",
+            params={"page": "knowledge", "v": "7", "yui_opener_origin": "http://127.0.0.1:48911", "tab": "diff"},
+        )
+        parsed_knowledge = urlparse(knowledge.headers["location"])
+        assert parsed_knowledge.path == "/ui/knowledge"
+        assert parse_qs(parsed_knowledge.query) == {"v": ["7"], "yui_opener_origin": ["http://127.0.0.1:48911"]}
+
         # Behind reverse proxy uses relative /ui path.
         monkeypatch.setenv("NEKO_BEHIND_PROXY", "1")
         r6 = await client.get(
@@ -931,8 +940,8 @@ async def test_doing_only_hud_update_skips_redundant_ledger_reads(monkeypatch: p
         flag_calls += 1
         return {"has_plan": True, "has_diff": False, "has_artifacts": False}
 
-    async def _fake_emit(event: str, lanlan: Any, **kwargs: Any) -> None:
-        emitted.append({"event": event, "lanlan": lanlan, **kwargs})
+    async def _fake_emit(event: str, character: Any, **kwargs: Any) -> None:
+        emitted.append({"event": event, "lanlan": character, **kwargs})
 
     monkeypatch.setattr(mount, "_familiar_of", _fake_familiar)
     monkeypatch.setattr(mount, "_archive_flags_of", _fake_flags)

@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
+from tests.support.websocket_source_harness import read_websocket_source
+from tests.support.shell_template import expand_init_domains
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-APP_BUTTONS_PATH = REPO_ROOT / "static" / "app" / "app-buttons.js"
-APP_AUDIO_CAPTURE_PATH = REPO_ROOT / "static" / "app" / "app-audio-capture.js"
-APP_WEBSOCKET_PATH = REPO_ROOT / "static" / "app" / "app-websocket.js"
+APP_BUTTONS_PATH = resolve_migrated_part_path(REPO_ROOT / "static" / "app" / "app-buttons.js")
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(REPO_ROOT / "static" / "app" / "app-audio-capture.js")
 CORE_PACKAGE_PATH = REPO_ROOT / "main_logic" / "core"
 CROSS_SERVER_PATH = REPO_ROOT / "main_logic" / "cross_server.py"
 INDEX_TEMPLATE_PATH = REPO_ROOT / "templates" / "index.html"
@@ -141,9 +145,12 @@ def test_avatar_drop_intake_hides_bubble_when_drag_leaves_model_hit_area():
     hide_overlay = _js_function_block(source, "hideOverlay")
     hide_overlay_now = _js_function_block(source, "hideOverlayNow")
 
+    assert "document.getElementById('react-chat-window-root')" in chat_surface_target
     assert "document.getElementById('react-chat-window-shell')" in chat_surface_target
-    assert "document.getElementById('text-input-area')" in chat_surface_target
-    assert "document.getElementById('textInputBox')" in chat_surface_target
+    assert "text-input-area" not in chat_surface_target
+    assert "textInputBox" not in chat_surface_target
+    assert "screenshots-list" not in chat_surface_target
+    assert "screenshot-thumbnail-container" not in chat_surface_target
     assert "'.composer-panel'" in chat_surface_target
     assert "'.composer-input-shell'" in chat_surface_target
     assert "'[data-compact-geometry-owner=\"surface\"]'" in chat_surface_target
@@ -182,7 +189,7 @@ def test_avatar_drop_payload_sends_full_prompt_but_records_memory_summary_only()
     send_text_internal = _js_function_block(source, "sendTextPayloadInternal")
     audio_capture_source = _read(APP_AUDIO_CAPTURE_PATH)
     stop_recording = _js_function_block(audio_capture_source, "stopRecording")
-    app_websocket_source = _read(APP_WEBSOCKET_PATH)
+    app_websocket_source = read_websocket_source()
 
     assert "<<<TEXT_FILE_" in build_prompt
     assert "String(item.content || '').trim()" in build_prompt
@@ -218,7 +225,9 @@ def test_avatar_drop_payload_sends_full_prompt_but_records_memory_summary_only()
     assert send_text_internal.index(normalize_extra_images) < send_text_internal.index(
         "var optimisticImageUrls"
     )
-    image_message = send_text_internal.split("var extraMessage = {", 1)[1].split("};", 1)[0]
+    declaration = re.search(r"\bvar extraMessage(?:\s*:\s*[\w.]+)?\s*=\s*\{([^}]+)\};", send_text_internal)
+    assert declaration, "missing avatar image payload"
+    image_message = declaration.group(1)
     assert "input_type: 'avatar_drop_image'" in image_message
     assert "request_id: requestId" in image_message
     assert "var messageSource = typeof options.source === 'string' ? options.source.trim() : '';" in source
@@ -245,10 +254,10 @@ def test_avatar_drop_payload_sends_full_prompt_but_records_memory_summary_only()
 
 @pytest.mark.unit
 def test_avatar_drop_scripts_and_backend_routes_are_wired():
-    index_source = _read(INDEX_TEMPLATE_PATH)
+    index_source = expand_init_domains(_read(INDEX_TEMPLATE_PATH))
     main_server_source = _read(MAIN_SERVER_PATH)
 
-    assert index_source.index("/static/app/app-buttons.js") < index_source.index("/static/avatar/avatar-drop-parser.js")
+    assert index_source.index('data-init-domain="app-buttons"') < index_source.index("/static/avatar/avatar-drop-parser.js")
     assert index_source.index("/static/avatar/avatar-drop-parser.js") < index_source.index("/static/avatar/avatar-drop-intake.js")
     assert "from main_routers.avatar_drop_router import router as avatar_drop_router" in main_server_source
     assert "app.include_router(avatar_drop_router)" in main_server_source
@@ -278,7 +287,6 @@ def test_avatar_drop_image_and_memory_override_are_routed_as_text_session_inputs
     assert "input_type in _IMAGE_INPUT_TYPES" in core_source
     assert '_USER_IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})' in cross_server_source
     assert "input_type in _USER_IMAGE_INPUT_TYPES" in cross_server_source
-    assert "message[\"data\"].get(\"has_image\")" in cross_server_source
     assert "input_transcript_callback: Optional[Callable[[str], Awaitable[None]]] = None" in offline_source
     assert "history_replacement_text: str | None = None" in offline_source
     # The index is only a hint; the write goes wherever identity finds the turn.

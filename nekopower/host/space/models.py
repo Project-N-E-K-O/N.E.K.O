@@ -203,6 +203,28 @@ DESCRIPTION_AUTHORS: tuple[str, ...] = ("creator", "review", "user")
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectPRDelivery:
+    remote: str
+    base_branch: str | None
+
+    @classmethod
+    def parse(cls, value: Any) -> ProjectPRDelivery | None:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("bad_pr_delivery")
+        remote = value.get("remote", "origin")
+        base = value.get("base_branch")
+        if not isinstance(remote, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", remote.strip()):
+            raise ValueError("bad_pr_delivery")
+        if base is not None and (
+            not isinstance(base, str) or len(base) > 255 or any(ch.isspace() for ch in base.strip())
+        ):
+            raise ValueError("bad_pr_delivery")
+        return cls(remote.strip(), (base.strip() or None) if base is not None else None)
+
+
+@dataclass(frozen=True, slots=True)
 class Project:
     """One project: ``project.json`` of its directory."""
 
@@ -235,6 +257,8 @@ class Project:
     # Read-only paths of earlier ad-hoc working directories from stray commissions
     # promoted into this project (never moved on disk to avoid open-handle issues).
     prior_workdirs: tuple[str, ...] = ()
+    pr_delivery: ProjectPRDelivery | None = None
+    invalid_pr_delivery: Any = None
 
     def kept_summary(self) -> tuple[str, str] | None:
         """Return the summary and the one line kept from a try to archive it that failed, while they hold.
@@ -252,7 +276,10 @@ class Project:
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
+        data.pop("invalid_pr_delivery")
         data["prior_workdirs"] = list(self.prior_workdirs)
+        if self.pr_delivery is None:
+            data.pop("pr_delivery")
         return data
 
 

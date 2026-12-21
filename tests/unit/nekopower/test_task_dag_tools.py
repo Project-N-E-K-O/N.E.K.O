@@ -539,6 +539,44 @@ async def test_idle_reminder_includes_open_dag_tasks_and_resets_on_task_update(t
         await session.close()
 
 
+async def test_idle_reminder_leaves_out_entries_the_host_keeps_for_team_members(tmp_path: Path) -> None:
+    from nekopower.runtime.tools.tasks import TEAM_MEMBER_KEY
+
+    spec = make_spec(tmp_path, top_level=True)
+    (Path(spec.workdir) / "a.txt").write_text("hello\n", encoding="utf-8")
+    holder: dict[str, Any] = {}
+
+    async def _kept_only() -> None:
+        # Open, but kept by the host: its status follows the member it is for.
+        session = holder["session"]
+        await asyncio.to_thread(
+            session.tasks.create, subject="repairs the links", owner="links",
+            metadata={TEAM_MEMBER_KEY: "c-links"}, status="in_progress",
+        )
+        session._turns_since_task_write = settings.TASK_AGENT_TODO_NUDGE_TURNS
+        session._turns_since_task_nudge = settings.TASK_AGENT_TODO_NUDGE_TURNS
+
+    async def _one_of_its_own() -> None:
+        await asyncio.to_thread(holder["session"].tasks.create, subject="check the footer")
+
+    llm = ScriptedLLM([
+        [_kept_only, call("read", {"file_path": "a.txt"}, "r1"), finish("tool_calls")],
+        [_one_of_its_own, call("read", {"file_path": "a.txt"}, "r2"), finish("tool_calls")],
+        [say("done"), finish()],
+    ])
+    session, events = await open_session(spec, llm, HostCallbacks())
+    holder["session"] = session
+    try:
+        session.prompt("work")
+        await events.wait_ended()
+
+        # Nothing to remind of while the only open entry is the host's; once one of its own is open, it is reminded.
+        assert texts.TASK_DAG_IDLE_NUDGE not in json.dumps(llm.requests[1])
+        assert json.dumps(llm.requests[2]).count(texts.TASK_DAG_IDLE_NUDGE) == 1
+    finally:
+        await session.close()
+
+
 async def test_idle_reminder_combines_open_todos_and_dag_tasks(tmp_path: Path) -> None:
     spec = make_spec(tmp_path, top_level=True)
     (Path(spec.workdir) / "b.txt").write_text("hi\n", encoding="utf-8")

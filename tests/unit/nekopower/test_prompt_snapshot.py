@@ -176,6 +176,7 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
     from config.prompts.prompts_nekopower_tools import (
         REPORT_ARTIFACTS_PARAMETER,
         REPORT_DUTY_PARAMETER,
+        REPORT_PR_PARAMETER,
     )
 
     tools, _system, schemas = _build("win32", "C:\\w", frozenset(HOST_CALLS), images=True)
@@ -191,6 +192,7 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
                 **plain["parameters"]["properties"],
                 "artifacts": REPORT_ARTIFACTS_PARAMETER,
                 "duty": REPORT_DUTY_PARAMETER,
+                "create_pr": REPORT_PR_PARAMETER,
             },
         },
     }
@@ -225,7 +227,9 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
     assert len(reached) == len(set(reached)) and not set(reached) & set(catalog)
     assert not set(ON_DEMAND_GROUPS) & (set(reached) | set(catalog))
     reported = next(schema for schema in schemas if schema["name"] == "report")
-    assert list(reported["parameters"]["properties"]) == [*plain["parameters"]["properties"], "artifacts", "duty"]
+    assert list(reported["parameters"]["properties"]) == [
+        *plain["parameters"]["properties"], "artifacts", "duty", "create_pr",
+    ]
     # The catalog itself is as it was: a task agent another one started is offered report without them.
     assert "duty" not in catalog["report"]["parameters"]["properties"]
     assert "artifacts" not in catalog["report"]["parameters"]["properties"]

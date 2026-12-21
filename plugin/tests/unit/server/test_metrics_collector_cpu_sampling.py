@@ -286,3 +286,113 @@ async def test_late_sampling_thread_from_stopped_round_does_not_touch_new_cache(
     finally:
         release_old.set()
         await collector.stop()
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_round_pid_samples_isolated_across_stop_start_and_direct_calls(
+    fake_psutil: type[_FakePsProcess], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-tick PID sample dedup must stay tick-local and never leak across rounds or direct calls."""
+    old_entered = threading.Event()
+    release_old = threading.Event()
+    old_done = threading.Event()
+    new_entered = threading.Event()
+    release_new = threading.Event()
+    new_round_done = threading.Event()
+
+    cpu_values = iter([99.0, 11.0, 22.0])
+    cpu_calls: list[int] = []
+    cpu_lock = threading.Lock()
+    state = {"old_blocked": False}
+
+    def _sequenced_cpu(self: _FakePsProcess, interval: object = "unset") -> float:
+        should_block = False
+        with cpu_lock:
+            cpu_calls.append(self.pid)
+            if not state["old_blocked"]:
+                state["old_blocked"] = True
+                should_block = True
+        if should_block:
+            old_entered.set()
+            assert release_old.wait(5)
+        with cpu_lock:
+            return next(cpu_values)
+
+    monkeypatch.setattr(_FakePsProcess, "cpu_percent", _sequenced_cpu)
+
+    collector = module.MetricsCollector(interval=3600)
+    assert not hasattr(collector, "_round_pid_samples")
+
+    original_collect = collector._collect_plugin_metrics_sync
+    new_round_seen = {"alpha_paused": False}
+    new_round_plugins_done: set[str] = set()
+    round_lock = threading.Lock()
+
+    def _tracked_collect(plugin_id: str, host: object, *args: object, **kwargs: object):
+        if plugin_id == "old_alpha":
+            try:
+                return original_collect(plugin_id, host, *args, **kwargs)
+            finally:
+                old_done.set()
+
+        if plugin_id == "new_alpha":
+            should_pause = False
+            with round_lock:
+                if not new_round_seen["alpha_paused"]:
+                    new_round_seen["alpha_paused"] = True
+                    should_pause = True
+            if should_pause:
+                new_entered.set()
+                assert release_new.wait(5)
+
+        result = original_collect(plugin_id, host, *args, **kwargs)
+        with round_lock:
+            new_round_plugins_done.add(plugin_id)
+            if {"new_alpha", "new_beta"}.issubset(new_round_plugins_done):
+                new_round_done.set()
+        return result
+
+    monkeypatch.setattr(collector, "_collect_plugin_metrics_sync", _tracked_collect)
+
+    try:
+        # Round 1 enters psutil sampling for PID 555 and blocks inside to_thread.
+        await collector.start(lambda: {"old_alpha": _host(555)})
+        assert await asyncio.to_thread(old_entered.wait, 5)
+
+        # Immediately stop() and start() round 2 for two co-located plugins on the same PID 555.
+        await collector.stop()
+        await collector.start(lambda: {"new_alpha": _host(555), "new_beta": _host(555)})
+        assert await asyncio.to_thread(new_entered.wait, 5)
+
+        # Let round 1 finish while round 2 is already in-flight with its own tick-local dict.
+        release_old.set()
+        assert await asyncio.to_thread(old_done.wait, 5)
+
+        # A direct synchronous call while round 2 is active must sample independently.
+        direct = original_collect("direct_caller", _host(555))
+        assert direct is not None
+        assert direct.cpu_percent == 11.0
+
+        # Now let round 2 complete: it must sample once (22.0) and share 22.0 across both plugins.
+        release_new.set()
+        assert await asyncio.to_thread(new_round_done.wait, 5)
+
+        # Wait briefly for the tick commit to publish live plugin IDs.
+        deadline = asyncio.get_running_loop().time() + 5.0
+        by_id: dict[str, dict[str, object]] = {}
+        while asyncio.get_running_loop().time() < deadline:
+            by_id = {row["plugin_id"]: row for row in collector.get_current_metrics()}
+            if {"new_alpha", "new_beta"}.issubset(by_id):
+                break
+            await asyncio.sleep(0.01)
+
+        assert not hasattr(collector, "_round_pid_samples")
+        assert set(by_id) == {"new_alpha", "new_beta"}
+        assert by_id["new_alpha"]["cpu_percent"] == 22.0
+        assert by_id["new_beta"]["cpu_percent"] == 22.0
+        assert cpu_calls == [555, 555, 555]
+    finally:
+        release_old.set()
+        release_new.set()
+        await collector.stop()

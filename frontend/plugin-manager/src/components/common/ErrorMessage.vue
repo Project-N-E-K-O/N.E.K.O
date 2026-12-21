@@ -28,7 +28,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 <style scoped>
 :deep(.el-alert) {
-  margin: 20px 0;
+  margin: var(--nk-s-5) 0;
 }
 </style>
 

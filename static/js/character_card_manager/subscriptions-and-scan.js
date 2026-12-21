@@ -7,7 +7,7 @@ let totalPages = 1;
 let currentSortField = 'timeAdded'; // 默认按添加时间排序
 let currentSortOrder = 'desc'; // 默认降序
 
-function getWorkshopManagerLanlanName() {
+function getWorkshopManagerCharacterName() {
     const urlParams = new URLSearchParams(window.location.search);
     return urlParams.get('lanlan_name') || '';
 }
@@ -17,9 +17,9 @@ function openWorkshopVoiceClone(itemId) {
         workshop_item_id: String(itemId),
         source: 'workshop'
     });
-    const lanlanName = getWorkshopManagerLanlanName();
-    if (lanlanName) {
-        params.set('lanlan_name', lanlanName);
+    const characterName = getWorkshopManagerCharacterName();
+    if (characterName) {
+        params.set('lanlan_name', characterName);
     }
 
     const url = `/voice_clone?${params.toString()}`;
@@ -259,21 +259,15 @@ function renderSubscriptionsPage() {
         }
 
         return `
-            <div class="workshop-card">
+            <div class="workshop-card nk-card">
                 <div class="card-header">
                     <img src="${escapeHtml(formattedItem.previewUrl)}" alt="${formattedItem.name}" class="card-image" onerror="this.src='../static/icons/Steam_icon_logo.png'">
                     <div class="status-badge ${statusClass}">
-                        <svg class="badge-bg" viewBox="-5 -5 115 115">
-                            <path d="M6.104,38.038 C1.841,45.421 1.841,54.579 6.104,61.962 L18.785,83.923 C23.048,91.306 30.979,95.885 39.505,95.885 L64.865,95.885 C73.391,95.885 81.322,91.306 85.585,83.923 L98.266,61.962 C102.529,54.579 102.529,45.421 98.266,38.038 L85.585,16.077 C81.322,8.694 73.391,4.115 64.865,4.115 L39.505,4.115 C30.979,4.115 23.048,8.694 18.785,16.077 Z"
-                                  fill="#21b8ff"
-                                  stroke="#dcf4ff"
-                                  stroke-width="8" />
-                        </svg>
-                        <div class="badge-text">${escapeHtml(statusText)}</div>
+                        <span class="badge-text">${escapeHtml(statusText)}</span>
                     </div>
                 </div>
                 <div class="card-content">
-                    <h3 class="card-title">${formattedItem.name}<img src="/static/icons/paw_ui.png" class="card-title-paw" alt=""></h3>
+                    <h3 class="card-title">${formattedItem.name}</h3>
                     <div class="author-info">
                         <div class="author-avatar">${escapeHtml(String(formattedItem.rawAuthor).substring(0, 2).toUpperCase())}</div>
                         <span>${window.t ? window.t('steam.author') : '作者:'} ${formattedItem.author}</span>
@@ -294,11 +288,11 @@ function renderSubscriptionsPage() {
             }
                     <div class="card-actions">
                         ${formattedItem.voiceReferenceAvailable ? `
-                        <button class="button button-primary" data-item-id="${escapeHtml(formattedItem.id)}" onclick="openWorkshopVoiceClone(this.dataset.itemId)" title="${formattedItem.voiceReferenceDisplayName || ''}" style="margin-bottom: 8px;">
+                        <button type="button" class="button button-primary nk-btn nk-btn--secondary" data-item-id="${escapeHtml(formattedItem.id)}" onclick="openWorkshopVoiceClone(this.dataset.itemId)" title="${formattedItem.voiceReferenceDisplayName || ''}">
                             ${window.t ? window.t('steam.openVoiceClone') : '在语音克隆页打开'}
                         </button>` : ''}
-                        <button class="button button-primary" data-item-id="${escapeHtml(formattedItem.id)}" data-item-name="${formattedItem.name}" onclick="addWorkshopCharacterCardFromSubscription(this)" style="margin-bottom: 8px;">${window.t ? window.t('steam.workshopAddCharacterCard') : '加入角色卡'}</button>
-                        <button class="button button-danger" data-item-id="${escapeHtml(formattedItem.id)}" data-item-name="${formattedItem.name}" onclick="unsubscribeItem(this.dataset.itemId, this.dataset.itemName)">${window.t ? window.t('steam.unsubscribe') : '取消订阅'}</button>
+                        <button type="button" class="button button-primary nk-btn nk-btn--tonal" data-item-id="${escapeHtml(formattedItem.id)}" data-item-name="${formattedItem.name}" onclick="addWorkshopCharacterCardFromSubscription(this)">${window.t ? window.t('steam.workshopAddCharacterCard') : '加入角色卡'}</button>
+                        <button type="button" class="button button-danger nk-btn nk-btn--danger" data-item-id="${escapeHtml(formattedItem.id)}" data-item-name="${formattedItem.name}" onclick="unsubscribeItem(this.dataset.itemId, this.dataset.itemName)">${window.t ? window.t('steam.unsubscribe') : '取消订阅'}</button>
                     </div>
                 </div>
             </div>
@@ -344,6 +338,17 @@ async function addWorkshopCharacterCardFromSubscription(button) {
             data = await response.json();
         } catch (_) {
             data = {};
+        }
+
+        // A workshop item may also contain cards that were added successfully.
+        if (Array.isArray(data.memory_conflict_names) && data.memory_conflict_names.length) {
+            const names = formatWorkshopCharacterNameList(data.memory_conflict_names);
+            const fallback = `未添加「${names}」。无法确认同名角色的旧记忆已清理。请先检查并备份旧记忆，处理后再试。`;
+            const message = window.t
+                ? window.t('steam.workshopMemoryConflict', { names, defaultValue: fallback })
+                : fallback;
+            await showWorkshopCharacterAddAlert(message, 'warning');
+            if (!response.ok || !data.success) return;
         }
 
         if (data.code === 'WORKSHOP_CHARACTER_ALREADY_EXISTS') {
@@ -726,8 +731,14 @@ function viewItemDetails(itemId) {
 }
 
 // 取消订阅功能
+const pendingUnsubscribeItems = new Set();
 function unsubscribeItem(itemId, itemName) {
-    if (!confirm(window.t ? window.t('steam.unsubscribeConfirm', { name: itemName }) : `确定要取消订阅 "${itemName}" 吗？`)) {
+    const requestKey = String(itemId);
+    if (pendingUnsubscribeItems.has(requestKey)) return;
+    const prompt = `确定要取消订阅 "${itemName}" 吗？`;
+    if (!confirm(window.t ? window.t('steam.unsubscribeConfirm', {
+        name: itemName, defaultValue: prompt,
+    }) : prompt)) {
         return;
     }
 
@@ -754,6 +765,7 @@ function unsubscribeItem(itemId, itemName) {
     // 调用后端API执行取消订阅操作
     showMessage(window.t ? window.t('steam.cancellingSubscription', { name: itemName }) : `Cancelling subscription to "${itemName}"...`, 'success');
 
+    pendingUnsubscribeItems.add(requestKey);
     fetch('/api/steam/workshop/unsubscribe', {
         method: 'POST',
         headers: {
@@ -809,8 +821,12 @@ function unsubscribeItem(itemId, itemName) {
                 }
                 if (code === 'STEAM_UNSUBSCRIBE_FAILED') {
                     const detail = (data && data.error) || `HTTP ${response.status}`;
-                    const msg = (window.t ? window.t('steam.unsubscribeSteamRequestFailed', { error: detail }) : '') || `Steam 退订请求发送失败: ${detail}`;
+                    const fallback = `Steam 退订请求发送失败: ${detail}`;
+                    const msg = window.t ? window.t('steam.unsubscribeSteamRequestFailed', {
+                        error: detail, defaultValue: fallback,
+                    }) : fallback;
                     showMessage(msg, 'error', 8000);
+                    try { window.alert(msg); } catch (_) { /* 弹窗不可用时仍恢复卡片 */ }
                     restoreCard();
                     return;
                 }
@@ -822,11 +838,11 @@ function unsubscribeItem(itemId, itemName) {
 
             if (data && data.success) {
                 // 显示异步操作状态
-                let statusMessage = window.t ? window.t('steam.unsubscribeAccepted', { name: itemName }) : `已接受取消订阅: ${itemName}`;
+                let statusMessage = window.t ? window.t('steam.unsubscribeAccepted', { itemName }) : `已接受取消订阅: ${itemName}`;
                 if (data.status === 'accepted') {
-                    statusMessage = window.t ? window.t('steam.unsubscribeProcessing', { name: itemName }) : `正在处理取消订阅: ${itemName}`;
+                    statusMessage = window.t ? window.t('steam.unsubscribeProcessing', { itemName }) : `正在处理取消订阅: ${itemName}`;
                 }
-                showMessage(statusMessage, 'success');
+                if (data.status !== 'already_unsubscribed') showMessage(statusMessage, 'success');
 
                 // 同步清理汇总：让用户直接看到"角色卡和记忆删了多少"（诊断价值）
                 const summary = data.cleanup_summary || {};
@@ -834,7 +850,16 @@ function unsubscribeItem(itemId, itemName) {
                 const removedPaths = Array.isArray(summary.removed_memory_paths) ? summary.removed_memory_paths : [];
                 const errors = Array.isArray(summary.errors) ? summary.errors : [];
 
-                if (cleanedChars.length > 0 || removedPaths.length > 0) {
+                const retained = Array.isArray(summary.retained_characters) ? summary.retained_characters : [];
+                if (retained.length > 0) {
+                    const characters = retained.join('、');
+                    const fallback = `本次退订已保留角色「${characters}」及其记忆。如需一并删除，请在「角色卡」页点击对应角色的「删除角色卡」（垃圾桶图标）并确认。`;
+                    const message = window.t ? window.t('steam.unsubscribeKeptCharacters', {
+                        characters, defaultValue: fallback,
+                    }) : fallback;
+                    // showMessage suppresses non-import notifications on this page.
+                    try { window.alert(message); } catch (_) { /* 弹窗不可用时仍刷新订阅列表 */ }
+                } else if (cleanedChars.length > 0 || removedPaths.length > 0) {
                     const charactersStr = cleanedChars.join('、') || '-';
                     const detailMsg = (window.t ? window.t('steam.unsubscribeCleanupDetail', {
                         characterCount: cleanedChars.length,
@@ -908,7 +933,8 @@ function unsubscribeItem(itemId, itemName) {
             console.error('取消订阅失败:', error);
             showMessage(window.t ? window.t('steam.unsubscribeError') : '取消订阅失败', 'error');
             restoreCard();
-        });
+        })
+        .finally(() => pendingUnsubscribeItems.delete(requestKey));
 }
 
 // 全局变量：存储所有可用模型信息

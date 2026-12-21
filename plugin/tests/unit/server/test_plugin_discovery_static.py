@@ -592,27 +592,33 @@ def test_the_freshness_fingerprint_watches_every_file(tmp_path: Path) -> None:
     )
 
 
-def _store_that_fails_to_write(monkeypatch: pytest.MonkeyPatch, seed: list[str]) -> None:
-    """A config manager that reads fine but cannot write."""
-    state = {"pending": list(seed)}
+def _store_that_fails_to_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, seed: list[str]
+) -> None:
+    """A HostStateStore backed by a write fence that reads fine but cannot write."""
+    from plugin.server.infrastructure.host_state_store import HostStateStore
 
-    class _ReadOnlyConfigManager:
-        def load_json_config(self, name):
-            return dict(state)
+    class _ToggleWriteFence:
+        def __init__(self) -> None:
+            self.fail = False
 
-        def save_json_config(self, name, payload):
-            raise OSError("no space left on device")
+        def assert_json_config_writable(self, filename: str) -> None:
+            if self.fail:
+                raise OSError("no space left on device")
 
-    import utils.config_manager as config_manager_module
-
-    monkeypatch.setattr(
-        config_manager_module, "get_config_manager", _ReadOnlyConfigManager
+    fence = _ToggleWriteFence()
+    host_store = HostStateStore(
+        path=tmp_path / "plugin_host_state.json",
+        config_manager=fence,
     )
-    autostart_approvals._reset_cache_for_testing()
+    monkeypatch.setattr(autostart_approvals, "_store", lambda: host_store)
+    for pid in seed:
+        assert autostart_approvals.mark_autostart_pending(pid) is True
+    fence.fail = True
 
 
 def test_a_failed_mark_does_not_pretend_the_plugin_is_gated(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """In-memory state must not claim more than what reached disk.
 
@@ -621,10 +627,8 @@ def test_a_failed_mark_does_not_pretend_the_plugin_is_gated(
     autostarts, unapproved, with nothing left to retry the write. Rolling the
     mutation back keeps memory and disk telling the same story: this plugin was
     not gated, and the log says why.
-
-    Mutation: ignore ``_save_locked``'s return value in ``mark_autostart_pending``.
     """
-    _store_that_fails_to_write(monkeypatch, [])
+    _store_that_fails_to_write(monkeypatch, tmp_path, [])
     try:
         autostart_approvals.mark_autostart_pending("newcomer")
         assert autostart_approvals.is_autostart_approved("newcomer"), (
@@ -635,14 +639,10 @@ def test_a_failed_mark_does_not_pretend_the_plugin_is_gated(
 
 
 def test_a_failed_clear_keeps_the_plugin_pending(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The mirror direction: a lost approval must be retried, not assumed.
-
-    Mutation: ignore ``_save_locked``'s return value in
-    ``clear_autostart_pending``.
-    """
-    _store_that_fails_to_write(monkeypatch, ["waiting"])
+    """The mirror direction: a lost approval must be retried, not assumed."""
+    _store_that_fails_to_write(monkeypatch, tmp_path, ["waiting"])
     try:
         assert not autostart_approvals.is_autostart_approved("waiting"), (
             "前提没成立：这个插件本来就该是待批准的"
@@ -821,7 +821,7 @@ def test_deleting_a_source_file_invalidates_the_metadata(tmp_path: Path) -> None
     )
 
 def test_mark_reports_whether_the_gate_is_durable(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Callers that promote new code need to know the gate actually landed.
 
@@ -829,35 +829,21 @@ def test_mark_reports_whether_the_gate_is_durable(
     If that write is lost, the promotion would go ahead with no pending record
     and the new code autostarts unapproved at the next boot, so the mark has to
     report failure rather than only logging it (coderabbit).
-
-    Mutation: return ``None``/``True`` unconditionally from
-    ``mark_autostart_pending``.
     """
-    _store_that_fails_to_write(monkeypatch, [])
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    _store_that_fails_to_write(monkeypatch, tmp_path / "fail", [])
     try:
         assert autostart_approvals.mark_autostart_pending("newcomer") is False
     finally:
         autostart_approvals._reset_cache_for_testing()
 
-    store: dict[str, object] = {}
-
-    class _WorkingConfigManager:
-        def load_json_config(self, name):
-            if name not in store:
-                raise FileNotFoundError(name)
-            return store[name]
-
-        def save_json_config(self, name, payload):
-            store[name] = payload
-
-    import utils.config_manager as config_manager_module
-
-    monkeypatch.setattr(
-        config_manager_module, "get_config_manager", _WorkingConfigManager
-    )
+    working_store = HostStateStore(path=tmp_path / "ok" / "plugin_host_state.json")
+    monkeypatch.setattr(autostart_approvals, "_store", lambda: working_store)
     autostart_approvals._reset_cache_for_testing()
     try:
         assert autostart_approvals.mark_autostart_pending("newcomer") is True
+        assert autostart_approvals.is_autostart_approved("newcomer") is False
     finally:
         autostart_approvals._reset_cache_for_testing()
 
@@ -1024,20 +1010,44 @@ def test_a_missing_build_env_is_not_treated_as_a_match(tmp_path: Path) -> None:
     ), "没有记录打包环境的包被当成同环境，等于这道检查从来没跑过"
 
 
-def test_a_verified_read_stops_the_next_one_from_re_hashing(tmp_path: Path) -> None:
-    """Confirming the hash once must restore the cheap path.
+def test_a_verified_read_stops_the_next_one_from_re_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shipped plugin.meta.json is never mutated/utime'd in place, while a
+    host-side meta-cache file IS stamped on verified read so the next read
+    takes the cheap mtime fast path without re-hashing."""
+    data_root = tmp_path / "runtime_data"
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(data_root))
 
-    Extraction writes the files in archive order, so whichever source lands
-    after ``plugin.meta.json`` is permanently newer than it. Without stamping
-    the metadata, that state never resolves: every refresh re-hashes the whole
-    tree of every installed plugin, and it does it while holding the registry
-    lock (codex).
-
-    Mutation: drop the ``_stamp_metadata_verified`` call after the hash matches.
-    """
-    plugin_dir = _write_plugin(tmp_path, entries=[{"id": "go"}])
+    plugin_dir = _write_plugin(tmp_path / "plugins", entries=[{"id": "go"}])
+    meta_path = plugin_dir / packaged_metadata.PACKAGED_METADATA_FILENAME
+    shipped_mtime_before = meta_path.stat().st_mtime_ns
     future = time.time() + 60
     os.utime(plugin_dir / "main.py", (future, future))
+
+    # Shipped plugin.meta.json is never utime'd in place.
+    assert packaged_metadata.read_packaged_metadata(plugin_dir) is not None
+    assert meta_path.stat().st_mtime_ns == shipped_mtime_before
+
+    # Now create a host-side meta-cache entry (e.g. stale schema upgrade) whose
+    # mtime lags behind a source file: verifying once stamps the host cache so
+    # subsequent reads skip re-hashing.
+    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    raw["schema_version"] = 3
+    meta_path.write_text(json.dumps(raw), encoding="utf-8")
+    before_scan = packaged_metadata.snapshot_source_tree(plugin_dir)
+    assert packaged_metadata.refresh_stale_packaged_metadata(
+        plugin_dir,
+        before_scan=before_scan,
+        entries=[{"id": "go"}],
+        handlers={"demo.go": {"event_type": "plugin_entry", "id": "go"}},
+        entry_methods={"go": "go"},
+        conf={},
+        pdata={},
+    ) is True
+    cache_files = list((data_root / "plugin-runtime" / "meta-cache").rglob("*.json"))
+    assert len(cache_files) == 1
+    os.utime(cache_files[0], (future - 30, future - 30))
 
     hashed: list[Path] = []
     real_hash = packaged_metadata.compute_source_sha256
@@ -1053,8 +1063,7 @@ def test_a_verified_read_stops_the_next_one_from_re_hashing(tmp_path: Path) -> N
         assert len(hashed) == 1, "前提没成立：第一次读本来就该走内容哈希"
         assert packaged_metadata.read_packaged_metadata(plugin_dir) is not None
         assert len(hashed) == 1, (
-            "每次刷新都在持锁状态下重算整棵树的哈希：解包顺序留下的时间戳关系"
-            "一直成立，慢路径再也回不去"
+            "宿主侧 meta-cache 验完哈希后没有盖时间戳，导致每次刷新重复哈希"
         )
     finally:
         packaged_metadata.compute_source_sha256 = original
@@ -1694,15 +1703,23 @@ def test_only_a_real_outdated_file_counts_as_stale(tmp_path, shape, expected):
     assert packaged_metadata.stale_packaged_schema_version(plugin_dir) == expected
 
 
-def test_an_upgraded_file_is_what_the_packager_would_have_written(tmp_path):
-    """Same keys, same fingerprint, accepted by the same reader."""
+def test_an_upgraded_file_is_what_the_packager_would_have_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Same keys, same fingerprint, accepted by the same reader; persisted in
+    host-side ``<DATA_ROOT>/plugin-runtime/meta-cache/<plugin_id>/<key>.json``
+    without mutating shipped ``plugin.meta.json`` in place."""
     from plugin.neko_plugin_cli.core import metadata_probe
 
-    plugin_dir = _write_plugin(tmp_path, entries=[{"id": "go"}])
+    data_root = tmp_path / "runtime_data"
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(data_root))
+
+    plugin_dir = _write_plugin(tmp_path / "plugins", entries=[{"id": "go"}])
     meta_path = plugin_dir / packaged_metadata.PACKAGED_METADATA_FILENAME
     raw = json.loads(meta_path.read_text(encoding="utf-8"))
     raw["schema_version"] = 3
     meta_path.write_text(json.dumps(raw), encoding="utf-8")
+    shipped_before = meta_path.read_bytes()
     handler = {"event_type": "plugin_entry", "id": "go", "name": "Go", "timeout": 4}
 
     before_scan = packaged_metadata.snapshot_source_tree(plugin_dir)
@@ -1714,7 +1731,11 @@ def test_an_upgraded_file_is_what_the_packager_would_have_written(tmp_path):
         entry_methods={"go": "go"},
         conf={}, pdata={},
     ) is True
-    written_bytes = meta_path.read_bytes()
+    # Shipped plugin.meta.json is never rewritten in place.
+    assert meta_path.read_bytes() == shipped_before
+    cache_files = list((data_root / "plugin-runtime" / "meta-cache").rglob("*.json"))
+    assert len(cache_files) == 1
+    written_bytes = cache_files[0].read_bytes()
     # Persist exactly the measured bytes; Windows text mode must not expand them to CRLF (codex).
     assert b"\r" not in written_bytes
     written = json.loads(written_bytes.decode("utf-8"))
@@ -1738,9 +1759,7 @@ def test_an_upgraded_file_is_what_the_packager_would_have_written(tmp_path):
     assert packaged is not None
     assert packaged.handlers["demo.go"]["timeout"] == 4
     # Fingerprinting errors (a file disappearing between enumeration and hashing) must not fail startup: log only, without writing.
-    raw = json.loads(meta_path.read_text(encoding="utf-8"))
-    raw["schema_version"] = 3
-    meta_path.write_text(json.dumps(raw), encoding="utf-8")
+    cache_files[0].unlink()
     before = meta_path.read_bytes()
 
     def _vanished(_plugin_dir):
@@ -1756,6 +1775,7 @@ def test_an_upgraded_file_is_what_the_packager_would_have_written(tmp_path):
     finally:
         packaged_metadata.compute_source_sha256 = original
     assert meta_path.read_bytes() == before
+    assert list((data_root / "plugin-runtime" / "meta-cache").rglob("*.json")) == []
 
     # Do not write a file the reader would reject as oversized: it would be 'current version and oversized',
     # leaving no repair path. Set the limit exactly to input size: input passes
@@ -1772,6 +1792,7 @@ def test_an_upgraded_file_is_what_the_packager_would_have_written(tmp_path):
     finally:
         packaged_metadata.MAX_PACKAGED_METADATA_BYTES = original_cap
     assert meta_path.read_bytes() == before
+    assert list((data_root / "plugin-runtime" / "meta-cache").rglob("*.json")) == []
     raw["schema_version"] = packaged_metadata.PACKAGED_METADATA_SCHEMA_VERSION
     meta_path.write_text(json.dumps(raw), encoding="utf-8")
 

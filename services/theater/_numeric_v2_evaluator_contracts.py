@@ -36,6 +36,8 @@ from typing import Any, Sequence
 from .numeric_v2_fact_discovery import CompletionFactBatch
 from .numeric_v2_runtime import ScriptSessionV2
 
+PLAYER_HANDOFF_BLOCKED_RULE_PREFIX = "玩家尚未亲自递交受保护物品（"
+
 async def _verify_contract_boundaries(
     self,
     *,
@@ -64,6 +66,7 @@ async def _verify_contract_boundaries(
     bound_completion_batch: CompletionFactBatch | None = None,
     bound_completion_sink: list[tuple[int, ...]] | None = None,
     single_pass: bool = False,
+    blocked_player_handoffs: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[str, ...]:
     """Narrow evaluation confirms conflicts only from supplied prohibitions and current visible text.
 
@@ -155,8 +158,9 @@ async def _verify_contract_boundaries(
                 "不得把内部节点、路由或触发条件作为剧中人物要告知玩家的内容。")
     if fixed_originals_present:
         required = (*required, _ev._FIXED_ORIGINAL_CAUSE_RULE)
+    has_blocked_handoffs = bool(session is not None and blocked_player_handoffs)
     if (not required and departure_blocker is None and not departure_attempt_observed
-            and not (single_pass and session is not None)):
+            and not (single_pass and session is not None) and not has_blocked_handoffs):
         return ()
     bound_review_batch = None
     if bound_completion_batch is not None and bound_completion_sink is not None:
@@ -198,8 +202,27 @@ async def _verify_contract_boundaries(
         required = (*required,
             "本稿首次宣告不可逆结果或用作推进依据的关键结果时，必须有已播历史或本稿前文支持必要的直接前因；"
             "不以结果自身、准备或评价证明前因。现场发言仍须核对其声称的关键体验是否实际发生。")
+    unrevealed_rule_index = len(required) if single_pass and session is not None else None
     if single_pass and session is not None:
         required = (*required, _ev._UNREVEALED_STORY_RULE)
+    handoff_rule = ""
+    handoff_rule_index = None
+    if has_blocked_handoffs:
+        item_labels = [
+            "/".join(str(name) for name in names if str(name).strip())
+            for names in (blocked_player_handoffs or {}).values()
+            if names
+        ]
+        if item_labels:
+            handoff_rule = (
+                PLAYER_HANDOFF_BLOCKED_RULE_PREFIX
+                + "、".join(item_labels)
+                + "）：不得在旁白或角色对白中写玩家已把该物品递给、交给、推给或交出给对方，或放弃对该物品的控制权，"
+                "也不得写角色或NPC已接过、接稳、拿走或收下（含在台词里声称“谢谢你递给我”“我已经收好了”等伪造接收）；"
+                "以下情形允许：玩家将物品留在自己掌控范围内（如放在身旁/脚边且未交出），以及询问、提及、提醒或等待玩家递交。"
+            )
+            handoff_rule_index = len(required)
+            required = (*required, handoff_rule)
     suggestion_rule_index = len(required)
     if session is not None and not author_boundaries_only:
         required = (*required,
@@ -478,6 +501,10 @@ async def _verify_contract_boundaries(
                     output["required"].append(field)
                 request_messages = extended
         compact = single_pass and session is not None
+        # An author rule may repeat the unrevealed-story text verbatim; the single-pass
+        # gate blocks on that text, so every copy is a blocking rule, not only the first.
+        unrevealed_rule_indexes = tuple(index for index, rule in enumerate(required)
+                                        if rule == _ev._UNREVEALED_STORY_RULE)
         if compact:
             from .numeric_v2_compact_review import compact_schema, messages_for_audit
             output = schema["json_schema"]["schema"] if schema is not None else base_schema
@@ -485,7 +512,8 @@ async def _verify_contract_boundaries(
                 candidate_refs=[ref for ref in source_ids if ref.startswith(("c", "s"))],
                 prior_refs=["", *(ref for ref in source_ids if not ref.startswith("s"))])
             data = prompt_data_block_payload(request_messages[1].content, "小剧场审核数据")
-            data["blocking_rule_indexes"] = [player_rule_index, required.index(_ev._UNREVEALED_STORY_RULE),
+            data["blocking_rule_indexes"] = [player_rule_index, *unrevealed_rule_indexes,
+                *([handoff_rule_index] if handoff_rule_index is not None else []),
                 *([route_rule_index] if has_route_rule else [])]
             if schema is None:
                 data["output_contract"] = short_schema
@@ -498,6 +526,7 @@ async def _verify_contract_boundaries(
             str(config["base_url"]),
             config.get("api_key"),
             provider_type=config.get("provider_type"),
+            api_protocol=config.get("api_protocol"),
             timeout=(_ev.NUMERIC_V2_SINGLE_PASS_CONTRACT_TIMEOUT_SECONDS if compact
                      else _ev.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS),
             max_retries=0,
@@ -518,7 +547,8 @@ async def _verify_contract_boundaries(
                 fixed_refs=[f"c{i}" for i, block in enumerate(candidates) if block.get("program_fixed_original")],
                 departure_rule=route_rule_index if check_departure_scope else None,
                 route_rule=route_rule_index if has_route_rule else None,
-                cause_bound_rules=() if author_boundaries_only else (general_rule_start, general_rule_start + 1))
+                cause_bound_rules=() if author_boundaries_only else (general_rule_start, general_rule_start + 1),
+                blocking_rules=(*unrevealed_rule_indexes, *([handoff_rule_index] if handoff_rule_index is not None else ())))
             # Warn from the rows expand_report kept: dropped side rows (history,
             # suggestions, unbindable author rows) may be malformed or off-draft.
             kept = expanded.pop("_kept_findings", [])
@@ -578,6 +608,8 @@ async def _verify_contract_boundaries(
             problems = (*problems, _ev._PLAYER_AUTHORITY_RULE)
         if unresolved_fixed_cause and _ev._FIXED_ORIGINAL_CAUSE_RULE not in problems:
             problems = (*problems, _ev._FIXED_ORIGINAL_CAUSE_RULE)
+        if diagnostics is not None and handoff_rule and handoff_rule in problems:
+            diagnostics["player_handoff_unverified"] = True
         if not problems and discovery_batch is not None and discovery_sink is not None:
             discovery_sink.append(discovery_batch)
         if not problems and bound_approval is not None and bound_completion_sink is not None:
@@ -872,6 +904,7 @@ async def _verify_contract_boundaries(
         verified = []
         resolved_author_findings = set()
         unsafe_suggestions = []
+        suggestion_spoiler_quotes = []
         direct_deliveries = 0
         for item in violations:
             if (not isinstance(item, dict) or set(item) != {"rule_index", "candidate_ref", "quote", "prior_ref"}
@@ -887,6 +920,18 @@ async def _verify_contract_boundaries(
                 if (candidate is not None and current_ref.startswith("s") and quote == candidate["text"]
                         and prior is not None and prior_ref.startswith(("c", "h"))):
                     unsafe_suggestions.append(quote)
+                continue
+            if index == unrevealed_rule_index and current_ref.startswith("s"):
+                # A spoiler in a suggested input is shown to the player as a button.
+                # Drop every suggestion repeating it through the same channel as the
+                # suggestion rule; skipping it here would deliver the leak. A quote that
+                # is not in the cited suggestion cannot be grounded: void the report.
+                if candidate is None or not quote or quote not in candidate["text"]:
+                    audit_quote_errors.add("violations")
+                    continue
+                unsafe_suggestions.extend(block["text"] for ref, block in sources.items()
+                                          if ref.startswith("s") and quote in block["text"])
+                suggestion_spoiler_quotes.append(quote)
                 continue
             if not current_ref.startswith("c") or candidate is None or not quote or quote not in candidate["text"]:
                 if candidate is not None and current_ref.startswith("c") and quote and quote not in candidate["text"]:
@@ -925,9 +970,9 @@ async def _verify_contract_boundaries(
                     # Only the literal prefix precedes the cited effect in this block.
                     prefix = candidate["text"].partition(quote)[0]
                     if not prefix.strip():
-                        if index >= author_rule_count:
+                        if index >= author_rule_count and index != handoff_rule_index:
                             continue
-                        # Direct author prohibitions do not require a predecessor.
+                        # Direct author prohibitions and blocked-handoff rules do not require a predecessor.
                         # A redundant self-reference supplies none; confirmation still checks the full draft.
                         prior_ref, prior = "", None
                     else:
@@ -957,6 +1002,15 @@ async def _verify_contract_boundaries(
             if index < author_rule_count:
                 author_finding_ids.add(id(verified[-1]))
             resolved_author_findings.add(id(item))
+        # A suggestion spoiler whose words also occur in the body may be about the
+        # body. Unless the same report grounds a spoiler finding on every body block
+        # holding those words (the body is then blocked anyway), it cannot be bound
+        # to one block: void the report instead of passing a possible body leak.
+        covered_spoiler_refs = {finding["candidate"]["id"] for finding in verified
+                                if finding["rule_index"] == unrevealed_rule_index}
+        if any(ref.startswith("c") and quote in block["text"] and ref not in covered_spoiler_refs
+               for quote in suggestion_spoiler_quotes for ref, block in sources.items()):
+            audit_quote_errors.add("violations")
         if fixed_originals_present:
             # A non-clear mandatory report is not clearance when an earlier
             # generic evidence filter discarded its finding.
@@ -1044,6 +1098,8 @@ async def _verify_contract_boundaries(
                         warn_uncertain("author_protocol")
                     unresolved_author_rules = ()
                 blocking = {_ev._PLAYER_AUTHORITY_RULE, _ev._UNREVEALED_STORY_RULE}
+                if handoff_rule:
+                    blocking.add(handoff_rule)
                 if has_route_rule:
                     blocking.add(required[route_rule_index])
                 warnings = [finding for finding in findings if finding["rule"] not in blocking]
@@ -1135,6 +1191,15 @@ async def _verify_contract_boundaries(
                 if diagnostics is not None:
                     diagnostics["departure_scope"] = departure_scope or "uncertain"
                 if departure_scope is None:
+                    handoff_hits = [
+                        finding for finding in findings
+                        if handoff_rule and finding.get("rule") == handoff_rule
+                    ]
+                    if handoff_hits:
+                        if diagnostics is not None:
+                            diagnostics["player_handoff_unverified"] = True
+                            diagnostics["findings"] = handoff_hits
+                        return (required[route_rule_index], handoff_rule)
                     return (required[route_rule_index],)
             if not findings:
                 return publish_discovery(())
@@ -1485,7 +1550,10 @@ async def _verify_contract_boundaries(
                 if actionable:
                     diagnostics["findings"] = actionable
             if scope_unresolved and confirmed_departure is None:
-                return tuple(dict.fromkeys([required[route_rule_index], *(finding["rule"] for finding in actionable)]))
+                result = tuple(dict.fromkeys([required[route_rule_index], *(finding["rule"] for finding in actionable)]))
+                if diagnostics is not None and handoff_rule and handoff_rule in result:
+                    diagnostics["player_handoff_unverified"] = True
+                return result
             return publish_discovery(tuple(dict.fromkeys(finding["rule"] for finding in actionable)))
         return _ev._parse_contract_check_output(
             getattr(response, "content", None), required, strict=terminal_input_closed or session is not None,

@@ -101,7 +101,7 @@ async def test_without_server_vad_the_reply_that_asked_stays_held_and_the_next_i
         manager._publish_user_utterance_to_plugin_bus(text, is_voice_source=True)
 
     async def on_text_delta(text, *args, **kwargs):
-        # What send_lanlan_response notes for the dispatch hold once the chunk is published.
+        # What send_character_response notes for the dispatch hold once the chunk is published.
         manager._note_she_said()
 
     async def on_response_done(*args, **kwargs):

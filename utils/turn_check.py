@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
+import hashlib
 import json
 import logging
 import re
@@ -40,9 +41,10 @@ TIER_TURN_CHECK = "turn_check"
 TURN_CHECK_NONE_WEIGHT = 0.75
 
 # Valid canonical scopes for non-"none" verdicts.
-_SCOPE_ANNOTATION_RE = re.compile(r"^(settings|external|both)(?:\s*[(（:：-][^|/]*)?$")
+_SCOPE_ANNOTATION_RE = re.compile(r"^(settings|external|builtin|both)(?:\s*[(（:：-][^|/]*)?$")
 
-_EMBEDDED_OBJECT_RE = re.compile(r"\{[^{}]*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}[^{}]*)*\}")
+_JSON_DECODER = json.JSONDecoder()
+_MAX_EMBEDDED_TRAILING_COMMA_RETRIES = 32
 _OPENING_FENCE_RE = re.compile(r"\A```[A-Za-z0-9_-]*[ \t]*\r?\n?")
 _CLOSING_FENCE_RE = re.compile(r"\r?\n?[ \t]*```\Z")
 
@@ -56,7 +58,7 @@ class TurnVerdict:
     # The action the turn was about, in one sentence; empty for "none".
     task: str = ""
     model_calls: int = 0
-    # Normalized scope: "settings", "external", "both", or "" when kind == "none".
+    # Normalized scope: "settings", "external", "builtin", "both", or "" when kind == "none".
     scope: str = ""
     # Raw parsed scope returned by the model before defaulting/guarding ("" if absent/invalid).
     raw_scope: str = ""
@@ -67,6 +69,24 @@ class TurnCheckLLM(Protocol):
 
     async def complete(self, tier: str, messages: list[dict[str, Any]]) -> str:
         """Return the text of one completion for ``tier``."""
+
+
+def user_turn_key(conversation_id: str | None, user_turn_serial: Any, user_text: str) -> str:
+    """Name one turn of the user's, the same on both sides of a turn check; "" when it cannot be.
+
+    Main computes it when it hands the words to her reply, the agent process
+    when it checks that turn. The serial alone would not do: a reply that ends
+    late may carry the serial of one turn and the words of the next, and it
+    starts over with the process. The words go in as a digest only.
+    """
+    words = " ".join(str(user_text or "").split())
+    if (
+        not conversation_id or not words
+        or not isinstance(user_turn_serial, int) or isinstance(user_turn_serial, bool)
+    ):
+        return ""
+    digest = hashlib.sha256(f"{conversation_id}\n{words}".encode("utf-8", "replace")).hexdigest()
+    return f"{user_turn_serial}:{digest[:24]}"
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +139,37 @@ def _loads(text: str) -> Any:
         return json.loads(_drop_trailing_commas(text))
 
 
+def _extract_embedded_json_object(text: str) -> dict[str, Any] | None:
+    """Scan ``text`` for the first valid JSON object using stdlib ``raw_decode``.
+
+    Tries strict ``raw_decode`` at each ``{`` first so nested objects and braces
+    inside strings are parsed accurately; only if strict decoding fails on a
+    candidate containing commas does it retry after stripping trailing commas.
+    """
+    search_from = 0
+    trailing_comma_retries = 0
+    while True:
+        start = text.find("{", search_from)
+        if start < 0:
+            return None
+        try:
+            value, _end = _JSON_DECODER.raw_decode(text, start)
+        except ValueError:
+            value = None
+            if (
+                trailing_comma_retries < _MAX_EMBEDDED_TRAILING_COMMA_RETRIES
+                and "," in text[start:]
+            ):
+                trailing_comma_retries += 1
+                try:
+                    value, _end = _JSON_DECODER.raw_decode(_drop_trailing_commas(text[start:]))
+                except ValueError:
+                    value = None
+        if isinstance(value, dict):
+            return value
+        search_from = start + 1
+
+
 def parse_json_object(raw: str) -> dict[str, Any] | None:
     """Return the JSON object in a model answer, tolerating fences and trailing commas.
 
@@ -132,13 +183,7 @@ def parse_json_object(raw: str) -> dict[str, Any] | None:
     try:
         value = _loads(text)
     except ValueError:
-        match = _EMBEDDED_OBJECT_RE.search(text)
-        if match is None:
-            return None
-        try:
-            value = _loads(match.group(0))
-        except ValueError:
-            return None
+        return _extract_embedded_json_object(text)
     return value if isinstance(value, dict) else None
 
 
@@ -266,6 +311,26 @@ def looks_like_settings_request(user_text: str, reply_text: str = "") -> bool:
     return any(pattern.search(combined) for pattern in _SettingCues.gate())
 
 
+_builtin_cues: list[re.Pattern[str]] | None = None
+
+
+def _builtin_cue_patterns() -> list[re.Pattern[str]]:
+    global _builtin_cues
+    if _builtin_cues is None:
+        from config.prompts.prompts_toolkit import TOOLKIT_TURN_CHECK_CUES
+
+        _builtin_cues = _compile_cue_table(TOOLKIT_TURN_CHECK_CUES)
+    return _builtin_cues
+
+
+def looks_like_builtin_request(user_text: str, reply_text: str = "") -> bool:
+    """Zero-token pre-gate: whether this turn may be about something she can do herself (the toolkit)."""
+    combined = "\n".join(part for part in (str(user_text or "").strip(), str(reply_text or "").strip()) if part)
+    if not combined:
+        return False
+    return any(pattern.search(combined) for pattern in _builtin_cue_patterns())
+
+
 def looks_like_strict_neko_setting(user_text: str, task: str = "") -> bool:
     """Zero-token strict guard: whether an ``external`` verdict clearly names a N.E.K.O. setting.
 
@@ -318,28 +383,40 @@ async def _turn_second_look(llm: Any, state: str) -> tuple[bool, str | None]:
     return answers is not None, turn_verdict_from((answers or {}).get("verdict"))
 
 
-async def judge_turn_with_llm(llm: Any, user_text: str, reply_text: str, lang: str) -> TurnVerdict:
-    """Classify one finished turn with the small model plus optional D28 second look."""
+async def judge_turn_with_llm(
+    llm: Any, user_text: str, reply_text: str, lang: str, *, before_text: str = "",
+) -> TurnVerdict:
+    """Classify one finished turn with the small model plus optional D28 second look.
+
+    ``before_text`` is what she had said right before the user's sentence: it
+    tells what a short answer is about, and is not judged itself.
+    """
     from config.nekopower_settings import (
+        TURN_CHECK_BEFORE_MAX_TOKENS,
         TURN_CHECK_REPLY_MAX_TOKENS,
         TURN_CHECK_TASK_MAX_TOKENS,
         TURN_CHECK_USER_TEXT_MAX_TOKENS,
     )
     from config.prompts._locale import normalize_prompt_locale
     from config.prompts.prompts_nekopower_brain import (
+        TURN_CHECK_BEFORE_TEMPLATE,
         TURN_CHECK_INPUT_TEMPLATE,
         TURN_CHECK_PROMPT,
         TURN_CHECK_VERDICTS,
     )
     from config.prompts.prompts_sys import _loc
-    from utils.tokenize import truncate_to_tokens
+    from utils.tokenize import truncate_tail_tokens, truncate_to_tokens
 
     norm_lang = normalize_prompt_locale(lang)
     bounded_user = truncate_to_tokens(str(user_text or ""), TURN_CHECK_USER_TEXT_MAX_TOKENS)
     bounded_reply = truncate_to_tokens(str(reply_text or ""), TURN_CHECK_REPLY_MAX_TOKENS)
+    state = TURN_CHECK_INPUT_TEMPLATE.format(user_text=bounded_user, reply_text=bounded_reply)
+    before = truncate_tail_tokens(" ".join(str(before_text or "").split()), TURN_CHECK_BEFORE_MAX_TOKENS)
+    if before:
+        state = TURN_CHECK_BEFORE_TEMPLATE.format(before_text=before) + state
     messages = [
         {"role": "system", "content": _loc(TURN_CHECK_PROMPT, norm_lang)},
-        {"role": "user", "content": TURN_CHECK_INPUT_TEMPLATE.format(user_text=bounded_user, reply_text=bounded_reply)},
+        {"role": "user", "content": state},
     ]
     try:
         raw = await llm.complete(TIER_TURN_CHECK, messages)
@@ -453,7 +530,7 @@ class ConfiguredTurnCheckLLM:
             or (not config.get("api_key") and config.get("provider_type") != "chatgpt")
         ):
             raise _TurnCheckUnconfiguredError("recognition model slot is not configured")
-        key = ("recognition", config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), budget)
+        key = ("recognition", config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), config.get("api_protocol"), budget)
         cached = self._clients.get(budget)
         if cached is not None and cached[0] == key:
             chosen = cached[1]
@@ -470,6 +547,7 @@ class ConfiguredTurnCheckLLM:
             timeout=120.0,
             keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
             provider_type=config.get("provider_type"),
+            api_protocol=config.get("api_protocol"),
         )
         previous = self._clients.get(budget)
         if previous is not None and previous[0] == key:

@@ -45,8 +45,6 @@ OUTWARD_EMOTION_ANALYSIS_PROMPT = {
 
 只返回 JSON，不要附加任何解释文本。""",
 
-    # Opening '你是一个情感分析专家。' remains literal Simplified Chinese in every language; en/ja/ko
-    # and all templates share it, so Traditional Chinese follows without conversion.
     'zh-TW': """你是一个情感分析专家。請判斷輸入的角色回覆中說話者自身最主導、最外顯的一種情緒，並只回傳 JSON：{"emotion": "情感類型", "confidence": 信賴度, "emoji": null}。
 
 可選情感只有這五種：
@@ -219,9 +217,6 @@ def get_outward_emotion_analysis_prompt(lang: str = 'zh') -> str:
     return _loc(OUTWARD_EMOTION_ANALYSIS_PROMPT, lang).replace(
         '{reaction_emojis}', ' '.join(emojis)
     )
-
-
-outward_emotion_analysis_prompt = get_outward_emotion_analysis_prompt('zh')
 
 
 # The avatar emotion as one decision question for vendors with a native decision

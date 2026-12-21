@@ -79,6 +79,9 @@
         return response;
     }
 
+    // 最近一次探完的结果（读写层按它答「串门这几项可不可用」）
+    var released = false;
+
     // 每次打开设置弹窗都重新探（下面监听 neko-avatar-popup-opening）：总闸可能在页面开着期间
     // 被关掉（后端换了配置重启），加载时那次探测也可能失败。只合并同时在途的探测；拿不到确切的
     // 「开」一律按关处理
@@ -100,8 +103,15 @@
             return probed;
         })();
         var inFlight = probePromise;
-        inFlight.then(function () {
+        inFlight.then(function (result) {
             if (probePromise === inFlight) probePromise = null;
+            // 探完才换「开没开」：探的途中不当成关，免得设置窗口里串门那张卡闪一下
+            var next = !!(result && result.enabled);
+            if (next === released) return;
+            released = next;
+            try {
+                window.dispatchEvent(new CustomEvent('neko-visit-availability-changed', { detail: { enabled: next } }));
+            } catch (_) { /* noop */ }
         });
         return inFlight;
     }
@@ -284,6 +294,7 @@
     window.nekoVisitSettings = Object.freeze({
         ENTRY_ATTR: ENTRY_ATTR,
         probe: probe,
+        isReleased: function () { return released; },
         revealEntries: revealEntries,
         getCrop: readCrop,
         setCrop: writeCrop,

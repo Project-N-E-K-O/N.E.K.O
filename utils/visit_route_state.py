@@ -28,9 +28,12 @@ mini game cannot grab the same character in between.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import MutableMapping
 from contextvars import ContextVar
-from typing import Dict, Optional
+from typing import Optional
 from weakref import WeakValueDictionary
+
+from utils.takeover_lease import get_takeover_lease_registry
 
 VISIT_ROUTE_KIND = "neko_visit"
 """External route kind (and takeover owner) of the visit runtime."""
@@ -47,7 +50,9 @@ VISIT_SOCKET_DELIVERED_ATTR = "neko_visit_delivered_debrief"
 VISIT_SOCKET_SENT_ATTR = "neko_visit_sent_debrief"
 """Attribute holding the debrief block request ids written on this display-socket connection."""
 
-_visit_route_states: Dict[str, dict] = {}
+_visit_route_states: MutableMapping[str, dict] = (
+    get_takeover_lease_registry().make_visit_states_view()
+)
 
 # Per-character lock registry. Entries outlive the state slot on purpose: a
 # new reservation racing against the tail of a finalize must serialize on the
@@ -55,12 +60,12 @@ _visit_route_states: Dict[str, dict] = {}
 _visit_route_locks: WeakValueDictionary[str, "asyncio.Lock"] = WeakValueDictionary()
 
 
-def _key(lanlan_name: str) -> str:
-    return str(lanlan_name or "")
+def _key(character_name: str) -> str:
+    return str(character_name or "")
 
 
 def activate_visit_route(
-    lanlan_name: str, *, phase: str = "pending", visit_id: Optional[str] = None,
+    character_name: str, *, phase: str = "pending", visit_id: Optional[str] = None,
 ) -> dict:
     """Create (or replace) the visit-route slot of a character and return it.
 
@@ -75,48 +80,48 @@ def activate_visit_route(
     """
     state = {
         "visit_route_active": True,
-        "lanlan_name": _key(lanlan_name),
+        "lanlan_name": _key(character_name),
         "phase": phase,
         "visit_id": visit_id,
     }
-    previous = _visit_route_states.get(_key(lanlan_name))
+    previous = _visit_route_states.get(_key(character_name))
     if previous is not None:
         previous["visit_route_active"] = False
-    _visit_route_states[_key(lanlan_name)] = state
+    _visit_route_states[_key(character_name)] = state
     return state
 
 
-def get_visit_route_state(lanlan_name: str) -> Optional[dict]:
+def get_visit_route_state(character_name: str) -> Optional[dict]:
     """Return the active slot of a character, or ``None``."""
-    state = _visit_route_states.get(_key(lanlan_name))
+    state = _visit_route_states.get(_key(character_name))
     return state if state and state.get("visit_route_active") else None
 
 
-def is_visit_route_active(lanlan_name: str) -> bool:
+def is_visit_route_active(character_name: str) -> bool:
     """True iff the character holds a visit slot (a pending placeholder counts)."""
-    return get_visit_route_state(lanlan_name) is not None
+    return get_visit_route_state(character_name) is not None
 
 
-def _get_visit_route_lock(lanlan_name: str) -> "asyncio.Lock":
+def _get_visit_route_lock(character_name: str) -> "asyncio.Lock":
     """Return (and lazily create) the per-character visit-route lock.
 
     ``get`` + ``setdefault`` run synchronously without ``await``, so racing
     coroutines on one loop always observe the same instance.
     """
-    key = _key(lanlan_name)
+    key = _key(character_name)
     lock = _visit_route_locks.get(key)
     if lock is None:
         lock = _visit_route_locks.setdefault(key, asyncio.Lock())
     return lock
 
 
-def finalize_visit_route_state(lanlan_name: str) -> Optional[dict]:
+def finalize_visit_route_state(character_name: str) -> Optional[dict]:
     """Drop the slot of a character and return the removed state (or ``None``).
 
     The removed dict is marked inactive so that any holder of a stale
     reference observes the flip as well.
     """
-    state = _visit_route_states.pop(_key(lanlan_name), None)
+    state = _visit_route_states.pop(_key(character_name), None)
     if state is not None:
         state["visit_route_active"] = False
     return state

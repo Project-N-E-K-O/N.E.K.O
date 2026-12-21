@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import math
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 
 ALLOWED_UNITS = frozenset({'minute', 'hour', 'day', 'week', 'month', 'year'})
@@ -148,14 +148,54 @@ def normalize_event_when(raw: object) -> dict | None:
 
     Returns canonical ``{'start': spec|None, 'end': spec|None}`` where at
     least one of start/end is non-None. Returns None if both invalid.
+
+    Also reads the flattened shape models often write,
+    ``{"start": -1, "unit": "day", "end": null}``: a bare offset under the
+    key with its unit beside it means ``{"offset": -1, "unit": "day"}``.
+    Dropping it used to store the fact with no event time at all.
     """
     if not isinstance(raw, dict):
         return None
-    start = _validate_offset_spec(raw.get('start'))
-    end = _validate_offset_spec(raw.get('end'))
+    start = _event_bound(raw, 'start')
+    end = _event_bound(raw, 'end')
     if start is None and end is None:
         return None
     return {'start': start, 'end': end}
+
+
+def _event_bound(raw: dict, key: str) -> dict | None:
+    value = raw.get(key)
+    spec = _validate_offset_spec(value)
+    offset = _whole_number(value) if spec is None else None
+    if offset is not None:
+        spec = _validate_offset_spec({'offset': offset, 'unit': raw.get('unit')})
+    return spec
+
+
+def _whole_number(value: object) -> int | None:
+    """A flattened offset: a whole number, written as one or as text. A
+    fraction ("-0.5 day") is refused rather than cut down to a different day."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        # Exact decimal: float() would round "-0.99999999999999999" to -1.0.
+        from decimal import Decimal, DecimalException
+        try:
+            number = Decimal(value.strip())
+            # Bounded by exponent alone (no arithmetic, which can overflow the
+            # context) before int(): "1e1000000000" would build a billion-digit int.
+            if not number.is_finite() or number.adjusted() > 12:
+                return None
+            if number != number.to_integral_value():
+                return None
+            return int(number)
+        except DecimalException:
+            return None
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
 
 
 def _offset_to_iso(anchor_iso: str, spec: dict | None) -> str | None:
@@ -461,6 +501,65 @@ def time_since_label(
     if days < 30:
         return table['week'].format(n=days // 7)
     return table['month'].format(n=days // 30)
+
+
+# ── Dates printed into model prompts ──────────────────────────────────────────
+
+def prompt_date(at: datetime, *, today: date) -> str:
+    """``MM-DD`` for a day in ``today``'s year, ``YYYY-MM-DD`` otherwise.
+
+    The short form keeps the per-line cost low; the prompt states today's full
+    date, which supplies the year.
+    """
+    return at.strftime('%m-%d') if at.year == today.year else at.strftime('%Y-%m-%d')
+
+
+def prompt_clock(at: datetime, *, today: date) -> str:
+    """``prompt_date`` followed by ``HH:MM``."""
+    return f"{prompt_date(at, today=today)} {at.strftime('%H:%M')}"
+
+
+# A merge that lost its facts' time is dated by its event start only this close
+# to the merge. Weekly review merges lines of the past week or two; the recorded
+# runs' merges with relative words were 12 days apart, older starts were events.
+MERGED_WORDING_MAX_DAYS = 14
+
+
+def entry_written_at(entry: dict) -> datetime | None:
+    """When a memory line's wording dates from, or None when nothing parses.
+
+    Relative words in a line ("yesterday", "next Wednesday") were said when
+    the facts behind it were noted, so ``source_facts_oldest_at`` comes first.
+    Without it, a line is dated by its own ``created_at`` (``added_at`` on
+    legacy rows) -- not by its event start: a line written on the 3rd about
+    "yesterday" has its event on the 2nd. The one exception is a merge result
+    that lost that provenance: its ``created_at`` is the merge time, while its
+    wording was copied from older lines, so it takes its event start when that
+    is earlier -- but by at most ``MERGED_WORDING_MAX_DAYS``. An older start is
+    the event itself (a course begun in January), not the day the words were
+    said, and dating the line by it would make the review read it as long over.
+    """
+    if not isinstance(entry, dict):
+        return None
+
+    def _at(key: str) -> datetime | None:
+        value = entry.get(key)
+        return to_naive_local(_parse_iso_safe(value)) if isinstance(value, str) else None
+
+    oldest_fact = _at('source_facts_oldest_at')
+    if oldest_fact is not None:
+        return oldest_fact
+    written = _at('created_at') or _at('added_at')
+    start = _at('event_start_at')
+    merged = bool(entry.get('merged_from_ids')) or any(
+        isinstance(change, dict) and change.get('merged_from_id')
+        for change in entry.get('modification_history') or ()
+    )
+    if merged and start is not None and (
+        written is None or written - timedelta(days=MERGED_WORDING_MAX_DAYS) <= start < written
+    ):
+        return start
+    return written or start
 
 
 # ── Time-window parsing (recall_memory time parameter / historical reflection lookup) ────────

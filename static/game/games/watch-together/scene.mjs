@@ -2,9 +2,102 @@ import {createNextVideoQueue} from './next-video.mjs';
 import {createAutomatic} from './automatic.mjs';
 import {clock, when} from './format.mjs';
 
+const LAUNCH_TOKEN_PREFIX = 'neko.watchTogether.launch.';
+const LAUNCH_TOKEN_MAX_TTL_MS = 120000;
+
+function consumeVerifiedLaunchIntent(search, requestedCharacter) {
+  const launchToken = (search.get('launch_token') || '').trim();
+  const hasLegacyParams = Boolean(
+    (search.get('prepare_url') || '').trim()
+    || (search.get('topic') || '').trim()
+    || search.get('discover') === '1',
+  );
+  if (launchToken || hasLegacyParams) {
+    try {
+      const cleaned = new URL(location.href);
+      cleaned.searchParams.delete('launch_token');
+      cleaned.searchParams.delete('prepare_url');
+      cleaned.searchParams.delete('topic');
+      cleaned.searchParams.delete('discover');
+      history.replaceState(null, '', cleaned);
+    } catch (_) {}
+  }
+  if (!launchToken) return null;
+
+  // Reject framed documents and cross-site referrers before consuming or acting on launch intents.
+  let isTopLevel = true;
+  try {
+    if ('top' in window || 'self' in window) {
+      isTopLevel = window.top === window.self;
+    }
+  } catch (_) {
+    isTopLevel = false;
+  }
+  if (!isTopLevel) return null;
+
+  try {
+    const referrer = typeof document.referrer === 'string' ? document.referrer.trim() : '';
+    if (referrer && new URL(referrer).origin !== new URL(location.href).origin) {
+      return null;
+    }
+  } catch (_) {
+    return null;
+  }
+
+  let storage = null;
+  try {
+    storage = window.localStorage || null;
+  } catch (_) {
+    storage = null;
+  }
+  if (!storage) return null;
+
+  const storageKey = `${LAUNCH_TOKEN_PREFIX}${launchToken}`;
+  let raw = null;
+  try {
+    raw = storage.getItem(storageKey);
+    storage.removeItem(storageKey);
+  } catch (_) {
+    return null;
+  }
+  if (!raw) return null;
+
+  let entry = null;
+  try {
+    entry = JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+  if (!entry || typeof entry !== 'object') return null;
+
+  const now = Date.now();
+  const sessionId = (search.get('session_id') || '').trim();
+  if (entry.token !== launchToken) return null;
+  if (typeof entry.expires_at !== 'number' || entry.expires_at < now || (entry.expires_at - now) > LAUNCH_TOKEN_MAX_TTL_MS) {
+    return null;
+  }
+  if (typeof entry.session_id !== 'string' || !entry.session_id || entry.session_id !== sessionId) {
+    return null;
+  }
+  const boundCharacter = typeof entry.lanlan_name === 'string' ? entry.lanlan_name.trim() : '';
+  if (boundCharacter && boundCharacter !== requestedCharacter) {
+    return null;
+  }
+
+  if (entry.mode === 'prepare' && typeof entry.prepare_url === 'string' && entry.prepare_url.trim()) {
+    return { mode: 'prepare', prepareUrl: entry.prepare_url.trim() };
+  }
+  if (entry.mode === 'discover') {
+    const topic = typeof entry.topic === 'string' ? entry.topic.trim().slice(0, 200) : '';
+    return { mode: 'discover', topic };
+  }
+  return null;
+}
+
 // `ui` holds optional presentation hooks from the trusted host page (confirmLong,
 // decorateAnalysis, preparation, next, selected); the scene works without them.
 export async function run(game, character, ui = {}) {
+  const requestedCharacter = typeof character === 'string' ? character.trim() : '';
   const $ = id => document.getElementById(id);
   const t = (key, params) => window.i18n?.t?.(`watchTogether.${key}`, params) || key;
   const renderLanguage = () => document.documentElement?.lang || window.i18n?.language || new URLSearchParams(location.search).get('ui_lang') || '';
@@ -28,7 +121,7 @@ export async function run(game, character, ui = {}) {
   // The media whose automatic-mode intermission has started; until then its end belongs to the intermission.
   let intermissionMedia = null;
   // preparingJob: the backend job a manual preparation is polling; it keeps running if the page stops waiting.
-  let nextRow=null, queuedFor=null, preparing=false, preparingJob=null;
+  let nextRow=null, queuedFor=null, preparing=false, preparingJob=null, userStartedAction=false;
   let automaticPending=false;
   const automatic=createAutomatic({
     report:error=>{status(error.message);if(error.name==='NotAllowedError')void stopAutomatic();},
@@ -71,8 +164,9 @@ export async function run(game, character, ui = {}) {
     // Like a new selection: a running preparation stops reporting, so its card goes too.
     // Its stage text would go stale, so say where a started job ends up instead.
     if(preparing)status(t(preparingJob ? 'preparingInBackground' : 'choose'));
-    selectionGeneration++;nextQueue.clear();queuedFor=null;ui.preparation?.(null);
-    try {await end();$('video').src=selected?.video || '';$('play').disabled=!selected;}
+    const selection=++selectionGeneration;
+    nextQueue.clear();queuedFor=null;ui.preparation?.(null);
+    try {await releaseSelection(selection);}
     finally {$('automatic-enabled').disabled=false;updatePrepareButtons();}
   }
   const seenVideos=new Set();
@@ -222,13 +316,8 @@ export async function run(game, character, ui = {}) {
     if(event.type==='error') {
       if(automatic.enabled)void end(true).then(()=>automatic.next()).catch(error=>status(error.message));
       else {
-        const selection=selectionGeneration;
-        status(t('prepareFailed'));$('play').disabled=true;
-        void end().catch(error=>status(error.message)).finally(()=>{
-          if(selection!==selectionGeneration || game.disposed)return;
-          $('video').src=selected?.video || '';
-          $('play').disabled=!selected;
-        });
+        status(t('prepareFailed'));
+        void releaseSelection(selectionGeneration);
       }
       return;
     }
@@ -247,6 +336,19 @@ export async function run(game, character, ui = {}) {
       .catch(error => status(error.message));
     if(event.type==='ended' && automatic.enabled){startIntermission();automatic.next();}
   };
+  async function releaseSelection(selection) {
+    $('play').disabled=true;
+    let failure;
+    try {
+      const result=await end();
+      if(result?.ok===false || result?.data?.ok===false)failure=result.data?.reason || result.error?.message || t('unknown');
+    } catch(error) {failure=error?.message || t('unknown');}
+    if(selection!==selectionGeneration || game.disposed)return false;
+    $('video').src=selected?.video || '';
+    $('play').disabled=!selected;
+    if(failure)status(failure);
+    return !failure;
+  }
   function end(keepRoute=false) {
     if(ending)return keepRoute?ending:ending.then(()=>end());
     ending=finishEnd(keepRoute).finally(()=>{ending=null;});
@@ -265,7 +367,7 @@ export async function run(game, character, ui = {}) {
     await writing; watch = null;
     // A torn-down session also forgets its in-flight live work, so the next one is not blocked by it.
     if (!keepRoute) { heldLines = []; heldEpoch++; liveFlight = null; intermission = null; }
-    if (!keepRoute && !['idle','ended','inactive'].includes(game.runtime.state)) await game.runtime.end({reason:'user_exit'});
+    if (!keepRoute && !['idle','ended','inactive'].includes(game.runtime.state)) return game.runtime.end({reason:'user_exit'});
   }
   async function load(row,keepRoute=false) {
     if(!keepRoute){automatic.stop();automaticPending=false;$('automatic-enabled').checked=false;}
@@ -321,6 +423,11 @@ export async function run(game, character, ui = {}) {
   }
   async function beginPlayback() {
     const selection = selectionGeneration;
+    // A failed end leaves the previous SDK route established. Retry its
+    // release only on an explicit Play, before starting a fresh route.
+    if(!media && !automatic.enabled && game.runtime.state==='degraded') {
+      if(!await releaseSelection(selection))return;
+    }
     const playback = ++playbackGeneration;
     const stale = () => selection !== selectionGeneration || playback !== playbackGeneration || game.disposed;
     $('play').disabled = true;
@@ -329,10 +436,22 @@ export async function run(game, character, ui = {}) {
         const response = await startRuntime();
         if(stale())return;
         if (!response.ok || response.data?.ok === false) throw Error(response.data?.reason || 'Scene start failed');
-        watchStarting = game.media.request('watch',{action:'start',job:selected.id,version:selected.version,automatic:automatic.enabled})
-          .then(started=>{watch=started.id;});
-        try { await watchStarting; } finally { watchStarting=null; }
+        watchStarting = game.media.request('watch',{action:'start',job:selected.id,version:selected.version,automatic:automatic.enabled,report_superseded:true})
+          .then(started=>{
+            if(started.status==='superseded')return false;
+            watch=started.id;
+            return true;
+          });
+        let accepted;
+        try { accepted=await watchStarting; } finally { watchStarting=null; }
         if(stale())return;
+        if(!accepted) {
+          // A newer source played while this pick was pending. Do not let
+          // automatic playback retry it or choose another film in its place.
+          status(t('ready'));
+          await stopAutomatic();
+          return;
+        }
         await refreshWatches();
         if(stale())return;
         const controller=new AbortController();mountingController=controller;
@@ -365,6 +484,7 @@ export async function run(game, character, ui = {}) {
   // The active scene owns speech. Ordinary/chat/plugin speech must not pause reactions.
   game.events.on('runtime-inactive',()=>{automatic.stop();$('automatic-enabled').checked=false;playbackGeneration++;media?.dispose();media=null;$('video').src=selected?.video || '';$('video').controls=false;$('play').hidden=false;clearInterval(progressTimer);clearInterval(liveTimer);liveTimer=null;heldLines=[];heldEpoch++;liveFlight=null;intermission=null;nextQueue.clear();queuedFor=null;});
   $('automatic-enabled').onchange=()=>{
+    userStartedAction=true;
     if($('automatic-enabled').checked){automaticPending=!!media;automatic.start();}
     else void stopAutomatic().catch(error=>status(error.message));
     updatePrepareButtons();
@@ -432,26 +552,30 @@ export async function run(game, character, ui = {}) {
     }
   }
   $('prepare').onsubmit = event => {
+    userStartedAction=true;
     event.preventDefault(); return prepareVideo($('url').value);
   };
-  $('discover').onsubmit = async event => {
-    event.preventDefault();if(nextQueue.busy || preparing)return;
+  async function runManualDiscovery(explicitTopic = null) {
+    if(nextQueue.busy || preparing)return;
     const generation=selectionGeneration;
     preparing=true;updatePrepareButtons();
     try {
       status(t('searching'));
       ui.preparation?.({stage_key:'searching'});
-      const topic = discoveryTopic();
+      const topic = typeof explicitTopic === 'string' ? explicitTopic : discoveryTopic();
       const result = await game.media.request('discover',{topic,exclude:[...seenVideos].slice(-128)});
       if(generation!==selectionGeneration || game.disposed)return;
       if (!result.video) {status(t('noCandidates'));return;}
       const info = result.video;
-      $('url').value=info.url;
       $('discovery-result').textContent=[info.title,clock(info.duration),`${Math.round(Number(info.danmaku_per_minute) || 0)} ${t('density')}`].filter(Boolean).join(' · ');
-      ui.preparation?.({stage_key:'checking',title:info.title});
+      ui.preparation?.({stage_key:'checking',title:info.title,duration:info.duration});
       await prepareVideo(info.url,'discovery');
     } catch(error) {if(generation===selectionGeneration && !game.disposed)status(error.message);}
     finally {preparing=false;updatePrepareButtons();ui.preparation?.(null);}
+  }
+  $('discover').onsubmit = event => {
+    userStartedAction=true;
+    event.preventDefault(); return runManualDiscovery();
   };
   $('prefetch-enabled').onchange=()=>{
     if(!$('prefetch-enabled').checked){nextQueue.clear();queuedFor=null;}
@@ -583,6 +707,13 @@ export async function run(game, character, ui = {}) {
     throw error;
   });
   firstPage.catch(() => { /* Awaited below. */ });
+  // Consume and clear one-shot launch tokens/params immediately on boot — before awaiting
+  // character lookup, VRM/Live2D avatar mount, or initial history — so slow avatar loading
+  // cannot expire the 60s token and reloads never re-trigger.
+  const bootSearch = new URLSearchParams(location.search);
+  const pendingLaunchIntent = consumeVerifiedLaunchIntent(bootSearch, requestedCharacter);
+  const bootJob = bootSearch.get('job');
+  const bootVersion = bootSearch.get('version');
   try {
     const info = await game.media.request('character',{name:character});
     character = info.lanlan_name || character;
@@ -593,15 +724,29 @@ export async function run(game, character, ui = {}) {
       catch(error) { $('avatar').textContent = error.message; }
     }
   } catch(error) { status(error.message); }
+  let loadedFromQuery = false;
   try {
     const data = await firstPage;
     await refreshWatches();
     // The user may already have chosen, prepared or started automatic watching while the library loaded.
-    if(selectionGeneration!==0 || preparing || automatic.enabled)return;
-    const job = new URLSearchParams(location.search).get('job');
-    const version = new URLSearchParams(location.search).get('version');
-    const match = data.analyses.find(row=>row.job===job && (!version || row.version===version) && row.status==='ready');
-    if(match) await load(match);
-    else if(job && version)await load({job,version});
+    if(selectionGeneration!==0 || preparing || automatic.enabled || userStartedAction)return;
+    const match = data.analyses.find(row=>row.job===bootJob && (!bootVersion || row.version===bootVersion) && row.status==='ready');
+    if(match) { loadedFromQuery = true; await load(match); return; }
+    if(bootJob && bootVersion) { loadedFromQuery = true; await load({job:bootJob,version:bootVersion}); return; }
   } catch(error) { status(error.message); }
+  if (!loadedFromQuery && !bootJob && pendingLaunchIntent && selectionGeneration === 0 && !preparing && !automatic.enabled && !userStartedAction && !game.disposed) {
+    try {
+      if (pendingLaunchIntent.mode === 'prepare') {
+        $('url').value = pendingLaunchIntent.prepareUrl;
+        ui.syncInput?.(pendingLaunchIntent.prepareUrl);
+        await prepareVideo(pendingLaunchIntent.prepareUrl, 'manual');
+      } else if (pendingLaunchIntent.mode === 'discover') {
+        if (pendingLaunchIntent.topic) {
+          $('topic').value = pendingLaunchIntent.topic;
+          ui.syncInput?.(pendingLaunchIntent.topic, {kind: 'topic'});
+        }
+        await runManualDiscovery(pendingLaunchIntent.topic || '');
+      }
+    } catch(error) { status(error.message); }
+  }
 }

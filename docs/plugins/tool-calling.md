@@ -1,641 +1,280 @@
-# Registering LLM Tool Calls
+# Tools the character can call
 
-Allow the LLM to "call" functionality provided by your plugin during a
-conversation. For example, if your plugin offers `get_weather`, the LLM
-will automatically invoke it when the user asks "what's the weather in
-Beijing", wait for the result, then use the returned value to generate
-its final reply.
+With `@llm_tool`, the character can call a method of your plugin in the middle of a chat, for example to look up the weather before she answers. Read this page if she needs a result from your plugin within the same reply.
 
 ## Choosing between `@plugin_entry` and `@llm_tool` {#choosing-an-entry-type}
 
 | | `@plugin_entry` | `@llm_tool` |
 |---|---|---|
-| What it is | A runtime entry of the plugin | A tool in the main dialogue model's tool list (main_server's `/api/tools` registry) |
-| Who uses it | Plugin Manager, other plugins, Hosted UI actions, and the Agent (NekoPower) plugin selection, where the Agent's model picks and calls it | The main dialogue model, which calls it directly during a chat |
-| When to use | **The default, recommended form** for a plugin's capabilities | **Sparingly**, only for the few capabilities the main dialogue model must call directly |
+| Who calls it | The Agent (the part of N.E.K.O that carries out tasks), the plugin manager, your panels, other plugins | The chat model, directly while she talks. The Agent does not see it |
+| Where the result goes | To whoever called it. In a task, the Agent reports back to her | Straight into the reply she is writing |
+| Use it for | **Most features.** Anything that takes longer, changes files, or is one step of a task | A few short calls she needs while talking: look something up, take a turn in a game |
 
-The schema of every registered LLM tool is sent to the model with its
-requests, so each extra tool lengthens the model's tool list. A plugin usually
-needs only a few LLM tools; if a capability can be expressed as a
-`@plugin_entry`, keep it one. Internally the SDK stores an LLM tool's handler as
-a reserved dynamic entry (`__llm_tool__...`) for IPC reuse; entries with this
-prefix are not offered to the Agent's plugin selection or to task agents, so
-the two APIs stay separate.
+- Prefer an entry. She can still reach it: she hands the task to the Agent, and the Agent picks the entry. See [How the Agent calls an entry](./entries#how-the-agent-calls-an-entry).
+- The description and parameters of every tool are sent with every chat request. Each extra tool costs tokens and makes it harder to pick the right one.
+- To offer a feature both ways, write two small methods that share one helper.
 
-This mechanism is backed by `ToolRegistry` in
-`main_logic/tool_calling.py` and unified across every provider that
-supports tool calling (OpenAI / Gemini / GLM / Qwen Omni / StepFun, etc.).
+## Smallest example
 
-## When exposing a tool to the model: use `@llm_tool` (not raw HTTP registration)
-
-When a regular `NekoPluginBase` plugin needs to expose a tool to the
-dialogue model, **use the `@llm_tool` decorator from the SDK**. It handles registration,
-unregistration, callback routing, and shutdown cleanup for you, with
-zero boilerplate:
+This is the whole `__init__.py` of a plugin. If you have no plugin yet, begin with the [Quick start](./quick-start).
 
 ```python
-from plugin.sdk.plugin import neko_plugin, NekoPluginBase, llm_tool, lifecycle, Ok
+import random
+
+from plugin.sdk.plugin import NekoPluginBase, llm_tool, neko_plugin
+
 
 @neko_plugin
-class WeatherPlugin(NekoPluginBase):
-    @lifecycle(id="startup")
-    async def startup(self, **_):
-        return Ok({"status": "ready"})
-
+class DicePlugin(NekoPluginBase):
     @llm_tool(
-        name="get_weather",
-        description="Look up the weather in a given city.",
+        name="dice_roll",
+        description="Roll one die. Use it when the user asks for a dice roll or a random number.",
         parameters={
             "type": "object",
             "properties": {
-                "city": {"type": "string", "description": "City name, e.g. 'Beijing'"},
+                "sides": {"type": "integer", "description": "Number of sides, for example 6 or 20"},
             },
-            "required": ["city"],
         },
     )
-    async def get_weather(self, *, city: str):
-        return {"city": city, "temp_c": 22, "weather": "sunny"}
+    async def roll(self, sides: int = 6, **_):
+        if not isinstance(sides, int) or not 2 <= sides <= 1000:
+            return {
+                "output": {"message": "Not rolled. The die needs 2 to 1000 sides."},
+                "is_error": True,
+                "error": "bad_sides",
+            }
+        return {"sides": sides, "result": random.randint(1, sides)}
 ```
 
-That's the entire integration. The decorator is auto-discovered by the
-SDK base class during plugin construction; the plugin server registers
-the tool with `main_server` over HTTP and routes incoming model
-dispatches back into the plugin process via existing IPC. When the
-plugin stops, every registered tool is cleared from `main_server`
-on a best-effort basis.
+Start the plugin and ask her in the chat to roll a die with 20 sides. The SDK registers the tool when the plugin starts and removes it when the plugin stops. There is nothing to add to `plugin.toml`. Do not call N.E.K.O's local servers yourself.
 
-What the helper *doesn't* do: auto-recover after a `main_server` restart
-or first-boot race. Registration is fired once at plugin startup; if
-`main_server` was unreachable then, the tool stays invisible to the
-model until the plugin reloads or the tool is registered again. How to
-do that safely is in the "What Happens When main_server Restarts" section near
-the end of this page.
+Two rules decide whether it works at all:
 
-The rest of this document explains the underlying HTTP contract that the
-plugin server uses on your behalf.
+- The method must be `async def`. A plain `def` is accepted and offered to her, and then every call fails with `Entry must be 'async def'`.
+- The method must be on the plugin class. `@llm_tool` on a `PluginRouter` method does nothing and gives no message. Write a short `@llm_tool` method on the plugin class that calls the router.
 
-## Architecture
+## Parameters
 
-There are two integration layers, stacked:
+| Argument of `@llm_tool` | Default | Meaning |
+|---|---|---|
+| `name` | method name | The name the model sees. See [Names](#names) |
+| `description` | `""` | What the tool does and when to use it. The model decides from this text alone |
+| `parameters` | no parameters | JSON Schema of the arguments, an object at the top level |
+| `timeout` | `30.0` | Seconds per call, above 0 and at most 300. See [Limits](#limits) |
+| `role` | `None` | One character only. See [Which character gets the tool](#which-character-gets-the-tool) |
+| `reply_tail` | `False` | Lets the tool attach pictures after the reply. See [Images after a reply](./reply-tail) |
+| `permissions` | all declared ones | Narrows the tool to some of the permissions in `plugin.toml`. See [Narrow one entry or tool](./permissions#narrow-one-entry-or-tool) |
 
-### Layer 1 — Plugin server to main_server over HTTP (internal)
+Write the JSON Schema yourself. Unlike `@plugin_entry`, `@llm_tool` does not read it from the method signature. Without `parameters`, the model is told that the tool takes no arguments.
 
-```text
-┌──────────────────┐  HTTP /api/tools/register   ┌──────────────────────┐
-│  Plugin server   │ ───────────────────────────▶│  Main Server         │
-│                  │  + registration credential  │  - ToolRegistry      │
-│  callback_url    │ ◀──── HTTP POST tool ──────│  - Realtime / Offline│
-│  /api/llm-tools/ │       call invocation      │    LLM clients       │
-└──────────────────┘                             └──────────────────────┘
-```
+Keep the schema simple. It goes to the user's model provider unchanged, and one schema that a provider refuses can stop all tools from working. Use only `type`, `description`, `enum` with strings, `format`, `nullable`, `properties`, `items` and `required`. Avoid `$ref`, `oneOf`, `anyOf`, number enums and a list of types.
 
-- The plugin server **registers tools via HTTP** to main_server's
-  `LLMSessionManager.tool_registry`, sending its per-launch registration
-  credential.
-- When the LLM triggers a tool call, main_server **POSTs to the
-  `callback_url`**, a route on the plugin server.
-- The plugin server hands the call to the plugin over IPC and returns its
-  JSON result, which main_server feeds back to the LLM to continue
-  generation.
+### What is not checked for you
 
-This layer is documented in detail in the rest of this page. It is the
-host's internal contract: only the plugin server calls these endpoints,
-and other callers receive HTTP `403`. To give the model a tool, ship it
-as a plugin and use layer 2.
+The schema only informs the model. Nothing compares the arguments with it before your method runs:
 
-### Layer 2 — `@llm_tool` SDK helper (recommended for plugins)
-
-```text
-                 (1) IPC: LLM_TOOL_REGISTER
-                          ┌──────────────────────────────┐
-                          ▼                              │
-┌────────────────────┐         ┌──────────────────────┐  │  ┌─────────────────┐
-│ Plugin process     │         │ user_plugin_server   │──┼─▶│  Main Server    │
-│  @llm_tool methods │         │ /api/llm-tools/      │  │  │  ToolRegistry   │
-│                    │◀────────│  callback/{pid}/{n}  │◀─┼──│ POSTs callback  │
-│  IPC trigger       │  (3)    │ POST main_server     │  │  │ when LLM picks  │
-└────────────────────┘  via    └──────────────────────┘  │  │ the tool        │
-                       host.trigger      ▲               │  └─────────────────┘
-                                          │              │           │
-                                          └──────────────┘           │
-                                              (2) HTTP /api/tools/register
-                                                  with callback_url pointing
-                                                  back at user_plugin_server
-```
-
-The plugin process never speaks HTTP to `main_server` directly. It
-emits an IPC message; the host translates it into the layer-1 HTTP
-calls; main_server's tool dispatches come back into the plugin via the
-same IPC trigger machinery used by regular `@plugin_entry`s.
-
-## Registration Endpoints
-
-::: warning Plugin server only
-`POST /api/tools/register`, `/unregister`, `/clear` and `/release-host`
-accept only requests from the plugin server, which sends its per-launch
-credential in the `X-Neko-Tool-Registration-Token` header. Other callers
-receive HTTP `403`. Plugins register tools with `@llm_tool` or
-`self.register_llm_tool(...)`. `GET /api/tools` needs no tool registration credential.
-:::
-
-::: warning Not for plugin code
-A plugin process must not call `main_server` (or any other N.E.K.O
-server on localhost) directly, and must not start its own HTTP server to
-receive callbacks: ports and addresses differ per installation and per dev
-instance, these endpoints are internal and can change, and they bypass the
-SDK's permission checks. In a plugin, use `@llm_tool` or
-`self.register_llm_tool(...)`. The endpoints below document the plugin
-server's internal contract.
-:::
-
-All endpoints are mounted on `MAIN_SERVER_PORT` (default `48911`) and
-are guarded by `verify_local_access` (loopback only — `127.0.0.1`, `::1`,
-or `localhost`; when `NEKO_BEHIND_PROXY` is enabled, callers must connect
-directly over loopback without forwarding headers such as `X-Forwarded`,
-`X-Forwarded-*`, `X-Real-IP`, or `Forwarded` — unauthenticated requests
-are rejected first by `InstanceAccessMiddleware` with HTTP `401`, and
-authenticated requests still carrying forwarding headers are rejected by
-`verify_local_access` with HTTP `403`). When `NEKO_BEHIND_PROXY` or
-`NEKO_ACTIVITY_TRACKER_REMOTE` is enabled, external loopback callers must
-also include valid instance credentials (such as
-`Authorization: Bearer <instance_key>` from `NEKO_INSTANCE_ACCESS_KEY` or
-`instance_access.key`), otherwise requests fail with HTTP `401`. If
-`NEKO_REQUIRE_HTTPS` is also enabled, plaintext `http://` requests fail with
-HTTP `401` even with a valid key unless sent over HTTPS — or, only when
-`NEKO_BEHIND_PROXY` is enabled in a deployment with an outer TLS gateway
-and a private HTTP upstream unexposed to untrusted clients, when `Host`
-matches an `https://` `NEKO_INSTANCE_PUBLIC_ORIGIN` (still directly over
-loopback without forwarding headers).
-
-### `POST /api/tools/register`
-
-```json
-{
-  "name": "get_weather",
-  "description": "Look up the weather in a given city",
-  "parameters": {
-    "type": "object",
-    "properties": {
-      "city": {"type": "string", "description": "City name, e.g. 'Beijing'"}
-    },
-    "required": ["city"]
-  },
-  "callback_url": "http://127.0.0.1:<plugin_server_port>/api/llm-tools/callback/<plugin_id>/<tool_name>",
-  "role": null,
-  "source": "my_plugin",
-  "timeout_seconds": 30
-}
-```
-
-| Field | Description |
+| The model sends | Your method gets |
 |---|---|
-| `name` | Tool name (≤64 chars). This is what the LLM sees. |
-| `description` | Description for the LLM. Determines when it gets called. |
-| `parameters` | JSON Schema (OpenAI style). |
-| `callback_url` | Where main_server POSTs when the LLM invokes the tool. |
-| `role` | `null` = register to all nekos; specific name = only that one. |
-| `source` | Custom source tag, useful for batch `clear` later. |
-| `timeout_seconds` | Per-call timeout (≤300, default 30). |
+| no value for a `required` key | a call without that argument; without a Python default it raises `TypeError` |
+| a key you did not declare | that key as well; without `**_` it raises `TypeError` |
+| a wrong type, such as `"20"` for `20` | the wrong type, unchanged |
+| broken JSON | one argument `_raw` with the text |
+| JSON that is not an object | one argument `value` |
 
-Response:
+So give every argument a default, accept `**_`, and check the values yourself, as the example does.
 
-```json
-{ "ok": true, "registered": "get_weather", "affected_roles": ["小八"], "failed_roles": [] }
-```
+The arguments come from the user's conversation. Do not write them to the log.
 
-If `affected_roles` is empty `ok` becomes `false` and `failed_roles[*].error`
-carries the details.
+## What to return
 
-### `POST /api/tools/unregister`
+Return plain JSON values: `str`, numbers, `bool`, `list`, `dict`. With a `tuple`, a `set` or an object of your own, the call fails (`Plugin result is not MessagePack-serializable`). The whole value goes into her context, so keep it short.
 
-```json
-{ "name": "get_weather", "role": null }
-```
+| Your method | What she gets |
+|---|---|
+| returns a value, or `Ok(value)` | the value |
+| returns `{"output": X, "is_error": True, "error": "code"}` | only `X` |
+| returns `{"output": X, "images": [...]}` | `X` and the pictures |
+| raises, or returns `Err(...)` | your message inside a technical sentence (`Plugin '...' entry '...' execution failed: ...`). The class name of your exception is lost |
+| runs longer than `timeout` | a timeout error |
 
-Optional fields: `expected_source` (remove only a tool owned by that
-source; other owners are reported in `refused_roles`) and
-`expected_registration_id` (remove only the registration whose
-`registration_id` `/register` returned; a different registration of the
-name is reported in `refused_roles` with `"reason": "different
-registration"` and that registration's `registration_id`; these two
-fields are only added when `expected_source` is given and matches the
-tool's source, and `expected_host_instance_id`, if given, matches too).
-`/register` accepts an optional `registration_id` and
-always returns the one it stored. Without these fields the behaviour is
-unchanged.
+- Always say what happened. `None` reaches her as `null`, and she has to guess.
+- Never return or raise a secret. Results and error texts are sent to the user's model provider.
+- For the wording, see [Writing for the character](./character-dialogue).
 
-### `POST /api/tools/clear`
+### Errors
 
-```json
-{ "role": null, "source": "my_plugin" }
-```
+Put the explanation inside `output`:
 
-`source` is **required** (≥1 char). The HTTP endpoint only supports
-clearing by source — sending an empty `source` returns 422. If you need
-"clear all" semantics, either iterate per-source or call the in-process
-`mgr.clear_tools()` (which accepts `source=None`).
-
-### `GET /api/tools[?role=<name>]`
-
-Returns the currently registered tools.
-
-## callback_url Protocol
-
-When the LLM triggers a tool call, main_server sends a `POST` to
-`callback_url`:
-
-**Request body**:
-
-```json
-{
-  "name": "get_weather",
-  "arguments": {"city": "Beijing"},
-  "call_id": "call_abc123",
-  "raw_arguments": "{\"city\":\"Beijing\"}"
+```python
+return {
+    "output": {"message": "No city with that name was found."},
+    "is_error": True,
+    "error": "city_not_found",
 }
 ```
 
-`arguments` is the JSON-parsed dict; `raw_arguments` is the raw string
-(useful in the rare case the LLM emits invalid JSON).
+`is_error` and `error` only mark the call as failed for N.E.K.O. When `output` is present, she sees neither of them. With `"output": None` she would only read `null`.
 
-**Response body**:
+For a failure you expect, return this form instead of raising: you choose the words she reads.
 
-```json
-{ "output": {"temp_c": 22, "weather": "sunny"}, "is_error": false }
-```
+A returned dict that has the key `is_error`, or both `output` and `images`, is always read as this form. Do not use those keys for ordinary data. A dict that has only `output` or only `images` is ordinary data and reaches her whole, so do not wrap a successful result in `output`.
 
-Or on failure:
+### Pictures
 
-```json
-{ "output": null, "is_error": true, "error": "city not found" }
-```
-
-**How `output` is extracted**: main_server calls
-`body.get("output", body)` — when the response body contains an
-`output` key its value is fed to the LLM; otherwise the whole body is
-treated as the output. **Always wrap your result in
-`{"output": ...}`**, or metadata like `is_error` / `error` will appear
-side-by-side with your real result and confuse the model.
-
-`output` itself may be any JSON (dict / list / string / number). When
-`is_error: true` is set, the LLM sees the failure and may skip the tool
-or pick another one.
-
-The `callback_url` may be any path on a loopback address. With
-`@llm_tool` the plugin server provides this route for you
-(`/api/llm-tools/callback/{plugin_id}/{tool_name}`).
-
-## What Happens When main_server Restarts
-
-⚠️ **Important**: `tool_registry` is an in-memory attribute on
-`LLMSessionManager`, so **everything is lost when main_server
-restarts**.
-
-For an `@llm_tool` plugin, recovery has to be triggered by the user (or
-by an entry the user calls): a plugin has no supported way to detect that
-main_server restarted, and it must not poll main_server itself.
-
-- Preferred: reload the plugin. The new process registers every
-  `@llm_tool` again.
-- Without a reload: call `self.unregister_llm_tool(name)`, then
-  `self.register_llm_tool(...)` (registering a name that is still
-  registered locally raises `EntryConflictError` before the host is
-  notified). Pass every argument of the original registration again,
-  especially `role` and `reply_tail`: they default to `role=None`
-  (visible to every character) and `reply_tail=False`.
-
-Either way, the host records a registration only if at least one
-matching character session manager exists when it arrives (any
-character for `role=None`, otherwise the `role` character). It then
-reaches those characters and is restored for matching characters created
-later. If none matches yet (no character loaded, or the `role` character
-is not available), nothing is recorded and the tool does not appear later
-by itself: recover once the character is available.
-
-main_server and the plugin server must hold the same tool registration
-credential. `uv run python launcher.py`, merged mode and Docker start the
-two together, so main_server restarts only together with the plugin
-server. If you run them as separate commands, restart both of them with a
-new pair of credential files (see CONTRIBUTING): a main_server restarted on
-its own holds a different credential, and the running plugin server's
-registrations receive HTTP `403` until it is restarted too. Reloading
-plugins does not change that.
-
-## Switching Nekos
-
-Each neko has its own `LLMSessionManager` instance, but they share
-plugin-registered tools (depending on the `role` field):
-
-- `role: null` registers to all nekos → switching needs no
-  re-registration.
-- `role: "小八"` registers only to that neko → switching to a
-  different one means the tool isn't available; you'd need to register
-  for that neko separately.
-
-Switching nekos **does not restart** main_server, so the registry is
-preserved.
-
-## Same-Process Registration (Advanced)
-
-If code runs in the same Python process (for example, built-in functionality),
-it can bypass HTTP and call
-`LLMSessionManager.register_tool(...)` directly with a local callable
-as `handler`, skipping HTTP forwarding:
+A tool can give her a picture to look at. This method needs `import asyncio` and `import base64`:
 
 ```python
-from main_logic.tool_calling import ToolDefinition
-
-async def handle_get_weather(args: dict) -> dict:
-    return {"temp_c": 22, "weather": "sunny"}
-
-mgr.register_tool(ToolDefinition(
-    name="get_weather",
-    description="Look up the weather in a given city",
-    parameters={...},
-    handler=handle_get_weather,             # in-process callable
-    metadata={"source": "builtin_weather"}, # source goes into metadata
-))
+@llm_tool(name="chess_look_at_board", description="Look at the chess board as it is now.")
+async def look_at_board(self, **_):
+    jpeg = await asyncio.to_thread(self._render_board)  # returns bytes
+    return {
+        "output": {"move": 12, "to_move": "white"},
+        "images": [
+            {
+                "data_b64": base64.b64encode(jpeg).decode("ascii"),
+                "mime": "image/jpeg",
+                "vision_prompt": "The board now, seen from White's side.",
+            }
+        ],
+    }
 ```
 
-To `await` until the wire-level sync completes, use
-`await mgr.register_tool_and_sync(...)`.
+| Limit | Value |
+|---|---|
+| Format | JPEG or PNG. `mime` must match the data; you may leave it out |
+| `data_b64` | base64 without a `data:` prefix, at most 2 MiB. Above 500 KiB it is made smaller and sent as JPEG |
+| Size | width × height at most 8,294,400 pixels, the same as 3840 × 2160 |
+| Count | 2 per call, and 2 per reply for all tools together |
+| `vision_prompt` | the caption of the picture, cut after 2000 characters |
 
-## Caveats
+- Write `output` so that it makes sense without the picture. In a voice session she never sees it, and some models cannot read pictures.
+- Pictures that are dropped, made smaller or not shown are listed for her under `_image_warnings` in the result. The call itself does not fail.
+- She sees the picture only in the reply in which the tool returned it. If she may need it again, put an id in `output` and let a tool return the picture for that id.
+- These pictures are for her eyes. To show a picture to the user, use [Images after a reply](./reply-tail) or [push_message](./push-message).
 
-- **Don't put sensitive information in tool names**: the LLM writes
-  tool names into `tool_calls`, which gets persisted into conversation
-  history.
-- **Don't return or raise secrets**: tool output and error text are fed back
-  to the LLM and can be persisted in conversation history. Return a redacted,
-  stable error code and keep raw private payloads out of the logger.
-- **`callback_url` must point to local loopback**: the server validates
-  the host using `urlparse` + `ipaddress.ip_address`, accepting only
-  `127.0.0.0/8` / `::1` / literal `localhost`. Otherwise the request
-  returns 422. There are **two independent gates**:
-  - `verify_local_access` restricts who can call
-    `/api/tools/register` (caller-source check).
-  - `callback_url` host whitelist restricts the registered callback
-    address (prevents a local caller from using main_server as an SSRF
-    egress proxy).
-  Cross-host scenarios need an explicit reverse-proxy + auth flow.
-- **`timeout_seconds ≤ 300`**: synchronous tools that need more than 5
-  minutes should be redesigned as "return immediately, push results
-  asynchronously through the plugin's own event channel"; otherwise the
-  conversation will stall.
-- **Return clear errors on failure**: `is_error: true` + a
-  human-readable `error` so the LLM knows what happened. Don't silently
-  return an empty result — the LLM will be confused.
-- **Repeated `register` is replace-semantics**: a same-name tool is
-  overwritten; you can use this to hot-update parameter schemas.
+## Names
 
-## SDK Helper Reference (`@llm_tool`)
+- Letters, digits, `_`, `-` and `.`, 1 to 64 characters, not only dots. Anything else raises `ValueError`; from `@llm_tool`, this means that the plugin does not load. Avoid the dot: some model providers may refuse it.
+- All plugins and the built-in tools share one set of names. The first one keeps the name; a later registration of the same name is refused, and your plugin gets no error from `@llm_tool`. Start every name with something of your own: `dice_roll`, not `roll`.
+- Two `@llm_tool` methods with the same name in one plugin: one of them is ignored without a message.
 
-### `@llm_tool` decorator
+## Register at run time
 
-Defined at `plugin/sdk/plugin/llm_tool.py`. Imported from the SDK
-top-level: `from plugin.sdk.plugin import llm_tool`.
+Use this when the name or the parameters depend on [settings](./storage#settings). Here, the user's stations are a list of names in the table `[radio]`:
 
 ```python
-@llm_tool(
-    *,
-    name: str | None = None,        # defaults to the method's __name__
-    description: str = "",          # shown to the LLM
-    parameters: dict | None = None, # JSON Schema; default = no args
-    timeout: float = 30.0,          # per-call timeout (seconds, ≤ 300)
-    role: str | None = None,        # None = global, or specific neko name
-    reply_tail: bool = False,       # opt in to original-reply image context in _ctx.host_reply
-)
+from plugin.sdk.plugin import NekoPluginBase, lifecycle, neko_plugin
+
+
+@neko_plugin
+class RadioPlugin(NekoPluginBase):
+    @lifecycle(id="startup")
+    async def startup(self, **_):
+        stations = await self.config.get("radio.stations", [])
+        if not stations:
+            return
+        self.register_llm_tool(
+            name="radio_play",
+            description="Play one of the user's radio stations.",
+            parameters={
+                "type": "object",
+                "properties": {"station": {"type": "string", "enum": stations}},
+                "required": ["station"],
+            },
+            handler=self._play,
+        )
+
+    async def _play(self, station: str = "", **_):
+        return {"playing": station}
 ```
 
-`reply_tail=True` passes the original reply's image context to the
-handler as `_ctx.host_reply`, so the handler must accept `_ctx` or
-`**kwargs`. Realtime voice and older frontends do not provide it. See
-[original-reply image tail](/plugin-reply-tail).
+`name`, `description`, `parameters` (may be `None`) and `handler` are required. `timeout`, `role`, `reply_tail` and `permissions` work as in the decorator. The handler must be `async def`, so a `lambda` does not work.
 
-The decorated method is invoked with the parsed JSON arguments as
-keyword arguments. Use `*` in the signature so accidental positional
-args fail loudly:
+| Call | What it does |
+|---|---|
+| `register_llm_tool(...)` | Sends the registration and returns `True` at once. It does not tell you whether the tool was accepted |
+| `unregister_llm_tool(name)` | Removes it. `False` if your plugin has no tool with that name |
+| `list_llm_tools()` | The tools your plugin holds. It does not show whether they were accepted |
+| `await register_llm_tool_async(...)` | Waits for the answer and returns it |
+| `await unregister_llm_tool_async(name)` | The same for removing |
 
-```python
-@llm_tool(name="search", parameters={...})
-async def search(self, *, query: str, limit: int = 10):
-    ...
-```
+To change a description or parameters, for example after a change of the settings, unregister the tool and register it again with all arguments. `role`, `timeout` and the others are not remembered. Registering a name that your plugin already holds raises an error.
 
-`name` must match `[A-Za-z0-9_.\-]{1,64}` so it stays safe to inline
-into the callback URL path segment, and must not consist only of dots
-(`.`, `..`): the URL path would normalise such a name away, so the tool
-could never be called. The decorator, the sync and async calls and the
-host all refuse those names (`ValueError` in the plugin; the host drops
-such a registration or unregistration).
-
-### `NekoPluginBase` instance methods
-
-For tools whose schema isn't known until runtime (e.g. derived from
-configuration), call the imperative API:
-
-```python
-self.register_llm_tool(
-    name="custom_tool",
-    description="...",
-    parameters={"type": "object", "properties": {...}},
-    handler=my_async_callable,
-    timeout=30.0,
-    role=None,
-    reply_tail=False,
-)
-```
-
-`unregister_llm_tool(name)` reverses it; `list_llm_tools()` returns the
-current set as plain dicts. Duplicate names raise `EntryConflictError`.
-
-Both calls are fire-and-forget: `True` means the tool was recorded in
-the plugin and the host was notified, not that `main_server` accepted
-it. When the plugin needs the real outcome, use the async variants:
+### Find out whether it worked
 
 ```python
 result = await self.register_llm_tool_async(
-    name="custom_tool",
-    description="...",
-    parameters={"type": "object", "properties": {...}},
-    handler=my_async_callable,
-    request_timeout=40.0,  # seconds to wait, at most 60 (default 40)
+    name="radio_play",
+    description="Play one of the user's radio stations.",
+    parameters=schema,
+    handler=self._play,
 )
 if not result["ok"]:
-    self.logger.warning("tool not registered: {} {}", result["error"], result["failed_roles"])
-
-result = await self.unregister_llm_tool_async("custom_tool")
+    self.logger.warning("radio_play is not available: %s %s", result["error"], result["message"])
 ```
 
-The host makes the same `main_server` call as for the notification and
-returns what `main_server` answered:
+`ok` decides. When it is `False`, the tool is already removed from your plugin again, and you can register the same name later. These codes in `error` are worth acting on:
 
-| Field | `register_llm_tool_async` | `unregister_llm_tool_async` |
+| `error` | Meaning | What to do |
 |---|---|---|
-| `ok` | At least one role accepted the tool. | No role still holds this plugin's tool. |
-| `removed` | — | `main_server` actually removed something. |
-| `affected_roles` | Roles that now have the tool. | Roles it was removed from. |
-| `failed_roles` | `[{"role", "error"}]` roles that did not accept it (also on partial success). | `[{"role", "error"}]` roles where removal failed. |
-| `refused_roles` | — | `[{"role", "owned_by"}]` roles where the name belongs to another source, or (with `"reason": "different registration"`) to another registration of this plugin; left untouched. |
-| `error` | `None` or a code (below). | `None` or a code (below). |
-| `message` | Human-readable detail, or `None`. | Human-readable detail, or `None`. |
-| `cleanup` | `None`, or the unregister result of the cleanup after a failed register (below). | — |
+| `rejected` | The name belongs to another plugin or a built-in tool, or no character is loaded | Read `failed_roles`. Choose another name, or try later |
+| `in_development` | The project is marked "In development" in the Plugin forge | Turn the switch off |
+| `main_server_unavailable`, `busy` | Nothing was registered | Try again later |
+| `main_server_error` | The request was refused, for example because the character in `role` does not exist | Read `message` and fix the arguments |
+| `timeout` | No answer came. The tool may or may not be registered | Call `unregister_llm_tool_async(name)`, then register again |
+| `not_registered` | Only when removing: there was nothing to remove | Nothing |
+| `partial_failure` | Only when removing: some characters still have the tool | Call it again |
 
-`error` codes: `rejected` (register: no role accepted, e.g. the name is
-owned by another source), `in_development` (register: the plugin belongs to
-a workbench project in development, whose tools are not offered to the main
-dialogue; nothing was sent and `cleanup` is `None`), `plugin_stopped` (register: the plugin was
-stopped while the register was in flight; whatever `main_server` may have
-stored is withdrawn by its registration id on a best-effort basis, and if
-that fails it may remain until the plugin's next cleanup), `partial_failure` (unregister: some roles
-failed), `main_server_unavailable` (the request could not reach
-`main_server`; nothing was applied), `main_server_error`
-(HTTP status >= 400, e.g. unknown role), `timeout` (no usable answer: none
-from the host within `request_timeout`, none from `main_server` after the
-request was sent, or an answer that is not a JSON object; the outcome is
-unknown), `host_unavailable` (the request could
-not reach the host), `busy` (earlier calls for the same name used up the
-budget before this one could be sent, or the calling entry's time ran out
-before it was sent; nothing was sent and `cleanup` is `None`. A `cleanup`
-not sent because the entry's time ran out is `busy` too. Also on an
-unregister, or a `cleanup`, whose requests already sent
-left too little budget to remove a stale registration they reported
-(below): that removal was not sent and the registration is still
-listed in `refused_roles`), `not_registered` (unregister: the plugin had no local
-record of the name and `main_server` removed nothing of this plugin's under
-it; with a local record the same answer is `ok=True, removed=False` and the
-local handler is dropped), `invalid_request`.
+Other codes (`plugin_stopped`, `host_unavailable`, `invalid_request`) are for your log.
 
-Local state follows `ok`, so the plugin and the host agree:
+- After a failed registration, the SDK may clean up by itself. If `result["cleanup"]` is not `None` and its `ok` is `False`, call `unregister_llm_tool_async(name)` later.
+- The calls wait up to `request_timeout` seconds (default 40, at most 60), and the cleanup can add 15. Starting a plugin has less time than that, so use the version without `_async` in `startup`. See [Timeouts](./runtime-model#timeouts).
+- Calls for the same name run one after the other. Do not mix the two versions for one name.
+- Wrong arguments raise: `ValueError` (name, `timeout`, `request_timeout`), `TypeError` (`handler` cannot be called), `PermissionDeniedError` (`permissions` lists something `plugin.toml` does not declare), `SdkError` (your plugin already holds the name). `register_llm_tool` raises the same errors, but does not check `timeout`.
 
-- `register_llm_tool_async` installs the handler before asking the host
-  (the model may call the tool as soon as `main_server` has it) and
-  rolls it back when `ok` is false or the call is cancelled. The same
-  name can then be registered again.
-- A failed register is not always a no-op on `main_server`: it stores the
-  tool before syncing it to each role and keeps it if every role's sync
-  fails, and a `timeout` says nothing about what was applied. So after a
-  register fails with `rejected`, `timeout`, `host_unavailable` or
-  `plugin_stopped` (the host's own withdrawal may have failed), the SDK
-  sends one unregister for that name, in order with the name's other
-  async calls, and reports it in `cleanup` (it may add up to 15 s to the
-  call). Other errors mean nothing was stored, so `cleanup` stays `None`.
-  If `cleanup["ok"]` is false, call `unregister_llm_tool_async(name)`
-  later. After a `timeout` the cleanup is best effort: when the host sent
-  the register but lost `main_server`'s answer, the host has already tried
-  to withdraw it by registration id, so the cleanup often reports
-  `removed=False`; and `main_server` may
-  still be processing the register and store the tool after the cleanup
-  ran, so `removed=False` does not prove nothing is left; call
-  `unregister_llm_tool_async(name)` again a little later when that
-  matters. A cancelled register rolls back locally but sends no cleanup.
-- Each `register_llm_tool_async` call carries its own registration id,
-  and its cleanup and a later `unregister_llm_tool_async` remove only
-  that registration. So a cleanup or unregister that timed out but is
-  still running on `main_server` cannot remove a newer registration of
-  the same name; that role is reported in `refused_roles` with
-  `"reason": "different registration"`. Such a registration is stale
-  (e.g. a register that timed out and landed late), so both the cleanup
-  and `unregister_llm_tool_async` then remove it too, by the id
-  `main_server` reported (never with an unfiltered request), and report
-  `ok` only once every reported registration is gone. The cleanup skips
-  this removal when the plugin holds a handler for the name again by then
-  (e.g. another thread registered it with the sync call): the reported
-  registration may be that live one, so it is left in place and stays in
-  `refused_roles`. Tools registered through the
-  sync call or `@llm_tool`, and names the plugin no longer holds, are
-  unregistered without an id (any registration of this plugin), as
-  before.
-- `unregister_llm_tool_async` removes the handler only when `ok` is
-  true. Otherwise the tool stays registered in the plugin, as it does on
-  the host, so the roles that still have it keep working and calling it
-  again retries.
-- The host always unregisters with `expected_source=plugin:{plugin_id}`
-  taken from the plugin's connection, so a plugin can never remove
-  another source's tool of the same name.
-- `unregister_llm_tool_async(name)` also works for a name the plugin no
-  longer holds locally: it is still sent to the host, for every role, so
-  a leftover on `main_server` is removed. Stopping the plugin also tries
-  to clear all of the plugin's tools, but only best effort: if
-  `main_server` is unreachable at that moment, tools can stay there, so
-  check (or clear them) once it is back.
-- Async calls for the same name run one at a time, in call order, each
-  waiting for the previous one's answer, also when they come from
-  different event loops (e.g. an entry and an interval timer). For example,
-  in `gather(register_llm_tool_async("t", ...), unregister_llm_tool_async("t"))`
-  the unregister is sent only after the register got its answer. The
-  ordering is all this promises: check each call's own result (an
-  unregister with `ok=False` keeps the local handler). Different names do not wait for each
-  other. `request_timeout` covers the whole call, including the time spent
-  waiting behind earlier calls for the same name; if too little of it is
-  left to send the request (under 5 s, or under half of it for small
-  values), the result is `busy` and nothing was sent to the host. Called
-  from an entry that has a deadline, the effective budget of each request,
-  including the cleanup, is the smaller of its own budget and the entry's
-  remaining time; a request that is not sent because the entry's time is
-  used up reports `busy` (nothing reached the host; for a cleanup,
-  `cleanup` then reports `busy`), while one that was sent but got no answer
-  in time still reports `timeout`. A request that reached the host but
-  expired in the host's queue before it was handled also reports `timeout`:
-  the host answers it like any deadline it ran out of.
+## Which character gets the tool
 
-Argument errors raise like the sync calls (`ValueError`, `TypeError`,
-`EntryConflictError`; an invalid name, including one made only of dots,
-raises `ValueError` on both). The async calls also raise `ValueError` for a
-`request_timeout` outside (0, 60] (the host's limit) and, for register, a
-`timeout` outside (0, 300] (`main_server`'s limit). Host and
-`main_server` failures never raise. Pick one style per tool name: the
-sync calls are not part of the per-name ordering and travel on a
-different IPC channel, so mixing them for the same name has no ordering
-guarantee. `@llm_tool` methods are registered through that notification
-channel at startup; if the plugin may unregister one with
-`unregister_llm_tool_async` right after startup, register it with
-`register_llm_tool_async` instead of the decorator.
+With `role=None`, every character gets the tool, also characters that are loaded later. With `role="Ling"`, only the character with that name gets it. The name must be an existing character, otherwise the tool is not registered. If the user renames or deletes her, the tool is gone.
 
-### Returning errors
+Your plugin can hold each tool name only once. To serve two characters but not a third, register two tools with different names.
 
-Returning a plain value (`str`, `dict`, `int`, ...) is treated as
-success. To flag a tool-level error to the LLM without raising,
-return a dict shaped:
+Your method is not told which character called. If it must know, register one tool per character, each with its own name and `role`. A tool with `reply_tail=True` gets an extra argument `_ctx`, but only while she answers a message that the user typed. Read the name with `(_ctx or {}).get("lanlan_name")`. It is missing in a voice session and when she speaks on her own.
 
-```python
-return {"output": {"reason": "city not found"}, "is_error": True, "error": "CITY_NOT_FOUND"}
-```
+## Why the tool does not show up
 
-Raising inside the handler also returns an error to the LLM (the
-exception's class name and message are forwarded as the error). The
-plugin doesn't crash — only that one tool call fails.
+`@llm_tool` is registered once, when the plugin starts. If that fails, it is not tried again, and your plugin sees no error. To find the reason, open **Developer center > Server logs** and search for the tool name. `LLM tool registered with main_server` means that it worked. `register_llm_tool_async` gives you the same answer in code.
 
-### Lifecycle and ordering
-
-- `@llm_tool`-decorated methods are auto-registered at the *end* of
-  `NekoPluginBase.__init__`, i.e. as soon as `super().__init__(ctx)`
-  returns. The handler doesn't actually execute until the LLM picks
-  the tool, so it's safe to register before subclass `__init__`
-  finishes setting up state the handler reads (config dicts,
-  service clients, etc.).
-- The IPC notification (`LLM_TOOL_REGISTER`) is buffered on the
-  plugin's host queue. If `main_server` is not yet up when the
-  notification arrives, the registration call fails and the host
-  logs a warning — once `main_server` is healthy, recover as described in
-  "What Happens When main_server Restarts".
-- On plugin stop, `lifecycle_service.stop_plugin` calls
-  `plugin/server/messaging/llm_tool_registry.py::clear_plugin_tools`,
-  which POSTs `/api/tools/clear` with body
-  `{"source": "plugin:{plugin_id}", "role": null}` so every tool the
-  plugin registered is dropped in one round-trip. The cleanup is
-  best-effort: if `main_server` is unreachable at that moment, we log
-  and continue — process restart or a manual `clear` call will
-  reconcile.
-
-### Where the code lives
-
-| File | Role |
+| Cause | What to do |
 |---|---|
-| `plugin/sdk/plugin/llm_tool.py` | `@llm_tool` decorator, `LlmToolMeta`, name validation, method collector, async result types (`LlmToolRegisterResult` / `LlmToolUnregisterResult`). |
-| `plugin/sdk/plugin/base.py` | `NekoPluginBase.register_llm_tool` / `unregister_llm_tool` / `list_llm_tools`, their `_async` variants, and auto-registration in `__init__`. |
-| `plugin/core/communication.py` | Host-side IPC handlers `_handle_llm_tool_register` / `_handle_llm_tool_unregister` (routed by message type in `_MESSAGE_ROUTING`). |
-| `plugin/server/messaging/handlers/llm_tools.py` | Host-side request-response handlers `LLM_TOOL_REGISTER_REQUEST` / `LLM_TOOL_UNREGISTER_REQUEST` behind the `_async` variants. |
-| `plugin/server/messaging/llm_tool_registry.py` | Process-global tracking + httpx wrappers around `main_server`'s `/api/tools/{register,unregister,clear}`. |
-| `plugin/server/routes/llm_tools.py` | The `/api/llm-tools/callback/{plugin_id}/{tool_name}` route that receives main_server's dispatches and forwards them through `host.trigger`. |
-| `plugin/server/application/plugins/lifecycle_service.py` | Calls `clear_plugin_tools` on plugin stop. |
+| The plugin is not running | Start it. A plugin with tools never waits on standby, so `activation = "on_demand"` has no effect on it |
+| The project is marked "In development" (a switch in **Plugin forge**; on by default when a familiar, N.E.K.O's task agent, wrote the project). Log: `the plugin is in development` | Turn it off. A running plugin reloads and registers its tools |
+| Another plugin or a built-in tool has the name. Log: `cross-source overwrite refused` | Choose another name |
+| `timeout` is above 300. `@llm_tool` and `register_llm_tool` accept it without a message. Log: `status=422` | Use 300 or less |
+| The character in `role` does not exist. Log: `status=404` | Fix the name |
+| N.E.K.O was still starting, or no character was loaded. Log: `register_remote_tool HTTP error`, or `rejected` with `failed_roles=[]` | Reload the plugin: **More > Reload** |
+| `@llm_tool` is on a `PluginRouter` method | Move it to the plugin class |
+| `permissions` lists something that `plugin.toml` does not declare. The log of your plugin says `Entry not registered` | Declare it or remove it |
+| A voice session was already running. With Gemini Live, its tools are fixed at the start | Start a new voice session |
+| The chat model cannot use tools | Choose another model |
+
+`neko-plugin check` reports a plain `def` and a `timeout` above 300 as errors. It does not report a tool on a router.
+
+**The tool is registered, but she does not use it.** Improve `description`: say when to use it, in the words a user would use.
+
+**She uses it, but every call fails.** In the logs, the tool is called `__llm_tool__` plus its name. The log of your plugin (**Plugin diagnosis > Log**) shows only the type of the error, for example `error_type=TypeError`. The message is in **Developer center > Server logs**, after `llm_tool_callback exception`.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| `timeout` | above 0, at most 300 seconds; default 30 |
+| Text chat | 3 rounds of tool calls in one reply. Several calls made together are one round. After that she has to answer without tools |
+| Voice session | 4 calls in 15 seconds for all tools together. Further calls are not run, and she is told to stop calling |
+
+- Let one call return enough. A chain of small calls is cut off.
+- She waits while your tool runs. At the timeout your method is cancelled; clean up in `finally`.
+- For longer work, start a [background job](./runtime-model#background-work), return something like `{"status": "started"}`, and report the result with [push_message](./push-message). Your method does not know the character, so see [who receives a push](./push-message#who-receives-it).
+- In a reply that such a push starts, she can by default use only your own tools and two built-in lookups. See [Which tools a push may use](./push-message#which-tools-a-push-may-use).
+- Never block inside the method. See [Event loops and blocking calls](./runtime-model#event-loops-and-blocking-calls).
+
+The HTTP contract between N.E.K.O's servers is in [Runtime Tools API](/api/rest/tools). A plugin cannot use it: those requests are refused.

@@ -446,6 +446,14 @@ async def test_ineligible_turn_never_issues_silent_button(tmp_path, monkeypatch,
         runtime.engine.nodes["start"]["story_beat"]["goals"][-1]["delivery"]["state_effects"]["dialogue_policy"] = "optional"
     if guard == "ending":
         runtime.engine.nodes["ending_leave"]["terminal"] = True
+    if guard == "leaving":
+        async def evaluate(self, **kwargs):
+            return ev.NumericV2EvaluationResult(
+                (), False,
+                player_departure_state="approaching_exit",
+                departure_attempt_quote="我们走向门口。",
+            )
+        monkeypatch.setattr(wf.NumericV2MetricEvaluator, "evaluate", evaluate)
     if guard == "reject":
         async def evaluate(self, **kwargs):
             return ev.NumericV2EvaluationResult((), False, transition_intent="reject")

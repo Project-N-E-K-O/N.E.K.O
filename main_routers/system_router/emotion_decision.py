@@ -53,12 +53,11 @@ EMOJI_CHAT_TIMEOUT_SECONDS = 6.0
 FIRST_TOKEN_TOP_LOGPROBS = 10
 # The opening of the JSON answer up to the emotion value.
 EMOTION_PREFILL = '{"emotion": "'
-# Chat endpoints that continue an assistant prefill and stream token
-# probabilities, tested for this reading (Doubao, 2026-11-27). DeepSeek and Kimi
-# split sad and surprised into the same first token, so they keep the chat.
-_FIRST_TOKEN_CHAT_ENDPOINTS: dict[str, frozenset[str]] = {
-    "ark.cn-beijing.volces.com": frozenset({"/api/v3"}),
-}
+# Chat providers (request dialect) whose endpoints continue an assistant prefill
+# and stream token probabilities, tested for this reading (Doubao on Ark /api/v3,
+# 2026-11-27). DeepSeek and Kimi split sad and surprised into the same first
+# token, so they keep the chat.
+_FIRST_TOKEN_CHAT_DIALECTS: frozenset[str] = frozenset({"doubao"})
 # How long a computed reaction waits for the frontend to collect it.
 PENDING_REACTION_TTL_SECONDS = 60.0
 PENDING_REACTION_WAIT_SECONDS = 8.0
@@ -73,10 +72,7 @@ def first_token_reading_usable(chat_config: Mapping[str, Any] | None) -> bool:
         return False
     if str(chat_config.get("provider_type") or "").lower() in ("anthropic", "chatgpt", "websocket"):
         return False
-    parts = urllib.parse.urlsplit(str(chat_config.get("base_url") or "").strip())
-    host = (parts.hostname or "").lower()
-    path = (parts.path or "").rstrip("/").lower()
-    return path in _FIRST_TOKEN_CHAT_ENDPOINTS.get(host, ())
+    return str(chat_config.get("api_protocol") or "").strip().lower() in _FIRST_TOKEN_CHAT_DIALECTS
 
 
 def read_against_neutral(probs: Mapping[str, float]) -> tuple[str, float]:
@@ -190,7 +186,7 @@ async def pick_emoji(text: str, *, chat_config) -> Optional[str]:
     try:
         llm = await get_warm_chat_llm(
             str(chat_config.get("model") or ""), str(chat_config.get("base_url") or ""),
-            str(chat_config.get("api_key") or ""), provider_type=chat_config.get("provider_type"),
+            str(chat_config.get("api_key") or ""), provider_type=chat_config.get("provider_type"), api_protocol=chat_config.get("api_protocol"),
             max_retries=0,
         )
         with llm_call_context("emotion"):
@@ -235,7 +231,7 @@ async def start_first_token_reading(messages: list[dict], *, chat_config) -> Opt
 
     llm = await get_warm_chat_llm(
         str(chat_config.get("model") or ""), str(chat_config.get("base_url") or ""),
-        str(chat_config.get("api_key") or ""), provider_type=chat_config.get("provider_type"),
+        str(chat_config.get("api_key") or ""), provider_type=chat_config.get("provider_type"), api_protocol=chat_config.get("api_protocol"),
         max_retries=0,
     )
     prefilled = list(messages) + [{"role": "assistant", "content": EMOTION_PREFILL}]

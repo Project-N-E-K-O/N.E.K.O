@@ -441,7 +441,7 @@ def test_validated_historical_quote_is_shared_across_completion_route_and_retain
     history = [{"revision": 1, "player_input": "请核对封条。" * 70, "performance": quote},
                {"revision": 2, "performance": "我记下了。"}]
     fitted = actor._fit_simple_turn_prompt_data(
-        # 191 = the original 180 plus the 11 tokens of the request watermark.
+        # 191 = the original 180 plus the 11 tokens of the closing line.
         system_prompt="", human_prefix="", data=base, history_rows=history, max_tokens=191,
         staged_history_quotes=(quote,),
     )
@@ -622,7 +622,7 @@ async def test_only_bodyless_source_approval_closes_new_fact_schema_channel(monk
 
     async def config(_):
         # 连接与调用全部mock；兼容配置仅使原生response_format真实携带Schema。
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen"}
 
     async def factory(*args, **kwargs):
         settings.append(kwargs)

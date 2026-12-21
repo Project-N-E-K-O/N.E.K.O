@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 import functools
 import inspect
 import types
+import warnings
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol, TypeVar, runtime_checkable
 
 from plugin.sdk.shared.core.base_runtime import (
     resolve_db_config,
@@ -101,25 +103,23 @@ def _router_event_handler(key: str, handler: object) -> EventHandler | None:
     return EventHandler(meta=meta, handler=handler)
 
 
-def _is_plugin_entry(handler: EventHandler) -> bool:
-    return (getattr(handler.meta, "event_type", None) or "plugin_entry") == "plugin_entry"
+def _event_type(handler: EventHandler) -> str:
+    return str(getattr(handler.meta, "event_type", None) or PLUGIN_ENTRY)
+
+
+def _entries_by_id(handlers: Iterable[tuple[str, EventHandler]]) -> dict[str, EventHandler]:
+    """Project the event table onto the SDK's id-keyed API, preferring plugin entries."""
+    entries: dict[str, EventHandler] = {}
+    for entry_id, handler in handlers:
+        previous = entries.get(entry_id)
+        if previous is not None and _event_type(previous) == PLUGIN_ENTRY and _event_type(handler) != PLUGIN_ENTRY:
+            continue
+        entries[entry_id] = handler
+    return entries
 
 
 _UNREAD = object()
-
-
-def _router_handler_replaces(existing: EventHandler, incoming: EventHandler, *, existing_from_class: bool) -> bool:
-    """Decide a router id clash the way the host's scan_static_metadata does.
-
-    All event types share one id table here, while the host keys plugin_entry
-    separately and always registers one when any side declares it, so a
-    plugin_entry wins over other event types. Within one event type the plugin
-    class wins over routers, and a later router wins over an earlier one.
-    """
-    existing_is_entry = _is_plugin_entry(existing)
-    if existing_is_entry != _is_plugin_entry(incoming):
-        return not existing_is_entry
-    return not existing_from_class
+_EntryKey = TypeVar("_EntryKey", str, tuple[str, str])
 
 
 @dataclass(slots=True)
@@ -255,12 +255,8 @@ class NekoPluginBase:
         else:
             if current is not None and (getattr(current.meta, "event_type", None) or PLUGIN_ENTRY) == PLUGIN_ENTRY:
                 return "registered"
-            kept = self._apply_permission_narrowing(dict(gathered))
-            refused_now = {
-                (str(getattr(item.meta, "event_type", None) or PLUGIN_ENTRY), key)
-                for key, item in gathered.items()
-                if key not in kept
-            }
+            kept = self._apply_permission_narrowing(gathered)
+            refused_now = gathered.keys() - kept.keys()
         if (PLUGIN_ENTRY, entry_id) in refused_now:
             return "closed"
         # The executor's attribute fallback resolves a method by its name,
@@ -350,17 +346,58 @@ class NekoPluginBase:
     def _components_changed(self) -> None:
         self.__dict__["_components_generation_value"] = self._components_generation + 1
 
+    def _is_router_mounted(self, router: RouterProtocol) -> bool:
+        return any(item is router for item in self._routers)
+
     def include_router(self, router: RouterProtocol, *, prefix: str = "") -> None:
         # Bind first: binding can fail, and a failed include must not leave
         # the router with a changed prefix.
+        previous_prefix = getattr(router, "prefix", None)
+        prefix_changed = False
+        appended = False
         binder = getattr(router, "_bind", None)
         if callable(binder):
             binder(self)
-        if prefix != "":
-            router.set_prefix(prefix)
-        self._routers.append(router)
+        try:
+            if prefix != "":
+                router.set_prefix(prefix)
+                prefix_changed = True
+            self._routers.append(router)
+            appended = True
+            self._check_router_narrowing(router)
+            on_mount = getattr(router, "on_mount", None)
+            if callable(on_mount):
+                mount_result = on_mount()
+                if inspect.isawaitable(mount_result):
+                    if inspect.iscoroutine(mount_result):
+                        mount_result.close()
+                    name_fn = getattr(router, "name", None)
+                    router_name = name_fn() if callable(name_fn) else type(router).__name__
+                    warnings.warn(
+                        f"PluginRouter.on_mount() on {router_name!r} is synchronous and returned an awaitable; "
+                        "async on_mount() is not awaited by include_router().",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+        except BaseException:
+            if appended:
+                for idx in range(len(self._routers) - 1, -1, -1):
+                    if self._routers[idx] is router:
+                        del self._routers[idx]
+                        break
+            try:
+                if prefix_changed and isinstance(previous_prefix, str):
+                    set_prefix = getattr(router, "set_prefix", None)
+                    if callable(set_prefix):
+                        set_prefix(previous_prefix)
+            finally:
+                if not self._is_router_mounted(router) and getattr(router, "_main_plugin", self) is self:
+                    unbind = getattr(router, "_unbind", None)
+                    if callable(unbind):
+                        unbind()
+                self._components_changed()
+            raise
         self._components_changed()
-        self._check_router_narrowing(router)
 
     def _check_router_narrowing(self, router: RouterProtocol) -> None:
         """Run the narrowing check on the router's entries now, when it is included.
@@ -382,23 +419,44 @@ class NekoPluginBase:
             {key: item for key, item in collected.items() if isinstance(item, EventHandler)}
         )
 
+    def _detach_router(self, router: RouterProtocol) -> None:
+        for idx, item in enumerate(self._routers):
+            if item is router:
+                del self._routers[idx]
+                break
+        else:
+            return
+        self._components_changed()
+        try:
+            on_unmount = getattr(router, "on_unmount", None)
+            if callable(on_unmount):
+                unmount_result = on_unmount()
+                if inspect.isawaitable(unmount_result):
+                    if inspect.iscoroutine(unmount_result):
+                        unmount_result.close()
+                    name_fn = getattr(router, "name", None)
+                    router_name = name_fn() if callable(name_fn) else type(router).__name__
+                    warnings.warn(
+                        f"PluginRouter.on_unmount() on {router_name!r} is synchronous and returned an awaitable; "
+                        "async on_unmount() is not awaited by exclude_router().",
+                        UserWarning,
+                        stacklevel=3,
+                    )
+        finally:
+            if not self._is_router_mounted(router) and getattr(router, "_main_plugin", self) is self:
+                unbind = getattr(router, "_unbind", None)
+                if callable(unbind):
+                    unbind()
+
     def exclude_router(self, router: RouterProtocol | str) -> bool:
         if isinstance(router, str):
             for item in self._routers:
                 if item.name() == router:
-                    self._routers.remove(item)
-                    unbind = getattr(item, "_unbind", None)
-                    if callable(unbind):
-                        unbind()
-                    self._components_changed()
+                    self._detach_router(item)
                     return True
             return False
-        if router in self._routers:
-            self._routers.remove(router)
-            unbind = getattr(router, "_unbind", None)
-            if callable(unbind):
-                unbind()
-            self._components_changed()
+        if self._is_router_mounted(router):
+            self._detach_router(router)
             return True
         return False
 
@@ -439,12 +497,17 @@ class NekoPluginBase:
         return logger
 
     def collect_entries(self, wrap_with_hooks: bool = True) -> dict[str, EventHandler]:
+        """Return the id-keyed view, preferring plugin entries when event types share an id."""
+        handlers = self._collect_event_handlers(wrap_with_hooks=wrap_with_hooks)
+        return _entries_by_id((entry_id, item) for (_, entry_id), item in handlers.items())
+
+    def _collect_event_handlers(self, wrap_with_hooks: bool = True) -> dict[tuple[str, str], EventHandler]:
         del wrap_with_hooks
         return self._apply_permission_narrowing(self._gather_entries())
 
-    def _gather_entries(self) -> dict[str, EventHandler]:
-        """Class and router components with id conflicts settled, before the narrowing check."""
-        entries: dict[str, EventHandler] = {}
+    def _gather_entries(self) -> dict[tuple[str, str], EventHandler]:
+        """Settle class and router conflicts per event type before checking permissions."""
+        entries: dict[tuple[str, str], EventHandler] = {}
         getmembers_static = getattr(inspect, "getmembers_static", inspect.getmembers)
         for attr_name, class_value in getmembers_static(type(self)):
             if attr_name.startswith("_"):
@@ -456,9 +519,10 @@ class NekoPluginBase:
             if isinstance(meta, _EventMetaLike) and meta.id != "":
                 value = getattr(self, attr_name, None)
                 if callable(value):
-                    entries[str(meta.id)] = EventHandler(meta=meta, handler=value)
+                    handler = EventHandler(meta=meta, handler=value)
+                    entries[(_event_type(handler), str(meta.id))] = handler
 
-        class_entry_ids = set(entries)
+        class_entries = set(entries)
         for router in self._routers:
             collect_entries = getattr(router, "collect_entries", None)
             if callable(collect_entries):
@@ -469,16 +533,12 @@ class NekoPluginBase:
                 router_handler = _router_event_handler(str(key), handler)
                 if router_handler is None:
                     continue
-                existing = entries.get(str(key))
-                if existing is not None and not _router_handler_replaces(
-                    existing, router_handler, existing_from_class=str(key) in class_entry_ids
-                ):
-                    continue
-                entries[str(key)] = router_handler
-                class_entry_ids.discard(str(key))
+                entry_key = (_event_type(router_handler), str(key))
+                if entry_key not in class_entries:
+                    entries[entry_key] = router_handler
         return entries
 
-    def _apply_permission_narrowing(self, entries: dict[str, EventHandler]) -> dict[str, EventHandler]:
+    def _apply_permission_narrowing(self, entries: dict[_EntryKey, EventHandler]) -> dict[_EntryKey, EventHandler]:
         """Registration check for component narrowing (``permissions=``).
 
         A component narrowing outside plugin.toml is left out (an entry is
@@ -493,37 +553,38 @@ class NekoPluginBase:
         ):
             return entries
         components = {
-            entry_id: Component(
+            key: Component(
                 label=component_label(event_type, entry_id),
                 event_type=event_type,
                 entry_id=entry_id,
                 permissions=getattr(item.meta, "permissions", None),
             )
-            for entry_id, item in entries.items()
-            for event_type in [str(getattr(item.meta, "event_type", None) or PLUGIN_ENTRY)]
+            for key, item in entries.items()
+            for entry_id, event_type in [(key if isinstance(key, str) else key[1], _event_type(item))]
         }
         resolved = resolve_component_permissions(components, hooks, self._declared_permission_ids())
         reported: set[object] = self.__dict__.setdefault("_narrowing_reported", set())
         refused: set[tuple[str, str]] = self.__dict__.setdefault("_narrowing_refused", set())
-        result: dict[str, EventHandler] = {}
-        for entry_id, item in entries.items():
-            resolution = resolved[entry_id]
+        result: dict[_EntryKey, EventHandler] = {}
+        for key, item in entries.items():
+            resolution = resolved[key]
             if not resolution.registered:
-                refused.add((components[entry_id].event_type, entry_id))
+                component = components[key]
+                refused.add((component.event_type, component.entry_id))
                 # Per handler: a refused router entry checked at include time
                 # must not hide a later refusal of the class entry that wins its id.
                 try:
-                    key: object = (components[entry_id].event_type, entry_id, item.handler)
-                    hash(key)
+                    report_key: object = (component.event_type, component.entry_id, item.handler)
+                    hash(report_key)
                 except TypeError:
-                    key = (components[entry_id].event_type, entry_id, id(item.handler))
-                if key not in reported:
-                    reported.add(key)
+                    report_key = (component.event_type, component.entry_id, id(item.handler))
+                if report_key not in reported:
+                    reported.add(report_key)
                     for message in resolution.errors:
                         self.logger.error("Component not registered: {}", message)
                 continue
             meta = with_permissions(item.meta, resolution.permissions)
-            result[entry_id] = item if meta is item.meta else EventHandler(meta=meta, handler=item.handler)
+            result[key] = item if meta is item.meta else EventHandler(meta=meta, handler=item.handler)
         return result
 
     def enable_file_logging(

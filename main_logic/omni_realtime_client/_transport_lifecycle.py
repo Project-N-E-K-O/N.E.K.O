@@ -21,6 +21,7 @@ Patchable symbols on ``_transport`` are resolved lazily via function-local
 
 from ._shared import Any, Callable, _IMAGE_ANALYSIS_PENDING_DESCRIPTION, asyncio, json
 from ._protocol_capabilities import _response_id_text
+from ._transport_contract import RealtimeTransportKind, resolve_realtime_transport_adapter
 
 _ATTACHED_TRANSPORT = object()
 
@@ -94,6 +95,8 @@ class _TransportLifecycleMixin:
         """
 
         self._audio_delta_count = 0
+        self._turn_emitted_output = False
+        self._gemini_turn_emitted_output = False
         # Ensure buffer clearing.
         self._output_transcript_buffer = ""
         self._print_input_transcript = False
@@ -335,6 +338,22 @@ class _TransportLifecycleMixin:
         self._interrupted = False
 
 
+    def _confirm_voice_response(self, response_id: str | None, *, unique_voice: bool) -> None:
+        """Confirm one response against the input that could have started it."""
+        # An interrupted continuation can still get its delayed confirmation.
+        # Leave the newer input's evidence for its own response.
+        if self._interrupted or response_id != self._current_response_id:
+            return
+        origin, self._pending_voice_origin = self._pending_voice_origin, None
+        source = self._current_response_source
+        if (
+            response_id is not None
+            and origin == (source, self._tool_scope_generation)
+            and (source == "tool_result" or unique_voice)
+        ):
+            self._announced_voice_epoch = self._current_turn_epoch
+
+
     def _begin_response_lifecycle(self, response_id: Any) -> None:
         """Apply the host-side state shared by all accepted start evidence."""
         from . import _transport as _transport_facade
@@ -380,6 +399,7 @@ class _TransportLifecycleMixin:
         self._is_first_text_chunk = self._is_first_transcript_chunk = True
         self._output_transcript_buffer = ""
         self._current_response_transcript = ""
+        self._turn_emitted_output = False
 
 
     def _bind_unannounced_voice_response(self, response_id: str | None) -> bool:
@@ -544,7 +564,7 @@ class _TransportLifecycleMixin:
         This still is not the path to shield the rotation from. The rotation
         has two other callers cancelled just as ordinarily and with no escape
         hatch involved
-        ([_responses.py](main_logic/omni_realtime_client/_responses.py) and
+        ([_responses_*.py](main_logic/omni_realtime_client/_responses.py) and
         [proactive.py](main_logic/core/proactive.py), both inside
         fire-and-forget tasks), and shielding here measurably reopens the hole
         ``_turn_epoch`` closed: a detached rotation takes the lock after the
@@ -671,8 +691,14 @@ class _TransportLifecycleMixin:
                 and self._realtime_protocol_capabilities.accepts_id_bearing_content_start
             )
             previous_sid = self._read_host_turn_id() if recover_cancelled_voice else None
+            from ._shared import RESPONSE_DONE_SID_ROTATION
+
             try:
-                await self.on_sid_rotate()
+                rotation_token = RESPONSE_DONE_SID_ROTATION.set(True)
+                try:
+                    await self.on_sid_rotate()
+                finally:
+                    RESPONSE_DONE_SID_ROTATION.reset(rotation_token)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -861,7 +887,7 @@ class _TransportLifecycleMixin:
             # suppressed until its own terminal. But clearing it is not the
             # answer either, because the flag may already belong to the
             # successor: `create_response(skipped=True)` raises it BEFORE it
-            # enqueues (`_responses.py`), so a request queued behind the
+            # enqueues (`_responses_*.py`), so a request queued behind the
             # abandoned one owns it while it waits for the lane. Clearing would
             # then un-skip a turn the caller explicitly asked to suppress.
             #
@@ -1091,7 +1117,7 @@ class _TransportLifecycleMixin:
         # Cancellation debt belongs to retired connections too. Replacement connections' first terminal event owns
         # its own turn; old-connection debt must not consume it and leave new tokens unsettled. Match retired proactive
         # outcomes above. Isolated reconnect calls connect() before handle_interruption()
-        # in _responses.py prepare_external_voice_turn, preserving newly armed debt.
+        # in _responses_external_turns.py prepare_external_voice_turn, preserving newly armed debt.
         self._gemini_cancelled_terminal_pending = False
         self._gemini_cancelled_terminal_deadline = None
         self._gemini_cancelled_terminal_awaiting_delivery = False
@@ -1119,6 +1145,7 @@ class _TransportLifecycleMixin:
         self._current_turn_host_id = None
         self._reset_per_turn_output_state()
         self._current_response_transcript = ""
+        self._gemini_current_transcript = ""
         self._is_first_text_chunk = True
         self._is_first_transcript_chunk = True
         self._close_task = None
@@ -1325,8 +1352,7 @@ class _TransportLifecycleMixin:
 
     def _detach_for_failed_transport(self, reason: str):
         generation = self._connection_generation
-        ws, self.ws = self.ws, None
-        gemini_context = self._gemini_context_manager if self._is_gemini else None
+        ws, gemini_context = resolve_realtime_transport_adapter(self).seize_teardown_handles(self)
         tool_tasks = self._advance_tool_scope()
         return self._close_failed_transport_impl(reason, generation, ws, tool_tasks, gemini_context)
 
@@ -1377,8 +1403,7 @@ class _TransportLifecycleMixin:
         attached_transport = ws is _transport_facade._ATTACHED_TRANSPORT
         if attached_transport:
             generation = getattr(self, "_connection_generation", None)
-            ws, self.ws = self.ws, None
-            gemini_context = self._gemini_context_manager if self._is_gemini else None
+            ws, gemini_context = resolve_realtime_transport_adapter(self).seize_teardown_handles(self)
             self._fatal_error_occurred = True
             # Arm recovery before the first await. The receive loop can wake as
             # soon as the socket is detached and must still be able to report
@@ -1477,7 +1502,8 @@ class _TransportLifecycleMixin:
         )
         tool_tasks = self._advance_tool_scope()
         if (
-            self._is_gemini
+            resolve_realtime_transport_adapter(self).kind
+            is RealtimeTransportKind.GEMINI_LIVE
             and gemini_context is not None
             and gemini_close_task is None
         ):
@@ -1585,17 +1611,25 @@ class _TransportLifecycleMixin:
             await self._retry_gemini_contexts(retired_gemini_contexts)
             return
 
-        # Gemini uses different cleanup
-        if self._is_gemini:
-            if gemini_close_task is not None:
-                await asyncio.shield(gemini_close_task)
-            else:
-                await self._close_gemini()
-            await self._retry_gemini_contexts(retired_gemini_contexts)
-            return
+        await resolve_realtime_transport_adapter(self).finish_close(
+            self,
+            ws,
+            gemini_context,
+            gemini_close_task,
+            retired_gemini_contexts,
+        )
 
-        await self._release_retired_connection(ws, gemini_context, gemini_close_task)
-
+    async def _finish_close_gemini(
+        self,
+        gemini_close_task,
+        retired_gemini_contexts=(),
+    ) -> None:
+        """Complete Gemini Live SDK teardown after shared close cleanup."""
+        if gemini_close_task is not None:
+            await asyncio.shield(gemini_close_task)
+        else:
+            await self._close_gemini()
+        await self._retry_gemini_contexts(retired_gemini_contexts)
 
     async def _release_retired_connection(
         self,
@@ -1604,24 +1638,38 @@ class _TransportLifecycleMixin:
         gemini_close_task=None,
     ) -> None:
         """Physically release the connection a teardown seized."""
+        await resolve_realtime_transport_adapter(self).release_retired_connection(
+            self,
+            ws,
+            gemini_context,
+            gemini_close_task,
+        )
+
+    async def _release_retired_gemini_connection(
+        self,
+        ws,
+        gemini_context=None,
+        gemini_close_task=None,
+    ) -> None:
+        """Release a detached Gemini Live context without double-exiting it."""
+        # A Gemini session is released through the context manager that
+        # opened it, not by closing a socket. On the replacement path that
+        # context is no longer reachable from the client — connect()
+        # overwrote the field — so the reference we seized is the only one
+        # left, and dropping it would leave the SDK connection open with
+        # nobody to exit it.
+        if gemini_close_task is not None:
+            # Already being exited by an in-flight teardown of its own
+            # (the proactive quarantine close); awaiting it is how we avoid
+            # a second __aexit__ on the same one-shot context.
+            await asyncio.shield(gemini_close_task)
+        elif gemini_context is not None:
+            await self._close_gemini_context(gemini_context, ws)
+
+    async def _release_retired_websocket_connection(self, ws) -> None:
+        """Close the seized WebSocket along with any previously failed sockets."""
         from . import _transport as _transport_facade
 
-
-        if self._is_gemini:
-            # A Gemini session is released through the context manager that
-            # opened it, not by closing a socket. On the replacement path that
-            # context is no longer reachable from the client — connect()
-            # overwrote the field — so the reference we seized is the only one
-            # left, and dropping it would leave the SDK connection open with
-            # nobody to exit it.
-            if gemini_close_task is not None:
-                # Already being exited by an in-flight teardown of its own
-                # (the proactive quarantine close); awaiting it is how we avoid
-                # a second __aexit__ on the same one-shot context.
-                await asyncio.shield(gemini_close_task)
-            elif gemini_context is not None:
-                await self._close_gemini_context(gemini_context, ws)
-            return
         if ws is not None:
             transports = [ws]
         else:

@@ -539,11 +539,6 @@
                     director.cursor.showAt(introCursorOrigin.x, introCursorOrigin.y);
                 }
             } else if (externalizedSceneTargetKind) {
-                const shouldSkipExternalizedSceneCursor = !!(
-                    scene
-                    && scene.id === 'day2_galgame_entry'
-                    && scene.operation === 'rotate-galgame-tool-into-center'
-                );
                 const externalizedCursorOptions = {
                     effect: director.getExternalizedChatCursorEffect(scene),
                     spotlightVariant: sceneSpotlightVariant
@@ -572,8 +567,7 @@
                     : (externalizedScenePersistentKind || externalizedSceneTargetKind);
                 let externalizedCursorAlreadySet = false;
                 if (
-                    !shouldSkipExternalizedSceneCursor
-                    && shouldShowSceneSpotlight
+                    shouldShowSceneSpotlight
                     && externalizedSpotlightKind === externalizedSceneCursorKind
                 ) {
                     director.setExternalizedChatGuideTarget(externalizedSpotlightKind, externalizedCursorOptions);
@@ -596,7 +590,6 @@
                 }
                 if (
                     externalizedSceneCursorKind
-                    && !shouldSkipExternalizedSceneCursor
                     && !externalizedCursorAlreadySet
                     && scene.cursorAction !== 'hold'
                 ) {
@@ -907,9 +900,6 @@
                 await director.ensureAvatarFloatingGuideSurfaceReady(round);
             }
             director.setGuideChatInputLocked(true, 'avatar-floating-guide-day' + roundNumber);
-            if (roundNumber === 2) {
-                director.setCompactToolWheelIndexForGuide(0, 'avatar-floating-guide-day2-entry-reset');
-            }
             if (isDay1Round) {
                 director.overlay.clearPersistentSpotlight();
                 director.overlay.clearActionSpotlight();
@@ -958,24 +948,18 @@
             };
             const playScenes = async () => {
                 try {
-                    for (let index = 0; index < config.scenes.length; index += 1) {
-                        if (director.isStopping()) {
-                            return false;
+                    const root = typeof window !== 'undefined' ? window : globalThis;
+                    const completed = await root.NekoGuideCore.playGuideSequence(
+                        config.scenes,
+                        () => !director.isStopping(),
+                        (scene, index, total) => {
+                            if (isDay1Round && scene.id === 'day1_capsule_drag_hint') {
+                                startDay1LookAt();
+                            }
+                            return director.playAvatarFloatingScene(scene, roundNumber, index, total, options || {});
                         }
-                        if (isDay1Round && config.scenes[index].id === 'day1_capsule_drag_hint') {
-                            startDay1LookAt();
-                        }
-                        const keepGoing = await director.playAvatarFloatingScene(
-                            config.scenes[index],
-                            roundNumber,
-                            index,
-                            config.scenes.length,
-                            options || {}
-                        );
-                        if (!keepGoing) {
-                            return false;
-                        }
-                    }
+                    );
+                    if (!completed) return false;
                     director.recordExperienceMetric('avatar_floating_round_complete', {
                         round: roundNumber,
                         durationMs: Math.max(0, Date.now() - startedAt)

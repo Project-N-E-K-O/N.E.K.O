@@ -277,7 +277,7 @@ class RefinementMixin:
         hash invalidation.
 
         Returns: number of successfully applied actions."""
-        from memory.refine import VALID_REFINE_ACTIONS
+        from memory.refine import VALID_REFINE_ACTIONS, normalize_refine_merge
 
         cluster_text_by_id: dict[str, str] = {
             e.get('id'): e.get('text', '')
@@ -319,6 +319,9 @@ class RefinementMixin:
             for act_obj in actions:
                 if not isinstance(act_obj, dict):
                     continue
+                # A one-entry merge is that entry's modify (persona clusters
+                # carry no facts).
+                act_obj = normalize_refine_merge(act_obj, frozenset())
                 act = act_obj.get('action')
                 if act not in VALID_REFINE_ACTIONS:
                     logger.warning(f"[Refine apply] persona: 非法 action {act!r}")

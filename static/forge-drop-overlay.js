@@ -91,9 +91,14 @@
   function playDropSound(rarity) {
     try {
       if (window.forgeDropEffectsEnabled === false) return;
+      // 系统音效音量（设置 › 语音）：0–1 的倍数，静音时是 0，这时不播
+      var sfxGain = typeof window.getSfxGain === 'function' ? Number(window.getSfxGain()) : 1;
+      if (!isFinite(sfxGain)) sfxGain = 1;
+      if (sfxGain <= 0) return;
       var normalized = tokens().normalizeRarity(rarity);
       var audio = dropSoundAudioByRarity[normalized] || createDropSoundAudio(normalized);
       if (!audio) return;
+      audio.volume = Math.min(1, sfxGain);
       audio.currentTime = 0;
       var playResult = audio.play();
       if (playResult && typeof playResult.catch === 'function') {

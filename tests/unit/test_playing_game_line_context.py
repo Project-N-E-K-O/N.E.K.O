@@ -438,7 +438,8 @@ async def test_cross_server_independent_metadata_multi_segment_first_stamp_and_r
     # End-to-end run_sync_connector test: multi-segment voice keeps FIRST non-empty stamp.
     posts: list[tuple[str, list]] = []
 
-    async def _fake_post(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def _fake_post(endpoint, name, payload, *, timeout_s, language=None, render_language=None, recent_context=None):
+        assert recent_context
         posts.append((endpoint, list(payload)))
         return True, "", {}
 
@@ -446,7 +447,7 @@ async def test_cross_server_independent_metadata_multi_segment_first_stamp_and_r
     monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
     q: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(
-        cross_server.run_sync_connector(q, "Xiao8", config={"monitor": False, "bullet": False}),
+        cross_server.run_sync_connector(q, "Xiao8", config={"bullet": False}),
     )
     try:
         q.put_nowait({
@@ -662,7 +663,7 @@ async def test_fact_extraction_prompts_zero_overhead_without_game_and_dual_tags_
     store = _make_fact_store_for_prompt_capture(tmp_path)
     captured: list[str] = []
 
-    async def _capture(prompt, lanlan_name, **_kwargs):
+    async def _capture(prompt, character_name, **_kwargs):
         captured.append(prompt)
         return []
 
@@ -1067,7 +1068,7 @@ async def test_browser_hosted_own_app_preserves_grace_while_blocking_browser_gam
 async def test_activity_signal_concurrent_throttle_and_error_rollback(monkeypatch):
     import threading
 
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
     from main_routers.system_router import _shared as system_router_shared
     from main_routers.system_router import activity_signal as system_router_module

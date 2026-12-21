@@ -243,36 +243,9 @@ describe.each([
   })
 })
 
-describe('plugin list UI-action wiring contract', () => {
-  it('wires the grid event to a dedicated handler without replacing card detail clicks', async () => {
-    const gridSource = await import('./PluginGridSection.vue?raw').then((module) => module.default)
-    const listSource = await import('@/views/PluginList.vue?raw').then((module) => module.default)
-
-    expect(gridSource).toContain(':enable-ui-action="true"')
-    expect(gridSource).toContain("$emit('item-open-ui', item, $event)")
-    expect(gridSource).toContain("$emit('item-click', item.id)")
-    expect(listSource).toContain('@item-open-ui="handlePluginUiAction"')
-    expect(listSource).toContain('await executeAction(resolvedAction, plugin)')
-    expect(listSource).toContain("query: { tab: 'ui' }")
-    expect(listSource).toContain('await router.push(fallback)')
-    expect(listSource).toContain('openExternalUrl(router.resolve(fallback).href)')
-    expect(listSource).not.toContain('study_companion')
-  })
-
-  it('routes direct hold-confirmed UI actions through the shared danger dialog', async () => {
-    const listSource = await import('@/views/PluginList.vue?raw').then((module) => module.default)
-    const handler = listSource.slice(
-      listSource.indexOf('async function handlePluginUiAction'),
-      listSource.indexOf('function toggleMultiSelectMode'),
-    )
-
-    expect(handler).toContain('if (shouldUseHoldConfirm(resolvedAction))')
-    expect(handler).toContain('openDangerDialog(resolvedAction, plugin)')
-    expect(handler.indexOf('openDangerDialog(resolvedAction, plugin)')).toBeLessThan(
-      handler.indexOf('await executeAction(resolvedAction, plugin)'),
-    )
-  })
-})
+// The Installed tab's cards offer the same action through their "more" menu: its wiring (an action
+// without an address opens the plugin's page in its details, hold-to-confirm goes through the danger
+// dialog first) is checked on the page itself, in views/PluginList.states.test.ts.
 
 describe('permission marks', () => {
   it.each([

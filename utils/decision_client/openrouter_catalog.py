@@ -32,23 +32,22 @@ from __future__ import annotations
 
 import asyncio
 import time
-import urllib.parse
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__)
 
-OPENROUTER_HOST = "openrouter.ai"
 OPENROUTER_DECISION_MODELS_URL = "https://openrouter.ai/api/v1/models?output_modalities=decisions"
 CATALOG_TTL_SECONDS = 24 * 60 * 60
 # After a failed fetch, wait this long before the next background attempt.
 CATALOG_RETRY_SECONDS = 60 * 60
 CATALOG_FETCH_TIMEOUT_SECONDS = 10.0
 
-# GET /api/v1/models?output_modalities=decisions on 2026-11-25 (44 models).
+# GET /api/v1/models?output_modalities=decisions on 2026-11-25 (44 models),
+# plus google/gemini-decision-2.
 SNAPSHOT_DECISION_MODELS = frozenset({
     "baseten/bison-1",
     "baseten/elephant-1",
@@ -60,6 +59,7 @@ SNAPSHOT_DECISION_MODELS = frozenset({
     "cloudflare/clef-flash",
     "cloudflare/clef-omni",
     "google/gemini-decision-1",
+    "google/gemini-decision-2",
     "heygen/heygen-decision-1",
     "heygen/heygen-decision-1-turbo",
     "jaredpalmer/kev-4b",
@@ -114,15 +114,9 @@ _refresh_in_flight = False
 _refresh_tasks: set[asyncio.Task] = set()
 
 
-def is_openrouter_url(url: Any) -> bool:
-    """Return True when *url* points at OpenRouter."""
-    raw = str(url or "").strip()
-    if not raw:
-        return False
-    try:
-        return (urllib.parse.urlsplit(raw).hostname or "").lower() == OPENROUTER_HOST
-    except ValueError:
-        return False
+def is_openrouter_dialect(dialect: Any) -> bool:
+    """Return True when a slot's request dialect (``api_protocol``) is the OpenRouter provider."""
+    return str(dialect or "").strip().lower() == "openrouter"
 
 
 def is_openrouter_decision_model(model: Any) -> bool:

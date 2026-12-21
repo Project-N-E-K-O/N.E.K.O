@@ -3,6 +3,8 @@
     const api = root.NekoClickGuide;
     const tools = ['screenshot', 'avatar', 'translate', 'jukebox', 'import', 'export', 'galgame'];
     const find = selector => api.resolveTarget(selector);
+    const drawerOpen = () => document.querySelector('.compact-input-tool-drawer')?.dataset.compactInputToolDrawerOpen === 'true';
+    const chatGlassRect = () => document.querySelector('.compact-chat-surface-frame')?.getBoundingClientRect();
     const t = key => root.t('clickGuide.' + key);
     let revealLock = () => {};
     const avatar = suffix => () => find(['live2d', 'vrm', 'mmd', 'pngtuber'].map(p => `#${p}-${suffix}`).join(','));
@@ -29,6 +31,12 @@
         return { title: t(id + '.title'), body: t(id + 'Menu.body'), target: popup,
             shape: 'rect', nextLabel: t('closeMenu'),
             onAdvance() { manager()?.closeAllPopups?.(); } };
+    }
+
+    function setToolDrawer(host, open, reason) {
+        // A cached host may predate the drawer command. Issue just one request.
+        const command = host.setCompactToolDrawerOpen ?? host.setCompactToolFanOpen;
+        return command.call(host, open, reason);
     }
 
     function historyBarRect(element) {
@@ -66,30 +74,44 @@
             bottom: Math.max(...rects.map(rect => rect.bottom)) };
     }
 
-    api.prepareChat = async function () {
+    api.prepareChat = async function (chat = {}) {
+        let signal = chat.signal || new AbortController().signal;
         await api.waitUntil(() => root.reactChatWindowHost?.getState && root.reactChatWindowHost?.openWindow,
-            new AbortController().signal, 10000);
+            signal, 10000);
         const host = root.reactChatWindowHost;
         if (!host?.getState) throw new Error('chat_host_unavailable');
         const snapshot = host.getState();
         const chatWasVisible = document.getElementById('react-chat-window-overlay')?.hidden === false;
         const historyOpen = find('.compact-history-visibility-handle')?.getAttribute('aria-expanded') === 'true';
-        const fanOpen = find('.compact-input-tool-fan')?.dataset.compactInputToolFanOpen === 'true';
-        const wheelIndex = tools.findIndex(tool => document.querySelector(`.compact-input-tool-item-${tool}`)?.dataset.compactToolWheelSlot === '0');
+        const wasDrawerOpen = drawerOpen();
         const native = root.nekoChatWindow;
         let nativeSnapshot;
-        try {
-            if (native?.prepareExpandedForTutorial) {
-                nativeSnapshot = await native.prepareExpandedForTutorial();
-                if (!nativeSnapshot.ready) throw new Error('native_chat_not_ready');
+        // The compact desktop host shares the seven-day guide's temporary ownership.
+        // Browsers and cached shells retain the original surface snapshot fallback.
+        const prepare = root.appInterpage?.prepareClickGuideChat;
+        if (prepare && host.getShellState?.()?.authoritativeSnapshotActive) {
+            chat.lease = await prepare(chat.runId || api.createRunId('click-'), signal);
+            if (!chat.lease) throw new Error('native_chat_not_ready');
+            if (chat.lease.lost && root.AbortSignal?.any) {
+                signal = root.AbortSignal.any([signal, chat.lease.lost]);
             }
-            await host.openWindow();
-            await api.waitUntil(() => host.getState()?.mounted, new AbortController().signal, 10000);
-            host.setChatSurfaceMode('compact');
+        }
+        try {
+            if (!chat.lease) {
+                if (native?.prepareExpandedForTutorial) {
+                    nativeSnapshot = await native.prepareExpandedForTutorial();
+                    if (!nativeSnapshot.ready) throw new Error('native_chat_not_ready');
+                }
+                await host.openWindow({ source: 'tutorial' });
+            }
+            await api.waitUntil(() => host.getState()?.mounted, signal, 10000);
+            if (chat.lease?.lost?.aborted) throw new Error('native_chat_not_ready');
+            if (!chat.lease) host.setChatSurfaceMode('compact');
             host.setCompactChatState('input');
         } catch (error) {
             try {
-                if (nativeSnapshot?.wasCollapsed) await native.restoreCollapsedAfterTutorial?.();
+                if (chat.lease) await chat.lease.release();
+                else if (nativeSnapshot?.wasCollapsed) await native.restoreCollapsedAfterTutorial?.();
                 else if (!chatWasVisible) host.closeWindow?.();
             } catch (restoreError) {
                 console.warn('[ClickGuide] Failed to restore chat after preparation:', restoreError);
@@ -98,29 +120,33 @@
         }
         // The React composer appears on the next render; inspect its real draft only then.
         await api.waitUntil(() => !!document.querySelector('.compact-chat-surface-frame .composer-input')
-            || host.getState()?.composerHidden, new AbortController().signal, 2000).catch(() => {});
+            || host.getState()?.composerHidden, signal, 2000).catch(() => {});
         // Only presentation is restored. Drafts, attachments and user-selected switches are untouched.
         return async () => {
-            host.setAvatarToolMenuOpen(false, 'click-guide-end');
-            host.deactivateAvatarTool();
-            host.setCompactToolFanOpen(fanOpen, 'click-guide-end');
-            if (wheelIndex >= 0) host.setCompactToolWheelIndex(wheelIndex, 'click-guide-end');
-            host.setCompactHistoryOpen(historyOpen, 'click-guide-end');
-            host.setChatSurfaceMode(snapshot.chatSurfaceMode);
-            host.setCompactChatState(snapshot.compactChatState);
+            let released;
+            try {
+                host.setAvatarToolMenuOpen(false, 'click-guide-end');
+                host.deactivateAvatarTool();
+                setToolDrawer(host, wasDrawerOpen, 'click-guide-end');
+                host.setCompactHistoryOpen(historyOpen, 'click-guide-end');
+                if (!chat.lease) host.setChatSurfaceMode(snapshot.chatSurfaceMode);
+                host.setCompactChatState(snapshot.compactChatState);
+            } finally {
+                released = await chat.lease?.release();
+            }
+            if (released === false) throw new Error('native_chat_release_unconfirmed');
+            if (chat.lease) return;
             if (nativeSnapshot?.wasCollapsed) await native.restoreCollapsedAfterTutorial?.();
             else if (!chatWasVisible) host.closeWindow?.();
         };
     };
-    api.chatSteps = function () {
+    api.chatSteps = function ({ lease } = {}) {
         const host = () => root.reactChatWindowHost;
         const history = '.compact-history-visibility-handle';
         const historyOpen = () => find(history)?.getAttribute('aria-expanded') === 'true';
-        const fan = () => find('.compact-input-tool-fan')?.dataset.compactInputToolFanOpen === 'true';
         let skipTools = false;
         const hasDraft = () => !!document.querySelector('.compact-input-tool-toggle[type="submit"]')
             || !!host()?.getState?.()?.composerAttachments?.length;
-        const noDraft = () => !skipTools && !hasDraft();
         const startedWithDraft = hasDraft();
         const inputAvailable = !!document.querySelector('.compact-chat-surface-frame .composer-input:not(:disabled):not([readonly])');
         let reviewedOverview = false;
@@ -146,7 +172,7 @@
                     }
                     host().setCompactChatState('input');
                     host().setCompactHistoryOpen(false, 'click-guide-overview');
-                    host().setCompactToolFanOpen(false, 'click-guide-overview');
+                    setToolDrawer(host(), false, 'click-guide-overview');
                 }
             }),
             { ...click('history', history, historyOpen),
@@ -168,51 +194,75 @@
                 enter(signal, { backward } = {}) {
                     if (backward) host().setCompactHistoryOpen(true, 'click-guide-back');
                 } },
-            step('tools', () => find(hasDraft() ? '.composer-input' : '.compact-input-tool-toggle[type="button"]'), {
-                advanceOnHover: true, hoverTarget: () => !hasDraft() && find('.compact-input-tool-toggle[type="button"]'), ready: fan,
-                cardAvoid: () => document.querySelector('.compact-input-tool-fan')?.getBoundingClientRect(),
+            // 有草稿时指挪到圆钮左边的小加号；条太窄（不到 220）时小加号不挪出来、点不到，
+            // 这时找不到目标，走现成的「暂时不可用，点下一步继续」，不去高亮一个看不见的按钮
+            step('tools', () => find(hasDraft() ? '.compact-input-tool-plus[data-out]' : '.compact-input-tool-toggle[type="button"]'), {
+                // 抽屉只能点开（悬停不展开）：点到加号、等抽屉真的开了才往下走
+                advanceOnClick: true, ready: drawerOpen,
+                cardAvoid: chatGlassRect,
                 body: () => t(hasDraft() ? 'toolsDraft.body' : 'tools.body'),
                 enter() {
                     host().setCompactChatState('input');
-                    host().setCompactToolFanOpen(false, 'click-guide-tools');
+                    setToolDrawer(host(), false, 'click-guide-tools');
                 },
                 onAdvance({ by }) {
                     skipTools = by === 'next';
                 },
-                // A draft can hide the tool button. Clearing it is the user's choice.
                 nextLabel: t('skipTools')
             })
         ];
-        tools.forEach((tool, index) => {
+        tools.forEach((tool) => {
             items.push(optional(tool, `.compact-input-tool-item-${tool}`, {
-                when: noDraft,
+                when: () => !skipTools,
                 body: () => t(tool + '.body') + ' ' + t('toolContinueHint'),
                 advanceOnClick: true,
                 consumeTargetClick: true,
-                cardAvoid: () => document.querySelector('.compact-input-tool-fan')?.getBoundingClientRect(),
-                enter() {
-                    if (host().getChatSurfaceMode() === 'minimized') host().setChatSurfaceMode('compact');
+                cardAvoid: chatGlassRect,
+                async enter(signal) {
+                    if (host().getChatSurfaceMode() === 'minimized') {
+                        if (lease) {
+                            if (!await lease.setPresentation('expanded')) return;
+                        } else host().setChatSurfaceMode('compact');
+                    }
+                    if (signal?.aborted) return;
                     host().setAvatarToolMenuOpen(false, 'click-guide');
                     host().deactivateAvatarTool();
                     if (find(history)?.getAttribute('aria-expanded') === 'true') {
-                        host().setCompactHistoryOpen(false, 'click-guide-wheel');
+                        host().setCompactHistoryOpen(false, 'click-guide-tools');
                     }
-                    // Opening a fan does not alter a draft; the React host keeps it intact.
-                    host().setCompactToolFanOpen(true, 'click-guide');
-                    host().setCompactToolWheelIndex(index, 'click-guide');
+                    // 打开就能看到，不用转；不动草稿。用户可能把这一个拿掉了：把讲的是哪个写在理由里，聊天窗临时补上它
+                    setToolDrawer(host(), true, 'click-guide:' + tool);
                 }
             }));
         });
         items.push({ ...click('minimize', '.compact-chat-minimize-ball', () => host().getChatSurfaceMode() === 'minimized'),
-            enter() {
-                if (host().getChatSurfaceMode() === 'minimized') host().setChatSurfaceMode('compact');
+            // This demonstration must not change the saved presentation or override a game round.
+            consumeTargetClick: !!lease,
+            async onAdvance({ by }) {
+                if (by === 'target' && lease && !await lease.setPresentation('minimized')) {
+                    throw new Error('native_chat_not_ready');
+                }
+            },
+            async enter(signal) {
+                if (host().getChatSurfaceMode() === 'minimized') {
+                    if (lease) {
+                        if (!await lease.setPresentation('expanded')) return;
+                    } else host().setChatSurfaceMode('compact');
+                }
+                if (signal?.aborted) return;
                 host().setAvatarToolMenuOpen(false, 'click-guide');
                 host().deactivateAvatarTool();
-                host().setCompactToolFanOpen(false, 'click-guide');
+                setToolDrawer(host(), false, 'click-guide');
                 host().setCompactHistoryOpen(false, 'click-guide');
             } });
         items.push({ ...click('restore', '#react-chat-window-shell.is-minimized', () => host().getChatSurfaceMode() === 'compact'),
             when: () => host().getChatSurfaceMode() === 'minimized',
+            // The actual ball click belongs to the user. Stop overriding their requested surface.
+            async onAdvance({ by }) {
+                if (by === 'target' && lease && !await lease.release()) {
+                    throw new Error('native_chat_release_unconfirmed');
+                }
+            },
             nativeTarget: 'minimizedBall', shape: 'circle' });
         return items;
     };

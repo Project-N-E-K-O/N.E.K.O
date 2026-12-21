@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, markRaw, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import enUS from '@/i18n/locales/en-US'
 import type { KnowledgePack } from '@/api/knowledge'
 
@@ -47,7 +47,17 @@ beforeEach(() => {
   api.commitSource.mockResolvedValue({ ok: true, pack_id: 'imp.test', job_id: 'job-1', state: 'queued' })
   api.discardSourcePreview.mockResolvedValue({ ok: true, deleted: true })
 })
-afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals() })
+afterEach(async () => {
+  cleanup?.(); cleanup = undefined
+  // A commit raises an ElMessage toast outside the app, with a 3s auto-close timer.
+  // Clearing document.body only detaches it; close it while happy-dom is still up and
+  // wait until it is removed (which clears the timer), so the timer cannot run the
+  // leave transition after teardown and fail the run with an unhandled
+  // `requestAnimationFrame is not defined`.
+  ElMessage.closeAll()
+  await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
+  document.body.innerHTML = ''; vi.unstubAllGlobals()
+})
 
 describe('source import privacy and identity', () => {
   it('deletes the preview files when the preview is cancelled', async () => {

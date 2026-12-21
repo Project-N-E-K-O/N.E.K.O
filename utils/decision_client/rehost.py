@@ -138,6 +138,7 @@ async def rehost_choice(
             str(chat_config.get("base_url") or ""),
             str(chat_config.get("api_key") or ""),
             provider_type=chat_config.get("provider_type"),
+            api_protocol=chat_config.get("api_protocol"),
             max_retries=0,
         )
         call_ctx: contextlib.AbstractContextManager[Any] = contextlib.nullcontext()

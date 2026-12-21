@@ -1,7 +1,8 @@
 'use strict';
 
-// 悬浮窗任务卡上办这件事的使魔：职能叫法、名片标题和等级（task.familiar，后端从台账里数出来）。
-// 在 vm 里跑 common-ui-hud.js 的真实源码，用一个只够用的假 DOM。
+// 悬浮窗里办这件事的使魔：画哪一只猫（职业）、第二行写谁（职能）、鼠标移上去的全称（职能加名片标题）、
+// 办完升了级的那一行写「升到 Lv.N」（task.familiar，后端从台账里数出来）。
+// 在 vm 里跑 common-ui-hud.js 的真实源码：AgentHUD._toHudTask 把一件任务换成悬浮窗认的差事。
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -21,39 +22,12 @@ function lookup(key) {
     return typeof found === 'string' ? found : key;
 }
 
-function element(className = '') {
-    const node = {
-        className, textContent: '', title: '', style: {}, children: [], parentNode: null,
-        appendChild(child) { child.parentNode = node; node.children.push(child); return child; },
-        insertBefore(child, before) {
-            child.parentNode = node;
-            const at = before ? node.children.indexOf(before) : -1;
-            if (at < 0) node.children.push(child); else node.children.splice(at, 0, child);
-            return child;
-        },
-        remove() {
-            if (node.parentNode) node.parentNode.children = node.parentNode.children.filter((item) => item !== node);
-            node.parentNode = null;
-        },
-        querySelector(selector) {
-            const wanted = selector.replace(/^\./, '');
-            for (const child of node.children) {
-                if (child.className === wanted) return child;
-                const below = child.querySelector(selector);
-                if (below) return below;
-            }
-            return null;
-        }
-    };
-    return node;
-}
-
 function load({ translate = lookup } = {}) {
     const document = {
         baseURI: 'http://127.0.0.1:48911/',
         body: null,
         head: { appendChild() {} },
-        createElement: () => element(),
+        createElement: () => ({ style: {}, dataset: {}, setAttribute() {}, appendChild() {} }),
         getElementById: () => null,
         querySelectorAll: () => []
     };
@@ -72,14 +46,6 @@ function load({ translate = lookup } = {}) {
     return window.AgentHUD;
 }
 
-function header() {
-    const left = element('task-card-header-left');
-    const label = left.appendChild(element('task-type-label'));
-    label.appendChild(element('task-type-name')).textContent = 'Familiar';
-    left.appendChild(element('task-status-badge'));
-    return left;
-}
-
 const familiar = (over = {}) => ({ session_id: 's1', preset: 'scout', title: 'links', level: 5, leveled: false, ...over });
 const task = (over = {}) => ({ id: 'c1', type: 'task_agent', status: 'running', familiar: familiar(), ...over });
 
@@ -96,69 +62,48 @@ test('a familiar is called by what it is, with the title on its card', () => {
     assert.equal(hud._familiarName({ id: 'c2', type: 'task_agent' }), 'Familiar');
 });
 
-test('the level is told plainly, and as a level reached on the card of the task that brought it', () => {
+test('the row draws the cat of the familiar, says what it is, and its full name on hover', () => {
     const hud = load();
-    assert.equal(hud._familiarLevelText(task()), 'Lv.5');
-    assert.equal(hud._familiarLevelText(task({ status: 'completed', familiar: familiar({ level: 6, leveled: true }) })), 'Level up Lv.6');
+    const row = hud._toHudTask(task());
+    assert.equal(row.kind, 'familiar');
+    assert.equal(row.role, 'scout');
+    assert.equal(row.who, 'Scout cat');
+    assert.equal(row.whoFull, 'Scout cat "links"');
+    // One made from a template of the user's: drawn as the general cat, called a familiar.
+    const custom = hud._toHudTask(task({ familiar: familiar({ preset: 'translator', title: '' }) }));
+    assert.equal(custom.role, 'general');
+    assert.equal(custom.who, 'Familiar');
+    // Nobody works on it yet: a cat that sleeps, with nobody named.
+    const unassigned = hud._toHudTask({ id: 'c9', type: 'task', status: 'queued', params: { description: 'x' } });
+    assert.equal(unassigned.kind, 'none');
+    assert.equal(unassigned.who, '');
+    // A plugin is a puzzle piece, called by its name.
+    const plugin = hud._toHudTask({ id: 'p1', type: 'user_plugin', status: 'running', params: { plugin_id: 'w', plugin_name: 'Weather' }, familiar: familiar() });
+    assert.equal(plugin.kind, 'plugin');
+    assert.equal(plugin.who, 'Weather');
+});
+
+test('the level reached is told on the row of the task that brought it, once it is done', () => {
+    const hud = load();
+    assert.equal(hud._toHudTask(task()).level, undefined);
+    assert.equal(hud._toHudTask(task({ status: 'completed', familiar: familiar({ level: 6, leveled: true }) })).level, 6);
     // The level this task brought, which is not the one the familiar has reached since.
-    assert.equal(hud._familiarLevelText(task({ status: 'completed', familiar: familiar({ level: 8, leveled: true, reached: 6 }) })), 'Level up Lv.6');
-    assert.equal(hud._familiarLevelText(task({ status: 'running', familiar: familiar({ level: 8, leveled: true, reached: 6 }) })), 'Lv.8');
+    assert.equal(hud._toHudTask(task({ status: 'completed', familiar: familiar({ level: 8, leveled: true, reached: 6 }) })).level, 6);
+    assert.equal(hud._toHudTask(task({ status: 'running', familiar: familiar({ level: 8, leveled: true, reached: 6 }) })).level, undefined);
     for (const reached of [0, 1.5, 'x', null]) {
-        assert.equal(hud._familiarLevelText(task({ status: 'completed', familiar: familiar({ level: 8, leveled: true, reached }) })), 'Level up Lv.8');
+        assert.equal(hud._toHudTask(task({ status: 'completed', familiar: familiar({ level: 8, leveled: true, reached }) })).level, 8);
     }
-    // Only once it is done, and only the one that brought it.
-    assert.equal(hud._familiarLevelText(task({ status: 'running', familiar: familiar({ level: 6, leveled: true }) })), 'Lv.6');
-    assert.equal(hud._familiarLevelText(task({ status: 'completed' })), 'Lv.5');
-    for (const level of [0, -1, 1.5, 'x', null, undefined]) {
-        assert.equal(hud._familiarLevelText(task({ familiar: familiar({ level }) })), '');
-    }
-    assert.equal(hud._familiarLevelText(task({ familiar: null })), '');
+    assert.equal(hud._toHudTask(task({ status: 'completed' })).level, undefined);
+    assert.equal(hud._toHudTask(task({ status: 'completed', familiar: null })).level, undefined);
 });
 
-test('the card of a task shows who works on it, and follows what it is told later', () => {
-    const hud = load();
-    const left = header();
-
-    hud._syncTaskFamiliar(left, task());
-    const name = left.querySelector('.task-type-name');
-    let chip = left.querySelector('.task-familiar-level');
-    assert.equal(name.textContent, 'Scout cat "links"');
-    assert.equal(name.parentNode.title, 'Scout cat "links"');
-    assert.equal(chip.textContent, 'Lv.5');
-    // Between the name and the status.
-    assert.deepEqual(left.children.map((item) => item.className), ['task-type-label', 'task-familiar-level', 'task-status-badge']);
-
-    hud._syncTaskFamiliar(left, task({ status: 'completed', familiar: familiar({ level: 6, leveled: true }) }));
-    chip = left.querySelector('.task-familiar-level');
-    assert.equal(chip.textContent, 'Level up Lv.6');
-    assert.equal(left.children.filter((item) => item.className === 'task-familiar-level').length, 1);
-    const reached = chip.style.color;
-
-    hud._syncTaskFamiliar(left, task({ status: 'completed' }));
-    assert.equal(left.querySelector('.task-familiar-level').textContent, 'Lv.5');
-    assert.notEqual(left.querySelector('.task-familiar-level').style.color, reached);
-
-    // Nobody is known to work on it any more: the level goes, and it is a familiar again.
-    hud._syncTaskFamiliar(left, task({ familiar: null }));
-    assert.equal(left.querySelector('.task-familiar-level'), null);
-    assert.equal(name.textContent, 'Familiar');
-});
-
-test('a task of a plugin is left as it is', () => {
-    const hud = load();
-    const left = header();
-    left.querySelector('.task-type-name').textContent = 'Weather';
-    hud._syncTaskFamiliar(left, { id: 'c3', type: 'user_plugin', status: 'running', familiar: familiar() });
-    assert.equal(left.querySelector('.task-type-name').textContent, 'Weather');
-    assert.equal(left.querySelector('.task-familiar-level'), null);
-    // A card with no header to write to is passed over.
-    hud._syncTaskFamiliar(null, task());
-});
-
-test('where the page has no words yet, the level is still told', () => {
+test('where the page has no words yet, the row still says something', () => {
     const hud = load({ translate: (key) => key });
-    assert.equal(hud._familiarName(task()), 'agent.taskHud.typeTaskAgent "links"');
-    assert.equal(hud._familiarLevelText(task({ status: 'completed', familiar: familiar({ leveled: true }) })).endsWith(' Lv.5'), true);
+    // Falls back to the HUD's own words, never to a key: in short on the row and in full in its tooltip alike.
+    assert.equal(hud._familiarName(task()), '使魔 "links"');
+    assert.equal(hud._toHudTask(task()).who, '使魔');
+    assert.ok(!hud._toHudTask(task()).whoFull.includes('agent.taskHud'));
+    assert.equal(hud._toHudTask(task({ status: 'completed', familiar: familiar({ leveled: true }) })).level, 5);
 });
 
 test('every language names the eight kinds of familiar and the level reached', () => {
@@ -167,5 +112,14 @@ test('every language names the eight kinds of familiar and the level reached', (
         assert.deepEqual(Object.keys(words.roles).sort(), ['boss', 'general', 'inspector', 'messenger', 'planner', 'scout', 'shadow', 'worker'], lang);
         assert.ok(Object.values(words.roles).every((word) => typeof word === 'string' && word.trim()), lang);
         assert.ok(typeof words.levelUp === 'string' && words.levelUp.trim(), lang);
+        // The words of the HUD since its 2026-12 redesign: every one in every language.
+        for (const key of ['panelTitle', 'summaryRunning', 'summaryWaiting', 'summaryQueued', 'summaryJoiner', 'summaryAllDone',
+            'lineWaiting', 'lineDone', 'lineFailed', 'lineBlocked', 'lineUnassigned', 'lineQueued', 'lineCancelled',
+            'levelReached', 'stepOf', 'openPower', 'stopAll', 'stopOne', 'dismissOne', 'expand', 'collapse', 'moreTasks', 'resizeHint']) {
+            assert.ok(typeof words[key] === 'string' && words[key].length, `${lang} ${key}`);
+        }
+        for (const [key, vars] of [['summaryRunning', ['count']], ['summaryWaiting', ['count']], ['summaryQueued', ['count']], ['levelReached', ['level']], ['stepOf', ['step', 'total']], ['moreTasks', ['count']]]) {
+            for (const name of vars) assert.ok(words[key].includes(`{{${name}}}`), `${lang} ${key} keeps {{${name}}}`);
+        }
     }
 });

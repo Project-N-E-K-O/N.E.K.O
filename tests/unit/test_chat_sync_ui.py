@@ -1,16 +1,27 @@
 """Sync controls stay independent of the capsule chat history display."""
 
 import json
-from pathlib import Path
+import os
 import re
+from pathlib import Path
 
 import pytest
 
+from tests.chat_styles import read_chat_styles
+from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_script
+from tests.static_app_parts import resolve_migrated_part_path
+from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
+from tests.support.shell_template import expand_init_domains
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "static/app/app-chat-sync.js"
+DOMAIN_HELPER = ROOT / "tests/helpers/flat-domain-source.cjs"
+
+
+def _install_chat_sync(page, domain: str = "app-chat-sync") -> None:
+    """Unit shards can run without a prebuilt frontend. Compile the registered leaf in Node."""
+    page.add_script_tag(content=flat_domain_source(f"static/app/{domain}.js"))
 
 
 def run_script(assertions: str) -> None:
@@ -42,13 +53,14 @@ def run_script(assertions: str) -> None:
             getElementById(){return headerButton;},createElement:element,body,
             dispatchEvent(event){if(documentEvents[event.type])documentEvents[event.type](event);} };
         global.fetch = () => { throw new Error('Unexpected chat-history request'); };
-        vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
+        vm.runInThisContext(require(process.argv[1]).flatDomainScript('static/app/app-chat-sync.js'));
         const id = 'a'.repeat(32), other = 'b'.repeat(32);
         const original = {messageId:id,characterSyncId:'c'.repeat(32),role:'user',text:'same',
             originalTime:'1791540000123',originStreamId:'d'.repeat(32),originSeq:1};
     """
-    script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(SCRIPT)))
-    result = run_node_script("node", script, capture_output=True, timeout=10)
+    script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(DOMAIN_HELPER)))
+    # The script only simulates in memory, so a runner stall after it started may run it once more.
+    result = run_node_script("node", script, rerun_safe=True, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
 
 
@@ -317,7 +329,7 @@ def test_model_flight_and_action_error_in_a_real_chromium_page():
                 return{ok:true,json:async()=>({applied:calls.receipts===1})};
             };
         }""")
-        page.add_script_tag(path=str(SCRIPT))
+        _install_chat_sync(page)
         result = page.evaluate(r"""async() => {
             const first=nekoChatSync.notifyMediaChanged();
             while(!window.releaseModel)await new Promise(resolve=>setTimeout(resolve,0));
@@ -853,7 +865,7 @@ def test_all_memory_diagnostics_and_login_error_are_visible_together_in_chromium
                         'long_term_memory_capacity_exceeded','long_term_memory_incoming_pending']}}]})};
             };
         }""", labels)
-        page.add_script_tag(path=str(SCRIPT))
+        _install_chat_sync(page)
         page.evaluate('nekoChatSync.openSettings()')
         status = page.locator('.chat-sync-status')
         assert status.is_visible()
@@ -863,7 +875,25 @@ def test_all_memory_diagnostics_and_login_error_are_visible_together_in_chromium
         assert status.evaluate("node=>getComputedStyle(node).whiteSpace") == 'pre-line'
         assert page.evaluate('requests') == ['/api/chat-sync/status']
         assert page.locator('[data-sync-model] button').count() == 0
+        # This page has no icon registry yet: the dialog holds placeholders, and a registry
+        # that loads after the dialog was built still draws all of them.
+        icons = "[...document.querySelectorAll('#chat-sync-dialog svg[data-nk-icon]')].map(s => [s.dataset.nkIcon, s.childElementCount > 0])"
+        assert page.evaluate(icons) == [['x', False], ['help', False]]
+        page.add_script_tag(path=str(ROOT / 'static/avatar/avatar-ui-icons.js'))
+        assert page.evaluate(icons) == [['x', True], ['help', True]]
+        assert page.locator('#chat-sync-dialog img').count() == 0
         browser.close()
+
+
+def _strip_ts_for_browser(ts_source: str) -> str:
+    """Strip TypeScript annotations using Node's built-in type stripper."""
+    helper = (
+        "const { stripTypeScriptTypes } = require('node:module');"
+        "process.stdout.write(stripTypeScriptTypes(SOURCE, { mode: 'strip' }));"
+    ).replace("SOURCE", json.dumps(ts_source))
+    result = run_node_script("node", helper, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
 
 
 @pytest.mark.parametrize('preference_error', [False, True])
@@ -871,18 +901,27 @@ def test_all_memory_diagnostics_and_login_error_are_visible_together_in_chromium
 @pytest.mark.parametrize('change', ['name', 'switching', 'returned'])
 def test_late_candidate_role_change_preserves_the_new_role_model_in_chromium(preference_error, old_type, change):
     from playwright.sync_api import sync_playwright
-    source = (ROOT / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js').read_text(encoding='utf-8')
-    start = source.index('await _waitForLive2DManagerIdle(30000);', source.index('// Ensure PIXI app is initialised'))
+    source = resolve_migrated_part_path(
+        ROOT / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
+    ).read_text(encoding='utf-8')
+    start = source.index(
+        'await _waitForLive2DManagerIdle(30000);',
+        source.index("initPIXI('live2d-canvas', 'live2d-container')"),
+    )
     end = source.index('preparedLive2DModel = null;', start) + len('preparedLive2DModel = null;')
-    rollback = source.index('            // 回滚提前写入的 config')
+    rollback = source.index('            const canRestoreModelConfig = !normalizedReloadOptions.preservePreviousUntilLoaded')
     rollback_body = source[rollback:source.index('            if (!suppressToast) {', rollback)]
+    browser_script = _strip_ts_for_browser(
+        'window.commitCandidate=async function(){try{' + source[start:end] +
+        '}catch(error){' + rollback_body + 'throw error;}};'
+    )
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content('<canvas id="live2d-canvas"></canvas>')
         page.evaluate(r"""oldType => {
-            window.reloadOptions={preservePreviousUntilLoaded:true};
-            window.currentLanlanName='Neko';
+            window.normalizedReloadOptions={preservePreviousUntilLoaded:true};
+            window.currentCharacterName='Neko';
             window.currentSwitchAttempt=1;
             window.appState={isSwitchingCatgirl:false,_switchAttemptCounter:1};
             window.lanlan_config={lanlan_name:'Neko',model_type:'live2d',live3d_sub_type:'',pngtuber:{}};
@@ -903,8 +942,7 @@ def test_late_candidate_role_change_preserves_the_new_role_model_in_chromium(pre
                 loadModel:async(path)=>{loads.push(path);live2dManager.currentModel='candidate';}
             };
         }""", old_type)
-        page.add_script_tag(content='window.commitCandidate=async function(){try{' + source[start:end] +
-                            '}catch(error){' + rollback_body + 'throw error;}};')
+        page.add_script_tag(content=browser_script)
         page.evaluate('window.result=commitCandidate().then(()=>"loaded",error=>error.message); void 0')
         page.wait_for_function('!!window.preferencesReady')
         page.evaluate(r"""([failed,change]) => {
@@ -924,12 +962,19 @@ def test_late_candidate_role_change_preserves_the_new_role_model_in_chromium(pre
         browser.close()
 
 
-def test_current_socket_refreshes_recent_memory_without_backfilling_capsule_history():
-    """Keep the new recent-memory notification and its socket replacement fence."""
+def _history_dispatcher_body() -> str:
+    # Drive the real ownership fence + table lookup in both browser and PC tests.
     from tests.unit.test_app_websocket_static_routes import _block_after
 
-    source = (ROOT / "static/app/app-websocket.js").read_text(encoding="utf-8")
-    body = _block_after(source, "S.socket.onmessage = function (event) {")
+    source = read_websocket_js()
+    dispatch = _block_after(source, "return function dispatchMessage(event, _thisSocket) {")
+    handler = _block_after(source, "chat_sync_history_changed(response) {")
+    return "const handlers = {chat_sync_history_changed(response) {" + handler + "}};\n" + dispatch
+
+
+def test_current_socket_refreshes_recent_memory_without_backfilling_capsule_history():
+    """Keep the new recent-memory notification and its socket replacement fence."""
+    body = _history_dispatcher_body()
     run_script(r"""
         const calls=[], broadcasts=[], socket={}, S={socket}, _thisSocket=socket;
         window.appInterpage={handleMemoryEdited:async (name,options)=>{calls.push({name,options});}};
@@ -949,7 +994,9 @@ def test_current_socket_refreshes_recent_memory_without_backfilling_capsule_hist
 @pytest.mark.parametrize('recording', [False, True])
 def test_memory_refresh_keeps_context_reset_and_manual_notices(silent, recording):
     """Automatic sync stays quiet while manual edits retain their existing feedback."""
-    interpage = ROOT / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
+    interpage = resolve_migrated_part_path(
+        ROOT / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
+    )
     run_script(r"""(async()=>{
         const silent=SILENT,recording=RECORDING,toasts=[],sent=[];
         let stopped=0,cleared=0,reconnected=0;
@@ -960,9 +1007,15 @@ def test_memory_refresh_keeps_context_reset_and_manual_notices(silent, recording
         window.stopMicCapture=options=>{assert.deepEqual(options,{normalEnd:false});stopped++;};
         window.clearAudioQueue=async()=>{cleared++;};
         window.showStatusToast=(message,duration)=>toasts.push({message,duration});
-        document.getElementById=id=>id==='micButton'?{click(){reconnected++;}}:null;
-        vm.runInThisContext(fs.readFileSync(INTERPAGE,'utf8'));
-        const handler=window.__appInterpageParts.handleMemoryEdited;
+        window.nekoSessionControl={startVoice(){reconnected++;return true;}};
+        document.getElementById=()=>null;
+        const { stripTypeScriptTypes } = require('node:module');
+        let interpageJs = stripTypeScriptTypes(fs.readFileSync(INTERPAGE,'utf8'), { mode: 'strip' });
+        interpageJs = interpageJs.replace(/^\s*export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b)/gm, '');
+        vm.runInThisContext(interpageJs);
+        const rt = createInterpageRuntime();
+        initBootstrapResourcesAndModelReload(rt);
+        const handler = rt.handleMemoryEdited;
         if(silent)await handler('Neko',{silent:true});
         else await handler('Neko');
         assert.deepEqual(sent,[{action:'end_session'}]);
@@ -981,21 +1034,26 @@ def test_pc_pet_ipc_bridge_delivers_hint_without_backfilling_full_chat_history()
     """Keep both PC chat targets and stale-host filtering without replacing bubbles."""
     from tests.unit.test_app_websocket_static_routes import _block_after
 
-    pc = ROOT.parent / "N.E.K.O.-PC"
+    pc_override = os.environ.get("NEKO_PC_ROOT")
+    pc = Path(pc_override).resolve() if pc_override else ROOT.parent / "N.E.K.O.-PC"
     harness = pc / "test/preload-bridge-lifecycle.test.js"
     if not harness.is_file():
+        if pc_override:
+            pytest.fail(f"NEKO_PC_ROOT is missing {harness.relative_to(pc)}")
         pytest.skip("optional NEKOPC checkout is unavailable")
     source = harness.read_text(encoding="utf-8")
+    bridge_helper = ROOT / "tests/helpers/desktop-preload.cjs"
     helpers = "\n".join(
         opener + _block_after(source, opener) + "}"
         for opener in ("function createWindowHarness() {", "function createPetBridgeHarness() {")
     )
-    callback = _block_after((ROOT / "static/app/app-websocket.js").read_text(encoding="utf-8"), "S.socket.onmessage = function (event) {")
+    callback = _history_dispatcher_body()
     run_script(r"""
         const {EventEmitter}=require('node:events'), Module=require('node:module'), pc=PC_ROOT;
         const {createPreloadLifecycle}=require(pc+'/src/preload/shared/lifecycle');
-        const {installPetWebSocketBridge}=require(pc+'/src/preload/bridges/pet-websocket-bridge');
-        const {installChatWebSocketBridge}=require(pc+'/src/preload/bridges/chat-websocket-bridge');
+        const {desktopBridgePath}=require(BRIDGE_HELPER);
+        const {installPetWebSocketBridge}=require(desktopBridgePath(pc,'pet','pet-websocket-bridge.js'));
+        const {installChatWebSocketBridge}=require(desktopBridgePath(pc,'chat','chat-websocket-bridge.js'));
         const channels=require(pc+'/src/ipc-channels'), ipcMain=new EventEmitter();
         const originalLoad=Module._load;
         let router;
@@ -1041,7 +1099,8 @@ def test_pc_pet_ipc_bridge_delivers_hint_without_backfilling_full_chat_history()
             full.proxy.close();pet.lifecycle.dispose();clients.forEach(item=>item.lifecycle.dispose());
             assert.equal(full.proxy.readyState,pet.RealWebSocket.CLOSED);
         })().catch(error=>{console.error(error);process.exitCode=1;});
-    """.replace("PC_ROOT", json.dumps(str(pc))).replace("HELPERS", helpers).replace("CALLBACK", callback))
+    """.replace("PC_ROOT", json.dumps(str(pc))).replace("BRIDGE_HELPER", json.dumps(str(bridge_helper)))
+        .replace("HELPERS", helpers).replace("CALLBACK", callback))
 
 
 def test_recovery_uses_builtin_service_instead_of_legacy_saved_origin():
@@ -1150,8 +1209,8 @@ def test_capsule_history_is_not_restored_or_reordered_by_sync_events(trigger, cl
 def test_voice_transcript_uses_the_pre_sync_merge_window(original_id):
     from tests.unit.test_app_websocket_static_routes import _block_after
 
-    source = (ROOT / 'static/app/app-websocket.js').read_text(encoding='utf-8')
-    handler = _block_after(source, "} else if (response.type === 'user_transcript') {")
+    source = read_websocket_source()
+    handler = _block_after(source, "user_transcript(response) {")
     run_script(r"""
         const S={isRecording:true,lastVoiceUserMessage:{textContent:'first ',isConnected:true},lastVoiceUserMessageTime:Date.now()};
         const C={VOICE_TRANSCRIPT_MERGE_WINDOW:1000};
@@ -1169,10 +1228,10 @@ def test_voice_transcript_uses_the_pre_sync_merge_window(original_id):
 def test_both_served_pages_keep_sync_controls_without_a_header_control():
     """Both chat entrypoints retain account controls and foreground wake."""
     for name in ("index", "chat"):
-        html = (ROOT / f"templates/{name}.html").read_text(encoding="utf-8")
+        html = expand_init_domains((ROOT / f"templates/{name}.html").read_text(encoding="utf-8"))
         assert 'id="chatSyncButton"' not in html
         assert 'id="react-chat-window-root"' in html
-        assert '/static/app/app-chat-sync.js?v=' in html
+        assert 'data-init-domain="app-chat-sync"' in html
 
 
 @pytest.mark.parametrize("kind", ["chat", "profile"])
@@ -1183,10 +1242,9 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
     template = (ROOT / ("templates/chat.html" if kind == "chat" else "templates/character_card_manager.html")).read_text(encoding="utf-8")
     stylesheets = re.findall(r'<link rel="stylesheet" href="([^"?]+)', template)
     # static/react/ is a gitignored vite output that unit jobs never build. Its
-    # chat rules come from the plain source stylesheet, so load that instead and
-    # keep this click check running in clean CI (vendor @imports carry no gates).
-    react_source = re.sub(r"^@import[^;]*;", "", (ROOT / "frontend/react-neko-chat/src/styles.css").read_text(encoding="utf-8"),
-                          flags=re.MULTILINE)
+    # chat rules come from the ordered local stylesheets. Expand them here so
+    # this click check also runs in clean CI (KaTeX carries no pointer gates).
+    react_source = read_chat_styles()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -1217,11 +1275,12 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
                 };
             }""")
             if kind == "chat":
-                page.add_script_tag(path=str(SCRIPT))
+                _install_chat_sync(page)
                 page.evaluate("async () => await window.nekoChatSync.openSettings()")
                 modal = page.locator("#chat-sync-dialog")
             else:
-                page.add_script_tag(path=str(ROOT / "static/app/app-character-profile-sync.js"))
+                assert 'data-init-domain="app-character-profile-sync"' in expand_init_domains(template)
+                _install_chat_sync(page, "app-character-profile-sync")
                 page.evaluate("""async () => {
                     const profile = {schemaVersion: 1, name: 'Synthetic', nickname: '', systemPrompt: '', fields: [], persona: null};
                     await window.nekoCharacterProfileSync.review('a'.repeat(32), {local: profile, head: profile,
@@ -1280,10 +1339,10 @@ def test_recovery_ignores_late_results_after_its_dialog_context_changes(change):
 
 
 @pytest.mark.parametrize("theme,language,width,needs_recovery", [
-    ("light", "zh-CN", 375, True), ("dark", "zh-CN", 1280, True), ("dark", "ru", 375, False),
+    ("light", "zh-CN", 375, True), ("dark", "zh-CN", 1280, True), ("dark", "ru", 375, True), ("light", "ru", 375, False),
 ])
 def test_recovery_panel_tooltip_is_accessible_and_fits_the_viewport(theme, language, width, needs_recovery):
-    """Mouse and keyboard help remain usable even while the recovery button is disabled."""
+    """Mouse and keyboard help stay next to the recovery button; both leave when nothing needs recovery."""
     from playwright.sync_api import sync_playwright
 
     labels = json.loads((ROOT / "static/locales" / (language + ".json")).read_text(encoding="utf-8"))["chatSync"]
@@ -1293,6 +1352,8 @@ def test_recovery_panel_tooltip_is_accessible_and_fits_the_viewport(theme, langu
             page = browser.new_page(viewport={"width": width, "height": 700})
             page.route("**/*", lambda route: route.abort())
             page.set_content('<html data-theme="' + theme + '"><body></body></html>')
+            # Every page that opens this dialog loads neko-ui.css first; it sizes the registry icons.
+            page.add_style_tag(path=str(ROOT / "static/css/neko-ui.css"))
             page.add_style_tag(path=str(ROOT / "static/css/chat_sync.css"))
             page.evaluate("""({labels,needsRecovery})=>{
                 window.t=key=>labels[key.replace('chatSync.','')];
@@ -1300,7 +1361,7 @@ def test_recovery_panel_tooltip_is_accessible_and_fits_the_viewport(theme, langu
                 window.fetch=async()=>({ok:true,json:async()=>({writerRecoveryRequired:needsRecovery,
                     characters:[{displayName:'Synthetic',characterSyncId:'c'.repeat(32),binding:null}]})});
             }""", {"labels": labels, "needsRecovery": needs_recovery})
-            page.add_script_tag(path=str(SCRIPT))
+            _install_chat_sync(page)
             page.evaluate("async()=>await window.nekoChatSync.openSettings()")
             modal = page.locator('#chat-sync-dialog')
             assert modal.locator('[data-sync-action]').evaluate_all("nodes=>nodes.map(node=>node.dataset.syncAction)") == ['recover']
@@ -1309,15 +1370,18 @@ def test_recovery_panel_tooltip_is_accessible_and_fits_the_viewport(theme, langu
             help_button = modal.get_by_role('button', name=labels['recoverWriterHelp'], exact=True)
             tooltip = modal.get_by_role('tooltip', include_hidden=True)
             assert not tooltip.is_visible()
-            help_button.hover()
-            assert tooltip.is_visible()
-            page.mouse.move(0, 0)
-            help_button.focus()
-            assert tooltip.is_visible()
-            assert help_button.get_attribute('aria-describedby') == tooltip.get_attribute('id')
-            bounds = tooltip.bounding_box()
-            assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width
-            assert bounds['y'] >= 0 and bounds['y'] + bounds['height'] <= 700
+            if needs_recovery:
+                help_button.hover()
+                assert tooltip.is_visible()
+                page.mouse.move(0, 0)
+                help_button.focus()
+                assert tooltip.is_visible()
+                assert help_button.get_attribute('aria-describedby') == tooltip.get_attribute('id')
+                bounds = tooltip.bounding_box()
+                assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width
+                assert bounds['y'] >= 0 and bounds['y'] + bounds['height'] <= 700
+            else:
+                assert not modal.locator('.chat-sync-recovery-row').is_visible()
             assert modal.bounding_box()['width'] <= width - 32
             modal.get_by_role('button', name=labels['close'], exact=True).click()
             assert page.locator('dialog[open]').count() == 0
@@ -1360,7 +1424,7 @@ def test_writer_recovery_reports_kept_deletions_without_prompting_or_history_con
                     }};
                 };
             }""", {"labels": labels, "kept": kept})
-            page.add_script_tag(path=str(SCRIPT))
+            _install_chat_sync(page)
             page.evaluate("async () => await window.nekoChatSync.openSettings()")
             modal = page.locator("#chat-sync-dialog")
             assert modal.locator('[data-sync-action]').count() == 1
@@ -1441,3 +1505,53 @@ def test_received_memory_refresh_waits_for_the_voice_session_to_end(busy):
         assert.equal(refreshed,1);
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """.replace('BUSY', json.dumps(busy)))
+
+
+def test_installation_recovery_runs_without_local_character_and_guards_late_role():
+    """Installation quarantine remains recoverable even when no local character exists."""
+    run_script(r"""(async()=>{
+        window.t=(key,values={})=>key+JSON.stringify(values);
+        let quarantined=true, characters=[];
+        const requests=[];
+        global.fetch=async(path,options)=>{
+            requests.push({path,method:options?.method||'GET',body:options?.body});
+            if(path.endsWith('/status')){
+                return{ok:true,json:async()=>({writerRecoveryRequired:quarantined,characters})};
+            }
+            if(path==='/api/chat-sync/recovery/preview'){
+                assert.equal(options.method,'POST');
+                assert.equal(options.body,undefined);
+                quarantined=false;
+                return{ok:true,json:async()=>({deletions:{count:0}})};
+            }
+            throw new Error('Unexpected path '+path);
+        };
+        await window.nekoChatSync.openSettings();
+        const modal=body.children[0];
+        const recover=modal.querySelector('[data-sync-action="recover"]');
+        const footer=modal.children.find(node=>String(node.className||'').includes('chat-sync-recovery-row'));
+        const shown=()=>modal.children.find(node=>node.className==='chat-sync-status').textContent;
+        assert.equal(recover.disabled,false);
+        assert.equal(footer.hidden,false);
+        assert(shown().includes('chatSync.writerRecoveryRequired'));
+
+        await recover.events.click();
+        assert.equal(requests.filter(r=>r.path==='/api/chat-sync/recovery/preview').length,1);
+        assert.equal(recover.disabled,true);
+        assert.equal(footer.hidden,true);
+        assert(shown().includes('chatSync.recoveryChecked'));
+
+        // If a local character appears during pre-flight refresh, abort installation-only recovery
+        // so the next click runs the full per-character recovery route instead.
+        modal.close();
+        quarantined=true;
+        characters=[];
+        requests.length=0;
+        await window.nekoChatSync.openSettings();
+        assert.equal(recover.disabled,false);
+        characters=[{displayName:'Neko',characterSyncId:original.characterSyncId,binding:null}];
+        await recover.events.click();
+        assert.equal(requests.filter(r=>r.path.endsWith('/recovery/preview')).length,0);
+        assert.equal(recover.disabled,false);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)

@@ -3,11 +3,11 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_js_parts, add_migrated_domain_bundle
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-BOOTSTRAP_SCRIPT = PROJECT_ROOT / "static" / "app" / "app-interpage" / "bootstrap-resources-and-model-reload.js"
-RELAY_SCRIPT = PROJECT_ROOT / "static" / "app" / "app-interpage" / "guide-message-relay.js"
-CHARACTER_SCRIPT = PROJECT_ROOT / "static" / "app" / "app-character.js"
+APP_INTERPAGE_DIR = PROJECT_ROOT / "static" / "app" / "app-interpage"
 
 
 def _open_same_origin_blank(page: Page, running_server: str) -> None:
@@ -27,25 +27,10 @@ def test_same_millisecond_bc_switches_are_ordered_by_revision(
         """
         () => {
             window.appState = {};
+            window.nekoCrossWindowBus = {};
+            window.YuiGuideCommon = {};
             window.lanlan_config = { lanlan_name: 'A', model_type: 'live2d' };
             window.showStatusToast = () => {};
-        }
-        """
-    )
-    mock_page.add_script_tag(path=str(BOOTSTRAP_SCRIPT))
-    mock_page.evaluate(
-        """
-        () => {
-            const I = window.__appInterpageParts;
-            I.isIcebreakerBridgeAction = () => false;
-            I.shouldBypassYuiGuideMessageDedup = () => false;
-            I.isYuiGuideLifecycleStartAction = () => false;
-            I.isYuiGuideLifecycleScopedAction = () => false;
-            I.isYuiGuideMessageForCurrentLifecycle = () => true;
-            I.isYuiGuidePcOverlayRunEnded = () => false;
-            I.clearYuiGuidePcOverlayBridgeState = () => {};
-            I.isHighVolumeBroadcastChannelAction = () => false;
-            I.drainPendingYuiGuideChatBridgeQueue = () => {};
             window.__switchCalls = [];
             window.handleCatgirlSwitch = (next, previous, options = {}) => {
                 window.__switchCalls.push({
@@ -57,11 +42,7 @@ def test_same_millisecond_bc_switches_are_ordered_by_revision(
         }
         """
     )
-    mock_page.add_script_tag(path=str(RELAY_SCRIPT))
-    mock_page.evaluate("""() => {
-        const I = window.__appInterpageParts;
-        I.nekoBroadcastChannel.onmessage = I.handleNekoBroadcastMessage;
-    }""")
+    add_js_parts(mock_page, APP_INTERPAGE_DIR)
 
     sender = mock_page.context.new_page()
     try:
@@ -121,7 +102,7 @@ def test_initial_page_revision_rejects_delayed_older_switch_in_real_browser(
         }
         """
     )
-    mock_page.add_script_tag(path=str(CHARACTER_SCRIPT))
+    add_migrated_domain_bundle(mock_page, "app-character")
 
     state = mock_page.evaluate(
         """

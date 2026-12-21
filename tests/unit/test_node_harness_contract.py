@@ -31,23 +31,27 @@ exactly what a new harness file would slip past.
 """
 
 import ast
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import tomllib
 from pathlib import Path
 
 import pytest
 
+from scripts.source_words import spelled_out
 from tests import node_harness
+from tests.fake_clock import patch_module_clock
 from tests.node_harness import (
     NodeHarnessSpawnTimeout,
     run_node_script,
     run_node_stdin,
 )
-from tests.repo_ast_cache import parse_source_file
+from tests.repo_ast_cache import parse_source_file, read_source_file, source_mentions
 
 TESTS_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = TESTS_ROOT.parent
@@ -117,11 +121,15 @@ def test_node_harnesses_go_through_the_shared_launcher():
     for path in sorted(TESTS_ROOT.rglob("*.py")):
         if path in EXEMPT:
             continue
+        scanned += 1
+        # Every offending call needs both names: the module (or an import from
+        # it) and something called node.
+        if not source_mentions(path, "subprocess") or "node" not in spelled_out(read_source_file(path)).lower():
+            continue
         try:
             tree = parse_source_file(path)
         except SyntaxError:  # pragma: no cover - a broken test file fails elsewhere
             continue
-        scanned += 1
         for call in _subprocess_run_calls(tree):
             if _mentions_node(call):
                 offenders.append(f"{path.relative_to(TESTS_ROOT).as_posix()}:{call.lineno}")
@@ -515,7 +523,7 @@ def test_the_spawn_ceiling_sits_above_the_script_deadline(monkeypatch):
         seen["script"] = kwargs.get("input") or Path(argv[-1]).read_text(encoding="utf-8")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(node_harness.subprocess, "run", _fake_run)
+    monkeypatch.setattr(node_harness, "_run_subprocess", _fake_run)
     run_node_script("node", "process.stdout.write('ok');", timeout=12)
 
     assert seen["timeout"] == 12 + node_harness._SPAWN_SLACK_SECONDS
@@ -536,7 +544,7 @@ def test_a_caller_without_a_timeout_still_gets_a_finite_script_deadline(monkeypa
         seen["env"] = kwargs.get("env") or {}
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(node_harness.subprocess, "run", _fake_run)
+    monkeypatch.setattr(node_harness, "_run_subprocess", _fake_run)
     run_node_script("node", "process.stdout.write('ok');")
 
     assert seen["timeout"] == (
@@ -563,12 +571,12 @@ def test_a_spawn_that_stalls_once_is_retried():
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
         return ok
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         result = run_node_script("node", "process.stdout.write('ok');", timeout=3)
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     assert result is ok
     assert len(calls) == 2, "第一次 spawn 卡死后必须再试一次"
@@ -593,12 +601,12 @@ def test_a_spawn_that_stalls_twice_in_a_row_still_gets_its_third_attempt():
             )
         return ok
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         result = run_node_script("node", "process.stdout.write('ok');", timeout=3)
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     assert node_harness._SPAWN_ATTEMPTS >= 3, "连续两次 spawn 卡死在 runner 上真实出现过"
     assert result is ok
@@ -619,13 +627,13 @@ def test_a_spawn_that_keeps_stalling_reports_every_attempt():
         calls.append(argv)
         raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"), output="", stderr="")
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         with pytest.raises(subprocess.TimeoutExpired) as excinfo:
             run_node_script("node", "process.stdout.write('ok');", timeout=3)
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     attempts = node_harness._SPAWN_ATTEMPTS
     assert len(calls) == attempts, "重试次数必须有界"
@@ -766,12 +774,12 @@ def test_a_silent_stall_is_still_retried():
             )
         return ok
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         assert run_node_script("node", "process.stdout.write('ok');", timeout=3) is ok
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     assert len(calls) == 2
 
@@ -797,12 +805,12 @@ def test_output_from_a_pre_main_preload_does_not_count_as_started():
             )
         return ok
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         assert run_node_script("node", "process.stdout.write('ok');", timeout=3) is ok
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     assert len(calls) == 2, (
         "预载在主脚本之前吐的东西不能算「脚本跑过了」——那次尝试该重试"
@@ -830,15 +838,15 @@ def test_the_wrapped_error_reports_the_last_attempt_not_the_first():
             stderr=f"err-{len(calls)}",
         )
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         with pytest.raises(subprocess.TimeoutExpired) as excinfo:
             run_node_script(
                 "node", "process.stdout.write('ok');", capture_output=True, timeout=1
             )
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     attempts = node_harness._SPAWN_ATTEMPTS
     assert len(calls) == attempts
@@ -864,13 +872,13 @@ def test_the_wrapped_error_keeps_a_stalled_attempt_output_where_callers_look():
             argv, kwargs.get("timeout"), output="partial-out", stderr="partial-err"
         )
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         with pytest.raises(subprocess.TimeoutExpired) as excinfo:
             run_node_script("node", "process.stdout.write('ok');", timeout=1)
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     assert excinfo.value.stdout == "partial-out"
     assert excinfo.value.output == "partial-out"
@@ -967,7 +975,7 @@ def test_a_zero_timeout_still_fails_fast_and_still_arms_the_guard(monkeypatch):
         seen["env"] = kwargs.get("env") or {}
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(node_harness.subprocess, "run", _fake_run)
+    monkeypatch.setattr(node_harness, "_run_subprocess", _fake_run)
     run_node_script("node", "process.stdout.write('ok');", timeout=0)
 
     assert seen["timeout"] == 0, (
@@ -1053,7 +1061,7 @@ def test_the_preload_marks_that_the_script_actually_started(runner):
     """
     node_path = _node_or_skip()
     seen = {}
-    real_run = node_harness.subprocess.run
+    real_run = node_harness._run_subprocess
 
     def _watching_run(argv, **kwargs):
         result = real_run(argv, **kwargs)
@@ -1061,14 +1069,14 @@ def test_the_preload_marks_that_the_script_actually_started(runner):
         seen["existed"] = os.path.exists(marker)
         return result
 
-    node_harness.subprocess.run = _watching_run
+    node_harness._run_subprocess = _watching_run
     try:
         result = runner(
             node_path, "process.stdout.write('ok');\n",
             capture_output=True, check=False, timeout=6,
         )
     finally:
-        node_harness.subprocess.run = real_run
+        node_harness._run_subprocess = real_run
 
     assert result.returncode == 0
     assert seen["existed"] is True, "脚本明明跑了，标记却没落下来"
@@ -1089,12 +1097,12 @@ def test_a_stall_before_the_script_started_is_retried():
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"), output="", stderr="")
         return ok
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         assert run_node_script("node", "process.stdout.write('ok');", timeout=3) is ok
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     assert len(calls) == 2
     assert calls[0] != calls[1], "每次尝试要有自己的标记，否则上一次的会误导下一次"
@@ -1118,13 +1126,13 @@ def test_a_stall_after_the_script_started_is_not_retried_even_with_no_output():
         # from silence without the marker.
         raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         with pytest.raises(subprocess.TimeoutExpired) as excinfo:
             run_node_script("node", "process.stdout.write('ok');", timeout=1)
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     assert len(calls) == 1, (
         f"脚本已经跑过了就不该重试——重跑一遍只会在同一个地方卡住，"
@@ -1151,15 +1159,15 @@ def test_a_started_stall_does_not_claim_to_know_which_kind_it_was():
         Path(kwargs["env"][node_harness._MARKER_ENV]).write_text("1", encoding="utf-8")
         raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"), output="", stderr="")
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         with pytest.raises(subprocess.TimeoutExpired) as excinfo:
             run_node_script(
                 "node", "process.stdout.write('ok');", capture_output=True, timeout=1
             )
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     message = str(excinfo.value)
     # The whole phrase: asserting only the tail would still pass on a message
@@ -1175,13 +1183,13 @@ def test_the_error_says_which_of_the_two_stalls_it_was():
     def _fake_run(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"), output="", stderr="")
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         with pytest.raises(subprocess.TimeoutExpired) as excinfo:
             run_node_script("node", "process.stdout.write('ok');", capture_output=True, timeout=1)
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     assert excinfo.value.started is False
     message = str(excinfo.value)
@@ -1199,12 +1207,12 @@ def test_the_marker_is_cleaned_up_after_a_run():
         seen.append(marker)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         run_node_script("node", "process.stdout.write('ok');", timeout=3)
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     assert len(seen) == 1
     assert not os.path.exists(seen[0]), f"标记文件留在盘上了：{seen[0]}"
@@ -1246,7 +1254,7 @@ def test_the_child_keeps_the_environment_it_would_have_inherited(monkeypatch):
         seen["env"] = kwargs.get("env") or {}
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(node_harness.subprocess, "run", _fake_run)
+    monkeypatch.setattr(node_harness, "_run_subprocess", _fake_run)
     run_node_script("node", "process.stdout.write('ok');", timeout=5)
 
     assert seen["env"].get("NEKO_HARNESS_ENV_WITNESS") == "kept", (
@@ -1303,12 +1311,12 @@ def test_the_guard_never_edits_the_script_it_is_guarding():
         seen["script"] = Path(argv[-1]).read_text(encoding="utf-8")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    original = node_harness.subprocess.run
-    node_harness.subprocess.run = _fake_run
+    original = node_harness._run_subprocess
+    node_harness._run_subprocess = _fake_run
     try:
         run_node_script("node", awkward, timeout=5)
     finally:
-        node_harness.subprocess.run = original
+        node_harness._run_subprocess = original
 
     assert seen["script"] == awkward, "脚本被改写了，注入式护栏的所有坑就都回来了"
     assert seen["argv"][1] == "--require", seen["argv"]
@@ -1373,7 +1381,7 @@ def test_the_node_binary_is_read_through_before_its_first_spawn(monkeypatch, tmp
     monkeypatch.setattr(
         node_harness, "_read_through", lambda path: events.append(("read", path))
     )
-    monkeypatch.setattr(node_harness.subprocess, "run", _spawn_recorder(events))
+    monkeypatch.setattr(node_harness, "_run_subprocess", _spawn_recorder(events))
 
     entry(str(binary), "0;", timeout=3)
 
@@ -1395,7 +1403,7 @@ def test_the_node_binary_is_read_through_once_per_process(monkeypatch, tmp_path)
     monkeypatch.setattr(
         node_harness, "_read_through", lambda path: events.append(("read", path))
     )
-    monkeypatch.setattr(node_harness.subprocess, "run", _spawn_recorder(events))
+    monkeypatch.setattr(node_harness, "_run_subprocess", _spawn_recorder(events))
 
     run_node_script(str(binary), "0;", timeout=3)
     run_node_stdin(str(binary), "0;", timeout=3)
@@ -1453,7 +1461,7 @@ def test_a_binary_that_cannot_be_read_still_gets_spawned(monkeypatch):
     """
     events = []
     monkeypatch.setattr(node_harness, "_prewarmed_binaries", set())
-    monkeypatch.setattr(node_harness.subprocess, "run", _spawn_recorder(events))
+    monkeypatch.setattr(node_harness, "_run_subprocess", _spawn_recorder(events))
 
     run_node_script("definitely-not-a-node-binary", "0;", timeout=3)
 
@@ -1488,7 +1496,7 @@ def test_a_second_thread_waits_for_the_binary_to_finish_warming(monkeypatch, tmp
 
     monkeypatch.setattr(node_harness, "_prewarmed_binaries", set())
     monkeypatch.setattr(node_harness, "_read_through", _slow_read)
-    monkeypatch.setattr(node_harness.subprocess, "run", _fake_run)
+    monkeypatch.setattr(node_harness, "_run_subprocess", _fake_run)
 
     first = threading.Thread(
         target=run_node_script, args=(str(binary), "0;"), kwargs={"timeout": 3}
@@ -1545,7 +1553,7 @@ def test_a_rerun_safe_script_that_stalls_after_starting_is_retried(monkeypatch):
     reached it, without the watchdog firing; the same script takes ~0.1s.
     """
     calls, ok, fake = _stall_after_start(times=1)
-    monkeypatch.setattr(node_harness.subprocess, "run", fake)
+    monkeypatch.setattr(node_harness, "_run_subprocess", fake)
     result = run_node_script("node", "process.stdout.write('ok');", timeout=3, rerun_safe=True)
     assert result is ok
     assert len(calls) == 2
@@ -1553,7 +1561,7 @@ def test_a_rerun_safe_script_that_stalls_after_starting_is_retried(monkeypatch):
 
 def test_a_script_not_marked_rerun_safe_is_still_not_retried_after_starting(monkeypatch):
     calls, _ok, fake = _stall_after_start(times=1)
-    monkeypatch.setattr(node_harness.subprocess, "run", fake)
+    monkeypatch.setattr(node_harness, "_run_subprocess", fake)
     with pytest.raises(NodeHarnessSpawnTimeout) as excinfo:
         run_node_script("node", "process.stdout.write('ok');", timeout=3)
     assert len(calls) == 1, "没声明可重跑的脚本，跑起来后卡住必须原样报出来"
@@ -1563,12 +1571,122 @@ def test_a_script_not_marked_rerun_safe_is_still_not_retried_after_starting(monk
 def test_a_rerun_safe_script_that_keeps_stalling_after_starting_gets_one_rerun(monkeypatch):
     """A real top-level hang stalls every run; each costs a full ceiling, so stop after one rerun."""
     calls, _ok, fake = _stall_after_start(times=99)
-    monkeypatch.setattr(node_harness.subprocess, "run", fake)
+    monkeypatch.setattr(node_harness, "_run_subprocess", fake)
     with pytest.raises(NodeHarnessSpawnTimeout) as excinfo:
         run_node_script("node", "process.stdout.write('ok');", timeout=3, rerun_safe=True)
     assert len(calls) == 1 + node_harness._STARTED_RERUNS
     assert excinfo.value.attempts_started == [True] * len(calls)
     assert "stalled again after it was re-run" in str(excinfo.value), str(excinfo.value)
+
+
+def _recording(monkeypatch):
+    """Let real runs through, keeping each one's result."""
+    real, results = node_harness._run_subprocess, []
+
+    def _run(argv, **kwargs):
+        try:
+            result = real(argv, **kwargs)
+        except subprocess.CalledProcessError as exc:
+            results.append(exc)
+            raise
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(node_harness, "_run_subprocess", _run)
+    return results
+
+
+def _held_once(tmp_path, then: str) -> str:
+    """Hold the thread past a 2s deadline in the first run only, then run ``then``.
+
+    The file stands in for the runner: a real script that is safe to re-run keeps none.
+    """
+    held = json.dumps(str(tmp_path / "held"))
+    return f"""
+        const fs = require('node:fs');
+        if (!fs.existsSync({held})) {{
+            fs.writeFileSync({held}, '1');
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3500);
+        }}
+        {then}
+    """
+
+
+_ENDINGS = {
+    # Done before the loop gets to the overdue watchdog: the exit hook fails it.
+    "ends by itself": "process.stdout.write('done');",
+    # Still has a turn to go, so the overdue watchdog comes first.
+    "has a turn left": "setImmediate(() => setImmediate(() => process.stdout.write('done')));",
+}
+
+
+@pytest.mark.parametrize(
+    ("ending", "check"), [("ends by itself", False), ("has a turn left", False), ("ends by itself", True)],
+)
+def test_a_rerun_safe_script_the_runner_held_past_its_deadline_is_rerun(monkeypatch, tmp_path, ending, check):
+    """#5050: frozen for over 10s, a 0.2s script then finished, and was red for being late."""
+    results = _recording(monkeypatch)
+    with pytest.warns(RuntimeWarning, match=r"after \d+\.\ds \(exit 87\) and is being re-run once"):
+        result = run_node_script(
+            _node_or_skip(), _held_once(tmp_path, _ENDINGS[ending]),
+            timeout=2, rerun_safe=True, capture_output=True, check=check,
+        )
+    assert [r.returncode for r in results] == [node_harness._WATCHDOG_EXIT_CODE, 0], results[0].stderr
+    assert result.stdout == "done"
+
+
+def test_a_held_script_not_marked_rerun_safe_is_not_rerun(monkeypatch, tmp_path):
+    results = _recording(monkeypatch)
+    script = _held_once(tmp_path, _ENDINGS["ends by itself"])
+    result = run_node_script(_node_or_skip(), script, timeout=2, capture_output=True)
+    assert len(results) == 1
+    assert result.returncode == node_harness._WATCHDOG_EXIT_CODE
+
+
+def test_a_script_that_is_late_every_time_stays_red(monkeypatch):
+    """A script that is too slow itself gets the one re-run and fails as before."""
+    results = _recording(monkeypatch)
+    script = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);"
+    with pytest.warns(RuntimeWarning, match="re-run once"):
+        result = run_node_script(_node_or_skip(), script, timeout=0.5, rerun_safe=True, capture_output=True)
+    assert len(results) == 1 + node_harness._STARTED_RERUNS
+    assert result.returncode == node_harness._WATCHDOG_EXIT_CODE
+    assert "still running" in result.stderr
+
+
+def test_a_rerun_safe_script_that_never_settles_is_not_rerun(monkeypatch):
+    """The watchdog fires on time: the loop was alive and the script itself is pending."""
+    results = _recording(monkeypatch)
+    result = run_node_script(
+        _node_or_skip(), "setInterval(() => {}, 50);", timeout=1, rerun_safe=True, capture_output=True,
+    )
+    assert len(results) == 1
+    assert result.returncode == node_harness._WATCHDOG_EXIT_CODE
+    assert "pending work" in result.stderr
+
+
+def test_a_slow_marker_write_does_not_make_a_leaked_timer_look_late(monkeypatch, tmp_path):
+    """The marker is written before the watchdog is armed, so its stall delays both."""
+    slow_write = tmp_path / "slow-write.cjs"
+    # NODE_OPTIONS preloads come first, so the guard takes this writeFileSync.
+    slow_write.write_text(
+        "const fs = require('node:fs');\n"
+        "const write = fs.writeFileSync;\n"
+        "fs.writeFileSync = (...args) => {\n"
+        "  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1800);\n"
+        "  process.stdout.write('held');\n"
+        "  return write(...args);\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    results = _recording(monkeypatch)
+    result = run_node_script(
+        _node_or_skip(), "setInterval(() => {}, 50);", timeout=1, rerun_safe=True, capture_output=True,
+        env={**os.environ, "NODE_OPTIONS": f'--require "{slow_write.as_posix()}"'},
+    )
+    assert [r.returncode for r in results] == [node_harness._WATCHDOG_EXIT_CODE]
+    assert result.stdout == "held"
+    assert "pending work" in result.stderr
 
 
 def test_each_attempt_reports_whether_it_reached_the_script(monkeypatch):
@@ -1582,7 +1700,7 @@ def test_each_attempt_reports_whether_it_reached_the_script(monkeypatch):
                 pass
         raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
 
-    monkeypatch.setattr(node_harness.subprocess, "run", _fake_run)
+    monkeypatch.setattr(node_harness, "_run_subprocess", _fake_run)
     with pytest.raises(NodeHarnessSpawnTimeout) as excinfo:
         run_node_script("node", "process.stdout.write('ok');", timeout=3, rerun_safe=True)
     error = excinfo.value
@@ -1654,3 +1772,236 @@ def test_every_attempt_is_reported_even_with_short_flags():
     text = str(error)
     for index in (1, 2, 3):
         assert f"attempt {index} (" in text, text
+
+
+@pytest.mark.parametrize("runner", [run_node_script, run_node_stdin])
+def test_slow_startup_past_spawn_slack_still_lets_the_watchdog_fire(
+    monkeypatch, tmp_path, runner
+):
+    """A pre-script stall exceeding ``_SPAWN_SLACK_SECONDS`` must not kill before the watchdog.
+
+    Reproduces issue #4689 deterministically: if node spends 1.5s before
+    compiling the harness script while slack is 1.0s and the script deadline is
+    2.0s, the first ceiling expires at 3.0s while the watchdog is armed for
+    3.5s. Extending once from the marker's ``st_mtime`` gives the script its
+    full budget so the watchdog still exits 87 with the diagnosis.
+    """
+    node_path = _node_or_skip()
+
+    slow_boot = tmp_path / "slow-boot.cjs"
+    slow_boot.write_text(
+        "const until = process.hrtime.bigint() + 1500000000n;\n"
+        "while (process.hrtime.bigint() < until) {}\n",
+        encoding="utf-8",
+    )
+    script = (
+        "require('node:fs').writeSync = () => {};\n"
+        "setInterval(function () {}, 1000);\n"
+        "process.stdout.write('started');\n"
+    )
+    monkeypatch.setattr(node_harness, "_SPAWN_SLACK_SECONDS", 1.0)
+
+    result = runner(
+        node_path,
+        script,
+        capture_output=True,
+        check=False,
+        timeout=2,
+        env={**os.environ, "NODE_OPTIONS": f'--require "{slow_boot.as_posix()}"'},
+    )
+
+    assert result.returncode == node_harness._WATCHDOG_EXIT_CODE, (
+        f"启动超过 slack 后 watchdog 仍应拿到完整脚本预算并退出 87："
+        f"rc={result.returncode} stderr={result.stderr!r}"
+    )
+    assert "[node_harness]" in result.stderr
+    assert "still had pending work" in result.stderr
+    assert result.stdout == "started"
+
+
+def test_slow_startup_does_not_grant_unbounded_grace_to_a_blocked_script(
+    monkeypatch, tmp_path
+):
+    """At most one grace slice: a blocked script still times out and reports the full ceiling."""
+    marker_holder = {}
+    calls = []
+    killed = []
+    clock = {"mono": 100.0, "wall": 1_700_000_000.0}
+
+    class _BlockedPopen:
+        def __init__(self, argv, **kwargs):
+            self.args = argv
+            self.env = kwargs.get("env") or {}
+            marker_holder["path"] = self.env[node_harness._MARKER_ENV]
+            self.returncode = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def communicate(self, input=None, timeout=None):
+            calls.append((input, timeout))
+            if len(calls) == 1:
+                clock["mono"] += timeout
+                clock["wall"] += timeout
+                marker = Path(marker_holder["path"])
+                marker.write_text("1", encoding="utf-8")
+                # Pretend the script started 1.0s before the 3.0s ceiling hit,
+                # leaving 2.0s of its script budget.
+                started_at = clock["wall"] - 1.0
+                os.utime(marker, (started_at, started_at))
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            if len(calls) == 2:
+                clock["mono"] += timeout
+                clock["wall"] += timeout
+                raise subprocess.TimeoutExpired(
+                    self.args,
+                    timeout,
+                    output=None if sys.platform == "win32" else b"partial-out",
+                    stderr=None if sys.platform == "win32" else b"",
+                )
+            # Final drain after kill() on Windows.
+            return ("partial-out", "")
+
+        def kill(self):
+            killed.append(True)
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+    patch_module_clock(
+        monkeypatch,
+        node_harness,
+        monotonic=lambda: clock["mono"],
+        time=lambda: clock["wall"],
+    )
+    monkeypatch.setattr(node_harness, "_SPAWN_SLACK_SECONDS", 1.0)
+    monkeypatch.setattr(node_harness.subprocess, "Popen", _BlockedPopen)
+
+    with pytest.raises(NodeHarnessSpawnTimeout) as excinfo:
+        run_node_script("node", "while (true) {}", capture_output=True, timeout=2)
+
+    timed_calls = [t for _, t in calls if t is not None]
+    assert len(timed_calls) == 2, f"最多只应补一次剩余脚本预算：{calls}"
+    assert timed_calls[0] == 3.0
+    assert timed_calls[1] == pytest.approx(2.0), f"补的应是剩余 2.0s 预算：{timed_calls}"
+    assert len(killed) == 1
+    assert excinfo.value.started is True
+    assert len(excinfo.value.attempts) == 1
+    assert excinfo.value.timeout == 3.0, (
+        f"抛出的 timeout 应保持外层 ceiling，而不是剩余切片：{excinfo.value.timeout!r}"
+    )
+    assert _as_text(excinfo.value.stdout) == "partial-out"
+
+
+def test_a_spawn_stall_without_marker_kills_immediately_without_grace(monkeypatch):
+    """When the marker is absent on first timeout, kill at once so spawn retries proceed."""
+    timed_calls = []
+    killed = []
+
+    class _StalledSpawnPopen:
+        def __init__(self, argv, **kwargs):
+            self.args = argv
+            self.returncode = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def communicate(self, input=None, timeout=None):
+            if timeout is not None:
+                timed_calls.append(timeout)
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            return ("", "")
+
+        def kill(self):
+            killed.append(True)
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(node_harness.subprocess, "Popen", _StalledSpawnPopen)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        node_harness._run_subprocess(
+            ["node", "missing.cjs"],
+            capture_output=True,
+            timeout=7.0,
+            env={node_harness._MARKER_ENV: "nonexistent-marker-path-never-created"},
+        )
+
+    assert timed_calls == [7.0], f"没写 marker 的启动卡死不该再补二次等待：{timed_calls}"
+    assert len(killed) == 1
+
+
+def test_remaining_script_ceiling_clamps_wall_clock_jumps(monkeypatch, tmp_path):
+    """Wall-clock jumps cannot make the grace slice negative or longer than one ceiling."""
+    marker = tmp_path / "started.marker"
+    marker.write_text("1", encoding="utf-8")
+    marker_mtime = os.stat(marker).st_mtime
+    wall = {"now": marker_mtime + 1.5}
+
+    # 7.0s elapsed monotonically since spawn_mono=100.0
+    patch_module_clock(
+        monkeypatch,
+        node_harness,
+        monotonic=lambda: 107.0,
+        time=lambda: wall["now"],
+    )
+
+    # Normal: marker written 1.5s ago -> 5.5s of 7.0s ceiling left.
+    assert node_harness._remaining_script_ceiling(str(marker), 7.0, 100.0) == pytest.approx(5.5)
+
+    # Wall clock stepped backwards by 60s -> clamped to 0 elapsed -> capped at 1x ceiling.
+    wall["now"] = marker_mtime - 60.0
+    assert node_harness._remaining_script_ceiling(str(marker), 7.0, 100.0) == pytest.approx(7.0)
+
+    # Wall clock stepped forwards by 60s -> clamped to total_elapsed=7.0 -> 0.0 remaining.
+    wall["now"] = marker_mtime + 60.0
+    assert node_harness._remaining_script_ceiling(str(marker), 7.0, 100.0) == 0.0
+
+    # Zero/negative ceiling or absent marker -> never extends.
+    assert node_harness._remaining_script_ceiling(str(marker), 0.0, 100.0) is None
+    assert node_harness._remaining_script_ceiling(str(marker), -1.0, 100.0) is None
+    assert node_harness._remaining_script_ceiling(str(tmp_path / "absent"), 7.0, 100.0) is None
+
+
+def test_staged_script_uses_cjs_suffix(monkeypatch):
+    """Staged harness scripts use ``.cjs`` (not ``.js``) to pin CommonJS and avoid Windows JSFile scans."""
+    seen = {}
+
+    def _fake_run(argv, **kwargs):
+        seen["argv"] = list(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(node_harness, "_run_subprocess", _fake_run)
+    run_node_script("node", "process.stdout.write('ok');", timeout=5)
+
+    staged = seen["argv"][-1]
+    assert staged.endswith(".cjs"), f"临时脚本应使用 .cjs 后缀：{staged!r}"
+    assert not staged.endswith(".js"), staged
+
+
+def test_run_subprocess_preserves_subprocess_run_validation_and_check(monkeypatch):
+    """``_run_subprocess`` must keep ``subprocess.run``'s argument checks and ``check=True`` error."""
+    with pytest.raises(ValueError, match="stdin and input"):
+        node_harness._run_subprocess(["node"], input="x", stdin=subprocess.PIPE)
+    with pytest.raises(ValueError, match="capture_output"):
+        node_harness._run_subprocess(["node"], capture_output=True, stdout=subprocess.PIPE)
+
+    node_path = _node_or_skip()
+    with pytest.raises(subprocess.CalledProcessError) as excinfo:
+        run_node_script(node_path, "process.exit(4);\n", capture_output=True, check=True, timeout=6)
+    assert excinfo.value.returncode == 4

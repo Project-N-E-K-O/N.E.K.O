@@ -42,9 +42,7 @@ class PluginSpec:
 
     # Features
     features: list[str] = field(default_factory=list)
-    # Possible features:
-    #   lifecycle, entry_point, timer, message, store, cross_plugin,
-    #   static_ui, async_support, bus_events, settings
+    # Possible features: lifecycle, entry_point, timer
 
     create_pyproject: bool = True
     create_readme: bool = True
@@ -347,15 +345,12 @@ def _render_plugin_toml(spec: PluginSpec) -> str:
         'supported = ">=0.1.0,<0.3.0"',
     ])
 
-    if "store" in spec.features:
-        lines.extend(["", "[plugin.store]", "enabled = true"])
-
     lines.append("")
     return "\n".join(lines)
 
 
 def _render_config_example_toml(spec: PluginSpec) -> str:
-    auto_start = "true" if "timer" in spec.features or "message" in spec.features else "false"
+    auto_start = "true" if "timer" in spec.features else "false"
     return "\n".join(
         [
             "[plugin_runtime]",
@@ -402,14 +397,6 @@ def _render_plugin_init(spec: PluginSpec) -> str:
         imports.append("plugin_entry")
     if "timer" in spec.features:
         imports.append("timer_interval")
-    if "message" in spec.features:
-        imports.append("message")
-    if "store" in spec.features:
-        imports.append("PluginStore")
-    if "settings" in spec.features:
-        imports.append("PluginSettings")
-
-    is_async = "async_support" in spec.features
 
     lines = [
         "from typing import Any",
@@ -427,13 +414,6 @@ def _render_plugin_init(spec: PluginSpec) -> str:
         f'    """{_escape(spec.name or spec.plugin_id)}"""',
     ])
 
-    if "settings" in spec.features:
-        lines.extend([
-            "",
-            "    class Settings(PluginSettings):",
-            "        pass",
-        ])
-
     lines.extend([
         "",
         "    def __init__(self, ctx: Any):",
@@ -441,37 +421,20 @@ def _render_plugin_init(spec: PluginSpec) -> str:
         "        self.logger = ctx.logger",
     ])
 
-    if "store" in spec.features:
-        lines.append("        self.store = PluginStore(ctx)")
-
     # lifecycle
     if "lifecycle" in spec.features:
-        if is_async:
-            lines.extend([
-                "",
-                '    @lifecycle(id="startup")',
-                "    async def on_startup(self, **_):",
-                f'        self.logger.info("{spec.class_name} started")',
-                '        return Ok({"status": "ready"})',
-                "",
-                '    @lifecycle(id="shutdown")',
-                "    async def on_shutdown(self, **_):",
-                f'        self.logger.info("{spec.class_name} stopped")',
-                '        return Ok({"status": "stopped"})',
-            ])
-        else:
-            lines.extend([
-                "",
-                '    @lifecycle(id="startup")',
-                "    def on_startup(self, **_):",
-                f'        self.logger.info("{spec.class_name} started")',
-                '        return Ok({"status": "ready"})',
-                "",
-                '    @lifecycle(id="shutdown")',
-                "    def on_shutdown(self, **_):",
-                f'        self.logger.info("{spec.class_name} stopped")',
-                '        return Ok({"status": "stopped"})',
-            ])
+        lines.extend([
+            "",
+            '    @lifecycle(id="startup")',
+            "    async def on_startup(self, **_):",
+            f'        self.logger.info("{spec.class_name} started")',
+            '        return Ok({"status": "ready"})',
+            "",
+            '    @lifecycle(id="shutdown")',
+            "    async def on_shutdown(self, **_):",
+            f'        self.logger.info("{spec.class_name} stopped")',
+            '        return Ok({"status": "stopped"})',
+        ])
 
     # entry point
     if "entry_point" in spec.features:
@@ -497,20 +460,9 @@ def _render_plugin_init(spec: PluginSpec) -> str:
         lines.extend([
             "",
             '    @timer_interval(id="heartbeat", seconds=60, auto_start=True)',
-            "    def heartbeat(self, **_):",
+            "    async def heartbeat(self, **_):",
             '        self.logger.debug("heartbeat")',
             '        return Ok({"alive": True})',
-        ])
-
-    # message
-    if "message" in spec.features:
-        async_kw = "async " if is_async else ""
-        lines.extend([
-            "",
-            '    @message(id="handle_message", auto_start=True)',
-            f"    {async_kw}def handle_message(self, text: str = \"\", **_):",
-            '        self.logger.info(f"Received: {text}")',
-            '        return Ok({"handled": True})',
         ])
 
     lines.append("")
@@ -623,10 +575,10 @@ def _render_readme_md(
 
 ## Development / 开发
 
-Open this folder in your editor. Add it to the Plugin studio in N.E.K.O's plugin manager
-when you are ready to run it. Runtime entries must use `async def`.
+Open this folder in your editor. When you are ready to run it, add it in N.E.K.O under
+Developer center > Plugin forge. Runtime entries must use `async def`.
 
-在编辑器中打开本目录。需要运行时，在 N.E.K.O 插件管理器的「插件制作工作台」中添加此目录。
+在编辑器中打开本目录。需要运行时，在 N.E.K.O 的「开发者中心 > 插件工坊」中添加此目录。
 运行时入口使用 `async def`。
 
 - ID: `{spec.plugin_id}`

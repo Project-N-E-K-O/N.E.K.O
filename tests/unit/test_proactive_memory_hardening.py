@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import queue
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -34,198 +35,25 @@ from utils.llm_client import AIMessage, HumanMessage, SystemMessage
 
 
 # ---------------------------------------------------------------------------
-# 1. Plugin direct_reply history, screenshot clearing, and anti-repeat
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_direct_reply_records_history_clears_screenshot_and_stages_anti_repeat():
-    """Delivered plugin direct_reply writes AIMessage with proactive_origin,
-    clears any staged proactive screenshot, and feeds the anti-repeat corpus."""
-    from app.main_server import character_runtime
-
-    cleared_shots: list = []
-    session = SimpleNamespace(
-        _conversation_history=[],
-        set_proactive_screenshot=lambda val: cleared_shots.append(val),
-    )
-    mgr = SimpleNamespace(
-        lanlan_name="小八",
-        master_name="哥哥",
-        current_speech_id="sid-direct",
-        last_user_engagement_time=123.0,
-        session=session,
-        rotate_speech_id_for_response_done=AsyncMock(),
-        send_lanlan_response=AsyncMock(return_value=True),
-        handle_proactive_complete=AsyncMock(),
-    )
-    fake_corpus = MagicMock()
-    fake_corpus.stage_output.return_value = "staged-direct"
-
-    event = {
-        "event_type": "task_result",
-        "lanlan_name": "小八",
-        "direct_reply": True,
-        "detail": "{MASTER_NAME}，定时提醒到了！",
-        "text": "{MASTER_NAME}，定时提醒到了！",
-    }
-    with (
-        patch.object(character_runtime, "_get_session_manager", return_value=mgr),
-        patch("memory.anti_repeat.get_anti_repeat_corpus", return_value=fake_corpus),
-    ):
-        await character_runtime._handle_agent_event(event)
-
-    assert len(session._conversation_history) == 1
-    msg = session._conversation_history[0]
-    assert isinstance(msg, AIMessage)
-    assert msg.content == "哥哥，定时提醒到了！"
-    assert msg.additional_kwargs.get("dialog_source") == "proactive"
-    assert msg.additional_kwargs.get("proactive_origin") == "plugin_direct_reply"
-    # Verify _cancelled_turn_end treats plugin direct replies as independent turn boundaries.
-    assert _cancelled_turn_end([SystemMessage(content="sys"), msg], 0, generation=1) == 1
-    assert cleared_shots == [None]
-    fake_corpus.stage_output.assert_called_once_with(
-        "小八", "哥哥，定时提醒到了！", is_proactive=True
-    )
-    fake_corpus.flush_staged_detached.assert_called_once_with("staged-direct")
-    mgr.handle_proactive_complete.assert_awaited_once_with(
-        expected_speech_id="sid-direct",
-        expected_user_engagement_time=123.0,
-    )
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_direct_reply_not_delivered_skips_history_screenshot_and_anti_repeat():
-    """When send_lanlan_response rejects direct_reply before publishing, neither
-    conversation history, screenshot state, nor anti-repeat is mutated, and the
-    event falls back into the proactive callback queue."""
-    from app.main_server import character_runtime
-
-    cleared_shots: list = []
-    session = SimpleNamespace(
-        _conversation_history=[],
-        set_proactive_screenshot=lambda val: cleared_shots.append(val),
-    )
-    mgr = SimpleNamespace(
-        lanlan_name="小八",
-        master_name="哥哥",
-        current_speech_id="sid-direct-drop",
-        last_user_engagement_time=55.0,
-        session=session,
-        rotate_speech_id_for_response_done=AsyncMock(),
-        send_lanlan_response=AsyncMock(return_value=False),
-        handle_proactive_complete=AsyncMock(),
-        submit_proactive_callback=MagicMock(),
-    )
-    fake_corpus = MagicMock()
-
-    event = {
-        "event_type": "task_result",
-        "lanlan_name": "小八",
-        "direct_reply": True,
-        "detail": "不会送达的提醒",
-        "text": "不会送达的提醒",
-    }
-    with (
-        patch.object(character_runtime, "_get_session_manager", return_value=mgr),
-        patch("memory.anti_repeat.get_anti_repeat_corpus", return_value=fake_corpus),
-    ):
-        await character_runtime._handle_agent_event(event)
-
-    assert session._conversation_history == []
-    assert cleared_shots == []
-    fake_corpus.stage_output.assert_not_called()
-    mgr.handle_proactive_complete.assert_not_awaited()
-    mgr.submit_proactive_callback.assert_called_once()
-    queued_callback = mgr.submit_proactive_callback.call_args.args[0]
-    assert queued_callback["detail"] == "不会送达的提醒"
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_direct_reply_published_then_ws_failed_still_records_and_skips_callback_fallback():
-    """When send_lanlan_response publishes to sync_message_queue (invoking
-    on_published) before a WebSocket write returns False, direct_reply still
-    records history/screenshot/anti-repeat, closes the turn, and does not
-    re-submit the same event as a duplicate callback."""
-    from app.main_server import character_runtime
-
-    cleared_shots: list = []
-    session = SimpleNamespace(
-        _conversation_history=[],
-        set_proactive_screenshot=lambda val: cleared_shots.append(val),
-    )
-
-    async def _publish_then_ws_fail(_text, _is_first, *, on_published=None, **_kwargs):
-        if on_published is not None:
-            on_published(1234.5)
-        return False
-
-    mgr = SimpleNamespace(
-        lanlan_name="小八",
-        master_name="哥哥",
-        current_speech_id="sid-direct-ws-fail",
-        last_user_engagement_time=88.0,
-        session=session,
-        rotate_speech_id_for_response_done=AsyncMock(),
-        send_lanlan_response=AsyncMock(side_effect=_publish_then_ws_fail),
-        handle_proactive_complete=AsyncMock(),
-        submit_proactive_callback=MagicMock(),
-    )
-    fake_corpus = MagicMock()
-    fake_corpus.stage_output.return_value = "staged-ws-fail"
-
-    event = {
-        "event_type": "task_result",
-        "lanlan_name": "小八",
-        "direct_reply": True,
-        "detail": "{MASTER_NAME}，已经同步到队列啦！",
-        "text": "{MASTER_NAME}，已经同步到队列啦！",
-    }
-    with (
-        patch.object(character_runtime, "_get_session_manager", return_value=mgr),
-        patch("memory.anti_repeat.get_anti_repeat_corpus", return_value=fake_corpus),
-    ):
-        await character_runtime._handle_agent_event(event)
-
-    assert len(session._conversation_history) == 1
-    assert session._conversation_history[0].content == "哥哥，已经同步到队列啦！"
-    assert cleared_shots == [None]
-    fake_corpus.stage_output.assert_called_once_with(
-        "小八", "哥哥，已经同步到队列啦！", is_proactive=True
-    )
-    fake_corpus.flush_staged_detached.assert_called_once_with("staged-ws-fail")
-    mgr.handle_proactive_complete.assert_awaited_once_with(
-        expected_speech_id="sid-direct-ws-fail",
-        expected_user_engagement_time=88.0,
-    )
-    mgr.submit_proactive_callback.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
-# 2. cross_server agent_callback preservation & proactive_kind classification
+# 1. cross_server agent_callback preservation & proactive_kind classification
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.unit
 def test_merge_unsynced_tail_assistants_preserves_agent_callbacks():
-    """Consecutive plain idle proactive messages still collapse to the latest 1,
-    while unread agent_callback reports (capped at latest 2) survive alongside
-    at most 1 latest idle proactive message in chronological order."""
-    # Pure idle proactive chain -> keeps only latest 1 (anti-bloat rule).
+    """Collapse adjacent idle messages while preserving unread agent reports."""
     plain_history = [
         {"role": "user", "content": [{"type": "text", "text": "你好"}]},
         _assistant_history_message("闲聊1", None),
         _assistant_history_message("闲聊2", None),
+        _assistant_history_message("闲聊2", None),
         _assistant_history_message("闲聊3", None),
     ]
     removed = merge_unsynced_tail_assistants(plain_history, last_synced_index=1)
-    assert removed == 2
-    assert [m["content"][0]["text"] for m in plain_history[1:]] == ["闲聊3"]
+    assert removed == 3
+    assert [m["content"][0]["text"] for m in plain_history[1:]] == ["闲聊1\n闲聊2\n闲聊3"]
 
-    # Mixed agent_callback + idle proactive -> keeps report AND latest idle proactive.
+    # A report remains separate from the idle messages delivered after it.
     mixed_history = [
         {"role": "user", "content": [{"type": "text", "text": "你好"}]},
         _assistant_history_message("插件/使魔汇报1", None, proactive_kind="agent_callback"),
@@ -234,7 +62,7 @@ def test_merge_unsynced_tail_assistants_preserves_agent_callbacks():
     ]
     removed_mixed = merge_unsynced_tail_assistants(mixed_history, last_synced_index=1)
     assert removed_mixed == 1
-    assert [m["content"][0]["text"] for m in mixed_history[1:]] == ["插件/使魔汇报1", "闲聊新"]
+    assert [m["content"][0]["text"] for m in mixed_history[1:]] == ["插件/使魔汇报1", "闲聊旧\n闲聊新"]
 
     # Interleaved chronological order is preserved when plain message precedes callback.
     interleaved = [
@@ -256,6 +84,70 @@ def test_merge_unsynced_tail_assistants_preserves_agent_callbacks():
     removed_burst = merge_unsynced_tail_assistants(burst_history, last_synced_index=0)
     assert removed_burst == 2
     assert [m["content"][0]["text"] for m in burst_history] == ["汇报2", "汇报3"]
+
+
+@pytest.mark.unit
+def test_merge_unsynced_tail_assistants_keeps_newest_text_when_history_is_long():
+    before_sync = _assistant_history_message("已经同步", None)
+    middle = "乙" * 1500
+    latest = "丙" * 400
+    chat = [
+        before_sync,
+        _assistant_history_message("甲" * 1500, None),
+        _assistant_history_message(middle, None),
+        _assistant_history_message(latest, None),
+    ]
+
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=1) == 2
+    assert chat[0] is before_sync
+    assert chat[1]["content"] == [{"type": "text", "text": f"{middle}\n{latest}"}]
+
+    longest_latest = "丁" * 2500
+    chat.append(_assistant_history_message(longest_latest, None))
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=1) == 1
+    assert chat[1]["content"] == [{"type": "text", "text": longest_latest}]
+
+
+@pytest.mark.unit
+def test_repeated_proactive_history_merge_deduplicates_whole_messages():
+    greeting = _assistant_history_message("早上好呀", None)
+    question = _assistant_history_message("在忙吗\n我等你", None)
+    chat = [greeting, question]
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=0) == 1
+
+    chat.append(question)
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=0) == 1
+    assert chat[0]["content"] == [{"type": "text", "text": "早上好呀\n在忙吗\n我等你"}]
+
+
+@pytest.mark.unit
+def test_repeated_proactive_history_merge_drops_only_the_oldest_message():
+    old_text, middle_text, latest_text = "甲" * 700, "乙" * 700, "丙" * 600
+    chat = [_assistant_history_message(text, None) for text in (old_text, middle_text)]
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=0) == 1
+
+    chat.append(_assistant_history_message(latest_text, None))
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=0) == 1
+    assert chat[0]["content"] == [{"type": "text", "text": f"{middle_text}\n{latest_text}"}]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_memory_sync_sends_joined_text_without_proactive_merge_state(monkeypatch):
+    from main_logic import cross_server
+
+    chat = [_assistant_history_message(text, None) for text in ("你好", "最近好吗")]
+    history_fields = set(chat[-1])
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=0) == 1
+    client = SimpleNamespace(post=AsyncMock(return_value=SimpleNamespace(status_code=200, text="{}")))
+    monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
+
+    ok, _, _ = await cross_server._post_memory_server("cache", "Neko", chat, timeout_s=1)
+
+    assert ok
+    [sent] = json.loads(client.post.await_args.kwargs["json"]["input_history"])
+    assert set(sent) == history_fields
+    assert sent["content"] == [{"type": "text", "text": "你好\n最近好吗"}]
 
 
 @pytest.mark.unit
@@ -334,11 +226,11 @@ def test_assistant_history_message_and_proactive_kind_classification():
     ]
     removed = merge_unsynced_tail_assistants(history, last_synced_index=1)
     assert removed == 1
-    assert [m["content"][0]["text"] for m in history[1:]] == ["后台任务已完成", "在忙吗"]
+    assert [m["content"][0]["text"] for m in history[1:]] == ["后台任务已完成", "早上好呀\n在忙吗"]
 
 
 # ---------------------------------------------------------------------------
-# 3. ProactiveMixin & TurnMixin turn-end tagging and boundary hardening
+# 2. ProactiveMixin & TurnMixin turn-end tagging and boundary hardening
 # ---------------------------------------------------------------------------
 
 
@@ -368,7 +260,7 @@ async def test_finish_proactive_delivery_tags_preempted_turn_end_and_chat_origin
             self._proactive_vision_revocation_epoch = 0
             self._preempt_on_send = preempt_on_send
 
-        async def send_lanlan_response(self, _text, **_kwargs):
+        async def send_character_response(self, _text, **_kwargs):
             if self._preempt_on_send:
                 self.last_user_engagement_time = 20.0
             return True
@@ -483,7 +375,7 @@ async def test_handle_proactive_complete_respects_contextvars_and_closes_uncommi
 
 
 # ---------------------------------------------------------------------------
-# 4. prompt_ephemeral published-text anti-repeat & flush durability
+# 3. prompt_ephemeral published-text anti-repeat & flush durability
 # ---------------------------------------------------------------------------
 
 
@@ -649,7 +541,7 @@ async def test_prompt_ephemeral_uses_published_chunks_and_flushes_on_error_or_ca
 
 
 # ---------------------------------------------------------------------------
-# 5. Greeting & callback prompt_ephemeral contextvar binding
+# 4. Greeting & callback prompt_ephemeral contextvar binding
 # ---------------------------------------------------------------------------
 
 
@@ -803,7 +695,7 @@ async def test_trigger_greeting_records_published_prefix_when_stream_fails_mid_r
 @pytest.mark.asyncio
 async def test_only_explicit_agent_callback_occupies_reserved_tail_merge_slots():
     """Only explicit _proactive_turn_end_kind='agent_callback' (set by real
-    callback producers and plugin direct_reply) marks turn end agent_callback
+    callback producers) marks turn end agent_callback
     as a callback report slot; greetings, preempted greetings, voice proactive
     nudges, and interrupted closes remain untagged and never evict reports."""
     class _DummyTurnMgr(TurnMixin):
@@ -859,193 +751,8 @@ async def test_only_explicit_agent_callback_occupies_reserved_tail_merge_slots()
     assert [m["content"][0]["text"] for m in history[1:]] == [
         "任务报告1",
         "任务报告2",
-        "在忙吗",
+        "早上好呀\n在忙吗",
     ]
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_direct_reply_while_session_responding_keeps_user_turn_adjacent():
-    """When direct_reply arrives while an offline user reply is in flight
-    (_is_responding=True, active generation, or trailing HumanMessage/tool
-    dict), it must not splice an AIMessage into the middle of the user's
-    [Human, AI] turn."""
-    from app.main_server import character_runtime
-
-    human_msg = HumanMessage(content="帮我看下明天的天气")
-    cleared_shots: list = []
-    session = SimpleNamespace(
-        _conversation_history=[SystemMessage(content="sys"), human_msg],
-        _is_responding=True,
-        _active_response_generation=7,
-        set_proactive_screenshot=lambda val: cleared_shots.append(val),
-    )
-
-    observed_turn_end_kinds: list[str | None] = []
-
-    async def _capture_complete(**_kwargs):
-        observed_turn_end_kinds.append(_proactive_turn_end_kind.get())
-
-    async def _publish_ok(_text, _is_first, *, on_published=None, **_kwargs):
-        if on_published is not None:
-            on_published(999.0)
-        return True
-
-    mgr = SimpleNamespace(
-        lanlan_name="小八",
-        master_name="哥哥",
-        current_speech_id="sid-direct-busy",
-        last_user_engagement_time=10.0,
-        session=session,
-        rotate_speech_id_for_response_done=AsyncMock(),
-        send_lanlan_response=AsyncMock(side_effect=_publish_ok),
-        handle_proactive_complete=AsyncMock(side_effect=_capture_complete),
-    )
-    fake_corpus = MagicMock()
-    fake_corpus.apreload = AsyncMock()
-    fake_corpus.stage_output.return_value = "staged-busy"
-
-    event = {
-        "event_type": "task_result",
-        "lanlan_name": "小八",
-        "direct_reply": True,
-        "detail": "定时提醒：喝水啦",
-        "text": "定时提醒：喝水啦",
-    }
-    with (
-        patch.object(character_runtime, "_get_session_manager", return_value=mgr),
-        patch("memory.anti_repeat.get_anti_repeat_corpus", return_value=fake_corpus),
-    ):
-        await character_runtime._handle_agent_event(event)
-
-    # Simulate the in-flight user reply finishing right after.
-    user_reply = AIMessage(content="明天晴天 22 度")
-    session._conversation_history.append(user_reply)
-
-    assert session._conversation_history == [
-        session._conversation_history[0],
-        human_msg,
-        user_reply,
-    ]
-    assert cleared_shots == []
-    fake_corpus.apreload.assert_awaited_once_with("小八")
-    fake_corpus.stage_output.assert_called_once_with("小八", "定时提醒：喝水啦", is_proactive=True)
-    assert observed_turn_end_kinds == ["agent_callback"]
-    assert _proactive_turn_end_kind.get() is None
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_direct_reply_commits_synchronously_on_published_before_ws_swap_or_cancel():
-    """direct_reply commits history, screenshot clear, and anti-repeat
-    synchronously inside send_lanlan_response's on_published callback against
-    the pre-send session snapshot, so:
-    1) a concurrent user message or session swap during the WebSocket await
-       cannot reorder history or mutate the new session;
-    2) CancelledError during the WebSocket await does not drop bookkeeping."""
-    from app.main_server import character_runtime
-
-    # Case 1: session swapped and user message arrives during post-publish WS await.
-    old_cleared: list = []
-    new_cleared: list = []
-    old_session = SimpleNamespace(
-        _conversation_history=[SystemMessage(content="sys")],
-        _is_responding=False,
-        _active_response_generation=None,
-        set_proactive_screenshot=lambda val: old_cleared.append(val),
-    )
-    new_session = SimpleNamespace(
-        _conversation_history=[SystemMessage(content="sys-new")],
-        _is_responding=False,
-        _active_response_generation=None,
-        set_proactive_screenshot=lambda val: new_cleared.append(val),
-    )
-    late_user_msg = HumanMessage(content="刚发出的新消息")
-
-    async def _publish_then_swap(_text, _is_first, *, on_published=None, **_kwargs):
-        if on_published is not None:
-            on_published(1001.0)
-        # Simulate concurrent user message + session replacement during WS await.
-        old_session._conversation_history.append(late_user_msg)
-        mgr.session = new_session
-        return True
-
-    mgr = SimpleNamespace(
-        lanlan_name="小八",
-        master_name="哥哥",
-        current_speech_id="sid-swap",
-        last_user_engagement_time=10.0,
-        session=old_session,
-        rotate_speech_id_for_response_done=AsyncMock(),
-        send_lanlan_response=AsyncMock(side_effect=_publish_then_swap),
-        handle_proactive_complete=AsyncMock(),
-    )
-    fake_corpus = MagicMock()
-    fake_corpus.apreload = AsyncMock()
-    fake_corpus.stage_output.return_value = "staged-swap"
-
-    event = {
-        "event_type": "task_result",
-        "lanlan_name": "小八",
-        "direct_reply": True,
-        "detail": "早先发布的提醒",
-        "text": "早先发布的提醒",
-    }
-    with (
-        patch.object(character_runtime, "_get_session_manager", return_value=mgr),
-        patch("memory.anti_repeat.get_anti_repeat_corpus", return_value=fake_corpus),
-    ):
-        await character_runtime._handle_agent_event(event)
-
-    # Direct reply precedes late_user_msg in old_session; new_session is untouched.
-    assert len(old_session._conversation_history) == 3
-    assert isinstance(old_session._conversation_history[1], AIMessage)
-    assert old_session._conversation_history[1].content == "早先发布的提醒"
-    assert old_session._conversation_history[2] is late_user_msg
-    assert old_cleared == [None]
-    assert len(new_session._conversation_history) == 1
-    assert new_cleared == []
-    fake_corpus.stage_output.assert_called_once_with("小八", "早先发布的提醒", is_proactive=True)
-
-    # Case 2: CancelledError raised during post-publish WS await still preserves commit.
-    cancel_cleared: list = []
-    cancel_session = SimpleNamespace(
-        _conversation_history=[SystemMessage(content="sys")],
-        _is_responding=False,
-        _active_response_generation=None,
-        set_proactive_screenshot=lambda val: cancel_cleared.append(val),
-    )
-
-    async def _publish_then_cancel(_text, _is_first, *, on_published=None, **_kwargs):
-        if on_published is not None:
-            on_published(1002.0)
-        raise asyncio.CancelledError()
-
-    mgr2 = SimpleNamespace(
-        lanlan_name="小八",
-        master_name="哥哥",
-        current_speech_id="sid-cancel",
-        last_user_engagement_time=11.0,
-        session=cancel_session,
-        rotate_speech_id_for_response_done=AsyncMock(),
-        send_lanlan_response=AsyncMock(side_effect=_publish_then_cancel),
-        handle_proactive_complete=AsyncMock(),
-    )
-    fake_corpus2 = MagicMock()
-    fake_corpus2.apreload = AsyncMock()
-    fake_corpus2.stage_output.return_value = "staged-cancel"
-    with (
-        patch.object(character_runtime, "_get_session_manager", return_value=mgr2),
-        patch("memory.anti_repeat.get_anti_repeat_corpus", return_value=fake_corpus2),
-    ):
-        with pytest.raises(asyncio.CancelledError):
-            await character_runtime._handle_agent_event(event)
-
-    assert len(cancel_session._conversation_history) == 2
-    assert cancel_session._conversation_history[1].content == "早先发布的提醒"
-    assert cancel_cleared == [None]
-    fake_corpus2.stage_output.assert_called_once_with("小八", "早先发布的提醒", is_proactive=True)
-    fake_corpus2.flush_staged_detached.assert_called_once_with("staged-cancel")
 
 
 @pytest.mark.unit

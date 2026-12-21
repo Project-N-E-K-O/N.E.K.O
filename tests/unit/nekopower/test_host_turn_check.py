@@ -253,6 +253,52 @@ async def test_she_agreed_without_dispatching_so_it_is_dispatched_in_her_name(se
     assert await _notices(host) == [("filed", "passive", "你刚才答应的事已经替你派发了。已受理：查上海明天的天气")]
 
 
+async def test_what_was_handed_over_for_her_goes_back_with_the_name_of_the_turn(server, hosts, tmp_path):
+    from utils.turn_check import user_turn_key
+
+    _weather(server)
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "task": "查上海明天的天气"}],
+        fine=[pick_plugin("weather", "today", {"city": "Shanghai"})],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+    # Longer than the judge is shown: the name is of the words as they were sent.
+    said = "帮我查一下上海明天的天气，" + "顺便说说你的想法，" * 400
+
+    await _check(
+        host, said, "好的，我这就去查", external_intent=0.8, conversation_id="conv:7", user_turn_serial=3
+    )
+
+    (notice,) = await outbox(host, "correction")
+    assert notice.payload["filed_task"] == {
+        "turn_key": user_turn_key("conv:7", 3, said),
+        "task": "查上海明天的天气",
+        "receipt": "已受理：查上海明天的天气",
+    }
+
+
+@pytest.mark.parametrize("case", ["no_serial", "refused", "nothing_to_stop"])
+async def test_nothing_goes_back_for_a_turn_that_is_not_known_or_a_task_that_was_not_taken(
+    server, hosts, tmp_path, case,
+):
+    _weather(server)
+    task = "别办了" if case == "nothing_to_stop" else "把客厅的灯关掉" if case == "refused" else "查上海明天的天气"
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "task": task}], coarse=[], fine=[pick_plugin("weather", "today", {"city": "X"})],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(
+        host, "帮我" + task, "好的，这就办", external_intent=0.8, conversation_id="conv:7",
+        user_turn_serial=None if case == "no_serial" else 3,
+    )
+
+    assert result.receipt.kind == {"no_serial": "accepted", "refused": "no_capability"}.get(case, result.receipt.kind)
+    if case == "nothing_to_stop":
+        assert result.receipt.kind in ("nothing_active", "no_capability")
+    assert [item for item in await outbox(host, "correction") if "filed_task" in item.payload] == []
+
+
 async def test_a_promise_judged_while_everything_was_stopped_is_not_dispatched(server, hosts, tmp_path, monkeypatch):
     _weather(server)
     llm = FakeDecisionLLM(
@@ -723,6 +769,55 @@ async def test_what_she_is_told_is_in_the_sessions_language(server, hosts, tmp_p
     ((reason, _delivery, text),) = await _notices(host)
     assert reason == "can_do"
     assert text == TURN_CHECK_TEXTS[lang]["can_do"].format(task="weather tomorrow")
+
+
+@pytest.mark.parametrize("action", ["disable", "close"])
+async def test_shutdown_during_long_turn_clipping_stops_before_lookup(server, hosts, tmp_path, monkeypatch, action):
+    from unittest.mock import AsyncMock
+
+    from utils import tokenize
+
+    enabled = True
+    llm = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, llm, enabled=lambda: enabled)
+    lookup = AsyncMock(wraps=host.brain._request)
+    monkeypatch.setattr(host.brain, "_request", lookup)
+
+    async def stop_while_clipping(*_):
+        nonlocal enabled
+        if action == "close":
+            await host.brain.close()
+        else:
+            enabled = False
+        return "天气"
+
+    monkeypatch.setattr(tokenize, "atruncate_to_tokens", stop_while_clipping)
+    result = await _check(host, "天气" * 1024, "好的，我去查", external_intent=0.8)
+    lookup.assert_not_awaited()
+    assert result.skipped == "disabled" and not llm.calls
+
+
+async def test_long_turn_tokenization_keeps_the_receipt_loop_available(server, hosts, tmp_path, monkeypatch):
+    import threading
+
+    from utils import tokenize
+
+    _weather(server)
+    llm = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, llm)
+    long = "天气 " + " ".join(f"词{n}" for n in range(3000))
+    owner = threading.get_ident()
+    off_loop = []
+    truncate = tokenize.truncate_to_tokens
+
+    def observe(text, *args, **kwargs):
+        if text == long:
+            off_loop.append(threading.get_ident() != owner)
+        return truncate(text, *args, **kwargs)
+
+    monkeypatch.setattr(tokenize, "truncate_to_tokens", observe)
+    await _check(host, long, long, external_intent=0.8)
+    assert off_loop == [True, True]
 
 
 async def test_both_sentences_are_capped_in_tokens_before_the_model_sees_them(server, hosts, tmp_path):
@@ -1648,6 +1743,105 @@ async def test_gate_matrix_allows_settings_candidate_without_external_capability
     assert await host.ledger.select(lanlan_name="Lan") == []
 
 
+async def test_a_builtin_verdict_is_handed_back_to_main_and_never_dispatched(server, hosts, tmp_path):
+    # Something she can do herself through her toolkit (play a named song): even with an
+    # external capability and a high external intent, nothing is filed for an agent; the
+    # verdict goes back to main_server with the user turn it belongs to, and no words of it.
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "builtin", "task": "放一首晴天"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "放一首晴天", "好呀，我这就给你放", external_intent=0.9, event_id="ev-b1", user_turn_serial=7)
+
+    assert (result.verdict, result.scope, result.skipped, result.action) == ("promised", "builtin", "", "handoff_builtin")
+    (handoff,) = await outbox(host, "builtin_turn_check")
+    assert handoff.payload["user_turn_serial"] == 7
+    assert handoff.payload["verdict"] == "promised" and handoff.payload["event_id"] == "ev-b1"
+    assert not {"user_text", "reply_text", "task"} & set(handoff.payload)
+    assert await outbox(host, "self_settings_turn_check") == []
+    assert await outbox(host, "correction") == []
+    assert await host.ledger.select(lanlan_name="Lan") == []
+
+
+async def test_a_builtin_verdict_without_a_user_turn_is_dropped(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "unable", "scope": "builtin", "task": "放一首晴天"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "放一首晴天", "我放不了歌", external_intent=0.9, event_id="ev-b2")
+
+    assert (result.scope, result.skipped, result.action) == ("builtin", "builtin", "")
+    assert await outbox(host, "builtin_turn_check") == []
+    assert await outbox(host, "correction") == []
+
+
+async def test_a_music_request_reaches_the_judge_without_any_external_capability(server, hosts, tmp_path):
+    # No plugins and no task agent: before the builtin cue, this turn was skipped as
+    # "no_capability" and never judged.
+    llm = FakeDecisionLLM(turn=[{"verdict": "unable", "scope": "builtin", "task": "放一首晴天"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "放一首晴天", "我放不了歌", external_intent=0.0, event_id="ev-b3", user_turn_serial=3)
+
+    assert (result.verdict, result.action) == ("unable", "handoff_builtin")
+    (handoff,) = await outbox(host, "builtin_turn_check")
+    assert handoff.payload["verdict"] == "unable"
+
+
+async def test_a_music_request_does_not_open_the_gate_when_her_toolkit_is_not_the_builtin_one(server, hosts, tmp_path):
+    llm = FakeDecisionLLM(turn=[{"verdict": "unable", "scope": "builtin", "task": "放一首晴天"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(
+        host, "放一首晴天", "我放不了歌", external_intent=0.0, event_id="ev-b5", user_turn_serial=3, builtin_toolkit=False
+    )
+
+    assert (result.verdict, result.skipped) == ("skipped", "no_capability")
+    assert await outbox(host, "builtin_turn_check") == []
+
+
+async def test_a_settings_verdict_on_a_turn_only_the_builtin_gate_let_in_is_skipped(server, hosts, tmp_path):
+    # No external capability, no settings cue: only the music keywords let the turn in.
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "settings", "task": "打开悬浮字幕"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "放一首晴天", "好的", external_intent=0.0, event_id="ev-b6", user_turn_serial=3)
+
+    assert (result.verdict, result.scope, result.skipped) == ("promised", "settings", "no_capability")
+    assert await outbox(host, "self_settings_turn_check") == []
+    assert await outbox(host, "builtin_turn_check") == []
+
+
+async def test_a_music_request_she_called_the_toolkit_in_does_not_open_the_gate(server, hosts, tmp_path):
+    # main_server leaves the serial out when she called the toolkit in the
+    # turn: with no external capability that turn is not judged at all.
+    llm = FakeDecisionLLM(turn=[{"verdict": "unable", "scope": "builtin", "task": "放一首晴天"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "放一首晴天", "没找到这首歌", external_intent=0.0, event_id="ev-b4")
+
+    assert (result.verdict, result.skipped) == ("skipped", "no_capability")
+    assert await outbox(host, "builtin_turn_check") == []
+
+
+async def test_a_builtin_verdict_is_dispatched_when_her_toolkit_is_not_the_builtin_one(server, hosts, tmp_path):
+    # Builtin tools disabled, or a plugin holds the toolkit name: nothing of hers runs the
+    # request, so a "builtin" verdict counts as "external" and goes to an agent as before.
+    _weather(server)
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "scope": "builtin", "task": "查上海明天的天气"}],
+        fine=[pick_plugin("weather", "today", {"city": "Shanghai"})],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(
+        host, "帮我查一下上海明天的天气", "好的，我这就去查", external_intent=0.8, event_id="ev-b2", builtin_toolkit=False
+    )
+
+    assert (result.verdict, result.scope, result.raw_scope, result.action) == ("promised", "external", "builtin", "dispatched")
+    assert result.skipped != "builtin"
+
+
 async def test_gate_matrix_case4_low_external_intent_enters_judge_turn_on_settings_cue(server, hosts, tmp_path):
     # Case 4: external cap present, external_intent below threshold, settings cue hits -> enters judge_turn,
     # and disables external fallback because external_gate_passed is False.
@@ -1808,6 +2002,30 @@ async def test_outbox_sender_drops_expired_self_settings_turn_check_rows(server,
     assert delivered == 1
     assert sent_ids == ["ev-fresh"]
     assert await outbox(host, "self_settings_turn_check") == []
+
+
+async def test_outbox_sender_drops_expired_builtin_handoffs_and_delivered_ones(server, hosts, tmp_path):
+    import time
+    from nekopower.host.outbox import OutboxSender
+
+    now = time.time()
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    await host.brain._reporter.builtin_turn_check(
+        "Lan", event_id="ev-old", verdict="promised", lang="zh", user_turn_serial=1, created_at=now - 65.0,
+    )
+    await host.brain._reporter.builtin_turn_check(
+        "Lan", event_id="ev-new", verdict="promised", lang="zh", user_turn_serial=2, created_at=now - 5.0,
+    )
+    sent: list[str] = []
+
+    async def _send(item: Any) -> bool:
+        sent.append(item.payload["event_id"])
+        return True
+
+    assert await OutboxSender(host.ledger, send=_send, clock=time.time).flush() == 1
+    assert sent == ["ev-new"]
+    # Delivered rows are dropped, not kept as sent.
+    assert await outbox(host, "builtin_turn_check") == []
 
 
 async def test_scope_both_rechecks_stop_generation_after_external_action_and_preserves_empty_raw_scope(

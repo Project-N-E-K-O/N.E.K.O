@@ -1,0 +1,232 @@
+/* =====================================================================
+   头像预览 / 裁头像小弹窗（#chat-avatar-preview-popup，index.html 和 chat.html 共用）
+   ---------------------------------------------------------------------
+   外壳、标题行、关闭钮用样式库的「小弹窗」（neko-ui.css 的 .nk-popup），按钮用 .nk-btn / .nk-iconbtn。
+   位置由 app-chat-avatar.ts 按触发按钮算；它收起时等的是 220ms（HIDE_TRANSITION_FALLBACK_MS），
+   这里的过渡别比它长。裁剪框的线、把手画在图片上面，固定用白线加深色影子，不跟主题走。
+   截图框选层的样式在 crop-overlay.css，导出预览窗口的在 chat_export_preview.css。
+   ===================================================================== */
+
+#chat-avatar-preview-popup {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 100010;
+    width: 344px;
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 16px);
+    overflow: hidden auto;
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+    transform-origin: top right;
+    transition: opacity var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+    pointer-events: auto;
+}
+
+#chat-avatar-preview-popup.is-visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+}
+
+#chat-avatar-preview-popup[hidden] {
+    display: none !important;
+}
+
+#chat-avatar-preview-popup > .nk-popup__head { padding-bottom: 8px; }
+
+#chat-avatar-preview-popup .chat-avatar-preview-card-status {
+    margin: 0 8px 12px;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    overflow-wrap: anywhere;
+}
+
+#chat-avatar-preview-popup .chat-avatar-preview-card-body {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    box-sizing: border-box;
+    padding: 14px;
+}
+
+.chat-avatar-preview-image-shell {
+    position: relative;
+    flex: 0 0 auto;
+    width: 88px;
+    height: 88px;
+    border-radius: var(--nk-r-card);
+    overflow: hidden;
+    background: var(--nk-surface-sunken);
+    box-shadow: 0 0 0 var(--nk-stroke) var(--nk-orb-edge), var(--nk-shadow-1);
+}
+
+.chat-avatar-preview-image-shell.is-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.chat-avatar-preview-image {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+}
+
+.chat-avatar-preview-placeholder {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-value);
+    letter-spacing: .1em;
+}
+
+.chat-avatar-preview-card-meta {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.chat-avatar-preview-card-note,
+.chat-avatar-custom-help,
+.chat-avatar-custom-status {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    overflow-wrap: anywhere;
+}
+
+/* 按钮的字八种语言长短不一：放不下就折行，只定最小高度 */
+:root #chat-avatar-preview-popup .nk-btn {
+    height: auto;
+    min-height: 32px;
+    max-width: 100%;
+    padding-block: 7px;
+    line-height: 1.25;
+    white-space: normal;
+    pointer-events: auto;
+}
+
+/* 自己上传的图和模型拍的头像是两回事，这组按钮不受拍照影响 */
+.chat-avatar-custom-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 6px 2px;
+}
+.chat-avatar-custom-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.chat-avatar-custom-actions [hidden],
+#chat-avatar-preview-popup.is-cropping .chat-avatar-custom-controls {
+    display: none !important;
+}
+.chat-avatar-custom-status:empty { display: none; }
+
+/* ---------- 裁头像（在同一张小弹窗里换成裁剪的样子） ---------- */
+.chat-avatar-preview-crop-body { display: none; flex-direction: column; gap: 14px; }
+#chat-avatar-preview-popup.is-cropping .chat-avatar-preview-card-body { display: none; }
+#chat-avatar-preview-popup.is-cropping .chat-avatar-preview-crop-body { display: flex; }
+#chat-avatar-preview-popup.is-cropping { width: auto; max-width: calc(100vw - 24px); }
+
+.avatar-cropper-area { display: flex; gap: 12px; align-items: stretch; }
+
+.avatar-cropper-canvas-wrap {
+    position: relative;
+    align-self: center;
+    flex-shrink: 0;
+    border-radius: var(--nk-r-ctl);
+    background: #0a0a0a;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+}
+
+.avatar-cropper-source-img { display: block; pointer-events: none; }
+.avatar-cropper-mask { position: absolute; inset: 0; pointer-events: none; }
+
+.avatar-cropper-crop-box {
+    position: absolute;
+    cursor: move;
+    box-sizing: border-box;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3);
+    overflow: visible;
+}
+
+.avatar-cropper-viewfinder { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+
+.avatar-cropper-grid-line { position: absolute; background: rgba(255, 255, 255, 0.35); }
+.avatar-cropper-grid-line.h1 { top: 33.33%; left: 0; right: 0; height: 1px; }
+.avatar-cropper-grid-line.h2 { top: 66.66%; left: 0; right: 0; height: 1px; }
+.avatar-cropper-grid-line.v1 { left: 33.33%; top: 0; bottom: 0; width: 1px; }
+.avatar-cropper-grid-line.v2 { left: 66.66%; top: 0; bottom: 0; width: 1px; }
+
+.avatar-cropper-circle-guide {
+    position: absolute;
+    inset: 4%;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    pointer-events: none;
+}
+
+/* 手柄：完全定位在 crop-box 外侧角落 */
+.avatar-cropper-handle { position: absolute; width: 24px; height: 24px; z-index: 2; }
+.avatar-cropper-handle::before,
+.avatar-cropper-handle::after {
+    content: '';
+    position: absolute;
+    background: #fff;
+    box-shadow: 0 0 5px rgba(0, 0, 0, 0.7);
+    border-radius: 1px;
+}
+.avatar-cropper-handle.tl { top: -26px; left: -26px; cursor: nwse-resize; }
+.avatar-cropper-handle.tr { top: -26px; right: -26px; cursor: nesw-resize; }
+.avatar-cropper-handle.bl { bottom: -26px; left: -26px; cursor: nesw-resize; }
+.avatar-cropper-handle.br { bottom: -26px; right: -26px; cursor: nwse-resize; }
+
+.avatar-cropper-handle.tl::before { bottom: 0; right: 0; width: 20px; height: 5px; }
+.avatar-cropper-handle.tl::after  { bottom: 0; right: 0; width: 5px; height: 20px; }
+.avatar-cropper-handle.tr::before { bottom: 0; left: 0; width: 20px; height: 5px; }
+.avatar-cropper-handle.tr::after  { bottom: 0; left: 0; width: 5px; height: 20px; }
+.avatar-cropper-handle.bl::before { top: 0; right: 0; width: 20px; height: 5px; }
+.avatar-cropper-handle.bl::after  { top: 0; right: 0; width: 5px; height: 20px; }
+.avatar-cropper-handle.br::before { top: 0; left: 0; width: 20px; height: 5px; }
+.avatar-cropper-handle.br::after  { top: 0; left: 0; width: 5px; height: 20px; }
+
+/* 右边的方向、缩放钮 */
+.avatar-cropper-controls {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    align-self: center;
+    flex-shrink: 0;
+    gap: 3px;
+}
+.avatar-cropper-controls-row { display: flex; align-items: center; gap: 3px; }
+:root #chat-avatar-preview-popup .avatar-cropper-ctrl-btn { padding: 0; }
+/* dark-mode.css 夜里把类名里带 -icon 的整片压暗，.nk-iconbtn 也被它扫到 */
+:root #chat-avatar-preview-popup .avatar-cropper-ctrl-btn:not(:hover) { filter: none; }
+:root #chat-avatar-preview-popup .avatar-cropper-ctrl-btn > .nk-icon { display: block; width: 18px; height: 18px; filter: none; }
+:root #chat-avatar-preview-popup .nk-popup__close > .nk-icon { filter: none; }
+.avatar-cropper-ctrl-divider { height: 8px; }
+
+.avatar-cropper-buttons { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.avatar-cropper-decision-buttons { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-inline-start: auto; }
+
+@media (max-width: 768px) {
+    :where(body:not(.neko-pet-mode)) #chat-avatar-preview-popup .chat-avatar-preview-card-body {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    :where(body:not(.neko-pet-mode)) .chat-avatar-preview-image-shell { width: 78px; height: 78px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #chat-avatar-preview-popup { transition-duration: 0.01ms; }
+}

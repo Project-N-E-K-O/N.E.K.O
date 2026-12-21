@@ -170,6 +170,13 @@
   function button(label, className, handler) {
     var node = el('button', className, label);
     node.type = 'button';
+    // 样子用通用按钮组件（类名在 static/css/neko-ui.css）：整个面板唯一的主按钮（登录、重试）是金色主按钮；
+    // 每一行都有的主要动作（邀请、同意）用主色浅底；其余是次要按钮。
+    if (node.classList.contains('neko-social-hub-button')) {
+      var variant = node.classList.contains('neko-social-hub-empty-action') ? 'nk-btn--primary'
+        : (node.classList.contains('primary') ? 'nk-btn--tonal' : 'nk-btn--secondary');
+      node.classList.add('nk-btn', 'nk-btn--sm', variant);
+    }
     node.addEventListener('click', handler);
     return node;
   }
@@ -186,18 +193,20 @@
     var value = window.t(key, params || {});
     return !value || value === key ? interpolate(fallback, params) : value;
   }
-  function svgIcon(className, paths) {
-    var ns = 'http://www.w3.org/2000/svg';
-    var svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('class', className);
+  // 图标统一走登记表（window.NekoIcons，static/avatar/avatar-ui-icons.js；首页和独立窗口都先加载它）。
+  // 没加载到时（只挂了这个脚本的测试页）出一个同样大小的空 <svg> 占位，排版不跳。
+  // entry：入口图标（标题前的星球、空状态的大图），晴窗是剪纸、星辉是细线
+  function hubIcon(name, className, entry) {
+    var icons = window.NekoIcons;
+    if (icons && typeof icons.create === 'function') {
+      return icons.create(name, { className: className, entry: !!entry });
+    }
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'nk-icon ' + className);
     svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('focusable', 'false');
     svg.setAttribute('aria-hidden', 'true');
-    paths.forEach(function (d) {
-      var path = document.createElementNS(ns, 'path');
-      path.setAttribute('d', d);
-      svg.appendChild(path);
-    });
+    svg.setAttribute('data-nk-icon', name);
     return svg;
   }
   function focusKey(node, key) {
@@ -766,15 +775,7 @@
     toggle.setAttribute('aria-haspopup', 'menu');
     toggle.setAttribute('aria-expanded', state.presenceMenuOpen ? 'true' : 'false');
     if (state.presenceMenuOpen) toggle.setAttribute('aria-controls', 'neko-social-hub-presence-menu');
-    var arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    arrow.setAttribute('class', 'neko-social-hub-presence-arrow');
-    arrow.setAttribute('viewBox', '0 0 16 16');
-    arrow.setAttribute('focusable', 'false');
-    arrow.setAttribute('aria-hidden', 'true');
-    var arrowPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    arrowPath.setAttribute('d', 'M3 6 L8 11 L13 6');
-    arrow.appendChild(arrowPath);
-    toggle.appendChild(arrow);
+    toggle.appendChild(hubIcon('chev-down', 'nk-icon--xs neko-social-hub-presence-arrow'));
     titleRow.appendChild(toggle);
     picker.appendChild(titleRow);
     picker.appendChild(el('span', 'neko-social-hub-presence-label',
@@ -1064,9 +1065,10 @@
     var dismissLabel = tr('visit.socialHub.dismissRecommendation', '不再推荐 {{name}}', {
       name: recommendation.displayName
     });
-    var dismiss = button('×', 'neko-social-hub-recommendation-dismiss', function () {
+    var dismiss = button('', 'neko-social-hub-recommendation-dismiss', function () {
       dismissRecommendation(recommendation);
     });
+    dismiss.appendChild(hubIcon('x', 'neko-social-hub-dismiss-icon'));
     dismiss.setAttribute('aria-label', dismissLabel);
     dismiss.title = dismissLabel;
     focusKey(dismiss, 'recommendation-dismiss-' + recommendation.id);
@@ -1261,17 +1263,17 @@
     friends.forEach(function (friend) { list.appendChild(friendRow(friend)); });
     target.appendChild(list);
   }
+  // 空状态的大图（入口图标）：还没登录 user、还没有互关好友 users、加载失败 cloud-alert
   var EMPTY_ICONS = {
-    login: ['M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4.5 20a7.5 7.5 0 0 1 15 0'],
-    friends: ['M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z', 'M2.5 20a6.5 6.5 0 0 1 13 0',
-      'M16 4.3a3.5 3.5 0 0 1 0 6.4', 'M18 14.2a6.5 6.5 0 0 1 3.5 5.8'],
-    offline: ['M7 18h10.5a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.6 9.1 4.5 4.5 0 0 0 7 18z', 'M12 9.5v4', 'M12 16.2v.1']
+    login: 'user',
+    friends: 'users',
+    offline: 'cloud-alert'
   };
   function renderEmpty(target) {
     var empty = el('section', 'neko-social-hub-empty');
     if (state.loading) {
       empty.classList.add('is-loading');
-      empty.appendChild(el('span', 'neko-social-hub-spinner'));
+      empty.appendChild(hubIcon('spinner', 'neko-social-hub-spinner'));
       empty.appendChild(el('span', 'neko-social-hub-empty-hint', tr('visit.socialHub.loadingFriends', '正在读取互关好友…')));
       target.appendChild(empty);
       return;
@@ -1311,7 +1313,9 @@
     }
     empty.classList.add('is-' + kind);
     var badge = el('span', 'neko-social-hub-empty-badge');
-    badge.appendChild(svgIcon('neko-social-hub-empty-icon', EMPTY_ICONS[kind]));
+    // 加载失败那颗要跟着红色（danger）走，收成一个颜色（nk-icon--mono），不出主色和粉色叠影
+    badge.appendChild(hubIcon(EMPTY_ICONS[kind],
+      'neko-social-hub-empty-icon' + (kind === 'offline' ? ' nk-icon--mono' : ''), true));
     empty.appendChild(badge);
     empty.appendChild(el('strong', 'neko-social-hub-empty-title', title));
     empty.appendChild(el('span', 'neko-social-hub-empty-hint', hint));
@@ -1320,10 +1324,99 @@
     }
     target.appendChild(empty);
   }
+  // 读取完的那一下（总纲 3.6「异步换内容」，用样式库现成的三件套）：转圈的卡先淡出（beginSwapLeave），
+  // 再换成新内容：面板高度从转圈时的高度补到新高度、新出现的内容按 .nk-swap-enter 进场（smoothSwap）。
+  // 只在「画着转圈 → 读完」这一次播；好友上下线、邀请、改在线状态这些重画不走这里，不重播。
+  // render() 一直是同步的：调用方画完马上要用新的节点（按方向键打开在线状态菜单后立刻聚焦第一项）。
+  // 所以转圈还在淡出时有人要画，就不等它淡完、马上换成新内容（照样进场）；进场播到一半有人要画，动画直接到位、按最新状态画；
+  // 又回到读取中（重试）也是动画直接到位。
+  // 减少动效、没加载样式库（预览页）、面板没在屏幕上时直接换，内容不会停在透明里。
+  var loadingSwap = null;
+  function swapMotionReady() {
+    var ui = window.NekoUI;
+    if (!ui || typeof ui.beginSwapLeave !== 'function' || typeof ui.smoothSwap !== 'function') return false;
+    return !(typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+  function loadingCardOnScreen() {
+    if (!panel || !panel.isConnected || (layer && layer.hidden)) return null;
+    var card = panel.querySelector('.neko-social-hub-empty.is-loading');
+    if (!card) return null;
+    var rect = card.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? card : null;
+  }
+  function motionMs(name, fallback) {
+    var raw = String(window.getComputedStyle(panel).getPropertyValue(name) || '').trim();
+    var value = Number.parseFloat(raw);
+    if (!Number.isFinite(value)) return fallback;
+    return /ms$/.test(raw) ? value : (/s$/.test(raw) ? value * 1000 : value);
+  }
+  function cancelLoadingSwap() {
+    var swap = loadingSwap;
+    loadingSwap = null;
+    if (!swap) return;
+    clearTimeout(swap.timer);
+    if (swap.leave) swap.leave.cancel();
+    if (swap.slide) swap.slide.cancel();
+    if (panel && typeof panel._nekoHeightDone === 'function') panel._nekoHeightDone();
+  }
+  function startLoadingSwap(card) {
+    var swap = { phase: 'leave', leave: window.NekoUI.beginSwapLeave(card), slide: null, timer: 0 };
+    loadingSwap = swap;
+    (swap.leave ? swap.leave.done : Promise.resolve()).then(function () {
+      if (loadingSwap === swap && swap.phase === 'leave') enterLoadingSwap(swap);
+    });
+  }
+  function enterLoadingSwap(swap) {
+    swap.phase = 'enter';
+    // 转圈时已经在面板上的区块（换账号、重开时的账号区、缓存的推荐）不算新内容，不重播
+    var before = new Set(Array.from(panel.children).map(function (node) { return node.classList[0]; }));
+    var reveal = [];
+    var shift = 0;
+    try {
+      window.NekoUI.smoothSwap(panel, function () {
+        var oldTop = Number.parseFloat(panel.style.top);
+        reveal = renderPanel({ entering: before });
+        // 面板变高时底边会越出屏幕，顶边要往上挪：按新高度先定好位置，再从原来的位置滑过去
+        if (!standalone && state.open) {
+          keepPanelInViewport();
+          var newTop = Number.parseFloat(panel.style.top);
+          if (Number.isFinite(oldTop) && Number.isFinite(newTop)) shift = oldTop - newTop;
+        }
+      }, { content: function () { return reveal; } });
+    } catch (error) {
+      if (loadingSwap === swap) loadingSwap = null;
+      throw error;
+    }
+    var base = motionMs('--nk-t-base', 360);
+    if (Math.abs(shift) >= 1 && typeof panel.animate === 'function') {
+      var ease = String(window.getComputedStyle(panel).getPropertyValue('--nk-ease') || '').trim() || 'ease';
+      try { swap.slide = panel.animate([{ translate: '0 ' + shift + 'px' }, { translate: '0 0' }], { duration: base, easing: ease }); } catch (_) {}
+    }
+    var extra = String(window.getComputedStyle(panel).getPropertyValue('--nk-rise-extra') || '').trim();
+    var longest = Math.max(base, extra && extra !== 'none' ? motionMs('--nk-t-slow', 560) : 0);
+    swap.timer = setTimeout(function () {
+      if (loadingSwap !== swap) return;
+      loadingSwap = null;
+      if (state.open && !standalone) keepPanelInViewport();
+    }, longest + 80);
+  }
   function render() {
     if (!panel) return;
+    var swap = loadingSwap;
+    if (swap) {
+      if (!state.loading && swap.phase === 'leave') { enterLoadingSwap(swap); return; }
+      cancelLoadingSwap();
+    }
+    var card = !state.loading && swapMotionReady() ? loadingCardOnScreen() : null;
+    if (card) startLoadingSwap(card);
+    else renderPanel(null);
+  }
+  // entering：读完那一下的新内容（见上面 startLoadingSwap），值是转圈时面板上已有区块的类名；返回要进场的节点
+  function renderPanel(entering) {
+    entering = entering && entering.entering;
     var oldScroller = panel.querySelector('.neko-social-hub-friend-scroller');
     var oldScrollTop = oldScroller ? oldScroller.scrollTop : 0;
+    var oldPanelTop = panel.scrollTop;   // 窗口矮时是整个面板在滚
     var active = document.activeElement;
     var activeKey = hubContains(active) ? active.getAttribute('data-neko-focus-key') : '';
     if (dismissedRecommendationFocusKey) {
@@ -1353,12 +1446,15 @@
     }
     panel.replaceChildren();
     var header = el('header', 'neko-social-hub-header');
-    header.appendChild(image('/static/icons/neko_community_on.png', '', 'neko-social-hub-logo'));
+    // 标题前的星球：和打开这个面板的圆钮同一颗登记表 planet（入口图标）
+    header.appendChild(hubIcon('planet', 'neko-social-hub-logo', true));
     header.appendChild(el('h2', 'neko-social-hub-title', tr('buttons.social', '喵宇宙')));
     // 完整社区里实际是看卡、铸造和私信；直接写出来，比“打开完整社区”更好懂。
-    var communityLink = button(tr('visit.socialHub.openCommunity', '卡牌 · 铸造 · 私信'), 'neko-social-hub-community-link', openCommunity);
+    // 字包一层 span，才能和小按钮一样裁到大写字高，图标和字在一条中线上
+    var communityLink = button('', 'neko-social-hub-community-link', openCommunity);
+    communityLink.appendChild(el('span', 'neko-social-hub-community-label', tr('visit.socialHub.openCommunity', '卡牌 · 铸造 · 私信')));
     communityLink.title = tr('visit.socialHub.openCommunityHint', '打开完整社区：看卡、铸造（抽卡）、私信');
-    communityLink.appendChild(svgIcon('neko-social-hub-community-arrow', ['M7 17 17 7', 'M8 7h9v9']));
+    communityLink.appendChild(hubIcon('external', 'nk-icon--xs neko-social-hub-community-arrow'));
     // 独立窗口没有宿主桥时打不开社区，不放这个点了没反应的入口。
     if (canOpenCommunity()) header.appendChild(focusKey(communityLink, 'open-community'));
     panel.appendChild(header);
@@ -1381,6 +1477,9 @@
     if (state.toast) panel.appendChild(el('div', 'neko-social-hub-toast' + (state.toastError ? ' is-error' : ''), state.toast));
     renderPresenceMenu();
     friendScroller.scrollTop = oldScrollTop;
+    panel.scrollTop = oldPanelTop;
+    // 内容每次整份重建；提示头自己会挪回最后，挂一次就够
+    if (!panel._nekoScrollHint && window.NekoUI && typeof window.NekoUI.attachScrollHint === 'function') window.NekoUI.attachScrollHint(panel);
     var restoredFocus = false;
     if (activeKey) {
       var focusNodes = Array.from(panel.querySelectorAll('[data-neko-focus-key]'));
@@ -1402,9 +1501,18 @@
       try { panel.focus({ preventScroll: true }); } catch (_) { panel.focus(); }
     }
     if (state.open) requestAnimationFrame(function () {
-      if (!standalone) keepPanelInViewport();
+      // 读完那一下面板正在长高、滑到新位置，位置已按新高度定好，这里量到的是半路的样子，不再挪
+      if (!standalone && !entering) keepPanelInViewport();
       positionPresenceMenu();
     });
+    if (!entering) return null;
+    // 面板长高的这段时间里好友列表比内容矮，不许闪出滚动条（样式库 .nk-scroll-settle）
+    friendScroller.classList.add('nk-scroll-settle');
+    var reveal = Array.from(friendScroller.children);
+    Array.from(panel.children).forEach(function (node) {
+      if (node !== header && node !== friendScroller && !entering.has(node.classList[0])) reveal.push(node);
+    });
+    return reveal;
   }
 
   function getPanelCropLayout() {
@@ -1529,8 +1637,15 @@
       var rect = getPanelPlacementRect(anchor, viewport);
       var rightCandidate = rect.right + gap;
       var leftCandidate = rect.left - width - gap;
-      if (rightCandidate + width <= rightEdge) left = rightCandidate;
-      else if (leftCandidate >= leftEdge) left = leftCandidate;
+      // 圆钮栏站在她的哪一侧，面板就朝外侧（背着她的那一侧）开，不压在她身上；那一侧放不下才换另一侧。
+      // 栏上没有标出站位时（旧界面、预览页）照旧先试右边。
+      var toolbar = anchor.closest ? anchor.closest('[id$="-floating-buttons"]') : null;
+      var preferLeft = !!(toolbar && toolbar.dataset && toolbar.dataset.nkSide === 'left');
+      var fitsRight = rightCandidate + width <= rightEdge;
+      var fitsLeft = leftCandidate >= leftEdge;
+      if (preferLeft && fitsLeft) left = leftCandidate;
+      else if (fitsRight) left = rightCandidate;
+      else if (fitsLeft) left = leftCandidate;
       else left = clamp(rightCandidate, leftEdge, rightEdge - width);
       panel.style.transformOrigin = left >= rect.right ? 'left top' : 'right top';
       // 顶部仍优先和按钮对齐；一旦底部会越过工作区（例如被 macOS Dock 遮住），
@@ -1550,6 +1665,18 @@
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', tr('visit.socialHub.windowTitle', '喵宇宙串门'));
     panel.addEventListener('animationend', positionPresenceMenu);
+    // 窗口矮时整个面板在滚：状态菜单挂在面板外面，跟着那颗按钮挪；按钮滚出面板就收起
+    panel.addEventListener('scroll', function () {
+      if (!presenceMenu) return;
+      // 看按钮本身，不看外面那一块：那一块还带着下面的状态文字，按钮滚没了它还露着
+      var toggle = panel.querySelector('.neko-social-hub-presence-toggle');
+      var view = panel.getBoundingClientRect(), anchor = toggle && toggle.getBoundingClientRect();
+      if (anchor && anchor.bottom > view.top && anchor.top < view.bottom) { positionPresenceMenu(); return; }
+      // 焦点在菜单里时交给面板，别掉出对话框；不还给按钮，免得把滚动拽回去
+      var focused = presenceMenu.contains(document.activeElement);
+      closePresenceMenu(false);
+      if (focused) panel.focus({ preventScroll: true });
+    }, { passive: true });
     if (standalone) (document.getElementById('neko-social-hub-root') || document.body).appendChild(panel);
     else {
       layer = el('div', 'neko-social-hub-layer');
@@ -1558,9 +1685,21 @@
       document.body.appendChild(layer);
     }
   }
+  // 面板开着时，打开它的那颗圆钮要亮起，别的圆钮不再出悬停标签（和设置、语音面板一致）
+  function markSocialButtons(active) {
+    if (standalone) return;
+    document.querySelectorAll('[id$="-btn-social"]').forEach(function (socialButton) {
+      socialButton.dataset.active = active ? 'true' : 'false';
+      var toolbar = socialButton.closest ? socialButton.closest('[id$="-floating-buttons"]') : null;
+      if (!toolbar) return;
+      if (active) toolbar.dataset.nkOpen = 'social';
+      else if (toolbar.dataset.nkOpen === 'social') delete toolbar.dataset.nkOpen;
+    });
+  }
   function revealOpenPanel(generation) {
     if (!state.open || generation !== openGeneration) return;
     if (layer) layer.hidden = false;
+    markSocialButtons(true);
     notifyOverlayVisibilityChanged();
     render();
     requestAnimationFrame(function () {
@@ -1611,7 +1750,16 @@
     if (!layer) return;
     openGeneration += 1;
     state.open = false;
+    // 收起要有过渡：面板照旧马上隐藏，原地留一个只给人看的替身淡出（通用组件，没加载时直接隐藏）
+    if (!layer.hidden && panel && window.NekoUI && typeof window.NekoUI.leaveGhost === 'function') {
+      window.NekoUI.leaveGhost(panel);
+    }
+    // 读完那一下还没播完就关：放弃过渡，隐藏以后按最新状态直接画好
+    var swapPending = !!loadingSwap;
+    cancelLoadingSwap();
     layer.hidden = true;
+    if (swapPending) renderPanel(null);
+    markSocialButtons(false);
     notifyOverlayVisibilityChanged();
     if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();
   }

@@ -6,6 +6,7 @@ import shutil
 import zipfile
 
 from .inspect import PackageInspector
+from .install_targets import check_target, CreatedTargets
 from .models import InstalledPlugin, InstallResult
 from .archive_utils import read_metadata, safe_archive_path
 
@@ -68,10 +69,15 @@ class PackageInstaller:
                 plugins_root_path,
                 on_conflict=on_conflict,
             )
-            # Inspection still validates and hashes the entire payload,
-            # including package profiles. Runtime configuration comes from
-            # plugin files and the independent state root, not these exports.
-            self.extract_plugins(archive, folder_mapping)
+            # Every target is checked before anything is created, so a conflict
+            # on a later plugin is found while nothing is on disk yet.
+            created = CreatedTargets()
+            try:
+                self.create_target_dirs(folder_mapping, plugins_root_path, created)
+                self.extract_plugins(archive, folder_mapping)
+            except BaseException:
+                created.undo()
+                raise
 
         return InstallResult(
             package_path=package_path,
@@ -119,9 +125,23 @@ class PackageInstaller:
         *,
         reserved_names: set[str] | None = None,
     ) -> Path:
-        if target_dir.exists() or (reserved_names is not None and target_dir.name in reserved_names):
+        if reserved_names is not None and target_dir.name in reserved_names:
             raise FileExistsError(f"plugin target already exists: {target_dir.name}")
-        return target_dir.resolve()
+        return check_target(target_dir, target_dir.parent, label="plugin target")
+
+    @staticmethod
+    def create_target_dirs(
+        folder_mapping: dict[str, Path],
+        plugins_root: Path,
+        created: CreatedTargets,
+    ) -> None:
+        """Create every planned target, refusing one that appeared since it was checked.
+
+        A target taken by another process part-way through makes this raise;
+        the directories created before it are undone by the caller.
+        """
+        for target_dir in folder_mapping.values():
+            created.create(target_dir, plugins_root, label="plugin target")
 
     def extract_plugins(self, archive: zipfile.ZipFile, folder_mapping: dict[str, Path]) -> None:
         for name in archive.namelist():

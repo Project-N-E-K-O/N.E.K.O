@@ -1,0 +1,84 @@
+name: Design language guard
+
+# The UI design language has one canonical spec,
+# docs/design/ui-overhaul/00-design-language.md. A PR that changes it
+# (content, deletion, rename) must carry the `design-language-approved`
+# label, which only the project owner applies after reading the change.
+# PRs that do not touch the file pass. Contributors and AI agents never
+# create or apply the label themselves (docs/contributing/ui-changes.md).
+#
+# This is a visibility gate, not a lock: it is not a required check, and
+# commits may come from a maintainer's own account. It exists so that an
+# edit to the spec shows up as a clearly named red check instead of riding
+# along inside a feature PR.
+#
+# Kept apart from pr-report-gate.yml on purpose: that gate also re-runs on
+# body edits (`edited`), which this check does not need, and a separate
+# concurrency group keeps a label change here from cancelling a report-gate
+# run (and the other way round).
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+# Read-only: the check reads the diff and the PR's labels, posts nothing.
+permissions:
+  contents: read
+  pull-requests: read
+
+# Only the newest run per PR matters. Runs may not enter the group in event
+# order, so the check reads the labels live from the API rather than from
+# its own event payload (same reasoning as pr-report-gate.yml).
+concurrency:
+  group: design-language-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  design-language-guard:
+    name: Design spec change needs owner approval label
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # The check diffs HEAD against origin/<base> and reads the spec at
+          # the merge-base to name the touched sections.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Require the approval label when the design spec changes
+        env:
+          # PR data goes through env, not inlined into run: (zizmor
+          # template-injection indirection, as in pr-report-gate.yml).
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          PR_LABELS="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '[.labels[].name] | join(",")')"
+          export PR_LABELS
+          guard_script="scripts/check_design_language_guard.py"
+          # Run the base branch's copy of the script so a PR cannot loosen
+          # the check it is judged by. It lives inside scripts/ so REPO_ROOT
+          # stays the checkout root. The PR that first adds the script has
+          # no base copy yet and runs its own.
+          # Existence is decided from the tree alone (trees are in the
+          # blob:none checkout; blobs are fetched on demand). When the base
+          # has the script, failing to read it fails the step instead of
+          # falling back to the PR's copy.
+          tmp_guard_script="scripts/.base_check_design_language_guard.$$.py"
+          trap 'rm -f "$tmp_guard_script"' EXIT
+          base_entry="$(git ls-tree --name-only "origin/${BASE_REF}" -- scripts/check_design_language_guard.py)"
+          if [ -n "$base_entry" ]; then
+            git show "origin/${BASE_REF}:scripts/check_design_language_guard.py" > "$tmp_guard_script"
+            guard_script="$tmp_guard_script"
+          fi
+          python -I "$guard_script" --base "origin/${BASE_REF}"

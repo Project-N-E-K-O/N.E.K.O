@@ -69,7 +69,7 @@ def _offline(monkeypatch, answer):
             return SimpleNamespace(content=json.dumps(contract_audit_payload(answer(len(requests), data), messages), ensure_ascii=False))
 
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen"}
 
     async def client(*args, **kwargs):
         return Client()

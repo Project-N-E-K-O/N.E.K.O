@@ -287,23 +287,41 @@ def get_plugin_rpc_quotas() -> PluginRpcQuotas:
 RUN_TOKEN_SECRET = os.getenv("NEKO_RUN_TOKEN_SECRET", "dev-insecure-run-token-secret")
 RUN_TOKEN_TTL_SECONDS = _get_int_env("NEKO_RUN_TOKEN_TTL_SECONDS", 3600)
 # Maximum run execution seconds; automatically mark timeout after expiry.
-# Env: NEKO_RUN_EXECUTION_TIMEOUT, default=30.0 (five minutes).
+# Env: NEKO_RUN_EXECUTION_TIMEOUT, default=300.0 (five minutes).
 RUN_EXECUTION_TIMEOUT = _get_float_env("NEKO_RUN_EXECUTION_TIMEOUT", 300.0)
 # Maximum terminal runs retained by InMemoryRunStore; evict oldest above the cap.
 # Env: NEKO_RUN_STORE_MAX_COMPLETED, default=500
 RUN_STORE_MAX_COMPLETED = _get_int_env("NEKO_RUN_STORE_MAX_COMPLETED", 500)
 
-BLOB_STORE_DIR = os.getenv("NEKO_BLOB_STORE_DIR", str((Path(__file__).parent / "store" / "blobs").resolve()))
+def get_blob_store_dir() -> Path:
+    """Return the runtime directory used for temporary run upload blobs.
+
+    - Env: ``NEKO_BLOB_STORE_DIR`` (honored when non-empty).
+    - Default: ``<runtime data root>/plugin-runtime/blobs`` so blobs live under
+      a regenerable runtime directory instead of the source repository tree.
+    """
+    custom_path = os.getenv("NEKO_BLOB_STORE_DIR", "").strip()
+    if custom_path:
+        return Path(custom_path).expanduser().resolve()
+    from plugin.sdk.shared.core.base_runtime import resolve_runtime_data_root
+
+    return (resolve_runtime_data_root() / "plugin-runtime" / "blobs").resolve()
+
+
+BLOB_STORE_DIR = str(get_blob_store_dir())
 BLOB_UPLOAD_MAX_BYTES = _get_int_env("NEKO_BLOB_UPLOAD_MAX_BYTES", 200 * 1024 * 1024)
 BLOB_UPLOAD_SESSION_TTL_SECONDS = _get_float_env("NEKO_BLOB_UPLOAD_SESSION_TTL_SECONDS", 3600.0)
 
 
 # ========== Timeouts and polling, seconds ==========
 
-# Maximum plugin-entry execution duration.
-# Env: NEKO_PLUGIN_EXECUTION_TIMEOUT, default=30.0
-# SDK protection for long-running entries, e.g. HTTP-triggered entry points.
-PLUGIN_EXECUTION_TIMEOUT = _get_float_env("NEKO_PLUGIN_EXECUTION_TIMEOUT", 30.0)
+# Limit of an entry that declares no ``timeout``, when the user calls it: the plugin
+# manager, a page, a panel or a chat card.
+# Env: NEKO_PLUGIN_EXECUTION_TIMEOUT, default=300.0
+# The same five minutes as RUN_EXECUTION_TIMEOUT, which ends such an entry when the Agent
+# calls it: who calls must not decide how long an entry may run. Only the caller waits;
+# each call is a task of its own in the plugin process.
+PLUGIN_EXECUTION_TIMEOUT = _get_float_env("NEKO_PLUGIN_EXECUTION_TIMEOUT", 300.0)
 
 # Host-to-plugin trigger response timeout.
 # Env: NEKO_PLUGIN_TRIGGER_TIMEOUT, default=10.0
@@ -1007,6 +1025,8 @@ __all__ = [
     # Run configuration.
     "RUN_EXECUTION_TIMEOUT",
     "RUN_STORE_MAX_COMPLETED",
+    "get_blob_store_dir",
+    "BLOB_STORE_DIR",
 
     # Validation functions.
     "validate_config",

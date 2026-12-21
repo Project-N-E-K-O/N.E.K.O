@@ -6,24 +6,9 @@ Current code が明示的に読む変数だけがサポート対象です。`NEK
 | --- | ---: | --- |
 | `NEKO_MAIN_SERVER_PORT` | 48911 | Main Web/API |
 | `NEKO_MEMORY_SERVER_PORT` | 48912 | Memory |
-| `NEKO_MONITOR_SERVER_PORT` | 48913 | Monitor |
 | `NEKO_COMMENTER_SERVER_PORT` | 48914 | Commenter |
 | `NEKO_TOOL_SERVER_PORT` | 48915 | Agent/Tool |
 | `NEKO_USER_PLUGIN_SERVER_PORT` | 48916 | User-plugin host |
-
-## Optional Monitor service
-
-| Preferred variable | Default | Description |
-| --- | --- | --- |
-| `NEKO_MONITOR_HOST` | `0.0.0.0` | Monitor の bind address（互換用に `MONITOR_HOST` も使用可能）。IPv6 は角括弧の有無どちらでも可。`::` は IPv6 のみを listen します |
-| `NEKO_MONITOR_TOKEN` | empty | 静的モデル asset を除く全 Monitor HTTP/WebSocket route 用の optional フルアクセス token。Main server が書き込む `/sync*` も含みます（`MONITOR_TOKEN` も使用可能） |
-| `NEKO_MONITOR_VIEWER_TOKEN` | empty | Viewer ページ、API、`/ws`、`/subtitle_ws` 用の optional 読み取り専用 token。`/sync*` には使えません。`NEKO_MONITOR_TOKEN` 設定時のみ有効（`MONITOR_VIEWER_TOKEN` も使用可能） |
-
-Token が空の場合は旧クライアント互換のため認証なしです。既定の open listener は信頼できる LAN だけで使い、local-only では host を `127.0.0.1` に設定してください。Token をログや source control に含めないでください。Main server は `NEKO_MONITOR_HOST` にそのまま接続し（wildcard は同じ family の loopback に変換: `0.0.0.0` → `127.0.0.1`、`::` → `[::1]`）、token を自動で送ります。
-
-Token を有効にした場合、native client は `Authorization: Bearer <token>`（または `X-Monitor-Token`）を送ります。Browser では viewer を一度 `http://<host>:<port>/<name>?token=<token>` で開きます。Monitor は address bar から token を除く redirect を返し、HttpOnly の `neko_monitor_session_<port>` cookie を設定します。Viewer リンクの共有には `NEKO_MONITOR_VIEWER_TOKEN` を使ってください。`NEKO_MONITOR_TOKEN` を含むリンクは `/sync*` への書き込み権限も与えるため、受け取った人は全 viewer に字幕やチャットを注入できます。
-
-Cookie には token ではなく 30 日有効の署名付き session が入り、viewer route のみ許可します（`/sync*` は不可）。この cookie を使う WebSocket handshake は同じ host と port からのみ受け付け、どちらかの token を変更すると無効になります。Browser は同じ host の全 port に cookie を送るため、他のローカルサービス（main server、plugin host）も受け取り、期限まで Monitor の viewer データ読み取りに再利用できます。全 session を取り消すには token を変更してください。TLS を終端する reverse proxy の背後では元の `Host` header を保持し（nginx: `proxy_set_header Host $http_host;`。保持しないとリアルタイム WebSocket が拒否されます）、proxy を uvicorn の `FORWARDED_ALLOW_IPS`（既定 `127.0.0.1`）に含めると cookie に `Secure` が付きます。
 
 Runtime では `NEKO_INSTANCE_ID`、`NEKO_AUTOSTART_CSRF_TOKEN`、`NEKO_AUTOSTART_ALLOWED_ORIGINS`、`NEKO_BEHIND_PROXY`、`NEKO_LOG_LEVEL`、`NEKO_MERGED` を使います。Storage root は `NEKO_STORAGE_SELECTED_ROOT` と `NEKO_STORAGE_ANCHOR_ROOT` です。
 
@@ -61,7 +46,45 @@ launcher は foreground プロセスです。daemon 化して親から離脱す�
 | `OPENBLAS_NUM_THREADS` | `1`（スレッド数が設定されていない場合に適用） | numpy に同梱される OpenBLAS ライブラリのスレッド数。OpenBLAS は numpy の読み込み時にスレッドごとに 32 MiB のバッファを確保するため、CPU 数に基づく既定値では numpy を読み込む各プロセスが数百 MiB を使わないままコミットします。シェル、`.env`、コンテナでこの変数、`OPENBLAS_DEFAULT_NUM_THREADS`、`GOTO_NUM_THREADS`、`OMP_NUM_THREADS` のいずれかに設定した正の整数はそのまま使われます。空、`0`、負の数、数値でない値は OpenBLAS が無視するため、未設定として扱います。プラグインのプロセスと、プラグインが起動するプログラム（アプリランチャー、stdio MCP サーバー）に引き継がれます。タスクエージェントが代わりに実行するコマンド（組み込みランタイムと dsh のどちらでも）には引き継がれません。注入された既定値はその環境から取り除かれ、ユーザー自身が設定したスレッド数はそのまま渡されます。 |
 | `NEKO_INJECTED_OPENBLAS_THREADS` | N.E.K.O が設定 | 内部用。注入した `OPENBLAS_NUM_THREADS` と一緒に書き込まれ、注入された既定値とユーザーが設定した値を区別します。手動で設定しないでください。 |
 
-## プラグインの自動起動の並列数
+## プラグインの実行環境 {#plugin-runtime}
+
+プラグインサーバーが起動するときに読みます。N.E.K.O を起動する前に設定してください。
+真偽値は、表に別の説明がないかぎり、`true`、`1`、`yes`、`on` ならオン、それ以外はオフです。
+読み取れない数値は既定値になります。制限がプラグインにとって何を意味するかは、
+[プラグインの動き方](/ja/plugins/runtime-model)で説明しています。
+
+プラグイン開発用：
+
+| 変数 | デフォルト | 説明 |
+| --- | --- | --- |
+| `NEKO_PLUGIN_HOT_RELOAD` | オフ | 動いているプラグインの `*.py` ファイルか `plugin.toml` が変わると、そのプラグインをリロードします。 |
+| `NEKO_PLUGIN_HOT_RELOAD_DEBOUNCE` | `1.5` | 最後の変更からリロードまで待つ秒数。 |
+| `NEKO_PLUGIN_HOT_RELOAD_INTERVAL` | `1.0` | ファイルを確認する間隔の秒数。 |
+| `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS` | 空 | CSRF トークンの読み取りと書き込みリクエストで、オリジンの確認を通すオリジン。フロントエンドの開発サーバーやリバースプロキシなどを、カンマ区切りで指定します。信頼できるページだけにしてください。CORS は変わりません。CORS が許可するのは、このパソコン上のページとマーケットだけです。ほかのパソコンのページからは、そのページと同じオリジンのプロキシを通してプラグインサーバーにアクセスします。 |
+| `PLUGIN_CONFIG_ROOT` | データルートの `.neko-plugin-installations/plugins` | インストールしたプラグインのコードを置くフォルダー。プラグインの設定とデータはデータルートに残ります。 |
+
+時間の制限（秒）：
+
+| 変数 | デフォルト | 説明 |
+| --- | --- | --- |
+| `NEKO_PLUGIN_STARTUP_TIMEOUT` | `10` | プラグインひとつの起動。プラグインに `[plugin_runtime].timeout` があれば、そちらが使われます。 |
+| `NEKO_PLUGIN_EXECUTION_TIMEOUT` | `300` | `timeout` のないエントリーを、プラグイン管理画面、ページ、パネル、チャットカードから呼んだとき。 |
+| `NEKO_RUN_EXECUTION_TIMEOUT` | `300` | `timeout` のないエントリーを、Agent が呼んだとき。 |
+| `NEKO_PLUGIN_SHUTDOWN_TIMEOUT` | `1.5` | プラグインひとつの停止。過ぎると強制終了します。 |
+
+エントリー自身に `timeout` があれば、エントリーの二つの制限の代わりにそれが使われます。
+
+プロセス、チェック、起動：
+
+| 変数 | デフォルト | 説明 |
+| --- | --- | --- |
+| `NEKO_PLUGIN_SHARED_HOST_ENABLED` | 未設定 | 条件に合うプラグインを、ひとつのプロセスに同居させます。設定すると（`1/true/yes/on` または `0/false/no/off`）、保存されているスイッチ（既定はオン）の代わりに使われます。オフにすると、どのプラグインも専用プロセスになります。 |
+| `NEKO_PLUGIN_STANDBY_POOL_ENABLED` | オン | オンデマンドで起動するプラグインが専用プロセスを必要とする間、準備済みのプロセスをひとつ用意しておきます。オフになるのは `0`、`false`、`no`、`off` だけです。 |
+| `NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED` | オフ | プラグインの権限を理由に使用を拒否しなくなります。使用の記録は続きます。 |
+| `NEKO_PLUGIN_PAGE_MUTATION_REQUIRE_TOKEN` | オフ | `1`、`true`、`yes` のどれかにすると（`on` は不可）、プラグインのページからの書き込みリクエストに CSRF トークンが必須になります。トークンを送らないプラグインのページは動かなくなります。外部に公開するサーバー向けです。 |
+| `NEKO_PLUGIN_SYNC_AUTO_START_ON_TOGGLE` | オフ | 手動で起動・停止すると、次回プラグインが起動するかどうかも変わります。 |
+
+### プラグインの自動起動の並列数 {#plugin-autostart-concurrency}
 
 | 変数 | デフォルト | 説明 |
 | --- | --- | --- |

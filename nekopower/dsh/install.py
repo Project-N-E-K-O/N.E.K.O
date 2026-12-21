@@ -27,7 +27,8 @@ it lives below one directory in the data root::
     ├─ download/              a download under way
     ├─ bin/                   ``neko-dsh-plugin``, the command a task agent
     │                         adds plugins with (``plugin_command``)
-    ├─ pnpm/                  the pnpm that command fetched, and its store
+    ├─ pnpm/                  the pnpm that adds plugins (``pnpm.py``), and its store
+    ├─ plugins.json           the plugins the user confirmed (``plugins.py``)
     └─ settings.json          which runtime task agents use (``PREFERENCES``)
 
 One exact version is used (``DSH_VERSION``): dsh is a developer preview whose
@@ -46,7 +47,6 @@ Nothing here runs at import or at startup, and nothing is downloaded unless
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -61,7 +61,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nekopower.dsh.profile import PROFILE, SESSION_FILE, DshLaunch, DshUnavailable
+from nekopower.dsh.download import CHUNK_BYTES, Progress, fetch_checked
+from nekopower.dsh.download import remove_path as _remove
+from nekopower.dsh.plugins import DshPlugins
+from nekopower.dsh.profile import REGISTRY_FILE, SESSION_FILE, DshLaunch, DshUnavailable
 from utils.asyncio_executor import to_thread_through_cancellation
 
 logger = logging.getLogger(__name__)
@@ -73,16 +76,10 @@ INSTALLED_FILE = "installed.json"
 # Where the program lies inside the release file.
 _ARCHIVE_PREFIX = "deepseek_harness_runtime/runtime/"
 _EXECUTABLE_STEM = "deepseek-harness-sdk-runtime"
-# The bundles dsh's profile is made of; everything else in it the user added.
-_OWN_BUNDLES = frozenset({"@deepseek-ai/dsh-base", "@deepseek-ai/dsh-acp-app"})
 # What dsh names a session: letters, digits and hyphens (a UUID).
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{7,63}")
 _PLATFORMS = {"win32": "win", "darwin": "macos", "linux": "linux"}
 _MACHINES = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}
-_CHUNK_BYTES = 1 << 20
-
-# Called with the bytes fetched so far and the size of the file.
-Progress = Callable[[int, int], None]
 
 
 def _numbers(version: str) -> tuple[int, ...]:
@@ -140,6 +137,8 @@ class DshInstallation:
         # Progress of the download under way: (bytes so far, bytes in all).
         self._progress: tuple[int, int] | None = None
         self._last_error: str | None = None
+        # Adds, removes and switches its plugins.
+        self.plugin_manager = DshPlugins(self, transport=transport)
 
     # -- paths (resolving the root may read configuration: blocking) -------
 
@@ -175,6 +174,20 @@ class DshInstallation:
         """Blocking: return whether the version in use is installed."""
         return self._executable() is not None
 
+    def program(self) -> tuple[str, ...] | None:
+        """Blocking: return what dsh is run by, in front of its arguments, or None when it is not installed."""
+        executable = self._executable()
+        return (str(executable),) if executable is not None else None
+
+    def platform(self) -> str | None:
+        """Blocking: return dsh's name for this platform (``platform_tag``)."""
+        return platform_tag()
+
+    @property
+    def changing(self) -> bool:
+        """Whether dsh is being installed or removed right now: nothing is done to its plugins meanwhile."""
+        return self._lock.locked()
+
     def launch(self) -> DshLaunch:
         """Blocking: return what a dsh process is started with; raises ``DshUnavailable``."""
         executable = self._executable()
@@ -182,21 +195,15 @@ class DshInstallation:
             raise DshUnavailable("dsh is not installed")
         home = self.home()
         home.mkdir(parents=True, exist_ok=True)
-        launch = DshLaunch(executable=executable, home=home)
-        tag = platform_tag()
-        from nekopower.dsh.plugin_command import bin_dir, written_for, write_command
+        from nekopower.dsh.plugin_command import write_command
 
         try:
-            directory = write_command(self.root(), executable=executable, leading=(), home=home, tag=str(tag))
+            path: tuple[Path, ...] = (write_command(self.root()),)
         except Exception:  # noqa: BLE001 - whatever it is, dsh still starts without the command
-            # dsh works without it; only adding a plugin from a session does
-            # not. The one written at an earlier start serves, when it runs
-            # this dsh (not the one of a version since replaced).
+            # dsh works without it; only adding a plugin from a session does not.
             logger.warning("could not write the command that adds dsh plugins", exc_info=True)
-            directory = bin_dir(self.root())
-            if not written_for(directory, executable):
-                return launch
-        return DshLaunch(executable=executable, home=home, path=(directory,))
+            path = ()
+        return DshLaunch(executable=executable, home=home, path=path, registry=self.root() / REGISTRY_FILE)
 
     def preference(self) -> str:
         """Blocking: return which runtime the user wants task agents to use."""
@@ -253,30 +260,8 @@ class DshInstallation:
         }
 
     def plugins(self) -> list[dict[str, Any]]:
-        """Blocking: return the plugins the user added to dsh, and whether each is switched on.
-
-        Read from the files of dsh's profile; no dsh process is needed. A
-        plugin runs inside the dsh process with everything that process may
-        do, and without a sandbox: whoever shows this list, or adds to it,
-        has to say so.
-        """
-        try:
-            package = json.loads((self.home() / "profiles" / PROFILE / "package.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        if not isinstance(package, dict):
-            return []
-        dependencies = package.get("dependencies")
-        dependencies = dependencies if isinstance(dependencies, dict) else {}
-        profile = (package.get("dsh") or {}).get("profile") if isinstance(package.get("dsh"), dict) else None
-        bundles = profile.get("bundles") if isinstance(profile, dict) else None
-        enabled = [str(name) for name in bundles] if isinstance(bundles, list) else []
-        names = [*dependencies, *(name for name in enabled if name not in dependencies)]
-        return [
-            {"name": name, "version": str(dependencies.get(name) or ""), "enabled": name in enabled}
-            for name in names
-            if name not in _OWN_BUNDLES
-        ]
+        """Blocking: return the plugins the user added to dsh (``DshPlugins.listing``)."""
+        return self.plugin_manager.listing()
 
     def forget_session(self, session_dir: Path) -> bool:
         """Blocking: remove what dsh kept of the session a session directory belongs to.
@@ -376,56 +361,22 @@ class DshInstallation:
 
     async def _download(self, wheel: dict[str, str | int], target: Path, on_progress: Progress | None) -> None:
         """Fetch the release file to ``target`` from the first host that delivers it intact."""
-        import httpx
+        from config.nekopower_settings import DSH_DOWNLOAD_HOSTS
 
-        from config.nekopower_settings import DSH_DOWNLOAD_CONNECT_SECONDS, DSH_DOWNLOAD_HOSTS, DSH_DOWNLOAD_READ_SECONDS
+        def progress(fetched: int, size: int) -> None:
+            self._progress = (fetched, size)
+            if on_progress is not None:
+                on_progress(fetched, size)
 
-        await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
-        size = int(wheel["size"])
-        timeout = httpx.Timeout(
-            connect=DSH_DOWNLOAD_CONNECT_SECONDS,
-            read=DSH_DOWNLOAD_READ_SECONDS,
-            write=DSH_DOWNLOAD_CONNECT_SECONDS,
-            pool=DSH_DOWNLOAD_CONNECT_SECONDS,
+        await fetch_checked(
+            [(host, f"{host.rstrip('/')}/{wheel['path']}/{wheel['file']}") for host in DSH_DOWNLOAD_HOSTS],
+            target,
+            size=int(wheel["size"]),
+            sha256=str(wheel["sha256"]),
+            what="dsh",
+            transport=self._transport,
+            on_progress=progress,
         )
-        options: dict[str, Any] = {"timeout": timeout, "follow_redirects": True}
-        if self._transport is not None:
-            options["transport"] = self._transport
-        failures: list[str] = []
-        async with httpx.AsyncClient(**options) as client:
-            for host in DSH_DOWNLOAD_HOSTS:
-                url = f"{host.rstrip('/')}/{wheel['path']}/{wheel['file']}"
-                digest = hashlib.sha256()
-                fetched = 0
-                try:
-                    async with client.stream("GET", url) as answer:
-                        if answer.status_code != 200:
-                            failures.append(f"{host}: HTTP {answer.status_code}")
-                            continue
-                        handle = await to_thread_through_cancellation(open, target, "wb")
-                        try:
-                            async for chunk in answer.aiter_bytes(_CHUNK_BYTES):
-                                fetched += len(chunk)
-                                if fetched > size:
-                                    break
-                                digest.update(chunk)
-                                await to_thread_through_cancellation(handle.write, chunk)
-                                self._progress = (fetched, size)
-                                if on_progress is not None:
-                                    on_progress(fetched, size)
-                        finally:
-                            await to_thread_through_cancellation(handle.close)
-                except httpx.HTTPError as exc:
-                    failures.append(f"{host}: {type(exc).__name__}")
-                    continue
-                if fetched != size or digest.hexdigest() != wheel["sha256"]:
-                    # Not the file that was verified: never unpacked, never run.
-                    failures.append(f"{host}: the file is not the one expected")
-                    await asyncio.to_thread(_remove, target)
-                    continue
-                return
-        await asyncio.to_thread(_remove, target)
-        raise DshUnavailable("dsh could not be downloaded (" + "; ".join(failures) + ")")
 
     def _unpack(self, archive: Path, tag: str, sha256: str, version: str) -> None:
         """Blocking: unpack the program from a checked release file into its directory."""
@@ -444,7 +395,7 @@ class DshInstallation:
                     raise DshUnavailable("the release file names a path outside its own directory")
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with bundle.open(member) as source, open(target, "wb") as sink:
-                    shutil.copyfileobj(source, sink, _CHUNK_BYTES)
+                    shutil.copyfileobj(source, sink, CHUNK_BYTES)
         executable = staging / executable_name(tag)
         if not executable.is_file():
             raise DshUnavailable("the release file does not hold the program for this platform")
@@ -467,13 +418,21 @@ class DshInstallation:
 
         dsh's home stays unless ``purge`` is set: the logs of its sessions
         (a commission taken up again after a new install resumes from them)
-        and the plugins the user added. Whoever calls this makes sure no dsh
-        process is running; a file still in use raises ``DshUnavailable``.
+        and the plugins the user added, with what they confirmed of them.
+        Whoever calls this makes sure no dsh process is running; a file still
+        in use raises ``DshUnavailable``, and so does a plugin being added.
         """
         async with self._lock:
+            if self.plugin_manager.busy:
+                raise DshUnavailable("dsh is in use: its plugins are being changed")
+            await self.plugin_manager.stop_looking()
             root = await asyncio.to_thread(self.root)
             names = ["runtime", "cache", "resources", "download", "bin", "pnpm"] + (["home"] if purge else [])
             try:
+                if purge:
+                    # Before the plugins themselves: one that is left because
+                    # its file is in use counts as one nobody confirmed.
+                    await to_thread_through_cancellation(self.plugin_manager.forget_all)
                 for name in names:
                     # Waited for also when this is cancelled: the lock (and the
                     # host's, around it) is not let go of while files are being
@@ -482,19 +441,3 @@ class DshInstallation:
             except OSError as exc:
                 raise DshUnavailable(f"dsh could not be removed: {exc}") from exc
             return await asyncio.to_thread(self.status)
-
-
-def _remove(path: Path, *, strict: bool = False) -> None:
-    """Blocking: delete a file or a directory tree; missing is fine."""
-    try:
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
-        else:
-            path.unlink()
-    except FileNotFoundError:
-        # Gone already: that is what was asked for.
-        pass
-    except OSError:
-        if strict:
-            raise
-        logger.warning("could not remove %s", path.name, exc_info=True)

@@ -40,13 +40,17 @@ def _ordinary_story():
     return story
 
 
-def _frame(message, *, completed=False, blocked=True):
+def _frame(message, *, completed=False, blocked=True, departure_state="none", departure_quote=""):
     engine = NumericV2Engine.from_mapping(_pending_departure_story() if blocked else _ordinary_story())
     session = engine.create_session(session_id="statement_authority", catgirl_binding=_binding(),
                                     opening_performance=_opening())
     facts = ({"op": "set", "key": "scene:start:done", "value": True,
               "visibility": "public"},) if completed else ()
-    outcome = engine.resolve_turn(session, TurnRequestV2("reply", 0, message), (), fact_operations=facts)
+    outcome = engine.resolve_turn(
+        session, TurnRequestV2("reply", 0, message), (),
+        fact_operations=facts, departure_state=departure_state,
+        departure_quote=departure_quote or (message if departure_state != "none" else ""),
+    )
     return engine, session, outcome
 
 
@@ -191,7 +195,7 @@ def test_source_scene_keeps_hard_prohibitions_without_forcing_a_refusal_performa
 @pytest.mark.parametrize("quote", ["", "我离开了。"])
 def test_unrouted_actor_drops_departure_confirmation_only_from_its_detached_request(blocked, quote):
     message = "我离开了。周六见。"
-    engine, session, outcome = _frame(message, blocked=blocked)
+    engine, session, outcome = _frame(message, blocked=blocked, departure_state="left_scene")
     projection = outcome.ledger_event["player_action_projection"]
     ledger_before = deepcopy(outcome.ledger_event)
     normalized_before = normalize_player_action_projection(projection)
@@ -202,10 +206,7 @@ def test_unrouted_actor_drops_departure_confirmation_only_from_its_detached_requ
     assert projected["confirmed_actions"] == []
     assert "player_left_current_scene" not in projected
     assert projected["has_confirmed_player_action"] is False
-    assert projected["future_references"] == [{
-        "kind": "future_return_or_follow_up", "status": "future", "source": "player_input",
-        "evidence_ref": "player_input",
-    }]
+    assert projected["future_references"] == []
     assert prompt_payload(messages[1].content)["player_input"] == message
     assert outcome.ledger_event == ledger_before
     assert normalize_player_action_projection(projection) == normalized_before
@@ -217,9 +218,15 @@ def test_unrouted_actor_drops_departure_confirmation_only_from_its_detached_requ
 @pytest.mark.parametrize("completed", [False, True])
 def test_stage_projection_filter_keeps_local_actions_and_authorized_transition_results(completed):
     message = "我签了字。我离开了。周六见。"
-    engine, session, outcome = _frame(message, completed=completed)
-    projection = project_player_action_result(message, transition_intent="initiate", route_changed=completed)
-    local = project_player_action_result("我签了字。")["confirmed_actions"][0]
+    engine, session, outcome = _frame(message, completed=completed, departure_state="left_scene")
+    projection = project_player_action_result(
+        message, transition_intent="initiate", route_changed=completed,
+        departure_state="left_scene", departure_quote=message,
+    )
+    local = {
+        "kind": "player_action", "status": "performed", "action_term": "签",
+        "source": "player_input", "evidence_quote": "我签了字。",
+    }
     projection["confirmed_actions"].append(local)
     before, ledger_before = deepcopy(projection), deepcopy(outcome.ledger_event)
     messages = actor._turn_messages(engine, session, outcome, message, "认真。", "猫娘", "你",
@@ -596,7 +603,7 @@ async def test_evaluator_audits_every_plain_body_block_without_a_runtime_blocker
             return SimpleNamespace(content=json.dumps(contract_audit_payload(result, messages), ensure_ascii=False))
 
     async def model_config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen"}
 
     async def create_client(*args, **kwargs):
         return ContractClient()

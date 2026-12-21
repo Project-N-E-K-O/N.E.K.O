@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -172,10 +173,11 @@ function fixture({ fakeTimers = false } = {}) {
         set src(value) { this.url = value; images.push(this); }
     }
     const window = { location: { pathname: '/' }, lanlan_config: {model_type: 'pngtuber'}, dispatchEvent: () => {} };
-    vm.runInNewContext(source, { window, document: { getElementById: () => null, createElement: () => ({ getContext: () => context }), body: { classList: { contains: () => false } } },
+    const sandbox = vm.createContext({ window, document: { getElementById: () => null, createElement: () => ({ getContext: () => context }), body: { classList: { contains: () => false } } },
         console, Image, fetch: (...args) => fetchImplementation(...args), Date: class extends Date { static now() { return 1_000_000 + clock; } }, CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } }, performance: { now: () => clock },
         requestAnimationFrame: fn => { callbacks.set(++next, fn); return next; },
         cancelAnimationFrame: id => callbacks.delete(id), setTimeout: timerSet, clearTimeout: timerClear });
+    vm.runInContext(source, sandbox);
     const manager = new window.PNGTuberManager();
     manager.layeredImages = new Map([[0, { name: 'body' }], [1, { name: 'mouth' }]]);
     const metadata = { tracked_animation: { duration_ms: 2000, mouth_crop: [0, 0, 30, 20],
@@ -188,7 +190,9 @@ function fixture({ fakeTimers = false } = {}) {
     manager.stopTalkingHopAnimation = () => {};
     manager.syncLayeredSpeechSlot = () => {};
     manager.setState = () => {};
-    return { setFetch: fn => { fetchImplementation = fn; }, window, manager, metadata, context, callbacks, images, wallNow: () => 1_000_000 + clock, timers, advance };
+    return { setFetch: fn => { fetchImplementation = fn; }, window, manager, metadata, context, callbacks, images, wallNow: () => 1_000_000 + clock, timers, advance,
+        runScript: (src, filename) => vm.runInContext(src, sandbox, { filename })
+    };
 }
 
 test('rejects a discontinuous frame clock before starting playback', () => {
@@ -213,6 +217,55 @@ test('real analyser amplitude drives continuous opening and silence closes it', 
     manager.stopLipSync();
     assert.equal(manager.lipSyncFrame, null);
     assert.equal(manager.lipSyncMouthOpen, 0);
+});
+
+test('PNGTuber model reload and load cancellation retire only simulated speech', async () => {
+    const { window, manager, runScript, advance } = fixture({ fakeTimers: true });
+    const pacedFrames = new Set();
+    Object.assign(window, {
+        pngtuberManager: manager,
+        appState: { incomingAudioEpoch: 0 },
+        appAudioPlayback: { getActiveAvatarModelType: () => 'pngtuber' },
+        appVolume: { voice: { isSilent: () => true, subscribe() {} } },
+        nekoFramePacing: {
+            requestPacedFrame(fn) {
+                pacedFrames.add(fn);
+                return () => pacedFrames.delete(fn);
+            }
+        },
+        addEventListener() {}
+    });
+    manager.setState = state => { manager.state = state; };
+    manager.setupLayeredAdapter = async () => {};
+    const driver = '../../static/app/app-muted-lipsync.js';
+    runScript(flatDomainScript(path.join(__dirname, driver)), driver);
+
+    window.appMutedLipSync.appendText('静音时的旧回复', 'old-turn', true);
+    assert.ok(manager.speakingMouthTimer);
+    const load = manager.load({}, { isCurrent: () => false });
+    assert.equal(manager.isSpeaking, false);
+    assert.equal(manager.speakingMouthTimer, null);
+    assert.equal(pacedFrames.size, 0);
+    assert.equal(await load, false);
+
+    window.appMutedLipSync.appendText('新一轮静音回复', 'new-turn', true);
+    assert.ok(manager.speakingMouthTimer);
+    manager.cancelInFlightLoad();
+    assert.equal(manager.isSpeaking, false);
+    assert.equal(manager.speakingMouthTimer, null);
+    assert.equal(pacedFrames.size, 0);
+    advance(260);
+    assert.equal(manager.state, 'idle');
+
+    window.appMutedLipSync.appendText('随后收到真实音频', 'audio-turn', true);
+    window.appState.lipSyncActive = true;
+    manager.startLipSync({ fftSize: 32, getByteTimeDomainData: data => data.fill(145) });
+    const audioFrame = manager.lipSyncFrame;
+    manager.cancelInFlightLoad();
+    assert.ok(manager.isSpeaking);
+    assert.equal(manager.lipSyncFrame, audioFrame);
+    assert.equal(pacedFrames.size, 0);
+    manager.stopSpeakingMouthAnimation();
 });
 
 test('speech cancellation releases the mouth gradually without restarting body time', () => {
@@ -701,7 +754,7 @@ function viewportRecoveryFixture({ electron = false, imageLoaded = true } = {}) 
         innerWidth: 1920,
         innerHeight: 1080,
         electronScreen: electron ? {} : undefined,
-        __LANLAN_IS_ELECTRON_PET__: electron,
+        __NEKO_IS_ELECTRON_PET__: electron,
         lanlan_config: { model_type: 'pngtuber' },
     });
     const timers = new Map();
@@ -854,26 +907,25 @@ for (const phase of ['away', 'cat transition', 'model entrance']) {
 test('model transition release retries viewport recovery after an earlier cat return completion', () => {
     const fixture = viewportRecoveryFixture({ electron: true });
     const { context, window } = fixture;
-    window.__appUiParts = { nekoModelCatTransitionToken: 0 };
-    const returnTransitionsSource = fs.readFileSync(
-        path.join(__dirname, '../../static/app/app-ui/return-transitions.js'), 'utf8'
-    );
-    vm.runInContext(returnTransitionsSource, context);
-    window.__appUiParts.scheduleIdleReturnBallDesktopBridge = () => {};
+    const repoRoot = path.resolve(__dirname, '../..');
+    const { runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
+    const rt = { nekoModelCatTransitionToken: 0, mod: {}, S: {} };
+    runMigratedPartInContext('static/app/app-ui/return-transitions.js', context, { repoRoot }).initReturnTransitions(rt);
+    rt.scheduleIdleReturnBallDesktopBridge = () => {};
     fixture.settle();
 
-    const transition = window.__appUiParts.reserveNekoModelCatTransition('cat-to-model');
+    const transition = rt.reserveNekoModelCatTransition('cat-to-model');
     window.dispatchEvent(new Event('neko:cat-return-complete'));
     fixture.displayChanged({ displayId: 1, scaleFactor: 1.5 });
     fixture.resize(1280, 720);
     fixture.settle();
     assert.deepEqual(fixture.offsets(), [800, 350]);
 
-    window.__appUiParts.releaseNekoModelCatTransition(transition + 1);
+    rt.releaseNekoModelCatTransition(transition + 1);
     fixture.settle();
     assert.deepEqual(fixture.offsets(), [800, 350]);
 
-    window.__appUiParts.releaseNekoModelCatTransition(transition);
+    rt.releaseNekoModelCatTransition(transition);
     fixture.settle();
     assert.deepEqual(fixture.offsets(), [570, 320]);
 });
@@ -4476,4 +4528,62 @@ for(const mode of ['natural-once','deadline-once','deadline-loop','shared-idle-d
  const at=m.layeredAnimationStart+(deadline?501:2001);
  m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();
  assert.equal(m.layeredStateIndex,mode==='queued-control'?5:4);
+});
+
+test('idle breathing varies gently, pauses and keeps the feet and UI anchor still', () => {
+    const { manager: m } = fixture();
+    m.isLayeredActive = () => true;
+    m.layeredMetadata = { settings: { states: [{ current_mc_anim: 'bouncy', current_mo_anim: 'bouncy' }] } };
+    m.layeredBreathingStart = 100;
+    assert.equal(m.stateHasModelMotion('idle'), false);
+    assert.equal(m.stateHasModelMotion('talking'), true);
+    m.image = { style: {}, clientHeight: 600 };
+    m.getActivePlacement = () => ({ offsetX: 0, offsetY: 0, scale: 1 });
+    const peaks = [];
+    let peak = 0, rests = 0;
+    for (let t = 100; t <= 40100; t += 50) {
+        const breath = m.currentLayeredBreathingTransform(t);
+        assert.equal(breath.y, 0);
+        assert.ok(breath.scaleX >= 1 && breath.scaleX <= 1.0016);
+        assert.ok(breath.scaleY >= 1 && breath.scaleY <= 1.0028);
+        if (breath.scaleY === 1) {
+            if (peak) peaks.push(peak);
+            peak = 0;
+            rests++;
+        } else peak = Math.max(peak, breath.scaleY - 1);
+        assert.equal(m.modelMotionTransform('idle', t).y, 0);
+        for (const anchor of ['center', 'bottom_right']) {
+            m.config.position_anchor = anchor;
+            m.applyTransform(t);
+            const extra = 600 * (m._appliedAnimScaleY - 1);
+            const bottomShift = m._appliedAnimOffsetY + (anchor === 'center' ? extra / 2 : 0);
+            assert.ok(Math.abs(bottomShift) < 1e-6);
+        }
+    }
+    assert.ok(peaks.length >= 6 && peaks.length <= 8 && rests > 40);
+    assert.ok(Math.max(...peaks) - Math.min(...peaks) > 0.0004);
+    assert.ok(m.modelMotionTransform('talking', 40150).y < 0);
+    m.layeredMetadata.runtime_features = { layered_breathing: false };
+    assert.equal(m.currentLayeredBreathingTransform(42000).scaleY, 1);
+    m.config.position_anchor = 'center';
+    m.setAmbientMotion(8, -9);
+    m.image.getBoundingClientRect = () => ({ left: 108, top: 11, width: 350, height: 600 });
+    const rect = m.getStableAnchorRect();
+    assert.equal(rect.left, 100);
+    assert.equal(rect.top, 20);
+});
+
+test('a flat PNG reapplies motion cleared while rendering was paused', () => {
+    const { manager: m } = fixture();
+    m._trackedPlayback = null;
+    m.image = { style: {} };
+    m.container = { style: {} };
+    m.getActivePlacement = () => ({ offsetX: 0, offsetY: 0, scale: 1 });
+    m.setAmbientMotion(4, -6);
+    const shifted = m.image.style.transform;
+    m.pauseRendering();
+    m.setAmbientMotion(0, 0);
+    assert.equal(m.image.style.transform, shifted);
+    m.resumeRendering();
+    assert.match(m.image.style.transform, /translate\(0px, 0px\)/);
 });

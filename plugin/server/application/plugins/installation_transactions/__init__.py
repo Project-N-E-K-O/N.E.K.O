@@ -1,4 +1,4 @@
-"""Narrow transaction primitives for plugin installation lifecycle operations."""
+"""Transaction primitives for plugin installation lifecycle operations."""
 
 from .manual_takeover import (
     is_manual_takeover_entry,
@@ -8,30 +8,56 @@ from .manual_takeover import (
 from .ownership import (
     UninstallOwnershipError,
     can_neko_uninstall,
-    require_uninstall_ownership,
+    require_uninstall_ownership_for_host_state,
 )
-from .replace import ReplacePluginError, ReplacePluginResult, replace_plugin
-from .uninstall import (
+from .transaction import (
+    FilesystemRollback,
+    InstallTransactionError,
+    InstallTransactionRequest,
+    InstallTransactionResult,
+    PluginInstallationTransaction,
+    PreferenceAction,
+    RollbackStatus,
+    RuntimeRestart,
     UninstallPluginError,
     UninstallPluginResult,
-    retry_deferred_plugin_code_cleanup_sync,
-    retry_deferred_profile_cleanup_sync,
+    UninstallTransactionError,
+    UninstallTransactionResult,
+    build_installation_transaction,
+    evict_replaced_plugin_modules,
+    plugin_is_running,
+    revoke_hot_reload_recovery,
+    start_plugin,
+    stop_plugin,
     uninstall_plugin,
+    validate_generation_manifest,
 )
 
 __all__ = [
+    "FilesystemRollback",
+    "InstallTransactionError",
+    "InstallTransactionRequest",
+    "InstallTransactionResult",
+    "PluginInstallationTransaction",
+    "PreferenceAction",
+    "RollbackStatus",
+    "RuntimeRestart",
     "UninstallOwnershipError",
     "UninstallPluginError",
     "UninstallPluginResult",
-    "ReplacePluginError",
-    "ReplacePluginResult",
+    "UninstallTransactionError",
+    "UninstallTransactionResult",
+    "build_installation_transaction",
     "can_neko_uninstall",
+    "evict_replaced_plugin_modules",
     "is_manual_takeover_entry",
     "local_manual_takeover_confirmation_token",
     "manual_takeover_snapshot_sha256",
-    "require_uninstall_ownership",
-    "retry_deferred_plugin_code_cleanup_sync",
-    "retry_deferred_profile_cleanup_sync",
-    "replace_plugin",
+    "plugin_is_running",
+    "require_uninstall_ownership_for_host_state",
+    "revoke_hot_reload_recovery",
+    "start_plugin",
+    "stop_plugin",
     "uninstall_plugin",
+    "validate_generation_manifest",
 ]

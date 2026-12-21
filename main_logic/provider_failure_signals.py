@@ -54,6 +54,16 @@ _SAFETY_VIOLATION_KEYWORDS = (
     "safety",
     "content_filter",
     "content filter",
+    "contentfilter",
+    "content_policy_violation",
+    "content policy violation",
+    "content policy",
+    "content_management_policy",
+    "content management policy",
+    "content filtering",
+    "data_inspection_failed",
+    "datainspectionfailed",
+    "inappropriate content",
     "policy violation",
     "policy_violation",
     "blocklist",
@@ -67,6 +77,87 @@ _SAFETY_VIOLATION_KEYWORDS = (
     "image_recitation",
     "responsibleaipolicyviolation",
     "responsible ai policy",
+    "model_armor",
+    "jailbreak",
+    "unsafe_prompt",
+)
+
+# Subset safe to scan inside free-form SDK exception strings without false
+# positives on ordinary common words such as "language" in invalid-parameter 400s.
+_UNAMBIGUOUS_EXCEPTION_SAFETY_KEYWORDS = (
+    "content_policy_violation",
+    "content policy violation",
+    "content_management_policy",
+    "content management policy",
+    "content filtering policy",
+    "data_inspection_failed",
+    "datainspectionfailed",
+    "inappropriate content",
+    "policy violation",
+    "policy_violation",
+    "responsibleaipolicyviolation",
+    "responsible ai policy",
+    "prohibited_content",
+    "image_safety",
+    "image_prohibited_content",
+    "image_recitation",
+    "unsafe_prompt",
+    "blocked by safety",
+    "blocked by content",
+    "safety system",
+)
+
+_CONTEXTUAL_EXCEPTION_SAFETY_KEYWORDS = (
+    "content_filter",
+    "content filter",
+    "contentfilter",
+    "content filtering",
+    "content policy",
+    "prohibited content",
+    "model_armor",
+    "safety policy",
+    "safety filter",
+)
+
+_EXCEPTION_PARAM_ERROR_MARKERS = (
+    "unsupported parameter",
+    "unknown parameter",
+    "unrecognized request argument",
+    "unexpected keyword",
+    "extra inputs are not permitted",
+    "invalid value for",
+    "invalid type for",
+    "invalid parameter",
+)
+
+_EXCEPTION_BLOCK_CONTEXT_MARKERS = (
+    "blocked",
+    "filtered",
+    "rejected",
+    "triggered",
+    "violat",
+    "disallow",
+    "unsafe",
+    "moderation",
+    "inappropriate",
+    "finish_reason",
+    "block_reason",
+    "due to ",
+    "code=",
+    "'code'",
+    '"code"',
+)
+
+_UNINFORMATIVE_REASON_TOKENS = frozenset(
+    {
+        "STOP",
+        "NONE",
+        "NULL",
+        "FINISH_REASON_UNSPECIFIED",
+        "BLOCK_REASON_UNSPECIFIED",
+        "BLOCKED_REASON_UNSPECIFIED",
+        "TURN_COMPLETE_REASON_UNSPECIFIED",
+    }
 )
 
 _ARREARS_KEYWORDS = ("欠费", "standing")
@@ -84,12 +175,86 @@ _KEY_REJECTED_KEYWORDS = (
 )
 
 
+def clean_safety_reason_token(value: object) -> str | None:
+    """Return a normalized upstream reason token for UI diagnostics, or None."""
+    if value is None:
+        return None
+    enum_val = getattr(value, "value", None)
+    if isinstance(enum_val, str) and enum_val.strip():
+        text = enum_val.strip()
+    else:
+        text = str(value).strip()
+    if not text:
+        return None
+    for prefix in ("FinishReason.", "BlockedReason.", "TurnCompleteReason."):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    if text.upper() in _UNINFORMATIVE_REASON_TOKENS:
+        return None
+    return text
+
+
 def _is_safety_violation_signal(*values: object) -> bool:
     """Return True when provider diagnostics point to safety/policy blocking."""
-    text = " ".join(str(value) for value in values if value).lower()
+    parts = []
+    for value in values:
+        cleaned = clean_safety_reason_token(value)
+        if cleaned is not None:
+            parts.append(cleaned)
+        elif value:
+            parts.append(str(value))
+    text = " ".join(parts).lower()
     if not text:
         return False
     return any(keyword in text for keyword in _SAFETY_VIOLATION_KEYWORDS)
+
+
+def extract_safety_violation_error_code(error: BaseException | object) -> str | None:
+    """Return a concise safety-filter code if ``error`` is an upstream policy block.
+
+    Checks structured SDK error code fields against the full safety vocabulary
+    first, then scans exception text using unambiguous multi-word safety phrases
+    so ordinary parameter errors mentioning common words like ``language`` are
+    not misclassified.
+    """
+    if error is None:
+        return None
+    code_candidates: list[object] = [
+        getattr(error, "code", None),
+        getattr(error, "reason_code", None),
+        getattr(error, "finish_reason", None),
+        getattr(error, "block_reason", None),
+    ]
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        code_candidates.append(body.get("code"))
+        body_err = body.get("error")
+        if isinstance(body_err, dict):
+            code_candidates.append(body_err.get("code"))
+            code_candidates.append(body_err.get("type"))
+    for candidate in code_candidates:
+        if candidate and _is_safety_violation_signal(candidate):
+            return clean_safety_reason_token(candidate) or "content_filter"
+
+    lowered = str(error).lower()
+    stripped = lowered.strip()
+    is_param_error = any(marker in lowered for marker in _EXCEPTION_PARAM_ERROR_MARKERS)
+    if not is_param_error:
+        for keyword in _UNAMBIGUOUS_EXCEPTION_SAFETY_KEYWORDS:
+            if keyword in lowered:
+                return keyword.replace(" ", "_")
+
+    has_blocking_context = any(
+        marker in lowered for marker in _EXCEPTION_BLOCK_CONTEXT_MARKERS
+    )
+    if has_blocking_context and not is_param_error:
+        for keyword in _CONTEXTUAL_EXCEPTION_SAFETY_KEYWORDS:
+            if keyword in lowered:
+                return keyword.replace(" ", "_")
+    elif not is_param_error and stripped in _CONTEXTUAL_EXCEPTION_SAFETY_KEYWORDS:
+        return stripped.replace(" ", "_")
+    return None
 
 
 def _is_key_rejected_signal(text_lower: str) -> bool:
@@ -140,7 +305,6 @@ def classify_provider_failure_text(text: object) -> str | None:
 # shown.
 CODES_REQUIRING_MSG_DETAIL = frozenset(
     {
-        "API_POLICY_VIOLATION",
         "API_1008_FALLBACK",
         "API_UNKNOWN_ERROR",
     }

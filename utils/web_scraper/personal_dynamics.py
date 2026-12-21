@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-import httpx
+import httpx2 as httpx
 import random
 import re
 import time

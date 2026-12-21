@@ -124,6 +124,8 @@ def is_mirror_event_memory_disabled(event: dict) -> bool:
 def is_mirror_assistant_message(data: dict) -> bool:
     """``True`` for mirrored chat-bubble assistant lines that should be
     filtered from ordinary memory per their event policy."""
+    # The wire value of config.ws_events.WsEventType.ASSISTANT_RESPONSE, spelled
+    # out to keep this module dependency-free; update it with that value.
     if not isinstance(data, dict) or data.get("type") != "gemini_response":
         return False
     metadata = data.get("metadata")

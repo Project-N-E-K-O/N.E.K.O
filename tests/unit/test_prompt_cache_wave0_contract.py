@@ -19,7 +19,7 @@ from utils.llm_client import (
     _inject_cache_control,
     _split_system_prefix_blocks_with_static,
     _strip_openai_cache_control,
-    create_chat_llm,
+    create_chat_llm as _create_chat_llm,
     reset_active_character,
     reset_dialog_slop_lang,
     set_active_character,
@@ -34,6 +34,14 @@ DASHSCOPE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 ANTHROPIC_URL = "https://api.anthropic.com"
 OPENAI_URL = "https://api.openai.com/v1"
 KIMI_CODING_URL = "https://api.kimi.com/coding"
+# Provider behaviour follows the provider a slot chose (its request dialect), not the
+# address: these endpoints stand for the built-in providers whose own URLs they are.
+_PROVIDER_OF = {DASHSCOPE_URL: "qwen", ANTHROPIC_URL: "claude", OPENAI_URL: "openai", KIMI_CODING_URL: "kimi_code"}
+
+
+def create_chat_llm(model, base_url, api_key, **kwargs):
+    kwargs.setdefault("api_protocol", _PROVIDER_OF.get(base_url))
+    return _create_chat_llm(model, base_url, api_key, **kwargs)
 EPH = {"type": "ephemeral"}
 
 
@@ -465,6 +473,98 @@ async def test_openai_400_cache_control_auto_fallback_across_ainvoke_invoke_and_
         assert llm_stream._cache_control_rejected is True
     finally:
         llm_stream.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_kind", ["openai", "anthropic"])
+@pytest.mark.parametrize("decision", ["allow", "veto", "cancelled"])
+async def test_astream_cache_downgrade_resend_can_be_vetoed(client_kind, decision) -> None:
+    """``before_cache_retry`` runs before the stripped resend; a veto (or a
+    check that never finished) keeps the original error and spends nothing,
+    so a later request on the same client still downgrades."""
+    from utils.llm_client.cache_control import _has_anthropic_cache_control, _has_openai_cache_control
+
+    calls: list[dict] = []
+    asked: list[bool] = []
+
+    async def before_cache_retry():
+        asked.append(True)
+        if decision == "cancelled":
+            raise asyncio.CancelledError
+        return decision == "allow"
+
+    # A generic 400 that names no field: the Anthropic client's one probe.
+    rejection = _FakeAPIError("invalid request body", status_code=400)
+    if client_kind == "openai":
+        llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True)
+        marked = lambda call: _has_openai_cache_control(call.get("messages"))  # noqa: E731
+
+        class _EmptyStream:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+            async def aclose(self):
+                return None
+
+        async def _create(**kwargs):
+            calls.append(kwargs)
+            if marked(kwargs):
+                raise rejection
+            return _EmptyStream()
+
+        llm._aclient.chat.completions.create = _create
+    else:
+        llm = create_chat_llm(
+            "gateway-model", "https://gateway.example.com", "k", provider_type="anthropic",
+            explicit_cache=True,
+        )
+        marked = _has_anthropic_cache_control
+
+        class _Stream:
+            def __init__(self, fail):
+                self._fail = fail
+
+            async def __aenter__(self):
+                if self._fail:
+                    raise rejection
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+        def _stream(**kwargs):
+            calls.append(kwargs)
+            return _Stream(fail=marked(kwargs))
+
+        llm._aclient.messages.stream = _stream
+    try:
+        messages = [SystemMessage(content="sys"), HumanMessage(content="hi")]
+        if decision == "allow":
+            [c async for c in llm.astream(messages, before_cache_retry=before_cache_retry)]
+            assert len(calls) == 2 and marked(calls[0]) and not marked(calls[1])
+        else:
+            expected = asyncio.CancelledError if decision == "cancelled" else _FakeAPIError
+            with pytest.raises(expected):
+                [c async for c in llm.astream(messages, before_cache_retry=before_cache_retry)]
+            assert len(calls) == 1
+            assert llm._cache_control_rejected is False
+            # Nothing was spent: a later request on the same client still
+            # meets the 400 once and recovers with the stripped payload.
+            [c async for c in llm.astream(messages)]
+            assert len(calls) == 3 and marked(calls[1]) and not marked(calls[2])
+        assert asked == [True]
+        assert all("before_cache_retry" not in call for call in calls)
+    finally:
+        llm.close()
 
 
 def test_openai_per_call_explicit_cache_respects_provider_support() -> None:
@@ -1242,5 +1342,132 @@ async def test_openai_content_moderation_400_does_not_trigger_cache_probe_retry(
         assert llm._cache_control_rejected is False
     finally:
         llm.close()
+
+
+@pytest.mark.asyncio
+async def test_anthropic_astream_before_cache_retry_defers_generic_probe_claim() -> None:
+    """before_cache_retry veto or concurrent claim prevents premature or duplicate generic-400 probes."""
+    class _FakeStreamCtx:
+        def __init__(self, *, error: Exception | None = None, text: str = "ok"):
+            self._error = error
+            self._text = text
+
+        async def __aenter__(self):
+            if self._error is not None:
+                raise self._error
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def __aiter__(self):
+            self._emitted = False
+            return self
+
+        async def __anext__(self):
+            if self._emitted:
+                raise StopAsyncIteration
+            self._emitted = True
+            return SimpleNamespace(
+                type="content_block_delta",
+                index=0,
+                delta=SimpleNamespace(type="text_delta", text=self._text),
+            )
+
+    # 1) A vetoed or cancelled before_cache_retry must not consume the single generic-400 probe.
+    llm = create_chat_llm(
+        "claude-sonnet-4-6",
+        "https://custom-anthropic.example",
+        "k",
+        provider_type="anthropic",
+        explicit_cache=True,
+        cache_conversation=False,
+    )
+    attempts: list[dict] = []
+
+    def _stream_veto_then_ok(**payload):
+        attempts.append(payload)
+        if any(isinstance(blk, dict) and "cache_control" in blk for blk in (payload.get("system") or [])):
+            return _FakeStreamCtx(error=_FakeAPIError("invalid request body", status_code=400))
+        return _FakeStreamCtx(text="recovered")
+
+    try:
+        llm._aclient.messages.stream = _stream_veto_then_ok
+        msgs = [SystemMessage(content="sys"), HumanMessage(content="hi")]
+
+        async def _veto():
+            return False
+
+        with pytest.raises(_FakeAPIError, match="invalid request body"):
+            _ = [c async for c in llm.astream(msgs, before_cache_retry=_veto)]
+        assert llm._cache_control_probed is False
+        assert len(attempts) == 1
+
+        async def _cancel():
+            raise asyncio.CancelledError()
+
+        with pytest.raises(asyncio.CancelledError):
+            _ = [c async for c in llm.astream(msgs, before_cache_retry=_cancel)]
+        assert llm._cache_control_probed is False
+        assert len(attempts) == 2
+
+        # Next request still gets the single probe and recovers.
+        chunks = [c async for c in llm.astream(msgs)]
+        assert "".join(c.content for c in chunks) == "recovered"
+        assert llm._cache_control_probed is True
+        assert llm._cache_control_rejected is True
+    finally:
+        llm.close()
+
+    # 2) Overlapping concurrent requests: if Request 2 claims the single probe while
+    # Request 1 is awaiting before_cache_retry (and Request 2's probe fails), Request 1
+    # must observe _cache_control_probed == True on resume and not run a second probe.
+    llm_race = create_chat_llm(
+        "claude-sonnet-4-6",
+        "https://custom-anthropic.example",
+        "k",
+        provider_type="anthropic",
+        explicit_cache=True,
+        cache_conversation=False,
+    )
+    race_attempts: list[dict] = []
+
+    def _always_400(**payload):
+        race_attempts.append(payload)
+        return _FakeStreamCtx(error=_FakeAPIError("unrelated bad body", status_code=400))
+
+    in_hook = asyncio.Event()
+    release_hook = asyncio.Event()
+
+    async def _slow_allow():
+        in_hook.set()
+        await release_hook.wait()
+        return True
+
+    try:
+        llm_race._aclient.messages.stream = _always_400
+        msgs = [SystemMessage(content="sys"), HumanMessage(content="hi")]
+
+        async def _req1():
+            return [c async for c in llm_race.astream(msgs, before_cache_retry=_slow_allow)]
+
+        task1 = asyncio.create_task(_req1())
+        await asyncio.wait_for(in_hook.wait(), timeout=2.0)
+        assert llm_race._cache_control_probed is False
+
+        # Request 2 runs while Request 1 is suspended in before_cache_retry and consumes the probe.
+        with pytest.raises(_FakeAPIError, match="unrelated bad body"):
+            _ = [c async for c in llm_race.astream(msgs)]
+        assert llm_race._cache_control_probed is True
+        assert llm_race._cache_control_rejected is False
+        assert len(race_attempts) == 3  # req1 attempt 1 + req2 attempt 1 + req2 single probe
+
+        release_hook.set()
+        with pytest.raises(_FakeAPIError, match="unrelated bad body"):
+            await task1
+        # Request 1 did not issue a second generic probe after waking up.
+        assert len(race_attempts) == 3
+    finally:
+        llm_race.close()
 
 

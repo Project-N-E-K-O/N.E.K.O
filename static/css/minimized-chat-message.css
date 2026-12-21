@@ -1,82 +1,49 @@
+/* 毛线球上方的消息气泡：她说的话，和使魔在忙的事。
+   外框（.neko-minimized-message-frame）本身是透明的，只是一个框：里面摆一到两块玻璃卡片，靠球那一边空出一段给毛线。
+   三个宿主（网页、和她同一个窗口的桌面聊天页、Linux 另开的预览窗口）都只量这一个框。
+   - 卡片是聊天条那块晴空玻璃；她的话用手写体，和聊天条里她那一行一样大。主题包（Theme Studio）给了
+     --nts-ai-bubble-* 时优先用它，和聊天窗里她的气泡一致。
+   - 她那一块的宽度跟着字走：折行时先按 text-wrap: balance 把几行排匀，再由 minimized-message-view.ts 量出最宽的
+     那一行写进 --message-fit-inline-size，卡片收到那么宽。最多露 8 行，再长就在卡片里滚。
+   - 线、星、两块卡片之间的吊线由 minimized-yarn-thread.ts 画。晴窗是毛线，星辉是星图，按 --nk-hang-yarn / --nk-hang-chart 显示其中一套，
+     和聊天条上挂着的圆钮（compact-tool-hangers.css）同一组颜色。
+   - 叉只在用键盘或长按打开时出现：鼠标打开的，移开就收了。 */
+
+/* 夜里玻璃从金星那里亮开：一个软边的圆往外长，半径由脚本的关键帧改（登记成长度，浏览器才会一点点变过去） */
+@property --thread-reach {
+    syntax: '<length>';
+    inherits: false;
+    initial-value: 0px;
+}
+
+/* 同时亮着的那圈金边，也由脚本的关键帧改：半路倒着放时跟着一起倒回去 */
+@property --thread-rim {
+    syntax: '<number>';
+    inherits: false;
+    initial-value: 0;
+}
+
 .neko-minimized-message-frame {
-    --message-bubble-border: #e2e6ed;
-    --message-bubble-surface: #fff;
-    --message-close-tint: rgba(87, 110, 147, 0.12);
-    --message-close-space: 34px;
-    --message-tail-position: clamp(18px, var(--message-tail-offset, 50%), calc(100% - 18px));
-    --message-animation-origin-y: calc(100% + 7px);
+    --message-bubble-max-inline-size: 352px;
+    --message-max-block-size: 440px;
+    --message-yarn-room: 22px;   /* 靠球那一边空出来的；框离球还有 8px，线一共露 30px（minimized-yarn-thread.ts 的 gap） */
+    --message-tail-offset: 50%;  /* 球在框里的横向位置，由 minimized-message-view.ts 的 setPlacement 写 */
+    --message-copy-lines: 8;
     box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    width: min(328px, calc(100vw - 16px));
+    width: max-content;
+    max-width: min(var(--message-bubble-max-inline-size), var(--message-available-inline-size, calc(100vw - 2 * var(--nk-s-2))));
     height: auto;
-    max-height: 280px;
-    padding: 6px 10px 8px;
-    border: 1px solid var(--message-bubble-border);
-    border-radius: 16px;
-    background-color: var(--message-bubble-surface);
-    box-shadow: 0 2px 8px rgba(22, 30, 45, 0.10);
-    pointer-events: auto;
-    font-size: 0.9rem;
-    line-height: 1.5;
-    transform-origin: var(--message-tail-position) var(--message-animation-origin-y);
-}
-
-.neko-minimized-message-frame[data-preview-side="below"] {
-    --message-animation-origin-y: -7px;
-}
-
-.neko-minimized-message-frame:not([data-preview-open]) {
-    opacity: 0;
-    transform: scale(0.2);
-}
-
-[data-theme="dark"] .neko-minimized-message-frame {
-    --message-bubble-border: #454554;
-    --message-bubble-surface: #2d2d3c;
-    --message-close-tint: rgba(200, 210, 230, 0.12);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
-}
-
-.neko-minimized-message-frame[data-preview-side]::before,
-.neko-minimized-message-frame[data-preview-side]::after {
-    position: absolute;
-    left: var(--message-tail-position);
-    width: 16px;
-    height: 8px;
-    transform: translateX(-50%);
-    background-color: var(--message-bubble-border);
-    pointer-events: none;
-    content: '';
-}
-
-.neko-minimized-message-frame[data-preview-side]::after {
-    width: 14px;
-    background-color: inherit;
-}
-
-.neko-minimized-message-frame[data-preview-side="above"]::before,
-.neko-minimized-message-frame[data-preview-side="above"]::after {
-    top: 100%;
-    clip-path: polygon(0 0, 100% 0, 50% 100%);
-}
-
-.neko-minimized-message-frame[data-preview-side="above"]::after {
-    top: calc(100% - 1px);
-}
-
-.neko-minimized-message-frame[data-preview-side="below"]::before,
-.neko-minimized-message-frame[data-preview-side="below"]::after {
-    bottom: 100%;
-    clip-path: polygon(50% 0, 100% 100%, 0 100%);
-}
-
-.neko-minimized-message-frame[data-preview-side="below"]::after {
-    bottom: calc(100% - 1px);
+    max-height: var(--message-max-block-size);
+    pointer-events: none;   /* 能点的只有卡片，和球与卡片之间那一小条（下面的 ::before） */
+    font-family: var(--nk-font);
 }
 
 .neko-minimized-message-frame[hidden] {
     display: none !important;
+}
+
+.neko-minimized-message-frame:not([data-preview-open]):not([data-thread-motion]) {
+    opacity: 0;
 }
 
 #react-chat-window-overlay > .neko-minimized-message-frame {
@@ -84,16 +51,118 @@
     z-index: 2;
 }
 
+#react-chat-window-overlay:has(#react-chat-window-shell[data-neko-cat1-play-hidden="true"]) > .neko-minimized-message-frame {
+    display: none;
+}
+
+/* 从球移到卡片上要经过的那一小条：算在气泡里，路上不会收掉 */
+.neko-minimized-message-frame[data-preview-open]::before {
+    position: absolute;
+    left: calc(var(--message-tail-offset) - 26px);
+    width: 52px;
+    height: calc(var(--message-yarn-room) + 8px);
+    pointer-events: auto;
+    content: '';
+}
+
+.neko-minimized-message-frame[data-preview-side="above"]::before {
+    bottom: -8px;
+}
+
+.neko-minimized-message-frame[data-preview-side="below"]::before {
+    top: -8px;
+}
+
+/* 没看过的那颗小星就是系着线飞出去的那一颗：气泡一打开，球上那颗当场让位，不慢慢淡 */
+#react-chat-window-overlay:has(> .neko-minimized-message-frame[data-preview-open]) #react-chat-window-shell .react-chat-minimized-star {
+    transition: none;
+}
+
+/* ---------- 卡片 ---------- */
+/* 和框同一个原点、同样大：脚本算的坐标两边都认 */
+.neko-minimized-pack {
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: flex-start;
+    gap: 13px;   /* 两块之间的吊线（minimized-yarn-thread.ts 的 joint） */
+    height: 100%;
+    max-height: inherit;
+    padding-bottom: var(--message-yarn-room);
+}
+
+/* 使魔那一块总是离球近的那一块 */
+.neko-minimized-message-frame[data-preview-side="below"] .neko-minimized-pack {
+    flex-direction: column-reverse;
+    padding-top: var(--message-yarn-room);
+    padding-bottom: 0;
+}
+
+.neko-minimized-card {
+    --nk-ink: var(--nts-ai-bubble-text, var(--nk-ink-sky));
+    --nk-ink-2: var(--nts-ai-bubble-text, var(--nk-ink-sky-2));
+    position: relative;
+    isolation: isolate;
+    box-sizing: border-box;
+    flex: none;
+    max-width: 100%;
+    border: var(--nk-stroke) solid var(--nts-ai-bubble-border, var(--nk-line-strong));
+    border-radius: var(--nk-r-card);
+    background: var(--nts-ai-bubble-gradient, none), var(--nts-ai-bubble-bg, var(--nk-glass-sky)) border-box;
+    -webkit-backdrop-filter: var(--nts-bubble-glass-filter, none);
+    backdrop-filter: var(--nts-bubble-glass-filter, none);
+    box-shadow: var(--nk-shadow-1), var(--nk-shadow-2);
+    color: var(--nk-ink);
+    pointer-events: auto;
+}
+
+.neko-minimized-card[hidden] {
+    display: none;
+}
+
+/* 折光图，淡一档：地方小，和聊天条一样 */
+.neko-minimized-card::before {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--nk-refract, none) center / cover no-repeat;
+    mix-blend-mode: multiply;
+    opacity: calc(var(--nk-refract-opacity, 0) * .7);
+    pointer-events: none;
+    content: '';
+}
+
+/* ---------- 她的话 ---------- */
+/* 高度不够时先让她的话缩（在自己卡片里滚），缩到只剩一行才轮到使魔那一块 */
+.neko-minimized-card-copy {
+    display: flex;
+    flex: 0 99999 auto;
+    min-height: calc(1lh + var(--nk-s-3) + 13px + 2px);   /* 2px 是上下描边：--nk-stroke 写的是 1.5px，普通屏幕上画成 1px，照 1.5 算一行字的气泡会凭空高出 1px */
+    padding: var(--nk-s-3) var(--nk-s-5) 13px;
+}
+
+/* 卡片和正文用同一份字号行高：卡片的 1lh 就是正文的一行（主题包给的行高可能不带单位，不能直接拿来算） */
+.neko-minimized-card-copy,
 .neko-minimized-message-frame .neko-minimized-message-copy {
-    flex: 1;
+    font-size: var(--nts-font-size, var(--nk-fs-lg));
+    line-height: var(--nts-line-height, 26px);
+}
+
+.neko-minimized-message-frame .neko-minimized-message-copy {
+    inline-size: var(--message-fit-inline-size, auto);
     min-width: 0;
+    max-inline-size: min(284px, 100%);
     min-height: 0;
-    padding-inline: 3px;
+    max-height: calc(var(--message-copy-lines) * 1lh);
     overflow-y: auto;
     overscroll-behavior: contain;
     overflow-wrap: anywhere;
     scrollbar-width: none;
     user-select: text;
+    letter-spacing: var(--nk-track);
 }
 
 .neko-minimized-message-copy::-webkit-scrollbar {
@@ -101,76 +170,152 @@
 }
 
 .neko-minimized-message-copy .message-block-text {
-    padding-block: calc(var(--message-close-space) + 3px) 3px;
+    padding: 0;
+    font-family: var(--nts-font-family, var(--nk-font-voice-hand));
+    font-weight: 400;
+    text-wrap: balance;
 }
 
-.neko-minimized-message-frame[data-has-tasks="true"] .neko-minimized-message-copy .message-block-text {
-    padding-block: 6px 3px;
+[data-nk-avatar="pngtuber"] .neko-minimized-message-copy .message-block-text {
+    font-family: var(--nts-font-family, var(--nk-font-voice-round));
+}
+
+.neko-minimized-word {
+    white-space: nowrap;
+}
+
+/* 放不下的长消息在卡片里滚：哪头还有字，哪头一行高的字渐隐，不让那一行被拦腰切开 */
+.neko-minimized-message-frame[data-copy-overflow] .neko-minimized-message-copy {
+    --message-fade-top: black;
+    --message-fade-bottom: black;
+    -webkit-mask-image: linear-gradient(to bottom, var(--message-fade-top), black 1lh, black calc(100% - 1lh), var(--message-fade-bottom));
+    mask-image: linear-gradient(to bottom, var(--message-fade-top), black 1lh, black calc(100% - 1lh), var(--message-fade-bottom));
+}
+
+.neko-minimized-message-frame[data-copy-overflow]:not([data-copy-at-start]) .neko-minimized-message-copy {
+    --message-fade-top: transparent;
+}
+
+.neko-minimized-message-frame[data-copy-overflow]:not([data-copy-at-end]) .neko-minimized-message-copy {
+    --message-fade-bottom: transparent;
+}
+
+/* 看到哪儿了：样子照样式库的浮动滚动条。桌面端的聊天页整页不用那一条（data-nk-scrollbar="native"），Linux 的预览窗口也没有那份脚本，
+   所以这里自己画一条，位置由 minimized-message-view.ts 写 */
+.neko-minimized-scroll-thumb {
+    position: absolute;
+    right: 4px;
+    display: none;
+    width: 6px;
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-ink-2);
+    opacity: .26;
+    pointer-events: none;
+}
+
+.neko-minimized-message-frame[data-copy-overflow] .neko-minimized-scroll-thumb {
+    display: block;
+}
+
+/* ---------- 使魔在忙的事：一件一行，记号、两行字、按钮 ---------- */
+.neko-minimized-card-tasks {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    width: var(--message-bubble-max-inline-size);
+    min-height: 0;
+    padding: 5px var(--nk-s-3) 5px 14px;
 }
 
 .neko-minimized-tasks {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    padding: 2px var(--message-close-space) 6px 2px;
-    border-bottom: 1px solid var(--message-bubble-border);
-    flex-shrink: 0;
+    min-height: 0;
 }
 
-.neko-minimized-message-frame:not([data-has-text="true"]) .neko-minimized-tasks {
-    border-bottom: none;
-    padding-bottom: 2px;
+/* 窗口矮得连这几行都放不下：在卡片里滚 */
+.neko-minimized-message-frame[data-tasks-overflow] .neko-minimized-tasks {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
 }
 
-.neko-minimized-tasks[hidden],
-.neko-minimized-message-copy[hidden] {
+.neko-minimized-message-copy[hidden],
+.neko-minimized-tasks[hidden] {
     display: none;
 }
 
-.neko-minimized-tasks-heading {
-    font-size: 0.72rem;
-    font-weight: 600;
-    line-height: 1.3;
-    opacity: 0.68;
-}
-
 .neko-minimized-task-item {
-    display: flex;
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 6px;
-    min-width: 0;
-    font-size: 0.78rem;
-    line-height: 1.35;
+    column-gap: var(--nk-s-3);
+    min-height: 48px;
 }
 
-.neko-minimized-task-dot {
-    width: 8px;
-    height: 8px;
+.neko-minimized-task-item + .neko-minimized-task-item {
+    border-top: 1px solid color-mix(in srgb, var(--nk-line) 55%, transparent);
+}
+
+/* 记号和任务悬浮窗、毛线球头顶的同一套：问号（等你回话）、三个点（在忙）、猫爪（办完）、感叹号（没办成、卡住） */
+.neko-minimized-task-mark {
+    position: relative;
+    box-sizing: border-box;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border: 1.5px solid var(--nk-icon);
     border-radius: 50%;
-    flex-shrink: 0;
-    background: #2A7BC4;
+    background: var(--nk-glass-raise);
+    color: var(--nk-icon);
+    font: 600 16px/1 var(--nk-font-num, var(--nk-font));   /* 登记表没加载时的字符 */
 }
 
-.neko-minimized-task-dot[data-status="waiting_user"] {
-    background: #E8962A;
+.neko-minimized-task-mark > svg {
+    width: 18px;
+    height: 18px;
 }
 
-.neko-minimized-task-dot[data-status="failed"],
-.neko-minimized-task-dot[data-status="blocked"] {
-    background: #DC3545;
+.neko-minimized-task-mark:is([data-status="running"], [data-status="queued"])::after {
+    width: 14px;
+    height: 3px;
+    background: radial-gradient(circle, currentColor 1.4px, transparent 1.6px) 0 0 / 4.67px 3px repeat-x;
+    content: '';
 }
 
-.neko-minimized-task-dot[data-status="running"],
-.neko-minimized-task-dot[data-status="queued"] {
-    background: #2A7BC4;
+.neko-minimized-task-mark:is([data-status="queued"], [data-status="cancelled"]) {
+    border-color: var(--nk-line-strong);
+    color: var(--nk-ink-2);
 }
 
-.neko-minimized-task-dot[data-status="completed"] {
-    background: #1FA866;
+.neko-minimized-task-mark:is([data-status="waiting_user"], [data-status="completed"]) {
+    border: 0;
+    background: var(--nk-lit) border-box;
+    box-shadow: var(--nk-lit-glow);
+    color: var(--nk-on-lit);
+}
+
+.neko-minimized-task-mark[data-status="completed"]::after {
+    position: absolute;
+    inset: 5px;
+    background: var(--nk-on-lit-mark);
+    -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+    mask: var(--nk-paw-mask) center / contain no-repeat;
+    content: '';
+}
+
+.neko-minimized-task-mark[data-status="failed"] {
+    border-color: var(--nk-danger);
+    background: linear-gradient(var(--nk-danger-soft), var(--nk-danger-soft)), var(--nk-sky-a);
+    color: var(--nk-danger);
+}
+
+.neko-minimized-task-mark[data-status="blocked"] {
+    border-color: var(--nk-warn);
+    background: linear-gradient(var(--nk-warn-soft), var(--nk-warn-soft)), var(--nk-sky-a);
+    color: var(--nk-warn);
 }
 
 .neko-minimized-task-body {
-    flex: 1;
     min-width: 0;
 }
 
@@ -186,76 +331,201 @@
     border: 0;
 }
 
-.neko-minimized-task-headline {
+.neko-minimized-task-headline,
+.neko-minimized-task-detail {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+.neko-minimized-task-headline {
+    font: var(--nk-type-hint);
+    font-weight: 500;
+    line-height: 19px;
+    letter-spacing: var(--nk-type-hint-track);
+    color: var(--nk-ink);
+}
+
+.neko-minimized-task-detail {
+    font: var(--nk-type-note);
+    line-height: 17px;
+    letter-spacing: var(--nk-type-note-track);
+    color: var(--nk-ink-2);
+}
+
 .neko-minimized-task-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
+    gap: 6px;
 }
 
-.neko-minimized-task-btn {
-    font: inherit;
-    font-size: 0.72rem;
-    line-height: 1.3;
-    padding: 2px 7px;
-    border-radius: 999px;
-    border: 1px solid var(--message-bubble-border);
+/* 选择器带上外面那一层：dark-mode.css 给所有按钮写了字色（[data-theme="dark"] button），单写一个类压不过它 */
+.neko-minimized-task-actions > :is(.neko-minimized-task-btn, .neko-minimized-task-more) {
+    box-sizing: border-box;
+    height: 28px;
+    padding: 0;
+    border: 0;
     background: transparent;
-    color: inherit;
+    color: var(--nk-icon);
     cursor: pointer;
+    transition: background-color var(--nk-t-fast) var(--nk-ease), scale var(--nk-t-fast) var(--nk-ease),
+        filter var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
+}
+
+/* 「回复」是这一块里唯一点亮的；悬停和按下照样式库的主按钮（.nk-btn--primary） */
+.neko-minimized-task-actions > .neko-minimized-task-btn-primary {
+    padding: 0 14px;
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-lit);
+    box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+    color: var(--nk-on-lit);
+    font: 500 var(--nk-fs-sm)/28px var(--nk-font);
+    letter-spacing: calc(var(--nk-ls, 1) * .1em);
     white-space: nowrap;
 }
 
-.neko-minimized-task-btn:hover {
-    background: var(--message-close-tint);
+.neko-minimized-task-actions > .neko-minimized-task-btn-primary:hover {
+    filter: var(--nk-hover);
+    box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
 }
 
-.neko-minimized-task-btn-primary {
-    border-color: #2A7BC4;
-    color: #2A7BC4;
+.neko-minimized-task-actions > .neko-minimized-task-btn-primary:active {
+    box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow);
 }
 
-[data-theme="dark"] .neko-minimized-task-btn-primary {
-    border-color: #66b5ff;
-    color: #66b5ff;
-}
-
-.neko-minimized-message-frame .neko-minimized-message-close {
-    position: absolute;
-    top: 6px;
-    right: 10px;
-    z-index: 1;
+/* 「去外面看」只留记号，名字在悬停提示和读屏里 */
+.neko-minimized-task-actions > .neko-minimized-task-more {
     display: grid;
     place-items: center;
-    padding: 0;
-    background: var(--message-bubble-surface);
+    width: 28px;
+    border-radius: 50%;
 }
 
-.neko-minimized-message-frame .neko-minimized-message-close:hover {
-    background: var(--message-bubble-surface);
-    box-shadow: inset 0 0 0 30px var(--message-close-tint);
+.neko-minimized-task-more > svg {
+    width: 15px;
+    height: 15px;
 }
 
-.neko-minimized-message-close::before {
-    content: '';
-    width: 13px;
-    height: 13px;
-    background: currentColor;
-    mask: url('/static/icons/close_button.png') center / contain no-repeat;
+.neko-minimized-task-actions > .neko-minimized-task-more:hover {
+    background: var(--nk-primary-soft);
 }
 
-#react-chat-window-overlay:has(#react-chat-window-shell[data-neko-cat1-play-hidden="true"]) > .neko-minimized-message-frame {
+.neko-minimized-task-actions > :active {
+    scale: .97;
+}
+
+/* ---------- 叉 ---------- */
+:root .neko-minimized-message-frame .neko-minimized-message-close {
+    position: absolute;
+    top: 10px;
+    right: var(--nk-s-2);
+    z-index: 1;
     display: none;
+    width: 30px;
+    height: 30px;
 }
 
+:root .neko-minimized-message-frame:is([data-pinned="true"], :has(:focus-visible)) .neko-minimized-message-close {
+    display: grid;
+}
+
+/* 叉出来时，最上面那一块右边给它让出位置 */
+.neko-minimized-message-frame:is([data-pinned="true"], :has(:focus-visible)) .neko-minimized-card:has(> .neko-minimized-message-close) {
+    padding-right: 42px;
+}
+
+/* 叉是脚本插进来的登记表图标（x）；下面的蒙版只在登记表没加载、钮里没有 svg 时兜底 */
+.neko-minimized-message-close > svg {
+    display: block;
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+}
+
+.neko-minimized-message-close:not(:has(> svg))::before {
+    content: '';
+    width: 12px;
+    height: 12px;
+    background: currentColor;
+    -webkit-mask: var(--nk-x-mask) center / contain no-repeat;
+    mask: var(--nk-x-mask) center / contain no-repeat;
+}
+
+/* ---------- 线和星 ---------- */
+.neko-minimized-thread-yarn,
+.neko-minimized-thread-chart {
+    position: absolute;
+    top: 0;
+    left: 0;
+    overflow: visible;
+    pointer-events: none;
+}
+
+.neko-minimized-thread-yarn { display: var(--nk-hang-yarn, block); }
+.neko-minimized-thread-chart {
+    display: var(--nk-hang-chart, none);
+    filter: drop-shadow(0 0 1px var(--nk-chart-rim, transparent)) drop-shadow(0 0 3px var(--nk-chart-rim-soft, transparent));
+}
+
+.neko-minimized-thread-yarn :is(path, circle),
+.neko-minimized-thread-chart :is(path, circle) {
+    fill: none;
+    stroke-linecap: round;
+}
+
+/* 遮罩里球的那一块：线从球后面出来 */
+.neko-minimized-thread-yarn .neko-minimized-thread-ball { fill: #000; }
+
+.neko-minimized-thread-yarn .neko-minimized-thread-shade { stroke: var(--nk-yarn-shade); stroke-width: 5; }
+.neko-minimized-thread-yarn .neko-minimized-thread-core { stroke: var(--nk-yarn); stroke-width: 3.6; }
+.neko-minimized-thread-yarn .neko-minimized-thread-strand { stroke: var(--nk-yarn-hi); stroke-width: 1.1; }
+.neko-minimized-thread-yarn .neko-minimized-thread-strand-pink { stroke: var(--nk-yarn-pink); stroke-width: 1.2; }
+.neko-minimized-thread-yarn .neko-minimized-thread-pin-rim { fill: var(--nk-surface-solid); }
+.neko-minimized-thread-yarn .neko-minimized-thread-pin-core { fill: var(--nk-yarn-pin); }
+.neko-minimized-thread-yarn .neko-minimized-thread-cord { stroke: var(--nk-yarn-cord); stroke-width: 1.6; }
+.neko-minimized-thread-yarn .neko-minimized-thread-ring { fill: var(--nk-surface-solid); stroke: var(--nk-yarn-ring); stroke-width: 1.3; }
+
+.neko-minimized-thread-chart .neko-minimized-thread-line { stroke: var(--nk-chart-line); stroke-width: 1.3; }
+.neko-minimized-thread-chart .neko-minimized-thread-star { fill: var(--nk-chart-star-fill); stroke: var(--nk-chart-star); stroke-width: 1.25; stroke-linejoin: round; }
+.neko-minimized-thread-chart .neko-minimized-thread-dust { fill: var(--nk-chart-dust); }
+.neko-minimized-thread-chart .neko-minimized-thread-glow { fill: var(--nk-chart-lit); fill-opacity: .5; filter: blur(6px); }
+.neko-minimized-thread-chart .neko-minimized-thread-gold-star { fill: var(--nk-chart-lit-star); }
+.neko-minimized-thread-chart .neko-minimized-thread-gold-core { fill: var(--nk-chart-lit-core); }
+/* 只在动的时候露面的：绕球走的那道光、迸出来的星点、散开的一圈光 */
+.neko-minimized-thread-chart .neko-minimized-thread-comet { stroke: var(--nk-chart-lit-star); stroke-width: 2.4; opacity: 0; }
+.neko-minimized-thread-chart .neko-minimized-thread-spark { fill: var(--nk-chart-lit-star); opacity: 0; }
+.neko-minimized-thread-chart .neko-minimized-thread-flare { stroke: var(--nk-chart-lit-star); stroke-width: 1.2; vector-effect: non-scaling-stroke; opacity: 0; }
+
+/* 星辉里卡片动的时候：从星那里亮开（遮罩往外多铺 60px，外面的影子不被切掉），描边先是金的，再落回平时的颜色 */
+[data-theme="dark"] .neko-minimized-message-frame[data-thread-motion] .neko-minimized-card {
+    --thread-reach: 4000px;
+    mask: radial-gradient(circle at calc(var(--thread-x, 50%) + 60px) calc(var(--thread-y, 100%) + 60px), #000 calc(var(--thread-reach) - 90px), transparent var(--thread-reach)) -60px -60px / calc(100% + 120px) calc(100% + 120px) no-repeat border-box no-clip;
+}
+
+[data-theme="dark"] .neko-minimized-message-frame[data-thread-motion="open"] .neko-minimized-card::after {
+    position: absolute;
+    inset: calc(var(--nk-stroke) * -1);
+    border-radius: inherit;
+    box-shadow:
+        inset 0 0 0 1.5px var(--nk-chart-lit, transparent),
+        inset 0 0 14px color-mix(in srgb, var(--nk-chart-lit, transparent) 35%, transparent),
+        0 0 14px color-mix(in srgb, var(--nk-chart-lit, transparent) 40%, transparent);
+    --thread-rim: inherit;
+    opacity: var(--thread-rim);
+    pointer-events: none;
+    content: '';
+}
+
+/* ---------- Linux：壳把这个气泡开在一个透明窗口里 ---------- */
+/* 窗口宽度是定的（328 加两边的影子），高度按这里报上去的高度定，在 72 到 280 之间。气泡在窗口里按自己的大小摆：
+   贴着靠毛线球的那一边，左右位置由 minimized-message-view.ts 按球的位置算（margin-inline-start）。
+   球在另一个窗口里，线画到这个窗口的边上为止。 */
 .neko-minimized-message-window {
     box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: flex-start;
     margin: 0;
     min-width: 0;
     height: 100vh;
@@ -269,11 +539,16 @@
 }
 
 .neko-minimized-message-window[data-preview-side="below"] {
+    justify-content: flex-start;
     padding-block: var(--message-preview-shadow-inset, 8px) var(--message-preview-shadow-inset, 0px);
 }
 
 .neko-minimized-message-window .neko-minimized-message-frame {
+    --message-available-inline-size: 100%;
+    --message-max-block-size: 280px;   /* 和壳里预览窗口的最大高度一样 */
+    --message-yarn-room: 16px;         /* 加上窗口边上留给影子的 14，线一共露 30 */
     position: relative;
-    height: 100%;
-    width: 100%;
+    flex: none;
+    min-height: 0;
+    max-height: min(var(--message-max-block-size), 100%);
 }

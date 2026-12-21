@@ -24,7 +24,7 @@ import stat
 import time
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic.visit import local_chars

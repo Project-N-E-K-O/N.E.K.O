@@ -1,6 +1,6 @@
 # セッション管理
 
-`LLMSessionManager` はキャラクターごとのチャット転送、LLM client、TTS、hot-swap、tool callback、proactive delivery を統括します。クラスは `main_logic/core/manager.py` で組み立てられ、domain method は `lifecycle.py`、`streaming.py`、`turn.py`、`tts_runtime.py`、`proactive.py` などの mixin にあります。
+キャラクターごとに `main_logic/core/manager.py` で `LLMSessionManager` を組み立てます。各 mixin は既存の呼び出し口を維持し、処理をマネージャーごとの協調オブジェクトに委譲します。クライアントを切り替えても、応答、ツール、音声の各コーディネーターはそのまま使います。
 
 ## 所有モデル
 
@@ -23,12 +23,12 @@ start_session requested
         ├─ concurrent start の直列化 / cross-mode start 待機
         ├─ model と voice 設定の再読込
         ├─ session_ready = false
-        ├─ memory context 取得と initial prompt 構築
-        ├─ mode 別 client をローカル変数に構築
-        ├─ connect、guarded callback bind、tool sync
-        ├─ compare-and-set で self.session に昇格
-        ├─ 必要な external TTS の開始または再利用
-        └─ pending input flush、session_started
+        ├─ TTS の準備とメモリ取得、LLM セッションの準備を並行して開始
+        ├─ プロンプトを組み立て、モードに応じたクライアントを作成
+        ├─ 所有権を確認するコールバックを登録してから接続
+        ├─ ロック中にセッションを昇格させ、その後ツールを同期
+        ├─ マイクの経路を決定し、待機中のコンテキストを反映
+        └─ session_started を送信後、保留中の入力を処理
 ```
 
 フロントエンドはまず `session_preparing` を受け、成功時は `session_started`、失敗時は `session_failed` を受けます。半端に作成された resource は閉じられます。
@@ -44,7 +44,7 @@ Memory context は起動依存であり、失敗時に空 context へ落とす o
 Upstream client の準備前でも入力を受けられます。
 
 - 順序付き text/image は `input_cache_lock` 下の `pending_input_data` に保持され、activation 後に flush されます。
-- 音声は最大300件の `asyncio.Queue` を通ります。満杯時は最古の項目を捨て、memory の無制限増加を防ぎます。
+- マイク入力キューは音声 2 秒分、かつ 256 フレームまで保持します。満杯になるとイベントループに一度制御を返し、経路を再確認します。有効なフレームを再試行しても追加できない場合はキューを空にして、そのターンを中止します。
 - Audio processor 有効時は 48 kHz microphone chunk を noise reduction し、realtime upstream 用の 16 kHz に変換します。
 - Stream operation は session と audio epoch を snapshot し、前処理中に teardown/replacement が起きたデータを破棄します。
 
@@ -89,7 +89,7 @@ WebSocket 切断は `cleanup(expected_websocket=...)` を呼びます。Server-d
 
 ## 翻訳は別サービス
 
-字幕・プロフィール翻訳は `utils/language_utils.py` にあり、`/translate` などの route から公開されます。`LLMSessionManager` の stage ではありません。
+字幕翻訳は `utils/language_utils.py` にあり、`/translate` などの route から公開されます。`LLMSessionManager` の stage ではありません。
 
 Fallback は地域依存です。
 
@@ -101,10 +101,16 @@ Fallback は地域依存です。
 
 | 関心事 | File |
 |---|---|
-| 属性所有と mixin assembly | `main_logic/core/manager.py` |
-| start、hot-swap、end、cleanup | `main_logic/core/lifecycle.py` |
-| input cache と audio streaming | `main_logic/core/streaming.py` |
-| turn completion と interruption | `main_logic/core/turn.py` |
-| TTS worker lifecycle | `main_logic/core/tts_runtime.py` |
-| Agent/proactive callback delivery | `main_logic/core/proactive.py` |
+| マネージャーの組み立て | `main_logic/core/manager.py` |
+| 起動とホットスワップ | `main_logic/core/lifecycle.py`, `main_logic/core/session_start_guard.py`, `main_logic/core/session_renewal.py` |
+| クライアントの生成と再接続 | `main_logic/core/client_bootstrap.py` |
+| セッション終了とリソースの解放 | `main_logic/core/session_shutdown.py`, `main_logic/core/session_lifecycle.py` |
+| 入力バッファーとマイク入力 | `main_logic/core/streaming.py`, `main_logic/core/asr_audio_ingress.py` |
+| ASR 経路、共有状態、状態通知 | `main_logic/core/asr_runtime.py`, `main_logic/core/asr_pipeline.py` |
+| 応答の所有権、完了と中断 | `main_logic/core/turn.py`, `main_logic/core/reply_turn.py` |
+| ツールの登録と実行 | `main_logic/core/tool_calling.py`, `main_logic/core/tool_dispatch.py` |
+| 音声設定と再生フレーム | `main_logic/core/tts_runtime.py` |
+| TTS ワーカーとリソースの解放 | `main_logic/core/tts_pipeline.py`, `main_logic/core/tts_lifecycle.py` |
+| Agent コールバックの待ち行列と配信 | `main_logic/core/proactive.py`, `main_logic/core/task_outcome.py` |
+| 自発発話のコンテキストと配信 | `main_logic/core/proactive_context.py`, `main_logic/core/proactive_stream.py` |
 | Browser WebSocket dispatch | `main_routers/websocket_router.py` |

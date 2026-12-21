@@ -4,6 +4,7 @@ These predicates inspect persisted metadata only. They do not initialize memory
 stores or import the theater runtime.
 """
 
+from collections.abc import Iterable
 from typing import Any
 
 from utils.llm_client.messages import message_metadata
@@ -14,6 +15,21 @@ THEATER_MEMORY_SOURCE = "theater_numeric_v2"
 
 def is_theater_memory_message(message: Any) -> bool:
     return message_metadata(message).get("source") == THEATER_MEMORY_SOURCE
+
+
+def has_keyed_visit_diary(messages: Iterable[Any]) -> bool:
+    """Identify keyed diaries and memos by message metadata alone.
+
+    Their structured cards carry forget keys. Keep these messages out of
+    ordinary quote selection and spans used to generate unkeyed cards.
+    """
+    from utils.recent_file import KEYED_CACHE_KEY_RE, RECENT_IDEMPOTENCY_META_KEY
+
+    for message in messages or ():
+        key = message_metadata(message).get(RECENT_IDEMPOTENCY_META_KEY)
+        if isinstance(key, str) and KEYED_CACHE_KEY_RE.fullmatch(key) is not None:
+            return True
+    return False
 
 
 # Lines of a finished mini game that the game archive replays into recent

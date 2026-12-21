@@ -5,6 +5,8 @@ import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
+import settings from '@/i18n/settings-console/en-US'
+import { announcePowerFlipped, powerEnabled } from '@/composables/usePowerState'
 import type { PermissionsView, RuntimeView } from '@/api/console'
 import { describeConsoleError, formatBytes, joinIdle, splitIdle } from './powerFormat'
 import BuiltinTab from './BuiltinTab.vue'
@@ -19,7 +21,7 @@ const api = vi.hoisted(() => ({
   getPlaces: vi.fn(), openPlace: vi.fn(),
   getStorage: vi.fn(), setStorageSettings: vi.fn(), cleanWorkDirs: vi.fn(), cleanWorktrees: vi.fn(),
   cleanTranscripts: vi.fn(), openStorageItem: vi.fn(), landWorktree: vi.fn(),
-  getSwitches: vi.fn(), setDeviceSwitch: vi.fn(), setPower: vi.fn(), getBrowser: vi.fn(), setBrowser: vi.fn(),
+  getSwitches: vi.fn(), setDeviceSwitch: vi.fn(), setPower: vi.fn(), getBrowser: vi.fn(), setBrowser: vi.fn(), closeVisibleBrowser: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -84,7 +86,7 @@ beforeEach(() => {
   })
   vi.clearAllMocks()
 })
-afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup?.(); cleanup = undefined; powerEnabled.value = null; document.body.innerHTML = ''; vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('what the pages share', () => {
   it('writes sizes as a person reads them', () => {
@@ -243,6 +245,40 @@ describe('the permissions tab', () => {
     expect(row).toContain(words.runtime.permissions.notes.browser)
   })
 
+  it('shows the fourteen kinds in four groups, folded but the first, each group telling what it is set to', async () => {
+    const kinds = Object.keys(words.runtime.permissions.categories)
+    expect(kinds).toHaveLength(14)
+    api.getPermissions.mockResolvedValue({ ...permissions(), categories: kinds.map(category => ({
+      category, mode: category === 'headless_browser' ? 'deny' : 'auto', auto: 'first_ask',
+    })) })
+    const page = await mount(PermissionsTab)
+    const groups = [...page.querySelectorAll<HTMLElement>('[data-permission-group]')]
+    expect(groups.map(group => [group.dataset.permissionGroup, [...group.querySelectorAll<HTMLElement>('[data-category]')].map(row => row.dataset.category)])).toEqual([
+      ['files', ['workdir_files', 'outside_read', 'outside_write']],
+      ['computer', ['run_command', 'keyboard_mouse', 'browser', 'headless_browser']],
+      ['code', ['plugin_entry', 'other', 'plugin_run', 'github_pr']],
+      ['crew', ['open_session', 'open_beside', 'managed_delivery']],
+    ])
+    expect(groups.map(group => group.dataset.open)).toEqual(['true', 'false', 'false', 'false'])
+    const { auto, deny } = words.runtime.permissions.modes
+    expect(groups.map(group => group.querySelector('.fold__hint')?.textContent)).toEqual([
+      `3, all set to ${auto}`, `4: 3 ${auto}, 1 ${deny}`, `4, all set to ${auto}`, `3, all set to ${auto}`,
+    ])
+    // What is folded cannot be reached with the keys until it is opened.
+    expect(groups[1]!.querySelector('.fold__body')?.hasAttribute('inert')).toBe(true)
+    await click(groups[1]!.querySelector('[data-fold-head]'))
+    expect(groups[1]!.querySelector('.fold__body')?.hasAttribute('inert')).toBe(false)
+  }, 20_000) // fourteen selects to mount: slow on a busy machine
+
+  it('keeps a kind it does not know, in a group of its own at the end', async () => {
+    api.getPermissions.mockResolvedValue({ ...permissions(), categories: [
+      { category: 'something_new', mode: 'auto', auto: 'deny' }, { category: 'browser', mode: 'auto', auto: 'first_ask' },
+    ] })
+    const page = await mount(PermissionsTab)
+    expect([...page.querySelectorAll<HTMLElement>('[data-permission-group]')].map(group => group.dataset.permissionGroup)).toEqual(['computer', 'rest'])
+    expect(page.querySelector('[data-permission-group="rest"] [data-category="something_new"]')).toBeTruthy()
+  })
+
   it('reloads what is there when the setting was changed elsewhere meanwhile', async () => {
     api.getPermissions.mockResolvedValueOnce(permissions(3))
     const page = await mount(PermissionsTab)
@@ -267,8 +303,10 @@ describe('the context tab', () => {
   it('sends only what was changed', async () => {
     api.getWindow.mockResolvedValue({ window: { ...modelWindow } })
     api.setWindow.mockResolvedValue({ window: { ...modelWindow, compact_at: 90000, compact_at_set: 90000 } })
-    await mount(WindowTab)
-    expect((byTest('window-save') as HTMLButtonElement).disabled).toBe(true)
+    const page = await mount(WindowTab)
+    // Nothing to save is nothing to press.
+    expect(byTest('window-save')).toBeNull()
+    expect(page.querySelector('.unit')?.textContent).toBe(settings.context.unit)
     await type('window-compact-at', '90000')
     await click(byTest('window-save'))
     // With the model the settings were read for: they are not to be written to another.
@@ -306,7 +344,7 @@ describe('the context tab', () => {
     api.getWindow.mockResolvedValue({ window: { ...modelWindow, idle_compact_after: 1441, idle_compact_after_set: 1441 } })
     api.setWindow.mockResolvedValue({ window: { ...modelWindow, idle_compact_after: 1441, idle_compact_after_set: 1441, compact_at: 90000, compact_at_set: 90000 } })
     await mount(WindowTab)
-    expect((byTest('window-save') as HTMLButtonElement).disabled).toBe(true)
+    expect(byTest('window-save')).toBeNull()
     await type('window-compact-at', '90000')
     await click(byTest('window-save'))
     expect(api.setWindow).toHaveBeenCalledWith({ model_id: 'a1b2c3d4e5f60718', compact_at: 90000 })
@@ -331,6 +369,28 @@ describe('the context tab', () => {
 })
 
 describe('the folders tab', () => {
+  // As where it cannot be told what is scrolled to: the sizes are read at once.
+  beforeEach(() => { vi.stubGlobal('IntersectionObserver', undefined) })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('has the host add up the sizes once it is scrolled to, not when the page opens', async () => {
+    let see = (_seen: boolean) => {}
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) { see = (isIntersecting) => callback([{ isIntersecting }]) }
+      observe() {}
+      disconnect() {}
+    })
+    api.getStorage.mockResolvedValue(storageSample())
+    await mount(PlacesTab)
+    see(false)
+    await flush()
+    expect(api.getStorage).not.toHaveBeenCalled()
+    see(true)
+    await flush()
+    expect(api.getStorage).toHaveBeenCalledOnce()
+    expect(byTest('kpi-total')?.textContent).toContain('520 MB')
+  })
+
   it('tells a size that was not added up to the end from one that was, and opens a folder by its key', async () => {
     api.getStorage.mockRejectedValueOnce(Object.assign(new Error('not found'), { response: { status: 404 } }))
     api.getPlaces.mockResolvedValue({ places: [
@@ -427,6 +487,7 @@ describe('the folders tab', () => {
     expect(byTest('kpi-total')?.textContent).toContain('520 MB')
     expect(byTest('kpi-reclaimable')?.textContent).toContain('420 MB')
     expect(byTest('kpi-disk')?.textContent).toContain('300 GB')
+    expect(byTest('kpi-disk')?.classList.contains('figure--warn')).toBe(false)
 
     // Active worktree cannot be cleaned; stale kept worktree can be opened and cleaned.
     expect(byTest('worktree-clean-wt-live')).toBeNull()
@@ -439,6 +500,21 @@ describe('the folders tab', () => {
     expect(api.cleanWorktrees).toHaveBeenCalledWith(['wt-stale'])
     expect(byTest('storage-banner')?.textContent).toContain('250 MB')
     expect(api.getStorage).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the translated reasons for PR worktrees in storage', async () => {
+    const sample = storageSample()
+    const [feedback, checks] = sample.worktrees
+    api.getStorage.mockResolvedValue(storageSample({
+      worktrees: [
+        { ...feedback, state: 'pr_open', reason: 'pr_review_feedback' },
+        { ...checks, state: 'pr_open', reason: 'pr_checks_failed' },
+      ],
+    }))
+
+    const page = await mount(PlacesTab)
+    expect(page.querySelector('[data-worktree="wt-stale"]')?.textContent).toContain(words.trees.reasons.pr_review_feedback)
+    expect(page.querySelector('[data-worktree="wt-live"]')?.textContent).toContain(words.trees.pullRequest.checksFailed)
   })
 
   it('switches to working folders via breakdown legend, disables in-use folders, and cleans idle ones', async () => {
@@ -467,7 +543,7 @@ describe('the folders tab', () => {
     })
 
     await mount(PlacesTab)
-    await click(byTest('storage-tab-transcripts'))
+    await click(document.querySelector('.section-tabs [data-tab="transcripts"]'))
     await click(byTest('clean-output-caches'))
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanTranscripts).toHaveBeenCalledWith('outputs')
@@ -555,7 +631,7 @@ describe('the folders tab', () => {
     expect((byTest('policy-save') as HTMLButtonElement).disabled).toBe(false)
 
     // Refresh picks up another client's worktree_kept_days (30) while keeping local auto_clean_work_dirs=false.
-    await click(byTest('storage-tab-transcripts'))
+    await click(document.querySelector('.section-tabs [data-tab="transcripts"]'))
     await click(byTest('clean-output-caches'))
     await click(byTest('storage-confirm-submit'))
     expect(toggle.checked).toBe(false)
@@ -566,7 +642,7 @@ describe('the folders tab', () => {
     expect(api.setStorageSettings).toHaveBeenCalledWith({ auto_clean_work_dirs: false })
 
     // Merging a worktree whose backend returns kept_copies as a string renders backup path without throwing.
-    await click(byTest('storage-tab-worktrees'))
+    await click(document.querySelector('.section-tabs [data-tab="worktrees"]'))
     await click(byTest('worktree-land-wt-stale'))
     expect(byTest('storage-banner')?.textContent).toContain('C:/kept/backup')
   })
@@ -666,6 +742,42 @@ describe('the built-in abilities tab', () => {
     expect(byTest('browser-headless')).toBeNull()
   })
 
+  it('shows the settings that go with a browser while one is on, and a window of theirs that is still open', async () => {
+    const flags = (browser_use_enabled: boolean, headless_browser_enabled: boolean) =>
+      ({ computer_use_enabled: false, browser_use_enabled, headless_browser_enabled })
+    const status = { open: false, connected: false, owned: false, attached: false, mode: null, pages: 0 }
+    const seen = () => ['browser-mode', 'browser-executable', 'browser-status-row'].map(id => Boolean(byTest(id)))
+    for (const [on, headless, pages, expected] of [
+      [true, false, 0, [true, true, true]],
+      // The browser without a window goes by the same choice of one; logging in and the window are the other's.
+      [false, true, 0, [false, true, false]],
+      [false, false, 0, [false, false, false]],
+      // Switched off with its window left open: it can still be closed.
+      [false, false, 2, [false, false, true]],
+    ] as const) {
+      api.getSwitches.mockResolvedValue(switches({ flags: flags(on, headless) }))
+      api.getBrowser.mockResolvedValue({ ...browser(), status: { ...status, open: pages > 0, connected: pages > 0, pages } })
+      await mount(BuiltinTab)
+      expect(seen(), `${on} ${headless} ${pages}`).toEqual(expected)
+      expect(Boolean(byTest('browser-close-btn'))).toBe(pages > 0)
+      expect(byTest('switch-headless-browser')).toBeTruthy()
+      cleanup?.()
+    }
+  })
+
+  it('still says what came of closing a window that was left open with the switches off', async () => {
+    const status = (open: boolean) => ({ open, connected: open, owned: false, attached: false, mode: null, pages: open ? 2 : 0 })
+    api.getSwitches.mockResolvedValue(switches({ flags: { browser_use_enabled: false, headless_browser_enabled: false } }))
+    api.getBrowser.mockResolvedValueOnce({ ...browser(), status: status(true) })
+    await mount(BuiltinTab)
+    expect(byTest('browser-settings')?.textContent).not.toContain(settings.builtin.changeNote)
+    api.closeVisibleBrowser.mockResolvedValueOnce({ success: true, closed: true })
+    api.getBrowser.mockResolvedValueOnce({ ...browser(), status: status(false) })
+    await click(byTest('browser-close-btn'))
+    expect(byTest('browser-close-btn')).toBeNull()
+    expect(byTest('browser-note')?.textContent).toBe(words.runtime.builtin.browserClosedDone)
+  })
+
   it('switches the dedicated headless browser independently and shows its readiness reason', async () => {
     api.getSwitches.mockResolvedValueOnce(switches({
       flags: { computer_use_enabled: false, browser_use_enabled: true, headless_browser_enabled: false },
@@ -689,7 +801,7 @@ describe('the built-in abilities tab', () => {
     api.getSwitches.mockResolvedValueOnce(switches({ enabled: false, task_hud_visible: true }))
     api.getBrowser.mockResolvedValue(browser())
     const page = await mount(BuiltinTab)
-    expect(page.textContent).toContain(words.runtime.builtin.taskHudSwitch)
+    expect(page.textContent).toContain(settings.builtin.hud)
     const box = () => byTest('switch-task-hud')?.querySelector('input') as HTMLInputElement
     expect(box().checked).toBe(true)
     expect(box().disabled).toBe(false)
@@ -699,6 +811,22 @@ describe('the built-in abilities tab', () => {
     await click(box())
     expect(api.setDeviceSwitch).toHaveBeenCalledWith('task_hud_visible', false)
     expect(box().checked).toBe(false)
+  })
+
+  it('follows the switch for all of it, which is in the titlebar, without reading anything again', async () => {
+    api.getSwitches.mockResolvedValue(switches({ enabled: false }))
+    api.getBrowser.mockResolvedValue(browser())
+    await mount(BuiltinTab)
+    // What it read itself, until the titlebar has read where the switch stands.
+    expect(byTest('builtin-needs-power')).toBeTruthy()
+    for (const on of [true, false, true]) {
+      powerEnabled.value = on
+      announcePowerFlipped(on)
+      await flush()
+      expect(byTest('builtin-needs-power') === null).toBe(on)
+    }
+    expect(api.getSwitches).toHaveBeenCalledTimes(1)
+    expect(api.getBrowser).toHaveBeenCalledTimes(1)
   })
 
   it('has no task HUD switch when an older agent process does not tell it', async () => {

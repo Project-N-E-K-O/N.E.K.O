@@ -49,7 +49,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import quote
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name
@@ -158,6 +158,7 @@ from .settings import (  # noqa: F401
     _InvalidMemoryToggleValue,
     _load_memory_toggle_config,
     _load_memory_toggle_enabled,
+    get_summary_health,
     get_farewell_summary,
     get_review_config,
     update_review_config,
@@ -207,6 +208,7 @@ from .browser_proxy import (  # noqa: F401
     list_memory_snapshots,
     create_memory_snapshot,
     restore_memory_snapshot,
+    delete_memory_snapshot,
     export_memory_archive,
     get_memory_lineage_graph,
     run_memory_deep_conflict_check,

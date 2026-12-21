@@ -810,6 +810,7 @@ class MemoryRecallReranker:
             api_config['model'],
             api_config['base_url'], api_config['api_key'],
             provider_type=api_config.get('provider_type'),
+            api_protocol=api_config.get('api_protocol'),
             timeout=8, max_retries=0,
             max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous so the rerank-decisions array isn't truncated
         )

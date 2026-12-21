@@ -73,7 +73,7 @@ from .api_shared import (  # noqa: F401
 )
 
 
-def _plugin_list_change_token() -> tuple:
+def _plugin_list_change_token() -> tuple[tuple[int, int], tuple[str, ...]]:
     """Cheap in-process change signal for the host's cached plugin list.
 
     The plugin server is embedded in this process. Its lifecycle bus revision
@@ -83,9 +83,10 @@ def _plugin_list_change_token() -> tuple:
     ``running``) is part of the token too.
 
     Called synchronously on the event loop, so it must never wait on the
-    plugin-hosts read/write lock: the snapshot is taken without blocking and,
-    when no snapshot is available at all, the token is reported unreadable
-    (the host then refetches ``/plugins`` asynchronously).
+    plugin-hosts read/write lock: the read facade takes non-blocking snapshots
+    and evaluates ``host.is_alive()`` internally, returning immutable tuples
+    only. When no snapshot is available without blocking, the facade raises
+    ``RuntimeError`` so the host refetches ``/plugins`` asynchronously.
 
     A live process whose plugin ``GET /plugins`` would no longer report as
     ``running`` (``runtime_source_missing`` / ``runtime_load_state == "failed"``,
@@ -95,27 +96,9 @@ def _plugin_list_change_token() -> tuple:
     The handlers revision covers dynamic entry register/unregister (e.g.
     ``disable_entry``), which changes ``/plugins`` without a lifecycle event.
     """
-    from plugin.core.state import state as plugin_state
+    from plugin.core.read_facade import get_plugin_host_read_facade
 
-    hosts = plugin_state.get_plugin_hosts_snapshot_nowait()
-    plugins_meta = plugin_state.get_plugins_snapshot_nowait()
-    if hosts is None or plugins_meta is None:
-        raise RuntimeError("plugin snapshot unavailable without blocking")
-    alive = []
-    for plugin_id, host in hosts.items():
-        meta = plugins_meta.get(plugin_id)
-        if isinstance(meta, dict) and (
-            meta.get("runtime_source_missing") is True
-            or meta.get("runtime_load_state") == "failed"
-        ):
-            continue
-        try:
-            if host.is_alive():
-                alive.append(str(plugin_id))
-        except Exception:
-            continue
-    revision = (plugin_state.get_bus_rev("lifecycle"), plugin_state.get_event_handlers_revision())
-    return revision, tuple(sorted(alive))
+    return get_plugin_host_read_facade().get_alive_plugins_and_revision_nowait()
 
 
 def _check_agent_api_gate() -> Dict[str, Any]:
@@ -146,7 +129,7 @@ def _voice_transcript_plugin_gate_reason() -> str:
 
 async def _handle_voice_transcript_request(event: Dict[str, Any]) -> None:
     event_id = str((event or {}).get("event_id") or "")
-    lanlan_name = (event or {}).get("lanlan_name")
+    character_name = (event or {}).get("lanlan_name")
 
     try:
         from plugin.server.application.plugins import voice_transcript_bridge
@@ -179,14 +162,14 @@ async def _handle_voice_transcript_request(event: Dict[str, Any]) -> None:
                 logger.debug(
                     "[VoiceBridge] observed transcript dispatched: event_id=%s lanlan=%s action=%s",
                     event_id,
-                    lanlan_name,
+                    character_name,
                     result.get("action") if isinstance(result, dict) else "",
                 )
     except Exception as exc:
         logger.debug(
             "[VoiceBridge] plugin dispatch failed: event_id=%s lanlan=%s err=%s",
             event_id,
-            lanlan_name,
+            character_name,
             exc,
         )
 
@@ -270,7 +253,7 @@ def _forward_user_context(event: Dict[str, Any]) -> None:
     if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
         return
     try:
-        from plugin.core.state import state
+        from plugin.core.read_facade import get_plugin_host_read_facade
 
         character = event.get("lanlan_name")
         payload = {
@@ -282,9 +265,10 @@ def _forward_user_context(event: Dict[str, Any]) -> None:
             "is_voice": metadata["is_voice"],
             "source": str(event.get("source") or "unknown"),
         }
+        facade = get_plugin_host_read_facade()
         for bucket in dict.fromkeys(("default", character)):
             if isinstance(bucket, str) and bucket:
-                state.add_user_context_event(bucket, payload)
+                facade.record_user_context_event(bucket, payload)
     except Exception:
         # This observer must not interrupt the conversation bus or log text.
         logger.debug("[UserContext] projection failed")
@@ -334,9 +318,9 @@ def _forward_conversation_turn(event: Dict[str, Any]) -> bool:
         if conversation_id:
             metadata["conversation_id"] = conversation_id
         metadata["turn_type"] = str((event or {}).get("turn_type") or "unknown")
-        lanlan_name = (event or {}).get("lanlan_name")
-        if lanlan_name:
-            metadata["lanlan_name"] = str(lanlan_name)
+        character_name = (event or {}).get("lanlan_name")
+        if character_name:
+            metadata["lanlan_name"] = str(character_name)
         message_count = (event or {}).get("message_count")
         metadata["message_count"] = (
             int(message_count) if isinstance(message_count, (int, float)) else 0
@@ -500,6 +484,35 @@ def _resolve_session_language(session_language: Optional[str]) -> str:
 _TURN_CHECKS_REMEMBERED = 256
 _turn_checks_seen: "OrderedDict[str, None]" = OrderedDict()
 _turn_check_fallbacks_seen: "OrderedDict[str, None]" = OrderedDict()
+# The 256-entry history can roll over during a slow check. Keep one ID per
+# live handler, separate from the history so new work never loses a slot.
+_turn_checks_active: set[str] = set()
+_turn_check_fallbacks_active: set[str] = set()
+
+
+def _remember_turn_check(event_id: str, seen: OrderedDict[str, None]) -> None:
+    seen[event_id] = None
+    seen.move_to_end(event_id)
+    while len(seen) > _TURN_CHECKS_REMEMBERED:
+        seen.popitem(last=False)
+
+
+def _release_turn_check(
+    event_id: str, active: set[str], seen: OrderedDict[str, None], *, started: bool,
+) -> None:
+    if not event_id:
+        return
+    active.discard(event_id)
+    if not active:
+        active.clear()  # Release the backing table after a burst.
+    if started:
+        # A slow check may have fallen out of the recent-ID window before
+        # completing. Keep it covered for a delayed retry after it settles.
+        _remember_turn_check(event_id, seen)
+    else:
+        # Host acquisition failed before a business operation existed. Let a
+        # resend retry it. After dispatch, an error may follow side effects.
+        seen.pop(event_id, None)
 
 
 async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
@@ -508,16 +521,14 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
     The host decides whether the turn is worth a model call at all, and what
     follows from the verdict. Nothing she or the user said is written to the log.
     """
-    lanlan_name = event.get("lanlan_name")
+    character_name = event.get("lanlan_name")
     event_id = str(event.get("event_id") or "")
     if event_id:
-        _create_tracked_task(_emit_main_event("turn_check_ack", lanlan_name, event_id=event_id))
-        if event_id in _turn_checks_seen:
+        _create_tracked_task(_emit_main_event("turn_check_ack", character_name, event_id=event_id))
+        if event_id in _turn_checks_seen or event_id in _turn_checks_active:
             return
-        _turn_checks_seen[event_id] = None
-        while len(_turn_checks_seen) > _TURN_CHECKS_REMEMBERED:
-            _turn_checks_seen.popitem(last=False)
-    if not nekopower_on() or not lanlan_name:
+        _remember_turn_check(event_id, _turn_checks_seen)
+    if not nekopower_on() or not character_name:
         return
     user_text = event.get("user_text")
     reply_text = event.get("reply_text")
@@ -532,10 +543,19 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
         if isinstance(raw_write_gen, int) and not isinstance(raw_write_gen, bool)
         else None
     )
+    raw_turn_serial = event.get("user_turn_serial")
+    user_turn_serial = (
+        raw_turn_serial
+        if isinstance(raw_turn_serial, int) and not isinstance(raw_turn_serial, bool)
+        else None
+    )
+    if event_id:
+        _turn_checks_active.add(event_id)
+    operation = None
     try:
         host = await ready_host()
-        result = await host.check_turn(
-            lanlan_name=str(lanlan_name),
+        operation = host.check_turn(
+            lanlan_name=str(character_name),
             user_text=user_text,
             reply_text=reply_text,
             conversation_id=event.get("conversation_id"),
@@ -544,10 +564,14 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
             external_intent=external_intent,
             event_id=event_id or None,
             settings_write_generation=settings_write_generation,
+            user_turn_serial=user_turn_serial,
+            builtin_toolkit=event.get("builtin_toolkit") is not False,
+            before_text=str(event.get("before_text") or ""),
         )
+        result = await operation
         logger.info(
             "[TurnCheck] lanlan=%s verdict=%s scope=%s skipped=%s action=%s model_calls=%d",
-            lanlan_name,
+            character_name,
             result.verdict,
             getattr(result, "scope", "") or "-",
             result.skipped or "-",
@@ -556,20 +580,22 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
         )
     except Exception as e:
         logger.warning("[TurnCheck] failed (exc_type=%s)", type(e).__name__)
+    finally:
+        _release_turn_check(
+            event_id, _turn_checks_active, _turn_checks_seen, started=operation is not None,
+        )
 
 
 async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
     """Finish a one-way external turn-check fallback bounced back from main_server."""
-    lanlan_name = event.get("lanlan_name")
+    character_name = event.get("lanlan_name")
     event_id = str(event.get("event_id") or "")
     if event_id:
-        _create_tracked_task(_emit_main_event("turn_check_ack", lanlan_name, event_id=event_id))
-        if event_id in _turn_check_fallbacks_seen:
+        _create_tracked_task(_emit_main_event("turn_check_ack", character_name, event_id=event_id))
+        if event_id in _turn_check_fallbacks_seen or event_id in _turn_check_fallbacks_active:
             return
-        _turn_check_fallbacks_seen[event_id] = None
-        while len(_turn_check_fallbacks_seen) > _TURN_CHECKS_REMEMBERED:
-            _turn_check_fallbacks_seen.popitem(last=False)
-    if not nekopower_on() or not lanlan_name:
+        _remember_turn_check(event_id, _turn_check_fallbacks_seen)
+    if not nekopower_on() or not character_name:
         return
     verdict = str(event.get("verdict") or "").strip()
     user_text = event.get("user_text")
@@ -586,10 +612,13 @@ async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
         created_at = float(raw_created) if raw_created is not None else None
     except (TypeError, ValueError):
         created_at = None
+    if event_id:
+        _turn_check_fallbacks_active.add(event_id)
+    operation = None
     try:
         host = await ready_host()
-        result = await host.complete_external_turn_check(
-            lanlan_name=str(lanlan_name),
+        operation = host.complete_external_turn_check(
+            lanlan_name=str(character_name),
             verdict=verdict,
             task=task if isinstance(task, str) else "",
             user_text=user_text,
@@ -601,9 +630,10 @@ async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
             looked_up_status=bool(event.get("looked_up_status")),
             created_at=created_at,
         )
+        result = await operation
         logger.info(
             "[TurnCheckFallback] lanlan=%s verdict=%s skipped=%s action=%s model_calls=%d",
-            lanlan_name,
+            character_name,
             result.verdict,
             result.skipped or "-",
             result.action or "-",
@@ -611,9 +641,14 @@ async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
         )
     except Exception as e:
         logger.warning("[TurnCheckFallback] failed (exc_type=%s)", type(e).__name__)
+    finally:
+        _release_turn_check(
+            event_id, _turn_check_fallbacks_active, _turn_check_fallbacks_seen, started=operation is not None,
+        )
 
 
-async def _on_session_event(event: Dict[str, Any]) -> None:
+async def _on_session_event(event: Dict[str, Any]) -> asyncio.Task | None:
+    """Dispatch immediately and return delegated turn checks for direct delivery to drain."""
     event_type = (event or {}).get("event_type")
     if event_type == "agent_intent_restore_signal":
         # First-real-client-session signal from main_server (sent on
@@ -643,10 +678,9 @@ async def _on_session_event(event: Dict[str, Any]) -> None:
         _forward_conversation_fact(event)
         return
     if event_type == "turn_check_request":
-        _create_tracked_task(_handle_turn_check_request(event))
-        return
+        return _create_tracked_task(_handle_turn_check_request(event))
     if event_type == "turn_check_external_fallback":
-        _create_tracked_task(_handle_turn_check_external_fallback(event))
+        return _create_tracked_task(_handle_turn_check_external_fallback(event))
 
 
 async def _settle_region() -> None:
@@ -1038,10 +1072,10 @@ def _disabled_receipt(lang: str) -> Dict[str, Any]:
 async def nekopower_dispatch(payload: Dict[str, Any]):
     """Hand one sentence of hers to the task brain and return the receipt of its first round."""
     text = (payload or {}).get("text")
-    lanlan_name = (payload or {}).get("lanlan_name")
+    character_name = (payload or {}).get("lanlan_name")
     if not isinstance(text, str) or not text.strip():
         raise HTTPException(400, "text required")
-    if not isinstance(lanlan_name, str) or not lanlan_name:
+    if not isinstance(character_name, str) or not character_name:
         raise HTTPException(400, "lanlan_name required")
     lang = _resolve_session_language((payload or {}).get("language"))
     if not nekopower_on():
@@ -1053,7 +1087,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
     host = await ready_host()
     receipt = await host.dispatch(
         text,
-        lanlan_name=lanlan_name,
+        lanlan_name=character_name,
         user_text=user_text if isinstance(user_text, str) else "",
         conversation_id=conversation_id if isinstance(conversation_id, str) and conversation_id else None,
         source_message_ref=payload.get("source_message_ref"),
@@ -1063,7 +1097,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
     )
     logger.info(
         "[NekoPower] dispatch: lanlan=%s kind=%s reason=%s model_calls=%d",
-        lanlan_name, receipt.kind, receipt.reason or "-", receipt.model_calls,
+        character_name, receipt.kind, receipt.reason or "-", receipt.model_calls,
     )
     return {
         "success": True,
@@ -1078,8 +1112,8 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
 @app.post("/nekopower/query")
 async def nekopower_query(payload: Dict[str, Any]):
     """Answer what is going on, or whether something can be done. No model is asked."""
-    lanlan_name = (payload or {}).get("lanlan_name")
-    if not isinstance(lanlan_name, str) or not lanlan_name:
+    character_name = (payload or {}).get("lanlan_name")
+    if not isinstance(character_name, str) or not character_name:
         raise HTTPException(400, "lanlan_name required")
     text = (payload or {}).get("text")
     task_id = (payload or {}).get("id")
@@ -1089,7 +1123,7 @@ async def nekopower_query(payload: Dict[str, Any]):
     host = await ready_host()
     answer = await host.query(
         text if isinstance(text, str) else "",
-        lanlan_name=lanlan_name,
+        lanlan_name=character_name,
         lang=lang,
         commission_id=task_id if isinstance(task_id, str) else "",
     )
@@ -1106,8 +1140,8 @@ async def nekopower_ask_session(payload: Dict[str, Any]):
     tools. Every outcome is a text for her; the log carries no question or
     answer.
     """
-    lanlan_name = (payload or {}).get("lanlan_name")
-    if not isinstance(lanlan_name, str) or not lanlan_name:
+    character_name = (payload or {}).get("lanlan_name")
+    if not isinstance(character_name, str) or not character_name:
         raise HTTPException(400, "lanlan_name required")
     target = (payload or {}).get("target")
     question = (payload or {}).get("question")
@@ -1120,7 +1154,7 @@ async def nekopower_ask_session(payload: Dict[str, Any]):
             target if isinstance(target, str) else "",
             question if isinstance(question, str) else "",
             lang=lang,
-            lanlan_name=lanlan_name,
+            lanlan_name=character_name,
         )
     except RuntimeError as exc:
         # The host's own HostShuttingDown, checked by name as the console routes do.
@@ -1189,7 +1223,7 @@ async def _run_dialogue_quota_check(
 
 async def _probe_dialogue_model_caps(
     *,
-    lanlan_name: str,
+    character_name: str,
     channel_kind: str,
     session_key: str,
 ) -> Dict[str, Any]:
@@ -1199,12 +1233,12 @@ async def _probe_dialogue_model_caps(
     host = peek_host()
     if host is not None:
         return await host.dialogue_capabilities(
-            lanlan_name=lanlan_name,
+            lanlan_name=character_name,
             channel_kind=channel_kind,
             session_key=session_key,
         )
     return await probe_cold_dialogue_capabilities(
-        lanlan_name=lanlan_name,
+        lanlan_name=character_name,
         channel_kind=channel_kind,
         session_key=session_key,
     )
@@ -1239,7 +1273,7 @@ async def nekopower_dialogue_capabilities(
 
     try:
         caps = await _probe_dialogue_model_caps(
-            lanlan_name=clean_name,
+            character_name=clean_name,
             channel_kind=clean_channel,
             session_key=clean_key,
         )
@@ -1296,9 +1330,9 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     handler_started = time.monotonic()
 
     body = payload if isinstance(payload, dict) else {}
-    lanlan_name = body.get("lanlan_name")
+    character_name = body.get("lanlan_name")
     prompt_text = body.get("prompt_text")
-    if not isinstance(lanlan_name, str) or not lanlan_name.strip():
+    if not isinstance(character_name, str) or not character_name.strip():
         raise HTTPException(400, "lanlan_name required")
     if not isinstance(prompt_text, str) or not prompt_text.strip():
         raise HTTPException(400, "prompt_text required")
@@ -1323,7 +1357,7 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     )
     deadline = handler_started + total_budget
 
-    clean_name = lanlan_name.strip()
+    clean_name = character_name.strip()
     session_key = body.get("session_key")
     channel_kind = body.get("channel_kind")
     clean_key = session_key.strip() if isinstance(session_key, str) and session_key.strip() else "main"
@@ -1339,7 +1373,7 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     try:
         caps = await asyncio.wait_for(
             _probe_dialogue_model_caps(
-                lanlan_name=clean_name,
+                character_name=clean_name,
                 channel_kind=clean_channel,
                 session_key=clean_key,
             ),
@@ -1457,7 +1491,7 @@ def _refuse_browser_internal_request(request: Request) -> None:
         raise HTTPException(403, "untrusted_origin")
 
 
-async def _peek_owner_inbox_readonly(lanlan_name: str, *, limit: int) -> List[Dict[str, Any]]:
+async def _peek_owner_inbox_readonly(character_name: str, *, limit: int) -> List[Dict[str, Any]]:
     """Read pending ``for_owner`` notes straight from the ledger file without building a host."""
     from nekopower.host import mount
 
@@ -1474,7 +1508,7 @@ async def _peek_owner_inbox_readonly(lanlan_name: str, *, limit: int) -> List[Di
                 "FROM owner_inbox_messages "
                 "WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? "
                 "ORDER BY id ASC LIMIT ?",
-                (lanlan_name, time.time(), limit),
+                (character_name, time.time(), limit),
             ).fetchall()
         except sqlite3.Error:
             return []
@@ -1508,8 +1542,8 @@ async def internal_messenger_owner_inbox_peek(request: Request, payload: Dict[st
     """Peek pending ``for_owner`` inbox notes for ``proactive_turn`` without building an idle host."""
     _refuse_browser_internal_request(request)
     body = payload if isinstance(payload, dict) else {}
-    lanlan_name = str(body.get("lanlan_name") or "").strip()
-    if not lanlan_name:
+    character_name = str(body.get("lanlan_name") or "").strip()
+    if not character_name:
         raise HTTPException(400, "lanlan_name required")
     raw_limit = body.get("limit", 5)
     try:
@@ -1522,9 +1556,9 @@ async def internal_messenger_owner_inbox_peek(request: Request, payload: Dict[st
             return {"ok": True, "items": []}
         if not await ledger_exists():
             return {"ok": True, "items": []}
-        items = await _peek_owner_inbox_readonly(lanlan_name, limit=limit)
+        items = await _peek_owner_inbox_readonly(character_name, limit=limit)
         return {"ok": True, "items": items}
-    items = await host.ledger.peek_owner_inbox(lanlan_name, limit=limit)
+    items = await host.ledger.peek_owner_inbox(character_name, limit=limit)
     return {"ok": True, "items": items}
 
 
@@ -1533,9 +1567,9 @@ async def internal_messenger_owner_inbox_ack(request: Request, payload: Dict[str
     """Acknowledge/dequeue surfaced ``for_owner`` notes ONLY after a non-[PASS] proactive delivery."""
     _refuse_browser_internal_request(request)
     body = payload if isinstance(payload, dict) else {}
-    lanlan_name = str(body.get("lanlan_name") or "").strip()
+    character_name = str(body.get("lanlan_name") or "").strip()
     raw_ids = body.get("item_ids")
-    if not lanlan_name or not isinstance(raw_ids, list):
+    if not character_name or not isinstance(raw_ids, list):
         raise HTTPException(400, "lanlan_name and item_ids required")
     host = peek_host()
     if host is None:
@@ -1544,7 +1578,7 @@ async def internal_messenger_owner_inbox_ack(request: Request, payload: Dict[str
         if not await ledger_exists():
             return {"ok": True, "acked": 0}
         host = await ready_host()
-    acked = await host.ledger.ack_owner_inbox(lanlan_name, raw_ids)
+    acked = await host.ledger.ack_owner_inbox(character_name, raw_ids)
     return {"ok": True, "acked": acked}
 
 

@@ -88,7 +88,7 @@ async def test_normal_delivery_guards_tts_and_commit_with_engagement_snapshot(
     result = await _commit_proactive_delivery(
         mgr=mgr,
         proactive_sid="proactive-sid",
-        lanlan_name="Neko",
+        character_name="Neko",
         response_text="这句不应在用户互动后送达。",
         source_tag="CHAT",
         active_channels=[],
@@ -147,7 +147,7 @@ async def test_normal_delivery_commits_text_when_local_tts_enqueue_fails():
     result = await _commit_proactive_delivery(
         mgr=mgr,
         proactive_sid="proactive-sid",
-        lanlan_name="Neko",
+        character_name="Neko",
         response_text="文字仍应送达。",
         source_tag="CHAT",
         active_channels=[],
@@ -186,7 +186,7 @@ async def test_normal_delivery_passes_its_round_to_the_tts_and_commit_guards():
     await _commit_proactive_delivery(
         mgr=mgr,
         proactive_sid="proactive-sid",
-        lanlan_name="Neko",
+        character_name="Neko",
         response_text="本轮的话。",
         source_tag="CHAT",
         active_channels=[],
@@ -224,7 +224,7 @@ async def test_materialless_music_delivery_is_committed_as_chat_evidence():
     result = await _commit_proactive_delivery(
         mgr=mgr,
         proactive_sid="proactive-sid",
-        lanlan_name="Neko",
+        character_name="Neko",
         response_text="没有实际曲目的普通主动搭话。",
         source_tag="MUSIC",
         active_channels=["music"],
@@ -440,7 +440,7 @@ async def test_break_reminder_applies_unanswered_repeat_regen_before_delivery(
     )
 
     result = await break_reminders._deliver_break_reminder_via_llm(
-        lanlan_name="Neko",
+        character_name="Neko",
         mgr=mgr,
         config_manager=config_manager,
         system_prompt="Generate one concise water-break reminder.",
@@ -575,7 +575,7 @@ async def test_break_reminder_tts_failure_restores_message_handling(monkeypatch)
     )
 
     result = await break_reminders._deliver_break_reminder_via_llm(
-        lanlan_name="Neko",
+        character_name="Neko",
         mgr=mgr,
         config_manager=config_manager,
         system_prompt="Generate one concise movement reminder.",
@@ -636,7 +636,7 @@ async def test_guard_regenerates_then_drops_still_unanswered_repeat(monkeypatch)
     output = await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="unanswered-repeat-test",
+        character_name="unanswered-repeat-test",
         response_text="屏幕上这个小猫按钮好好看啊，快点点一下看看吧。",
         full_text="屏幕上这个小猫按钮好好看啊，快点点一下看看吧。",
         source_tag="CHAT",
@@ -705,7 +705,7 @@ async def test_unanswered_score_failure_keeps_bm25_guard_active(monkeypatch):
     output = await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="unanswered-failure-bm25-test",
+        character_name="unanswered-failure-bm25-test",
         response_text="这是触发既有 BM25 防线的主动话题。",
         full_text="这是触发既有 BM25 防线的主动话题。",
         source_tag="CHAT",
@@ -780,7 +780,7 @@ async def test_regenerated_fresh_music_recomputes_text_exemption(monkeypatch):
     output = await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="regen-fresh-music-exemption-test",
+        character_name="regen-fresh-music-exemption-test",
         response_text="先聊一个会触发长窗口改写的旧话题。",
         full_text="先聊一个会触发长窗口改写的旧话题。",
         source_tag="CHAT",
@@ -885,7 +885,7 @@ async def _run_fresh_meme_guard(harness, response_text):
     return await _guard_phase2_output(
         mgr=harness.mgr,
         proactive_sid="sid",
-        lanlan_name="fresh-meme-literal-regen-test",
+        character_name="fresh-meme-literal-regen-test",
         response_text=response_text,
         full_text=response_text,
         source_tag="MEME",
@@ -1036,7 +1036,7 @@ async def test_regenerated_music_without_material_keeps_text_rechecks(monkeypatc
     output = await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="regen-materialless-music-test",
+        character_name="regen-materialless-music-test",
         response_text="先聊一个会触发长窗口改写的旧话题。",
         full_text="先聊一个会触发长窗口改写的旧话题。",
         source_tag="CHAT",
@@ -1105,7 +1105,7 @@ async def test_initial_music_without_material_keeps_text_rechecks(monkeypatch):
     output = await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="initial-materialless-music-test",
+        character_name="initial-materialless-music-test",
         response_text="还是来聊聊这个一直重复的旧话题吧。",
         full_text="还是来聊聊这个一直重复的旧话题吧。",
         source_tag="MUSIC",
@@ -1187,7 +1187,7 @@ async def test_regenerated_delivery_aborts_when_engagement_cutoff_advances(
     output = await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="regen-silence-refresh-test",
+        character_name="regen-silence-refresh-test",
         response_text="这是用户一直没有回应的旧主动话题。",
         full_text="这是用户一直没有回应的旧主动话题。",
         source_tag="CHAT",
@@ -1256,7 +1256,7 @@ async def test_fresh_music_material_skips_unanswered_text_scoring(monkeypatch):
     output = await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="fresh-music-unanswered-repeat-test",
+        character_name="fresh-music-unanswered-repeat-test",
         response_text="这首歌听起来很舒服，快点开来听听吧。",
         full_text="这首歌听起来很舒服，快点开来听听吧。",
         source_tag="MUSIC",
@@ -1349,8 +1349,8 @@ async def test_mini_game_button_response_records_user_engagement(monkeypatch):
     )
     mgr = SimpleNamespace(note_user_engagement=MagicMock())
     manager_registry = SimpleNamespace(
-        get=lambda lanlan_name: (
-            mgr if lanlan_name == "button-engagement-test" else None
+        get=lambda character_name: (
+            mgr if character_name == "button-engagement-test" else None
         )
     )
     monkeypatch.setattr(
@@ -1518,7 +1518,7 @@ async def test_regen_literal_block_records_its_own_reason_and_fragment(monkeypat
     await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="regen-literal-attribution-test",
+        character_name="regen-literal-attribution-test",
         response_text=initial,
         full_text=initial,
         source_tag="CHAT",
@@ -1613,7 +1613,7 @@ async def test_regen_unanswered_block_records_its_own_reason_and_fragment(monkey
     await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="regen-unanswered-attribution-test",
+        character_name="regen-unanswered-attribution-test",
         response_text="还是来聊聊这个一直重复的旧话题吧。",
         full_text="还是来聊聊这个一直重复的旧话题吧。",
         source_tag="CHAT",
@@ -1712,7 +1712,7 @@ async def test_break_reminder_regen_block_records_the_rewrite_phrase(monkeypatch
     )
 
     result = await break_reminders._deliver_break_reminder_via_llm(
-        lanlan_name="Neko",
+        character_name="Neko",
         mgr=mgr,
         config_manager=SimpleNamespace(
             aget_model_api_config=AsyncMock(
@@ -1800,7 +1800,7 @@ async def test_regen_bm25_block_records_its_own_reason_and_fragment(monkeypatch)
     await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="regen-bm25-attribution-test",
+        character_name="regen-bm25-attribution-test",
         response_text="还是来聊聊初稿的老梗吧。",
         full_text="还是来聊聊初稿的老梗吧。",
         source_tag="CHAT",
@@ -1844,6 +1844,8 @@ async def test_regen_bm25_block_records_its_own_reason_and_fragment(monkeypatch)
         ("[CHAT]\n[Screen]\n换个话题聊聊呀", "换个话题聊聊呀", None),
         ("[CHAT][Screen][PASS]换个话题聊聊呀", None, "PASS_DUPLICATE"),
         ("[CHAT]\n[Screen]\n", None, "PASS_DUPLICATE"),
+        ('[CHAT]{"source":"[PASS]","text":"Let\'s chat."}', None, "PASS_DUPLICATE"),
+        ('[CHAT]{"text":"a\\uff5cb\\uff5cc"}', None, "PASS_DUPLICATE"),
     ],
 )
 async def test_guard_phase2_bm25_regen_strips_screen_tag_leaks(
@@ -1892,7 +1894,7 @@ async def test_guard_phase2_bm25_regen_strips_screen_tag_leaks(
     outcome = await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name="regen-screen-leak-test",
+        character_name="regen-screen-leak-test",
         response_text="又是老梗的初稿。",
         full_text="又是老梗的初稿。",
         source_tag="CHAT",

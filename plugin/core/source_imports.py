@@ -84,6 +84,24 @@ class PluginSourceFinder(importlib.abc.MetaPathFinder):
         )
 
 
+def expose_plugin_vendor(plugin_dir: Path, logger, *, external: Path | None = None) -> None:
+    """Put one plugin's own dependency directories in front of ``sys.path``.
+
+    Shared by the plugin process and the pytest hook of ``check --release``, so
+    a plugin's tests import the packages the running plugin imports. Only
+    ``plugin_dir/vendor`` and ``external`` (a ``.v/<vendor_key>/`` directory
+    the host installed) are added, never the vendor/ of another plugin.
+    """
+    bundled = plugin_dir / "vendor"
+    # Insert bundled first, then external at sys.path[0] so external .v/<vendor_key>
+    # has top precedence when bound while pre-packaged vendor/ remains supported.
+    for vendor_dir in (bundled if bundled.is_dir() else None, external):
+        if vendor_dir is None or str(vendor_dir) in sys.path:
+            continue
+        sys.path.insert(0, str(vendor_dir))
+        logger.info("[Plugin Process] Added plugin vendor path to sys.path: {}", vendor_dir)
+
+
 def ensure_plugins_namespace(plugin_root: Path, logger) -> None:
     """Create a namespace without exposing sibling installations."""
 

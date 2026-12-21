@@ -384,19 +384,23 @@ describe('plugin updates store — check', () => {
   })
 })
 
-// ─── boot popup ─────────────────────────────────────────────────────────────
+// ─── boot check ─────────────────────────────────────────────────────────────
 
-describe('plugin updates store — boot popup', () => {
-  it('pops up only when something is outdated, and only once per window', async () => {
+describe('plugin updates store — boot check', () => {
+  it('finds what is outdated but opens nothing, on every window load', async () => {
     setPlugins([plugin('alpha', marketSource('15', '1.0.0'))])
     vi.mocked(fetchMarketLatestVersions).mockResolvedValue(latestRows([[15, '1.1.0']]))
 
     const store = usePluginUpdatesStore()
     await store.checkOnBoot()
-    expect(store.popupOpen).toBe(true)
+    // The list no longer pops up by itself: a dot on the sidebar and a line on the Installed tab say it.
+    expect(store.candidates.map((candidate) => candidate.pluginId)).toEqual(['alpha'])
+    expect(store.popupOpen).toBe(false)
 
-    store.closePopup()
+    // Checking again (the old flag kept a second boot check of the window from running at all)
+    // keeps the candidates that feed the dot, still without opening.
     await store.checkOnBoot()
+    expect(store.candidates).toHaveLength(1)
     expect(store.popupOpen).toBe(false)
   })
 
@@ -407,6 +411,7 @@ describe('plugin updates store — boot popup', () => {
     const store = usePluginUpdatesStore()
     await store.checkOnBoot()
     expect(store.popupOpen).toBe(false)
+    expect(store.candidates).toEqual([])
   })
 
   it('stays hidden and silent when the market cannot be reached', async () => {
@@ -417,6 +422,17 @@ describe('plugin updates store — boot popup', () => {
     await expect(store.checkOnBoot()).resolves.toBeUndefined()
     expect(store.popupOpen).toBe(false)
     expect(store.candidates).toEqual([])
+  })
+
+  it('opens the list only when asked for, and checks again then', async () => {
+    setPlugins([plugin('alpha', marketSource('15', '1.0.0'))])
+    vi.mocked(fetchMarketLatestVersions).mockResolvedValue(latestRows([[15, '1.1.0']]))
+
+    const store = usePluginUpdatesStore()
+    await store.checkOnBoot()
+    await store.openFromButton()
+    expect(store.popupOpen).toBe(true)
+    expect(fetchMarketLatestVersions).toHaveBeenCalledTimes(2)
   })
 })
 

@@ -13,7 +13,7 @@ import ReviewsPane from './ReviewsPane.vue'
 import RulesPane from './RulesPane.vue'
 
 const api = vi.hoisted(() => ({
-  listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] as SpaceStrayTopic[] })), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(), readIndex: vi.fn(),
+  listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] as SpaceStrayTopic[] })), setProjectWorkdir: vi.fn(), setProjectPRDelivery: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(), readIndex: vi.fn(),
   listEntries: vi.fn(), readEntry: vi.fn(), fileEntry: vi.fn(), editEntry: vi.fn(), deleteEntry: vi.fn(), listRemoved: vi.fn(),
   listReviews: vi.fn(), readReview: vi.fn(), deleteReview: vi.fn(),
   listPreferences: vi.fn(), editPreference: vi.fn(), removePreference: vi.fn(),
@@ -345,6 +345,40 @@ describe('the familiar space page', () => {
     ])
   })
 
+  it('saves and clears GitHub PR delivery for the selected project', async () => {
+    const delivery = { remote: 'upstream', base_branch: 'release' }
+    api.listProjects.mockResolvedValueOnce({ projects: [project(), project({ name: 'Second project' })] })
+    let finishSave!: (value: { project: SpaceProject }) => void
+    api.setProjectPRDelivery.mockReturnValueOnce(new Promise<{ project: SpaceProject }>(resolve => { finishSave = resolve }))
+      .mockResolvedValueOnce({ project: project() })
+    route.query = { project: 'Ledger tool' }
+    await mount(FamiliarSpace)
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.files)
+
+    await click(byTest('project-delivery-edit'))
+    await click(byTest('project-delivery-pr')?.querySelector('input'))
+    await type('project-delivery-remote', 'upstream')
+    await type('project-delivery-base', 'release')
+    await click(byTest('project-delivery-save'))
+    expect(api.setProjectPRDelivery).toHaveBeenLastCalledWith('Ledger tool', delivery)
+    // The dialog is unmounted before the response when the browser navigates to another project.
+    route.query = { project: 'Second project' }
+    await flush()
+    expect(byTest('space-project')?.querySelector('h2')?.textContent).toBe('Second project')
+    finishSave({ project: project({ pr_delivery: delivery }) })
+    await flush()
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.files)
+    route.query = { project: 'Ledger tool' }
+    await flush()
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.pr)
+
+    await click(byTest('project-delivery-edit'))
+    await click(byTest('project-delivery-files')?.querySelector('input'))
+    await click(byTest('project-delivery-save'))
+    expect(api.setProjectPRDelivery).toHaveBeenLastCalledWith('Ledger tool', null)
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.files)
+  })
+
   it('names an archived project by its directory and year, and shows it read-only', async () => {
     const { container } = await mount(FamiliarSpace)
     await click(container.querySelector('[data-scope="2026/moving-list"]'))
@@ -391,6 +425,46 @@ describe('the familiar space page', () => {
     await mount(FamiliarSpace)
     expect(byTest('space-project')).toBeTruthy()
     expect(byTest('workdir-change')).toBeNull()
+  })
+
+  it.each(['workdir', 'delivery'])('keeps both project settings when the %s response arrives last', async last => {
+    const original = project({ pr_delivery: { remote: 'origin', base_branch: 'main' } })
+    const moved = { ...original, workdir: 'D:/code/ledger-v2' }
+    const delivered = { ...original, pr_delivery: { remote: 'origin', base_branch: 'release' } }
+    api.listProjects.mockResolvedValueOnce({ projects: [original] })
+    let finishWorkdir!: (value: { project: SpaceProject }) => void
+    let finishDelivery!: (value: { project: SpaceProject }) => void
+    api.setProjectWorkdir.mockReturnValueOnce(new Promise(resolve => { finishWorkdir = resolve }))
+    api.setProjectPRDelivery.mockReturnValueOnce(new Promise(resolve => { finishDelivery = resolve }))
+    route.query = { project: 'Ledger tool' }
+    await mount(FamiliarSpace)
+
+    await click(byTest('workdir-change'))
+    await type('workdir-path', 'D:/code/ledger-v2')
+    await click(byTest('workdir-save'))
+    await click(buttonSaying(document.body, 'Cancel'))
+    await click(byTest('project-delivery-edit'))
+    await type('project-delivery-base', 'release')
+    await click(byTest('project-delivery-save'))
+
+    const finish = {
+      workdir: () => finishWorkdir({ project: moved }),
+      delivery: () => finishDelivery({ project: delivered }),
+    }
+    if (last === 'workdir') {
+      finish.delivery()
+      await flush()
+      finish.workdir()
+    } else {
+      finish.workdir()
+      await flush()
+      finish.delivery()
+    }
+    await flush()
+    expect(byTest('space-project')?.textContent).toContain('D:/code/ledger-v2')
+    await click(byTest('project-delivery-edit'))
+    const base = document.querySelector<HTMLInputElement>('[data-testid="project-delivery-base"] input, input[data-testid="project-delivery-base"]')
+    expect(base?.value).toBe('release')
   })
 
   it('goes to the rules from the familiar an address opened on', async () => {

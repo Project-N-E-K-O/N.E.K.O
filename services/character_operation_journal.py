@@ -637,7 +637,7 @@ class _Recovery:
         if self.old_name in names:
             self._require_same_character(names[self.old_name], self.old_name)
         if self.old_name not in names and not rollback_started:
-            self._finish_delete()
+            self._finish_delete(names)
             return "completed"
         self._roll_back(None if self.old_name in names else characters)
         return "rolled_back"
@@ -972,10 +972,23 @@ class _Recovery:
             catgirl_name=self.new_name,
         )
 
-    def _finish_delete(self) -> None:
+    def _finish_delete(self, names: dict[str, Any]) -> None:
         failures: list[BaseException] = []
         character_uid = str(self.payload.get("character_uid") or "").strip()
         if character_uid:
+            # Only the first recovery knows that no subsequent re-import
+            # could have created a new intent for the deleted UID.
+            if not self.deferred and (self.data_root / "chat_sync" / "state.sqlite3").is_file():
+                try:
+                    from services.chat_sync.runtime import notify_local_character_deleted
+                    from utils.config_manager.reserved_schema import get_character_uid, is_valid_character_uid
+
+                    live = {get_character_uid(card) if isinstance(card, dict) else None for card in names.values()}
+                    if is_valid_character_uid(character_uid) and None not in live and character_uid not in live:
+                        _run_coroutine(notify_local_character_deleted(self.config_manager, character_uid))
+                except Exception:
+                    # Optional sync must not hold up recovery of the local roster.
+                    logger.warning("Could not resume chat sync cleanup for a recovered deletion")
             try:
                 from utils.chat_avatar_store import remove_record
                 from utils.config_manager.storage_roots import chat_avatar_directory

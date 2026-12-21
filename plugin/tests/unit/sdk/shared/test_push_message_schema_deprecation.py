@@ -154,3 +154,31 @@ def test_explicit_v2_axes_override_legacy_defaults_independently(
     assert explicit_visibility["ai_behavior"] == "blind"
     assert explicit_ai_behavior["visibility"] == expected_visibility
     assert explicit_ai_behavior["ai_behavior"] == "read"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "legacy_silent"),
+    [
+        # The old silent switch: "hud" is only its translation.
+        ({"delivery": "silent"}, True),
+        ({"reply": False}, True),
+        ({"delivery": False}, True),
+        # The author chose the HUD in the new words, alone or over the old switch.
+        ({"visibility": ["hud"], "ai_behavior": "blind"}, False),
+        ({"visibility": ["hud"], "delivery": "silent"}, False),
+        ({"ai_behavior": "blind", "reply": False}, False),
+        # Old switches that never meant the HUD.
+        ({"delivery": "passive"}, False),
+        ({"reply": True}, False),
+        # A music card replaces the visibility the old switch gave.
+        ({"message_type": "music_play_url", "delivery": "silent", "metadata": {"url": "https://example.test/a.mp3"}}, False),
+    ],
+)
+def test_only_the_old_silent_switch_marks_a_hud_text_as_legacy_silent(
+    kwargs: dict, legacy_silent: bool
+) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        payload = translate_push_message(parts=[{"type": "text", "text": "x"}], **kwargs)
+
+    assert payload["legacy_silent"] is legacy_silent

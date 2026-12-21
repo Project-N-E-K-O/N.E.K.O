@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -24,7 +25,7 @@ function boot({enabled, ready = true, deferred = false} = {}) {
   };
   if (enabled !== undefined) window.appState.activityContextPromptEnabled = enabled;
   if (ready) window.nekoTelemetryBranch = 'main';
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'static/app/app-context-prompt.js'), 'utf8'), {window, console, queueMicrotask});
+  vm.runInNewContext(flatDomainScript('static/app/app-context-prompt.js'), {window, console, queueMicrotask});
   return {window, prompts, events, get saves() {return saves;}};
 }
 for (const context of ['work', 'play']) {
@@ -156,7 +157,7 @@ function settingsBoot(store = new Map(), server = {}) {
     removeEventListener() {}, dispatchEvent() {},
     appContextPrompt: {syncSetting() {sandbox.synced = sandbox.window.appState.activityContextPromptEnabled;}},
   };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'static/app/app-settings.js'), 'utf8'), sandbox);
+  vm.runInNewContext(flatDomainScript('static/app/app-settings.js'), sandbox);
   return {sandbox, window: sandbox.window, listeners, store, posts};
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -205,6 +206,10 @@ test('cross-window prompt changes preserve the proactive timer', async () => {
   h.window.scheduleProactiveChat = () => schedules++;
   h.listeners.get('storage')({key: 'project_neko_settings', newValue: JSON.stringify({activityContextPromptEnabled: false})});
   assert.equal(h.window.appState.activityContextPromptEnabled, false);
+  assert.equal(schedules, 0);
+  // Neither do the words beside her head.
+  h.listeners.get('storage')({key: 'project_neko_settings', newValue: JSON.stringify({avatarBubbleTextEnabled: false})});
+  assert.equal(h.window.appState.avatarBubbleTextEnabled, false);
   assert.equal(schedules, 0);
   h.listeners.get('storage')({key: 'project_neko_settings', newValue: JSON.stringify({proactiveChatInterval: 123})});
   assert.equal(schedules, 1);

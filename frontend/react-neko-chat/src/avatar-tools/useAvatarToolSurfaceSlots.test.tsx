@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import { ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } from '../avatarTools';
+import { ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } from './selection';
 import { useAvatarToolSurfaceSlots } from './useAvatarToolSurfaceSlots';
 import type { LocalAvatarToolCatalog } from './useLocalAvatarToolCatalog';
 

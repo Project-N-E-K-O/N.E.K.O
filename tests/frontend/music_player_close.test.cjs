@@ -1,4 +1,6 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('./foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -7,11 +9,41 @@ const test = require('node:test');
 const root = path.resolve(__dirname, '../..');
 const frontendRequire = createRequire(path.join(root, 'frontend/react-neko-chat/package.json'));
 const { JSDOM } = frontendRequire('jsdom');
+const { execFileSync } = require('node:child_process');
 // Allows the same behavioral cases to run against the unmodified checkout.
 const source = process.env.MUSIC_UI_REVISION
-    ? require('node:child_process').execFileSync('git', ['show', `${process.env.MUSIC_UI_REVISION}:static/jukebox/music_ui.js`], {cwd:root, encoding:'utf8'})
+    ? execFileSync('git', ['show', `${process.env.MUSIC_UI_REVISION}:static/jukebox/music_ui.js`], { cwd: root, encoding: 'utf8' })
     : fs.readFileSync(process.env.MUSIC_UI_SOURCE_PATH
         || path.join(root, 'static/jukebox/music_ui.js'), 'utf8');
+const chatMirrorSource = (() => {
+    if (process.env.MUSIC_UI_REVISION) {
+        try {
+            return execFileSync(
+                'git',
+                ['show', `${process.env.MUSIC_UI_REVISION}:static/app/cross-window-chat-mirror.js`],
+                { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+            );
+        } catch (_) {
+            if (/\bwindow\.__nekoMirrorChatAppend\s*=(?!=)/.test(source)) return null;
+            const ts = execFileSync('git', ['show', process.env.MUSIC_UI_REVISION +
+                ':frontend/app-shell/src/foundation/cross-window-chat-mirror.ts'], { cwd: root, encoding: 'utf8' });
+            return foundationScript('cross-window-chat-mirror', ts);
+        }
+    }
+    if (process.env.MUSIC_UI_SOURCE_PATH) {
+        if (/\bwindow\.__nekoMirrorChatAppend\s*=(?!=)/.test(source)) {
+            return null;
+        }
+        const siblingMirrorPath = path.resolve(
+            path.dirname(process.env.MUSIC_UI_SOURCE_PATH),
+            '../app/cross-window-chat-mirror.js'
+        );
+        if (fs.existsSync(siblingMirrorPath)) {
+            return fs.readFileSync(siblingMirrorPath, 'utf8');
+        }
+    }
+    return foundationScript('cross-window-chat-mirror');
+})();
 
 async function flush() {
     for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -152,6 +184,7 @@ function createSurface(t, options = {}) {
             finally { w.aplayer = null; delete w.aplayerControls; }
         };
     }
+    if (chatMirrorSource) w.eval(chatMirrorSource);
     w.eval(source);
     t.after(() => { w.dispatchEvent(new w.PageTransitionEvent('pagehide')); timers.clear(); w.close(); });
     return {
@@ -222,8 +255,8 @@ function offerRecommendation(s, awarenessState, options = {}) {
     s.w.reactChatWindowHost = { appendMessage(m) { messages.set(m.id, m); },
         updateMessage(id, patch) { Object.assign(messages.get(id), patch); } };
     // Exercise the real consent controller AND dispatcher, not the smoke fixture shortcut.
-    s.w.eval(fs.readFileSync(path.join(root, 'static/app/app-chat.js'), 'utf8'));
-    s.w.eval(fs.readFileSync(path.join(root, 'static/app/app-recommendations.js'), 'utf8'));
+    s.w.eval(flatDomainScript('static/app/app-music-dispatch.js'));
+    s.w.eval(flatDomainScript('static/app/app-recommendations.js'));
     const id = '19f3bbca-a275-43d4-923d-1b2ceee91943';
     s.w.nekoMusicRecommendations.offer({ id, state: 'pending', expires_at: s.w.Date.now()/1000+1800,
         ...(options.offerContext ? {offer_context:options.offerContext} : {}),
@@ -533,7 +566,7 @@ test('actual app capture bridge advances a playing audio after clear and holds o
 });
 
 for (const stage of ['dispatcher', 'library', 'factory', 'delayed play', 'media wait', 'interaction unlock']) {
-    for (const invalidation of ['hidden then restored', 'clear', 'character']) {
+    for (const invalidation of ['hidden then restored', 'clear', 'character', 'neko:music-stop', 'neko:action-invalidated']) {
         test(`recommendation cancellation crosses ${stage} after ${invalidation}`, async t => {
             const s = createSurface(t, { deferInit: stage === 'factory', mediaPending: stage === 'media wait' });
             const r = offerRecommendation(s);
@@ -549,7 +582,8 @@ for (const stage of ['dispatcher', 'library', 'factory', 'delayed play', 'media 
                 hidden = false;
                 s.w.document.dispatchEvent(new s.w.Event('visibilitychange'));
             } else if (invalidation === 'clear') s.w.dispatchEvent(new s.w.Event('react-chat-window:messages-cleared'));
-            else s.w.lanlan_config.lanlan_name = 'Other';
+            else if (invalidation === 'character') s.w.lanlan_config.lanlan_name = 'Other';
+            else s.w.dispatchEvent(new s.w.Event(invalidation));
             if (stage === 'dispatcher') {
                 s.w.sendMusicMessage = send; s.w.sendMusicMessageDetailed = detailed;
                 s.w.dispatchEvent(new s.w.Event('music-ui-ready'));
@@ -1581,6 +1615,26 @@ test('local snapshot is audible only while actually sounding, and change events 
     assert.equal(changes, afterPlay + 4);
 });
 
+test('the snapshot tells a muted player apart, and only the mute flip is a change', async t => {
+    const r = receiptSurface(t);
+    let changes = 0;
+    r.s.w.addEventListener('neko-music-playback-change', () => changes++);
+    const player = await r.play({ url: '/api/music/play/netease/77' });
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().muted, false);
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().volume, 0.2);
+    const before = changes;
+    player.volume(0.5); player.emit('volumechange');
+    assert.equal(changes, before, 'dragging the volume is not a playback change');
+    player.volume(0); player.emit('volumechange');
+    const muted = r.s.w.getMusicPlaybackSnapshot();
+    assert.equal(muted.muted, true);
+    assert.equal(muted.audible, true, 'audible keeps meaning "playing" for its other readers');
+    assert.equal(changes, before + 1);
+    player.volume(0.3); player.emit('volumechange');
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().muted, false);
+    assert.equal(changes, before + 2);
+});
+
 test('mirror snapshot follows the owner and stops being audible when the owner goes quiet', async t => {
     const { owner, follower } = pair(t);
     owner.w.appState = { socket: null };
@@ -1804,4 +1858,42 @@ test('a short replay that ends again still submits its listened interval', async
     assert.ok(replay, 'ending a short replay again submits its interval');
     assert.equal(replay.fields.measurement.range_end_ms - replay.fields.measurement.range_start_ms, 3000);
     assert.equal(events.filter(e => e.kind === 'ended').length, 1, 'the business state is not recorded twice');
+});
+
+test('an automatic music request is only counted when the player actually starts', async t => {
+    const s = createSurface(t), r = offerRecommendation(s);
+    r.show(); await s.advance(10000);
+    assert.equal(s.w.isMusicRecommendRateLimited(), false);
+    assert.equal(r.events.filter(e => e.kind === 'playing').length, 0);
+    await s.advance(101);
+    assert.equal(s.w.isMusicRecommendRateLimited(), true);
+    assert.equal(r.events.filter(e => e.kind === 'playing').length, 1);
+    s.w.dispatchEvent(new s.w.Event('neko:action-invalidated'));
+    assert.equal(s.players[0].audio.paused, false);
+});
+test('quiet mode only suppresses automatic requests, including direct proactive dispatch', async t => {
+    const s = createSurface(t), r = offerRecommendation(s);
+    s.w.nekoActions = { capture: () => ({ allowed: () => false }) };
+    r.show(); await s.advance(10101);
+    assert.equal(r.events.some(e => e.kind === 'accepted'), false);
+    const track = r.message.blocks[0].track;
+    assert.equal(await s.w.dispatchMusicPlay(track, {source:'proactive'}), false);
+    r.choose(); await s.advance(101);
+    assert.equal(s.players[0].audio.paused, false);
+    assert.equal(r.events.filter(e => e.kind === 'playing').length, 1);
+    const explicit = s.w.dispatchMusicPlay({...track}, { source:'toolkit' });
+    await s.advance(101);
+    assert.equal(await explicit, true);
+});
+
+test('closing the player revokes the exposed offer but leaves its manual control usable', async t => {
+    const s = createSurface(t), r = offerRecommendation(s);
+    const prior = await s.start(true);
+    await s.advance(200); await prior.promise;
+    r.show(); await s.advance(1000);
+    s.clickClose(); await s.advance(10000);
+    assert.equal(r.events.some(e => e.kind === 'accepted'), false);
+    assert.equal(r.message.blocks[0].autoPlayAt, undefined);
+    r.choose(); await s.advance(101);
+    assert.equal(r.events.filter(e => e.kind === 'playing').length, 1);
 });

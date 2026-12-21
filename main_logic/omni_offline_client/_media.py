@@ -15,8 +15,10 @@
 
 import asyncio
 from dataclasses import replace
+from itertools import count
 from typing import Callable, Sequence
 from uuid import uuid4
+from weakref import ref
 
 from config import MAX_MULTIMODAL_TURN_IMAGES
 from utils.image_history import image_count, without_image_pixels
@@ -109,6 +111,63 @@ def _history_image_kinds(ordered_kinds: list, attached_count: int) -> tuple[list
     if len(distinct) == 1:
         return [next(iter(distinct))] * attached_count, []
     return [_IMAGE_KIND_UNKNOWN] * attached_count, sorted(distinct)
+
+
+class _PendingImageOrder:
+    """Position each occurrence across overlapping text and voice dequeues."""
+
+    def __init__(self):
+        self.positions = count()
+        self.visible = []
+
+    @staticmethod
+    def active(client):
+        order_ref = getattr(client, "_pending_image_order", None)
+        return order_ref() if order_ref is not None else None
+
+    def slots(self, pending):
+        # Between dequeues the queue can lose reservations or gain new
+        # frames at the tail. Match each surviving occurrence exactly once.
+        previous = iter(self.visible)
+        slots = []
+        for image in pending:
+            for slot in previous:
+                if slot[1] is image:
+                    slots.append(slot)
+                    break
+            else:
+                slots.append((next(self.positions), image))
+        return slots
+
+
+def _take_pending_images(client, reserved_ids=frozenset()):
+    """Take this turn's images and return a rollback valid until history commit."""
+    pending = getattr(client, "_pending_images", None)
+    if not isinstance(pending, list) or not pending:
+        return (), None
+
+    # Only outstanding rollbacks own the order table. The client must not
+    # retain a snapshot of removed frames after the last turn settles.
+    order = _PendingImageOrder.active(client)
+    if order is None:
+        order = _PendingImageOrder()
+        client._pending_image_order = ref(order)
+
+    slots = order.slots(pending)
+    taken = [slot for slot in slots if id(slot[1]) not in reserved_ids]
+    order.visible = [slot for slot in slots if id(slot[1]) in reserved_ids]
+    if not taken:
+        return (), None
+    pending[:] = [image for _, image in order.visible]
+
+    def restore():
+        # Merge only this batch and the live queue. A different consumer
+        # may have committed, failed, or removed a reserved frame meanwhile.
+        order.visible = sorted(order.slots(pending) + taken)
+        pending[:] = [image for _, image in order.visible]
+        taken.clear()
+
+    return tuple(image for _, image in taken), restore
 
 
 class _MediaMixin:
@@ -243,6 +302,12 @@ class _MediaMixin:
             # list object and clears it in place, so the identity is load-bearing.
             queue.pop(0)
             dropped += 1
+        if source != "plugin":
+            order = _PendingImageOrder.active(self)
+            if order is not None:
+                # Even a re-upload of the same object is a new occurrence.
+                order.visible = order.slots(queue[:-1])
+                order.visible.append((next(order.positions), image_b64))
         if dropped:
             logger.info(
                 f"Dropped {dropped} oldest {source} image(s) over the "
@@ -323,6 +388,7 @@ class _MediaMixin:
         pending: list | None,
         *,
         turn_id: str | None = None,
+        screen_still_valid=None,
     ):
         """Publish the tool images a just-answered request carried. Best effort.
 
@@ -353,13 +419,40 @@ class _MediaMixin:
             return None
         drained = list(pending)
         pending.clear()
-        return self._fire_bus_task(self._publish_provider_frames(
-            [frame[0] for frame in drained],
-            [_FRAME_SOURCE_PLUGIN] * len(drained),
-            turn_id=turn_id,
-            mimes=[frame[1] for frame in drained],
-            metadatas=[{"tool_name": frame[2]} for frame in drained],
-        ))
+
+        def publish_frames(frames):
+            return self._publish_provider_frames(
+                [frame[0] for frame in frames],
+                [_FRAME_SOURCE_PLUGIN] * len(frames),
+                turn_id=turn_id,
+                mimes=[frame[1] for frame in frames],
+                metadatas=[{"tool_name": frame[2]} for frame in frames],
+            )
+
+        def _is_screen_frame(frame) -> bool:
+            return len(frame) >= 4 and bool(frame[3])
+
+        if screen_still_valid is None or not any(
+            _is_screen_frame(frame) for frame in drained
+        ):
+            return self._fire_bus_task(publish_frames(drained))
+
+        async def publish():
+            frames = drained
+            # ``screen_still_valid`` (async, optional): screen consent checked
+            # again in the task, right before the pixels reach the bus, since
+            # it can be revoked after the drain.
+            try:
+                valid = await screen_still_valid()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                valid = False
+            if not valid:
+                frames = [frame for frame in frames if not _is_screen_frame(frame)]
+            await publish_frames(frames)
+
+        return self._fire_bus_task(publish())
 
     async def _publish_provider_frames(
         self,
@@ -405,7 +498,7 @@ class _MediaMixin:
             return
         # __new__-built instances (tests, legacy callers) never ran __init__,
         # read it the same defensive way the media queues are read.
-        lanlan_name = str(getattr(self, "lanlan_name", "") or "") or None
+        character_name = str(getattr(self, "lanlan_name", "") or "") or None
         for index, image in enumerate(images):
             if not image:
                 continue
@@ -421,7 +514,7 @@ class _MediaMixin:
                 extra["metadata"] = dict(metadatas[index])
             try:
                 await publish_provider_frame_observed_best_effort(
-                    lanlan_name,
+                    character_name,
                     image_base64=image,
                     source=source,
                     turn_id=turn_id,
@@ -500,11 +593,8 @@ class _MediaMixin:
             # that limit means sampling one utterance at beginning/middle/end, whereas attachments are explicitly
             # selected by the user. A count cap silently discards their chosen images (ordinary text turns likewise
             # impose no cap; keep both paths consistent).
-            pending = getattr(self, "_pending_images", None)
-            attachments: tuple[str, ...] = ()
-            if isinstance(pending, list) and pending:
-                attachments = tuple(pending)
-                del pending[:len(attachments)]
+            attachments, restore_images = _take_pending_images(self)
+            if attachments:
                 # Place attachments **after** this turn's sampled frames. Downstream fit/trim always drops oldest first
                 # and preserves the final image unconditionally. Putting attachments first discards user-selected images
                 # while retaining ambient frames, so users observe that their image was ignored
@@ -516,12 +606,9 @@ class _MediaMixin:
             # dragged/pasted attachments do not take _multimodal_submit_lock and may enter it
             # after staging here but before subtask consumption, then be swallowed by this turn.
             # The user's image would be paired with the wrong utterance and unavailable for its own follow-up.
-            # This also removes the need to roll back shared-queue state on failure.
-            committed_to_history = False
-
             def _mark_committed() -> None:
-                nonlocal committed_to_history
-                committed_to_history = True
+                nonlocal restore_images
+                restore_images = None
 
             try:
                 await self._run_external_voice_stream(
@@ -555,12 +642,9 @@ class _MediaMixin:
                 # Use this invocation's callback, not global history length: concurrent text requests
                 # or finishing responses also append history. Length growth does not prove this turn
                 # entered history and would needlessly lose the user's attachments.
-                if (
-                    attachments
-                    and isinstance(pending, list)
-                    and not committed_to_history
-                ):
-                    pending[0:0] = attachments
+                if restore_images is not None:
+                    restore_images()
+                    restore_images = None
                 if isinstance(exc, self._ExternalVoiceSubmitCancelled):
                     return False
                 raise

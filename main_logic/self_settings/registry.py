@@ -67,7 +67,7 @@ USER_OWNED_FIELDS: frozenset[str] = frozenset({
     "visitMemoryEnabled",
 })
 
-# Mirror of proactive_router._PROACTIVE_WRITABLE_FIELDS (10 bools + 2 intervals).
+# Mirror of proactive_router._PROACTIVE_WRITABLE_FIELDS (9 bools + 2 intervals).
 PROACTIVE_BOOL_FIELDS: tuple[str, ...] = (
     "proactiveChatEnabled",
     "proactiveVisionChatEnabled",
@@ -77,7 +77,6 @@ PROACTIVE_BOOL_FIELDS: tuple[str, ...] = (
     "proactivePersonalChatEnabled",
     "proactiveMusicEnabled",
     "proactiveMemeEnabled",
-    "proactiveMiniGameInviteEnabled",
     "proactiveTheaterInviteEnabled",
 )
 PROACTIVE_INT_FIELDS: tuple[str, ...] = (
@@ -99,7 +98,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": False,
         "proactiveMusicEnabled": False,
         "proactiveMemeEnabled": False,
-        "proactiveMiniGameInviteEnabled": False,
         "proactiveTheaterInviteEnabled": False,
     },
     "normal": {
@@ -111,7 +109,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": True,
         "proactiveMusicEnabled": True,
         "proactiveMemeEnabled": True,
-        "proactiveMiniGameInviteEnabled": True,
         "proactiveTheaterInviteEnabled": True,
         "proactiveChatInterval": 15,
         "proactiveVisionInterval": 10,
@@ -125,7 +122,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": True,
         "proactiveMusicEnabled": False,
         "proactiveMemeEnabled": False,
-        "proactiveMiniGameInviteEnabled": False,
         "proactiveTheaterInviteEnabled": False,
         "proactiveChatInterval": 60,
         "proactiveVisionInterval": 60,
@@ -139,7 +135,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": True,
         "proactiveMusicEnabled": True,
         "proactiveMemeEnabled": True,
-        "proactiveMiniGameInviteEnabled": True,
         "proactiveTheaterInviteEnabled": True,
         "proactiveChatInterval": 5,
         "proactiveVisionInterval": 5,
@@ -181,7 +176,6 @@ CONVERSATION_SETTING_DEFAULTS: dict[str, Any] = {
     "proactivePersonalChatEnabled": False,
     "proactiveMusicEnabled": True,
     "proactiveMemeEnabled": True,
-    "proactiveMiniGameInviteEnabled": True,
     "proactiveTheaterInviteEnabled": True,
     "proactiveChatInterval": 15,
     "proactiveVisionInterval": 10,
@@ -321,14 +315,6 @@ def _build_specs() -> dict[str, SettingSpec]:
             value_type="bool",
             scope="global",
             aliases=("proactive_meme", "meme_chat", "梗图搭话", "趣图搭话"),
-        ),
-        SettingSpec(
-            key="proactiveMiniGameInviteEnabled",
-            risk=RiskTier.LOW,
-            storage="conversation",
-            value_type="bool",
-            scope="global",
-            aliases=("proactive_minigame", "minigame_invite", "小游戏邀请"),
         ),
         SettingSpec(
             key="proactiveTheaterInviteEnabled",

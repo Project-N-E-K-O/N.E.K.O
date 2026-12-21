@@ -25,6 +25,7 @@
     "format": "prettier --write src/"
   },
   "dependencies": {
+    "@neko/shared-yui-guide": "0.0.1",
     "@element-plus/icons-vue": "^2.3.1",
     "@tanstack/vue-virtual": "^3.13.54",
     "@vueuse/core": "^14.4.0",
@@ -36,7 +37,7 @@
     "marked": "^18.3.0",
     "pinia": "^3.0.4",
     "pinyin-pro": "^3.29.5",
-    "sucrase": "^3.35.1",
+    "sucrase": "~3.35.1",
     "vue": "^3.5.46",
     "vue-i18n": "^11.4.24",
     "vue-router": "^4.6.5"

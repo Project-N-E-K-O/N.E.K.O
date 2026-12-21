@@ -1,17 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Unit tests for memory.user_directives: banned-topic extraction, persistence, and
-prompt injection.
+"""Unit tests for memory.user_directives: persistence, migration and prompt injection.
 
-Four contract groups:
+Contract groups:
 
-1. extract_directives extracts terms from banned-topic templates in seven locales,
-   with parallel matching for mixed Chinese/English and no false positives on unrelated text.
-2. UserDirectivesManager.record refreshes last_seen + expire_at + hit_count
+1. UserDirectivesManager.record refreshes last_seen + expire_at + hit_count
    on matching (kind,term.casefold()), rather than inserting another entry.
-3. TTL: entries disappear from get_active after USER_DIRECTIVE_TTL_SECONDS;
+2. TTL: entries disappear from get_active after USER_DIRECTIVE_TTL_SECONDS;
    purge_expired deletes and persists expired entries.
+3. Pending injection: the in-process flag, and entries another process wrote
+   to the shared file (take_pending_injection reads the file).
 4. render_prompt_block joins active terms into a system-prompt segment with the correct
    language header; empty lists return \"\".
+5. Schema-2 migration: rule-extracted entries (source "regex") are dropped once.
+6. find_directive_term_hits: the one matching rule for hard consumers.
 """
 from __future__ import annotations
 
@@ -26,11 +27,7 @@ from config import (
     USER_DIRECTIVE_TTL_MAX_SECONDS,
     USER_DIRECTIVE_TTL_SECONDS,
 )
-from config.prompts.prompts_directives import (
-    DIRECTIVE_PATTERNS,
-    extract_directives,
-    render_directives_block,
-)
+from config.prompts.prompts_directives import render_directives_block
 from memory.user_directives import _effective_ttl
 
 
@@ -53,172 +50,6 @@ def _read_file(tmp_path, name) -> dict:
     p = os.path.join(str(tmp_path), name, "user_directives.json")
     with open(p, encoding="utf-8") as f:
         return json.load(f)
-
-
-# -- 1. Extraction: all seven locales and parallel matching. --
-
-
-@pytest.mark.parametrize("text,expected_term", [
-    # Chinese: 别再提 / 不要再说 / 不想聊 / 关于.
-    ("别再提小明了", "小明"),
-    ("不要再说工作的事了！", "工作"),
-    # 的事 is an optional Chinese-pattern trailing suppression suffix; removing it leaves 昨天发生,
-    # semantically sufficient for LLM injection, retaining 昨天 and 发生 tokens.
-    ("我不想聊昨天发生的事", "昨天发生"),
-    ("关于股票就别再讲了", "股票"),
-    # en: stop / don't / I don't want
-    ("stop talking about work please.", "work"),
-    ("don't mention my ex again", "my ex"),
-    ("i don't want to talk about politics anymore", "politics"),
-    # ja: のこと/についてはもう
-    ("仕事のことはもう言わないで", "仕事"),
-    ("もう天気の話は嫌だ", "天気"),
-    # ko: 에 대해 / 그만
-    ("그 일에 대해서는 그만 얘기해줘", "그 일"),
-    # ru: не говори про / о ... больше не говори
-    ("не говори про работу.", "работу"),
-    ("не упоминай моей бывшей больше", "моей бывшей"),
-    # es: no hables de
-    ("no hables de fútbol, por favor.", "fútbol"),
-    ("no menciones mi ex jamás", "mi ex"),
-    # pt: não fale de
-    ("não fale de trabalho hoje.", "trabalho"),
-    ("não mencione minha ex nunca mais", "minha ex"),
-])
-def test_extract_directives_per_locale(text, expected_term):
-    """Core templates in all seven locales extract terms."""
-    hits = extract_directives(text)
-    assert hits, f"no hit for {text!r}"
-    terms = {term for _loc, _kind, term in hits}
-    assert any(expected_term in t for t in terms), (
-        f"expected {expected_term!r} in {terms!r} for {text!r}"
-    )
-
-
-def test_extract_directives_mixed_language():
-    """Mixed Chinese/English also matches: patterns run in parallel without language detection."""
-    text = "拜托 stop saying 加班 already"
-    hits = extract_directives(text)
-    terms = {t for _loc, _kind, t in hits}
-    assert "加班" in terms
-
-
-def test_extract_directives_negative_no_directive():
-    """Ordinary statements, greetings, and questions must not trigger."""
-    for text in [
-        "",
-        "今天天气真好。",
-        "What time is it?",
-        "我喜欢吃西瓜。",  # Preference statement, not an explicit ban.
-        "Hello there.",
-        "그냥 안녕하세요",
-    ]:
-        assert extract_directives(text) == [], f"false positive on {text!r}"
-
-
-def test_extract_directives_term_length_bounds():
-    """Discard terms shorter than two or longer than forty characters defensively."""
-    # Too short: discard the captured single character a.
-    assert extract_directives("don't say a please") == []
-    # Too long: construct a 50-character fake term.
-    long_term = "x" * 50
-    text = f"stop talking about {long_term}."
-    hits = extract_directives(text)
-    # May discard entirely or capture a <=40-character substring; every term must be <=40.
-    for _loc, _kind, term in hits:
-        assert len(term) <= 40
-
-
-def test_extract_directives_dedup_same_term():
-    """Deduplicate one sentence's identical (kind,term) matches across locale patterns."""
-    # English stop talking about and Japanese patterns cannot capture the same English term simultaneously,
-    # but a Chinese/English-overlap setup can test deduplication itself.
-    text = "别再提小明了，don't mention 小明 again"
-    hits = extract_directives(text)
-    # Both Chinese and English capture 小明; deduplication leaves one result.
-    term_lower_kind = {(k, t.casefold()) for _l, k, t in hits}
-    assert ("ban_topic", "小明") in term_lower_kind
-    # Each (kind, term.casefold()) occurs once.
-    flat = [(k, t.casefold()) for _l, k, t in hits]
-    assert len(flat) == len(set(flat)), f"dups in {hits!r}"
-
-
-def test_directive_patterns_have_capture_group():
-    """Every pattern must have a term capture group."""
-    for locale, kind, pat in DIRECTIVE_PATTERNS:
-        assert pat.groups >= 1, (
-            f"{locale}/{kind} pattern {pat.pattern!r} 缺少 capture group"
-        )
-
-
-# -- 1b. Korean template whitespace cannot be partitioned arbitrarily (ReDoS). --
-
-
-@pytest.mark.parametrize("text,expected_term", [
-    # Template 1: extra whitespace, including tabs, between topic / trigger / particle remains recognized.
-    ("그 일   에 대해서는   그만 얘기해줘", "그 일"),
-    ("회사  얘기   는   그만해", "회사"),
-    ("시험 얘기\t그만", "시험"),
-    # Template 3: whitespace on both sides of optional 이/가.
-    ("숙제  가   듣기 싫어", "숙제"),
-    ("야근   짜증나", "야근"),
-])
-def test_extract_directives_ko_whitespace_runs(text, expected_term):
-    """Extra whitespace around the ko topic still yields the same term.
-
-    Pins the behaviour the atomic ``(?>\\s*)`` runs in the ko templates must keep.
-    """
-    terms = {t for loc, _kind, t in extract_directives(text) if loc == "ko"}
-    assert terms == {expected_term}, terms
-
-
-# Absolute ceiling is fallback only; growth ratios below are the primary criterion, independent of runner speed.
-_WHITESPACE_CEILING_S = 3.0
-
-
-def _best_time(text: str, runs: int = 3) -> float:
-    """Fastest of ``runs`` calls, so one noisy-neighbour spike doesn't count."""
-    import time
-
-    best = float("inf")
-    for _ in range(runs):
-        started = time.perf_counter()
-        extract_directives(text)
-        best = min(best, time.perf_counter() - started)
-    return best
-
-
-@pytest.mark.parametrize("make", [
-    # Template 3: ``(.{1,30}?)\s*(?:이|가)?\s*`` is cubic on whitespace; without atomic grouping, 480 takes 5-7s and 800 takes 19s.
-    lambda n: " " * n,
-    # Template 1 has the same ``\s*(?:는|은)?\s*`` after triggers. Prefix whitespace allows many topic
-    # splits reaching 말; without atomic grouping template 1 alone takes 1.6s, template 3 eight seconds on the same input.
-    lambda n: " " * 39 + "말" + " " * n,
-], ids=["spaces", "padded_keyword"])
-def test_extract_directives_whitespace_does_not_blow_up(make):
-    """``extract_directives`` runs synchronously on every user message with no
-    length cap, so a whitespace-heavy message must not stall it.
-
-    The main assertion is the growth ratio from 200 to 800 characters, which
-    does not depend on how fast the runner is: cubic is 64x (the ko templates
-    before their whitespace runs were made atomic), quadratic 16x (about
-    12-13x measured, the shape right after that, before topic captures were
-    barred from starting on whitespace), linear 4x (about 3.5x now; see
-    test_directive_regex_whitespace.py). The line sits at 7x, between linear
-    and quadratic. The absolute ceiling is only a loose backstop for shared CI
-    runners.
-    """
-    # Warm up to exclude initial regex compilation.
-    extract_directives(" ")
-    short = _best_time(make(200))
-    long = _best_time(make(800))
-    assert long < _WHITESPACE_CEILING_S, f"{long:.3f}s"
-    # Use a 7x growth threshold between linear (~3.5x) and quadratic (~12-13x); the previous 35x caught only cubic behavior,
-    # letting quadratic regression (topics starting in whitespace again) pass. Increase sizes from 120/480 to 200/800 because
-    # smaller quadratic terms do not dominate constants and measure only 10-12x, too near the threshold; larger sizes make
-    # cubic regressions take minutes. Measurements: corrected 800-character inputs take 0.2-0.6ms; quadratic regressions 109/174ms,
-    # against 59/101ms thresholds. The absolute 2ms allowance covers corrected timing noise only, far below quadratic costs.
-    assert long < short * 7 + 0.002, f"200: {short:.4f}s, 800: {long:.4f}s"
 
 
 # ── 2. record dedup + refresh ────────────────────────────────────
@@ -434,17 +265,6 @@ def test_record_different_terms_keep_separate(tmp_path):
     assert {e["term"] for e in active} == {"加班", "股票"}
 
 
-def test_record_from_text_end_to_end(tmp_path):
-    """record_from_text exercises the complete extraction-to-persistence pipeline."""
-    mgr = _build_manager(tmp_path)
-    name = "Neko"
-    written = mgr.record_from_text(name, "别再提小明了，stop saying work please")
-    assert written
-    terms = {e["term"] for e in written}
-    assert "小明" in terms
-    assert "work" in terms
-
-
 # ── 3. TTL ────────────────────────────────────────────────────────
 
 
@@ -523,30 +343,34 @@ def test_get_active_respects_limit(tmp_path):
 # -- 3b. Pending injection flags during sessions. --
 
 
-def test_record_from_text_marks_pending_injection(tmp_path):
-    """A extracted directive raises the flag main_logic consumes to inject."""
+def _arecord(mgr, name, term, **kwargs):
+    import asyncio
+    return asyncio.run(
+        mgr.arecord(name, locale="zh", kind="ban_topic", term=term, source="llm", **kwargs)
+    )
+
+
+def test_arecord_marks_pending_injection(tmp_path, monkeypatch):
+    """A stored directive raises the in-process flag main_logic consumes to inject."""
     mgr = _build_manager(tmp_path)
     name = "Neko"
     assert mgr.take_pending_injection(name) is False  # Initially clean.
-    written = mgr.record_from_text(name, "别再提小明了")
-    assert written and any(written)
+    # Said and written before this manager existed, so the file check cannot
+    # report it: only the in-process flag can make the next take True.
+    monkeypatch.setattr("memory.user_directives._now", lambda: mgr._injection_origin - 60)
+    stored = _arecord(mgr, name, "小明")
+    monkeypatch.undo()
+    assert stored
     assert mgr.take_pending_injection(name) is True
+    assert mgr.take_pending_injection(name) is False
 
 
 def test_take_pending_injection_is_take_once(tmp_path):
     """The flag is consumed once; otherwise every later turn re-injects it."""
     mgr = _build_manager(tmp_path)
     name = "Neko"
-    mgr.record_from_text(name, "别再提小明了")
+    _arecord(mgr, name, "小明")
     assert mgr.take_pending_injection(name) is True
-    assert mgr.take_pending_injection(name) is False
-
-
-def test_no_directive_hit_leaves_no_pending_flag(tmp_path):
-    """Ordinary chat must not arm an injection (it would pad the prompt)."""
-    mgr = _build_manager(tmp_path)
-    name = "Neko"
-    assert mgr.record_from_text(name, "今天天气不错啊") == []
     assert mgr.take_pending_injection(name) is False
 
 
@@ -561,7 +385,7 @@ def test_out_of_range_term_leaves_no_pending_flag(tmp_path):
 
 def test_pending_flag_is_per_character(tmp_path):
     mgr = _build_manager(tmp_path)
-    mgr.record_from_text("Neko", "别再提小明了")
+    _arecord(mgr, "Neko", "小明")
     assert mgr.take_pending_injection("Other") is False
     assert mgr.take_pending_injection("Neko") is True
 
@@ -570,9 +394,236 @@ def test_clear_drops_pending_flag(tmp_path):
     """After clear there is nothing to inject, so the flag must go too."""
     mgr = _build_manager(tmp_path)
     name = "Neko"
-    mgr.record_from_text(name, "别再提小明了")
+    _arecord(mgr, name, "小明")
     mgr.clear(name)
     assert mgr.take_pending_injection(name) is False
+
+
+# -- 3c. Another process wrote the file (memory server / memory browser). --
+
+
+def test_entry_written_by_another_process_is_pending_once(tmp_path):
+    """The reader never saw the write happen; the file alone has to tell it."""
+    import time
+
+    reader = _build_manager(tmp_path)  # main server
+    writer = _build_manager(tmp_path)  # memory server
+    name = "Neko"
+    assert reader.take_pending_injection(name) is False
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm",
+                  now=time.time() + 1)
+    assert reader.take_pending_injection(name) is True
+    # Take-once: the same entry does not re-inject on every later turn.
+    assert reader.take_pending_injection(name) is False
+    assert reader.take_pending_injection(name) is False
+
+
+def test_cross_process_repeat_is_pending_again(tmp_path):
+    """Saying it again refreshes last_seen_at, and that is news, as in-process."""
+    import time
+
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    t0 = time.time() + 1
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=t0)
+    assert reader.take_pending_injection(name) is True
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=t0 + 5)
+    assert reader.take_pending_injection(name) is True
+    assert reader.take_pending_injection(name) is False
+
+
+def test_entries_older_than_the_reader_are_not_pending(tmp_path, monkeypatch):
+    """What was on disk before this process started is already in its session prompts."""
+    import time
+
+    clock = {"now": time.time() - 60}
+    monkeypatch.setattr("memory.user_directives._now", lambda: clock["now"])
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="manual")
+    clock["now"] += 60
+    reader = _build_manager(tmp_path)
+    assert reader.take_pending_injection(name) is False
+
+
+def _pin_store_clock(monkeypatch, value: float) -> None:
+    """Pin the wall clock the directive store reads, for that module only."""
+    import importlib
+
+    from tests.fake_clock import patch_module_clock
+
+    patch_module_clock(
+        monkeypatch, importlib.import_module("memory.user_directives"), time=lambda: value,
+    )
+
+
+def test_same_mtime_size_and_inode_still_reloads(tmp_path, monkeypatch):
+    """The reader sees exactly the same (mtime_ns, size, inode) twice, yet the
+    content changed (coarse timestamps, reused inode). A read taken that close
+    to the file's mtime must not be trusted. Clocks are pinned: the file's
+    mtime is T and the reader reads at T + 1 s, inside the 2 s window, however
+    slow the machine running the test is."""
+    import os
+
+    t = 1_800_000_000
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1000.0)
+    path = os.path.join(str(tmp_path), name, "user_directives.json")
+    os.utime(path, ns=(t * 10**9, t * 10**9))
+    _pin_store_clock(monkeypatch, t + 1.0)
+    assert reader.get_active_terms(name, now=1001.0) == ["考研"]
+    before = os.stat(path)
+    # Same-length content, rewritten in place (same inode), mtime put back.
+    text = _read_text(path).replace("考研", "加班")
+    with open(path, "r+", encoding="utf-8") as f:
+        f.write(text)
+        f.truncate()
+    os.utime(path, ns=(t * 10**9, t * 10**9))
+    after = os.stat(path)
+    assert (after.st_mtime_ns, after.st_size, after.st_ino) == (
+        before.st_mtime_ns, before.st_size, before.st_ino,
+    )
+    assert reader.get_active_terms(name, now=1001.0) == ["加班"]
+
+
+def test_a_settled_file_is_served_from_the_cache(tmp_path, monkeypatch):
+    """Control: read well after the mtime, the cache is trusted again."""
+    import os
+
+    t = 1_800_000_000
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1000.0)
+    path = os.path.join(str(tmp_path), name, "user_directives.json")
+    os.utime(path, ns=(t * 10**9, t * 10**9))
+    _pin_store_clock(monkeypatch, t + 10.0)
+    assert reader.get_active_terms(name, now=1001.0) == ["考研"]
+    text = _read_text(path).replace("考研", "加班")
+    with open(path, "r+", encoding="utf-8") as f:
+        f.write(text)
+        f.truncate()
+    os.utime(path, ns=(t * 10**9, t * 10**9))
+    assert reader.get_active_terms(name, now=1001.0) == ["考研"]
+
+
+def test_clear_after_a_writer_restart_keeps_the_write_mark(tmp_path, monkeypatch):
+    frozen = 1_800_000_000.0
+    monkeypatch.setattr("memory.user_directives._now", lambda: frozen)
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    restarted = _build_manager(tmp_path)
+    restarted.clear(name)
+    restarted.record(name, locale="zh", kind="ban_topic", term="加班", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+
+
+def test_a_late_expired_record_never_evicts_a_live_one(tmp_path):
+    """At the cap, a replayed turn whose lifetime already ended must not push
+    out a directive that is still alive."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    now = 10_000_000.0
+    for i in range(USER_DIRECTIVE_MAX_STORED):
+        mgr.record(name, locale="zh", kind="ban_topic", term=f"t{i:03d}", now=now + i)
+    long_ago = now - USER_DIRECTIVE_TTL_MAX_SECONDS * 2
+    mgr.record(name, locale="zh", kind="ban_topic", term="late", now=now + 500, said_at=long_ago)
+    terms = {e["term"] for e in mgr.get_active(name, now=now + 501, limit=0)}
+    assert "late" not in terms
+    assert len(terms) == USER_DIRECTIVE_MAX_STORED
+    assert "t000" in terms
+
+
+def test_a_removed_latest_entry_never_lends_its_stamp(tmp_path, monkeypatch):
+    """Remove the newest entry, then write again in the same clock tick: the new
+    write must still read as new to a reader that already saw the removed one."""
+    frozen = 1_800_000_000.0
+    monkeypatch.setattr("memory.user_directives._now", lambda: frozen)
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    writer.remove(name, "考研")
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    # And across a writer restart (the mark is in the file).
+    writer2 = _build_manager(tmp_path)
+    writer2.remove(name, "加班")
+    writer2.record(name, locale="zh", kind="ban_topic", term="股票", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+
+
+def test_a_coarse_clock_never_hides_a_write(tmp_path, monkeypatch):
+    """Windows' clock ticks about every 15.6 ms: a write can share the reader's
+    start stamp, and two writes can share one tick. Neither may be missed."""
+    frozen = 1_800_000_000.0
+    monkeypatch.setattr("memory.user_directives._now", lambda: frozen)
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    assert reader.take_pending_injection(name, now=frozen) is False
+
+
+def test_removal_by_another_process_is_not_pending(tmp_path):
+    """Nothing new to add when a ban goes away."""
+    import time
+
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    t0 = time.time() + 1
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=t0)
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm", now=t0 + 1)
+    assert reader.take_pending_injection(name) is True
+    removed = writer.remove(name, "加班")
+    assert removed is True
+    assert reader.take_pending_injection(name) is False
+
+
+def test_expired_entry_from_another_process_is_not_pending(tmp_path):
+    import time
+
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm",
+                  now=time.time() + 1)
+    far_future = time.time() + USER_DIRECTIVE_TTL_MAX_SECONDS * 2
+    assert reader.take_pending_injection(name, now=far_future) is False
+
+
+def test_atake_pending_injection_runs_off_the_event_loop(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    import time
+
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    writer.record("Neko", locale="zh", kind="ban_topic", term="考研", source="llm",
+                  now=time.time() + 1)
+    seen_threads = []
+    real = reader.take_pending_injection
+
+    def _spy(name, **kwargs):
+        seen_threads.append(threading.current_thread())
+        return real(name, **kwargs)
+
+    monkeypatch.setattr(reader, "take_pending_injection", _spy)
+    assert asyncio.run(reader.atake_pending_injection("Neko")) is True
+    assert seen_threads and seen_threads[0] is not threading.main_thread()
 
 
 # ── 4. prompt render ─────────────────────────────────────────────
@@ -659,119 +710,429 @@ def test_clear_removes_all(tmp_path):
     assert data["directives"] == []
 
 
-# ── 7. sink integration (end-to-end via dispatch_user_utterance) ──
+# ── 8. schema-2 migration: rule-extracted entries go, once ──────────
 
 
-def test_user_utterance_sink_records(tmp_path, monkeypatch):
-    """Simulate dispatch_user_utterance through storage; verify sink registration and event processing."""
-    from memory import user_directives as ud_module
+@pytest.fixture
+def writer_process(monkeypatch):
+    """Behave as the memory server, the one process that rewrites old files."""
+    monkeypatch.setattr("memory.user_directives._ON_DISK_MIGRATION", True)
 
-    # Temporarily point singleton _config_manager to tmp_path.
-    mgr = ud_module.get_user_directives_manager()
-    cm = MagicMock()
-    cm.memory_dir = str(tmp_path)
-    monkeypatch.setattr(mgr, "_config_manager", cm)
-    # Clear cache to prevent contamination from other tests.
-    monkeypatch.setattr(mgr, "_cache", {})
+
+def _read_text(path) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def _write_raw(tmp_path, name, payload) -> str:
+    char_dir = os.path.join(str(tmp_path), name)
+    os.makedirs(char_dir, exist_ok=True)
+    path = os.path.join(char_dir, "user_directives.json")
+    with open(path, "w", encoding="utf-8") as f:
+        if isinstance(payload, str):
+            f.write(payload)
+        else:
+            json.dump(payload, f, ensure_ascii=False)
+    return path
+
+
+def _entry(term, source, *, last_seen=1000.0):
+    row = {
+        "term": term, "kind": "ban_topic", "locale": "zh",
+        "created_at": last_seen, "last_seen_at": last_seen,
+        "expire_at": last_seen + USER_DIRECTIVE_TTL_SECONDS, "hit_count": 1,
+    }
+    if source is not None:
+        row["source"] = source
+    return row
+
+
+def test_migration_keeps_only_manual_and_model_entries(tmp_path, writer_process):
+    """A version-1 file loses what the regex wrote; manual (and llm) entries stay."""
+    name = "Neko"
+    _write_raw(tmp_path, name, {"version": 1, "directives": [
+        _entry("哈哈", "regex"),
+        _entry("了 再说钓鱼也要有kpi", "regex"),
+        _entry("mc", "manual"),
+        _entry("考研", "llm"),
+        # No source field at all predates the field: always the regex extractor.
+        _entry("工作了 现在只想眯会儿", None),
+    ]})
+    mgr = _build_manager(tmp_path)
+    assert sorted(mgr.get_active_terms(name, now=1001.0)) == ["mc", "考研"]
+    data = _read_file(tmp_path, name)
+    assert data["version"] == 2
+    assert sorted(e["term"] for e in data["directives"]) == ["mc", "考研"]
+    assert {e["source"] for e in data["directives"]} == {"manual", "llm"}
+
+
+def test_migration_runs_once(tmp_path, writer_process):
+    """The version written back is the marker: a later read never filters again."""
+    name = "Neko"
+    path = _write_raw(tmp_path, name, {"version": 1, "directives": [
+        _entry("哈哈", "regex"), _entry("mc", "manual"),
+    ]})
+    mgr = _build_manager(tmp_path)
+    assert mgr.get_active_terms(name, now=1001.0) == ["mc"]
+    first = _read_text(path)
+    mtime = os.stat(path).st_mtime_ns
+
+    # Fresh process, same file: nothing rewritten.
+    mgr2 = _build_manager(tmp_path)
+    assert mgr2.get_active_terms(name, now=1001.0) == ["mc"]
+    assert _read_text(path) == first
+    assert os.stat(path).st_mtime_ns == mtime
+
+    # A version-2 file is never filtered, even if a "regex" row shows up in it.
+    _write_raw(tmp_path, name, {"version": 2, "directives": [
+        _entry("legacy", "regex"), _entry("mc", "manual"),
+    ]})
+    mgr3 = _build_manager(tmp_path)
+    assert sorted(mgr3.get_active_terms(name, now=1001.0)) == ["legacy", "mc"]
+
+
+def test_migration_on_a_file_with_nothing_to_drop_still_marks_it(tmp_path, writer_process):
+    name = "Neko"
+    _write_raw(tmp_path, name, {"directives": [_entry("mc", "manual")]})
+    mgr = _build_manager(tmp_path)
+    assert mgr.get_active_terms(name, now=1001.0) == ["mc"]
+    assert _read_file(tmp_path, name)["version"] == 2
+
+
+def test_migration_without_a_file_creates_nothing(tmp_path, writer_process):
+    mgr = _build_manager(tmp_path)
+    assert mgr.get_active_terms("Neko", now=1001.0) == []
+    assert not os.path.exists(os.path.join(str(tmp_path), "Neko"))
+
+
+@pytest.mark.parametrize("payload", [
+    "this is not json {",
+    "[1, 2, 3]",
+    json.dumps({"version": 1, "directives": "nope"}),
+    json.dumps({"version": "x", "directives": [None, 3, {"term": 5}]}),
+])
+def test_migration_survives_damaged_files(tmp_path, writer_process, payload):
+    name = "Neko"
+    _write_raw(tmp_path, name, payload)
+    mgr = _build_manager(tmp_path)
+    assert mgr.get_active_terms(name, now=1001.0) == []
+    # And the store still works afterwards.
+    stored = mgr.record(name, locale="zh", kind="ban_topic", term="加班", now=1002.0)
+    assert stored
+    assert mgr.get_active_terms(name, now=1003.0) == ["加班"]
+
+
+def test_migration_is_not_reported_as_a_new_directive(tmp_path, writer_process):
+    """Rewriting the file during migration must not arm a mid-session injection."""
+    import time
 
     name = "Neko"
-    ud_module._on_user_utterance(name, {
-        "type": "user_message",
-        "content": "别再提小明了",
-        "lanlan": name,
-        "is_voice": False,
-    })
-    active = mgr.get_active(name)
-    assert {e["term"] for e in active} == {"小明"}
+    _write_raw(tmp_path, name, {"version": 1, "directives": [
+        _entry("哈哈", "regex", last_seen=time.time() - 60),
+        _entry("mc", "manual", last_seen=time.time() - 60),
+    ]})
+    mgr = _build_manager(tmp_path)
+    assert mgr.take_pending_injection(name) is False
+    assert mgr.get_active_terms(name) == ["mc"]
 
 
-def test_user_utterance_sink_skips_default_bucket(tmp_path, monkeypatch):
-    """The same dispatch also sends a default bucket. When event[\"lanlan\"]
-    identifies a real character, default is duplicate and skipped. Otherwise empty/missing/
-    literal default lanlan must persist, avoiding complete extraction loss (Codex P1)."""
-    from memory import user_directives as ud_module
-    mgr = ud_module.get_user_directives_manager()
-    cm = MagicMock()
-    cm.memory_dir = str(tmp_path)
-    monkeypatch.setattr(mgr, "_config_manager", cm)
-    monkeypatch.setattr(mgr, "_cache", {})
-
-    # Real-character event: event["lanlan"]="Neko", so skip the default bucket.
-    ud_module._on_user_utterance("default", {
-        "type": "user_message",
-        "content": "别再提小明了",
-        "lanlan": "Neko",
-    })
-    # Create no directories; another dispatch handles Neko, not triggered by this test.
-    assert not os.listdir(str(tmp_path))
-
-
-def test_user_utterance_sink_records_default_when_no_character(tmp_path, monkeypatch):
-    """With unconfigured character / lanlan_name default / missing lanlan,
-    dispatch sends only default; the sink must handle it or lose all user
-    banned-topic instructions (Codex P1)."""
-    from memory import user_directives as ud_module
-    mgr = ud_module.get_user_directives_manager()
-    cm = MagicMock()
-    cm.memory_dir = str(tmp_path)
-    monkeypatch.setattr(mgr, "_config_manager", cm)
-    monkeypatch.setattr(mgr, "_cache", {})
-
-    # Scenario 1: missing lanlan field.
-    ud_module._on_user_utterance("default", {
-        "type": "user_message",
-        "content": "别再提小明了",
-    })
-    active = mgr.get_active("default")
-    assert {e["term"] for e in active} == {"小明"}
-
-    monkeypatch.setattr(mgr, "_cache", {})
-
-    # Scenario 2: literal lanlan == "default".
-    ud_module._on_user_utterance("default", {
-        "type": "user_message",
-        "content": "别再提股票了",
-        "lanlan": "default",
-    })
-    active = mgr.get_active("default")
-    assert any("股票" in e["term"] for e in active)
-
-
-def test_user_utterance_sink_handles_multimodal_content(tmp_path, monkeypatch):
-    """For multimodal list content, join text before extraction."""
-    from memory import user_directives as ud_module
-    mgr = ud_module.get_user_directives_manager()
-    cm = MagicMock()
-    cm.memory_dir = str(tmp_path)
-    monkeypatch.setattr(mgr, "_config_manager", cm)
-    monkeypatch.setattr(mgr, "_cache", {})
+def test_migration_under_write_fence_filters_in_memory_and_retries_later(
+    tmp_path, monkeypatch, writer_process,
+):
+    import utils.character_memory as cm_module
 
     name = "Neko"
-    ud_module._on_user_utterance(name, {
-        "content": [
-            {"type": "text", "text": "别再提"},
-            {"type": "text", "text": "工作"},
-            {"type": "image", "url": "..."},
-            "了",
-        ],
-    })
-    active = mgr.get_active(name)
-    assert any("工作" in e["term"] for e in active)
+    path = _write_raw(tmp_path, name, {"version": 1, "directives": [
+        _entry("哈哈", "regex"), _entry("mc", "manual"),
+    ]})
+    real_fence = cm_module.is_character_write_fenced
+    monkeypatch.setattr(cm_module, "is_character_write_fenced", lambda n: n == name)
+    mgr = _build_manager(tmp_path)
+    assert mgr.get_active_terms(name, now=1001.0) == ["mc"]
+    with open(path, encoding="utf-8") as f:
+        assert json.load(f)["version"] == 1
+
+    monkeypatch.setattr(cm_module, "is_character_write_fenced", real_fence)
+    mgr2 = _build_manager(tmp_path)
+    assert mgr2.get_active_terms(name, now=1001.0) == ["mc"]
+    assert _read_file(tmp_path, name)["version"] == 2
 
 
-def test_sink_registered_after_install_runtime_bindings():
-    """After app.runtime_bindings.install_runtime_bindings, the sink must already
-    appear in main_logic.agent_event_bus._user_utterance_sinks.
+def test_an_older_turn_written_later_is_still_reported(tmp_path):
+    """Confirmations can finish out of order: B (newer turn) lands first, then
+    A (older turn). The reader must still report A, and A must not shorten B."""
+    import time
 
-    memory.user_directives does not self-register: it lives below main_logic,
-    so upward imports cause LAYER_CYCLE. L6 app-layer runtime_bindings
-    wires registration; identity-deduplicated register functions make repeated
-    installation safe.
-    """
-    from app.runtime_bindings import install_runtime_bindings
-    install_runtime_bindings()
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    t = time.time()
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=t - 5)
+    assert reader.take_pending_injection(name) is True
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm", now=t - 30)
+    assert reader.take_pending_injection(name) is True
 
-    from memory import user_directives as ud_module
-    from main_logic.agent_event_bus import _user_utterance_sinks
 
-    assert ud_module._on_user_utterance in _user_utterance_sinks
+def test_an_older_repeat_never_moves_a_directive_backwards(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=2000.0)
+    before = mgr.get_active(name, now=2001.0)[0]
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0)
+    after = mgr.get_active(name, now=2001.0)[0]
+    assert after["last_seen_at"] == before["last_seen_at"] == 2000.0
+    assert after["expire_at"] >= before["expire_at"]
+    assert after["hit_count"] == 2
+
+
+def test_renewal_counts_from_the_newest_mention_in_any_order(tmp_path):
+    """Two mentions confirmed newest-first: the renewal is still counted from
+    the newest one, not from the older one that arrived last."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=2000.0, said_at=2000.0)
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=2001.0, said_at=1000.0)
+    entry = mgr.get_active(name, now=2002.0)[0]
+    assert entry["last_seen_at"] == 2000.0
+    assert entry["expire_at"] == 2000.0 + _effective_ttl(2)
+
+
+def test_clear_also_blocks_in_flight_writes(tmp_path):
+    """A request started before a clear is not written back; one started after
+    is. Counter-based, so a coarse clock (Windows) cannot tie the two."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研")
+    started = mgr.removal_mark()
+    mgr.clear(name)
+    assert mgr.record(
+        name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=started,
+    ) == {}
+    # A request that started after the clear (no clock involved) is unaffected.
+    later = mgr.removal_mark()
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=later)
+
+
+def test_a_removal_blocks_only_its_own_term(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研")
+    started = mgr.removal_mark()
+    mgr.remove(name, "考研")
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="考研", unless_removed_since=started) == {}
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=started)
+
+
+def test_clock_rollback_never_hides_a_write(tmp_path, monkeypatch):
+    """#4511 item 5: a clock moved back by an hour, then a writer restart. The
+    persisted write_mark keeps written_at increasing, so nothing is missed."""
+    clock = {"t": 1_800_000_000.0}
+    monkeypatch.setattr("memory.user_directives._now", lambda: clock["t"])
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=clock["t"]) is True
+    clock["t"] -= 3600
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm")
+    assert reader.take_pending_injection(name, now=clock["t"]) is True
+    clock["t"] -= 3600
+    restarted = _build_manager(tmp_path)
+    restarted.record(name, locale="zh", kind="ban_topic", term="股票", source="llm")
+    assert reader.take_pending_injection(name, now=clock["t"]) is True
+
+
+def test_a_pending_turn_is_still_recognized_after_many_later_hits(tmp_path):
+    """An unfinished operation can be replayed after many later turns hit the
+    same term; its id must still be remembered then."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-old")
+    for i in range(20):
+        mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1001.0 + i, turn_id=f"op-{i}")
+    hits = mgr.get_active(name, now=1100.0)[0]["hit_count"]
+    reloaded = _build_manager(tmp_path)
+    reloaded.record(name, locale="zh", kind="ban_topic", term="考研", now=1100.0, turn_id="op-old")
+    assert reloaded.get_active(name, now=1101.0)[0]["hit_count"] == hits
+
+
+def test_a_failed_save_leaves_no_trace_in_the_cache(tmp_path, monkeypatch):
+    """If the write fails, the entry and its turn id must not linger in the
+    cache: a retry of the same turn has to be able to write it."""
+    from memory.user_directives import _SAVE_FAILED
+
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    monkeypatch.setattr(mgr, "_save_unlocked", lambda n, raise_on_error=False: _SAVE_FAILED)
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-1") == {}
+    assert mgr.get_active_terms(name, now=1001.0) == []
+    monkeypatch.undo()
+    stored = mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-1")
+    assert stored and stored["hit_count"] == 1
+
+
+def test_a_duplicate_turn_is_reported_as_not_written(tmp_path):
+    import asyncio
+
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    first = asyncio.run(mgr.arecord(name, locale="zh", kind="ban_topic", term="考研", turn_id="op-1"))
+    assert first
+    assert mgr.take_pending_injection(name) is True
+    again = asyncio.run(mgr.arecord(name, locale="zh", kind="ban_topic", term="考研", turn_id="op-1"))
+    assert again == {}
+    # No new pending flag from the duplicate.
+    assert mgr.take_pending_injection(name) is False
+
+
+def test_turn_ids_survive_a_reload(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-1")
+    reloaded = _build_manager(tmp_path)
+    reloaded.record(name, locale="zh", kind="ban_topic", term="考研", now=1001.0, turn_id="op-1")
+    assert reloaded.get_active(name, now=1002.0)[0]["hit_count"] == 1
+
+
+def test_reader_process_filters_but_never_rewrites(tmp_path, monkeypatch):
+    """The main server must not write: its stale snapshot could overwrite a
+    directive the memory server stored in between (no cross-process lock)."""
+    # Process-wide flag: set explicitly, whatever earlier tests left behind.
+    monkeypatch.setattr("memory.user_directives._ON_DISK_MIGRATION", False)
+    name = "Neko"
+    path = _write_raw(tmp_path, name, {"version": 1, "directives": [
+        _entry("哈哈", "regex"), _entry("mc", "manual"),
+    ]})
+    before = _read_text(path)
+    reader = _build_manager(tmp_path)
+    assert reader.get_active_terms(name, now=1001.0) == ["mc"]
+    assert _read_text(path) == before
+
+    # The memory server then stores a new term (and migrates); the reader
+    # reloads on the file change and sees it, without the regex entry.
+    monkeypatch.setattr("memory.user_directives._ON_DISK_MIGRATION", True)
+    writer = _build_manager(tmp_path)
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1002.0)
+    monkeypatch.setattr("memory.user_directives._ON_DISK_MIGRATION", False)
+    assert sorted(reader.get_active_terms(name, now=1003.0)) == ["mc", "考研"]
+    assert _read_file(tmp_path, name)["version"] == 2
+
+
+def test_manual_add_of_an_extracted_term_relabels_it(tmp_path):
+    """A term the user typed in by hand is theirs, whoever stored it first."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="加班", source="llm", now=1000.0)
+    mgr.record(name, locale="zh", kind="ban_topic", term="加班", source="manual", now=1001.0)
+    assert [e["source"] for e in mgr.get_active(name, now=1002.0)] == ["manual"]
+    # A later model hit never downgrades it.
+    mgr.record(name, locale="zh", kind="ban_topic", term="加班", source="llm", now=1003.0)
+    assert [e["source"] for e in mgr.get_active(name, now=1004.0)] == ["manual"]
+
+
+# ── 9. find_directive_term_hits: one rule for every hard consumer ────
+
+
+@pytest.mark.parametrize("terms,text,expected", [
+    (["加班"], "今天又加班到很晚吧？", ["加班"]),
+    (["Work"], "How was WORK today?", ["Work"]),
+    (["work"], "今天work怎么样", ["work"]),
+    (["it"], "My favorite part was waiting.", []),
+    (["这个", "加班"], "这个周末还要加班吗？", ["加班"]),
+    (["me"], "Hey, let me know how it went!", []),
+    (["US"], "Want us to pick a movie?", []),
+    (["US"], "The US economy is wild.", ["US"]),
+    (["遊戲"], "这个游戏真好玩", ["遊戲"]),
+    # Width folded on both sides, comparison only (#4511 item 2).
+    (["ＰＳ５"], "Want to play PS5 tonight?", ["ＰＳ５"]),
+    (["PS5"], "今晚玩ＰＳ５吗", ["PS5"]),
+    (["ｶﾀｶﾅ"], "カタカナの練習", ["ｶﾀｶﾅ"]),
+    # Same normalization order on both sides (Kangxi radical 車 in the text).
+    (["车站"], "去\u2f9e站接你", ["车站"]),
+    # Full-width referents and pronoun-shaped names keep their special rules.
+    (["ｔｈｉｓ"], "this is it", []),
+    (["ｍｅ"], "call me later", []),
+    (["ＵＳ"], "tell us about it", []),
+    (["ＵＳ"], "The US economy", ["ＵＳ"]),
+    (["Ｈｅｒ"], "her book", []),
+    # Whitespace between Han characters is ignored on both sides (ASR).
+    (["工 作"], "今天工作累吗", ["工 作"]),
+    (["工作"], "今天 工 作 累吗", ["工作"]),
+    # English plural of the last word still counts, nothing longer does.
+    (["horror movie"], "Horror movies tonight?", ["horror movie"]),
+    (["box"], "Two boxes arrived", ["box"]),
+    (["car"], "Two cars outside", ["car"]),
+    (["car"], "Nobody cares", []),
+    (["potato"], "Mashed potatoes", ["potato"]),
+    (["cat"], "That catalog is long", []),
+    ([], "anything", []),
+    (["加班"], "", []),
+])
+def test_find_directive_term_hits(terms, text, expected):
+    from memory.user_directives import find_directive_term_hits
+
+    assert find_directive_term_hits(text, terms) == expected
+
+
+def test_full_and_half_width_forms_are_one_entry(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="ＰＳ５", now=1000.0)
+    stored = mgr.record(name, locale="zh", kind="ban_topic", term="ps5", now=1001.0)
+    assert stored["hit_count"] == 2
+    assert len(mgr.get_active(name, now=1002.0)) == 1
+    # Removing either spelling removes the entry and blocks in-flight writes
+    # of the other spelling.
+    mark = mgr.removal_mark()
+    removed = mgr.remove(name, "PS5")
+    assert removed is True
+    assert mgr.get_active(name, now=1003.0) == []
+    assert mgr.record(
+        name, locale="zh", kind="ban_topic", term="ＰＳ５", now=1004.0,
+        unless_removed_since=mark,
+    ) == {}
+
+
+def test_failed_save_on_remove_and_clear_is_not_reported_as_done(tmp_path, monkeypatch):
+    from memory.user_directives import _SAVE_FAILED
+
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0)
+    monkeypatch.setattr(mgr, "_save_unlocked", lambda n, raise_on_error=False: _SAVE_FAILED)
+    removed = mgr.remove(name, "考研")
+    assert removed is False
+    assert mgr.get_active_terms(name, now=1001.0) == ["考研"]
+    mgr.clear(name)
+    monkeypatch.undo()
+    # The file was never cleared, so the entry is still there after the failure.
+    assert mgr.get_active_terms(name, now=1002.0) == ["考研"]
+
+
+def test_an_old_file_with_both_widths_merges_on_the_next_write(tmp_path):
+    """Files from before the width-folded key can hold both spellings."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0)
+    path = tmp_path / name / "user_directives.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    base = dict(data["directives"][0])
+    data["directives"] = [
+        {**base, "term": "ＰＳ５", "hit_count": 1, "created_at": 900.0,
+         "last_seen_at": 900.0, "expire_at": 5000.0, "turn_ids": ["op-a"]},
+        {**base, "term": "ps5", "hit_count": 5, "created_at": 950.0,
+         "last_seen_at": 990.0, "expire_at": 9000.0, "turn_ids": ["op-b"]},
+    ]
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    fresh = _build_manager(tmp_path)
+    stored = fresh.record(name, locale="zh", kind="ban_topic", term="ps5", now=1000.0, turn_id="op-c")
+    assert stored["term"] == "ＰＳ５"
+    assert stored["hit_count"] == 7
+    assert stored["created_at"] == 900.0
+    assert stored["expire_at"] >= 9000.0
+    assert stored["turn_ids"] == ["op-a", "op-b", "op-c"]
+    assert len(fresh.get_active(name, now=1001.0)) == 1
+    # A replay of a turn counted under the other spelling is still a duplicate.
+    again = fresh.record(name, locale="zh", kind="ban_topic", term="ＰＳ５", now=1002.0, turn_id="op-b")
+    assert again == {}

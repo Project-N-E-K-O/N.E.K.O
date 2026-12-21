@@ -93,6 +93,8 @@ from main_logic.provider_failure_signals import (  # noqa: E402
     _API_KEY_REJECTED_KEYWORDS,
     _SAFETY_VIOLATION_KEYWORDS,
     _is_safety_violation_signal,
+    clean_safety_reason_token as _clean_safety_reason_token,
+    extract_safety_violation_error_code as _extract_safety_violation_error_code,
 )
 
 def _is_api_key_rejected_error(error: BaseException | str) -> bool:

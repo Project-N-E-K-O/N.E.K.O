@@ -1,0 +1,78 @@
+<template>
+  <!-- NekoPower is on and was pressed: what switching it off comes to, and the button that does it. Where it
+       stands is up to what it comes out of (`from`). -->
+  <PopCard :from="from" :aria-labelledby="titleId" :aria-describedby="thenId" data-testid="power-card" @close="emit('close', $event)">
+    <div class="power-card__top">
+      <span class="power-card__cat"><FamiliarAvatar avatar="boss" look="idle" :leader="true" :size="84" /></span>
+      <div class="power-card__said">
+        <h2 :id="titleId" class="power-card__title">{{ w('ask') }}</h2>
+        <p v-if="now" class="power-card__now" data-testid="power-card-now">{{ now }}</p>
+      </div>
+    </div>
+    <p v-if="warning" class="power-card__warn" role="alert" data-testid="power-card-warning">{{ warning }}</p>
+    <!-- Not disabled while it is at it: the keyboard would lose its place on it. -->
+    <el-button class="power-card__go" :aria-busy="busy" data-testid="power-card-sleep" @click="busy || emit('sleep')">{{ w('sleep') }}</el-button>
+    <p :id="thenId" class="power-card__then">{{ w('then') }}</p>
+  </PopCard>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref, useId } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { getBoard } from '@/api/console'
+import type { BoardCard } from '@/api/console'
+import PopCard from '@/components/console/PopCard.vue'
+import FamiliarAvatar from '@/components/power/colony/FamiliarAvatar.vue'
+import type { Mood } from '@/components/power/colony/canvas/arrange'
+import { narrate } from '@/components/power/colony/canvas/narrate'
+import { moodOf } from '@/components/power/colony/members'
+import { familiarLook } from '@/components/power/powerFormat'
+import { usePowerCardWords } from './powerCardWords'
+
+defineProps<{
+  /** Where what was pressed is from here (PopCard). */
+  from: 'left' | 'above-end'
+  /** Why it did not take, once it was tried. */
+  warning: string
+  busy: boolean
+}>()
+const emit = defineEmits<{ sleep: []; close: [back: boolean] }>()
+const { t } = useI18n()
+const { w } = usePowerCardWords()
+const titleId = useId()
+const thenId = useId()
+
+// Who is at what, said as on the first page; nothing until it is read, or where there is nobody.
+const everyone = ref<BoardCard[]>([])
+const now = computed(() => {
+  const all = everyone.value
+  if (!all.length) return ''
+  const at = (mood: Mood) => all.filter((each) => moodOf(familiarLook(each)) === mood)
+  return narrate({
+    waiting: at('waiting').map((each) => each.name || t(`power.home.presets.${each.preset}`)),
+    busy: at('busy').length, idle: at('idle').length, sleeping: at('sleeping').length, total: all.length,
+  }, t)
+})
+onMounted(async () => {
+  try {
+    const { projects = [], loose = [], channels = [] } = await getBoard()
+    everyone.value = [...projects.flatMap((each) => each.members), ...loose, ...channels.flatMap((each) => each.card ?? [])]
+  } catch {
+    // Left unsaid.
+  }
+})
+</script>
+
+<style scoped>
+.power-card__top { display: flex; align-items: center; gap: 16px; }
+.power-card__cat { flex: none; position: relative; display: grid; place-items: center; width: 92px; height: 84px; }
+.power-card__cat::before { content: ""; position: absolute; inset: 4px 2px; border-radius: 50%; background: var(--nk-primary-soft); }
+.power-card__cat > :deep(*) { position: relative; }
+.power-card__said { min-width: 0; }
+.power-card__title { margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-row-track); }
+.power-card__now { margin: 6px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.power-card__warn { margin: 12px 0 0; padding: 8px 12px; border-radius: var(--nk-r-row); background: var(--nk-warn-soft); color: var(--nk-warn); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.power-card__go { display: flex; width: 100%; height: 40px; margin: 16px 0 0; }
+.power-card__go[aria-busy="true"] { cursor: progress; opacity: .6; }
+.power-card__then { margin: 10px 2px 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); text-align: center; text-wrap: balance; }
+</style>

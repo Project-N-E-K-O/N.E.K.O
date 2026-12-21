@@ -60,7 +60,7 @@
       </div>
 
       <div class="plugin-meta">
-        <el-tag v-if="plugin.version" size="small" type="info">v{{ plugin.version }}</el-tag>
+        <el-tag v-if="plugin.version" size="small" type="info" class="plugin-version-tag">v{{ plugin.version }}</el-tag>
         <span class="plugin-author">
           <el-icon><User /></el-icon>
           {{ plugin.author?.name || t('market.unknownAuthor') }}
@@ -72,10 +72,11 @@
       </div>
 
       <div class="plugin-card-actions">
-        <!-- v2 (R9.1 / R9.8): 已装且本地版本 < market 最新 → 显示 upgrade 按钮 -->
+        <!-- v2 (R9.1 / R9.8): 已装且本地版本 < market 最新 → 显示 upgrade 按钮（列表行主动作走 tonal） -->
         <el-button
           v-if="showUpgrade"
           type="primary"
+          plain
           size="small"
           :loading="upgrading"
           :disabled="upgrading"
@@ -85,7 +86,6 @@
         </el-button>
         <el-button
           v-else-if="effectiveAction.kind === 'blocked'"
-          type="primary"
           size="small"
           disabled
         >
@@ -93,7 +93,6 @@
         </el-button>
         <el-button
           v-else-if="effectiveAction.kind === 'builtin'"
-          type="primary"
           size="small"
           disabled
         >
@@ -102,7 +101,6 @@
         <!-- Market 已装且无新版可升 → 显示禁用的"已安装"按钮 -->
         <el-button
           v-else-if="effectiveAction.kind === 'installed'"
-          type="primary"
           size="small"
           disabled
         >
@@ -111,13 +109,12 @@
         <!-- 未装 + Market 没有发布版本 → 禁用安装，文案"暂无可用版本" -->
         <el-button
           v-else-if="effectiveAction.kind === 'unavailable'"
-          type="primary"
           size="small"
           disabled
         >
           {{ t('market.noVersionAvailable') }}
         </el-button>
-        <!-- 未装且 Market 有发布版本 → 正常 install -->
+        <!-- 未装且 Market 有发布版本 → 正常 install（列表行主动作走 tonal） -->
         <span
           v-else
           class="plugin-card-action-button"
@@ -126,6 +123,7 @@
         >
           <el-button
             type="primary"
+            plain
             size="small"
             :loading="installing"
             :disabled="installing"
@@ -229,14 +227,14 @@ function formatCount(count: number): string {
   display: flex;
   flex-direction: column;
   cursor: pointer;
-  border-radius: var(--plugin-entry-radius, var(--radius-card));
-  background: var(--surface-card);
-  border-color: var(--surface-border);
-  box-shadow: var(--surface-shadow);
+  border-radius: var(--plugin-entry-radius, var(--nk-r-card));
+  background: var(--nk-card);
+  border-color: var(--nk-card-edge);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
   transition:
-    transform var(--motion-duration-normal) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-normal) var(--motion-ease-standard),
-    border-color var(--motion-duration-normal) var(--motion-ease-standard);
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease);
 }
 
 .plugin-card :deep(> .el-card__body) {
@@ -246,9 +244,9 @@ function formatCount(count: number): string {
 }
 
 .plugin-card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--el-color-primary) 36%, var(--surface-border));
-  box-shadow: var(--surface-shadow-hover);
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
 .market-plugin-card--installed {
@@ -274,10 +272,9 @@ function formatCount(count: number): string {
 
 .plugin-name {
   margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-  line-height: 1.35;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
   word-break: break-word;
 }
 
@@ -286,10 +283,11 @@ function formatCount(count: number): string {
   max-width: 100%;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--nk-r-mark);
   background: transparent;
   color: inherit;
   font: inherit;
+  letter-spacing: inherit;
   line-height: inherit;
   text-align: left;
   cursor: pointer;
@@ -297,17 +295,12 @@ function formatCount(count: number): string {
 
 .plugin-name__button:focus-visible,
 .plugin-card-actions :deep(.el-button:focus-visible) {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 3px;
 }
 
 .plugin-card:focus-within {
-  border-color: color-mix(in srgb, var(--el-color-primary) 36%, var(--surface-border));
-}
-
-.yank-badge {
-  /* el-tag type="danger" 已经是红色，加点描边强化"危险"语义 */
-  border-color: var(--el-color-danger);
+  border-color: var(--nk-primary);
 }
 
 .plugin-card-body {
@@ -319,8 +312,8 @@ function formatCount(count: number): string {
 .plugin-description {
   margin: 0;
   min-height: 3em;
-  color: var(--el-text-color-regular);
-  font-size: 14px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
   line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -332,7 +325,7 @@ function formatCount(count: number): string {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: var(--nk-s-1);
   margin-top: 10px;
   min-height: 20px;
 }
@@ -345,19 +338,26 @@ function formatCount(count: number): string {
 }
 
 .plugin-tags__more {
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--nk-ink-2);
 }
 
 .plugin-meta {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  gap: var(--nk-s-3);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
   margin-top: auto;
   padding-top: 10px;
   flex-wrap: wrap;
+}
+
+.plugin-version-tag {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
 }
 
 .plugin-author,
@@ -367,10 +367,15 @@ function formatCount(count: number): string {
   gap: 3px;
 }
 
+.plugin-downloads {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+}
+
 .plugin-card-actions {
   display: flex;
   justify-content: flex-end;
-  padding-top: 12px;
+  padding-top: var(--nk-s-3);
   margin-top: 0;
 }
 
@@ -389,10 +394,6 @@ function formatCount(count: number): string {
 @media (prefers-reduced-motion: reduce) {
   .plugin-card {
     transition: none;
-  }
-
-  .plugin-card:hover {
-    transform: none;
   }
 }
 </style>

@@ -1,0 +1,103 @@
+name: Frontend App Shell
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'package.json'
+      - 'package-lock.json'
+      - 'frontend/plugin-manager/package.json'
+      - 'frontend/app-shell/**'
+      - 'docs/design/ui-overhaul/playground/**'
+      - 'docs/design/ui-overhaul/tools/design-lint.cjs'
+      - 'docs/design/ui-overhaul/tools/playwright.cjs'
+      - 'docs/design/ui-overhaul/tools/palette-check.cjs'
+      - 'docs/design/ui-overhaul/tools/sticker-center.cjs'
+      - 'frontend/shared-contracts/**'
+      - 'frontend/shared-yui-guide/**'
+      - 'frontend/react-neko-chat/**'
+      - 'plugin/sdk/hosted-ui/**'
+      - 'static/app-part-test-utils.cjs'
+      - 'static/app/**'
+      - 'templates/**/*.html'
+      - 'static/**/*.html'
+      - 'main_routers/pages_router.py'
+      - 'utils/static_assets.py'
+      - 'utils/frontend_outputs.py'
+      - 'static/**/*.js'
+      - 'static/**/*.mjs'
+      - '.github/workflows/frontend-app-shell.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-app-shell-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app-shell-checks:
+    name: App shell typecheck, vitest & build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # npm ci can succeed even when an incompatible peer is hoisted.
+      - name: Verify the installed workspace dependency tree
+        run: npm ls --all > /dev/null
+
+      - name: Typecheck
+        run: npm run typecheck --workspace=frontend/app-shell
+
+      - name: Check offline playground settings
+        run: npm run check:playground --workspace=frontend/app-shell
+
+      - name: Run app-shell unit suite
+        run: npm run test --workspace=frontend/app-shell
+
+      - name: Test page and bundle guards
+        run: node --test frontend/app-shell/scripts/check-entrypoints.test.mjs
+
+      - name: Build app-shell bundles
+        run: npm run build --workspace=frontend/app-shell
+
+      - name: Verify page activation against the built bundles
+        run: node frontend/app-shell/scripts/check-entrypoints.mjs
+
+      - name: Verify emitted app-shell bundles
+        run: |
+          for file in \
+            neko-pet-shell.iife.js \
+            neko-chat-shell.iife.js \
+            neko-avatar-buttons-base.iife.js \
+            neko-minimized-preview.iife.js \
+            neko-guide-core.iife.js \
+            neko-chat-sync.iife.js \
+            neko-drawing-guess.iife.js \
+            neko-visit-persona.iife.js \
+            neko-terminal-boot.iife.js \
+            neko-prompt-shared.iife.js \
+            neko-agent-hud.iife.js \
+            neko-crop-overlay.iife.js \
+            neko-screen-inspection.js \
+            neko-settings-window.iife.js \
+            neko-storage-location.iife.js \
+            init.js; do
+            target="static/dist/app-shell/$file"
+            if [ ! -s "$target" ]; then
+              echo "ERROR: missing or empty $target" >&2
+              exit 1
+            fi
+          done

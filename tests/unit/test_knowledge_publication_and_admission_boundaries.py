@@ -65,20 +65,16 @@ async def test_stopping_after_export_gate_preserves_the_published_result(tmp_pat
     await service.start()
     entered, release = threading.Event(), threading.Event()
     stopped = None
-    original = archive.export_archive
-    def pause_after_gate(*args, **kwargs):
-        gate = kwargs["commit_gate"]
-        def paused():
-            allowed = gate()
-            if allowed:
-                entered.set()
-                assert release.wait(5)
-            return allowed
-        return original(*args, **{**kwargs, "commit_gate": paused})
+    original = archive.StagedExport.publish
+
+    def pause_after_gate(staged):
+        entered.set()
+        assert release.wait(5)
+        return original(staged)
     try:
         await _import(service, _pack())
         _prepare_export_vectors(service, "demo-memes")
-        monkeypatch.setattr(archive, "export_archive", pause_after_gate)
+        monkeypatch.setattr(archive.StagedExport, "publish", pause_after_gate)
         queued = await service.export_pack("demo-memes")
         assert await asyncio.to_thread(entered.wait, 2)
         stopped = asyncio.create_task(service.stop())

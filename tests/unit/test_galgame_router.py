@@ -52,6 +52,7 @@ def _expected_llm_kwargs():
     return {
         "max_completion_tokens": galgame_router.GALGAME_OPTION_MAX_TOKENS,
         "provider_type": None,
+        "api_protocol": None,
         "timeout": galgame_router.GALGAME_OPTION_TIMEOUT_SECONDS,
     }
 
@@ -174,6 +175,7 @@ async def test_galgame_option_generation_timeout_returns_fallback(monkeypatch):
     assert captured["kwargs"] == {
         "max_completion_tokens": galgame_router.GALGAME_OPTION_MAX_TOKENS,
         "provider_type": None,
+        "api_protocol": None,
         "timeout": 0.01,
     }
 
@@ -634,7 +636,7 @@ def test_galgame_option_prompt_pins_player_voice_in_every_locale(lang):
 
     assert lang in GALGAME_OPTION_GENERATION_PROMPT
     prompt = get_galgame_option_generation_prompt(
-        lang, lanlan_name='NEKO_X', master_name='PLAYER_Y',
+        lang, character_name='NEKO_X', master_name='PLAYER_Y',
     )
     assert _LOCALE_TIC_EXAMPLE[lang] in prompt
     # The voice sentence names the player as speaker and the character as

@@ -17,6 +17,8 @@ from main_routers.system_router import _shared as system_router_shared
 from main_logic import cross_server
 from main_logic.core.lifecycle import LifecycleMixin
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
+from tests.static_app_parts import read_path_or_parts, resolve_migrated_part_path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -26,9 +28,7 @@ HYDRATION_END_ANCHOR = "// Upper bound for the settings-sync gate below"
 LANGUAGE_LISTENERS_START_ANCHOR = (
     "window.addEventListener('neko:conversation-language-changed'"
 )
-LANGUAGE_LISTENERS_END_ANCHOR = (
-    "window.addEventListener('neko:new-user-icebreaker-ended'"
-)
+LANGUAGE_LISTENERS_END_ANCHOR = "\n    return {"
 
 
 def _allow_ui_language_mutation(monkeypatch):
@@ -68,7 +68,9 @@ def _assert_node_ok(node_path: str, harness: str, *, timeout: int = 30) -> None:
 
 
 def _fresh_character_config_lock(monkeypatch, *modules):
-    lock = asyncio.Lock()
+    # Keep the transaction generation used to identify legacy characters
+    # across an unlocked memory-server read.
+    lock = type(preference_router.character_config_mutation_lock)()
     for module in modules:
         monkeypatch.setattr(module, "character_config_mutation_lock", lock)
     return lock
@@ -94,8 +96,15 @@ def run_connector(monkeypatch):
             timeout_s,
             language=None,
             render_language=None,
+            detailed=None,
+            summary_in_background=False,
+            boundary_id=None,
+            recent_context=None,
         ):
             assert timeout_s > 0
+            assert summary_in_background is (endpoint != "cache")
+            assert detailed is (False if endpoint != "cache" else None)
+            assert boundary_id is None
             events.append(
                 ("memory", endpoint, name, payload, language, render_language)
             )
@@ -129,7 +138,7 @@ def run_connector(monkeypatch):
             cross_server.run_sync_connector(
                 queue,
                 "Mimi",
-                config={"monitor": False, "bullet": False},
+                config={"bullet": False},
                 user_language_provider=explicit_provider,
                 render_language_provider=render_provider,
             )
@@ -289,9 +298,7 @@ def test_character_language_control_static_contract():
 
 @pytest.mark.unit
 def test_language_preference_events_are_strictly_character_scoped():
-    websocket_source = (
-        PROJECT_ROOT / "static" / "app" / "app-websocket.js"
-    ).read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     assert (
         "if (!detail.character_name || detail.character_name !== currentName) return;"
         in websocket_source
@@ -306,7 +313,7 @@ def test_language_preference_events_are_strictly_character_scoped():
 @pytest.mark.unit
 def test_game_voice_stt_follows_interface_locale_not_character_template_preference():
     source = (
-        PROJECT_ROOT / "static" / "app" / "app-audio-capture.js"
+        resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-audio-capture.js")
     ).read_text(encoding="utf-8")
     recognition_locale_source = _slice_between(
         source,
@@ -757,6 +764,38 @@ def test_character_manager_mutation_security_and_language_save_fences(node_path)
             [current.select.value, current.ui.refreshCount, alerts.length, current.ui.disabled],
             ['en', 1, 3, false]
           );
+          current = state();
+          outcomes = [response(200, {
+            success: false, partial_success: true, language: 'ja',
+            recovery_backup_cleanup_failed: true, recent_history_cleared: true,
+            recovery_backup_cleanup_pending: true
+          })];
+          await save(current);
+          assert.equal(current.select.dataset.previousValue, 'ja');
+          assert.equal(alerts.at(-1), 'memory.recoveryBackupCleanupFailed');
+          const beforeRetry = [cached.length, messages.length];
+          outcomes = [response(409, {
+            success: false, error_code: 'recovery_backup_cleanup_unavailable'
+          })];
+          await save(current);
+          assert.deepEqual(JSON.parse(requests.at(-1).options.body), {
+            language: 'ja', retry_cleanup_only: true
+          });
+          assert.equal(alerts.at(-1), 'memory.recoveryBackupCleanupUnavailable');
+          assert.equal(current.select.dataset.cleanupRetryLanguage, undefined);
+          assert.equal(current.select.dataset.previousValue, 'ja');
+          assert.deepEqual([cached.length, messages.length], beforeRetry);
+
+          current = state();
+          outcomes = [response(200, {
+            success: false, partial_success: true, language: 'ja',
+            recovery_backup_cleanup_failed: true, recent_history_cleared: true,
+            recovery_backup_cleanup_pending: false
+          })];
+          await save(current);
+          assert.equal(alerts.at(-1), 'memory.recoveryBackupCleanupFailed');
+          assert.equal(current.select.dataset.cleanupRetryLanguage, undefined);
+          assert.equal(current.select.dataset.durableLanguagePreference, 'ja');
         }
 
         function focusScenario() {
@@ -805,26 +844,24 @@ def test_character_manager_mutation_security_and_language_save_fences(node_path)
 
 @pytest.mark.unit
 def test_proactive_language_keeps_dynamic_fallback_render_only():
-    proactive_source = (
-        PROJECT_ROOT / "static" / "app" / "app-proactive.js"
-    ).read_text(encoding="utf-8")
+    proactive_source = read_path_or_parts(PROJECT_ROOT / "static" / "app" / "app-proactive.js")
     i18n_source = (
         PROJECT_ROOT / "static" / "i18n-i18next.js"
     ).read_text(encoding="utf-8")
 
     assert "window.getExplicitConversationLanguagePreference" in i18n_source
     assert (
-        "window.getExplicitConversationLanguagePreference(lanlanName)"
+        "window.getExplicitConversationLanguagePreference(characterName)"
         in proactive_source
     )
     assert "if (explicitConversationLanguage)" in proactive_source
     assert "payload.i18n_language = explicitConversationLanguage;" in proactive_source
-    assert "window.getConversationLanguagePreference(lanlanName)" in proactive_source
+    assert "window.getConversationLanguagePreference(characterName)" in proactive_source
     assert "payload.render_language = renderConversationLanguage;" in proactive_source
     proactive_language_block = _slice_between(
         proactive_source,
-        "function _applyProactiveLanguagePayload(payload, lanlanName) {",
-        "function _isChatInputElement(element) {",
+        "function _applyProactiveLanguagePayload(payload: LanguagePayload, characterName: string) {",
+        "function _isChatInputElement(element: HTMLTextAreaElement | null) {",
         "主动搭话语言参数",
     )
     assert "window.getConversationLanguagePreference" in proactive_language_block
@@ -833,21 +870,21 @@ def test_proactive_language_keeps_dynamic_fallback_render_only():
     assert "i18nextLng" not in proactive_language_block
     assert "navigator.language" not in proactive_language_block
     assert proactive_source.count(
-        "_applyProactiveLanguagePayload(voiceProactivePayload, lanlanName);"
+        "_applyProactiveLanguagePayload(voiceProactivePayload, characterName);"
     ) == 1
     assert proactive_source.count(
-        "_applyProactiveLanguagePayload(requestBody, lanlanName);"
+        "_applyProactiveLanguagePayload(requestBody, characterName);"
     ) == 1
     voice_payload = _slice_between(
         proactive_source,
-        "var voiceProactivePayload = {",
+        "var voiceProactivePayload: VoicePayload = {",
         "var resp = await _sendVoiceProactive();",
         "语音主动搭话语言参数",
     )
     assert "voice_mode: true" in voice_payload
     # Serialized at send time (after the language fields are applied).
     assert voice_payload.index(
-        "_applyProactiveLanguagePayload(voiceProactivePayload, lanlanName);"
+        "_applyProactiveLanguagePayload(voiceProactivePayload, characterName);"
     ) < voice_payload.index("JSON.stringify(voiceProactivePayload)")
 
 
@@ -871,6 +908,51 @@ def test_personality_locale_refresh_keeps_the_opened_character_scope():
 
     assert "getCurrentLanguage(this.currentCharacterName)" in refresh_source
     assert "getCurrentLanguage(this.currentCharacterName)" in show_source
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["set", "notify", "end", None])
+async def test_locale_backup_warning_preserves_independent_session_failure(monkeypatch, tmp_path, failure):
+    _fresh_character_config_lock(monkeypatch, preference_router)
+    config = SimpleNamespace(memory_dir=tmp_path)
+
+    async def load_character(name):
+        return config, {"猫娘": {name: {}}}
+
+    async def persist(method, name, *, language=None):
+        return {"language": "ja", "order": 2, "changed": method == "PUT"}
+
+    async def clear_recent(*args, **kwargs):
+        raise preference_router.RecentBackupCleanupError("busy")
+
+    class Manager:
+        user_language = "en"
+        is_active = True
+        session = object()
+
+        def set_user_language(self, language):
+            if failure == "set":
+                raise RuntimeError("set failed")
+
+        async def send_session_ended_by_server(self):
+            if failure == "notify":
+                raise RuntimeError("notify failed")
+
+        async def end_session(self, *, after_memory_settlement, **kwargs):
+            await after_memory_settlement()
+            if failure == "end":
+                raise RuntimeError("end failed")
+
+    monkeypatch.setattr(preference_router, "_load_existing_character", load_character)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", persist)
+    monkeypatch.setattr(preference_router, "_pending_backup_cleanups", {})
+    monkeypatch.setattr(preference_router, "_clear_character_recent_history", clear_recent)
+    monkeypatch.setattr(preference_router, "get_session_manager", lambda: {"Mimi": Manager()})
+    result = await preference_router.apply_character_language_preference("Mimi", "ja")
+    assert result["partial_success"] and result["recent_history_cleared"]
+    assert result["recovery_backup_cleanup_failed"]
+    assert result.get("session_sync_failed", False) is (failure is not None)
 
 
 @pytest.mark.unit
@@ -997,7 +1079,7 @@ async def test_character_language_change_respects_session_lifecycle_owner(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_unchanged_language_reconciliation_isolates_the_live_session(monkeypatch):
+async def test_unchanged_language_reconciliation_aligns_live_locale_without_clearing(monkeypatch):
     calls = []
     config_manager = SimpleNamespace(memory_dir="unused")
 
@@ -1067,23 +1149,24 @@ async def test_unchanged_language_reconciliation_isolates_the_live_session(monke
 
     result = await preference_router.apply_character_language_preference("Mimi", "ja")
 
+    # The durable locale did not move, so a live-locale mismatch is repaired
+    # in place and must not end the session or clear recent history.
     assert result == {
         "success": True,
         "language": "ja",
         "previous_language": "ja",
         "changed": False,
-        "recent_history_cleared": True,
-        "session_reset": True,
+        "recent_history_cleared": False,
+        "session_reset": False,
     }
-    assert calls[:3] == [
+    # The realigned live locale is still verified against the durable value.
+    assert calls == [
         ("load", "Mimi"),
         ("persist", "PUT", "Mimi", "ja"),
         ("set_live_language", "ja"),
+        ("persist", "GET", "Mimi", None),
+        ("load", "Mimi"),
     ]
-    assert ("notify_session_ended",) in calls
-    assert any(call[0] == "end_session" for call in calls)
-    assert any(call[0] == "clear_recent" and call[2] == "Mimi" for call in calls)
-    assert ("reset_circuit",) in calls
     assert manager.user_language == "ja"
     assert manager._user_language_explicit is True
 
@@ -1118,17 +1201,18 @@ async def test_unchanged_language_reconciliation_isolates_the_live_session(monke
     assert partial["changed"] is False
     assert partial["success"] is False
     assert partial["partial_success"] is True
-    assert partial["recent_history_cleared"] is True
-    assert partial["session_reset"] is True
-    partial_calls = calls[partial_start:]
-    assert partial_calls[:3] == [
+    # A setter that moved the live locale and then raised leaves live == durable;
+    # with no durable change there is nothing to isolate, so no data is deleted.
+    assert partial["recent_history_cleared"] is False
+    assert partial["session_reset"] is False
+    assert calls[partial_start:] == [
         ("load", "Mimi"),
         ("persist", "PUT", "Mimi", "ja"),
         ("set_live_language", "ja"),
+        ("persist", "GET", "Mimi", None),
+        ("load", "Mimi"),
     ]
-    assert ("notify_session_ended",) in partial_calls
-    assert any(call[0] == "end_session" for call in partial_calls)
-    assert any(call[0] == "clear_recent" for call in partial_calls)
+    assert manager.user_language == "ja"
 
 
 @pytest.mark.unit
@@ -1410,16 +1494,17 @@ async def test_late_language_clear_is_fenced_by_recent_identity(
 
 @pytest.mark.unit
 def test_external_import_defers_locale_resolution_and_preserves_language_select():
-    memory_source = (
-        PROJECT_ROOT / "static" / "js" / "memory_browser.js"
-    ).read_text(encoding="utf-8")
+    scripts = PROJECT_ROOT / "static" / "js"
+    memory_source = (scripts / "memory_browser.js").read_text(encoding="utf-8")
+    import_form = (scripts / "memory_browser" / "import-form.js").read_text(encoding="utf-8")
     builder = _slice_between(
-        memory_source,
+        import_form,
         "async function buildExternalImportPayload",
-        "function broadcastExternalMemoryEdited",
+        "function externalImportDayNotes",
         "外部记忆导入请求构建函数",
     )
-    assert "getExplicitConversationTemplateLanguage" not in memory_source
+    assert "await buildExternalImportPayload(targetCharacter)" in memory_source
+    assert "getExplicitConversationTemplateLanguage" not in memory_source + import_form
     assert "/language-preference" not in builder
     assert "payload.language" not in builder
 
@@ -1454,9 +1539,7 @@ def test_greeting_render_language_stays_out_of_explicit_language_path():
 
 @pytest.mark.unit
 def test_conversation_language_hydration_timeout_and_late_response_runtime(node_path):
-    websocket_source = (
-        PROJECT_ROOT / "static" / "app" / "app-websocket.js"
-    ).read_text(encoding="utf-8")
+    websocket_source = read_websocket_js()
     slices = {
         "RESOLVERS": _slice_between(
             websocket_source, "function getLiveRendererLanguage()",
@@ -1518,7 +1601,7 @@ def test_conversation_language_hydration_timeout_and_late_response_runtime(node_
         Object.defineProperty(window.i18next, 'language', { get: () => fallback });
         const localStorage = { getItem: () => null };
         const navigator = { language: 'en' };
-        const getWebSocketLanlanName = () => character;
+        const getWebSocketCharacterName = () => character;
         const fetch = url => new Promise((resolve, reject) => {
           fetches.push({ url, resolve, reject });
         });
@@ -1875,7 +1958,8 @@ async def test_character_language_preference_requires_verified_local_mutation(
         async def json(self):
             return {"language": "ja"}
 
-    async def apply_language(name, language):
+    async def apply_language(name, language, *, retry_cleanup_only=False):
+        assert not retry_cleanup_only
         apply_calls.append((name, language))
         return {"success": True, "language": language}
 
@@ -1909,7 +1993,8 @@ async def test_partial_language_preference_response_uses_http_200(monkeypatch):
     async def read_payload(_request):
         return {"language": "ja"}, None
 
-    async def apply_language(_name, _language):
+    async def apply_language(_name, _language, *, retry_cleanup_only=False):
+        assert not retry_cleanup_only
         return {
             "success": False,
             "partial_success": True,
@@ -2044,7 +2129,7 @@ async def test_connector_memory_locale_provenance(run_connector, provider_mode, 
         turn_check_result=False,
     )
     memory = next(event for event in events if event[0] == "memory")
-    assert memory[1:3] == ("process", "Mimi")
+    assert memory[1:3] == ("settle", "Mimi")
     assert memory[3][0]["role"] == "user"
     assert memory[4:] == expected
 
@@ -2112,7 +2197,7 @@ async def test_connector_turn_check_uses_visible_locale_without_promoting_render
         ("second turn", expected_turn_check),
     ]
     memory = [event for event in events if event[0] == "memory"]
-    assert [event[1] for event in memory] == ["cache", "process"]
+    assert [event[1] for event in memory] == ["cache", "settle"]
     assert [event[4:] for event in memory] == [expected_memory, expected_memory]
     if provider_mode == "explicit":
         assert render_provider_calls == 0
@@ -2190,6 +2275,376 @@ def _install_ui_language_runtime(
         "apply_character_language_preference",
         apply_language,
     )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_only", [False, True])
+@pytest.mark.parametrize("race", ["deleted", "renamed", "new_dialog", "different_locale"])
+async def test_backup_retry_loses_identity_or_write_order(monkeypatch, tmp_path, race, retry_only):
+    import hashlib
+    from utils import recent_file
+
+    _fresh_character_config_lock(monkeypatch, preference_router)
+    name = "Mimi"
+    config = SimpleNamespace(memory_dir=tmp_path)
+    path = tmp_path / name / "recent.json"
+    path.parent.mkdir()
+    path.write_bytes(b'["new history"]')
+    digest = hashlib.sha256(b"before").hexdigest()[:16]
+    backup = path.with_name(f"recent.json.corrupt.{digest}.bak")
+    backup.write_bytes(b"before")
+    generation = recent_file.capture_recent_generation(path)
+    pending = preference_router._PendingBackupCleanup(
+        generation, None, "ja", {backup.name: backup.stat()},
+    )
+    cleanups = {generation[0]: pending}
+    durable = {"language": "ja", "order": 1}
+    requests = []
+
+    async def load_character(_name):
+        return config, {"猫娘": {name: {}}}
+
+    async def load_ui_language():
+        return "en"
+
+    async def persist(method, _name, *, language=None):
+        requests.append(method)
+        response = {**durable, "changed": False}
+        if len(requests) == 1:
+            # The identity or order moves after admission, before the retry takes its lock.
+            if race == "deleted":
+                recent_file.fence_recent_deletions_and_clear_redirects([path])
+            elif race == "renamed":
+                target = tmp_path / "Renamed" / path.name
+                path.parent.rename(target.parent)
+                recent_file.redirect_recent_paths([path], target)
+            else:
+                durable.update(order=2, language="ja" if race == "new_dialog" else "en")
+        return response
+
+    monkeypatch.setattr(recent_file, "_DELETED", set())
+    monkeypatch.setattr(recent_file, "_REDIRECTS", {})
+    monkeypatch.setattr(preference_router, "_pending_backup_cleanups", cleanups)
+    monkeypatch.setattr(preference_router, "_load_existing_character", load_character)
+    monkeypatch.setattr(preference_router, "aload_ui_language_override", load_ui_language)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", persist)
+    monkeypatch.setattr(preference_router, "get_session_manager", dict)
+    monkeypatch.setattr(preference_router, "assert_cloudsave_writable", lambda *a, **kw: None)
+    retry = preference_router.apply_character_language_preference(name, "ja", retry_cleanup_only=retry_only)
+    if race == "different_locale":
+        with pytest.raises(preference_router.LanguagePreferenceConflictError):
+            await retry
+    else:
+        result = await retry
+        assert not result.get("recovery_backup_cleanup_failed")
+        if retry_only:
+            assert not result["success"]
+            assert result["error_code"] == "recovery_backup_cleanup_unavailable"
+        else:
+            assert result["success"] and not result["recent_history_cleared"]
+        loaded = await preference_router.get_character_language_preference(name)
+        assert loaded["language"] == "ja"
+        assert bool(loaded.get("recovery_backup_cleanup_pending")) is (race == "new_dialog")
+    assert requests.count("PUT") == (0 if retry_only else 1)
+    directory = tmp_path / "Renamed" if race == "renamed" else path.parent
+    assert (directory / backup.name).read_bytes() == b"before"
+    assert (directory / path.name).read_bytes() == b'["new history"]'
+    if race in {"deleted", "renamed"}:
+        assert not cleanups
+    else:
+        assert cleanups[generation[0]] is pending
+        if race == "new_dialog":
+            later = await preference_router.apply_character_language_preference(
+                name, "ja", retry_cleanup_only=True,
+            )
+            assert later["success"] and not cleanups and not backup.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["unlink", "sync", "replacement", "uid", "generation", "maintenance", "scan", "panel"])
+async def test_same_locale_retries_only_failed_backup_cleanup(monkeypatch, tmp_path, scenario):
+    import hashlib
+    import os
+    from utils import file_utils, recent_file
+    from utils.llm_client import HumanMessage
+
+    _fresh_character_config_lock(monkeypatch, preference_router)
+    name = "SyntheticMimi"
+    config = SimpleNamespace(memory_dir=tmp_path)
+    path = tmp_path / name / "recent.json"
+    path.parent.mkdir()
+    path.write_text('[{"type": "human", "data": {"content": "before"}}]', encoding="utf-8")
+    character = {"character_uid": "uid-1"}
+    durable = {"language": "en", "order": 0}
+
+    async def load_character(_name):
+        return config, {"猫娘": {name: character}}
+
+    async def persist(method, _name, *, language=None):
+        if method == "GET":
+            return dict(durable)
+        previous = durable["language"]
+        durable.update(language=language, order=durable["order"] + 1)
+        return {**durable, "previous_language": previous, "changed": previous != language}
+
+    def backup(raw):
+        digest = hashlib.sha256(raw).hexdigest()[:16]
+        target = path.with_name(f"recent.json.corrupt.{digest}.bak")
+        target.write_bytes(raw)
+        return target
+
+    async def save():
+        return await preference_router.apply_character_language_preference(name, "ja")
+
+    monkeypatch.setattr(preference_router, "_load_existing_character", load_character)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", persist)
+    monkeypatch.setattr(preference_router, "get_session_manager", lambda: {})
+    monkeypatch.setattr(preference_router, "assert_cloudsave_writable", lambda *a, **k: None)
+    monkeypatch.setattr(preference_router, "_pending_backup_cleanups", {})
+    monkeypatch.setattr(characters_crud, "assert_cloudsave_writable", lambda *a, **k: None)
+    original = backup(b"before")
+    unlink = os.unlink
+
+    def fail_unlink(target, *args, **kwargs):
+        if os.path.normcase(target) == os.path.normcase(original):
+            raise PermissionError("busy")
+        return unlink(target, *args, **kwargs)
+
+    def fail_sync(directory):
+        raise OSError("directory sync failed")
+
+    scandir = os.scandir
+
+    def fail_scandir(directory):
+        if not isinstance(directory, int) and os.path.normcase(directory) == os.path.normcase(path.parent):
+            raise PermissionError("directory unavailable")
+        return scandir(directory)
+
+    with monkeypatch.context() as fault:
+        if scenario == "sync":
+            fault.setattr(file_utils, "_fsync_directory", fail_sync)
+        elif scenario == "scan":
+            fault.setattr(os, "scandir", fail_scandir)
+        else:
+            fault.setattr(os, "unlink", fail_unlink)
+        first = await save()
+        assert json.loads(path.read_text(encoding="utf-8")) == []
+        assert original.exists() == (scenario != "sync")
+        new_history = [{"type": "human", "data": {"content": "after"}}]
+        recent_file.write_recent_payload(path, new_history)
+        new_backup = backup(b"after")
+        with recent_file.recent_file_access(path) as locked:
+            recent_file.set_recent_pending_unlocked(locked, [HumanMessage(content="pending")])
+        again = await save()
+        assert not again["changed"] and not again["recent_history_cleared"]
+        if scenario == "scan":
+            # There was no complete snapshot, so no same-language retry is safe.
+            assert not preference_router._pending_backup_cleanups
+            assert again["success"] and not again.get("recovery_backup_cleanup_failed")
+        else:
+            assert again.get("partial_success") and again["recovery_backup_cleanup_failed"]
+            assert again["recovery_backup_cleanup_pending"]
+        assert first["partial_success"] and first["recent_history_cleared"]
+        assert first["recovery_backup_cleanup_failed"] and not first["success"]
+        assert first["recovery_backup_cleanup_pending"] is (scenario != "scan")
+
+    if scenario == "replacement":
+        replacement = path.with_name("replacement")
+        replacement.write_bytes(original.read_bytes())
+        replacement.replace(original)
+    elif scenario == "uid":
+        character["character_uid"] = "uid-2"
+    elif scenario == "generation":
+        recent_file.activate_recent_paths([path])
+    elif scenario == "maintenance":
+        def reject_write(*args, **kwargs):
+            raise RuntimeError("maintenance")
+
+        with monkeypatch.context() as fence:
+            fence.setattr(preference_router, "assert_cloudsave_writable", reject_write)
+            assert (await save())["recovery_backup_cleanup_failed"]
+            assert original.exists()
+    if scenario in {"uid", "generation", "scan"}:
+        order = durable["order"]
+        stale_retry = await preference_router.apply_character_language_preference(
+            name, "ja", retry_cleanup_only=True,
+        )
+        assert not stale_retry["success"] and durable["order"] == order
+        assert stale_retry["error_code"] == "recovery_backup_cleanup_unavailable"
+    if scenario == "panel":
+        async def read_payload(_request):
+            return {"language": "ja", "retry_cleanup_only": True}, None
+
+        async def load_ui_language():
+            return "en"
+
+        monkeypatch.setattr(preference_router, "_read_json_object_or_400", read_payload)
+        monkeypatch.setattr(preference_router, "_validate_local_mutation_request", lambda *a, **k: None)
+        monkeypatch.setattr(preference_router, "aload_ui_language_override", load_ui_language)
+        live_updates = []
+        manager = SimpleNamespace(user_language="es", set_user_language=live_updates.append)
+        monkeypatch.setattr(preference_router, "get_session_manager", lambda: {name: manager})
+        order = durable["order"]
+        # A stale reselect must never be interpreted as an ordinary locale change.
+        durable["language"] = "es"
+        stale = await preference_router.set_character_language_preference(name, object())
+        assert stale.status_code == 409
+        assert durable["language"] == "es" and original.exists() and new_backup.exists()
+        durable["language"] = "ja"
+        assert (await preference_router.get_character_language_preference(name))["recovery_backup_cleanup_pending"]
+        retry = await preference_router.set_character_language_preference(name, object())
+        assert retry.status_code == 200 and durable["order"] == order
+        assert not live_updates
+        final = json.loads(retry.body)
+        loaded = await preference_router.get_character_language_preference(name)
+        assert not loaded.get("recovery_backup_cleanup_pending")
+        # A stale panel can retry after another window finished or the server restarted.
+        missing = await preference_router.set_character_language_preference(name, object())
+        assert missing.status_code == 409
+        assert json.loads(missing.body)["error_code"] == "recovery_backup_cleanup_unavailable"
+        assert not live_updates and durable["order"] == order
+    else:
+        final = await save()
+    assert not final["changed"] and not final["recent_history_cleared"]
+    assert final["success"]
+    assert original.exists() == (scenario in {"replacement", "uid", "generation", "scan"})
+    assert new_backup.read_bytes() == b"after"
+    assert json.loads(path.read_text(encoding="utf-8")) == new_history
+    with recent_file.recent_file_access(path) as locked:
+        assert [m.content for m in recent_file.get_recent_pending_unlocked(locked)] == ["pending"]
+        recent_file.set_recent_pending_unlocked(locked, [])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("durable_before", "expect_cleared"),
+    [
+        # Same-value PUT: durable locale already "ja", only the live manager
+        # drifted to "en".  Recent history must survive (data-loss regression).
+        ("ja", False),
+        # Real switch: durable "en" -> "ja" still isolates as designed.
+        ("en", True),
+    ],
+)
+async def test_ui_language_put_clears_recent_only_on_real_durable_change(
+    monkeypatch,
+    tmp_path,
+    durable_before,
+    expect_cleared,
+):
+    from utils import recent_file
+
+    _fresh_character_config_lock(monkeypatch, preference_router)
+    name = "SyntheticMimi"
+    config_manager = SimpleNamespace(memory_dir=tmp_path)
+    recent_path = tmp_path / name / "recent.json"
+    recent_path.parent.mkdir(parents=True)
+    damaged = b'[{"role":"user","content":"synthetic fragment'
+    recent_path.write_bytes(damaged)
+    with recent_file.recent_file_access(recent_path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, damaged)
+    [backup] = recent_path.parent.glob("recent.json.corrupt.*.bak")
+    synthetic_history = [
+        {"type": "human", "data": {"content": f"synthetic message {i}"}}
+        for i in range(10)
+    ]
+    recent_path.write_text(json.dumps(synthetic_history), encoding="utf-8")
+
+    durable = {"language": durable_before, "order": 1}
+
+    async def persist_locale(method, _name, *, language=None):
+        if method == "GET":
+            return {"success": True, **durable}
+        previous = durable["language"]
+        durable["order"] += 1
+        durable["language"] = language
+        return {
+            "success": True,
+            "language": language,
+            "order": durable["order"],
+            "previous_language": previous,
+            "changed": previous != language,
+        }
+
+    async def load_character(_name):
+        return config_manager, {"当前猫娘": name, "猫娘": {name: {}}}
+
+    calls = []
+
+    class Manager:
+        # Live locale drifted away from the durable/UI value.
+        user_language = "en"
+        _user_language_explicit = True
+        is_active = False
+        is_starting = False
+        session = None
+
+        def set_user_language(self, language):
+            calls.append(("set_live_language", language))
+            self.user_language = language
+
+        async def settle_session_memory_if_idle(self, callback):
+            calls.append(("settle",))
+            await callback()
+            return True
+
+    manager = Manager()
+
+    class UiConfigManager:
+        async def aload_characters(self):
+            return {"当前猫娘": name, "猫娘": {name: {}}}
+
+    saved_ui = []
+
+    async def load_ui_language():
+        # The saved UI language equals the submitted value in the same-value
+        # case; for the real switch it moves en -> ja as well.
+        return durable_before
+
+    async def save_ui_language(language):
+        saved_ui.append(language)
+        return True
+
+    monkeypatch.setattr(preference_router, "_load_existing_character", load_character)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", persist_locale)
+    monkeypatch.setattr(preference_router, "get_session_manager", lambda: {name: manager})
+    monkeypatch.setattr(characters_crud, "assert_cloudsave_writable", lambda *a, **k: None)
+    monkeypatch.setattr(config_language_router, "aload_ui_language_override", load_ui_language)
+    monkeypatch.setattr(config_language_router, "asave_ui_language_override", save_ui_language)
+    monkeypatch.setattr(config_language_router, "get_config_manager", lambda: UiConfigManager())
+    monkeypatch.setattr(system_router_shared, "AUTOSTART_CSRF_TOKEN", "token")
+    monkeypatch.setattr(
+        system_router_shared,
+        "AUTOSTART_ALLOWED_ORIGINS",
+        ("http://localhost:48911",),
+    )
+
+    response = await config_language_router.set_ui_language_api(
+        _UiLanguageRequest(
+            "ja",
+            headers={"X-CSRF-Token": "token", "origin": "http://localhost:48911"},
+        )
+    )
+    payload = _ui_payload(response)
+
+    assert payload["success"] is True
+    assert saved_ui == ["ja"]
+    assert manager.user_language == "ja"
+    assert ("set_live_language", "ja") in calls
+    sync = payload["conversation_sync"]
+    assert sync["changed"] is expect_cleared
+    assert sync["recent_history_cleared"] is expect_cleared
+    remaining = json.loads(recent_path.read_text(encoding="utf-8"))
+    if expect_cleared:
+        assert remaining == []
+        assert not backup.exists()
+    else:
+        assert backup.read_bytes() == damaged
+        assert remaining == synthetic_history
+        assert ("settle",) not in calls
 
 
 @pytest.mark.unit

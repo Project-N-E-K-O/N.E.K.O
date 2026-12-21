@@ -36,9 +36,8 @@ from .numeric_v2_budget import (
     NUMERIC_V2_DEFAULT_ACTOR_BUDGET_PROFILE,
 )
 from .numeric_v2_action_projection import (
+    PLAYER_DEPARTURE_STATES,
     normalize_player_action_projection,
-    performed_player_handoff,
-    player_handoff_is_explicit,
     project_player_action_result,
 )
 from .numeric_v2_store import (
@@ -1095,37 +1094,73 @@ class NumericV2Engine:
         suggestions = origin.get("suggested_inputs") if isinstance(origin, Mapping) else None
         return isinstance(suggestions, list) and message in suggestions
 
-    def blocked_player_handoffs(
-        self, session: ScriptSessionV2, message: str, *, input_source: str = "freeform",
-    ) -> dict[str, list[str]]:
-        """A guarded receipt requires player action, independent of the Actor's new draft."""
+    def is_displayed_suggestion(
+        self,
+        session: ScriptSessionV2,
+        message: str,
+        *,
+        input_source: str = "freeform",
+    ) -> bool:
+        """Return True only when a suggestion input matches one displayed at the current revision."""
 
-        pending = {
-            target["key"]: self.fact_contract[target["key"]]["player_handoff_item"]
+        return input_source == "suggestion" and self._displayed_suggestion(
+            session, message, revision=session.revision, node_id=session.current_node_id,
+        )
+
+    def pending_player_handoffs(self, session: ScriptSessionV2) -> dict[str, list[str]]:
+        """Return unresolved current-scene boolean facts gated by player_handoff_item."""
+
+        return {
+            target["key"]: list(self.fact_contract[target["key"]]["player_handoff_item"])
             for target in self.scene_fact_targets(session.current_node_id)
             if target["value"] is True and "player_handoff_item" in self.fact_contract[target["key"]]
             and session.story_state["facts"].get(target["key"], {}).get("value") is not True
         }
+
+    @staticmethod
+    def _prior_visit_authorized_handoffs(
+        session: ScriptSessionV2,
+        ledger_events: Sequence[Mapping[str, Any]] = (),
+    ) -> set[str]:
+        """Collect handoff keys authorized on earlier non-fallback turns of the current scene visit."""
+
+        visit_start = current_visit_started_revision(session)
+        authorized: set[str] = set()
+        for event in ledger_events:
+            if not isinstance(event, Mapping):
+                continue
+            result_revision = event.get("result_revision")
+            if (
+                type(result_revision) is not int
+                or result_revision < visit_start
+                or result_revision > session.revision
+                or event.get("from_node_id") != session.current_node_id
+                or event.get("to_node_id") != session.current_node_id
+                or "delivery_fallback" in event
+            ):
+                continue
+            raw_keys = event.get("handoff_authorized_keys")
+            if isinstance(raw_keys, list):
+                for key in raw_keys:
+                    if isinstance(key, str) and key:
+                        authorized.add(key)
+        return authorized
+
+    def blocked_player_handoffs(
+        self,
+        session: ScriptSessionV2,
+        *,
+        authorized_handoff_keys: Sequence[str] = (),
+        ledger_events: Sequence[Mapping[str, Any]] = (),
+    ) -> dict[str, list[str]]:
+        """Return guarded handoff facts that still lack structured player authorization."""
+
+        pending = self.pending_player_handoffs(session)
         if not pending:
             return {}
-        clicked_suggestion = input_source == "suggestion" and self._displayed_suggestion(
-            session, message, revision=session.revision, node_id=session.current_node_id)
-        records, _ = current_scene_records(session)
-        return {
-            key: names for key, names in pending.items()
-            if not player_handoff_is_explicit(message, names, allow_omitted_subject=clicked_suggestion)
-            and not any(
-                record.get("from_node_id") == record.get("to_node_id") == session.current_node_id
-                and player_handoff_is_explicit(str(record.get("input_text") or ""), names,
-                    allow_omitted_subject=record.get("input_source") == "suggestion" and self._displayed_suggestion(
-                        session, str(record.get("input_text") or ""), revision=int(record["revision"]) - 1,
-                        node_id=session.current_node_id))
-                and performed_player_handoff("\n".join(
-                    block["text"] for block in performance_content_blocks(record) if block["type"] != "dialogue"
-                ), names, receipt_only=True)
-                for record in records
-            )
-        }
+        authorized = {key for key in authorized_handoff_keys if isinstance(key, str) and key}
+        authorized.update(self._prior_visit_authorized_handoffs(session, ledger_events))
+        return {key: names for key, names in pending.items() if key not in authorized}
 
     def finalize_actor_fact_candidates(
         self,
@@ -1181,8 +1216,12 @@ class NumericV2Engine:
         ):
             raise NumericV2RuntimeError("actor_fact_outcome_mismatch")
         existing_operations = tuple(event.get("fact_operations") or ())
-        blocked = self.blocked_player_handoffs(base_session, str(event["input_text"]),
-            input_source=str(event.get("input_source") or "freeform")) if operations else {}
+        authorized_keys = tuple(
+            key for key in (event.get("handoff_authorized_keys") or ()) if isinstance(key, str) and key
+        )
+        blocked = self.blocked_player_handoffs(
+            base_session, authorized_handoff_keys=authorized_keys,
+        ) if operations else {}
         if any(operation.get("value") is True and operation["key"] in blocked for operation in operations):
             raise NumericV2RuntimeError("numeric_v2_player_handoff_required")
         existing_keys = {
@@ -1213,6 +1252,8 @@ class NumericV2Engine:
             transition_intent=str(event["transition_intent"]),
             route_changed=event["from_node_id"] != event["to_node_id"],
             fact_operations=combined_operations,
+            departure_state=str(event.get("player_departure_state") or "none"),
+            departure_quote=str(event.get("player_departure_quote") or ""),
         )
         return replace(
             outcome,
@@ -1361,6 +1402,10 @@ class NumericV2Engine:
         condition_narrations_enabled: bool = True,
         routing_fact_operations: tuple[Mapping[str, Any], ...] | None = None,
         hold_current_scene: bool = False,
+        authorized_handoff_keys: Sequence[str] = (),
+        departure_state: str = "none",
+        departure_quote: str = "",
+        legacy_handoff_replay: bool = False,
     ) -> TurnOutcomeV2:
         """Settle a v2.2 turn; targets, evidence, and completion latches no longer enter the state machine."""  # noqa: DOCSTRING_CJK
 
@@ -1369,6 +1414,14 @@ class NumericV2Engine:
             raise NumericV2RuntimeError("condition_narrations_enabled_invalid")
         if not isinstance(hold_current_scene, bool):
             raise NumericV2RuntimeError("hold_current_scene_invalid")
+        if not isinstance(departure_state, str) or departure_state not in PLAYER_DEPARTURE_STATES:
+            raise NumericV2RuntimeError("player_departure_state_invalid")
+        if not isinstance(departure_quote, str):
+            raise NumericV2RuntimeError("player_departure_quote_invalid")
+        if not isinstance(legacy_handoff_replay, bool):
+            raise NumericV2RuntimeError("legacy_handoff_replay_invalid")
+        if any(not isinstance(key, str) or not key for key in authorized_handoff_keys):
+            raise NumericV2RuntimeError("handoff_authorized_keys_invalid")
         if session.status == "ended":
             raise NumericV2RuntimeError("session_already_ended")
         if request.base_revision != session.revision:
@@ -1379,8 +1432,19 @@ class NumericV2Engine:
             raise NumericV2RuntimeError("metric_change_duplicate")
         if transition_intent not in {"accept", "initiate", "reject", "unclear"}:
             raise NumericV2RuntimeError("transition_intent_invalid")
-        blocked = self.blocked_player_handoffs(session, request.message,
-            input_source=request.input_source) if fact_operations else {}
+        pending_handoffs = self.pending_player_handoffs(session)
+        effective_authorized_handoffs = sorted(
+            (set(authorized_handoff_keys) | self._prior_visit_authorized_handoffs(session, ledger_events))
+            & set(pending_handoffs)
+        )
+        blocked = (
+            {}
+            if legacy_handoff_replay or not fact_operations
+            else self.blocked_player_handoffs(
+                session,
+                authorized_handoff_keys=effective_authorized_handoffs,
+            )
+        )
         if any(operation.get("value") is True and operation["key"] in blocked for operation in fact_operations):
             raise NumericV2RuntimeError("numeric_v2_player_handoff_required")
         invitation_acceptance = request.input_source == "accept_invitation"
@@ -1602,16 +1666,40 @@ class NumericV2Engine:
             ),
             # Version 2 determines address knowledge from complete nickname + explicit disclosure patterns; legacy events replay committed facts compatibly.
             "player_address_disclosure_version": 2,
+            # Version 2 authorizes player-handoff facts via structured Evaluator verdicts persisted in the Ledger; pre-v2 saves replay compatibly.
+            "player_handoff_guard_version": 2,
         }
-        # Generate this projection only from current input and Runtime-confirmed route/fact outcomes; Actor, clients,
-        # and author goals cannot retroactively write completed player actions.
+        cleaned_departure_quote = (
+            departure_quote.strip()
+            if (departure_state != "none" and isinstance(departure_quote, str))
+            else ""
+        )
+        if cleaned_departure_quote and cleaned_departure_quote not in request.message:
+            cleaned_departure_quote = ""
+        effective_departure_state = departure_state if cleaned_departure_quote else "none"
+        # Generate this projection only from Evaluator-confirmed departure state with verbatim quote
+        # and Runtime-confirmed route/fact outcomes; Actor, clients, and author goals cannot
+        # retroactively write completed player actions.
         event["player_action_projection"] = project_player_action_result(
             request.message,
             revision=revision,
             transition_intent=effective_transition_intent,
             route_changed=route is not None,
             fact_operations=fact_operations,
+            departure_state=effective_departure_state,
+            departure_quote=cleaned_departure_quote,
         )
+        if effective_departure_state != "none" and not (reinvitation or invitation_acceptance):
+            event["player_departure_state"] = effective_departure_state
+            event["player_departure_quote"] = cleaned_departure_quote
+        if (
+            effective_authorized_handoffs
+            and not hold_current_scene
+            and not reinvitation
+            and not invitation_acceptance
+            and not legacy_handoff_replay
+        ):
+            event["handoff_authorized_keys"] = list(effective_authorized_handoffs)
         event["transition_intent"] = effective_transition_intent
         if request.input_source == "suggestion" and self._displayed_suggestion(
                 session, request.message, revision=session.revision, node_id=session.current_node_id):
@@ -2144,6 +2232,7 @@ class NumericV2Runtime:
                 "message": source_event.get("input_text"),
                 "input_source": source_event.get("input_source", "freeform"),
             })
+            is_v2_handoff_event = source_event.get("player_handoff_guard_version") == 2
             outcome = self.engine.resolve_turn(
                 replay_session,
                 request,
@@ -2162,11 +2251,19 @@ class NumericV2Runtime:
                     for operation in source_event.get("fact_operations") or []
                     if isinstance(operation, Mapping)
                 ),
+                authorized_handoff_keys=tuple(source_event.get("handoff_authorized_keys") or ())
+                if is_v2_handoff_event else (),
+                departure_state=str(source_event.get("player_departure_state") or "none"),
+                departure_quote=str(source_event.get("player_departure_quote") or ""),
+                legacy_handoff_replay=not is_v2_handoff_event,
             )
             source_performance = deepcopy(
                 dict(source.session.performance_history[index])
             )
             replayed_event = deepcopy(outcome.ledger_event)
+            if not is_v2_handoff_event:
+                replayed_event.pop("player_handoff_guard_version", None)
+                replayed_event.pop("handoff_authorized_keys", None)
             # Extraction rules apply to new turns, not committed evidence. Keep
             # the fork's Ledger aligned with its copied performance, including
             # legacy records that never carried an action projection.
@@ -2249,6 +2346,9 @@ class NumericV2Runtime:
         condition_narrations_enabled: bool = True,
         initiation_quote: str | None = None,
         hold_current_scene: bool = False,
+        authorized_handoff_keys: Sequence[str] = (),
+        departure_state: str = "none",
+        departure_quote: str = "",
     ) -> TurnOutcomeV2:
         superseded_offer = transition_intent == "accept" and self.engine.invitation_used_superseded_route(current)
         placeholder_reply = transition_intent in {"accept", "initiate"} and is_placeholder_accept_input(request.message)
@@ -2264,6 +2364,9 @@ class NumericV2Runtime:
                 fact_operations=fact_operations,
                 condition_narrations_enabled=condition_narrations_enabled,
                 hold_current_scene=hold_current_scene,
+                authorized_handoff_keys=authorized_handoff_keys,
+                departure_state=departure_state,
+                departure_quote=departure_quote,
             )
 
         blocked_authorization = superseded_offer or placeholder_reply

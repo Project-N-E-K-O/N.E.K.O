@@ -1,27 +1,34 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { extractAvatarFunctions, extractFunctionSource, readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
 
-const projectRoot = path.resolve(__dirname, '..', '..');
-const dragPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js');
-const journeyPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js');
+const dragPath = 'idle-drag-and-subactions.js';
+const journeyPath = 'idle-journey-and-presentation.js';
 
-function sourceBetween(filePath, startMarker, endMarker) {
-  const source = fs.readFileSync(filePath, 'utf8');
+function sourceBetween(partName, startMarker, endMarker) {
+  const source = readAvatarPartSource(partName);
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
-  assert.ok(start >= 0 && end > start, `${path.basename(filePath)} helper slice not found`);
+  assert.ok(start >= 0 && end > start, `${path.basename(partName)} helper slice not found`);
   return source.slice(start, end);
 }
 
 function loadPairMoveActivityHelpers(context) {
-  vm.runInContext(sourceBetween(
-    journeyPath,
-    'function _easeNekoIdleCat1PairMove',
-    'function _dispatchNekoIdleCat1MotionInputRegionState'
-  ), context);
+  vm.runInContext(extractAvatarFunctions(readAvatarPartSource(journeyPath), [
+    '_easeNekoIdleCat1PairMove',
+    '_isNekoIdleCat1PlaygroundMovePlanCurrent',
+    '_setNekoIdleCat1PlaygroundMoveFacing',
+    '_syncNekoIdleCat1PlaygroundMovementPause',
+    '_syncNekoIdleCat1PlaygroundPointerMovementPause',
+    '_syncNekoIdleCat1PlaygroundSmallMove',
+    '_continueNekoIdleCat1PlaygroundSmallMove',
+    '_appendNekoIdleCat1PlaygroundMoveActivityPoint',
+    '_applyNekoIdleCat1PairMovePlan',
+    '_beginNekoIdleCat1PairMoveActivity',
+    '_getNekoIdleCat1PairMoveActivityFacts',
+  ]), context);
 }
 
 function loadWalkActivityHelpers(context) {
@@ -64,11 +71,10 @@ test('partially applied small_move reports one cancelled terminal with actual ru
   };
   vm.createContext(context);
   loadPairMoveActivityHelpers(context);
-  vm.runInContext(sourceBetween(
-    dragPath,
-    'function _queueNekoCatMindSmallMoveCancelledResult',
-    'function _interruptNekoIdleCat1PairMoveForRetarget'
-  ), context);
+  vm.runInContext(extractAvatarFunctions(readAvatarPartSource(dragPath), [
+    '_queueNekoCatMindSmallMoveCancelledResult',
+    '_cancelNekoIdleCat1PairMove',
+  ]), context);
 
   const plan = {
     activityId: '',
@@ -170,11 +176,7 @@ test('compact-top-edge completion forwards the completed walk activity facts', (
   };
   vm.createContext(context);
   loadWalkActivityHelpers(context);
-  vm.runInContext(sourceBetween(
-    journeyPath,
-    'function _finishNekoIdleCat1CompactTopEdgeWalk',
-    'function _pickNekoIdleWeightedDelayMs'
-  ), context);
+  vm.runInContext(extractFunctionSource(readAvatarPartSource(journeyPath), '_finishNekoIdleCat1CompactTopEdgeWalk'), context);
 
   context._beginNekoIdleCat1WalkActivity(state, { left: 0, top: 0 });
   const activityId = state.walkActivity.activityId;
@@ -222,11 +224,22 @@ test('journey cancellation settles a travelled path once and clears zero-distanc
   };
   vm.createContext(context);
   loadWalkActivityHelpers(context);
-  vm.runInContext(sourceBetween(
-    dragPath,
-    'function _settleNekoIdleCat1CancelledWalkActivity',
-    'function _scheduleNekoIdleCat1JourneySyncForContainer'
-  ), context);
+  vm.runInContext(extractAvatarFunctions(readAvatarPartSource(dragPath), [
+    '_settleNekoIdleCat1CancelledWalkActivity',
+    '_queueNekoCatMindSmallMoveCancelledResult',
+    '_cancelNekoIdleCat1PairMove',
+    '_interruptNekoIdleCat1PairMoveForRetarget',
+    '_resetNekoIdleCat1WalkSpeed',
+    '_resetNekoIdleCat1WalkFinishResolution',
+    '_getNekoIdleNowMs',
+    '_resetNekoIdleCat1CompactFollowState',
+    '_clearNekoIdleCat1CompactTopEdgeDropTimers',
+    '_getNekoIdleCat1CompactTopEdgeTargetDistance',
+    '_updateNekoIdleCat1CompactTopEdgeRearmAfterManualMove',
+    '_cancelNekoIdleReturnSubactionState',
+    '_cancelNekoIdleCat1Journey',
+    '_cancelNekoIdleCat1JourneyForContainer',
+  ]), context);
 
   const state = {
     profile,

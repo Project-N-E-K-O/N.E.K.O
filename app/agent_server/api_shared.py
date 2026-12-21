@@ -48,7 +48,7 @@ import uuid
 import time
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timezone
-import httpx
+import httpx2 as httpx
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse

@@ -46,10 +46,15 @@ Budget shape (constants in ``config.memory_settings``):
 - each rendered LINE truncated to entry + ``RECALL_RENDER_LINE_OVERHEAD_TOKENS``,
   because the tier/entity tag echoes unknown enum values verbatim and a
   hand-edited ``facts.json`` can hold an arbitrarily long ``entity``;
+- what an entry replaced (``prior``, from ``memory.recall_prior``) goes on
+  lines of its own under it, out of what the entry's line left of that same
+  entry + overhead allowance: the entry is laid out first, and a prior line
+  that no longer fits is cut or left out — never the entry;
 - the block as a whole through ``take_lines_within_token_budget`` against
   ``RECALL_RENDER_TOTAL_MAX_TOKENS``, minus the header when the caller asks
   for one — the header lands in the same string the model reads, so it
-  comes out of the same allowance.
+  comes out of the same allowance. An entry and its prior lines are kept or
+  dropped together.
 
 Deliberately synchronous. ``truncate_to_tokens`` encodes the text BEFORE
 truncation and tiktoken degrades quadratically on a chunk the pretokenizer
@@ -150,13 +155,85 @@ def _truncate_with_ellipsis(
     return cut
 
 
+def _prior_wordings(item: Mapping[str, Any], max_lines: int) -> list[tuple[str, str]]:
+    """``(date, wording)`` of what ``item`` replaced, as the caller ordered them.
+
+    Rows arrive over HTTP from the memory server, so nothing about their
+    shape is taken on trust: anything that is not a dated, non-blank wording
+    is skipped, and the count is capped here as well as where it was picked.
+    """
+    from memory.temporal import _parse_iso_safe, to_naive_local
+
+    prior = item.get("prior")
+    if not isinstance(prior, (list, tuple)):
+        return []
+    wordings: list[tuple[str, str]] = []
+    for row in prior:
+        if len(wordings) >= max_lines:
+            break
+        if not isinstance(row, _MappingABC):
+            continue
+        raw = row.get("text")
+        # One line each: a line break inside an old wording would read as the
+        # start of something that is not history.
+        wording = " ".join(raw.split()) if isinstance(raw, str) else ""
+        replaced = to_naive_local(_parse_iso_safe(row.get("replaced_at")))
+        if not wording or replaced is None:
+            continue
+        wordings.append((replaced.strftime("%Y-%m-%d"), wording))
+    return wordings
+
+
+def _with_prior_lines(
+    line: str,
+    wordings: Sequence[tuple[str, str]],
+    lang: str,
+    cap: int,
+    *,
+    truncate_fn,
+    count_fn,
+) -> str:
+    """``line`` followed by its prior lines, the whole within ``cap`` tokens.
+
+    ``line`` is final and is never shortened here: each prior line gets what
+    is left of ``cap`` after everything before it, up to
+    ``RECALL_PRIOR_TEXT_MAX_TOKENS`` of wording, and is left out (with every
+    older one) once less than ``RECALL_PRIOR_TEXT_MIN_TOKENS`` remains.
+    """
+    from config import RECALL_PRIOR_TEXT_MAX_TOKENS, RECALL_PRIOR_TEXT_MIN_TOKENS
+    from config.prompts.prompts_memory import render_recall_prior_prefix
+
+    unit = line
+    used = count_fn(unit)
+    gap = count_fn("\n")
+    for date, wording in wordings:
+        prefix = render_recall_prior_prefix(date, lang)
+        room = min(RECALL_PRIOR_TEXT_MAX_TOKENS, cap - used - gap - count_fn(prefix))
+        if room < RECALL_PRIOR_TEXT_MIN_TOKENS:
+            break
+        body = _truncate_with_ellipsis(
+            wording, room, truncate_fn=truncate_fn, count_fn=count_fn,
+        )
+        candidate = f"{unit}\n{prefix}{body}"
+        # Measured whole: token counts of the parts do not simply add up.
+        total = count_fn(candidate)
+        if total > cap:
+            break
+        unit, used = candidate, total
+    return unit
+
+
 def render_recall_block(
     results: Sequence[Mapping[str, Any]] | None,
     lang: str = "zh",
     *,
     header_template: str | None = None,
+    total_max_tokens: int | None = None,
 ) -> RenderedRecallBlock:
     """Render recall hits as the numbered block the model receives.
+
+    ``total_max_tokens`` replaces ``RECALL_RENDER_TOTAL_MAX_TOKENS`` as the
+    block budget (the whole-window listing has its own).
 
     ``header_template`` is an already-localized string with an ``{n}``
     placeholder (the main app's overview line); pass ``None`` for callers
@@ -168,8 +245,13 @@ def render_recall_block(
 
     Entries with no text are skipped before numbering, so the visible
     numbers stay 1..n with no gaps.
+
+    An entry carrying ``prior`` (``[{"text", "replaced_at"}, ...]``, newest
+    first) gets up to ``RECALL_PRIOR_MAX_LINES`` labelled lines under it, see
+    ``_with_prior_lines``. An entry without it renders exactly as before.
     """
     from config import (
+        RECALL_PRIOR_MAX_LINES,
         RECALL_RENDER_ENTRY_MAX_TOKENS,
         RECALL_RENDER_LINE_OVERHEAD_TOKENS,
         RECALL_RENDER_TOTAL_MAX_TOKENS,
@@ -183,6 +265,7 @@ def render_recall_block(
 
     entries = [item for item in (results or []) if isinstance(item, _MappingABC)]
     lines: list[str] = []
+    priors: list[list[tuple[str, str]]] = []
     for item in entries:
         # str() coerce: facts/reflections.json round-trips through JSON, so
         # text SHOULD be a str — but manual edits, legacy formats and
@@ -204,6 +287,7 @@ def render_recall_block(
         lines.append(
             f"{len(lines) + 1}. {tag} {text}{_time_suffix(item, lang)}"
         )
+        priors.append(_prior_wordings(item, RECALL_PRIOR_MAX_LINES))
     # Keep line-level fallback separate from numbering: numbering must be consecutive in final order, while truncation can only be measured
     # after assembling the entire line. Per-item truncation affects only text; unknown tag enums pass through unchanged, and the overall
     # budget's 'keep at least one' rule always retains the first line. This is how malformed entities enter the prompt.
@@ -217,8 +301,18 @@ def render_recall_block(
         )
         for line in lines
     ]
+    # Prior lines go on after the entry's own line is final, into what that
+    # line left of the same cap: an entry with history is never longer than
+    # one without could already be, and it is the history that gives way.
+    lines = [
+        _with_prior_lines(
+            line, wordings, lang, line_cap,
+            truncate_fn=truncate_to_tokens, count_fn=count_tokens,
+        ) if wordings else line
+        for line, wordings in zip(lines, priors)
+    ]
 
-    budget = RECALL_RENDER_TOTAL_MAX_TOKENS
+    budget = RECALL_RENDER_TOTAL_MAX_TOKENS if total_max_tokens is None else int(total_max_tokens)
     if header_template is not None:
         # Estimate header overhead using n=total item count: final n can only be smaller with fewer digits, so overestimating
         # is safe.

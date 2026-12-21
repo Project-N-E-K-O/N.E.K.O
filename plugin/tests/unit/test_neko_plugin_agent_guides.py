@@ -8,6 +8,7 @@ removed extension package type, and may only name CLI subcommands that exist.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,7 @@ _REPO_PATH = re.compile(
 )
 _CHECKOUT_ONLY = "[checkout only]"
 _HEADING = re.compile(r"^(#+)\s")
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 # A command, not prose such as "the neko-plugin skill": inline code or "uv run".
 _SUBCOMMAND = re.compile(r"(?:`|uv run )neko-plugin[ \t]+([a-z][a-z0-9-]*)")
 # Inside a code fence a command may also start the line.
@@ -55,14 +56,26 @@ def _file_id(path: Path) -> str:
     return path.relative_to(REPO_ROOT).as_posix()
 
 
+def _guide_lines(text: str) -> Iterator[tuple[str, bool]]:
+    """Track the opening delimiter so shorter or different fences stay examples."""
+    opening = ""
+    for line in text.splitlines():
+        match = _FENCE.match(line)
+        if match:
+            marker, rest = match.groups()
+            if not opening:
+                if marker.startswith("~") or "`" not in rest:
+                    opening = marker
+            elif marker.startswith(opening) and not rest.strip():
+                opening = ""
+        yield line, bool(opening)
+
+
 def _lines_outside_checkout_only(text: str) -> list[tuple[int, str]]:
     """Lines not under a heading marked [checkout only] (until a same-or-higher heading)."""
     kept: list[tuple[int, str]] = []
-    in_fence = False
     skip_level: int | None = None
-    for number, line in enumerate(text.splitlines(), start=1):
-        if _FENCE.match(line):
-            in_fence = not in_fence
+    for number, (line, in_fence) in enumerate(_guide_lines(text), start=1):
         heading = None if in_fence else _HEADING.match(line)
         if heading:
             level = len(heading.group(1))
@@ -129,11 +142,8 @@ def _command_table_names(text: str) -> set[str]:
 
 def _fenced_subcommands(text: str) -> set[str]:
     names: set[str] = set()
-    in_fence = False
-    for line in text.splitlines():
-        if _FENCE.match(line):
-            in_fence = not in_fence
-        elif in_fence:
+    for line, in_fence in _guide_lines(text):
+        if in_fence:
             names.update(_FENCED_SUBCOMMAND.findall(line))
     return names
 
@@ -144,6 +154,16 @@ def test_named_subcommands_are_registered(path: Path) -> None:
     mentioned = set(_SUBCOMMAND.findall(text)) | _command_table_names(text) | _fenced_subcommands(text)
     unknown = sorted(mentioned - _registered_subcommands())
     assert not unknown, f"neko-plugin subcommands not registered in cli.py: {unknown}"
+
+
+@pytest.mark.parametrize(("outer", "inner"), [("````", "```"), ("~~~", "```"), ("~~~", "~~~example")])
+def test_inner_fence_does_not_end_a_guide_example(outer: str, inner: str) -> None:
+    text = (
+        f"## [checkout only]\n{outer}markdown\n{inner}\n# shell comment\n"
+        f"neko-plugin unknown\n{outer}{outer[0]}  \n## Portable\nneko-plugin prose"
+    )
+    assert _lines_outside_checkout_only(text) == [(7, "## Portable"), (8, "neko-plugin prose")]
+    assert _fenced_subcommands(text) == {"unknown"}
 
 
 def test_subcommand_scan_skips_template_placeholders() -> None:

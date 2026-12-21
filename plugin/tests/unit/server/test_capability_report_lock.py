@@ -234,3 +234,57 @@ async def test_threads_without_the_operation_context_still_wait_for_the_lock():
             future = executor.submit(acquire)
             with pytest.raises(PluginOperationBusy):
                 await asyncio.wrap_future(future)
+
+
+def test_capability_report_store_defaults_under_runtime_data_root(monkeypatch, tmp_path):
+    import hashlib
+    from plugin.sdk.shared.core import base_runtime
+
+    data_root = tmp_path / "runtime_data"
+    monkeypatch.setattr(base_runtime, "resolve_runtime_data_root", lambda: data_root)
+    store = CapabilityReportStore()
+    store.save("demo", {"status": "completed", "capabilities": ["messages.push"]})
+
+    expected = (
+        data_root
+        / "plugin-runtime"
+        / "capability-reports"
+        / f"{hashlib.sha256(b'demo').hexdigest()}.json"
+    )
+    assert expected.is_file()
+    assert store.read("demo")["status"] == "completed"
+
+
+def test_source_revision_excludes_root_and_survives_directory_relocation(tmp_path):
+    import shutil
+
+    gen1 = tmp_path / "gen1" / "demo"
+    gen2 = tmp_path / "gen2" / "demo"
+    gen1.mkdir(parents=True)
+    (gen1 / "plugin.toml").write_text(
+        '[plugin]\nid="demo"\nname="Demo"\nentry="demo:Plugin"\nversion="1"\n',
+        encoding="utf-8",
+    )
+    (gen1 / "main.py").write_text("self.ctx.push_message()", encoding="utf-8")
+    shutil.copytree(gen1, gen2)
+
+    rev1 = analysis.source_revision(gen1, "1")
+    rev2 = analysis.source_revision(gen2, "1")
+    assert "root" not in rev1
+    assert rev1 == rev2
+
+    store = CapabilityReportStore(tmp_path / "reports")
+    report = analysis._report(
+        "completed",
+        capabilities=["messages.push"],
+        version="1",
+        _source=rev1,
+        _source_root=str(gen1),
+        _analyzer_version=ANALYZER_VERSION,
+    )
+    store.save("demo", report)
+
+    runner = analysis.CapabilityAnalysisService(store)
+    loaded = runner.report("demo", gen2, "1")
+    assert loaded["status"] == "completed"
+    assert loaded["capabilities"] == ["messages.push"]

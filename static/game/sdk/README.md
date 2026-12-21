@@ -450,7 +450,7 @@ The default dialogue mode keeps generation-only context on the host and injects
 it through the registered game Prompt. In experimental `author-managed` mode,
 the reviewed game may instead read an allowed scope and place that sanitized
 value explicitly in its own sequence. Neither mode can replace the protected
-host prefix or remove N.E.K.O character rules and watermarks.
+host prefix or remove N.E.K.O character rules.
 
 Games that submit anything to long-term memory declare `memory`. Before calling
 `runtime.start()`, their opening screen must show a clear, default-off

@@ -533,7 +533,7 @@ async function actualAppPairPublicationCancel(removeDuringPublication) {
   assert.ok(Math.abs(terminal.detail.pathDistancePx - committedDistance) < .01);
   assert.equal(ended.activeAction, null);
   assert.ok(ended.fields.energy < fieldsBefore.energy);
-  assert.equal(ended.fields.stimulation_need, fieldsBefore.stimulation_need, 'cancel earns no completion reward');
+  assert.equal(ended.fields.interaction_need, fieldsBefore.interaction_need, 'cancel earns no completion reward');
   r.window.dispatchEvent({ type: 'neko:cat-mind:action-result', detail: terminal });
   assert.deepEqual(r.window.nekoCatMind.getState().fields, ended.fields, 'a replay cannot charge the same activity again');
   return { committedDistance, facts: terminal.detail, fields: ended.fields };

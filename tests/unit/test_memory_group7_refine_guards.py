@@ -129,74 +129,155 @@ def _retired_marker() -> dict:
 
 
 @pytest.mark.asyncio
-async def test_persona_merge_rejects_duplicate_self_and_dedupes_preserving_order(tmp_path):
-    pm = _install_persona(str(tmp_path))
-    p1 = await _seed_persona(pm, "小天", "喜欢咖啡", id="p1")
-    p2 = await _seed_persona(pm, "小天", "每天早上喝美式", id="p2")
-    cluster = [_annot_persona(p1), _annot_persona(p2)]
+async def test_persona_merge_normalizes_duplicate_self_to_modify_and_dedupes_preserving_order(tmp_path):
+    # Duplicate single ID [p1, p1] with writable text dedupes to one source and
+    # normalizes to an in-place modify rather than a 2-source merge.
+    pm_self = _install_persona(str(tmp_path / "self_merge"))
+    p1 = await _seed_persona(pm_self, "小天", "喜欢咖啡", id="p1")
+    p2 = await _seed_persona(pm_self, "小天", "每天早上喝美式", id="p2")
+    self_cluster = [_annot_persona(p1), _annot_persona(p2)]
 
-    # Duplicate single ID [p1, p1] must not pass len >= 2 validation.
     dup_actions = [{
         "action": "merge",
         "source_ids": ["p1", "p1"],
         "produce": {"text": "重复合并"},
     }]
-    assert await pm.apply_refine_actions("小天", "master", cluster, dup_actions, "h_dup") == 0
-    section = pm._get_section_facts(await pm.aensure_persona("小天"), "master")
+    assert await pm_self.apply_refine_actions("小天", "master", self_cluster, dup_actions, "h_dup") == 1
+    section = pm_self._get_section_facts(await pm_self.aensure_persona("小天"), "master")
     by_id = {e["id"]: e for e in section}
     assert set(by_id) == {"p1", "p2"}
-    assert by_id["p1"].get("last_refine_cluster_hash") is None
+    assert by_id["p1"]["text"] == "重复合并"
+    assert [h["text"] for h in by_id["p1"]["version_history"]] == ["喜欢咖啡"]
+    assert by_id["p1"]["version_history"][0]["reason"] == "refine_merge_into_one"
+    assert by_id["p1"]["last_refine_cluster_hash"] == "h_dup"
+    assert by_id["p1"]["last_refine_at"]
+    assert by_id["p2"]["last_refine_cluster_hash"] == "h_dup"
+
+    # Without writable text, duplicate single ID [p1, p1] stays a merge and is rejected.
+    pm_empty = _install_persona(str(tmp_path / "empty_self_merge"))
+    ep1 = await _seed_persona(pm_empty, "小天", "喜欢咖啡", id="p1")
+    ep2 = await _seed_persona(pm_empty, "小天", "每天早上喝美式", id="p2")
+    empty_cluster = [_annot_persona(ep1), _annot_persona(ep2)]
+    empty_dup_actions = [{
+        "action": "merge",
+        "source_ids": ["p1", "p1"],
+        "produce": {"text": "   "},
+    }]
+    assert await pm_empty.apply_refine_actions("小天", "master", empty_cluster, empty_dup_actions, "h_empty") == 0
+    empty_by_id = {
+        e["id"]: e
+        for e in pm_empty._get_section_facts(await pm_empty.aensure_persona("小天"), "master")
+    }
+    assert set(empty_by_id) == {"p1", "p2"}
+    assert empty_by_id["p1"]["text"] == "喜欢咖啡"
+    assert empty_by_id["p1"].get("last_refine_cluster_hash") is None
 
     # Repeated ID alongside a second ID dedupes preserving order (2 history items, not 3).
+    pm_dedup = _install_persona(str(tmp_path / "dedup"))
+    dp1 = await _seed_persona(pm_dedup, "小天", "喜欢咖啡", id="p1")
+    dp2 = await _seed_persona(pm_dedup, "小天", "每天早上喝美式", id="p2")
+    dedup_cluster = [_annot_persona(dp1), _annot_persona(dp2)]
     repeated_actions = [{
         "action": "merge",
         "source_ids": ["p2", "p1", "p2"],
         "produce": {"text": "每天早上喝美式咖啡"},
     }]
-    assert await pm.apply_refine_actions("小天", "master", cluster, repeated_actions, "h_dedup") == 1
-    section = pm._get_section_facts(await pm.aensure_persona("小天"), "master")
+    assert await pm_dedup.apply_refine_actions("小天", "master", dedup_cluster, repeated_actions, "h_dedup") == 1
+    section = pm_dedup._get_section_facts(await pm_dedup.aensure_persona("小天"), "master")
     merged = next(e for e in section if e["text"] == "每天早上喝美式咖啡")
     assert [h["text"] for h in merged["version_history"]] == ["每天早上喝美式", "喜欢咖啡"]
 
 
 @pytest.mark.asyncio
-async def test_reflection_merge_rejects_duplicate_self_and_avoids_double_counting(tmp_path):
-    engine = _install_reflection(str(tmp_path))
+async def test_reflection_merge_normalizes_duplicate_self_to_modify_and_avoids_double_counting(tmp_path):
+    # Duplicate single ID [r1, r1] with writable text dedupes to one source and
+    # normalizes to an in-place modify without double-counting r1's facts.
+    engine_self = _install_reflection(str(tmp_path / "self_merge"))
     r1 = await _seed_refl(
-        engine, "小天", id="r1", text="爱喝拿铁",
+        engine_self, "小天", id="r1", text="爱喝拿铁",
         source_fact_ids=["f1"],
         fact_source_counts={"user": 1, "ai": 0},
         counted_fact_ids=["f1"],
         subject="coffee_1",
     )
     r2 = await _seed_refl(
-        engine, "小天", id="r2", text="每天喝拿铁",
+        engine_self, "小天", id="r2", text="每天喝拿铁",
         source_fact_ids=["f2"],
         fact_source_counts={"user": 1, "ai": 0},
         counted_fact_ids=["f2"],
         subject="coffee_2",
     )
-    cluster = [_annot_refl(r1), _annot_refl(r2)]
+    self_cluster = [_annot_refl(r1), _annot_refl(r2)]
 
-    # Duplicate single ID [r1, r1] rejected cleanly.
     dup_actions = [{
         "action": "merge",
         "source_ids": ["r1", "r1"],
         "produce": {"text": "重复合并"},
     }]
-    assert await engine.apply_refine_actions("小天", "master", cluster, dup_actions, "h_rdup") == 0
-    by_id = {r["id"]: r for r in await engine.aload_reflections("小天")}
+    assert await engine_self.apply_refine_actions("小天", "master", self_cluster, dup_actions, "h_rdup") == 1
+    by_id = {r["id"]: r for r in await engine_self.aload_reflections("小天")}
     assert set(by_id) == {"r1", "r2"}
-    assert by_id["r1"].get("last_refine_cluster_hash") is None
+    assert by_id["r1"]["text"] == "重复合并"
+    assert by_id["r1"]["fact_source_counts"] == {"user": 1, "ai": 0}
+    assert by_id["r1"]["source_fact_ids"] == ["f1"]
+    assert [h["old_text"] for h in by_id["r1"]["modification_history"]] == ["爱喝拿铁"]
+    assert by_id["r1"]["modification_history"][0]["reason"] == "refine_merge_into_one"
+    assert by_id["r1"]["last_refine_cluster_hash"] == "h_rdup"
+    assert by_id["r1"]["last_refine_at"]
+    assert by_id["r2"]["last_refine_cluster_hash"] == "h_rdup"
+
+    # Without writable text, duplicate single ID [r1, r1] stays a merge and is rejected.
+    engine_empty = _install_reflection(str(tmp_path / "empty_self_merge"))
+    er1 = await _seed_refl(
+        engine_empty, "小天", id="r1", text="爱喝拿铁",
+        source_fact_ids=["f1"],
+        fact_source_counts={"user": 1, "ai": 0},
+        counted_fact_ids=["f1"],
+        subject="coffee_1",
+    )
+    er2 = await _seed_refl(
+        engine_empty, "小天", id="r2", text="每天喝拿铁",
+        source_fact_ids=["f2"],
+        fact_source_counts={"user": 1, "ai": 0},
+        counted_fact_ids=["f2"],
+        subject="coffee_2",
+    )
+    empty_cluster = [_annot_refl(er1), _annot_refl(er2)]
+    empty_dup_actions = [{
+        "action": "merge",
+        "source_ids": ["r1", "r1"],
+        "produce": {"text": "   "},
+    }]
+    assert await engine_empty.apply_refine_actions("小天", "master", empty_cluster, empty_dup_actions, "h_rempty") == 0
+    empty_by_id = {r["id"]: r for r in await engine_empty.aload_reflections("小天")}
+    assert set(empty_by_id) == {"r1", "r2"}
+    assert empty_by_id["r1"]["text"] == "爱喝拿铁"
+    assert empty_by_id["r1"].get("last_refine_cluster_hash") is None
 
     # Repeated ID [r2, r1, r2] dedupes preserving order and does not double-count r2's facts.
+    engine_dedup = _install_reflection(str(tmp_path / "dedup"))
+    dr1 = await _seed_refl(
+        engine_dedup, "小天", id="r1", text="爱喝拿铁",
+        source_fact_ids=["f1"],
+        fact_source_counts={"user": 1, "ai": 0},
+        counted_fact_ids=["f1"],
+        subject="coffee_1",
+    )
+    dr2 = await _seed_refl(
+        engine_dedup, "小天", id="r2", text="每天喝拿铁",
+        source_fact_ids=["f2"],
+        fact_source_counts={"user": 1, "ai": 0},
+        counted_fact_ids=["f2"],
+        subject="coffee_2",
+    )
+    dedup_cluster = [_annot_refl(dr1), _annot_refl(dr2)]
     repeated_actions = [{
         "action": "merge",
         "source_ids": ["r2", "r1", "r2"],
         "produce": {"text": "习惯每天喝拿铁"},
     }]
-    assert await engine.apply_refine_actions("小天", "master", cluster, repeated_actions, "h_rdedup") == 1
-    refls = await engine.aload_reflections("小天")
+    assert await engine_dedup.apply_refine_actions("小天", "master", dedup_cluster, repeated_actions, "h_rdedup") == 1
+    refls = await engine_dedup.aload_reflections("小天")
     merged = next(r for r in refls if r["text"] == "习惯每天喝拿铁")
     assert merged["fact_source_counts"] == {"user": 2, "ai": 0}
     assert merged["subject"] == "coffee_2"
@@ -829,7 +910,9 @@ def test_merged_event_window_preserves_end_only_explicit_window():
 
 
 @pytest.mark.asyncio
-async def test_mixed_batch_degenerate_self_merge_leaves_target_unstamped_persona_and_reflection(tmp_path):
+async def test_mixed_batch_self_merge_applies_as_modify_and_empty_leaves_target_unstamped(tmp_path):
+    # With writable text, [A, A] normalizes to an in-place modify so both actions
+    # apply and both A and surviving B get stamped.
     pm = _install_persona(str(tmp_path / "persona"))
     pa = await _seed_persona(pm, "小天", "条A", id="A")
     pb = await _seed_persona(pm, "小天", "条B", id="B")
@@ -839,14 +922,17 @@ async def test_mixed_batch_degenerate_self_merge_leaves_target_unstamped_persona
         {"action": "merge", "source_ids": ["A", "A"], "produce": {"text": "自合并"}},
         {"action": "discard", "source_id": "C", "reason": "drop"},
     ]
-    assert await pm.apply_refine_actions("小天", "master", p_cluster, actions, "h_deg_p") == 1
+    assert await pm.apply_refine_actions("小天", "master", p_cluster, actions, "h_deg_p") == 2
     p_by_id = {
         e["id"]: e
         for e in pm._get_section_facts(await pm.aensure_persona("小天"), "master")
     }
     assert set(p_by_id) == {"A", "B"}
-    assert p_by_id["A"].get("last_refine_cluster_hash") is None
-    assert p_by_id["A"].get("last_refine_at") is None
+    assert p_by_id["A"]["text"] == "自合并"
+    assert [h["text"] for h in p_by_id["A"]["version_history"]] == ["条A"]
+    assert p_by_id["A"]["version_history"][0]["reason"] == "refine_merge_into_one"
+    assert p_by_id["A"]["last_refine_cluster_hash"] == "h_deg_p"
+    assert p_by_id["A"]["last_refine_at"]
     assert p_by_id["B"]["last_refine_cluster_hash"] == "h_deg_p"
 
     engine = _install_reflection(str(tmp_path / "refl"))
@@ -854,9 +940,47 @@ async def test_mixed_batch_degenerate_self_merge_leaves_target_unstamped_persona
     rb = await _seed_refl(engine, "小天", id="B", text="反B")
     rc = await _seed_refl(engine, "小天", id="C", text="反C")
     r_cluster = [_annot_refl(ra), _annot_refl(rb), _annot_refl(rc)]
-    assert await engine.apply_refine_actions("小天", "master", r_cluster, actions, "h_deg_r") == 1
+    assert await engine.apply_refine_actions("小天", "master", r_cluster, actions, "h_deg_r") == 2
     r_by_id = {r["id"]: r for r in await engine.aload_reflections("小天")}
     assert set(r_by_id) == {"A", "B"}
-    assert r_by_id["A"].get("last_refine_cluster_hash") is None
-    assert r_by_id["A"].get("last_refine_at") is None
+    assert r_by_id["A"]["text"] == "自合并"
+    assert [h["old_text"] for h in r_by_id["A"]["modification_history"]] == ["反A"]
+    assert r_by_id["A"]["modification_history"][0]["reason"] == "refine_merge_into_one"
+    assert r_by_id["A"]["last_refine_cluster_hash"] == "h_deg_r"
+    assert r_by_id["A"]["last_refine_at"]
     assert r_by_id["B"]["last_refine_cluster_hash"] == "h_deg_r"
+
+    # Without writable text, [A, A] stays a degenerate merge and is rejected,
+    # leaving A unstamped for retry while unaffected survivor B is stamped.
+    empty_actions = [
+        {"action": "merge", "source_ids": ["A", "A"], "produce": {}},
+        {"action": "discard", "source_id": "C", "reason": "drop"},
+    ]
+    pm_empty = _install_persona(str(tmp_path / "persona_empty"))
+    epa = await _seed_persona(pm_empty, "小天", "条A", id="A")
+    epb = await _seed_persona(pm_empty, "小天", "条B", id="B")
+    epc = await _seed_persona(pm_empty, "小天", "条C", id="C")
+    ep_cluster = [_annot_persona(epa), _annot_persona(epb), _annot_persona(epc)]
+    assert await pm_empty.apply_refine_actions("小天", "master", ep_cluster, empty_actions, "h_deg_p_empty") == 1
+    ep_by_id = {
+        e["id"]: e
+        for e in pm_empty._get_section_facts(await pm_empty.aensure_persona("小天"), "master")
+    }
+    assert set(ep_by_id) == {"A", "B"}
+    assert ep_by_id["A"]["text"] == "条A"
+    assert ep_by_id["A"].get("last_refine_cluster_hash") is None
+    assert ep_by_id["A"].get("last_refine_at") is None
+    assert ep_by_id["B"]["last_refine_cluster_hash"] == "h_deg_p_empty"
+
+    engine_empty = _install_reflection(str(tmp_path / "refl_empty"))
+    era = await _seed_refl(engine_empty, "小天", id="A", text="反A")
+    erb = await _seed_refl(engine_empty, "小天", id="B", text="反B")
+    erc = await _seed_refl(engine_empty, "小天", id="C", text="反C")
+    er_cluster = [_annot_refl(era), _annot_refl(erb), _annot_refl(erc)]
+    assert await engine_empty.apply_refine_actions("小天", "master", er_cluster, empty_actions, "h_deg_r_empty") == 1
+    er_by_id = {r["id"]: r for r in await engine_empty.aload_reflections("小天")}
+    assert set(er_by_id) == {"A", "B"}
+    assert er_by_id["A"]["text"] == "反A"
+    assert er_by_id["A"].get("last_refine_cluster_hash") is None
+    assert er_by_id["A"].get("last_refine_at") is None
+    assert er_by_id["B"]["last_refine_cluster_hash"] == "h_deg_r_empty"

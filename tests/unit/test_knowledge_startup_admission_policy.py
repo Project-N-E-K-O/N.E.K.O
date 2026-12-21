@@ -1,6 +1,7 @@
 """Protect startup recovery, capacity reservations and local import policy."""
 
 import json
+import sqlite3
 import uuid
 
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from services.knowledge import service as module
 from services.knowledge.registry import load_registry
 from services.knowledge.service import KnowledgeService
-from tests.knowledge_fixtures import _finished, _import, _pack
+from tests.knowledge_fixtures import _finished, _import, _manual_index, _pack
 
 
 pytestmark = pytest.mark.unit
@@ -55,6 +56,46 @@ async def test_runtime_count_reconcile_keeps_a_broken_packs_reservation(tmp_path
         assert load_registry(tmp_path).packs["imp.gone"].chunks == reserved  # Persisted too.
     finally:
         await reopened.stop()
+
+
+async def test_count_reconcile_removes_index_rows_after_a_failed_first_import(tmp_path, monkeypatch):
+    service = KnowledgeService(tmp_path)
+    await service.start()
+    await _manual_index(service)
+    try:
+        assert (await _import(service, _pack("imp.kept")))["state"] == "active"
+        save_registry = module.save_registry
+        delete_pack = service._store.delete_pack
+        deletion_blocked = True
+
+        def reject_registration(root, registry):
+            if "imp.orphan" in registry.packs:
+                raise OSError("synthetic registry write failure")
+            save_registry(root, registry)
+
+        def reject_deletion(pack_id):
+            if pack_id == "imp.orphan" and deletion_blocked:
+                raise sqlite3.OperationalError("synthetic index lock")
+            return delete_pack(pack_id)
+
+        monkeypatch.setattr(module, "save_registry", reject_registration)
+        monkeypatch.setattr(service._store, "delete_pack", reject_deletion)
+        assert (await _import(service, _pack("imp.orphan")))["state"] == "failed"
+        assert set(service._registry.packs) == {"imp.kept"}
+        assert set(service._store.pack_versions()) == {"imp.kept", "imp.orphan"}
+        assert service._pending_chunk_reconcile
+
+        with pytest.raises(sqlite3.OperationalError, match="synthetic index lock"):
+            await service._indexer._index_round()
+        assert service._pending_chunk_reconcile
+
+        deletion_blocked = False
+        await service._indexer._index_round()
+        assert set(service._store.pack_versions()) == {"imp.kept"}
+        assert set(service._store.chunk_stats(None)) == {"imp.kept"}
+        assert not service._pending_chunk_reconcile
+    finally:
+        await service.stop()
 
 
 async def test_an_import_refused_while_stopping_leaves_no_frozen_retry_input(tmp_path, monkeypatch):

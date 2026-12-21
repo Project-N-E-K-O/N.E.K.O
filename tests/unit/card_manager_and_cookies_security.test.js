@@ -203,6 +203,34 @@ test('F0051: addTag constructs DOM nodes safely without HTML/attribute injection
   assert.equal(container.children[0].innerHTML, '');
 });
 
+test('cookies login submit label names the platform once in every locale', () => {
+  // 按钮常态文案只由 submitButtonLabel 拼：平台切换和提交结束后各拼一份时，修一处漏一处
+  assert.equal(cookiesLoginSource.split("'cookiesLogin.twitchAuth.start'").length - 1, 1);
+  const lookup = (bundle, key) => key.split('.').reduce((node, part) => node?.[part], bundle);
+  const context = {};
+  vm.runInNewContext(
+    `${extractFunction(cookiesLoginSource, 'function submitButtonLabel(', '\nfunction twitchClientId(')}
+     this.submitButtonLabel = submitButtonLabel;`,
+    Object.assign(context, { safeT: (key, fallback) => context.translate(key) || fallback }),
+  );
+
+  const localeDir = path.join(repoRoot, 'static/locales');
+  for (const file of fs.readdirSync(localeDir).filter((name) => name.endsWith('.json'))) {
+    const bundle = JSON.parse(fs.readFileSync(path.join(localeDir, file), 'utf8'));
+    context.translate = (key) => lookup(bundle, key);
+
+    const deviceLabel = context.submitButtonLabel({ name: 'Twitch', authMode: 'deviceCode' });
+    assert.equal(deviceLabel, lookup(bundle, 'cookiesLogin.twitchAuth.start'), file);
+    assert.equal(deviceLabel.split('Twitch').length - 1, 1, `${file}: ${deviceLabel}`);
+
+    assert.equal(
+      context.submitButtonLabel({ name: 'Bilibili' }),
+      `Bilibili ${lookup(bundle, 'cookiesLogin.saveConfig')}`,
+      file,
+    );
+  }
+});
+
 test('F0450: requestQR renders upstream error detail via DOM textContent without XSS', async () => {
   const { document } = createFakeDom();
   const qrLoginBox = document.registerElement('QRLogin', document.createElement('div'));
@@ -447,4 +475,86 @@ test('R1111-P3-06: subscriptions-and-scan escapes errors, tags, status, and prev
   assert.ok(detailContent.innerHTML.includes('&lt;img src=x onerror=&quot;window.__xss_tag_arr=1&quot;&gt;'));
   assert.ok(detailContent.innerHTML.includes('&lt;img src=x onerror=&quot;window.__xss_detail_title=1&quot;&gt;'));
   assert.ok(detailContent.innerHTML.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+});
+
+test('workshop unsubscribe reports retained roles without logging names or claiming deletion', async () => {
+  const notices = [];
+  const logs = [];
+  const timers = [];
+  const context = {
+    window: {
+      t: (key, values) => key === 'steam.unsubscribeKeptCharacters' ? values.characters : key,
+      addEventListener() {},
+      alert: (message) => notices.push(message),
+    },
+    console: {
+      info: (...args) => logs.push(args),
+      warn: (...args) => logs.push(args),
+      error: (...args) => logs.push(args),
+    },
+    confirm: () => true,
+    document: { querySelectorAll: () => [] },
+    fetch: async () => ({
+      ok: true, status: 200,
+      json: async () => ({
+        success: true, status: 'accepted',
+        cleanup_summary: {
+          candidate_characters: ['RoleOne', 'RoleTwo'],
+          retained_characters: ['RoleOne', 'RoleTwo'],
+          release_warnings: ['RoleTwo'],
+          cleaned_characters: [], removed_memory_paths: [],
+        },
+      }),
+    }),
+    // The card manager only renders import messages. A toast alone is invisible here.
+    showMessage() {},
+    setTimeout: (_, delay) => timers.push(delay),
+  };
+  vm.runInNewContext(subscriptionsSource, context);
+  context.unsubscribeItem(42, 'Example');
+  context.unsubscribeItem('42', 'Example');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /RoleOne.*RoleTwo/);
+  assert.doesNotMatch(JSON.stringify(logs), /RoleOne|RoleTwo/);
+  assert.deepEqual(timers, [1500]);
+});
+
+test('unsubscribe keeps a readable notification before i18n starts and allows retry after Steam errors', async () => {
+  const notices = [];
+  const card = { style: {}, querySelector: () => ({ textContent: 'Example' }) };
+  const replies = [
+    { ok: false, status: 500, json: async () => ({ code: 'STEAM_UNSUBSCRIBE_FAILED', error: 'failed' }) },
+    { ok: true, status: 200, json: async () => ({
+      success: true, status: 'accepted',
+      cleanup_summary: { retained_characters: ['RoleOne'], candidate_characters: ['RoleOne'] },
+    }) },
+  ];
+  const context = {
+    window: {
+      t: (key, values) => values?.defaultValue ?? key,
+      addEventListener() {},
+      alert: (message) => notices.push(message),
+    },
+    console: { info() {} },
+    confirm: (prompt) => {
+      assert.match(prompt, /Example/);
+      return true;
+    },
+    document: { querySelectorAll: () => [card] },
+    fetch: async () => replies.shift(),
+    showMessage() {},
+    setTimeout() {},
+  };
+  vm.runInNewContext(subscriptionsSource, context);
+  context.unsubscribeItem(42, 'Example');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(card.style.opacity, '');
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /failed/);
+  context.unsubscribeItem(42, 'Example');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(notices.length, 2);
+  assert.match(notices[1], /RoleOne/);
+  assert.doesNotMatch(notices[1], /steam\./);
 });

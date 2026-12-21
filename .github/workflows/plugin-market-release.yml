@@ -425,6 +425,7 @@ jobs:
           merge-multiple: true
 
       - name: Restore release vendor payload
+        id: restore-vendor
         run: |
           uv run --no-project python - <<'PY'
           import hashlib
@@ -490,6 +491,7 @@ jobs:
           seen_rel_paths: set[str] = set()
 
           with zipfile.ZipFile(package) as archive:
+              archive_names = set(archive.namelist())
               if archive.namelist().count("manifest.toml") != 1:
                   raise SystemExit("Package must contain exactly one manifest.toml")
               manifest = tomllib.loads(archive.read("manifest.toml").decode("utf-8"))
@@ -590,7 +592,21 @@ jobs:
                   if not dest.resolve(strict=True).is_relative_to(vendor_root):
                       raise SystemExit(f"Escaping vendor file destination: {dest}")
                   os.chmod(dest, 0o755 if ((info.external_attr >> 16) & 0o111) else 0o644)
+          needs_lock_sync = (
+              vendor_root is None
+              and f"payload/plugins/{plugin_id}/uv.lock" in archive_names
+              and f"payload/plugins/{plugin_id}/requirements.txt" not in archive_names
+          )
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with Path(github_output).open("a", encoding="utf-8") as output:
+                  output.write(f"needs-lock-sync={'1' if needs_lock_sync else '0'}\n")
           PY
+
+      - name: Restore locked test dependencies
+        if: steps.restore-vendor.outputs.needs-lock-sync == '1'
+        working-directory: neko
+        run: uv run --with pip python -m plugin.neko_plugin_cli.cli sync "${PLUGIN_ID}" --clean
 
       - name: Run plugin tests
         working-directory: neko

@@ -74,6 +74,13 @@ CI 守门：
 
 旧的 `#chat-container`（纯 DOM 聊天）已弃用，CSS 强制隐藏。`app-chat-adapter.js` 拦截所有遗留的 `appendMessage()` 调用并统一路由到 React 侧。修改聊天 UI/逻辑时去 `/frontend/react-neko-chat/` 改，不要碰 `#chat-container` 的旧代码。
 
+## 前端 UI 改造：晴窗与星辉设计语言
+
+- 改动或新建任何前端页面、独立窗口或弹窗前，先读权威设计规范 `docs/design/ui-overhaul/00-design-language.md` 与执行清单 `.agent/skills/ui-system-refactor/SKILL.md`（细节以这两份文档为准，不在此重复展开）。
+- 严格复用 `static/css/neko-ui.css` 与 `static/neko-ui.js` 的现成控件和 `--nk-*` 变量，五种 `.nk-btn` 分工以规范 §4.2 为准，不手写孤立按钮或硬编码色值。
+- 改完必须在浏览器里实际走完关键交互路径（日夜双主题、关键状态与窄屏）并跑齐对应自检（`design-lint.cjs`、`palette-check.cjs` 及独立页本地合同测试），不要只看代码或只拍首屏静图交差。
+- **总纲不能顺手改**：要改 `00-design-language.md`，在 PR 描述里写明改了哪几节和理由，等项目负责人看过后由他打 `design-language-approved` 标签（CI 检查 `.github/workflows/design-language-guard.yml` 在那之前一直红；它只对目标分支是 `main` 的 PR 运行）。代理不许自己建或者打这个标签。流程见 `docs/contributing/ui-changes.md`，踩过的坑和怎么评审见 `.agent/skills/ui-system-refactor/references/`。
+
 ## 架构：跨模块 prompt 不能写死特定游戏 / 功能
 
 系统级 / 跨模块的 LLM prompt（archive label、history review、postgame realtime context、memory highlight selector、context organizer 等）只能用通用层概念，**不能**出现"足球""比分""射门""乌龙""抢断""进球""防守"等特定游戏术语。具体游戏术语只能出现在 module-bound 的 helper 内（函数名带 module 名的，如 `_format_soccer_pregame_context_for_prompt`、`_build_soccer_balance_hint`），或者 `config/prompts/prompts_soccer.py` 里 `SOCCER_*_PROMPT` 这种 specific-by-design 的常量里。
@@ -135,10 +142,14 @@ wire-format 路径例外：provider 自家的 worker 内部（如 `gemini_tts_wo
 - **CPU 密集循环**（BM25 重排、遍历上千条记录、批量 embedding 归一化）→ `await asyncio.to_thread(...)` offload。例：`brain/plugin_filter.stage1_filter` 已 offload。
 - **`time.sleep(...)`** → `await asyncio.sleep(...)`。
 - **`threading.Lock` 持锁跨 `await`** → 改用 `asyncio.Lock`；仅当整个临界区都是纯内存/CPU 操作、绝不 `await` 时才允许保留 `threading.Lock`。
+- **循环内超时等待用 `async with asyncio.timeout(...):` 代替 `asyncio.wait_for()`**：Python 3.11 下 `asyncio.wait_for()` 在内层 `.wait()` / `.get()` / `.recv()` 完成与外层 `task.cancel()` 落在同一事件循环调度点时会吞掉取消请求；在 `while` 循环中必须使用 Python 3.11 原生 `async with asyncio.timeout(...):`，确需豁免时加 `# noqa: ASYNC_WAIT_FOR_LOOP` 并写明理由。
+- **禁止丢弃 `asyncio.create_task()` / `asyncio.ensure_future()` 返回值**：Python 3.11 事件循环仅对任务保持弱引用，火发后忘的任务可能在中途被 GC 销毁；必须保存到模块/实例的 `set` 并在 `add_done_callback(tasks.discard)` 清理，确需豁免时加 `# noqa: ASYNC_FIRE_AND_FORGET` 并写明理由。
 
 配置写入遵循对偶模式：`ConfigManager.save_characters` / `JukeboxConfig.save()` 等同步版留给启动期 & sync 迁移；async 路径一律走 `asave_characters` / `asave()` 之类的 `a*` 版本，内部就是 `asyncio.to_thread(self.<sync>, ...)`。新增写磁盘方法时请保持这个对偶。
 
 事件循环慢回调检测需要开启 asyncio debug 模式才会触发（设置 `NEKO_DEBUG_ASYNC=1`；`PYTHONASYNCIODEBUG=1` 或 `python -X dev` 也可）。启用后 `main_server.py` 会把 `loop.slow_callback_duration` 收紧到 50ms，超过的 sync 回调会打 `Executing ... took X seconds` warning。提 PR 前请在调试模式下扫一眼启动日志。
+
+Python 3.11 异步陷阱由 `scripts/check_py311_async_pitfalls.py` 做 diff-only 静态守门（CI 见 `.github/workflows/analyze.yml`），仅检查新增或改动的行，避免存量代码一次性报红。
 
 ## NekoPower 术语：界面叫「使魔」，代码叫 task agent
 
@@ -167,6 +178,7 @@ NekoPower（喵能力，`nekopower/`）里同一样东西，界面和代码用�
 | `packaging-pitfalls` | 改 Nuitka 参数、打包和校验脚本、构建工作流、内置资源、依赖、`docs/` 站点 |
 | `package-split-contracts` | 改已经拆成包的后端大文件（`main_logic/core`、`app/memory_server`、`utils/config_manager`、`nekopower/host/task_agents` 等），或要再拆别的大文件 |
 | `frontend-architecture` | 改 `static/`、`templates/`、`frontend/react-neko-chat/`，或排查「网页正常、桌面端不对」 |
+| `ui-system-refactor` | 新建或重做任何前端页面、独立窗口或弹窗（晴窗与星辉视觉语言、反平铺信息架构、提交前自检），评审界面 PR，或者要改设计总纲（界面 PR 踩过的坑、怎么评审、改总纲要批准） |
 | `avatar-rendering` | 改 Live2D / VRM / MMD 渲染、帧率、形象周边的弹窗和点击穿透、内置模型和动作文件 |
 | `voice-realtime-tts` | 改语音会话启停、热切换、realtime 客户端、外部 TTS、独立 ASR |
 | `llm-providers-and-prompts` | 改厂商参数、接入新的 provider 或网关、写或翻译提示词、改反套话改写 |

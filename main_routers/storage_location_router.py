@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from services.model_workshop import runtime as model_workshop
 
@@ -74,9 +74,12 @@ from utils.storage_migration import (
     STORAGE_MIGRATION_STATUS_FAILED,
     V1_MIGRATED_RUNTIME_ENTRY_NAMES,
     StorageMigrationError,
+    accept_paused_migration_target,
+    can_accept_paused_migration_target,
     classify_entry_no_follow,
     copy_evidence_entries,
     create_pending_storage_migration,
+    target_work_revision,
     ensure_entry_parents,
     entry_parents_are_real_directories,
     delete_storage_migration,
@@ -107,11 +110,11 @@ from utils.storage_migration import (
 )
 from utils.storage_policy import (
     StorageSelectionValidationError,
-    compute_anchor_root,
     get_storage_policy_path,
     is_runtime_root_available,
     load_storage_policy,
     normalize_runtime_root,
+    resolve_anchor_root,
     paths_equal,
     save_storage_policy,
     validate_selected_root,
@@ -155,6 +158,7 @@ class StorageLocationSelectionRequest(BaseModel):
     selected_root: str = Field(..., min_length=1, max_length=4096)
     selection_source: str = Field(default="user_selected", min_length=1, max_length=64)
     confirm_existing_target_content: bool = False
+    target_work_revision: str = Field(default="", max_length=64)
 
     @field_validator("selected_root", "selection_source")
     @classmethod
@@ -167,6 +171,11 @@ class StorageLocationSelectionRequest(BaseModel):
 
 class StorageLocationCleanupRequest(BaseModel):
     retained_root: str = Field(default="", min_length=0, max_length=4096)
+
+
+class StorageMigrationAcceptTargetRequest(BaseModel):
+    txid: str = Field(min_length=12, max_length=64, pattern=r"^[0-9a-f]+$")
+    confirmed: StrictBool = False
 
 
 class StorageLocationDirectoryPickerRequest(BaseModel):
@@ -208,6 +217,13 @@ def _reject_storage_mutation_when_cloudsave_disabled(response: Response) -> dict
         "cloudsave_disabled": True,
         "cloudsave_disabled_reason": cloudsave_disabled_reason(),
     }
+
+
+def _bootstrap_error(response: Response, payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not payload.get("error_code"):
+        return None
+    response.status_code = 409
+    return {"ok": False, "error_code": payload["error_code"]}
 
 
 def _normalize_optional_path(value: Any) -> str:
@@ -330,7 +346,7 @@ def _read_state_file_preimage(path: Path) -> dict[str, Any]:
 def _snapshot_storage_mutation_state(
     config_manager, *, anchor_root: Path, include_policy: bool = True, include_migration: bool = True,
 ) -> dict[str, Any]:
-    policy_path = get_storage_policy_path(config_manager, anchor_root=anchor_root)
+    policy_path = get_storage_policy_path(config_manager)
     migration_path = get_storage_migration_path(config_manager, anchor_root=anchor_root)
 
     # root_state preserves the strict loader's synthesized recovery state; classify all read failures as unreadable state.
@@ -406,13 +422,6 @@ def _restore_state_file_from_preimage(path: Path, preimage: dict[str, Any]) -> N
 
 
 def _restore_storage_mutation_state(
-    config_manager, snapshot: dict[str, Any], *, anchor_root: Path,
-) -> None:
-    with root_state_transaction():
-        _restore_storage_mutation_state_locked(config_manager, snapshot, anchor_root=anchor_root)
-
-
-def _restore_storage_mutation_state_locked(
     config_manager,
     snapshot: dict[str, Any],
     *,
@@ -437,58 +446,59 @@ def _restore_storage_mutation_state_locked(
     ``_run_locked_storage_job``, which waits for the worker to finish before it
     propagates cancellation.
     """
-    # Empty snapshots mean writing never started; nonempty snapshots require byte pre-images, with missing fields never implying absent files.
-    if not snapshot:
-        logger.warning("skipping storage mutation rollback: snapshot was never taken")
-        return
+    with root_state_transaction():
+        # Empty snapshots mean writing never started; nonempty snapshots require byte pre-images, with missing fields never implying absent files.
+        if not snapshot:
+            logger.warning("skipping storage mutation rollback: snapshot was never taken")
+            return
 
-    failures: list[tuple[str, Path, BaseException]] = []
+        failures: list[tuple[str, Path, BaseException]] = []
 
-    for step, path_fn in (
-        ("migration", get_storage_migration_path),
-        ("policy", get_storage_policy_path),
-    ):
-        if not snapshot.get(f"include_{step}", True):
-            continue
-        state_path = path_fn(config_manager, anchor_root=anchor_root)
-        preimage = snapshot.get(f"{step}_preimage")
-        try:
-            if not isinstance(preimage, dict):
-                raise RuntimeError(f"missing {step} pre-image")
-            _restore_state_file_from_preimage(state_path, preimage)
-        except Exception as exc:
-            logger.exception("failed to restore %s, continuing remaining storage restores: %s", step, state_path)
-            failures.append((step, Path(state_path), exc))
-
-    # ---- Step three: root_state ----
-    previous_root_state = snapshot.get("root_state")
-    if isinstance(previous_root_state, dict):
-        # root_state uses loaded-value comparison instead of byte snapshots because rollback restores synthesized state
-        # reflecting original-path unavailability. Skip when disk already equals the snapshot,
-        # as in _restore_state_file_from_preimage: avoiding writes avoids failure.
-        # The shared recovery entry already holds root_state_transaction across reading and restoration writes.
-        root_state_path = Path(getattr(config_manager, "root_state_path", ""))
-        try:
+        for step, path_fn in (
+            ("migration", partial(get_storage_migration_path, anchor_root=anchor_root)),
+            ("policy", get_storage_policy_path),
+        ):
+            if not snapshot.get(f"include_{step}", True):
+                continue
+            state_path = path_fn(config_manager)
+            preimage = snapshot.get(f"{step}_preimage")
             try:
-                current_root_state = config_manager.load_raw_root_state(tolerate_replace=True)
-            except Exception:
-                current_root_state = None
-            if current_root_state == previous_root_state or (
-                "root_state_raw" in snapshot and current_root_state == snapshot["root_state_raw"]
-            ):
-                logger.info("[storage_location] root_state 已是快照内容，跳过回滚写入")
-            else:
-                config_manager.save_root_state(previous_root_state)
-        except Exception as exc:
-            logger.exception(
-                "[storage_location] 回滚 root_state 失败: %s",
-                root_state_path,
-            )
-            failures.append(("root_state", root_state_path, exc))
+                if not isinstance(preimage, dict):
+                    raise RuntimeError(f"missing {step} pre-image")
+                _restore_state_file_from_preimage(state_path, preimage)
+            except Exception as exc:
+                logger.exception("failed to restore %s, continuing remaining storage restores: %s", step, state_path)
+                failures.append((step, Path(state_path), exc))
 
-    # Attempt all three steps, then raise an aggregate error if any failed; return silently on full success.
-    if failures:
-        raise _StorageRollbackPartialError(failures)
+        # ---- Step three: root_state ----
+        previous_root_state = snapshot.get("root_state")
+        if isinstance(previous_root_state, dict):
+            # root_state uses loaded-value comparison instead of byte snapshots because rollback restores synthesized state
+            # reflecting original-path unavailability. Skip when disk already equals the snapshot,
+            # as in _restore_state_file_from_preimage: avoiding writes avoids failure.
+            # The shared recovery entry already holds root_state_transaction across reading and restoration writes.
+            root_state_path = Path(getattr(config_manager, "root_state_path", ""))
+            try:
+                try:
+                    current_root_state = config_manager.load_raw_root_state(tolerate_replace=True)
+                except Exception:
+                    current_root_state = None
+                if current_root_state == previous_root_state or (
+                    "root_state_raw" in snapshot and current_root_state == snapshot["root_state_raw"]
+                ):
+                    logger.info("[storage_location] root_state 已是快照内容，跳过回滚写入")
+                else:
+                    config_manager.save_root_state(previous_root_state)
+            except Exception as exc:
+                logger.exception(
+                    "[storage_location] 回滚 root_state 失败: %s",
+                    root_state_path,
+                )
+                failures.append(("root_state", root_state_path, exc))
+
+        # Attempt all three steps, then raise an aggregate error if any failed; return silently on full success.
+        if failures:
+            raise _StorageRollbackPartialError(failures)
 
 
 async def _run_locked_storage_job(job: Callable[[], Any]) -> Any:
@@ -684,6 +694,8 @@ async def _apply_storage_mutation_writes_or_rollback(
         # reject inside the transaction. Only a successful rollback may report
         # that latter conflict as a retryable model-workshop error.
         if not snapshot_out or snapshot_out.get("_write_outcome") == "rolled_back":
+            if isinstance(exc, StorageMigrationError) and exc.error_code == "target_confirmation_required":
+                return None, {"ok": False, "error_code": exc.error_code, "error": exc.message}
             blocked = _model_workshop_migration_error(exc)
             if blocked is not None:
                 return None, blocked
@@ -988,6 +1000,7 @@ def _build_restart_preflight(
     estimated_required_bytes: int | None = None,
     allow_existing_target_content: bool = False,
 ) -> dict[str, Any]:
+    """Read-only disk and tree checks. Run in a worker, including on preview paths."""
     target_root = normalize_runtime_root(target_root)
     if estimated_required_bytes is None:
         estimated_required_bytes = _estimate_runtime_payload_bytes(current_root)
@@ -1026,8 +1039,17 @@ def _build_restart_preflight(
         blocking_error_code = "insufficient_space"
         blocking_error_message = "目标卷剩余空间不足，无法安全执行关闭后的迁移。"
 
+    revision = ""
+    if not blocking_error_code and not allow_existing_target_content:
+        try:
+            revision = target_work_revision(target_root)
+        except (OSError, StorageMigrationError):
+            blocking_error_code = "target_confirmation_required"
+            blocking_error_message = "无法核对目标作品，请刷新页面并重新选择目录后确认。"
+
     return {
         "target_root": str(target_root),
+        "target_work_revision": revision,
         "estimated_required_bytes": estimated_required_bytes,
         "target_free_bytes": target_free_bytes,
         "permission_ok": permission_ok,
@@ -1045,8 +1067,8 @@ def _build_restart_preflight(
     }
 
 
-def _load_committed_selected_root(config_manager, *, anchor_root: Path, fallback_root: Path) -> Path:
-    policy = load_storage_policy(config_manager, anchor_root=anchor_root)
+def _load_committed_selected_root(config_manager, *, fallback_root: Path) -> Path:
+    policy = load_storage_policy(config_manager)
     if not isinstance(policy, dict):
         return fallback_root
 
@@ -1060,12 +1082,11 @@ def _load_committed_selected_root(config_manager, *, anchor_root: Path, fallback
         return fallback_root
 
 
-def _is_selected_root_missing_recovery(config_manager, *, current_root: Path, anchor_root: Path) -> bool:
+def _is_selected_root_missing_recovery(config_manager, *, current_root: Path) -> bool:
     if not bool(getattr(config_manager, "recovery_committed_root_unavailable", False)):
         return False
     committed_selected_root = _load_committed_selected_root(
         config_manager,
-        anchor_root=anchor_root,
         fallback_root=current_root,
     )
     return not paths_equal(committed_selected_root, current_root)
@@ -1121,8 +1142,8 @@ def _open_path_in_file_manager(path: Path | str) -> None:
         ) from exc
 
 
-def _build_status_payload(config_manager) -> dict[str, Any]:
-    bootstrap_payload = build_storage_location_bootstrap_payload(config_manager)
+def _build_status_payload(config_manager, *, recovery_pending: bool = False) -> dict[str, Any]:
+    bootstrap_payload = build_storage_location_bootstrap_payload(config_manager, recovery_pending=recovery_pending)
     blocking_reason = str(bootstrap_payload.get("blocking_reason") or "").strip()
     migration_payload = bootstrap_payload.get("migration") if isinstance(bootstrap_payload.get("migration"), dict) else {}
     completion_notice = _build_completed_migration_notice(config_manager, bootstrap_payload=bootstrap_payload)
@@ -1138,6 +1159,7 @@ def _build_status_payload(config_manager) -> dict[str, Any]:
     return {
         "ok": True,
         "ready": lifecycle_state == "ready",
+        **({"error_code": bootstrap_payload["error_code"]} if bootstrap_payload.get("error_code") else {}),
         "status": lifecycle_state,
         "lifecycle_state": lifecycle_state,
         "migration_stage": str(migration_payload.get("status") or "").strip(),
@@ -1187,8 +1209,8 @@ def _build_runtime_entry_diagnostic(
     }
 
 
-def _build_storage_location_diagnostics_payload(config_manager) -> dict[str, Any]:
-    bootstrap_payload = build_storage_location_bootstrap_payload(config_manager)
+def _build_storage_location_diagnostics_payload(config_manager, *, recovery_pending: bool = False) -> dict[str, Any]:
+    bootstrap_payload = build_storage_location_bootstrap_payload(config_manager, recovery_pending=recovery_pending)
     migration_payload = (
         bootstrap_payload.get("migration")
         if isinstance(bootstrap_payload.get("migration"), dict)
@@ -1367,8 +1389,10 @@ def _build_completed_migration_notice(
             persist_reconcile=persist_reconcile,
         )
     )
+    if bootstrap.get("error_code"):
+        return {"completed": False, "error_code": bootstrap["error_code"]}
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    anchor_root = compute_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
     persisted_migration = load_storage_migration(
         config_manager,
         anchor_root=anchor_root,
@@ -1391,24 +1415,31 @@ def _build_completed_migration_notice(
 
     target_root = str(migration_payload.get("target_root") or "").strip()
     source_root = str(migration_payload.get("source_root") or "").strip()
-    retained_root = str(
-        migration_payload.get("retained_source_root")
-        or migration_payload.get("backup_root")
-        or source_root
-        or ""
-    ).strip()
+    accepted_existing_target = migration_payload.get("accepted_existing_target") is True
+    if accepted_existing_target:
+        if not target_root or not paths_equal(current_root, target_root):
+            return {"completed": False}
+        retained_root = str(migration_payload.get("retained_transaction_root") or "").strip()
+    else:
+        retained_root = str(
+            migration_payload.get("retained_source_root")
+            or migration_payload.get("backup_root")
+            or source_root
+            or ""
+        ).strip()
     retained_exists = bool(retained_root and Path(retained_root).exists())
     has_cleanup_proof = bool(copy_evidence_entries(migration_payload.get("copied_entries")))
     cleanup_available = (
-        (has_cleanup_proof or is_legacy_unproven_checkpoint(migration_payload))
+        not accepted_existing_target
+        and (has_cleanup_proof or is_legacy_unproven_checkpoint(migration_payload))
         and not is_storage_migration_pending(migration_payload)
         and is_retained_root_cleanup_available(
-        retained_root,
-        current_root=current_root,
-        anchor_root=anchor_root,
-        target_root=target_root,
-        require_exists=True,
-        allow_anchor_root=True,
+            retained_root,
+            current_root=current_root,
+            anchor_root=anchor_root,
+            target_root=target_root,
+            require_exists=True,
+            allow_anchor_root=True,
         )
     )
     if require_existing_retained_root and not cleanup_available:
@@ -1418,6 +1449,7 @@ def _build_completed_migration_notice(
 
     return {
         "completed": True,
+        "accepted_existing_target": accepted_existing_target,
         # Still in the old root because the new root had its own: the user
         # decides what to keep.
         "v1_catch_up_skipped": [
@@ -1432,7 +1464,10 @@ def _build_completed_migration_notice(
         "retained_root_exists": retained_exists,
         "cleanup_available": cleanup_available,
         "completed_at": str(migration_payload.get("completed_at") or "").strip(),
-        "message": "存储位置迁移已完成，旧数据目录当前仍保留，需手动清理。",
+        "message": (
+            "已使用目标目录的现有数据，暂存和备份已保留。"
+            if accepted_existing_target else "存储位置迁移已完成，旧数据目录当前仍保留，需手动清理。"
+        ),
     }
 
 
@@ -1910,19 +1945,25 @@ async def _request_shutdown_or_rollback(
 
 
 @router.get("/bootstrap")
-async def get_storage_location_bootstrap(response: Response):
+async def get_storage_location_bootstrap(request: Request, response: Response):
     _set_no_cache_headers(response)
 
     config_manager = _get_storage_config_manager()
-    return build_storage_location_bootstrap_payload(config_manager)
+    return await asyncio.to_thread(
+        build_storage_location_bootstrap_payload, config_manager,
+        recovery_pending=getattr(request.state, "storage_recovery_pending", False),
+    )
 
 
 @router.get("/status")
-async def get_storage_location_status(response: Response):
+async def get_storage_location_status(request: Request, response: Response):
     _set_no_cache_headers(response)
 
     config_manager = _get_storage_config_manager()
-    return _build_status_payload(config_manager)
+    return await asyncio.to_thread(
+        _build_status_payload, config_manager,
+        recovery_pending=getattr(request.state, "storage_recovery_pending", False),
+    )
 
 
 @router.post("/exit")
@@ -1941,21 +1982,27 @@ async def post_storage_location_exit(request: Request, response: Response):
     if disabled_response is not None:
         return disabled_response
 
-    config_manager = _get_storage_config_manager()
-    bootstrap_payload = build_storage_location_bootstrap_payload(config_manager)
-    blocking_reason = str(bootstrap_payload.get("blocking_reason") or "").strip()
-    root_mode = str((config_manager.load_root_state() or {}).get("mode") or "").strip()
-    if (
-        blocking_reason not in STORAGE_STARTUP_BLOCKING_REASONS
-        and root_mode != ROOT_MODE_MAINTENANCE_READONLY
-    ):
-        response.status_code = 409
-        return {
-            "ok": False,
-            "error_code": "storage_exit_not_required",
-            "error": "当前没有需要阻断启动的存储状态。",
-            "blocking_reason": blocking_reason,
-        }
+    # A live storage barrier independently confirms that this instance is
+    # blocked. Exit must still work if root_state becomes unreadable.
+    recovery_pending = getattr(request.state, "storage_recovery_pending", False)
+    if not getattr(request.state, "storage_startup_blocked", recovery_pending):
+        bootstrap_payload = await asyncio.to_thread(
+            build_storage_location_bootstrap_payload, _get_storage_config_manager(),
+        )
+        if error := _bootstrap_error(response, bootstrap_payload):
+            return error
+        blocking_reason = str(bootstrap_payload.get("blocking_reason") or "").strip()
+        if (
+            blocking_reason not in STORAGE_STARTUP_BLOCKING_REASONS
+            and not bootstrap_payload.get("maintenance_readonly")
+        ):
+            response.status_code = 409
+            return {
+                "ok": False,
+                "error_code": "storage_exit_not_required",
+                "error": "当前没有需要阻断启动的存储状态。",
+                "blocking_reason": blocking_reason,
+            }
 
     request_app_shutdown = get_request_app_shutdown()
     if not callable(request_app_shutdown):
@@ -1983,11 +2030,14 @@ async def post_storage_location_exit(request: Request, response: Response):
 
 
 @router.get("/diagnostics")
-async def get_storage_location_diagnostics(response: Response):
+async def get_storage_location_diagnostics(request: Request, response: Response):
     _set_no_cache_headers(response)
 
     config_manager = _get_storage_config_manager()
-    return _build_storage_location_diagnostics_payload(config_manager)
+    return await asyncio.to_thread(
+        _build_storage_location_diagnostics_payload, config_manager,
+        recovery_pending=getattr(request.state, "storage_recovery_pending", False),
+    )
 
 
 @router.get("/retained-source")
@@ -1995,10 +2045,7 @@ async def get_storage_location_retained_source(response: Response):
     _set_no_cache_headers(response)
 
     config_manager = _get_storage_config_manager()
-    notice = _build_completed_migration_notice(
-        config_manager,
-        require_existing_retained_root=False,
-    )
+    notice = await asyncio.to_thread(_build_completed_migration_notice, config_manager)
     return {
         "ok": True,
         **notice,
@@ -2081,11 +2128,16 @@ async def _post_storage_location_retained_source_cleanup_locked(
         return disabled_response
 
     config_manager = _get_storage_config_manager()
-    notice = _build_completed_migration_notice(
-        config_manager,
-        require_existing_retained_root=True,
-        persist_reconcile=True,
+    notice = await _run_locked_storage_job(
+        partial(
+            _build_completed_migration_notice,
+            config_manager,
+            require_existing_retained_root=True,
+            persist_reconcile=True,
+        )
     )
+    if error := _bootstrap_error(response, notice):
+        return error
     if notice.get("completed") is not True:
         # A cleanup that finished but could not record it (a full or
         # read-only disk) left the checkpoint pointing at a root with nothing
@@ -2095,7 +2147,7 @@ async def _post_storage_location_retained_source_cleanup_locked(
             partial(
                 reconcile_finished_retained_cleanup,
                 config_manager,
-                anchor_root=compute_anchor_root(
+                anchor_root=resolve_anchor_root(
                     config_manager,
                     current_root=normalize_runtime_root(config_manager.app_docs_dir),
                 ),
@@ -2126,7 +2178,7 @@ async def _post_storage_location_retained_source_cleanup_locked(
 
     retained_path = Path(expected_retained_root)
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    anchor_root = compute_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
     cleanup_checkpoint = load_storage_migration(config_manager, anchor_root=anchor_root) or {}
 
     def _persist_cleanup_result() -> None:
@@ -2224,7 +2276,7 @@ async def _post_storage_location_select_locked(
 
     config_manager = _get_storage_config_manager()
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    anchor_root = compute_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
 
     try:
         normalized_selected_root = validate_selected_root(
@@ -2249,14 +2301,14 @@ async def _post_storage_location_select_locked(
             persist_reconcile=True,
         )
     )
+    if error := _bootstrap_error(response, blocking_bootstrap):
+        return error
     selected_root_missing_recovery = _is_selected_root_missing_recovery(
         config_manager,
         current_root=current_root,
-        anchor_root=anchor_root,
     )
     committed_selected_root = _load_committed_selected_root(
         config_manager,
-        anchor_root=anchor_root,
         fallback_root=current_root,
     )
     if paths_equal(normalized_selected_root, current_root):
@@ -2286,7 +2338,9 @@ async def _post_storage_location_select_locked(
                     }
 
                 def _recover_from_failed_migration() -> dict[str, Any]:
-                    delete_storage_migration(config_manager, anchor_root=anchor_root)
+                    delete_storage_migration(
+                        config_manager, anchor_root=anchor_root, recovering_original_root=True,
+                    )
                     recovered_policy = save_storage_policy(
                         config_manager,
                         selected_root=current_root,
@@ -2360,7 +2414,8 @@ async def _post_storage_location_select_locked(
                 "error_code": "selected_root_unavailable",
                 "error": "原始数据路径当前仍不可用，请先恢复该路径后再重试。",
             }
-        restart_preflight = _build_restart_preflight(
+        restart_preflight = await asyncio.to_thread(
+            _build_restart_preflight,
             current_root,
             normalized_selected_root,
             config_manager=config_manager,
@@ -2383,7 +2438,8 @@ async def _post_storage_location_select_locked(
         response.status_code = 409
         return workshop_blocked
 
-    restart_preflight = _build_restart_preflight(
+    restart_preflight = await asyncio.to_thread(
+        _build_restart_preflight,
         current_root,
         normalized_selected_root,
         config_manager=config_manager,
@@ -2411,15 +2467,16 @@ async def post_storage_location_preflight(
 
     config_manager = _get_storage_config_manager()
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    anchor_root = compute_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
 
-    blocking_bootstrap = build_storage_location_bootstrap_payload(config_manager)
+    blocking_bootstrap = await asyncio.to_thread(build_storage_location_bootstrap_payload, config_manager)
+    if error := _bootstrap_error(response, blocking_bootstrap):
+        return error
     blocking_reason = str(blocking_bootstrap.get("blocking_reason") or "").strip()
-    root_state = config_manager.load_root_state()
-    root_mode = str(root_state.get("mode") or ROOT_MODE_NORMAL).strip() or ROOT_MODE_NORMAL
-    if blocking_reason or root_mode == ROOT_MODE_MAINTENANCE_READONLY:
+    maintenance = blocking_bootstrap.get("maintenance_readonly")
+    if blocking_reason or maintenance:
         response.status_code = 409
-        if blocking_reason == "migration_pending" or root_mode == ROOT_MODE_MAINTENANCE_READONLY:
+        if blocking_reason == "migration_pending" or maintenance:
             return {
                 "ok": False,
                 "error_code": "migration_already_pending",
@@ -2463,7 +2520,8 @@ async def post_storage_location_preflight(
         response.status_code = 409
         return workshop_blocked
 
-    restart_preflight = _build_restart_preflight(
+    restart_preflight = await asyncio.to_thread(
+        _build_restart_preflight,
         current_root,
         normalized_selected_root,
         config_manager=config_manager,
@@ -2476,6 +2534,64 @@ async def post_storage_location_preflight(
         "selection_source": payload.selection_source,
         **restart_preflight,
     }
+
+
+@router.post("/migration/accept-target")
+async def post_storage_migration_accept_target(
+    payload: StorageMigrationAcceptTargetRequest, request: Request, response: Response,
+):
+    _set_no_cache_headers(response)
+    if request.headers.get("X-Neko-Storage-Action") != "accept-target" or not payload.confirmed:
+        response.status_code = 403
+        return {"ok": False, "error_code": "migration_accept_target_confirmation_required"}
+
+    async with _storage_mutation_lock:
+        disabled_response = _reject_storage_mutation_when_cloudsave_disabled(response)
+        if disabled_response is not None:
+            return disabled_response
+
+        config_manager = _get_storage_config_manager()
+        current_root = normalize_runtime_root(config_manager.app_docs_dir)
+        anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
+        checkpoint = await _run_locked_storage_job(
+            partial(load_storage_migration, config_manager, anchor_root=anchor_root),
+        )
+        if not can_accept_paused_migration_target(checkpoint) or checkpoint.get("txid") != payload.txid:
+            response.status_code = 409
+            return {"ok": False, "error_code": "migration_accept_target_unavailable"}
+
+        request_app_shutdown = get_request_app_shutdown()
+        if not callable(request_app_shutdown):
+            response.status_code = 503
+            return {"ok": False, "error_code": "restart_unavailable"}
+
+        snapshot = {}
+        accepted, write_error = await _apply_storage_mutation_writes_or_rollback(
+            config_manager,
+            anchor_root=anchor_root,
+            snapshot_out=snapshot,
+            write=partial(
+                accept_paused_migration_target, config_manager,
+                anchor_root=anchor_root, txid=payload.txid, restart_required=True,
+            ),
+        )
+        if write_error is not None:
+            response.status_code = 500
+            return _restart_write_error(write_error, restart_mode="rebind_only", preflight={})
+        shutdown_error = await _request_shutdown_or_rollback(
+            config_manager, request_app_shutdown, snapshot=snapshot, anchor_root=anchor_root,
+            restart_mode="rebind_only", preflight={},
+        )
+        if shutdown_error is not None:
+            response.status_code = 500
+            return shutdown_error
+        return {
+            "ok": True,
+            "result": "restart_initiated",
+            "restart_mode": "rebind_only",
+            "target_root": accepted["target_root"],
+            "retained_transaction_root": accepted["payload"]["retained_transaction_root"],
+        }
 
 
 @router.post("/restart")
@@ -2499,7 +2615,7 @@ async def _post_storage_location_restart_locked(
 
     config_manager = _get_storage_config_manager()
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    anchor_root = compute_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
 
     try:
         normalized_selected_root = validate_selected_root(
@@ -2541,6 +2657,8 @@ async def _post_storage_location_restart_locked(
             persist_reconcile=True,
         )
     )
+    if error := _bootstrap_error(response, blocking_bootstrap):
+        return error
     if bool(blocking_bootstrap.get("migration_pending")):
         response.status_code = 409
         return {
@@ -2551,11 +2669,9 @@ async def _post_storage_location_restart_locked(
     selected_root_missing_recovery = _is_selected_root_missing_recovery(
         config_manager,
         current_root=current_root,
-        anchor_root=anchor_root,
     )
     committed_selected_root = _load_committed_selected_root(
         config_manager,
-        anchor_root=anchor_root,
         fallback_root=current_root,
     )
     if bool(blocking_bootstrap.get("recovery_required")) and selected_root_missing_recovery:
@@ -2574,7 +2690,8 @@ async def _post_storage_location_restart_locked(
                 "error": "原始数据路径当前仍不可用，请先恢复该路径后再重试。",
             }
 
-        restart_preflight = _build_restart_preflight(
+        restart_preflight = await asyncio.to_thread(
+            _build_restart_preflight,
             current_root,
             normalized_selected_root,
             config_manager=config_manager,
@@ -2592,7 +2709,10 @@ async def _post_storage_location_restart_locked(
             }
 
         def _rebind_to_selected_root() -> None:
-            delete_storage_migration(config_manager, anchor_root=anchor_root)
+            delete_storage_migration(
+                config_manager, anchor_root=anchor_root,
+                recovering_original_root=True, keep_malformed_on_rebind=True,
+            )
             save_storage_policy(
                 config_manager,
                 selected_root=normalized_selected_root,
@@ -2640,7 +2760,8 @@ async def _post_storage_location_restart_locked(
         response.status_code = 409
         return workshop_blocked
 
-    restart_preflight = _build_restart_preflight(
+    restart_preflight = await asyncio.to_thread(
+        _build_restart_preflight,
         current_root,
         normalized_selected_root,
         config_manager=config_manager,
@@ -2681,6 +2802,7 @@ async def _post_storage_location_restart_locked(
             selection_source=payload.selection_source,
             anchor_root=anchor_root,
             confirmed_existing_target_content=bool(payload.confirm_existing_target_content),
+            expected_work_revision=payload.target_work_revision,
         )
         set_root_mode(
             config_manager,
@@ -2696,7 +2818,12 @@ async def _post_storage_location_restart_locked(
         write_guard=partial(model_workshop.prepare_migration, current_root, normalized_selected_root),
     )
     if write_error is not None:
-        response.status_code = 409 if write_error.get("error_code", "").startswith("model_workshop_") else 500
+        reason = write_error.get("error_code", "")
+        response.status_code = 409 if reason.startswith("model_workshop_") or reason == "target_confirmation_required" else 500
+        if reason == "target_confirmation_required":
+            restart_preflight = await asyncio.to_thread(
+                _build_restart_preflight, current_root, normalized_selected_root, config_manager=config_manager,
+            )
         return _restart_write_error(
             write_error, restart_mode="migrate_after_shutdown", preflight=restart_preflight,
         )

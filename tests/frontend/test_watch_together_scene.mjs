@@ -656,6 +656,76 @@ assert.equal(autoLoads,2,'first completion must load another item instead of rep
 assert.deepEqual(automaticLoadedJobs,['candidate-1','candidate-2']);
 await emptyAutomatic.elements.get('watch-stop').onclick();
 
+// A slow start may lose its turn to browser viewing before the library replies.
+// Keep the selection for a fresh Play, but only retry genuine playback failures.
+for (const mode of ['manual','automatic','cleanup-timeout','cleanup-twice','cleanup-refused','ordinary-error']) {
+  const {game,elements}=await fixture(false,false,{total_tokens:1});
+  const toggle=elements.get('automatic-enabled'), button=elements.get('play');
+  const request=game.media.request, starts=[];
+  let reply, mounts=0, plays=0, discoveries=0, releases=0;
+  const failures=mode==='cleanup-timeout'?1:mode.startsWith('cleanup-')?2:0;
+  const start=game.runtime.start.bind(game.runtime);
+  game.runtime.start=async payload=>{
+    // The SDK retains the established route after a rejected end.
+    if(game.runtime.state==='degraded')throw Error('previous route still active');
+    return start(payload);
+  };
+  game.runtime.end=async()=>{
+    if(++releases<=failures) {
+      game.runtime.state='degraded';
+      if(mode==='cleanup-refused' && releases===2)return {ok:false,data:{reason:'stop refused'}};
+      throw Error('stop timed out');
+    }
+    game.runtime.state='ended';
+  };
+  game.media.request=async(action,payload)=>{
+    if(action==='discover')discoveries++;
+    if(action==='watch' && payload.action==='start') {
+      starts.push(payload);
+      if(starts.length===1) {
+        if(mode==='ordinary-error')throw Error('temporary start failure');
+        return new Promise(resolve=>{reply=resolve;});
+      }
+    }
+    return request(action,payload);
+  };
+  game.media.mount=async()=>{mounts++;return {async play(){plays++;},dispose(){}};};
+  const timer=globalThis.setTimeout;
+  try {
+    if(mode==='ordinary-error')globalThis.setTimeout=(fn,ms,...args)=>timer(fn,Math.min(ms,10),...args);
+    if(mode==='manual')void button.onclick();
+    else {toggle.checked=true;toggle.onchange();}
+    if(mode==='ordinary-error') {
+      await waitFor(()=>discoveries>0);
+      assert.equal(toggle.checked,true,'ordinary failures still advance to another candidate');
+      continue;
+    }
+    await waitFor(()=>!!reply);
+    reply({status:'superseded'});
+    await waitFor(()=>releases===1 && !toggle.disabled);
+    assert.equal(button.disabled,false,mode);
+    assert.deepEqual([mounts,plays,discoveries,toggle.checked],[0,0,0,false],mode);
+    assert.equal(starts[0].report_superseded,true);
+    assert.equal(releases,1,'release playback before the next explicit Play');
+    assert.equal(!!button.hidden,false);
+    assert.equal(elements.get('status').textContent,failures?'stop timed out':'watchTogether.ready');
+    if(failures===2) {
+      await button.onclick();
+      assert.equal(elements.get('status').textContent,mode==='cleanup-refused'?'stop refused':'stop timed out');
+      assert.deepEqual([starts.length,mounts,plays,discoveries],[1,0,0,0]);
+      assert.equal(button.disabled,false,'a failed retry must leave Play usable');
+    }
+    // Another explicit Play can still receive an ordinary {id} from an older host.
+    await button.onclick();
+    assert.deepEqual(starts.map(s=>[s.job,s.automatic]),[['selected',mode!=='manual'],['selected',false]]);
+    assert.equal(releases,failures+1,'only a manual retry should repair failed cleanup');
+    assert.deepEqual([mounts,plays],[1,1]);
+  } finally {
+    globalThis.setTimeout=timer;
+    await elements.get('watch-stop').onclick();
+  }
+}
+
 // A failed current item is skipped, even if it failed before starting prefetch.
 const realTimeout=globalThis.setTimeout;
 globalThis.setTimeout=(fn,delay,...args)=>realTimeout(fn,Math.min(delay,10),...args);
@@ -1051,3 +1121,200 @@ console.log('watch-together scene: presentation hooks, asynchronous confirmation
   assert.equal(orphan.elements.get('title').textContent,'Cats','the ?job= selection still loads');
 }
 console.log('watch-together scene: stop hides preparation, failed library offers retry, character failure keeps library');
+
+async function launchFixture({search,confirm=false,discoverResult=null,storedLaunch=null,framed=false,referrer='http://localhost/',failHistory=false,interactDuringHistory=false,slowAvatarMs=0}) {
+  const elements = new Map();
+  globalThis.document = {
+    referrer,
+    createElement(){return {};},
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id,{value:'',textContent:'',disabled:false,children:[],replaceChildren(){this.children=[];},append(child){this.children.push(child);}});
+      return elements.get(id);
+    }
+  };
+  document.getElementById('url');document.getElementById('topic');
+  globalThis.location = {search,href:`http://localhost/watch_together${search}`};
+  const replaced = [];
+  globalThis.history = {replaceState(_state,_title,url){replaced.push(String(url));}};
+  const storageMap = new Map();
+  if (storedLaunch) {
+    storageMap.set(`neko.watchTogether.launch.${storedLaunch.key || storedLaunch.token}`, JSON.stringify(storedLaunch));
+  }
+  const localStorage = {
+    get length(){return storageMap.size;},
+    key(i){return Array.from(storageMap.keys())[i] ?? null;},
+    getItem(k){return storageMap.has(k) ? storageMap.get(k) : null;},
+    setItem(k,v){storageMap.set(k,String(v));},
+    removeItem(k){storageMap.delete(k);},
+  };
+  const prompts = [];
+  const win = {
+    i18n:{t:(key,params)=>params?[key,...Object.values(params)].join(' '):key},
+    confirm:message=>{prompts.push(message);return confirm;},
+    localStorage,
+  };
+  win.self = win;
+  win.top = framed ? {} : win;
+  globalThis.window = win;
+  const calls = [];
+  let releaseHistory = null;
+  const game = {
+    runtime:{state:'idle',configure(){},reset(){this.state='idle';},async end(){},async start(){this.state='running';return {ok:true};}},
+    speech:{onState(){}},voice:{onState(){},onTranscript(){}},events:{on(){}},
+    avatar:{async mount(){if(slowAvatarMs>0)await new Promise(resolve=>setTimeout(resolve,slowAvatarMs));return {setEmotion(){}}; }},
+    media:{async mount(){return {async play(){},dispose(){}};},async request(action,payload) {
+      calls.push({action,payload});
+      if(action==='character')return slowAvatarMs>0 ? {lanlan_name:'cat',model_type:'vrm',vrm_path:'/m.vrm'} : {lanlan_name:'cat'};
+      if(action==='history') {
+        if (failHistory) throw Error('history failed');
+        if (interactDuringHistory) {
+          return new Promise(resolve=>{releaseHistory=()=>resolve({analyses:[],watches:[]});});
+        }
+        return {analyses:[],watches:[]};
+      }
+      if(action==='watches')return {watches:[]};
+      if(action==='discover')return discoverResult || {video:null};
+      if(action==='prepare') {
+        if(!payload.confirmed_duration)return {confirmation_required:true,video:{title:'Long',duration:301,url:payload.url}};
+        game.disposed=true;return {id:'prepared'};
+      }
+      throw Error(action);
+    }}
+  };
+  const running = run(game,'cat');
+  if (interactDuringHistory) {
+    await waitFor(()=>typeof releaseHistory==='function');
+    elements.get('url').value = 'BV1USER12345';
+    const manualPrepare = elements.get('prepare').onsubmit({preventDefault(){}});
+    releaseHistory();
+    await running;
+    await manualPrepare;
+    return {elements,calls,prompts,replaced,storageMap};
+  }
+  await running;
+  return {elements,calls,prompts,replaced,storageMap};
+}
+
+{
+  // Valid short-lived, session-bound launch token triggers manual preparation, deletes the token, cleans the URL, and still enforces over-5-min confirmation.
+  const viaUrl = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s1&launch_token=tok-prepare',
+    confirm:false,
+    storedLaunch:{
+      token:'tok-prepare',
+      session_id:'s1',
+      lanlan_name:'cat',
+      mode:'prepare',
+      prepare_url:'BV1GJ411x7h7',
+      expires_at:Date.now()+60000,
+    },
+  });
+  assert.equal(viaUrl.elements.get('url').value,'BV1GJ411x7h7');
+  assert.equal(viaUrl.prompts.length,1,'manual prepare launch must never bypass the over-5-min confirmation');
+  assert.equal(viaUrl.calls.filter(c=>c.action==='prepare').length,1);
+  assert.match(viaUrl.elements.get('status').textContent,/cancelled/);
+  assert.equal(viaUrl.replaced.length,1);
+  assert.doesNotMatch(viaUrl.replaced[0],/launch_token=/);
+  assert.equal(viaUrl.storageMap.size,0,'launch token is single-use and removed immediately');
+
+  // Valid launch token for topic discovery fills the topic and runs discovery.
+  const viaTopic = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s2&launch_token=tok-topic',
+    storedLaunch:{
+      token:'tok-topic',
+      session_id:'s2',
+      lanlan_name:'cat',
+      mode:'discover',
+      topic:'猫咪',
+      expires_at:Date.now()+60000,
+    },
+  });
+  assert.equal(viaTopic.elements.get('topic').value,'猫咪');
+  const discCall = viaTopic.calls.find(c=>c.action==='discover');
+  assert.ok(discCall,'verified discover launch token triggers discovery');
+  assert.equal(discCall.payload.topic,'猫咪');
+  assert.equal(viaTopic.storageMap.size,0);
+
+  // Valid launch token for hot discovery (empty topic) runs discovery.
+  const viaHot = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s3&launch_token=tok-hot',
+    storedLaunch:{
+      token:'tok-hot',
+      session_id:'s3',
+      lanlan_name:'cat',
+      mode:'discover',
+      topic:'',
+      expires_at:Date.now()+60000,
+    },
+  });
+  const hotCall = viaHot.calls.find(c=>c.action==='discover');
+  assert.ok(hotCall);
+  assert.equal(hotCall.payload.topic,'');
+
+  // Security: raw ?prepare_url= or ?discover=1 without a same-origin launch token MUST NOT trigger prepare or discover.
+  for (const rawSearch of ['?lanlan_name=cat&prepare_url=BV1GJ411x7h7', '?lanlan_name=cat&discover=1', '?lanlan_name=cat&session_id=s4&launch_token=forged']) {
+    const blocked = await launchFixture({search:rawSearch});
+    assert.equal(blocked.calls.filter(c=>c.action==='prepare'||c.action==='discover').length,0,`unverified query ${rawSearch} must not auto-start work`);
+  }
+
+  // Security: expired token, mismatched session_id, framed entry document, or cross-origin referrer MUST be rejected.
+  const expired = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s5&launch_token=tok-exp',
+    storedLaunch:{token:'tok-exp',session_id:'s5',lanlan_name:'cat',mode:'prepare',prepare_url:'BV1GJ411x7h7',expires_at:Date.now()-1000},
+  });
+  assert.equal(expired.calls.filter(c=>c.action==='prepare').length,0,'expired token rejected');
+
+  const wrongSession = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s-other&launch_token=tok-sess',
+    storedLaunch:{token:'tok-sess',session_id:'s6',lanlan_name:'cat',mode:'prepare',prepare_url:'BV1GJ411x7h7',expires_at:Date.now()+60000},
+  });
+  assert.equal(wrongSession.calls.filter(c=>c.action==='prepare').length,0,'session-mismatched token rejected');
+
+  const framed = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s7&launch_token=tok-frame',
+    framed:true,
+    storedLaunch:{token:'tok-frame',session_id:'s7',lanlan_name:'cat',mode:'prepare',prepare_url:'BV1GJ411x7h7',expires_at:Date.now()+60000},
+  });
+  assert.equal(framed.calls.filter(c=>c.action==='prepare').length,0,'framed entry document rejected');
+
+  const crossSite = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s8&launch_token=tok-xref',
+    referrer:'https://evil.example/landing',
+    storedLaunch:{token:'tok-xref',session_id:'s8',lanlan_name:'cat',mode:'discover',topic:'',expires_at:Date.now()+60000},
+  });
+  assert.equal(crossSite.calls.filter(c=>c.action==='discover').length,0,'cross-origin referrer rejected');
+
+  // Initial history failure does not swallow a verified launch intent.
+  const historyDown = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s9&launch_token=tok-hfail',
+    failHistory:true,
+    confirm:false,
+    storedLaunch:{token:'tok-hfail',session_id:'s9',lanlan_name:'cat',mode:'prepare',prepare_url:'BV1GJ411x7h7',expires_at:Date.now()+60000},
+  });
+  assert.equal(historyDown.elements.get('url').value,'BV1GJ411x7h7','launch prepare still fills URL when initial history fails');
+  assert.equal(historyDown.calls.filter(c=>c.action==='prepare').length,1,'launch prepare still starts when initial history fails');
+  assert.equal(historyDown.storageMap.size,0);
+
+  // User interaction during boot skips the auto-launch, while still clearing the URL and consuming the launch token.
+  const userInteracted = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s10&launch_token=tok-skip',
+    interactDuringHistory:true,
+    storedLaunch:{token:'tok-skip',session_id:'s10',lanlan_name:'cat',mode:'discover',topic:'猫咪',expires_at:Date.now()+60000},
+  });
+  assert.equal(userInteracted.calls.filter(c=>c.action==='discover').length,0,'user action during boot takes precedence over launch intent');
+  assert.equal(userInteracted.replaced.length,1,'launch_token is cleaned from URL even on early return');
+  assert.doesNotMatch(userInteracted.replaced[0],/launch_token=/);
+  assert.equal(userInteracted.storageMap.size,0,'launch token is consumed even on early return');
+
+  // Slow avatar mount extending past the token's remaining TTL does not lose a token that was valid at boot.
+  const slowAvatar = await launchFixture({
+    search:'?lanlan_name=cat&session_id=s11&launch_token=tok-slow-vrm',
+    slowAvatarMs:60,
+    storedLaunch:{token:'tok-slow-vrm',session_id:'s11',lanlan_name:'cat',mode:'discover',topic:'慢加载测试',expires_at:Date.now()+20},
+  });
+  const slowDisc = slowAvatar.calls.find(c=>c.action==='discover');
+  assert.ok(slowDisc,'token verified before avatar mount survives slow avatar loading');
+  assert.equal(slowDisc.payload.topic,'慢加载测试');
+  assert.equal(slowAvatar.storageMap.size,0);
+}
+console.log('watch-together scene: verified launch tokens and security rejections passed');

@@ -65,7 +65,7 @@ def messages_for_audit(data):
 
 
 def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sources, fixed_refs,
-                  departure_rule=None, route_rule=None, cause_bound_rules=()):
+                  departure_rule=None, route_rule=None, cause_bound_rules=(), blocking_rules=None):
     """Expand an explicit whole-draft verdict, never turn missing fields into clearance."""
     # SYSTEM names every auxiliary field; providers without structured output
     # often fill them even when this contract did not declare them. Only those
@@ -177,6 +177,15 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
     # A dropped red-line violation that cannot be confirmed as history is not a
     # clearance: it makes the whole report fail below, never a clearance.
     red_lines = {rule for rule in (player_rule, fixed_rule, departure_rule, route_rule) if rule is not None}
+    # Rules whose unresolved history rows keep the red-line results open. With the
+    # blocking generic rules named by the caller (the unrevealed-story rule in the
+    # single-pass audit), warn-only generic rules (pacing and the like) are dropped
+    # like other history rows. Without that list every generic rule counts, which
+    # can only cause extra fallbacks.
+    if blocking_rules is None:
+        history_red_lines = None
+    else:
+        history_red_lines = red_lines | {rule for rule in blocking_rules if rule is not None}
     body_refs = [ref for ref in allowed_refs if ref.startswith("c")]
     def _grounded_outside_body(row):
         """A side row (history h…, suggestion s…) is off-draft only if its non-empty quote
@@ -193,10 +202,14 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
             return False
         return not any(quote in (sources.get(body) or {}).get("text", "") for body in body_refs)
     def _history_red_line(row, verdict):
-        return (isinstance(row, dict) and _is_history(row.get("candidate_ref")) and row.get("verdict") == verdict
-                and (type(row.get("rule_index")) is not int or not 0 <= row["rule_index"] < author_count
-                     or row["rule_index"] in red_lines)
-                and not _grounded_outside_body(row))
+        if not (isinstance(row, dict) and _is_history(row.get("candidate_ref")) and row.get("verdict") == verdict):
+            return False
+        index = row.get("rule_index")
+        if history_red_lines is None:
+            red_line = type(index) is not int or not 0 <= index < author_count or index in red_lines
+        else:
+            red_line = type(index) is not int or index in history_red_lines
+        return red_line and not _grounded_outside_body(row)
     history_red_line_dropped = any(_history_red_line(row, "violation") for row in findings)
     if history_red_line_dropped:
         # A confirmed red-line violation could not be tied to already-played history

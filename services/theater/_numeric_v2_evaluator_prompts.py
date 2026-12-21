@@ -420,6 +420,7 @@ def _build_messages(
     player_action_projection: Mapping[str, Any] | None = None,
     confirmed_silent_choice: bool = False,
     allow_history_lookup: bool = True,
+    verified_suggestion: bool = False,
     committed_evidence: list[str] | None = None,
     committed_player_route_evidence: dict[str, tuple[str, ...]] | None = None,
     fact_evidence_refs: dict[str, dict[str, str]] | None = None,
@@ -764,10 +765,29 @@ def _build_messages(
             + _ev._COMPLETION_EVIDENCE_RULE
         )
     system += (
-        '\n在JSON中另填 departure_attempt_quote。玩家本轮要求立即进入后续阶段、尝试离场或声称已经离场／抵达时，'
-        '从 player_input 逐字摘录对应短句。即使因缺前提而判 transition_intent=unclear，也仍填写该引文。'
-        '普通本幕请求、留在本幕、问何时离开或讨论未来安排填空。此字段只提示演员核对当前舞台，不授予换幕。'
+        '\nJSON先摘 departure_attempt_quote 再判 player_departure_state(none|approaching_exit|left_scene)：'
+        '尝试离场或声称已经离场／抵达时从 player_input 逐字摘录对应短句，讨论未来安排填空；'
+        '空引文/拿不准/提议/打算/否定/疑问/条件填none，已离场填left_scene(如walk out)，走向出口填approaching_exit；'
+        'unclear亦填，不授予换幕。'
     )
+    pending_handoffs = engine.pending_player_handoffs(session)
+    if pending_handoffs:
+        system += (
+            "\n本幕存在需要玩家亲自递交物品的受保护结果（见 pending_player_handoffs）。"
+            '另在JSON中填写 confirmed_player_handoffs：数组，先摘逐字引文再填键，每项为 {"quote":"逐字引文","key":"事实键"}；'
+            "找不到可逐字抄出的已实施递交原句、或拿不准时一律填 []（绝不猜测，系统会安全引导）。"
+            "仅当本轮 player_input（任意语言）明确表达玩家本人正在或已经实际物理交出对应物品"
+            "（含同义说法与上下文指代，如“把剑匣塞进他怀里”“推过柜台交给他”“I hand him the box”）时，才列入该 key，且 quote 必须逐字摘自本轮 player_input。"
+            "反例均填 []：否定（不给/先留着/收回）、疑问（要给你吗/Should I give it）、将来或条件（待会儿给/答应我就给）、"
+            "仅提及/查看/持握/抱紧/整理/询问物品，或他人伸手拿取等旁人动作。"
+            + (
+                "本轮 player_input_verified_suggestion=true，表示玩家点选了上一轮界面展示的推荐输入按钮，"
+                "省略主语的第一人称递交短句（如“双手递过去”“Hand it over”）视作玩家本人动作，但仍须实际实施递交而非提问、否定或打算。"
+                if verified_suggestion else
+                "无主语的泛称祈使或第三方描述不得擅自推定为玩家亲自递交；须明确体现是玩家本人做出递交动作。"
+            )
+            + "confirmed_player_handoffs 仅授权本轮解除递交保护，不直接写入完成事实；最终事实仍须按 fact_candidates 证据规则核对。"
+        )
     if route_fact_values:
         # Keep existing choice-only requests unchanged. Public route results
         # also need NPC/body evidence; permission is not a player's declaration.
@@ -824,6 +844,17 @@ def _build_messages(
         "recent_metric_awards": _ev._recent_metric_awards(engine, recent_ledger_events),
         "player_action_projection": projected_player_action,
     }
+    if pending_handoffs:
+        data["pending_player_handoffs"] = [
+            {
+                "key": key,
+                "item_aliases": list(names),
+                "description": cast.text(str(engine.fact_contract[key].get("description") or "")),
+            }
+            for key, names in pending_handoffs.items()
+        ]
+        if verified_suggestion:
+            data["player_input_verified_suggestion"] = True
     if entry_cause := current_entry_cause(session):
         data["entry_cause"] = entry_cause
         system += "\nentry_cause 是上一幕入场依据，只承接其后果，不能作为本幕新事实引文。"

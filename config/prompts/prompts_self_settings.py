@@ -66,34 +66,34 @@ SELF_SETTINGS_SOURCE_NAME = {
 # Verified real UI menu labels mapped by ui_location_id (LLM guidance only).
 UI_LOCATION_LABELS = {
     "permissions": {
-        "zh": "控制台「使魔运行时 → 权限」（总开关在设置弹窗「喵能力」）",
-        "zh-TW": "主控台「使魔執行環境 → 權限」（總開關在設定視窗「喵能力」）",
-        "en": "Console -> Runtime -> Permissions (main switch in Settings -> NekoPower)",
-        "ja": "コンソール「ランタイム → 権限」（総スイッチは設定画面「にゃんパワー」）",
-        "ko": "콘솔「런타임 → 권한」(총 스위치는 설정 창「냥파워」)",
-        "ru": "Консоль -> Среда выполнения -> Права (главный тумблер в Настройках -> NekoPower)",
-        "es": "Consola -> Entorno -> Permisos (interruptor general en Ajustes -> NekoPower)",
-        "pt": "Console -> Execução -> Permissões (chave geral em Configurações -> NekoPower)",
+        "zh": "控制台「设置 → 常用 → 权限」（总开关在设置弹窗「喵能力」）",
+        "zh-TW": "主控台「設定 → 常用 → 權限」（總開關在設定視窗「喵能力」）",
+        "en": "Console -> Settings -> Common -> Permissions (main switch in Settings -> NekoPower)",
+        "ja": "コンソール「設定 → よく使う設定 → 権限」（総スイッチは設定画面「にゃんパワー」）",
+        "ko": "콘솔「설정 → 기본 → 권한」(총 스위치는 설정 창「냥파워」)",
+        "ru": "Консоль -> Настройки -> Основные -> Разрешения (главный тумблер в Настройках -> NekoPower)",
+        "es": "Consola -> Ajustes -> Habituales -> Permisos (interruptor general en Ajustes -> NekoPower)",
+        "pt": "Console -> Configurações -> Comuns -> Permissões (chave geral em Configurações -> NekoPower)",
     },
     "usage_limit": {
-        "zh": "控制台「使魔运行时 → 上下文与压缩 → 用量上限」",
-        "zh-TW": "主控台「使魔執行環境 → 上下文與壓縮 → 用量上限」",
-        "en": "Console -> Runtime -> Context & Compaction -> Usage Limit",
-        "ja": "コンソール「ランタイム → コンテキストと圧縮 → 使用量上限」",
-        "ko": "콘솔「런타임 → 컨텍스트 및 압축 → 사용량 한도」",
-        "ru": "Консоль -> Среда выполнения -> Контекст и сжатие -> Лимит использования",
-        "es": "Consola -> Entorno -> Contexto y compresión -> Límite de uso",
-        "pt": "Console -> Execução -> Contexto e compactação -> Limite de uso",
+        "zh": "控制台「设置 → 常用 → 用量」",
+        "zh-TW": "主控台「設定 → 常用 → 用量」",
+        "en": "Console -> Settings -> Common -> Usage",
+        "ja": "コンソール「設定 → よく使う設定 → 使用量」",
+        "ko": "콘솔「설정 → 기본 → 사용량」",
+        "ru": "Консоль -> Настройки -> Основные -> Расход",
+        "es": "Consola -> Ajustes -> Habituales -> Uso",
+        "pt": "Console -> Configurações -> Comuns -> Uso",
     },
     "landing_settings": {
-        "zh": "控制台「使魔运行时 → 权限 → 合回」",
-        "zh-TW": "主控台「使魔執行環境 → 權限 → 合回」",
-        "en": "Console -> Runtime -> Permissions -> Landing",
-        "ja": "コンソール「ランタイム → 権限 → 取り込み」",
-        "ko": "콘솔「런타임 → 권한 → 반영 설정」",
-        "ru": "Консоль -> Среда выполнения -> Права -> Применение изменений",
-        "es": "Consola -> Entorno -> Permisos -> Integración",
-        "pt": "Console -> Execução -> Permissões -> Integração",
+        "zh": "控制台「设置 → 进阶 → 代码项目」",
+        "zh-TW": "主控台「設定 → 進階 → 程式專案」",
+        "en": "Console -> Settings -> Advanced -> Code projects",
+        "ja": "コンソール「設定 → 詳細設定 → コードのプロジェクト」",
+        "ko": "콘솔「설정 → 고급 → 코드 프로젝트」",
+        "ru": "Консоль -> Настройки -> Дополнительно -> Проекты с кодом",
+        "es": "Consola -> Ajustes -> Avanzados -> Proyectos de código",
+        "pt": "Console -> Configurações -> Avançadas -> Projetos de código",
     },
     "api_settings": {
         "zh": "「API密钥」（API Key 设置）",
@@ -288,16 +288,6 @@ SETTING_HUMAN_LABELS = {
         "ru": "проактивные мемы",
         "es": "charla proactiva de memes",
         "pt": "conversa proativa de memes",
-    },
-    "proactiveMiniGameInviteEnabled": {
-        "zh": "小游戏主动邀请",
-        "zh-TW": "小遊戲主動邀請",
-        "en": "minigame proactive invites",
-        "ja": "ミニゲームの誘い",
-        "ko": "미니게임 먼저 초대",
-        "ru": "проактивные приглашения в мини-игры",
-        "es": "invitaciones proactivas a minijuegos",
-        "pt": "convites proativos para minijogos",
     },
     "proactiveTheaterInviteEnabled": {
         "zh": "小剧场主动邀请",
@@ -833,6 +823,17 @@ CARD_REPORT_NOTE = {
     "pt": "Também acrescentaram: \"{text}\".",
 }
 
+CARD_REPORT_BACKUP_CLEANUP_WARNING = {
+    "zh": "请提醒对方，对话已清空，仍可能有恢复副本残留。",
+    "zh-TW": "請提醒對方，對話已清空，仍可能有復原副本留存。",
+    "en": "Let them know the chat was cleared and some recovery backups may remain.",
+    "ja": "会話は消去されましたが、復元用のバックアップが一部残っている可能性があることを伝えてください。",
+    "ko": "대화는 지워졌지만 일부 복구용 백업이 남아 있을 수 있다고 알려 주세요.",
+    "ru": "Сообщите, что история чата очищена, но некоторые резервные копии могли сохраниться.",
+    "es": "Avisa de que se borró la conversación y es posible que queden copias de recuperación.",
+    "pt": "Avise que a conversa foi apagada e algumas cópias de recuperação podem ter ficado salvas.",
+}
+
 CARD_REPORT_RUNTIME_SYNC_WARNING = {
     "zh": "不过当前会话的实时刷新未能完成，可能需要重连或重启会话后生效；请如实提醒对方。",
     "zh-TW": "不過目前對話的即時重新整理未能完成，可能需要重新連線或重新啟動對話後生效；請如實提醒對方。",
@@ -849,12 +850,17 @@ CARD_REPORT_RUNTIME_SYNC_WARNING = {
 SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT = (
     "You extract a single structured self-settings intent for N.E.K.O and judge whether the "
     "user's current-turn utterance actually requested this specific setting change. "
-    "Return ONLY valid compact JSON with keys: action, key, value, user_requested_this_change, confidence. "
+    "Return ONLY valid compact JSON with keys: action, key, value, user_requested_this_change, confidence, "
+    "and (when Action hint is get) operation_kind. "
     "Rules:\n"
     "- action is one of: list, get, set, undo. Respect Action hint; never turn get into set or undo. "
     "When Action hint is get, STILL extract the exact matching setting key even if the request uses "
     "change wording (turn on/off, enable, change, grant, open) or targets a guided/denied key; "
-    "never return key=null just because Action hint is get or the key is restricted.\n"
+    "never return key=null just because Action hint is get or the key is restricted. "
+    "Also set operation_kind to: 'undo' (explicitly reverting/rolling back a prior setting change, "
+    "including undoing a prior reset-to-default), 'restore_default' (resetting/clearing a setting back "
+    "to its built-in or system default, NOT changing away from an old default value), or 'set' "
+    "(ordinary forward change or lookup).\n"
     "- Pay close attention to negation (e.g. 'don't turn off subtitles' means do NOT set subtitleEnabled=false).\n"
     "- Convert time intervals (minutes/hours) into integer seconds within 1-3600; reject invalid units with value=null.\n"
     "- user_requested_this_change MUST be boolean true ONLY when User utterance from this turn "
@@ -870,7 +876,7 @@ SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT = (
     "proactiveNewsChatEnabled (bool), proactiveCommunityChatEnabled (bool), "
     "proactiveVideoChatEnabled (bool), proactivePersonalChatEnabled (bool), "
     "proactiveMusicEnabled (bool), proactiveMemeEnabled (bool), "
-    "proactiveMiniGameInviteEnabled (bool), proactiveTheaterInviteEnabled (bool), "
+    "proactiveTheaterInviteEnabled (bool), "
     "proactiveChatInterval (int seconds 1-3600), proactiveVisionInterval (int seconds 1-3600), "
     "subtitleEnabled (bool), mergeMessagesEnabled (bool), avatarReactionBubbleEnabled (bool), "
     "slopFilterEnabled (bool), focusModeEnabled (bool, UI focus/zen mode; NOT proactive.mode or proactiveVisionEnabled), "
@@ -921,6 +927,7 @@ SELF_SETTINGS_EXTRACTOR_USER_TEMPLATE = (
     "Action hint: {action}\n"
     "Request: {request_text}\n"
     "User utterance: {user_text}\n"
+    "{reply_section}"
     "Available voices: {voices_hint}\n"
     "Available persona presets: {presets_hint}\n"
     "======以上为请求内容======\n"
@@ -948,7 +955,6 @@ SELF_SETTINGS_TURN_CHECK_CUES = {
         r"音乐搭话",
         r"梗图搭话",
         r"趣图搭话",
-        r"小游戏邀请",
         r"小剧场邀请",
         r"悬浮字幕",
         r"字幕显示",
@@ -1045,7 +1051,6 @@ SELF_SETTINGS_TURN_CHECK_CUES = {
         r"音樂搭話",
         r"梗圖搭話",
         r"趣圖搭話",
-        r"小遊戲邀請",
         r"小劇場邀請",
         r"懸浮字幕",
         r"字幕顯示",
@@ -1126,7 +1131,7 @@ SELF_SETTINGS_TURN_CHECK_CUES = {
         r"(?:修改|更改|調整|改一下|調一下|重設).{0,6}設定",
     ),
     "en": (
-        r"\bproactive\s+(?:chat|mode|interval|vision|news|community|video|personal|music|meme|minigame|theater|settings?|messages?|invit\w*)\b",
+        r"\bproactive\s+(?:chat|mode|interval|vision|news|community|video|personal|music|meme|theater|settings?|messages?|invit\w*)\b",
         r"\bvision\s+interval\b",
         r"\bfloating\s+subtitles?\b",
         r"\b(?:turn|switch)\s+(?:on|off)\s+(?:the\s+)?subtitles?\b",
@@ -1182,7 +1187,7 @@ SELF_SETTINGS_TURN_CHECK_CUES = {
         r"\b(?:uninstall|remove)\s+(?:the\s+)?plugin\b",
         r"\b(?:undo|revert|restore)\s+(?:(?:that|the|last|my|your|previous|recent)\s+){0,2}settings?\b",
         r"\b(?:app|character)\s+settings?\b",
-        r"(?<![A-Za-z0-9_])(?:subtitleEnabled|proactiveChatEnabled|proactiveVisionChatEnabled|proactiveNewsChatEnabled|proactiveCommunityChatEnabled|proactiveVideoChatEnabled|proactivePersonalChatEnabled|proactiveMusicEnabled|proactiveMemeEnabled|proactiveMiniGameInviteEnabled|proactiveTheaterInviteEnabled|proactiveChatInterval|proactiveVisionInterval|proactiveVisionEnabled|captureSelfUiMaskEnabled|visitEnabled|visitMemoryEnabled|visitVoiceEnabled|focusModeEnabled|focusCognitionEnabled|autoMemoryRecallEnabled|independentAsrEnabled|independentAsrProviderPreference|noiseReductionEnabled|voiceInputResourceOptimizationEnabled|mergeMessagesEnabled|slopFilterEnabled|avatarReactionBubbleEnabled)(?![A-Za-z0-9_])",
+        r"(?<![A-Za-z0-9_])(?:subtitleEnabled|proactiveChatEnabled|proactiveVisionChatEnabled|proactiveNewsChatEnabled|proactiveCommunityChatEnabled|proactiveVideoChatEnabled|proactivePersonalChatEnabled|proactiveMusicEnabled|proactiveMemeEnabled|proactiveTheaterInviteEnabled|proactiveChatInterval|proactiveVisionInterval|proactiveVisionEnabled|captureSelfUiMaskEnabled|visitEnabled|visitMemoryEnabled|visitVoiceEnabled|focusModeEnabled|focusCognitionEnabled|autoMemoryRecallEnabled|independentAsrEnabled|independentAsrProviderPreference|noiseReductionEnabled|voiceInputResourceOptimizationEnabled|mergeMessagesEnabled|slopFilterEnabled|avatarReactionBubbleEnabled)(?![A-Za-z0-9_])",
         r"(?<![A-Za-z0-9_])(?:proactive\.mode|character\.voice_id|character\.language_preference|character\.persona_preset|character\.persona_text|ui\.language|user\.profile|user\.rename|screenshot\.local_save_enabled|memory\.directive|memory\.review_config|memory\.powerful_memory_config|core_api|usage_limit|landing_settings|widget_mode|desktop_settings|avatar_model|avatar\.lighting|avatar\.touch_set|nekopower\.role_models|api_keys|remote_access|storage_migration|destructive\.delete_character|destructive\.clear_voices|destructive\.clear_memory|destructive\.uninstall_plugin|current_catgirl)(?![A-Za-z0-9_])",
     ),
     "ja": (
@@ -1425,7 +1430,6 @@ SELF_SETTINGS_TURN_CHECK_STRICT_CUES = {
         r"音乐搭话",
         r"梗图搭话",
         r"趣图搭话",
-        r"小游戏邀请",
         r"小剧场邀请",
         r"悬浮字幕",
         r"字幕显示",
@@ -1503,7 +1507,6 @@ SELF_SETTINGS_TURN_CHECK_STRICT_CUES = {
         r"音樂搭話",
         r"梗圖搭話",
         r"趣圖搭話",
-        r"小遊戲邀請",
         r"小劇場邀請",
         r"懸浮字幕",
         r"字幕顯示",
@@ -1565,7 +1568,7 @@ SELF_SETTINGS_TURN_CHECK_STRICT_CUES = {
         r"(?:本應用|角色)設定",
     ),
     "en": (
-        r"\bproactive\s+(?:chat|mode|interval|vision|news|community|video|personal|music|meme|minigame|theater|settings?|messages?|invit\w*)\b",
+        r"\bproactive\s+(?:chat|mode|interval|vision|news|community|video|personal|music|meme|theater|settings?|messages?|invit\w*)\b",
         r"\bvision\s+interval\b",
         r"\bfloating\s+subtitles?\b",
         r"\b(?:turn|switch)\s+(?:on|off)\s+(?:the\s+)?subtitles?\b",
@@ -1606,7 +1609,7 @@ SELF_SETTINGS_TURN_CHECK_STRICT_CUES = {
         r"\b(?:undo|revert|restore)\s+(?:(?:that|the|last|my|your|previous|recent)\s+){0,2}(?:app|character)\s+settings?\b",
         r"\b(?:app|character)\s+settings?\b",
         r"(?<![A-Za-z0-9_])self_settings(?![A-Za-z0-9_])",
-        r"(?<![A-Za-z0-9_])(?:subtitleEnabled|proactiveChatEnabled|proactiveVisionChatEnabled|proactiveNewsChatEnabled|proactiveCommunityChatEnabled|proactiveVideoChatEnabled|proactivePersonalChatEnabled|proactiveMusicEnabled|proactiveMemeEnabled|proactiveMiniGameInviteEnabled|proactiveTheaterInviteEnabled|proactiveChatInterval|proactiveVisionInterval|proactiveVisionEnabled|captureSelfUiMaskEnabled|visitEnabled|visitMemoryEnabled|visitVoiceEnabled|focusModeEnabled|focusCognitionEnabled|autoMemoryRecallEnabled|independentAsrEnabled|independentAsrProviderPreference|noiseReductionEnabled|voiceInputResourceOptimizationEnabled|mergeMessagesEnabled|slopFilterEnabled|avatarReactionBubbleEnabled)(?![A-Za-z0-9_])",
+        r"(?<![A-Za-z0-9_])(?:subtitleEnabled|proactiveChatEnabled|proactiveVisionChatEnabled|proactiveNewsChatEnabled|proactiveCommunityChatEnabled|proactiveVideoChatEnabled|proactivePersonalChatEnabled|proactiveMusicEnabled|proactiveMemeEnabled|proactiveTheaterInviteEnabled|proactiveChatInterval|proactiveVisionInterval|proactiveVisionEnabled|captureSelfUiMaskEnabled|visitEnabled|visitMemoryEnabled|visitVoiceEnabled|focusModeEnabled|focusCognitionEnabled|autoMemoryRecallEnabled|independentAsrEnabled|independentAsrProviderPreference|noiseReductionEnabled|voiceInputResourceOptimizationEnabled|mergeMessagesEnabled|slopFilterEnabled|avatarReactionBubbleEnabled)(?![A-Za-z0-9_])",
         r"(?<![A-Za-z0-9_])(?:proactive\.mode|character\.voice_id|character\.language_preference|character\.persona_preset|character\.persona_text|ui\.language|user\.profile|user\.rename|screenshot\.local_save_enabled|memory\.directive|memory\.review_config|memory\.powerful_memory_config|core_api|usage_limit|landing_settings|widget_mode|desktop_settings|avatar_model|avatar\.lighting|avatar\.touch_set|nekopower\.role_models|api_keys|remote_access|storage_migration|destructive\.delete_character|destructive\.clear_voices|destructive\.clear_memory|destructive\.uninstall_plugin|current_catgirl)(?![A-Za-z0-9_])",
     ),
     "ja": (

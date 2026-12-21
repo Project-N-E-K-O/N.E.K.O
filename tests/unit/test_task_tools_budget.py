@@ -55,10 +55,11 @@ LANGUAGES = ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"]
 # 2026-12-05 when the owner had a third tool added, ``ask_task_agent``
 # (#4479; measured 353 in Chinese, the new definition +98). The others are
 # today's measure with two tokens to spare.
-ON_LIMIT = {"zh": 355, "zh-TW": 384, "en": 343, "ja": 458, "ko": 397, "ru": 383, "es": 362, "pt": 364}
-# Opening sentence of a session without NekoPower: it carries the one sentence
-# about speaking before a tool call and nothing else of this.
-OFF_LIMIT = {"zh": 34, "zh-TW": 36, "en": 30, "ja": 52, "ko": 43, "ru": 40, "es": 36, "pt": 34}
+# The prefill and result-confirmation wording adds its measured delta to each ceiling;
+# so does ``ask_task_agent`` on top of that (each language: its measured delta).
+ON_LIMIT = {"zh": 390, "zh-TW": 425, "en": 380, "ja": 512, "ko": 437, "ru": 425, "es": 400, "pt": 402}
+# Opening of a session without NekoPower, with the same foreground-prefill wording.
+OFF_LIMIT = {"zh": 69, "zh-TW": 77, "en": 67, "ja": 106, "ko": 83, "ru": 82, "es": 74, "pt": 72}
 # The same opening as it goes out with the master switch off, the default state:
 # followed by SESSION_INIT_NO_NEKOPOWER, so she does not promise what no tool can do
 # (#4147). Measured on 2026-11-26 after it was cut down (Chinese 120, the note +86;
@@ -67,7 +68,7 @@ OFF_LIMIT = {"zh": 34, "zh-TW": 36, "en": 30, "ja": 52, "ko": 43, "ru": 40, "es"
 # dropped the clause about task tools appearing later (Chinese still 120, the note +86).
 # Since the owner gave her the enable_nekopower tool (2026-11-27) its definition rides
 # along and is counted here too: Chinese 122 for the opening and note, 52 for the tool.
-OFF_WITH_NOTE_LIMIT = {"zh": 176, "zh-TW": 200, "en": 186, "ja": 278, "ko": 232, "ru": 215, "es": 209, "pt": 203}
+OFF_WITH_NOTE_LIMIT = {"zh": 211, "zh-TW": 241, "en": 223, "ja": 332, "ko": 272, "ru": 257, "es": 247, "pt": 241}
 # Exact per-language ceilings for the always-on 2-param ``self_settings`` built-in tool
 # (compact OpenAI chat JSON; v5.2 measured 91-110 tokens across all 8 languages, <= 115 delta).
 SELF_SETTINGS_TOOL_LIMIT = {
@@ -107,7 +108,7 @@ def test_opening_sentence_and_the_tool_definitions_stay_within_the_limit(lang):
 
 
 def test_the_chinese_limit_is_the_one_the_design_set():
-    assert ON_LIMIT["zh"] == 355
+    assert ON_LIMIT["zh"] == 390
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)
@@ -164,7 +165,7 @@ def test_self_settings_tool_definition_stays_within_the_limit(lang):
 @pytest.mark.parametrize("lang", LANGUAGES)
 def test_both_opening_sentences_end_with_the_same_sentence_about_speaking_first(lang):
     plain, agent = SESSION_INIT_PROMPT[lang], SESSION_INIT_PROMPT_AGENT[lang]
-    # The last sentence of the plain one is the last sentence of the other.
+    # Both openings end in the same foreground-prefill wording.
     shared = 0
     while shared < min(len(plain), len(agent)) and plain[-1 - shared] == agent[-1 - shared]:
         shared += 1

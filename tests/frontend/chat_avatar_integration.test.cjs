@@ -1,9 +1,12 @@
+const { initWebSocketInContext } = require('../support/websocket-source.cjs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const root = path.resolve(__dirname, '../..');
+const { chatHostContext, runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const UID_A = 'a'.repeat(32);
 const UID_B = 'b'.repeat(32);
 
@@ -63,7 +66,12 @@ function harness() {
     });
     return {
         window, context, listeners, timers,
-        load(relative) { vm.runInContext(fs.readFileSync(path.join(root, relative), 'utf8'), context, { filename: relative }); }
+        load(relative) {
+            const source = ['static/app/app-prompt-shared.js', 'static/app/app-character.js'].includes(relative) || /^static\/app\/app-chat-(?:avatar(?:-(?:image|state|editor))?|adapter)\.js$/.test(relative)
+                ? flatDomainScript(relative)
+                : fs.readFileSync(path.join(root, relative), 'utf8');
+            vm.runInContext(source, context, { filename: relative });
+        }
     };
 }
 
@@ -479,8 +487,14 @@ test('latest intent matching a successful in-flight target cancels an older pend
 });
 
 function loadSwitchRelay(h) {
-    h.load('static/app/app-interpage/bootstrap-resources-and-model-reload.js');
-    Object.assign(h.window.__appInterpageParts, {
+    const bootstrapMod = runMigratedPartInContext(
+        'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+        h.context,
+        { repoRoot: root }
+    );
+    const rt = bootstrapMod.createInterpageRuntime();
+    bootstrapMod.initBootstrapResourcesAndModelReload(rt);
+    Object.assign(rt, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isYuiGuideLifecycleStartAction: () => false,
@@ -496,9 +510,14 @@ function loadSwitchRelay(h) {
         postMessage() {}
         close() {}
     };
-    h.load('static/app/app-interpage/guide-message-relay.js');
+    const relayMod = runMigratedPartInContext(
+        'static/app/app-interpage/guide-message-relay.js',
+        h.context,
+        { repoRoot: root }
+    );
+    relayMod.initGuideMessageRelay(rt);
 
-    return h.window.__appInterpageParts.handleNekoBroadcastMessage;
+    return rt.handleNekoBroadcastMessage;
 }
 
 test('BroadcastChannel forwards distinct commits even when they share a timestamp', async () => {
@@ -550,7 +569,7 @@ test('page bootstrap retains the authoritative positive switch revision from pag
 test('BroadcastChannel catgirl_switched forwards same-name targets to the central switch handler', async () => {
     const h = harness(); const forwarded = [];
     h.window.handleCatgirlSwitch = (next, previous, options) => forwarded.push([next, previous, options?.switchRevision || 0]);
-    h.window.__appInterpageParts = {
+    const parts = {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -567,9 +586,13 @@ test('BroadcastChannel catgirl_switched forwards same-name targets to the centra
         postMessage() {}
         close() {}
     };
-    h.load('static/app/app-interpage/guide-message-relay.js');
+    const relayMod = runMigratedPartInContext(
+        'static/app/app-interpage/guide-message-relay.js',
+        h.context,
+        { repoRoot: root }
+    );
+    relayMod.initGuideMessageRelay(parts);
 
-    const parts = h.window.__appInterpageParts;
     await parts.handleNekoBroadcastMessage({ data: {
         action: 'catgirl_switched',
         new_catgirl: 'A',
@@ -605,7 +628,7 @@ test('WebSocket catgirl_switched forwards authoritative switch revision', () => 
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     h.window.appState.socket.onmessage({ data: JSON.stringify({
         type: 'catgirl_switched', new_catgirl: 'B', old_catgirl: 'A', switch_revision: 500
@@ -624,7 +647,7 @@ test('WS-only newer B-to-B notification reaches a frontend still on A before del
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-character.js'); h.load('static/app/app-websocket.js');
+    h.load('static/app/app-character.js'); initWebSocketInContext(h.context);
     w.connectWebSocket();
     const original = w.appState.socket;
     const receipt = (socket, previous, revision) => socket.onmessage({ data: JSON.stringify({
@@ -665,7 +688,7 @@ for (const pathname of ['/chat', '/chat/', '/chat_full', '/chat_full/']) {
         };
 
         h.load('static/app/app-character.js');
-        h.load('static/app/app-websocket.js');
+        initWebSocketInContext(h.context);
         h.window.connectWebSocket();
         const socket = h.window.appState.socket;
         const initialSocketCount = socketCount;
@@ -762,13 +785,18 @@ test('restore leaves no custom image behind as an assistant message fallback', (
     let display = custom; let model = '';
     const I = { _sortKeySeq: 0, state: { messages: [] }, renderWindow() {} };
     const window = {
-        __appReactChatWindowParts: I,
         appState: {},
         appChatAvatarState: { isCustomDataUrl: url => url === custom },
         appChatAvatar: { getCurrentAvatarDataUrl: () => display, getModelAvatarDataUrl: () => model }
     };
-    vm.runInContext(fs.readFileSync(path.join(root, 'static/app/app-react-chat-window/geometry-and-messages.js'), 'utf8'),
-        vm.createContext({ window, console, Date, setTimeout() {}, clearTimeout() {} }));
+    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    const sandbox = vm.createContext({ window, console, Date, setTimeout() {}, clearTimeout() {} });
+    chatHostContext(sandbox, I);
+    runMigratedPartInContext(
+        'static/app/app-react-chat-window/geometry-and-messages.js',
+        sandbox,
+        { repoRoot: root },
+    ).initGeometryAndMessages();
     // Created while the custom avatar shows and no model capture exists yet.
     const created = I.normalizeMessage({ id: 'assistant', role: 'assistant', avatarUrl: custom }, 1);
     I.state.messages = [created, I.normalizeMessage({ id: 'user', role: 'user', avatarUrl: custom }, 2)];
@@ -791,6 +819,49 @@ test('restore leaves no custom image behind as an assistant message fallback', (
     assert.equal(I.state.messages[0].avatarUrl, model);
 });
 
+test('every line of the user shows the avatar from My Profile and follows its changes', () => {
+    let current = null; let renders = 0;
+    const I = { _sortKeySeq: 0, state: { messages: [] }, renderWindow() { renders += 1; } };
+    const window = { appState: {}, appUserAvatar: { getUrl: () => current } };
+    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    const sandbox = vm.createContext({ window, console, Date, setTimeout() {}, clearTimeout() {} });
+    chatHostContext(sandbox, I);
+    runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', sandbox, { repoRoot: root })
+        .initGeometryAndMessages();
+    const add = (id, role, avatarUrl) => I.state.messages.push(I.normalizeMessage({ id, role, avatarUrl }, I.state.messages.length));
+
+    // Before the avatar is known a line keeps what it came with.
+    add('mirrored', 'user', '/from-another-window.webp');
+    add('mine', 'user');
+    add('hers', 'assistant', '/her.png');
+    add('guest', 'tool', '/guest.png');
+    const shown = () => I.state.messages.map(message => message.avatarUrl);
+    assert.deepEqual(shown(), ['/from-another-window.webp', undefined, '/her.png', '/guest.png']);
+
+    current = '/static/assets/user-avatars/cartoon-boy.webp';
+    I.refreshUserAvatarUrls();
+    assert.deepEqual(shown(), [current, current, '/her.png', '/guest.png']);
+    assert.equal(renders, 1);
+    I.refreshUserAvatarUrls();
+    assert.equal(renders, 1, 'nothing changed, nothing is drawn again');
+
+    // The local cat chat keeps its lines elsewhere; a render rebuilds them with the new picture.
+    const lines = I.state.messages;
+    I.state.messages = [];
+    I.refreshUserAvatarUrls();
+    assert.equal(renders, 1, 'an empty chat has nothing to draw');
+    I.getCatLocalDisplayMessages = () => [{ id: 'cat-local-1', role: 'user' }];
+    I.refreshUserAvatarUrls();
+    assert.equal(renders, 2);
+    I.getCatLocalDisplayMessages = () => [];
+    I.state.messages = lines;
+
+    // Unset and unknowable: every line goes back to the letter, the mirrored one included.
+    current = '';
+    I.refreshUserAvatarUrls();
+    assert.deepEqual(shown(), [undefined, undefined, '/her.png', '/guest.png']);
+});
+
 test('direct model capture fallback broadcasts only model preview cache', () => {
     const h = harness(); const events = [];
     h.window.__NEKO_MULTI_WINDOW__ = true;
@@ -801,11 +872,17 @@ test('direct model capture fallback broadcasts only model preview cache', () => 
         getCachedPreview: () => null,
         getModelAvatarDataUrl: () => 'data:image/png;base64,MODEL'
     };
-    const parts = h.window.__appReactChatWindowParts = {
+    const parts = {
         showToast() {}, getI18nText: (_, fallback) => fallback, dispatchHostEvent() {}
     };
     h.window.addEventListener('chat-avatar-preview-updated', event => events.push(event.detail));
-    h.load('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
+    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    chatHostContext(h.context, parts);
+    runMigratedPartInContext(
+        'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js',
+        h.context,
+        { repoRoot: root },
+    ).initMessageBundleActionsAndPrompts();
     parts.handleAvatarGeneratorClick();
     assert.equal(events.length, 1);
     assert.equal(events[0].dataUrl, 'data:image/png;base64,MODEL');
@@ -826,7 +903,7 @@ test('raw socket invalidation is independent of assistant stream gating and igno
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const original = h.window.appState.socket;
     const message = { type: 'chat_avatar_changed', character_uid: UID_A, revision: 'rev1' };
@@ -857,7 +934,7 @@ test('session-end suppression still renders authenticated visit assistant messag
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const socket = h.window.appState.socket;
     const send = response => socket.onmessage({ data: JSON.stringify(response) });
@@ -884,9 +961,43 @@ test('session-end suppression still renders authenticated visit assistant messag
     assert.deepEqual(appended.map(item => item.text), [
         '迟到的串门过程台词', '要去串门吗？', '我回来啦。', '这次串门很开心。'
     ]);
-    assert.ok(appended.every(item => item.role === 'gemini' && item.isNewMessage === true));
+    assert.ok(appended.every(item => item.role === 'assistant' && item.isNewMessage === true));
     assert.equal(h.window.appState.suppressAssistantStreamUntilNextSession, true,
         'allowing homecoming messages must not reopen the ended voice session');
+});
+
+
+test('assistant_response and the historical gemini_response share one reply handler', () => {
+    const h = harness(); const appended = [];
+    h.window.t = key => key;
+    h.window.location.protocol = 'http:'; h.window.location.host = 'fixture.test';
+    h.window.appConst = { HEARTBEAT_INTERVAL: 30000 };
+    h.window.appendMessage = (text, role, isNewMessage, options) => {
+        appended.push({ text, role, isNewMessage, turnId: options && options.turn_id });
+        return true;
+    };
+    h.context.Blob = Blob;
+    h.context.WebSocket = class {
+        static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+        constructor(url) { this.url = url; this.readyState = 0; }
+        send() {}
+        close() { this.readyState = 3; }
+    };
+    initWebSocketInContext(h.context);
+    h.window.connectWebSocket();
+    const socket = h.window.appState.socket;
+    const send = response => socket.onmessage({ data: JSON.stringify(response) });
+
+    send({ type: 'gemini_response', text: '旧名第一句', isNewMessage: true, turn_id: 'turn-old', ui_enabled: true });
+    send({ type: 'assistant_response', text: '新名第一句', isNewMessage: true, turn_id: 'turn-new', ui_enabled: true });
+    send({ type: 'assistant_response', text: '新名续写', isNewMessage: false, turn_id: 'turn-new', ui_enabled: true });
+    send({ type: 'assistant_responses', text: '拼错的类型不该被认', isNewMessage: true });
+
+    assert.deepEqual(appended, [
+        { text: '旧名第一句', role: 'assistant', isNewMessage: true, turnId: 'turn-old' },
+        { text: '新名第一句', role: 'assistant', isNewMessage: true, turnId: 'turn-new' },
+        { text: '新名续写', role: 'assistant', isNewMessage: false, turnId: 'turn-new' },
+    ]);
 });
 
 
@@ -908,7 +1019,7 @@ test('socket reopen re-reads persistent avatars after missed notifications', asy
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const original = h.window.appState.socket;
     original.readyState = 1;
@@ -2814,8 +2925,12 @@ for (const rolledBack of [false, true]) {
         if (rolledBack) {
             failTargetB = true;
             await w.handleCatgirlSwitch('B', 'A', { switchRevision: 702 });
-            assert.equal(w.lanlan_config.lanlan_name, 'A');
+            // Post-connection model failure rolls forward to B (matching the opened B socket)
+            // and marks B's model as needing recovery, avoiding the A-name/B-socket split brain.
+            assert.equal(w.lanlan_config.lanlan_name, 'B');
             assert.equal(w.appState.socket.name, 'B', 'the target socket already opened before the load failed');
+            assert.equal(w.appCharacter.needsCurrentCharacterRecovery('B'), true);
+            assert.equal(w.appCharacter.needsModelRecovery('B'), true);
             revision = 703;
         } else {
             active = 'B'; revision = 702;
@@ -2824,9 +2939,10 @@ for (const rolledBack of [false, true]) {
         assert.equal(w.appState.socket.name, active, 'the HTTP snapshot alone must repair the connection');
         await w.handleCatgirlSwitch(active, rolledBack ? 'B' : 'A', { switchRevision: revision });
         assert.equal(reads, 2);
-        assert.deepEqual(calls.map(c => c[0]), rolledBack ? ['begin', 'rollback', 'begin', 'commit'] : ['begin', 'commit']);
+        assert.deepEqual(calls.map(c => c[0]), rolledBack ? ['begin', 'commit', 'begin', 'commit'] : ['begin', 'commit']);
         assert.equal(w.appState.socket.name, active);
         assert.equal(w.lanlan_config.lanlan_name, active);
+        assert.equal(w.appCharacter.needsModelRecovery('B'), false);
         assert.equal(mounts, 1);
         assert.equal(w.retryInits, 0, 'central already owns the mounted model; do not boot it again');
     });
@@ -3210,7 +3326,7 @@ test('retired websocket still forwards stamped character-switch control frames',
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const retired = h.window.appState.socket;
     h.window.connectWebSocket();

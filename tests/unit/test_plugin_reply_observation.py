@@ -57,7 +57,7 @@ def _client_manager():
     )
 
     async def text_delta(text, is_first_chunk):
-        await TurnMixin.send_lanlan_response(manager, text, is_first_chunk)
+        await TurnMixin.send_character_response(manager, text, is_first_chunk)
 
     client = OmniRealtimeClient(
         "wss://example.invalid/realtime", "synthetic", api_type="gemini",
@@ -96,12 +96,25 @@ async def test_normal_reply_facts_and_record_share_frozen_identity(monkeypatch):
     monkeypatch.setattr(turn_module, "publish_conversation_turn_observed_best_effort", observed)
     client = _client([[_text("hello"), _text(" world"), _text("", "stop")]])
     manager = _observe(_make_callback_media_manager(client))
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager._fire_task = lambda coro: coro.close()
     _wire(manager, client)
+    replies = []
+    begin_reply = manager._begin_reply_turn
+
+    def remember_reply(**kwargs):
+        reply = begin_reply(**kwargs)
+        replies.append(reply)
+        return reply
+
+    manager._begin_reply_turn = remember_reply
     await core.LLMSessionManager._process_stream_data_internal(
-        manager, {"input_type": "text", "data": "question", "request_id": "r", "_conversation_input_id": "input"},
+        manager,
+        {"input_type": "text", "data": "question", "memory_text": "original question",
+         "request_id": "r", "_conversation_input_id": "input"},
     )
+    reply, = replies
+    assert reply.user_input_text == "original question"
     assert [fact for fact, _ in facts] == ["reply.started", "reply.closed"]
     started, closed = [payload for _, payload in facts]
     assert started["text"] and "hello world".startswith(started["text"])
@@ -121,14 +134,14 @@ async def test_reply_start_after_guard_and_interruption_identity(monkeypatch):
     monkeypatch.setattr(turn_module, "schedule_conversation_fact_observed_best_effort",
                         lambda name, *, fact, payload: facts.append((fact, payload)))
     manager = _core_manager()
-    del manager.send_lanlan_response
+    del manager.send_character_response
     reply = manager._begin_reply_turn(speech_id=manager.current_speech_id)
     reply.session = manager.session
-    await manager.send_lanlan_response(" ", reply_owner=reply)
+    await manager.send_character_response(" ", reply_owner=reply)
     assert facts == []
-    await manager.send_lanlan_response("no", reply_owner=reply, publish_if=lambda: False)
+    await manager.send_character_response("no", reply_owner=reply, publish_if=lambda: False)
     assert facts == []
-    await manager.send_lanlan_response("visible", reply_owner=reply)
+    await manager.send_character_response("visible", reply_owner=reply)
     manager._close_reply_observation(reply, "interrupted")
     manager._close_reply_observation(reply, "completed")
     assert [event for event, _ in facts] == ["reply.started", "reply.closed"]
@@ -251,7 +264,7 @@ async def test_truncation_recovery_cut_before_publishing_stays_discarded(monkeyp
         # The recovery body never reaches the user.
         return None
 
-    manager.send_lanlan_response = refused
+    manager.send_character_response = refused
     await manager.handle_response_discarded(
         "length", 2, 2, False, _TRUNCATED_RECOVERY, request_id="r", reply_turn=reply,
     )
@@ -281,7 +294,7 @@ async def test_proactive_client_uses_one_observed_identity_for_record(monkeypatc
         return task
     client._fire_bus_task = spawn
     manager = _core_manager()
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager.session = client
     _wire(manager, client)
     client.on_proactive_done = None
@@ -309,7 +322,7 @@ async def test_external_asr_reply_uses_single_observation_identity(monkeypatch):
     monkeypatch.setattr(turn_module, "publish_conversation_turn_observed_best_effort", observed)
     client = _client([[_text("voice answer"), _text("", "stop")]])
     manager = _core_manager()
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager._fire_task = lambda coro: coro.close()
     manager.session = client
     _wire(manager, client)
@@ -339,7 +352,7 @@ async def test_realtime_response_scopes_observation_and_keeps_unknown_origin(mon
     client = _native_client()
     client.lanlan_name = "Lan"
     manager = _core_manager()
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager.session = client
     manager._fire_task = lambda coro: coro.close()
     client._begin_response_lifecycle("response-1")
@@ -501,7 +514,7 @@ async def test_provider_failure_without_text_is_not_reported_completed(monkeypat
                         lambda name, *, fact, payload: facts.append((fact, payload)))
     client = _client([RuntimeError("provider failed")])
     manager = _observe(_make_callback_media_manager(client))
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager._fire_task = lambda coro: coro.close()
     _wire(manager, client)
     await core.LLMSessionManager._process_stream_data_internal(
@@ -544,7 +557,7 @@ async def test_closing_stalled_offline_reply_does_not_claim_completion(monkeypat
         await release.wait()
     client = _client([[_text("shown before close"), wait]])
     manager = _observe(_make_callback_media_manager(client))
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager._fire_task = lambda coro: coro.close()
     _wire(manager, client)
     task = asyncio.create_task(core.LLMSessionManager._process_stream_data_internal(
@@ -579,7 +592,7 @@ async def test_direct_proactive_commit_observation_shares_record_identity(monkey
         return noop()
     monkeypatch.setattr(turn_module, "publish_conversation_turn_observed_best_effort", observed)
     manager = _core_manager()
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager._proactive_write_lock = asyncio.Lock()
     manager.state = SessionStateMachine(lanlan_name="Lan")
     manager.session = None
@@ -597,11 +610,11 @@ async def test_reply_turn_aliases_only_actual_published_speech_ids(monkeypatch):
     monkeypatch.setattr(turn_module, "schedule_conversation_fact_observed_best_effort",
                         lambda name, *, fact, payload: facts.append((fact, payload)))
     manager = _core_manager()
-    del manager.send_lanlan_response
+    del manager.send_character_response
     reply = manager._begin_reply_turn(speech_id="first")
-    await manager.send_lanlan_response("one", turn_id="first", reply_owner=reply)
+    await manager.send_character_response("one", turn_id="first", reply_owner=reply)
     reply.speech_id = "rotated-but-unpublished"
-    await manager.send_lanlan_response("two", turn_id="second", reply_owner=reply)
+    await manager.send_character_response("two", turn_id="second", reply_owner=reply)
     manager._close_reply_observation(reply, "completed")
     assert facts[0][1]["turn_id"] == "first"
     assert facts[1][1]["turn_id"] == "second"
@@ -673,18 +686,18 @@ async def test_direct_proactive_send_failure_closes_observation_and_preserves_ex
     monkeypatch.setattr(turn_module, "schedule_conversation_fact_observed_best_effort",
                         lambda name, *, fact, payload: facts.append((fact, payload)))
     manager = _core_manager()
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager._proactive_write_lock = asyncio.Lock()
     manager.state = SessionStateMachine(lanlan_name="Lan")
     manager.session = None
-    original_send = manager.send_lanlan_response
+    original_send = manager.send_character_response
     error = asyncio.CancelledError() if cancelled else RuntimeError("send failed")
 
     async def failed_send(*args, **kwargs):
         await original_send(*args, **kwargs)
         raise error
 
-    manager.send_lanlan_response = failed_send
+    manager.send_character_response = failed_send
     before = conversation_reply_observation.get()
     with pytest.raises(type(error)) as caught:
         await manager.finish_proactive_delivery("visible", expected_speech_id=manager.current_speech_id)

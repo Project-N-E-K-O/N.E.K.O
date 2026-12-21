@@ -27,7 +27,7 @@ def _current(engine):
 
 @pytest.mark.parametrize("case", ["valid", "no_contract_review", "ending", "metric_route", "two_targets",
     "performance_only", "player_only", "multiple_requirements", "not_shared", "not_linked", "deferral",
-    "left_scene", "old_invitation", "story_fact", "missing_entry_original", "other_current_fact", "global_fact"])
+    "pending_handoff", "old_invitation", "story_fact", "missing_entry_original", "other_current_fact", "global_fact"])
 def test_only_unambiguous_shared_source_is_eligible(monkeypatch, case):
     monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", False)
     engine = agreement_engine("双方已同意把设备留在原处。",
@@ -46,6 +46,9 @@ def test_only_unambiguous_shared_source_is_eligible(monkeypatch, case):
     elif case == "multiple_requirements":
         node["completion_contract"]["all"].append({"key": KEY, "equals": False})
     elif case == "story_fact": engine.fact_contract[KEY]["visibility"] = "story"
+    elif case == "pending_handoff":
+        engine.fact_contract[KEY]["evidence_source"] = "performance"
+        engine.fact_contract[KEY]["player_handoff_item"] = ["剑匣"]
     elif case in {"other_current_fact", "global_fact"}:
         other = "scene:start:player_chose" if case == "other_current_fact" else "player_chose"
         engine.fact_contract[other] = {"value_type": "bool", "visibility": "public", "evidence_source": "player_input"}
@@ -54,7 +57,7 @@ def test_only_unambiguous_shared_source_is_eligible(monkeypatch, case):
         node["story_beat"]["fixed_narrations"] = [{"id": "pending", "text": "尚未播出的必要原文。",
             "trigger": {"type": "entry"}, "after": [], "required_before_exit": True}]
     elif case == "old_invitation": current.session = replace(current.session, transition_offered=True)
-    message = {"deferral": "先别处理，我们再商量。", "left_scene": "（我离开了当前房间）"}.get(case, "我建议留在这里，你同意吗？")
+    message = {"deferral": "先别处理，我们再商量。"}.get(case, "我建议留在这里，你同意吗？")
     modules = {"evaluator": True, "review_contract": case != "no_contract_review"}
     assert wf._can_combine_ordinary_turn(SimpleNamespace(engine=engine), current,
         TurnRequestV2("proposal", 0, message), modules) is (case == "valid")

@@ -147,26 +147,31 @@ async def test_callbacks_serial_and_independent_with_bounded_queue(monkeypatch):
     host, adapter = Host(), Adapter()
     watch = SdkConversationsV2Bus(adapter, host_ctx=host).watch()
     release, entered = asyncio.Event(), asyncio.Event()
+    last_delivered = asyncio.Event()
     seen, fast = [], []
 
     async def slow(m):
         seen.append(m.id)
         entered.set()
         await release.wait()
+        if m.id == "7":
+            last_delivered.set()
 
     watch.subscribe(on="record")(slow)
     watch.subscribe(on="record")(lambda m: fast.append(m.id))
     await watch.start()
-    adapter.send("record", message("0"))
-    await entered.wait()
-    for i in range(1, 8):
-        adapter.send("record", message(str(i)))
-        await asyncio.sleep(0)
-    assert fast and seen == ["0"] and watch.dropped > 0
-    release.set()
-    await asyncio.sleep(0.02)
-    assert seen[-1] == "7" and len(seen) <= 4
-    await watch.stop()
+    try:
+        adapter.send("record", message("0"))
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        for i in range(1, 8):
+            adapter.send("record", message(str(i)))
+            await asyncio.sleep(0)
+        assert fast and seen == ["0"] and watch.dropped > 0
+        release.set()
+        await asyncio.wait_for(last_delivered.wait(), timeout=5)
+        assert seen[-1] == "7" and len(seen) <= 4
+    finally:
+        await watch.stop()
 
 
 @pytest.mark.asyncio

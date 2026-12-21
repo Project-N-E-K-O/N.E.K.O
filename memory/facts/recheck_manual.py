@@ -22,19 +22,33 @@ import os
 import threading
 from datetime import datetime
 from config import MEMORY_SCHEMA_VERSION_CURRENT
-from memory.scopes import MemorySubject, entry_matches_subject, subject_from_entry
+from memory.scopes import MemorySubject, entry_matches_subject, is_legacy_private_entry, subject_from_entry
 from utils.cloudsave_runtime import MaintenanceModeError
 from utils.file_utils import robust_json_loads
 from utils.token_tracker import set_call_type
 
 from memory import facts as _facts_facade
 from ._shared import (
+    awaiting_arbitration,
     _RECHECK_MEM_BOOTSTRAP,
     _fact_scoped_identity,
     _readable_fact_id,
     safe_importance,
     safe_int_field,
 )
+
+# Set on a fact a reflection synthesis batch passed over once; see
+# ``RecheckManualMixin.mark_synthesis_leftover``.
+SYNTHESIS_CARRIED_KEY = 'synthesis_carried'
+
+
+def _marker_target_ids(fact_ids):
+    """Apply the same ID rules to requested markers and stored facts."""
+    return {
+        fid for raw_id in fact_ids
+        if (fid := _readable_fact_id({'id': raw_id})) is not None
+    }
+
 
 class RecheckManualMixin:
     def get_unabsorbed_facts(
@@ -55,7 +69,7 @@ class RecheckManualMixin:
         ]
 
     async def _rollback_uncommitted_facts(
-        self, lanlan_name: str, new_facts: list, existing_hashes: set,
+        self, character_name: str, new_facts: list, existing_hashes: set,
         upgraded_snapshots: list | None = None,
         provenance_snapshots: list | None = None,
         source_snapshots: list | None = None,
@@ -122,7 +136,7 @@ class RecheckManualMixin:
             nf.get('hash') for nf in new_facts
             if isinstance(nf, dict) and nf.get('hash')
         }
-        cache = self._facts.get(lanlan_name)
+        cache = self._facts.get(character_name)
         if cache is not None:
             # Prefer exact object-identity removal so an ID collision can never
             # drop an already-committed row; fall back to ID matching only when
@@ -143,11 +157,11 @@ class RecheckManualMixin:
                     continue
                 try:
                     await self._time_indexed.adelete_fact_from_index(
-                        lanlan_name, fact_id,
+                        character_name, fact_id,
                     )
                 except Exception:
                     _facts_facade.logger.warning(
-                        f"[FactStore] {lanlan_name}: 回滚 FTS 索引失败 "
+                        f"[FactStore] {character_name}: 回滚 FTS 索引失败 "
                         f"({fact_id})"
                     )
 
@@ -167,7 +181,7 @@ class RecheckManualMixin:
             if isinstance(f, dict)
             and f.get('id')
             and not f.get('absorbed')
-            and not f.get('_near_dup_pending')
+            and not awaiting_arbitration(f)
             # safe_importance: nonnumeric values in manually edited rows (e.g. "high") would
             # raise TypeError in native comparisons, killing this character's scoped synthesis every tick.
             and safe_importance(f, 0) >= min_importance
@@ -178,24 +192,128 @@ class RecheckManualMixin:
         facts = self.load_facts(name)
         return [f for f in facts if isinstance(f, dict) and f.get('entity') == entity]
 
-    def mark_absorbed(self, name: str, fact_ids: list[str]) -> None:
-        """Mark facts as absorbed by a reflection."""
+    def _mark_fact_flag(
+        self, name: str, fact_ids: list[str], flag: str, *, legacy_private: bool | None = None,
+    ) -> None:
         facts = self.load_facts(name)
-        id_set = set(fact_ids)
+        id_set = _marker_target_ids(fact_ids)
         changed = False
         for f in facts:
             if not isinstance(f, dict):
                 continue
-            if f.get('id') in id_set and not f.get('absorbed'):
-                f['absorbed'] = True
+            if legacy_private is not None and is_legacy_private_entry(f) != legacy_private:
+                continue
+            if _readable_fact_id(f) in id_set and not f.get(flag):
+                f[flag] = True
                 changed = True
         if changed:
             self.save_facts(name)
 
+    def mark_absorbed(self, name: str, fact_ids: list[str]) -> None:
+        """Mark facts as absorbed by a reflection."""
+        self._mark_fact_flag(name, fact_ids, 'absorbed')
+
     async def amark_absorbed(self, name: str, fact_ids: list[str]) -> None:
         await _facts_facade.asyncio.to_thread(self.mark_absorbed, name, fact_ids)
 
-    def mark_signal_processed(self, name: str, fact_ids: list[str]) -> None:
+    def mark_synthesis_leftover(
+        self, name: str, fact_ids: list[str], batch_id: str,
+    ) -> None:
+        """Keep facts a synthesis batch passed over for one more batch.
+
+        A fact no new or restated line rested on stays unabsorbed once, with
+        ``SYNTHESIS_CARRIED_KEY`` set to ``batch_id``, so the next batch sees it
+        again; passed over by a different batch, it is absorbed like the rest.
+        The same batch marking it again (a concurrent run of that batch) is a
+        no-op. Carried facts do not count toward the batch threshold
+        (``memory.reflection.synthesis``), so the carry adds no synthesis call.
+        """
+        facts = self.load_facts(name)
+        id_set = _marker_target_ids(fact_ids)
+        changed = False
+        for f in facts:
+            if not isinstance(f, dict):
+                continue
+            if _readable_fact_id(f) not in id_set or f.get('absorbed'):
+                continue
+            carried = f.get(SYNTHESIS_CARRIED_KEY)
+            if carried == batch_id:
+                continue
+            if carried:
+                f['absorbed'] = True
+            else:
+                f[SYNTHESIS_CARRIED_KEY] = batch_id
+            changed = True
+        if changed:
+            self.save_facts(name)
+
+    async def amark_synthesis_leftover(
+        self, name: str, fact_ids: list[str], batch_id: str,
+    ) -> None:
+        await _facts_facade.asyncio.to_thread(
+            self.mark_synthesis_leftover, name, fact_ids, batch_id,
+        )
+
+    async def acheck_synthesis_sources_locked(self, name: str, sources: list, subject: MemorySubject | None,
+                                              *, mark=False, require_unabsorbed=False, scoring_inputs=None,
+                                              used=None, batch_id=None) -> bool:
+        """Called with the persistence lock held, in the same lock order as incoming sync."""
+        from memory._reflection.schema import mobile_batch_sources, synthesis_scoring_inputs
+
+        def matches(rows):
+            return ((scoring_inputs is None or synthesis_scoring_inputs(rows) == scoring_inputs)
+                    and mobile_batch_sources((r.get('entity') or '', r['id'], r['text']) for r in rows) == sources)
+
+        return await self._acheck_synthesis_facts_locked(name, [s[1] for s in sources], subject, matches,
+                                                         mark=mark, require_unabsorbed=require_unabsorbed,
+                                                         used=used, batch_id=batch_id, entities={s[1]: s[0] for s in sources})
+
+    async def amark_partial_synthesis_locked(self, name, ids, marker, subject):
+        from memory.long_term_sync import matches_mobile_partial_synthesis
+        def matches(rows):
+            if not any(not row.get('absorbed') for row in rows):
+                return False
+            chats = {chat for row in rows if len(row.get('source_message_ids') or ()) > 200
+                     for chat in row['source_message_ids']}
+            evidence = self._time_indexed.get_original_source_evidence(name, chats) if chats and self._time_indexed else None
+            return matches_mobile_partial_synthesis(rows, marker, evidence)
+
+        return await self._acheck_synthesis_facts_locked(name, ids, subject, matches, mark=True)
+
+    async def _acheck_synthesis_facts_locked(self, name, source_ids, subject, matches, *, mark, require_unabsorbed=False,
+                                             used=None, batch_id=None, entities=None):
+        ids = set(source_ids)
+
+        def check() -> bool:
+            with self._get_lock(name):
+                rows = [row for row in self._load_facts_locked(name)
+                        if isinstance(row, dict) and _readable_fact_id(row) in ids
+                        and (entities is None or entities[row['id']] == (row.get('entity') or ''))
+                        and entry_matches_subject(row, subject)]
+                if (not ids or len(ids) != len(source_ids) or len(rows) != len(ids)
+                        or any(not isinstance(row.get('text'), str) or (require_unabsorbed and row.get('absorbed'))
+                               or awaiting_arbitration(row) or safe_importance(row, 0) < 5 for row in rows)
+                        or not matches(rows)):
+                    return False
+                if mark:
+                    changed = False
+                    for row in rows:
+                        if row.get('absorbed'):
+                            continue
+                        if used is None or row['id'] in used:
+                            row['absorbed'] = True
+                        elif row.get(SYNTHESIS_CARRIED_KEY):
+                            continue
+                        else:
+                            row[SYNTHESIS_CARRIED_KEY] = batch_id
+                        changed = True
+                    if changed:
+                        self.save_facts(name, _fact_lock_held=True)
+                return True
+
+        return await self._run_shielded_async(lambda: _facts_facade.asyncio.to_thread(check))
+
+    def mark_signal_processed(self, name: str, fact_ids: list[str], *, legacy_private: bool = True) -> None:
         """Mark facts as having gone through Stage-2 signal detection.
 
         Mirrors `mark_absorbed`'s shape so the drain loop in
@@ -204,23 +322,18 @@ class RecheckManualMixin:
         treated as already processed (default=True) at read time, so
         re-flipping them here is a no-op.
         """
-        facts = self.load_facts(name)
-        id_set = set(fact_ids)
-        changed = False
-        for f in facts:
-            if not isinstance(f, dict):
-                continue
-            if f.get('id') in id_set and not f.get('signal_processed', False):
-                f['signal_processed'] = True
-                changed = True
-        if changed:
-            self.save_facts(name)
+        # Old group rows may reuse a private fact's ID. Dequeuing a stray
+        # must never mark the private fact before its votes are committed.
+        self._mark_fact_flag(name, fact_ids, 'signal_processed', legacy_private=legacy_private)
 
-    async def amark_signal_processed(self, name: str, fact_ids: list[str]) -> None:
-        await _facts_facade.asyncio.to_thread(self.mark_signal_processed, name, fact_ids)
+    async def amark_signal_processed(
+        self, name: str, fact_ids: list[str], *, commit=None, legacy_private: bool = True,
+    ) -> None:
+        submit = commit if commit is not None else _facts_facade.asyncio.to_thread
+        await submit(self.mark_signal_processed, name, fact_ids, legacy_private=legacy_private)
 
     async def _amark_weak_clues_signal_processed(
-        self, name: str, fact_ids: list[str],
+        self, name: str, fact_ids: list[str], *, commit=None,
     ) -> None:
         """Mark weak clues (< 5) processed under the persist lock, re-checking importance.
 
@@ -250,6 +363,7 @@ class RecheckManualMixin:
                         if (
                             fid is not None
                             and fid in id_set
+                            and is_legacy_private_entry(f)
                             and not f.get('signal_processed', False)
                             and not f.get('_near_dup_pending')
                             and safe_importance(f, 5) < 5
@@ -259,7 +373,8 @@ class RecheckManualMixin:
                     if changed:
                         self.save_facts(name, _fact_lock_held=True)
 
-            await _facts_facade.asyncio.to_thread(_mark_locked)
+            submit = commit if commit is not None else _facts_facade.asyncio.to_thread
+            await submit(_mark_locked)
 
     def _recheck_mem(self) -> tuple[dict, threading.Lock]:
         """Return the recheck failure mirror and its guard, creating them once.
@@ -514,6 +629,7 @@ class RecheckManualMixin:
                 timeout=60, max_retries=0,
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; the answer is one small event_when JSON
                 provider_type=api_config.get('provider_type'),
+                api_protocol=api_config.get('api_protocol'),
             )
             try:
                 resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # recheck prompt assembled from token-capped memory components.
@@ -592,18 +708,27 @@ class RecheckManualMixin:
             )
         return ok
 
-    def _load_facts_locked(self, name: str) -> list[dict]:
+    def _load_facts_locked(self, name: str, *, read_only: bool = False) -> list[dict]:
         """Load facts for ``name`` assuming caller ALREADY holds ``self._get_lock(name)``."""
         from memory.long_term_sync import require_consistent_views, consistent_view_read
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         if name in self._facts:
             return self._facts[name]
-        path = self._facts_path(name)
+        if read_only:
+            from memory import character_dir_is_within_memory_root
+            root = self._config_manager.memory_dir
+            if not character_dir_is_within_memory_root(root, name):
+                raise ValueError("Invalid character directory")
+            path = os.path.join(root, name, 'facts.json')
+        else:
+            path = self._facts_path(name)
         try:
             with consistent_view_read(path):
                 with open(path, encoding='utf-8') as f:
                     data = json.load(f)
         except FileNotFoundError:
+            if read_only:
+                return []
             self._facts[name] = []
             return self._facts[name]
         except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as e:
@@ -616,7 +741,10 @@ class RecheckManualMixin:
             raise RuntimeError(
                 f"Facts file {path} must contain a JSON list, got {type(data).__name__}"
             )
-        data = self._without_cold_copies(name, data)
+        data = self._without_cold_copies(name, data, read_directory=os.path.dirname(path) if read_only else None)
+        if read_only:
+            self._migrate_v1_entity_values(data)
+            return data
         if self._migrate_v1_entity_values(data):
             try:
                 _facts_facade.assert_cloudsave_writable(

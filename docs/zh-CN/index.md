@@ -2,30 +2,44 @@
 layout: home
 title: Project N.E.K.O. 开发者文档
 titleTemplate: false
-description: Project N.E.K.O. 开源 AI 伙伴的开发者文档，涵盖安装部署、模型配置、长期记忆、具身 Avatar、智能体、API 与插件开发。
+description: "N.E.K.O. 是面向实时语音与视觉模型的开源 AI 伙伴框架。了解 Talker、Thinker、Persona 和 Worker 如何让同一个角色交谈、思考、记忆和行动。"
 
 hero:
   name: Project N.E.K.O.
-  text: 开发者文档
-  tagline: 主动式多模态 AI 伙伴，提供可选的屏幕上下文交互、持久记忆、智能体任务与具身 Avatar。
+  text: "构建数字生命，<br>从实时全模态交互开始"
+  tagline: "她住在你的桌面上。暂时。"
   image:
     src: /logo.jpg
     alt: N.E.K.O. Logo
-  actions:
-    - theme: brand
+  links:
+    - icon: start
       text: 快速开始
       link: /zh-CN/guide/
-    - theme: brand
-      text: Steam 上获取
+    - icon: steam
+      text: 获取
+      label: 在 Steam 获取 N.E.K.O.
+      external: true
       link: 'https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_home&utm_content=hero_zh_cn'
-    - theme: alt
-      text: API 参考
+    - icon: api
+      text: API
+      label: API 参考
       link: /zh-CN/api/
-    - theme: alt
-      text: 在 GitHub 上查看
+    - icon: github
+      text: 源码
+      label: 在 GitHub 查看源码
+      external: true
       link: https://github.com/Project-N-E-K-O/N.E.K.O
 
+cognition:
+  link: "/zh-CN/architecture/#cognition"
+  more: "认知架构"
+
 features:
+  - icon: '<span class="vpi-heart" aria-hidden="true"></span>'
+    title: 为什么要把 N.E.K.O. 做成一个复杂系统？
+    details: 一句话能让脚步停下来，脚下却用不着听完你们整场谈话。从一段楼梯说起，聊聊我们想创造的数字生命。
+    link: /zh-CN/guide/design-philosophy
+    linkText: 读读我们的设计理念
   - icon: 🎮
     title: Steam 创意工坊与社区
     details: 已上架 Steam，创意工坊支持分享角色卡、受支持的 Avatar 资源、预览图与可选参考语音。

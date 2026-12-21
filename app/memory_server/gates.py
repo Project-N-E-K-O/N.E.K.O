@@ -132,7 +132,7 @@ def _maint_state_path() -> str:
     return os.path.join(str(_config_manager.memory_dir), 'idle_maintenance_state.json')
 
 
-def _maint_view(lanlan_name: str) -> Mapping[str, Any]:
+def _maint_view(character_name: str) -> Mapping[str, Any]:
     """Read-only SNAPSHOT of one character's maintenance state.
 
     The proxy wraps a copy, not the live sub-dict, so the result is safe to
@@ -149,10 +149,15 @@ def _maint_view(lanlan_name: str) -> Mapping[str, Any]:
     the event loop on another writer's fsync would cost far more than reading a
     value that is a few milliseconds stale.
     """
-    entry = _maint_state.get(lanlan_name)
+    entry = _maint_state.get(character_name)
     if entry is None:
         return _EMPTY_MAINT_VIEW
     return MappingProxyType(dict(entry))
+
+
+def _maint_names() -> tuple[str, ...]:
+    """Return a lock-free snapshot of character names currently tracked in maintenance state."""
+    return tuple(list(_maint_state.keys()))
 
 
 def _persist_maint_state_locked() -> None:
@@ -168,13 +173,13 @@ def _rebind_maint_state_locked(data: dict[str, dict]) -> None:
         _maint_state = data
 
 
-def _mutate_maint_state_locked(lanlan_name: str, mutator: MaintStateMutator) -> Any:
+def _mutate_maint_state_locked(character_name: str, mutator: MaintStateMutator) -> Any:
     """Read → mutate → persist as one critical section. Run me inside a worker thread."""
     with _maint_state_lock:
         # Fetch subdicts under lock: _aload_maint_state globally rebinds _maint_state,
         # orphaning references fetched outside; mutating them neither persists
         # nor appears in subsequent reads.
-        state = _maint_state.setdefault(lanlan_name, {})
+        state = _maint_state.setdefault(character_name, {})
         dirty, value = mutator(state)
         if not dirty:
             return value
@@ -189,7 +194,7 @@ def _mutate_maint_state_locked(lanlan_name: str, mutator: MaintStateMutator) -> 
         return value
 
 
-async def _amutate_maint_state(lanlan_name: str, mutator: MaintStateMutator) -> Any:
+async def _amutate_maint_state(character_name: str, mutator: MaintStateMutator) -> Any:
     """The single write entry point for ``idle_maintenance_state.json``.
 
     Hands the whole read-mutate-persist sequence to one worker thread so that
@@ -197,7 +202,7 @@ async def _amutate_maint_state(lanlan_name: str, mutator: MaintStateMutator) -> 
     ``_maint_state_lock`` for why the lock is a ``threading.Lock`` and why the
     mutator must be synchronous).
     """
-    return await asyncio.to_thread(_mutate_maint_state_locked, lanlan_name, mutator)
+    return await asyncio.to_thread(_mutate_maint_state_locked, character_name, mutator)
 
 
 async def _aload_maint_state() -> None:
@@ -223,9 +228,9 @@ async def _aload_maint_state() -> None:
     await asyncio.to_thread(_rebind_maint_state_locked, {})
 
 
-def _is_review_clean(lanlan_name: str) -> bool:
+def _is_review_clean(character_name: str) -> bool:
     """Check whether the character is in the review_clean state (reviewed and no new conversation)."""
-    return _maint_view(lanlan_name).get('review_clean', False)
+    return _maint_view(character_name).get('review_clean', False)
 
 
 def _mutate_clear_review_clean(state: dict) -> tuple[bool, None]:
@@ -236,15 +241,15 @@ def _mutate_clear_review_clean(state: dict) -> tuple[bool, None]:
     return True, None
 
 
-async def _aclear_review_clean(lanlan_name: str) -> None:
+async def _aclear_review_clean(character_name: str) -> None:
     """Clear the review_clean flag when a new human message arrives."""
     # Unlocked fast filter: /cache and /process call each turn while flags usually remain False.
     # Without this, every user message needlessly switches threads. Stale fast reads are
     # harmless because _mutate_clear_review_clean rechecks under lock;
     # false negatives merely skip this write, corrected by the next message, without corrupting state.
-    if not _is_review_clean(lanlan_name):
+    if not _is_review_clean(character_name):
         return
-    await _amutate_maint_state(lanlan_name, _mutate_clear_review_clean)
+    await _amutate_maint_state(character_name, _mutate_clear_review_clean)
 
 
 async def _ais_review_enabled() -> bool:

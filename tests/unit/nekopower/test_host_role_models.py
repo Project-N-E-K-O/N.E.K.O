@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -109,9 +110,21 @@ def _own(**more: Any) -> ModelSlot:
 
 
 def _write_slots(manager: Manager, slots: dict[str, ModelSlot]) -> None:
+    """Write the slot file from a thread of its own, and return once it is written.
+
+    The tests call this on the event loop while the host may be reading the
+    file in a worker thread: a commission that has just ended has its
+    session's model looked up for the idle timer. On Windows the replace
+    then finds the file busy, and the shared write waits that out only off
+    an event loop (``utils/file_utils.py``); from the loop it fails at once.
+    The loop is held here as it was by the write itself, so nothing of the
+    host moves on between a rewrite and the next line of a test.
+    """
     manager.config_dir.mkdir(parents=True, exist_ok=True)
     document = PluginModelsConfig(slots=slots).model_dump(mode="json")
-    atomic_write_json(manager.get_runtime_config_path(CONFIG_FILENAME), document)
+    path = manager.get_runtime_config_path(CONFIG_FILENAME)
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        writer.submit(atomic_write_json, path, document).result()
 
 
 def _default_slots() -> dict[str, ModelSlot]:

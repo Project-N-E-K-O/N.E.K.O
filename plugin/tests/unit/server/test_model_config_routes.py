@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 from plugin.config.schema import PluginModelRequirementSchema
 from plugin.server.application.model_config_service import ModelConfigService

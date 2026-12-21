@@ -24,6 +24,7 @@ from plugin.server.routes.knowledge_market import router as knowledge_market_rou
 from plugin.server.routes.model_config import router as model_config_router
 from plugin.server.routes.model_gateway import router as model_gateway_router
 from plugin.server.routes.model_usage import router as model_usage_router
+from plugin.server.routes.runtime_scheduler import router as runtime_scheduler_router
 
 __all__ = [
     'health_router',
@@ -35,6 +36,7 @@ __all__ = [
     'model_config_router',
     'model_gateway_router',
     'model_usage_router',
+    'runtime_scheduler_router',
     'documents_router',
     'logs_router',
     'media_router',

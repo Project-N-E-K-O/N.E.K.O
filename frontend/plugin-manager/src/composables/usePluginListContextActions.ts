@@ -7,6 +7,7 @@ import { buildPluginCli } from '@/api/pluginCli'
 import { usePluginStore } from '@/stores/plugin'
 import type { PluginListAction, PluginMeta } from '@/types/api'
 import { resolveLocalizedText } from '@/utils/i18nLabel'
+import { diagnoseLocation } from '@/components/plugin/detail/pluginRoutes'
 import { isSafeAppRoute, isSafeSameTabUrl, openExternalUrl } from '@/utils/openExternal'
 
 type PluginListContextPlugin = PluginMeta & {
@@ -221,13 +222,14 @@ export function usePluginListContextActions() {
     const safeId = encodeURIComponent(plugin.id)
     switch (action.id) {
       case 'open_detail':
-        await router.push(`/plugins/${safeId}`)
+        // Not the panel, which a running plugin's page opens on.
+        await router.push({ path: `/plugins/${safeId}`, query: { tab: 'detail' } })
         return
       case 'open_config':
         await router.push({ path: `/plugins/${safeId}`, query: { tab: 'config' } })
         return
       case 'open_logs':
-        await router.push({ path: `/plugins/${safeId}`, query: { tab: 'logs' } })
+        await router.push(diagnoseLocation(plugin.id, 'logs'))
         return
       case 'open_panel':
         await router.push({ path: `/plugins/${safeId}`, query: { tab: 'panel' } })

@@ -62,13 +62,71 @@ _SDK_CONTEXT_METHOD_NAMES = (
 )
 
 
-class _HostContextProtocol(Protocol):
+class _HostModelGatewayContextProtocol(Protocol):
+    """Host-injected credentials and lifecycle flag consumed by ``PluginModels``."""
+
+    _model_gateway_base_url: str
+    _model_gateway_token: str
+    _model_gateway_closed: bool
+
+
+class _HostServiceContextProtocol(Protocol):
+    """Host-injected managed service fields consumed by ``PluginServiceFacade``."""
+
+    _service_enabled: bool
+    _service_websocket: bool
+    _service_token: str
+    _service_host_base_url: str
+    _service_public_path: str
+    _service_permission_checks_disabled: bool
+    _service_startup_ok: bool
+
+
+class _HostImageUploadContextProtocol(Protocol):
+    """Host-private temporary image upload hooks consumed by ``PluginImages``."""
+
+    def _ensure_image_upload_available(self) -> None: ...
+
+    async def _upload_image(
+        self,
+        data: bytes,
+        *,
+        mime: str,
+        deadline: float | None = None,
+        timeout: float,
+    ) -> dict[str, object]: ...
+
+
+class _HostReplyTailContextProtocol(Protocol):
+    """Optional host-injected base URLs consumed by ``ReplyTailClient`` before config fallback."""
+
+    _main_server_base_url: str | None
+    _plugin_server_base_url: str | None
+
+
+class _HostContextProtocol(
+    _HostModelGatewayContextProtocol,
+    _HostServiceContextProtocol,
+    _HostImageUploadContextProtocol,
+    Protocol,
+):
     plugin_id: object
     metadata: object
     logger: object
     config_path: object
     bus: object
+    message_queue: Any
     _effective_config: object
+
+    async def _send_request_and_wait_async(
+        self,
+        *,
+        method_name: str,
+        request_type: str,
+        request_data: dict[str, Any],
+        timeout: float,
+        wrap_result: bool = True,
+    ) -> object: ...
 
     async def get_own_config(self, timeout: float = 5.0) -> object: ...
 
@@ -468,13 +526,14 @@ class SdkContext:
         ``reply`` is the deprecated bool alias (``True``→proactive,
         ``False``→silent). When both are provided ``delivery`` wins.
 
-        Role-aware text contract: ``data['summary']`` / ``data['detail']``
-        (and any text field that flows into the dialog channel) MAY contain
-        ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders. The host
-        substitutes them at the LLM-injection boundary (and at verbatim
-        ``direct_reply`` exits), per session. Plugin code can't pick the
-        right name itself — visibility filtering decides which session
-        receives the text, so substitution has to happen host-side. Prefer
+        When the Agent called the entry, the conversation model gets the
+        fields of ``data`` listed in the entry's ``llm_result_fields``, or
+        ``data['reply']`` when none are listed, or else the run's message.
+        Those texts may contain ``{MASTER_NAME}`` and ``{LANLAN_NAME}``. In
+        callbacks to the conversation model, the host expands each token whose corresponding
+        name is set. Other tokens remain literal. Task-agent tool results,
+        task HUD summaries and card highlights can show the literal tokens.
+        In conversation callback facts, prefer
         the placeholders over hardcoded ``\"用户\"`` / ``\"master\"`` /
         ``\"主人\"``. See docs/plugins/push-message.md (\"Role-aware
         text\") for details.
@@ -521,9 +580,9 @@ class SdkContext:
         Two orthogonal axes drive the host's downstream behaviour:
 
         * ``visibility`` (``list[\"chat\" | \"hud\"]``, default ``[]``) — where
-          the user sees the *plugin's* parts rendered verbatim.  Empty
-          list means the user does not see the parts directly; if AI also
-          responds, only the AI's reply is visible.
+          the user sees the *plugin's* parts using that surface's formatting.
+          An empty list hides the parts from the user, who may still see
+          the AI's reply.
         * ``ai_behavior`` (``\"respond\" | \"read\" | \"blind\"``, default
           ``\"respond\"``) — how the LLM treats the parts: generate a turn
           immediately, ingest into context for natural mention later, or
@@ -544,7 +603,7 @@ class SdkContext:
         details.
 
         All other parameters are deprecated and emit ``DeprecationWarning``;
-        scheduled for removal in v0.9 (``docs/changelog``).
+        they will be removed in a later release (``docs/changelog``).
 
         The returned ``submitted`` flag only confirms that an SDK-owned local
         socket or queue accepted responsibility for the payload, not host

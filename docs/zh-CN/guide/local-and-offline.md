@@ -33,7 +33,7 @@ N.E.K.O 目前不是开箱即用的完全离线产品。界面和默认记忆存
 | 随附的免费配置 | Project N.E.K.O 托管的远端服务 | 是 | 不需要用户 API Key，但不是离线服务 |
 | ASR、TTS 与声音注册 | 取决于 Provider | 经常需要 | 存在部分本地 TTS 或 vLLM-Omni 路径，要求各不相同 |
 | Steam、Workshop 与 Steam Cloud | Steam 服务 | 是 | 断网时不可用 |
-| 跨设备聊天与记忆同步 | N.E.K.O 同步服务（`sync.nekotech.cn`） | 开启后联网 | 默认关闭；需要社区 OAuth 登录（`community.project-neko.cn`）。在角色卡中开启同步并保存会发送 `includeHistory: true` 并一并包含已有近期对话历史（无单独 UI 历史开关；仅直接调用 REST 接口且省略该字段时默认 `false`）；与 Steam Cloud 相互独立 |
+| 跨设备聊天与记忆同步 | N.E.K.O 同步服务（`sync.project-neko.cn`） | 开启后联网 | 默认关闭；需要社区 OAuth 登录（`community.project-neko.cn`）。在角色卡中开启同步并保存会发送 `includeHistory: true` 并一并包含已有近期对话历史（无单独 UI 历史开关；仅直接调用 REST 接口且省略该字段时默认 `false`）；与 Steam Cloud 相互独立 |
 | 浏览器、Feed、趋势与在线内容 | 外部来源 | 是 | 没有网络就无法获取当前外部内容 |
 | 远端 Agent 渠道 | 取决于渠道 | 经常需要 | 键鼠和浏览器操控在本机执行动作，但每一步由模型调用决定，模型仍可能在远端 |
 
@@ -56,7 +56,7 @@ N.E.K.O 目前不是开箱即用的完全离线产品。界面和默认记忆存
 - 经当前 N.E.K.O 服务路径转发的免费 API 请求；
 - 发给所选云端 ASR、TTS 或声音服务的语音样本或文本；
 - 用户主动触发的 Steam Cloud 或 Workshop 内容；
-- 在完成社区 OAuth 登录（`community.project-neko.cn`）并按角色开启跨设备同步后，发送给 N.E.K.O 同步服务（`sync.nekotech.cn`）的聊天原文、近期记忆、已学习记忆快照（`facts`、`persona`、`reflections`），以及已批准的角色档案或模型绑定；
+- 在完成社区 OAuth 登录（`community.project-neko.cn`）并按角色开启跨设备同步后，发送给 N.E.K.O 同步服务（`sync.project-neko.cn`）的聊天原文、近期记忆、已学习记忆快照（`facts`、`persona`、`reflections`），以及已批准的角色档案或模型绑定；
 - 任务使用键鼠或浏览器工具期间，这些工具交给 Agent 模型的桌面截图和网页内容；
 - 在线 Feed、浏览器请求和远端 Agent 工作。
 

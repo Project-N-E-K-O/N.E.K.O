@@ -2,30 +2,44 @@
 layout: home
 title: Project N.E.K.O. Developer Documentation
 titleTemplate: false
-description: Build, deploy, configure and extend Project N.E.K.O., an open-source AI companion with realtime voice, persistent memory, embodied avatars, agents, APIs and plugins.
+description: "Build a digital companion around real-time voice and vision. See how Talker, Thinker, Persona and Worker share one character in the open-source N.E.K.O. framework."
 
 hero:
   name: Project N.E.K.O.
-  text: Developer Documentation
-  tagline: A proactive, multimodal AI companion with optional screen-aware interaction, persistent memory, agent tasks, and embodied avatars.
+  text: "Digital life begins with<br>real-time multimodal AI"
+  tagline: "She lives on your desktop. For now."
   image:
     src: /logo.jpg
     alt: N.E.K.O. Logo
-  actions:
-    - theme: brand
+  links:
+    - icon: start
       text: Get Started
       link: /guide/
-    - theme: brand
-      text: Get on Steam
+    - icon: steam
+      text: Get it
+      label: Get it on Steam
+      external: true
       link: 'https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_home&utm_content=hero_en'
-    - theme: alt
-      text: API Reference
+    - icon: api
+      text: API
+      label: API reference
       link: /api/
-    - theme: alt
-      text: View on GitHub
+    - icon: github
+      text: Source
+      label: Source on GitHub
+      external: true
       link: https://github.com/Project-N-E-K-O/N.E.K.O
 
+cognition:
+  link: "/architecture/#cognition"
+  more: "Cognitive architecture"
+
 features:
+  - icon: '<span class="vpi-heart" aria-hidden="true"></span>'
+    title: Why build a complex system?
+    details: A word can stop you in your tracks. Your feet don’t need to hear the whole conversation. What can that teach us about designing digital life?
+    link: /guide/design-philosophy
+    linkText: Read our design philosophy
   - icon: 🎮
     title: Steam Workshop & Community
     details: Available on Steam with Workshop support for sharing character cards, supported avatar assets, previews, and optional reference voice samples.

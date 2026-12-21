@@ -4,6 +4,8 @@ Project N.E.K.O. は avatar rendering、realtime/text interaction、persistent m
 
 主な境界は `app/` services、`main_logic/` と `memory/`、`nekopower/`（Agent execution）、Jinja/static + shared React chat、Vue plugin manager、N.E.K.O.-PC Electron shell、`docker/` です。
 
+**初めて開発に参加する方へ**　[なぜ私たちは N.E.K.O. を複雑なシステムとして設計するのか](/ja/guide/design-philosophy)。あなたが話し始めたとき、彼女はどうすれば手元の作業を忘れずに耳を傾けられるでしょうか。音声、ゲーム、バックグラウンド処理の連携から、設計の理由をひもときます。
+
 ## 利用前に N.E.K.O. を確認する
 
 | 質問 | ガイド |

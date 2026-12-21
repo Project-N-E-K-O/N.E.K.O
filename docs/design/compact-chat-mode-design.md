@@ -11,7 +11,7 @@
 - `minimize-and-idle-dock.js` 管理 surface、Compact 子状态和最小化；
 - `resize-drag-and-api.js` 管理拖拽、geometry 和对外 API；
 - `message-bundle-actions-and-prompts.js` 管理消息动作、位置与 Compact 交互请求；
-- `minimized-message-preview.js` 与 `minimized-message-view.js` 管理收起为毛线球后的新消息提示和只读预览气泡（样式在 `static/css/minimized-chat-message.css`）。
+- `minimized-message-preview.js` 与 `minimized-message-view.js` 管理收起为毛线球后的新消息提示和只读预览气泡（样式在 `static/css/minimized-chat-message.css`，气泡和球之间的毛线、星图和开合动作在 `frontend/app-shell/src/chat-host/minimized-yarn-thread.ts`）。「气泡文字」开着时，收成球后她正在说的话写在她头边的气泡里（`static/avatar/avatar-speech-words.js`，由 `avatar-reaction-bubble.js` 在页面起来后再加载，出场和定位也在那里），这一轮说完才亮球上的未读；头边那一页连续 8 秒没再报「还在说」，就不等了，照平常亮。开关关着时头边不写字，未读照平常亮。代码块和表格只在展开的聊天记录里看：聊天条和球上的气泡里只留她说的话，整条回复只有代码、表格时写一句「写在聊天里了」；她头边在一轮里第一次碰到时写这一句，之后的直接跳过。行内的短代码照写，只去掉反引号。
 
 同目录还有 `bootstrap-state-and-geometry.js`、`geometry-and-messages.js` 等分片，以经典全局脚本按 `templates/index.html` 与 `templates/chat.html` 中写死的同一顺序加载（不是按文件名排序，例如 `resize-drag-and-api.js` 最后加载）。
 

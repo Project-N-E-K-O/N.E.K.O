@@ -26,11 +26,7 @@
     },
     "days": 9,
     "app_closed": {
-      "overnight_probability": 0.25,
       "crashes": 1
-    },
-    "proactive": {
-      "max_requests_per_linger": 12
     },
     "probes": {
       "enabled": true,
@@ -38,6 +34,10 @@
       "first_day": 4,
       "per_day": 2,
       "min_age_days": 2
+    },
+    "routine": {
+      "_note": "这 9 天每天都有改口或者被改口的事（第 1 到 9 天），每周巡检要比改口，所以这几天都不抽「整天不开软件」。这不保证每天都有时段被抽中：种子 7 下每天都有（有单测守着），换种子时可能有一天一个时段都没有",
+      "skip_day_probability": [0, 0, 0, 0, 0, 0, 0]
     }
   },
   "judge": {

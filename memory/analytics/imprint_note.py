@@ -150,6 +150,7 @@ async def agenerate_imprint_note(
         max_retries=0,
         max_completion_tokens=IMPRINT_NOTE_MAX_TOKENS,
         provider_type=api_config.get("provider_type"),
+        api_protocol=api_config.get("api_protocol"),
     )
     try:
         resp = await llm.ainvoke(prompt)

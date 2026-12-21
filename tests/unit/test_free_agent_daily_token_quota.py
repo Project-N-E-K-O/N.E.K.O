@@ -33,7 +33,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from nekopower.dsh.forward import ModelForwarder
@@ -594,14 +594,14 @@ async def test_character_runtime_broadcasts_unified_payload_for_all_quota_exhaus
 
 def test_all_eight_locales_have_unified_quota_copy_and_translate_status_message():
     expected_copy = {
-        "zh-CN": "💥 喵能力模型今日免费额度已用完，请明日再试。",
-        "zh-TW": "💥 喵能力模型今日免費額度已用完，請明日再試。",
-        "en": "💥 Today's free NekoPower model quota has been used up. Please try again tomorrow.",
-        "ja": "💥 にゃんパワーモデルの本日の無料枠を使い切りました。明日お試しください。",
-        "ko": "💥 오늘의 냥파워 모델 무료 한도를 모두 사용했습니다. 내일 다시 시도해 주세요.",
-        "ru": "💥 Сегодняшний бесплатный лимит модели NekoPower исчерпан. Попробуйте завтра.",
-        "es": "💥 Se ha agotado la cuota gratuita de hoy del modelo NekoPower. Inténtelo de nuevo mañana.",
-        "pt": "💥 A cota gratuita de hoje do modelo NekoPower foi esgotada. Por favor, tente novamente amanhã.",
+        "zh-CN": "喵能力模型今日免费额度已用完，请明日再试。",
+        "zh-TW": "喵能力模型今日免費額度已用完，請明日再試。",
+        "en": "Today's free NekoPower model quota has been used up. Please try again tomorrow.",
+        "ja": "にゃんパワーモデルの本日の無料枠を使い切りました。明日お試しください。",
+        "ko": "오늘의 냥파워 모델 무료 한도를 모두 사용했습니다. 내일 다시 시도해 주세요.",
+        "ru": "Сегодняшний бесплатный лимит модели NekoPower исчерпан. Попробуйте завтра.",
+        "es": "Se ha agotado la cuota gratuita de hoy del modelo NekoPower. Inténtelo de nuevo mañana.",
+        "pt": "A cota gratuita de hoje do modelo NekoPower foi esgotada. Por favor, tente novamente amanhã.",
     }
     line_counts = set()
     for lang in ALL_LOCALES:
@@ -1843,10 +1843,10 @@ async def test_cb_budget_rechecks_shared_free_quota_after_usage_limit_approval(t
         host.task_agents._held_by["sess-ap-free"] = "comm-ap-free"
 
         async def fake_get_free(cid: str) -> Any:
-            return SimpleNamespace(id=cid, status="working")
+            return SimpleNamespace(id=cid, status="working", parent_id=None, usage_refused=0, wind_up_left=None)
 
         async def fake_standing_free(cid: str) -> Any:
-            return SimpleNamespace(root=cid, used=150, allowed=100)
+            return SimpleNamespace(root=cid, used=150, allowed=100, refused=False, wind_up_left=None)
 
         host.ledger.get = fake_get_free
         host.ledger.usage_standing = fake_standing_free
@@ -2217,10 +2217,10 @@ async def test_cb_budget_rechecks_shared_free_quota_after_usage_limit_refusal(tm
         return SimpleNamespace(allow=False)
 
     async def fake_get(cid: str) -> Any:
-        return SimpleNamespace(id=cid, status="working")
+        return SimpleNamespace(id=cid, status="working", parent_id=None, usage_refused=0, wind_up_left=None)
 
     async def fake_standing(cid: str) -> Any:
-        return SimpleNamespace(root=cid, used=150, allowed=100)
+        return SimpleNamespace(root=cid, used=150, allowed=100, refused=False, wind_up_left=None)
 
     async def fake_append_event(*_a: Any, **_kw: Any) -> None:
         if exhaust_during_append["value"]:
@@ -2398,12 +2398,12 @@ async def test_cb_budget_rechecks_shared_free_quota_when_standing_over_returns_n
         return 100
 
     async def fake_get(cid: str) -> Any:
-        return SimpleNamespace(id=cid, status="working")
+        return SimpleNamespace(id=cid, status="working", parent_id=None, usage_refused=0, wind_up_left=None)
 
     async def fake_standing_exhausts_quota(cid: str) -> Any:
         # Another task exhausts the shared daily free quota while this commission awaits the ledger.
         quota_ok["value"] = False
-        return SimpleNamespace(root=cid, used=10, allowed=100)
+        return SimpleNamespace(root=cid, used=10, allowed=100, refused=False, wind_up_left=None)
 
     host.task_agents._fail = spy_fail
     host.task_agents._end_what_it_started = spy_end_children

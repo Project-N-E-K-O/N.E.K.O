@@ -18,11 +18,14 @@
 import asyncio
 import logging
 import os
+import sys
+from pathlib import Path
 
 from utils.deployment import uvicorn_proxy_options
 from config import MAIN_SERVER_PORT
 
 from . import (
+    _get_app_root,
     _get_port_owners,
     _is_port_available,
     app,
@@ -50,42 +53,36 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     logger.info("--- Starting FastAPI Server ---")
-    # Use os.path.abspath for clearer full paths.
-    logger.info(f"Serving static files from: {os.path.abspath('static')}")
-    logger.info(f"Serving index.html from: {os.path.abspath('templates/index.html')}")
+    root = Path(_get_app_root())
+    logger.info(f"Serving static files from: {root / 'static'}")
+    logger.info(f"Serving index.html from: {root / 'templates/index.html'}")
     logger.info(
         f"Access UI at: http://127.0.0.1:{MAIN_SERVER_PORT} (or your network IP:{MAIN_SERVER_PORT})"
     )
     logger.info("-----------------------------")
 
-    # ── Frontend build artifact detection ─────────────────────────────────────
-    _frontend_missing = []
-    if not os.path.isfile("frontend/plugin-manager/dist/index.html"):
-        _frontend_missing.append(
-            "plugin-manager  (frontend/plugin-manager/dist/index.html)"
+    # Split mode checks only the required files. The launcher owns the full preflight.
+    if not getattr(sys, "frozen", False) and "__compiled__" not in globals():
+        from utils.frontend_outputs import (
+            FRONTEND_BUNDLE_SPECS,
+            SKIP_CHECK_ENV,
+            has_source_frontend_layout,
+            rebuild_command_hint,
+            required_file_issues,
         )
-    if not os.path.isfile("static/react/neko-chat/neko-chat-window.iife.js"):
-        _frontend_missing.append(
-            "react-neko-chat  (static/react/neko-chat/neko-chat-window.iife.js)"
-        )
-    if _frontend_missing:
-        _bar = "!" * 60
-        _msg = f"\n{_bar}\n{_bar}\n!!  WARNING: 前端资源未构建，以下模块缺失:\n"
-        for _m in _frontend_missing:
-            _msg += f"!!    - {_m}\n"
-        _msg += (
-            f"!!\n"
-            f"!!  请先运行构建脚本:\n"
-            f"!!    Windows:  .\\build_frontend.bat\n"
-            f"!!    Linux:    ./build_frontend.sh\n"
-            f"!!\n"
-            f"!!  否则部分页面将无法正常显示！\n"
-            f"{_bar}\n{_bar}\n"
-        )
-        print(_msg, flush=True)
-        logger.warning(
-            "前端资源未构建，部分页面将无法正常显示！请运行 build_frontend.sh / build_frontend.bat"
-        )
+
+        skip = os.environ.get(SKIP_CHECK_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+        if not skip and has_source_frontend_layout(root):
+            problems = [
+                issue.summary
+                for spec in FRONTEND_BUNDLE_SPECS
+                for issue in required_file_issues(root, spec)
+            ]
+            if problems:
+                logger.warning(
+                    f"前端资源缺失或不可用，请在项目根目录运行 {rebuild_command_hint()}。\n"
+                    + "\n".join(problems)
+                )
 
     # Use the shared rate-limited log filter
     from utils.logger_config import create_main_server_filter

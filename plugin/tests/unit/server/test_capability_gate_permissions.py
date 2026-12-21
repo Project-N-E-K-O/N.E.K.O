@@ -24,6 +24,10 @@ from plugin.server.application.plugins import (
 )
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure import plugin_permissions
+from plugin.server.infrastructure.host_state_store import (
+    HOST_STATE_FILENAME,
+    HostStateStore,
+)
 from plugin.server.infrastructure.plugin_permissions import (
     LEGACY_APPROVED,
     LEGACY_DENIED,
@@ -42,11 +46,18 @@ SECOND = PluginSource("market", "m-2")
 class Manager:
     def __init__(self, root: Path):
         self.root = root
+        self.fail: Exception | None = None
 
     def get_runtime_config_path(self, name):
         return self.root / name
 
+    def assert_json_config_writable(self, _name: str) -> None:
+        if self.fail is not None:
+            raise self.fail
+
     def save_json_config(self, name, data):
+        if self.fail is not None:
+            raise self.fail
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / name).write_text(json.dumps(data), encoding="utf-8")
 
@@ -67,7 +78,11 @@ def env(monkeypatch, tmp_path):
 
     sources: dict[str, PluginSource] = {}
     manager = Manager(tmp_path / "config")
-    store = PluginPermissionStore(manager, source_resolver=sources.get)
+    host_store = HostStateStore(
+        path=manager.get_runtime_config_path(HOST_STATE_FILENAME),
+        config_manager=manager,
+    )
+    store = PluginPermissionStore(host_store, source_resolver=sources.get)
     monkeypatch.setattr(permission_service, "permission_store", store)
     monkeypatch.setattr(permission_service, "current_source", sources.get)
     monkeypatch.setattr(permission_service, "_last_records", {})
@@ -323,23 +338,21 @@ async def test_an_approval_without_permissions_is_not_asked_again(env):
 
 
 def test_unknown_record_keys_survive_writes(env):
+    from plugin.server.infrastructure import host_state_store as hss
+
     path = env.manager.get_runtime_config_path(plugin_permissions.FILENAME)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "plugins": {
-                    "demo": {"source": FIRST.to_dict(), "permissions": {}, "later_marker": True}
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    doc = hss.make_empty_host_state()
+    entry = hss.make_default_plugin_entry()
+    entry["permissions"]["source"] = FIRST.to_dict()
+    entry["permissions"]["later_marker"] = True
+    doc["plugins"]["demo"] = entry
+    path.write_text(json.dumps(doc), encoding="utf-8")
     env.store.decide("demo", MEMORY, "granted", source=FIRST)
     env.store.apply_legacy_decision("demo", "approved", [], source=FIRST)
     env.store.sync_source("demo", FIRST)
-    assert json.loads(path.read_text(encoding="utf-8"))["plugins"]["demo"]["later_marker"] is True
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["plugins"]["demo"]["permissions"]["later_marker"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -385,22 +398,15 @@ def test_the_dialog_shows_when_an_imported_approval_was_decided(env):
     assert consent_service.consent_details("demo")["decided_at"] == "2026-01-02T03:04:05+00:00"
 
 
-def test_dropping_grants_saves_a_first_use_import_or_reports_failure(env, monkeypatch):
+def test_dropping_grants_saves_a_first_use_import_or_reports_failure(env):
     _legacy(env.manager, {"demo": {"decision": "approved", "approved_capabilities": ["memory.read"]}})
-    real_save = env.manager.save_json_config
-
-    def cannot_save(_name, _data):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(env.manager, "save_json_config", cannot_save)
-    assert env.store.read("demo")["permissions"]  # import held in memory only
+    env.manager.fail = OSError("disk full")
     assert permission_service.forget_plugin_grants(("demo",)) is False
-    assert env.store.read("demo")["permissions"]
 
-    monkeypatch.setattr(env.manager, "save_json_config", real_save)
+    env.manager.fail = None
     assert permission_service.forget_plugin_grants(("demo",)) is True
     on_disk = json.loads(
         env.manager.get_runtime_config_path(plugin_permissions.FILENAME).read_text(encoding="utf-8")
     )
-    assert on_disk["plugins"]["demo"]["permissions"] == {}
-    assert on_disk["plugins"]["demo"]["grants_reset"]["reason"] == "source_changed"
+    assert on_disk["plugins"]["demo"]["permissions"]["permissions"] == {}
+    assert on_disk["plugins"]["demo"]["permissions"]["grants_reset"]["reason"] == "source_changed"

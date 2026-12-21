@@ -61,12 +61,19 @@ from ._shared import (
 from main_logic.agent_event_bus import conversation_reply_observation, schedule_conversation_fact_observed_best_effort
 from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
+    _is_safety_violation_signal,
     classify_provider_failure_text,
+    clean_safety_reason_token,
+    extract_safety_violation_error_code,
 )
 from utils.tts.providers.openai import normalize_openai_tts_voice
 from ._protocol_capabilities import (
     ID_BEARING_RESPONSE_CONTENT_EVENT_TYPES,
     _response_id_text,
+)
+from ._transport_contract import (
+    RealtimeTransportAdapter,
+    resolve_realtime_transport_adapter,
 )
 from ._transport_ingress import _TransportIngressMixin
 from ._transport_lifecycle import _ATTACHED_TRANSPORT, _TransportLifecycleMixin
@@ -186,6 +193,51 @@ def _classify_peer_close(received_code, received_reason) -> tuple[str, dict[str,
     return code, None
 
 
+def _extract_realtime_response_safety_details(response: Any) -> dict[str, Any] | None:
+    """Return structured safety-filter details if ``response.done`` ended via policy filter."""
+    if not isinstance(response, dict):
+        return None
+    status = str(response.get("status") or "").strip().lower()
+    if status not in ("failed", "incomplete"):
+        return None
+    status_details = response.get("status_details")
+    details_reason = status_details.get("reason") if isinstance(status_details, dict) else None
+    details_err = status_details.get("error") if isinstance(status_details, dict) else None
+    details_err_code = (
+        (details_err.get("code") or details_err.get("type"))
+        if isinstance(details_err, dict)
+        else None
+    )
+    finish_reason = response.get("finish_reason")
+    block_reason = response.get("block_reason")
+    enum_signal = _is_safety_violation_signal(
+        details_reason,
+        details_err_code,
+        finish_reason,
+        block_reason,
+    )
+    err_signal_code = None
+    if details_err is not None:
+        err_signal_code = extract_safety_violation_error_code(
+            _error_classification_text(details_err)
+        )
+    if not enum_signal and not err_signal_code:
+        return None
+    reason_token = (
+        clean_safety_reason_token(details_reason)
+        or clean_safety_reason_token(finish_reason)
+        or clean_safety_reason_token(details_err_code)
+        or err_signal_code
+    )
+    block_token = clean_safety_reason_token(block_reason)
+    out: dict[str, Any] = {}
+    if reason_token:
+        out["finish_reason"] = reason_token
+    if block_token:
+        out["block_reason"] = block_token
+    return out
+
+
 class RealtimeImagePayloadTooLargeError(RuntimeError):
     """A callback image cannot fit the provider's WebSocket frame limit."""
 
@@ -193,6 +245,10 @@ class RealtimeImagePayloadTooLargeError(RuntimeError):
 
 class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLifecycleMixin):
     _WS_FRAME_LIMIT = OMNI_WS_FRAME_LIMIT_BYTES  # safe threshold below 256KB server cap
+
+    def _realtime_transport(self) -> RealtimeTransportAdapter:
+        """Return the stateless transport adapter matching this client's mode."""
+        return resolve_realtime_transport_adapter(self)
 
 
 
@@ -253,12 +309,20 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         if self._audio_processor is None:
             self._audio_processor = self._create_audio_processor()
 
-        # Gemini uses google-genai SDK, not raw WebSocket
-        if self._is_gemini:
-            await self._connect_gemini(instructions, native_audio)
-            self._response_arbiter.reset_connection_state()
-            return
+        # Dispatch to the active transport adapter (Gemini Live SDK vs raw WebSocket).
+        await self._realtime_transport().connect(
+            self,
+            instructions,
+            native_audio=native_audio,
+        )
 
+    async def _connect_websocket(
+        self,
+        instructions: str,
+        *,
+        native_audio: bool = True,
+    ) -> None:
+        """Establish a raw WebSocket realtime session and push initial session.update."""
         # Fully reset state when starting a connection.
         self._silence_reset_pending = False
         self._last_silence_clear_speech_time = 0.0
@@ -520,12 +584,12 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         if self._fatal_error_occurred:
             return False
 
-        # Gemini does not send WebSocket-style events;
-        # it uses session.send_client_content() / session.send_realtime_input().
-        if self._is_gemini:
+        # Non-JSON transports (e.g., Gemini Live SDK) do not send WebSocket-style events;
+        # they use dedicated SDK methods such as send_client_content / send_realtime_input.
+        if not self._realtime_transport().capabilities.uses_json_events:
             # Dedicated methods handle Gemini events; return directly here.
             # Gemini does not support events such as session.update / conversation.item.create.
-            logger.debug(f"Gemini mode: skipping WebSocket event {event.get('type', 'unknown')}")
+            logger.debug("Dedicated transport skipped Realtime event %s", event.get("type", "unknown"))
             return False
 
         # Backpressure: check throttling.
@@ -849,6 +913,9 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         """Handle user interruption of the current response."""
         if connection_still_ours is not None and not connection_still_ours():
             return
+        if getattr(self, "_is_openai_live", False) is True:
+            await self.cancel_response(send_guard=connection_still_ours)
+            return
         if not self._is_responding:
             return
 
@@ -913,9 +980,10 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         self._is_first_transcript_chunk = True
 
     async def handle_messages(self) -> None:
-        # Gemini uses different message handling
-        if self._is_gemini:
-            await self._handle_messages_gemini()
+        # Provider-specific event streams don't share Realtime's response lifecycle.
+        transport = self._realtime_transport()
+        if not transport.capabilities.uses_json_events:
+            await transport.run_receive_loop(self)
             return
 
         try:
@@ -1001,6 +1069,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         err_event_id,
                         error_msg,
                         item_id=err_item_id,
+                        error_code=err_obj.get("code"),
                     )
 
                     # Fatal classification inspects semantic fields only, never echoed event_id (see
@@ -1041,6 +1110,25 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                                 return
                         await self.close()
                         return
+                    if (
+                        extract_safety_violation_error_code(classify_text) is not None
+                        or _is_safety_violation_signal(err_obj.get("code"), err_obj.get("type"))
+                    ):
+                        if self.on_status_message:
+                            err_code_token = (
+                                clean_safety_reason_token(err_obj.get("code"))
+                                or clean_safety_reason_token(err_obj.get("type"))
+                                or extract_safety_violation_error_code(classify_text)
+                            )
+                            details = {"model": getattr(self, "model", None)}
+                            if err_code_token:
+                                details["finish_reason"] = err_code_token
+                            await self.on_status_message(json.dumps({
+                                "code": "API_POLICY_VIOLATION",
+                                "details": details,
+                            }))
+                            if await retire_if_replaced():
+                                return
                     continue
 
                 if event_type == "session.updated":
@@ -1090,6 +1178,15 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                             del self._recent_response_terminal_ids[:-_RECENT_RESPONSE_TERMINAL_LIMIT]
                     tracked = self._current_response_id
                     tracked_text = None if tracked is None else str(tracked)
+                    # An interrupted reply keeps its ID until response.done. Its
+                    # buffered tool arguments must not acquire the new input's owner.
+                    if (
+                        self._interrupted and self._announces_responses
+                        and event_response_id is not None and event_response_id == tracked_text
+                        and event_type in {"response.function_call_arguments.delta", "response.function_call_arguments.done"}
+                    ):
+                        self._inflight_tool_args.pop(event.get("call_id") or "", None)
+                        continue
                     # With a reused ID, a duplicate terminal can look identical
                     # to the successor's terminal. Let a matching ID finish.
                     if (
@@ -1328,11 +1425,24 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         self._cancelled_voice_successor_sid = None
                         self._cancelled_voice_successor_has_input = False
                         self._cancelled_voice_early_output = None
-                    self._clear_turn_response_state()
-                    # On response completion, check repetition.
-                    await self._record_response_repetition(
-                        self._take_response_transcript()
+                    was_suppressed = bool(
+                        self._skip_until_next_response or self._interrupted
                     )
+                    self._clear_turn_response_state()
+                    transcript = self._take_response_transcript()
+                    had_turn_output = bool(
+                        self._audio_delta_count > 0
+                        or transcript
+                        or self._output_transcript_buffer
+                        or getattr(self, "_turn_emitted_output", False)
+                    )
+                    safety_details = (
+                        _extract_realtime_response_safety_details(response)
+                        if not was_suppressed
+                        else None
+                    )
+                    # On response completion, check repetition.
+                    await self._record_response_repetition(transcript)
                     if await retire_if_replaced():
                         return
                     # Audio-without-text fallback: some providers, e.g. lanlan.app Gemini voice proxy, emit only
@@ -1355,6 +1465,21 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         )
                     if await retire_if_replaced():
                         return
+                    if safety_details is not None and self.on_status_message:
+                        policy_code = (
+                            "API_POLICY_VIOLATION_PARTIAL"
+                            if had_turn_output
+                            else "API_POLICY_VIOLATION"
+                        )
+                        await self.on_status_message(json.dumps({
+                            "code": policy_code,
+                            "details": {
+                                **safety_details,
+                                "model": getattr(self, "model", None),
+                            },
+                        }))
+                        if await retire_if_replaced():
+                            return
                     self._close_realtime_conversation_observation(response_status)
                     self._reset_per_turn_output_state()
                     await self._notify_turn_finished(
@@ -1372,24 +1497,22 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                             event
                         )
                     )
+                    unique_voice = self._response_arbiter.identifies_voice_response(
+                        event, server_vad=self._has_server_vad
+                    )
                     expose_response = self._response_arbiter.notify_response_created(event)
                     self._response_created_total += 1
                     self._last_response_created_time = time.time()
-                    if not expose_response:
-                        # A delayed announcement for a content-started owner is
-                        # consumed without beginning host lifecycle twice, but
-                        # still proves that this connection announces.
-                        if confirms_started_owner:
-                            self._announces_responses = True
+                    if not expose_response and not confirms_started_owner:
                         continue
                     self._announces_responses = True
-                    self._begin_response_lifecycle(
-                        _response_id_text(
-                            (event.get("response") or {}).get("id")
-                            if isinstance(event.get("response"), dict)
-                            else None
-                        )
-                    )
+                    response = event.get("response")
+                    response_id = _response_id_text(response.get("id") if isinstance(response, dict) else None)
+                    # Content can start a continuation before its announcement.
+                    # Confirm that owner without starting a second host lifecycle.
+                    if expose_response:
+                        self._begin_response_lifecycle(response_id)
+                    self._confirm_voice_response(response_id, unique_voice=unique_voice)
                 elif event_type == "response.output_item.added":
                     self._current_item_id = event.get("item", {}).get("id")
                 elif event_type == "input_audio_buffer.committed":
@@ -1408,10 +1531,18 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         and started_item_id not in self._raw_speech_started_scoped_item_ids
                     ):
                         self._cancelled_voice_started_item_id = started_item_id
+                    # Match the raw scoped-item ledger, which treats falsey IDs as absent.
+                    if event.get("item_id") and started_item_id not in self._raw_speech_started_scoped_item_ids:
+                        self._identified_voice_scope = self._tool_scope_generation
+                        if not self._has_server_vad:
+                            self._pending_voice_origin = (None, self._tool_scope_generation)
                     self._note_raw_speech_started_scope(event.get("item_id"))
                     self._speech_started_total += 1
                     logger.info("Speech detected")
-                    self._response_arbiter.notify_server_vad_started()
+                    if self._has_server_vad:
+                        self._response_arbiter.notify_server_vad_started()
+                    else:
+                        self._response_arbiter.note_implicit_voice_start()
                     self._bind_input_route_identity_to_item(event.get("item_id"))
                     self._audio_in_buffer = True
                     # Reset silence timers.
@@ -1441,6 +1572,13 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     self._response_arbiter.notify_server_vad_response_pending(
                         arm_timeout=False
                     )
+                    if self._response_arbiter.server_vad_response_pending:
+                        self._pending_voice_origin = None
+                        if (
+                            self._identified_voice_scope is not None
+                            and event.get("item_id") == self._voice_handoff_server_item_id
+                        ):
+                            self._pending_voice_origin = (None, self._identified_voice_scope)
                     # The user's turn starts HERE on a server-VAD provider, not
                     # at response.created: on_new_message assigns the new
                     # speech id and fires USER_INPUT, and the provider's
@@ -1482,10 +1620,18 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     transcript = event.get("transcript", "")
                     transcript_accepted = True
                     if self.on_input_transcript or self.on_input_transcript_with_route:
-                        transcript_accepted = await self._deliver_input_transcript(
-                            transcript,
-                            item_id=event.get("item_id"),
-                        )
+                        # A known speech start has already advanced tool ownership.
+                        # This includes an older, identified transcript arriving late.
+                        # The id-less compatibility marker alone is not evidence.
+                        if already_scoped and event.get("item_id"):
+                            self._scoped_transcript_task = asyncio.current_task()
+                        try:
+                            transcript_accepted = await self._deliver_input_transcript(
+                                transcript,
+                                item_id=event.get("item_id"),
+                            )
+                        finally:
+                            self._scoped_transcript_task = None
                         if await retire_if_replaced():
                             return
                     if (
@@ -1543,6 +1689,8 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
 
                 if not self._skip_until_next_response and not self._interrupted:
                     if event_type in ["response.text.delta", "response.output_text.delta"]:
+                        if event.get("delta"):
+                            self._turn_emitted_output = True
                         if self.on_text_delta:
                             if self._resolved_realtime_dialect() != "glm":
                                 self._ai_recent_activity_time = time.time()
@@ -1585,13 +1733,16 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         if self.on_output_transcript and self._is_first_transcript_chunk:
                             transcript = event.get("transcript", "")
                             if transcript:
+                                self._turn_emitted_output = True
                                 await self._observed_text_callback(self.on_output_transcript, transcript, True)
                                 if await retire_if_replaced():
                                     return
                                 self._is_first_transcript_chunk = False
                     elif event_type in ["response.audio_transcript.delta", "response.output_audio_transcript.delta"]:
+                        delta = event.get("delta", "")
+                        if delta:
+                            self._turn_emitted_output = True
                         if self.on_output_transcript:
-                            delta = event.get("delta", "")
                             # Accumulate response transcripts for repetition detection.
                             self._current_response_transcript += delta
                             if not self._print_input_transcript:

@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock
 
-import httpx
+import httpx2 as httpx
 from utils.internal_http_client import InternalServiceSigningError
 import pytest
 from starlette.websockets import WebSocketState

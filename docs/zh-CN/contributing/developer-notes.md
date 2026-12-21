@@ -29,10 +29,6 @@ en, ja, ko, zh-CN, zh-TW, ru, pt, es
 
 原始对话或其他用户隐私文本只能使用 `print`，不得通过项目 `logger` 输出。确认不含原始隐私内容的系统事件可以使用配置好的 logger。
 
-### Prompt 水印
-
-翻译或重排 system prompt 时必须保留 `======以上为`。
-
 ### 结构对偶
 
 Provider、backend 和 feature 实现应结构成对。拆分、重命名、配置或打包其中一条路径时，要审查同类 provider。

@@ -11,6 +11,8 @@ scp-like `[user@]github.com:Project-N-E-K-O/N.E.K.O.git`, or
 for HTTPS, 22 for SSH) are accepted. Git transport rewrites such as `insteadOf`
 are also supported. Build/verify also use the existing Node and uv toolchains. Run it from a checkout, not an installed app.
 
+If you only follow the official branch and never commit locally, scripts/dev_launcher does the same fetch, dependency sync, frontend build and source start without touching local branches; it refuses to update anything but the configured branch and never stashes changes.
+
 Use a persistent `local/…` branch for personal changes and explicit file lists
 when committing. Keep credentials, conversations, model downloads, and generated
 build output outside Git. Public PR branches should contain one reviewable

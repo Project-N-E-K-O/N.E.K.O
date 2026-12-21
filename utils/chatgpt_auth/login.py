@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import secrets
 import threading
 import time
@@ -22,6 +23,8 @@ from .store import (
     http_client,
     token_request,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def verify_identity(token, client_id, nonce, jwks):
@@ -50,8 +53,9 @@ def verify_identity(token, client_id, nonce, jwks):
 
 
 class LoginAttempt:
-    def __init__(self, store, account_id=None, timeout=300):
+    def __init__(self, store, account_id=None, timeout=300, *, on_complete=None):
         self.store = store
+        self._on_complete = on_complete
         host, self.previous = store.registration(account_id)
         self.client_id = self.previous.get("client_id")
         self.state = secrets.token_urlsafe(32)
@@ -177,3 +181,8 @@ class LoginAttempt:
             )
         self.store.save(issued, claims, tokens, self.previous.get("subject"))
         self.status = "connected"
+        if self._on_complete is not None:
+            try:
+                self._on_complete()
+            except Exception:
+                logger.warning("ChatGPT login completion hook failed (non-fatal)", exc_info=True)

@@ -66,10 +66,13 @@ def test_anthropic_off_for_openai_compatible_slots():
     assert _gate("anthropic", _cfg()) is False
 
 
+# By provider type or the slot's request dialect (Claude, Kimi Code, the custom
+# anthropic protocol), not the address.
 @pytest.mark.parametrize("slot", [
     {"base_url": "https://proxy.example/v1", "provider_type": "anthropic"},
-    {"base_url": "https://api.anthropic.com/v1", "provider_type": "openai_compatible"},
-    {"base_url": "https://api.kimi.com/coding", "provider_type": None},
+    {"base_url": "https://api.anthropic.com/v1", "provider_type": "openai_compatible", "api_protocol": "claude"},
+    {"base_url": "https://api.kimi.com/coding", "provider_type": None, "api_protocol": "kimi_code"},
+    {"base_url": "https://gateway.example/v1", "provider_type": None, "api_protocol": "anthropic"},
 ])
 def test_anthropic_on_when_any_slot_speaks_messages_api(slot):
     assert _gate("anthropic", _cfg(llm_slot_configs=(_OPENAI_SLOT, slot))) is True
@@ -90,11 +93,17 @@ def test_gemini_off_for_gemini_model_behind_a_proxy():
 @pytest.mark.parametrize("overrides", [
     {"core_config": {"CORE_API_TYPE": "gemini"}},
     {"realtime_config": {"api_type": "gemini"}},
-    {"llm_slot_configs": ({"base_url": "https://generativelanguage.googleapis.com/v1beta", "model": "x"},)},
-    {"llm_slot_configs": ({"base_url": "", "model": "gemini-2.5-pro"},)},
+    {"llm_slot_configs": ({"base_url": "https://generativelanguage.googleapis.com/v1beta", "model": "x",
+                           "api_protocol": "gemini"},)},
 ])
 def test_gemini_on_for_core_realtime_or_native_slot(overrides):
     assert _gate("gemini", _cfg(**overrides)) is True
+
+
+def test_gemini_off_for_a_gemini_model_name_alone():
+    # No URL and a Gemini model name used to count as native; only the dialect does now.
+    slot = {"base_url": "", "model": "gemini-2.5-pro"}
+    assert _gate("gemini", _cfg(llm_slot_configs=(slot,))) is False
 
 
 # --- subtitle translation --------------------------------------------------
@@ -241,7 +250,6 @@ def test_selection_keeps_ungated_entries_and_drops_closed_gates():
         "openai",
         "pyncm_async",
         "bs4",
-        "config.prompts.prompts_directives:DIRECTIVE_PATTERNS",
     )
 
     opened = {name: True for name in _GATES}
@@ -763,11 +771,24 @@ def test_first_recheck_after_failed_startup_is_full_scope(warmup_state, monkeypa
     assert scopes == [None]
 
 
+# MAIN_SERVER_WARMUP carries no "module:attribute" entry today (the last one,
+# the ban-topic regex table, went away with the regexes), but the mechanism
+# stays generic; these tests give it a synthetic one.
+_ATTRIBUTE_ENTRY = "tests.synthetic_warmup_module:LAZY_ATTRIBUTE"
+
+
+def _with_attribute_entry(monkeypatch):
+    monkeypatch.setattr(
+        module_warmup, "MAIN_SERVER_WARMUP", MAIN_SERVER_WARMUP + (_ATTRIBUTE_ENTRY,),
+    )
+
+
 def test_missing_startup_pass_retries_attribute_entries(monkeypatch):
+    _with_attribute_entry(monkeypatch)
     monkeypatch.setattr(module_warmup, "evaluate_gates", lambda cfg=None, only=None: {})
     monkeypatch.setattr(module_warmup, "_startup_pass_missing", True)
     entries = module_warmup._pending_gated_entries(True, "config")
-    assert "config.prompts.prompts_directives:DIRECTIVE_PATTERNS" in entries
+    assert _ATTRIBUTE_ENTRY in entries
 
 
 def test_full_recheck_clears_the_missing_startup_flag(monkeypatch):
@@ -903,10 +924,8 @@ def test_an_import_that_keeps_failing_stops_being_retried(warmup_state):
     assert "pyncm_async" in module_warmup._failed_entries
 
 
-_DIRECTIVES = "config.prompts.prompts_directives:DIRECTIVE_PATTERNS"
-
-
 def test_an_attribute_entry_that_failed_once_gets_its_retry_on_the_next_save(warmup_state, monkeypatch):
+    _with_attribute_entry(monkeypatch)
     monkeypatch.setattr(module_warmup, "_unloaded_gates", lambda scope=None: set())
     for entry in [e for e in MAIN_SERVER_WARMUP if ":" not in e]:
         monkeypatch.setitem(sys.modules, entry, object())
@@ -916,16 +935,17 @@ def test_an_attribute_entry_that_failed_once_gets_its_retry_on_the_next_save(war
         raise OSError("transient")
 
     monkeypatch.setattr(module_warmup, "_warm_one", _fail_once)
-    module_warmup._warm_entries((_DIRECTIVES,), "main")
-    assert _DIRECTIVES not in module_warmup._failed_entries
+    module_warmup._warm_entries((_ATTRIBUTE_ENTRY,), "main")
+    assert _ATTRIBUTE_ENTRY not in module_warmup._failed_entries
     # A narrow save with nothing else to add still starts a re-check for it.
-    assert _DIRECTIVES in module_warmup._unloaded_plain_entries()
+    assert _ATTRIBUTE_ENTRY in module_warmup._unloaded_plain_entries()
     assert module_warmup.request_config_rewarm("characters", only={"cosyvoice_clone"}) is True
     monkeypatch.setattr(module_warmup, "evaluate_gates", lambda cfg=None, only=None: {})
-    assert _DIRECTIVES in module_warmup._pending_gated_entries(True, "config")
+    assert _ATTRIBUTE_ENTRY in module_warmup._pending_gated_entries(True, "config")
 
 
 def test_a_successful_retry_closes_the_attribute_entry(warmup_state, monkeypatch):
+    _with_attribute_entry(monkeypatch)
     calls = []
 
     def _fail_then_ok(name):
@@ -934,10 +954,10 @@ def test_a_successful_retry_closes_the_attribute_entry(warmup_state, monkeypatch
             raise OSError("transient")
 
     monkeypatch.setattr(module_warmup, "_warm_one", _fail_then_ok)
-    module_warmup._warm_entries((_DIRECTIVES,), "main")
-    module_warmup._warm_entries((_DIRECTIVES,), "config")
-    assert _DIRECTIVES not in module_warmup._failure_counts
-    assert _DIRECTIVES not in module_warmup._unloaded_plain_entries(), (
+    module_warmup._warm_entries((_ATTRIBUTE_ENTRY,), "main")
+    module_warmup._warm_entries((_ATTRIBUTE_ENTRY,), "config")
+    assert _ATTRIBUTE_ENTRY not in module_warmup._failure_counts
+    assert _ATTRIBUTE_ENTRY not in module_warmup._unloaded_plain_entries(), (
         "a succeeded attribute entry must not be re-evaluated on every save"
     )
 

@@ -132,6 +132,10 @@ TURN_CHECK_REPLY_MAX_TOKENS = 300
 """Cap on her reply shown to the turn check; the end of a long reply is kept
 out, the opening is what says whether she agreed or declined."""
 
+TURN_CHECK_BEFORE_MAX_TOKENS = 100
+"""Cap on what she had said before the user's sentence, shown so that a short
+"go ahead" can be told apart; the end is kept, where her question stands."""
+
 TURN_CHECK_OUTPUT_MAX_TOKENS = 120
 """``max_completion_tokens`` of the turn check: a verdict and one sentence."""
 
@@ -148,6 +152,11 @@ answer comes within the turn, and the check follows its end within seconds."""
 SELF_SETTINGS_TURN_CHECK_TTL_SECONDS = 60.0
 """Maximum wall-clock age of a queued self-settings turn-check handoff or
 external fallback before it is dropped as stale."""
+
+TOOLKIT_TURN_CHECK_TTL_SECONDS = 60.0
+"""How long the post-turn check of something she can do herself (the
+``builtin`` scope) stays good: past it no follow-up wakes her, and the
+follow-up turn may use the toolkit only within it."""
 
 SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS = 120.0
 """Maximum age of an applied self-settings ledger record that satisfies a
@@ -354,11 +363,22 @@ request for approval chose (``LexicalDecisionModel._read_choice``). The small mo
 task brain; the decision model may take it over (its answer is a few labels
 and numbers)."""
 
-UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 256
-"""What that model may write: one line of JSON (what the sentence does, the
-numbers of the items, a choice, and an optional short ``also_new`` unrelated
-task tacked onto an answer), with headroom for a code fence, a longer CJK
-``also_new`` phrase, or a stop of a dozen items."""
+UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 128
+"""What that model may write for ``read_under_way``: one line of closed-set JSON
+(what the sentence does, the numbers of the items, and an optional boolean
+``also_new`` flag), with headroom for a code fence or a stop across all
+``UNDER_WAY_READ_ROWS`` items."""
+
+ANSWER_CHOICE_OUTPUT_MAX_TOKENS = 256
+"""What that model may write for ``_read_choice``: one line of JSON carrying
+``answers``, ``relation`` (``bare`` / ``condition_for_waiting`` /
+``independent_new_task``), ``choice``, ``has_note``, a short ``split_reason``,
+and an optional ``also_new_task`` clause, with headroom for CJK text and a
+code fence."""
+
+ANSWER_SPLIT_REASON_MAX_TOKENS = 80
+"""Cap on the small-model ``split_reason`` forwarded to the waiting task agent
+and to downstream Target 2 verification prompts."""
 
 UNDER_WAY_READ_SECONDS = 6.0
 """How long it is read for. A reading that does not come by then, like one
@@ -543,6 +563,13 @@ TEAM_ASK_MEMBERS_MAX_TOKENS = 60
 """Cap on what the user is told of one member of a team that is asked about:
 its preset and what it takes."""
 
+TEAM_BOARD_SUBJECT_MAX_TOKENS = 60
+"""Cap on the title of the entry the host puts on a leader's team board for one
+part (its one line, ``nekopower/host/team_board.py``). Every open entry is one
+line of the board each member is shown (``TASK_DAG_CONTEXT_MAX_TOKENS``): six
+parts at this cap still fit in it. Its description is the part's brief, under
+``TEAM_PART_BRIEF_MAX_TOKENS``, read only by whoever asks for it."""
+
 TEAM_STALL_SECONDS = 120.0
 """How long a leader's commission may stand with every task agent it started
 over, no run of its own under way and nothing asked of the user, before the
@@ -561,7 +588,10 @@ there. As many as the leader is told of (``LEADER_ROSTER_MEMBERS``)."""
 # ---------------------------------------------------------------------------
 
 TASK_AGENT_MAX_CONCURRENT = 10
-"""Task agents at work at the same time; further commissions wait in the queue."""
+"""Task agents at work at the same time; further commissions wait in the queue.
+The default of the registered limit ``task_agent_max_concurrent``, which
+temporary ``limit_bonuses`` can raise by at most 5: kept below
+``DSH_SESSION_SLOTS``."""
 
 TASK_AGENT_MAX_TOOL_CALLS_PER_TURN = 100
 """Maximum number of tool calls executed from a single assistant reply.
@@ -753,6 +783,22 @@ BOARD_REVISION_KEPT_SECONDS = 10.0
 a change stand still (the ledger's count of writes, the dates of the project
 and template files). What those marks do not show (the model that is
 configured, a session getting old) is seen once this is over."""
+
+TEAM_TASKS_MAX_ROWS = 200
+"""Most tasks of the list a leader shares with its team that a page is given
+(``board.read_team_tasks``), those with the lowest ids; the rest are counted."""
+
+TEAM_TASKS_SUBJECT_MAX_TOKENS = 80
+"""Cap on the subject of each of those tasks as a page is given it."""
+
+TEAM_TASKS_DESCRIPTION_MAX_TOKENS = 1600
+"""Cap on the description of each of those tasks as a page is given it. Above
+``TEAM_PART_BRIEF_MAX_TOKENS``: what the leader told a member of its team when
+it started it comes whole."""
+
+TEAM_TASKS_FILE_MAX_BYTES = 4 * 1024 * 1024
+"""A shared task list file larger than this is not read for a page: it is shown
+as empty."""
 
 SESSION_DRAFT_INPUT_MAX_TOKENS = 2000
 """Cap on everything sent to the model to fill in the form of a new session
@@ -1117,6 +1163,15 @@ where prompt caching has been observed (``cache_read > 0`` or
 pre-compaction to avoid paying full-price input on sessions that may never
 resume."""
 
+TASK_AGENT_SUMMARY_IMAGES_WARM_SECONDS = 300.0
+"""How long after the session's last reply from its primary model a summary
+request still carries the pictures of the conversation (where prompt caching
+works for the model): the head of the request is then likely still in the
+provider's cache, which most keep for five minutes after the last read, and
+leaving the pictures out would make everything after the first one a miss.
+Later, or before any reply in this opening, they are left out: read at the
+full price, they would only add to the request."""
+
 MODEL_CACHE_TTL_MIN_SECONDS = 180.0
 """Lower floor for learned prompt-cache TTL estimates (3 minutes)."""
 
@@ -1218,6 +1273,13 @@ do the ones a task agent started for part of its work, or copies
 (``Ledger.session_alive``). Counted from when a commission in the session last
 changed its status, which is when the last one ended."""
 
+SESSION_ADHOC_MEMBER_LIFETIME_HOURS = 24
+"""How long after its last commission ended an ad-hoc project member opened via
+the staff ``open`` tool stays active before being shelved as idle (freeing its
+project member slot in ``PROJECT_MEMBERS_MAX``). Recalled explicitly by the user
+(``recall_agent``), it is promoted out of ad-hoc status and uses the standard
+member lifetime."""
+
 DEFERRED_COMMISSION_SECONDS = 3600.0
 """How long a deferred plugin result may stay open before the commission fails."""
 
@@ -1311,18 +1373,23 @@ SESSION_MESSAGE_TARGET_INTERVAL_SECONDS = 60.0
 
 SESSION_MESSAGES_PER_HOUR = 20
 """Notes one session may write within an hour, to whomever. The questions it
-asks (``SESSION_ASKS_PER_HOUR``) are counted apart and take none of these."""
+asks (``SESSION_ASKS_PER_HOUR``) are counted apart and take none of these.
+The default of the registered limit ``session_messages_per_hour``, which
+temporary ``limit_bonuses`` can raise."""
 
 SESSION_ASKS_PER_HOUR = 10
 """Questions one session may ask other sessions within an hour (``ask_session``),
 counted apart from its notes. Each one has a copy of the other session's
 conversation answer it, and every request of that copy carries the whole of
-that conversation."""
+that conversation. The default of the registered limit
+``session_asks_per_hour``, which temporary ``limit_bonuses`` can raise."""
 
 SESSION_ASK_MAX_REQUESTS = 8
 """Model requests the copy that answers such a question may make; with them
 used up its run ends, and the asker is told what came of it. A question is
-cut to ``SESSION_MESSAGE_MAX_TOKENS`` like a note."""
+cut to ``SESSION_MESSAGE_MAX_TOKENS`` like a note. The default of the
+registered limit ``session_ask_max_requests``, which temporary
+``limit_bonuses`` can raise."""
 
 SESSION_MESSAGE_QUEUE_MAX = 50
 """Notes that may wait to be handed to one session at a time; with that many
@@ -1896,6 +1963,22 @@ and ``reap_worktrees``). Runs off the request path so large folders such as
 STORAGE_MAX_ITEMS = 200
 """Most items returned per cleanable section (worktrees, working directories) in
 ``GET /console/storage``; additional items are counted in ``more``."""
+
+DISK_LOW_FREE_BYTES = 5 * 1024**3
+"""The console says that a disk is low when less than this is free on the one
+NekoPower's data is on, or on one a project works on."""
+
+DISK_BLOCK_FREE_BYTES = 3 * 1024**3
+"""Nothing new is begun when less than this is free on either
+(``nekopower/host/disk_space.py``). Above ``WORKTREE_MIN_FREE_BYTES``, so new
+work is held up before it would lose the working copy it is kept apart in."""
+
+DISK_READ_SECONDS = 2.0
+"""How long reading the free space of a disk may take (a network drive that
+does not answer); past it the disk counts as unreadable and holds nothing up."""
+
+DISK_NOTICE_INTERVAL_SECONDS = 24 * 3600.0
+"""While a disk stays full, the user is told on the HUD no more often than this."""
 
 SPACE_UPKEEP_INTERVAL_SECONDS = 6 * 3600.0
 """Least time between two rounds of tidying the space (archiving idle
@@ -2602,6 +2685,65 @@ DSH_PNPM_REGISTRIES: tuple[str, ...] = (
 """Where pnpm, and then the plugins, are fetched from: the npm registry, then
 a mirror of it reachable where it is slow. The first that answers is used."""
 
+DSH_OFFICIAL_PLUGINS: tuple[str, ...] = (
+    "@deepseek-ai/dsh-experimental-tool-worktree",
+    "@deepseek-ai/dsh-experimental-session-search",
+    "@deepseek-ai/dsh-experimental-ralph-bundle",
+    "@deepseek-ai/dsh-experimental-terminal-bundle",
+    "@deepseek-ai/dsh-experimental-badge-skill-bundle",
+    "@deepseek-ai/dsh-experimental-session-titles-bundle",
+    "@deepseek-ai/dsh-experimental-voice-input-bundle",
+    "@deepseek-ai/dsh-experimental-cot-translation-bundle",
+    "@deepseek-ai/dsh-experimental-auto-review",
+    "@deepseek-ai/dsh-experimental-inspector-profile",
+    "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+    "@deepseek-ai/dsh-experimental-agent-team-profile",
+    "@deepseek-ai/dsh-experimental-schedule-bundle",
+)
+"""The optional plugins that are inside dsh's own program: switching one on
+fetches nothing. dsh keeps no list of them on the disk; these are the names
+``DSH_VERSION`` resolved when each was tried, so they are tried again when
+that version changes. That a name is here says only that dsh finds it:
+several add nothing to a dsh that serves ACP (pages of dsh's own interface)
+or work against the host (``agent-team`` needs the subagent tools the host
+switches off)."""
+
+DSH_PLUGIN_SECONDS = 900.0
+"""How long adding or removing a dsh plugin may take, fetching pnpm the first
+time (some 45 MB) and the look at what dsh loads included. Then it is stopped
+and what it had changed is put back. Putting it back
+(``DSH_PLUGIN_REPAIR_SECONDS``) and ending dsh afterwards are not part of it."""
+
+DSH_PLUGIN_CHECK_SECONDS = 30.0
+"""How long dsh gets to say which of its plugins it loads
+(``--dump-config``). It takes a fraction of a second; the first start after
+a download reads 270 MB."""
+
+DSH_PLUGIN_REPAIR_SECONDS = 60.0
+"""How long pnpm gets to put the plugins back as they were after one was to
+be replaced and that failed. Then those that are not are switched off."""
+
+DSH_PLUGIN_LOOK_AGAIN_SECONDS = 60.0
+"""How long after dsh gave no answer in time it is asked again, when a page
+shows its plugins."""
+
+DSH_PLUGIN_LOCK_SECONDS = 10.0
+"""How long the host waits for dsh to let go of the lock of its profile's
+``package.json`` before it gives a change of the plugin list up."""
+
+DSH_PLUGIN_LOGS_KEPT = 5
+"""How many of the logs dsh writes for each plugin operation are kept; it
+never removes one itself."""
+
+DSH_PLUGIN_APPROVAL_SECONDS = 600.0
+"""How long after the user allowed a command that adds a dsh plugin the host
+carries that command out. It asks for it within a second or two, unless the
+commands in front of it on the same line take their time."""
+
+DSH_PLUGIN_OUTPUT_BYTES = 65536
+"""How much of the end of what dsh and pnpm wrote is kept of one plugin
+operation."""
+
 DSH_DOWNLOAD_CONNECT_SECONDS = 15.0
 DSH_DOWNLOAD_READ_SECONDS = 60.0
 """How long one host gets to accept the connection, and to send the next
@@ -2836,6 +2978,14 @@ MESSENGER_APPROVAL_TTL_SECONDS = 24 * 3600
 MESSENGER_APPROVAL_REQUESTS_PER_CHANNEL_HOUR = 6
 """Per-channel hourly cap on newly created external ``Q<id>`` approval requests (anti-spam)."""
 
+MESSENGER_HOST_LIMIT_RAISE_FRACTION = 0.5
+"""Share of a budget rule's limit the host asks for when that rule holds an external message back.
+
+When a message is stopped by a budget before the model is called, the host opens one
+temporary limit-raise card for the owner: the larger of this share of the rule's limit
+and twice the blocked batch's estimated usage, capped by the limit's ``max_bonus``.
+"""
+
 MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS = 15
 """Hard maximum cumulative bonus above ``DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS`` allowed via ``limit_bonuses``."""
 
@@ -2881,23 +3031,17 @@ MESSENGER_OWNER_INBOX_MAX_VIEWS = 3
 MESSENGER_CHANNEL_EXPERIENCE_MAX_ACTIVE = 40
 """Independent active card cap for ``kind='channel'`` shared experience cards."""
 
-MESSENGER_MESSAGE_SESSION_PER_HOUR = 20
-"""Default hourly cap on cross-session ``message_session`` sends per session."""
-
-MESSENGER_MESSAGE_SESSION_COOLDOWN_SECONDS = 60
-"""Default per-target cooldown (seconds) for cross-session ``message_session`` sends."""
+# Cross-session ``message_session`` / ``ask_session`` of messenger dialogue sessions
+# run through the same paths as task agents' and share their hourly caps, cooldown
+# and depth (``SESSION_MESSAGES_PER_HOUR``, ``SESSION_ASKS_PER_HOUR``,
+# ``SESSION_MESSAGE_TARGET_INTERVAL_SECONDS``, ``SESSION_MESSAGE_MAX_DEPTH``); the
+# hourly caps can be raised for a while through ``limit_bonuses``.
 
 MESSENGER_MESSAGE_SESSION_MAX_TOKENS = 1_500
 """Hard token ceiling for a single cross-session ``message_session`` or ``ask_session`` payload."""
 
-MESSENGER_ASK_SESSION_PER_HOUR = 10
-"""Default hourly cap on cross-session ``ask_session`` requests per session."""
-
 MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS = 3
 """Hard ceiling on model requests inside a forked dialogue session answering ``ask_session``."""
-
-MESSENGER_CROSS_SESSION_MAX_DEPTH = 2
-"""Default maximum relay depth for cross-session message chains."""
 
 MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR = 10
 """Default hourly cap on main-session body-side side-answer calls, counted globally across all requester sessions."""

@@ -667,9 +667,16 @@ def _with_busy_retry(attempt) -> None:
     attempt()
 
 
-def _replace_with_busy_retry(temp_path: str, target_path: Path) -> None:
+def _replace_with_busy_retry(
+    temp_path: str, target_path: Path, *, before_replace: Callable[[], None] | None = None,
+) -> None:
     """Replace the target, briefly retrying Windows' "target is busy" errors."""
-    _with_busy_retry(lambda: os.replace(temp_path, target_path))
+    def attempt():
+        if before_replace is not None:
+            before_replace()
+        os.replace(temp_path, target_path)
+
+    _with_busy_retry(attempt)
 
 
 def _publish_once(source: str, target_path: Path) -> None:
@@ -869,8 +876,12 @@ def atomic_write_text(
     encoding: str = "utf-8",
     create_parents: bool = True,
     strict_dir_sync: bool = False,
+    before_replace: Callable[[], None] | None = None,
 ) -> None:
     """Atomically replace a text file in the same directory.
+
+    An optional check runs after staging, immediately before each replace
+    attempt. It can raise to abandon the staged file and keep the old value.
 
     ``create_parents=False`` refuses to recreate a missing parent directory:
     the temp-file creation then raises FileNotFoundError and nothing is
@@ -890,7 +901,10 @@ def atomic_write_text(
             temp_file.write(content)
             temp_file.flush()
             os.fsync(temp_file.fileno())
-        _replace_with_busy_retry(temp_path, target_path)
+        if before_replace is None:
+            _replace_with_busy_retry(temp_path, target_path)
+        else:
+            _replace_with_busy_retry(temp_path, target_path, before_replace=before_replace)
     except BaseException:
         # Catch BaseException: Ctrl-C/SystemExit during write/fsync is common; Exception alone
         # leaves tmp files until the next sweep window plus 24h.
@@ -942,9 +956,12 @@ def atomic_write_json(
     ensure_ascii: bool = False,
     indent: int | None = 2,
     strict_dir_sync: bool = False,
+    max_bytes: int | None = None,
     **json_kwargs: Any,
 ) -> None:
     """Serialize JSON and atomically replace the destination file.
+
+    If max_bytes is set, reject oversized output before touching the file.
 
     ``NaN`` / ``Infinity`` are rejected by default (M-001 / P0-1b). They are not
     valid JSON, ``json.load`` accepts them again, and the failure then surfaces
@@ -963,6 +980,13 @@ def atomic_write_json(
         indent=indent,
         **json_kwargs,
     )
+    if max_bytes is not None:
+        # Match text-mode newline translation and write exactly what we measured.
+        raw = content.replace("\n", os.linesep).encode(encoding)
+        if len(raw) > max_bytes:
+            raise OSError(errno.EFBIG, "JSON exceeds the file size limit")
+        atomic_write_bytes(path, raw, strict_dir_sync=strict_dir_sync)
+        return
     atomic_write_text(
         path,
         content,

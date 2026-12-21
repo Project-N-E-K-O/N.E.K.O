@@ -8,24 +8,9 @@ Only variables explicitly read by current code are supported. A `NEKO_` prefix i
 | --- | ---: | --- |
 | `NEKO_MAIN_SERVER_PORT` | 48911 | Main Web/API server |
 | `NEKO_MEMORY_SERVER_PORT` | 48912 | Memory server |
-| `NEKO_MONITOR_SERVER_PORT` | 48913 | Monitor service |
 | `NEKO_COMMENTER_SERVER_PORT` | 48914 | Commenter service |
 | `NEKO_TOOL_SERVER_PORT` | 48915 | Agent/tool server |
 | `NEKO_USER_PLUGIN_SERVER_PORT` | 48916 | User-plugin host |
-
-## Optional Monitor service
-
-| Preferred variable | Default | Description |
-| --- | --- | --- |
-| `NEKO_MONITOR_HOST` | `0.0.0.0` | Monitor bind address (`MONITOR_HOST` is accepted for compatibility). IPv6 may be written with or without brackets; `::` listens on IPv6 only |
-| `NEKO_MONITOR_TOKEN` | empty | Optional full-access token for every Monitor HTTP/WebSocket route except static model assets, including the `/sync*` routes the main server writes to (`MONITOR_TOKEN` is also accepted) |
-| `NEKO_MONITOR_VIEWER_TOKEN` | empty | Optional read-only token for viewer pages, APIs and `/ws`, `/subtitle_ws`; it cannot reach `/sync*`. Only used when `NEKO_MONITOR_TOKEN` is set (`MONITOR_VIEWER_TOKEN` is also accepted) |
-
-Monitor authentication is disabled when the token is empty for backwards compatibility. Keep the default open listener on a trusted LAN, or set the host to `127.0.0.1` for local-only use. Never include the token in logs or source control. The main server dials `NEKO_MONITOR_HOST` directly (wildcards map to the matching loopback: `0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) and sends the token automatically.
-
-When the token is set, native clients send `Authorization: Bearer <token>` (or `X-Monitor-Token`). In a browser, open the viewer once as `http://<host>:<port>/<name>?token=<token>`: Monitor answers with a redirect that removes the token from the address bar and sets an HttpOnly `neko_monitor_session_<port>` cookie. Share viewer links with `NEKO_MONITOR_VIEWER_TOKEN`: a link carrying `NEKO_MONITOR_TOKEN` also grants write access to `/sync*`, so anyone holding it can inject subtitles or chat into every viewer.
-
-The cookie holds a 30-day signed session, not a token; it only grants viewer routes (never `/sync*`), WebSocket handshakes that use it must come from the same host and port, and changing either token invalidates it. Browsers send cookies to every port of the same host, so other local services (main server, plugin host) also receive it and could replay it to read Monitor viewer data until it expires; rotate a token to revoke all sessions. Behind a TLS-terminating reverse proxy, keep the original `Host` header (nginx: `proxy_set_header Host $http_host;`, otherwise realtime WebSockets are rejected) and list the proxy in uvicorn's `FORWARDED_ALLOW_IPS` (default `127.0.0.1`) so the cookie is marked `Secure`.
 
 Electron stores port overrides in `port_config.json` under `%APPDATA%\N.E.K.O` on Windows, macOS Application Support, or `$XDG_CONFIG_HOME/N.E.K.O` on Linux. Explicit environment values win.
 
@@ -80,10 +65,49 @@ deployments.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `OPENBLAS_NUM_THREADS` | `1`, applied when no thread count is set | Thread count for the OpenBLAS library bundled with numpy. OpenBLAS reserves a 32 MiB buffer per thread when numpy loads, so its CPU-count default commits several hundred MiB in every process that imports numpy without ever using it. A positive number set in the shell, `.env`, or the container through this variable, `OPENBLAS_DEFAULT_NUM_THREADS`, `GOTO_NUM_THREADS`, or `OMP_NUM_THREADS` is kept; a blank, zero, negative, or non-numeric value counts as unset, because OpenBLAS ignores it. Plugin processes inherit the setting, and so do programs that plugins start (the app launcher, stdio MCP servers). Commands the task agent runs for you, in the built-in runtime or in dsh, do not: the injected default is removed from their environment, and a thread count you set yourself is passed through. |
+| `OPENBLAS_NUM_THREADS` | `1`, applied when no thread count is set | Thread count for the OpenBLAS library bundled with numpy. OpenBLAS reserves a 32 MiB buffer per thread when numpy loads, so its CPU-count default commits several hundred MiB in every process that imports numpy without ever using it. A positive number set in the shell, `.env`, or the container through this variable, `OPENBLAS_DEFAULT_NUM_THREADS`, `GOTO_NUM_THREADS`, or `OMP_NUM_THREADS` is kept; a blank, zero, negative, or non-numeric value counts as unset, because OpenBLAS ignores it. Plugin processes inherit the setting, and so do programs that plugins start (for example stdio MCP servers). Commands the task agent runs for you, in the built-in runtime or in dsh, do not: the injected default is removed from their environment, and a thread count you set yourself is passed through. |
 | `NEKO_INJECTED_OPENBLAS_THREADS` | Set by N.E.K.O | Internal. Written next to an injected `OPENBLAS_NUM_THREADS` so the default can be told apart from a value you set. Do not set it by hand. |
 
-## Plugin autostart concurrency
+## Plugin runtime
+
+Read by the plugin server when it starts. Set them before you launch N.E.K.O.
+Booleans are on for `true`, `1`, `yes`, and `on`, and off for anything else,
+unless the table says otherwise.
+A number that cannot be read means the default. What the limits mean for a
+plugin is explained in [How a plugin runs](/plugins/runtime-model).
+
+For plugin development:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `NEKO_PLUGIN_HOT_RELOAD` | off | Reload a running plugin when one of its `*.py` files or its `plugin.toml` changes. |
+| `NEKO_PLUGIN_HOT_RELOAD_DEBOUNCE` | `1.5` | Seconds without another change before the reload. |
+| `NEKO_PLUGIN_HOT_RELOAD_INTERVAL` | `1.0` | Seconds between two looks at the files. |
+| `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS` | empty | Comma-separated origins, such as a frontend development server or your reverse proxy, that pass the origin check for the CSRF token and for write requests. Only for pages you trust. It does not change CORS, which allows only pages on this computer and the Market: a page on another computer must reach the plugin server through a proxy at its own origin. |
+| `PLUGIN_CONFIG_ROOT` | `.neko-plugin-installations/plugins` in the data root | Folder for installed plugin code. Settings and data of the plugins stay in the data root. |
+
+Time limits, in seconds:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `NEKO_PLUGIN_STARTUP_TIMEOUT` | `10` | One plugin start. `[plugin_runtime].timeout` of a plugin takes its place. |
+| `NEKO_PLUGIN_EXECUTION_TIMEOUT` | `300` | An entry without a `timeout`, called from the plugin manager, a page, a panel or a chat card. |
+| `NEKO_RUN_EXECUTION_TIMEOUT` | `300` | An entry without a `timeout`, called by the Agent. |
+| `NEKO_PLUGIN_SHUTDOWN_TIMEOUT` | `1.5` | Stopping one plugin. Then it is ended by force. |
+
+An entry's own `timeout` takes the place of both entry limits.
+
+Processes, checks, and startup:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `NEKO_PLUGIN_SHARED_HOST_ENABLED` | not set | Let suitable plugins share one process. When set (`1/true/yes/on` or `0/false/no/off`), it takes the place of the stored switch, which is on by default. Off gives every plugin its own process. |
+| `NEKO_PLUGIN_STANDBY_POOL_ENABLED` | on | Keep one prepared process ready while a plugin that starts on demand needs its own process. Only `0`, `false`, `no`, or `off` turns it off. |
+| `NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED` | off | Never refuse a use because of plugin permissions. Uses are still recorded. |
+| `NEKO_PLUGIN_PAGE_MUTATION_REQUIRE_TOKEN` | off | `1`, `true`, or `yes` (not `on`) makes the CSRF token mandatory for write requests from plugin pages. Plugin pages that do not send it stop working. For publicly reachable servers. |
+| `NEKO_PLUGIN_SYNC_AUTO_START_ON_TOGGLE` | off | A manual start or stop also changes whether the plugin starts next time. |
+
+### Plugin autostart concurrency
 
 | Variable | Default | Description |
 | --- | --- | --- |

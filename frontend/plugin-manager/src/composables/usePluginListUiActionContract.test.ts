@@ -102,6 +102,16 @@ describe('plugin list UI action navigation contract', () => {
     expect(mocks.openExternalUrl).not.toHaveBeenCalled()
   })
 
+  it.each([
+    // "Details" says so: without it a running plugin's page opens on its panel.
+    ['open_detail', 'detail'], ['open_panel', 'panel'], ['open_config', 'config'], ['open_guide', 'guide'],
+  ])('%s opens the plugin’s own page where it says (?tab=%s)', async (id, tab) => {
+    const plugin = makePlugin({ id, kind: 'builtin' })
+    const { executeAction } = usePluginListContextActions()
+    await executeAction({ id, kind: 'builtin', source: 'builtin', label: id, disabled: false } as never, plugin)
+    expect(mocks.routerPush).toHaveBeenCalledWith({ path: '/plugins/generic-plugin', query: { tab } })
+  })
+
   it('warns when deletion restores a builtin that cannot restart', async () => {
     vi.mocked(deletePlugin).mockResolvedValue({
       success: true,

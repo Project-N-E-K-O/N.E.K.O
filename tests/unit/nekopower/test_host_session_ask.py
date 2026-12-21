@@ -23,7 +23,9 @@ counted with the notes it writes and on its own.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -121,6 +123,22 @@ async def _at_rest(host: Any, scripts: dict[str, ScriptedLLM]) -> Any:
     await wait_until(lambda: _resting(host, photos), what="the photos resting")
     await wait_until(lambda: photos not in host.task_agents._held_by.values(), what="the photos letting go")
     return await host.ledger.get(photos)
+
+
+_REGISTERED = {
+    "SESSION_ASKS_PER_HOUR": "session_asks_per_hour",
+    "SESSION_MESSAGES_PER_HOUR": "session_messages_per_hour",
+    "SESSION_ASK_MAX_REQUESTS": "session_ask_max_requests",
+}
+
+
+def _set_limit(monkeypatch: pytest.MonkeyPatch, setting: str, value: int) -> None:
+    """Set a limit that may be raised for a while: the setting, and the default it is registered with."""
+    from nekopower.host.governance_schema import LIMIT_REGISTRY
+
+    key = _REGISTERED[setting]
+    monkeypatch.setattr(f"config.nekopower_settings.{setting}", value)
+    monkeypatch.setitem(LIMIT_REGISTRY, key, dataclasses.replace(LIMIT_REGISTRY[key], default=float(value)))
 
 
 async def test_a_session_is_asked_a_question_that_a_copy_of_it_answers_and_it_is_not_disturbed(hosts, tmp_path):
@@ -266,7 +284,7 @@ async def test_the_copy_that_answers_has_nothing_that_writes_or_reaches_other_se
 
 
 async def test_a_copy_that_uses_up_its_requests_ends_and_the_asker_is_told(hosts, tmp_path, monkeypatch):
-    monkeypatch.setattr("config.nekopower_settings.SESSION_ASK_MAX_REQUESTS", 2)
+    _set_limit(monkeypatch, "SESSION_ASK_MAX_REQUESTS", 2)
     reading = [[call("glob", {"pattern": "*"}, f"call-{index}"), finish("tool_calls")] for index in range(5)]
     scripts = {
         QUESTION: ScriptedLLM(reading),
@@ -315,6 +333,42 @@ async def _asker_at_work(host: Any, scripts: dict[str, ScriptedLLM]) -> Any:
 
 def _ask(host: Any, asker: Any, session: str = "photos", question: str = QUESTION) -> Any:
     return host.task_agents._cb_session_ask(asker.session_id, {"session": session, "question": question})
+
+
+async def test_a_question_finds_no_place_once_a_raise_of_the_places_runs_out(hosts, tmp_path, monkeypatch):
+    release, held = _held()
+    scripts = {QUESTION: ScriptedLLM([[say("An answer."), finish()]]), PHOTOS: _photos(), BUILD: held}
+    host = _host(hosts, tmp_path, scripts)
+    photos = await _at_rest(host, scripts)
+    await host.ledger.update_session(photos.session_id, name="photos")
+    asker = await _asker_at_work(host, scripts)
+    await host.brain.settle()
+    await host.task_agents.settle()
+    assert len(host.task_agents.running) == 1
+    places = [2.0]
+
+    async def effective(limit_key: str, scope_key: str = "global") -> float:
+        return places[0] if limit_key == "task_agent_max_concurrent" else 10.0
+
+    monkeypatch.setattr(host.governance, "effective_limit", effective)
+    await host.task_agents._read_limit()
+    assert host.task_agents.limit == 2
+    # The raise runs out with nothing given a place since: the copy would be a second at work.
+    places[0] = 1.0
+    assert host.task_agents.limit == 2
+    copies: list[str] = []
+    fork = host.task_agents.fork_session
+
+    async def copied(session_id: str, **kwargs: Any) -> Any:
+        copies.append(session_id)
+        return await fork(session_id, **kwargs)
+
+    monkeypatch.setattr(host.task_agents, "fork_session", copied)
+    with pytest.raises(RuntimeError, match="no task agent place is free"):
+        await _ask(host, asker)
+    # Refused before anything is copied for it.
+    assert copies == []
+    release.set()
 
 
 async def test_what_cannot_be_asked_is_refused_with_what_to_do_instead(hosts, tmp_path, monkeypatch):
@@ -405,9 +459,209 @@ def test_a_session_asks_ten_questions_an_hour_and_writes_twenty_notes_counted_ap
     assert (settings.SESSION_ASKS_PER_HOUR, settings.SESSION_MESSAGES_PER_HOUR) == (10, 20)
 
 
+def _hourly_caps(monkeypatch: pytest.MonkeyPatch, *, asks: int, notes: int) -> None:
+    """Set what a session may ask and write within the hour."""
+    _set_limit(monkeypatch, "SESSION_ASKS_PER_HOUR", asks)
+    _set_limit(monkeypatch, "SESSION_MESSAGES_PER_HOUR", notes)
+
+
+def _in_two_hours(host: Any) -> None:
+    """Move the clock of governance two hours on: a raise granted for an hour has run out."""
+    later = time.time() + 2 * 3600.0
+    host.governance._clock = lambda: later
+
+
+async def _fence_and_photos(host: Any, scripts: dict[str, ScriptedLLM]) -> Any:
+    """The photos and the fence resting, named so, and a commission of the build at work that asks or writes."""
+    photos = await _at_rest(host, scripts)
+    await host.ledger.update_session(photos.session_id, name="photos")
+    fence = (await _dispatch(host, "paint the fence")).commission_id
+    await wait_until(lambda: _resting(host, fence), what="the fence resting")
+    await host.ledger.update_session((await host.ledger.get(fence)).session_id, name="fence")
+    return await _asker_at_work(host, scripts)
+
+
+async def test_a_raise_of_the_hourly_questions_lets_more_be_asked_until_it_runs_out(hosts, tmp_path, monkeypatch):
+    _hourly_caps(monkeypatch, asks=1, notes=20)
+    release, held = _held()
+    scripts = {
+        QUESTION: ScriptedLLM([[say("An answer."), finish()]] * 3),
+        PHOTOS: _photos(),
+        BUILD: held,
+        "paint the fence": ScriptedLLM([[say("Painting."), *_rests()]]),
+    }
+    host = _host(hosts, tmp_path, scripts, max_task_agents=6)
+    asker = await _fence_and_photos(host, scripts)
+
+    assert (await _ask(host, asker))["message"].startswith('Asked "photos"')
+    with pytest.raises(RuntimeError, match="has asked 1 questions within the hour"):
+        await _ask(host, asker, "fence")
+    await host.governance.apply_limit_bonus(
+        limit_key="session_asks_per_hour", delta=1.0, duration_hours=1.0, reason="a busy afternoon"
+    )
+    assert (await _ask(host, asker, "fence"))["message"].startswith('Asked "fence"')
+    with pytest.raises(RuntimeError, match="has asked 2 questions within the hour"):
+        await _ask(host, asker, "fence")
+    # The raise has run out: what was set holds again.
+    _in_two_hours(host)
+    with pytest.raises(RuntimeError, match="has asked 1 questions within the hour"):
+        await _ask(host, asker, "fence")
+    release.set()
+
+
+async def test_a_raise_of_the_hourly_notes_lets_more_be_written_until_it_runs_out(hosts, tmp_path, monkeypatch):
+    _hourly_caps(monkeypatch, asks=10, notes=2)
+    monkeypatch.setattr("config.nekopower_settings.SESSION_MESSAGE_TARGET_INTERVAL_SECONDS", 0.0)
+    release, held = _held()
+    scripts = {
+        PHOTOS: _photos(),
+        BUILD: held,
+        "paint the fence": ScriptedLLM([[say("Painting."), *_rests()]]),
+    }
+    host = _host(hosts, tmp_path, scripts, max_task_agents=6)
+    asker = await _fence_and_photos(host, scripts)
+
+    def send(said: str) -> Any:
+        return host.task_agents._cb_session_send(asker.session_id, {"to": "fence", "message": said})
+
+    for said in ("the build is green", "and deployed"):
+        await send(said)
+    with pytest.raises(RuntimeError, match="has written 2 notes within the hour"):
+        await send("and tagged")
+    await host.governance.apply_limit_bonus(
+        limit_key="session_messages_per_hour", delta=1.0, duration_hours=1.0, reason="a busy afternoon"
+    )
+    await send("and tagged")
+    with pytest.raises(RuntimeError, match="has written 3 notes within the hour"):
+        await send("and announced")
+    # The raise has run out: what was set holds again.
+    _in_two_hours(host)
+    with pytest.raises(RuntimeError, match="has written 2 notes within the hour"):
+        await send("and announced")
+    release.set()
+
+
+async def test_a_raise_of_the_requests_of_a_copy_that_answers_holds_for_what_is_asked_until_it_runs_out(
+    hosts, tmp_path, monkeypatch
+):
+    _set_limit(monkeypatch, "SESSION_ASK_MAX_REQUESTS", 2)
+    release, held = _held()
+    scripts = {
+        QUESTION: ScriptedLLM([[say("An answer."), finish()]] * 2),
+        PHOTOS: _photos(),
+        BUILD: held,
+        "paint the fence": ScriptedLLM([[say("Painting."), *_rests()]]),
+    }
+    host = _host(hosts, tmp_path, scripts, max_task_agents=6)
+    specs: list[Any] = []
+    spec_of = host.task_agents._spec
+
+    async def noting(*args: Any, **kwargs: Any) -> Any:
+        spec = await spec_of(*args, **kwargs)
+        specs.append(spec)
+        return spec
+
+    monkeypatch.setattr(host.task_agents, "_spec", noting)
+    asker = await _fence_and_photos(host, scripts)
+    fork = host.task_agents.fork_session
+
+    async def copied_as_the_raise_runs_out(session_id: str, **kwargs: Any) -> Any:
+        copy = await fork(session_id, **kwargs)
+        _in_two_hours(host)
+        return copy
+
+    monkeypatch.setattr(host.task_agents, "fork_session", copied_as_the_raise_runs_out)
+    await host.governance.apply_limit_bonus(
+        limit_key="session_ask_max_requests", delta=1.0, duration_hours=1.0, reason="a long question"
+    )
+    # Raised when it is asked: the copy keeps the raise, though it runs out while the copy is made.
+    assert (await _ask(host, asker))["message"].startswith('Asked "photos"')
+    # The raise has run out: the next copy makes no more requests than was set.
+    assert (await _ask(host, asker, "fence"))["message"].startswith('Asked "fence"')
+
+    async def most_requests() -> dict[str, Any]:
+        copies = {child.name: child.session_id for child in await host.ledger.select(parent_id=asker.id)}
+        return {
+            name: spec.limits.max_turns
+            for name, session_id in copies.items()
+            for spec in specs
+            if spec.session_id == session_id
+        }
+
+    async def both_opened() -> bool:
+        return len(await most_requests()) == 2
+
+    await wait_until(both_opened, what="both copies opened")
+    assert await most_requests() == {"ask-1": 3, "ask-2": 2}
+    release.set()
+
+
+async def test_the_session_caps_are_listed_with_the_limits_that_may_be_raised(hosts, tmp_path):
+    host = _host(hosts, tmp_path, {})
+    snapshot = await host.governance.get_limit_snapshot("global")
+    listed = {entry["key"]: entry for entry in snapshot["limits"]}
+    assert listed["session_messages_per_hour"]["effective"] == 20.0
+    assert listed["session_asks_per_hour"]["effective"] == 10.0
+    assert listed["session_ask_max_requests"]["effective"] == 8.0
+
+
+async def test_a_raise_asked_for_under_a_channel_is_kept_under_global_where_the_session_caps_read_it(hosts, tmp_path):
+    host = _host(hosts, tmp_path, {})
+    governance = host.governance
+    # What the messenger cat asks for without a scope is put under its channel.
+    asked = await governance.request_limit_raise(
+        limit_key="session_asks_per_hour",
+        delta=5.0,
+        scope_key="Lan:ext_qq_group:12345",
+        reason="a busy afternoon",
+        requester_channel_slug="Lan:ext_qq_group:12345",
+    )
+    assert asked["target_scope"] == "global"
+    await governance.resolve_approval_desktop(asked["id"], "once")
+    assert await host.task_agents._governed_count_limit("session_asks_per_hour", 10) == 15
+    # Granted from the desk under a channel as well.
+    await governance.apply_limit_bonus(
+        limit_key="session_messages_per_hour", delta=4.0, scope_key="Lan:ext_qq_group:12345", duration_hours=1.0
+    )
+    assert await host.task_agents._governed_count_limit("session_messages_per_hour", 20) == 24
+    # Asked for at the desk without a typed turn: the card is for global, as it will be granted.
+    carded = await governance.execute_desktop_governance(
+        lanlan_name="Lan",
+        action_kind="limit_raise",
+        payload={"limit_key": "session_ask_max_requests", "delta": 2.0, "scope_key": "Lan:ext_qq_group:12345"},
+        target_scope="Lan:ext_qq_group:12345",
+    )
+    assert carded["requires_approval"] and carded["approval"]["target_scope"] == "global"
+    assert carded["approval"]["payload"]["scope_key"] == "global"
+    # One kept under the channel before (it was never read) is not shown as if it counted.
+    now = time.time()
+    await host.ledger.run(
+        lambda conn: conn.execute(
+            "INSERT INTO limit_bonuses (limit_key, scope_key, delta, reason, approval_id, evidence_ref, "
+            "granted_by, created_at, expires_at) VALUES (?, ?, ?, '', '', '', 'desktop_ui', ?, ?)",
+            ("session_asks_per_hour", "Lan:ext_qq_group:12345", 7.0, now, now + 3600.0),
+        )
+    )
+    assert await host.task_agents._governed_count_limit("session_asks_per_hour", 10) == 15
+    # The channel's view shows what holds, no more.
+    channel = {entry["key"]: entry for entry in (await governance.get_limit_snapshot("Lan:ext_qq_group:12345"))["limits"]}
+    assert channel["session_asks_per_hour"]["effective"] == 15.0
+    assert channel["session_messages_per_hour"]["effective"] == 24.0
+
+
+async def test_the_session_caps_hold_when_governance_cannot_be_read(hosts, tmp_path, monkeypatch):
+    host = _host(hosts, tmp_path, {})
+
+    async def broken(*_args: Any, **_kwargs: Any) -> float:
+        raise RuntimeError("the ledger is locked")
+
+    monkeypatch.setattr(host.governance, "effective_limit", broken)
+    assert await host.task_agents._governed_count_limit("session_asks_per_hour", 10) == 10
+    assert await host.task_agents._governed_count_limit("session_messages_per_hour", 20) == 20
+
+
 async def test_a_session_asks_no_more_than_so_many_questions_an_hour_counted_apart_from_its_notes(hosts, tmp_path, monkeypatch):
-    monkeypatch.setattr("config.nekopower_settings.SESSION_ASKS_PER_HOUR", 2)
-    monkeypatch.setattr("config.nekopower_settings.SESSION_MESSAGES_PER_HOUR", 3)
+    _hourly_caps(monkeypatch, asks=2, notes=3)
     monkeypatch.setattr("config.nekopower_settings.SESSION_MESSAGE_TARGET_INTERVAL_SECONDS", 0.0)
     release, held = _held()
     scripts = {

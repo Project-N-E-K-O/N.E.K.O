@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.source_words import may_name
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCALES_DIR = REPO_ROOT / "static" / "locales"
@@ -35,17 +37,19 @@ REQUIRED_KEYS = (
     "api.ttsProtocolHintVllmOmni",
     "memory.repetitionInsights",
     "memory.repetitionInsightsTitle",
-    "memory.repetitionInsightsDescription",
+    "memory.repetitionInsightsCheckTitle",
     "memory.repetitionInsightsCharacter",
     "memory.repetitionInsightsNoCharacter",
     "memory.repetitionInsightsLanguage",
     "memory.repetitionInsightsLanguageHelp",
     "memory.repetitionInsightsRange",
+    "memory.repetitionInsightsRangeOption",
     "memory.repetitionInsightsPrivacy",
+    "memory.repetitionInsightsInvite",
     "memory.repetitionInsightsAnalyze",
+    "memory.repetitionInsightsAnalyzeAgain",
     "memory.repetitionInsightsClear",
     "memory.repetitionInsightsExport",
-    "memory.repetitionInsightsFeedbackNote",
     "memory.repetitionInsightsLoading",
     "memory.repetitionInsightsNoSource",
     "memory.repetitionInsightsInsufficient",
@@ -58,6 +62,7 @@ REQUIRED_KEYS = (
     "memory.repetitionInsightsFound",
     "memory.repetitionInsightsFoundTruncated",
     "memory.repetitionInsightsError",
+    "memory.repetitionInsightsExportAsk",
     "memory.repetitionInsightsExportWarning",
     "memory.repetitionInsightsExportEmpty",
     "memory.repetitionInsightsExported",
@@ -86,6 +91,7 @@ REQUIRED_KEYS = (
     "memory.repetitionInsightsReplyClipped",
     "memory.repetitionInsightsNoFilterMatches",
     "memory.repetitionInsightsResidualEffect",
+    "memory.repetitionInsightsResetAsk",
     "memory.repetitionInsightsResetConfirm",
     "memory.repetitionInsightsResetDone",
     "memory.repetitionInsightsResetError",
@@ -234,7 +240,10 @@ def _discover_emitted_status_codes() -> dict[str, list[str]]:
     discovered: dict[str, list[str]] = {}
 
     for path in _iter_status_source_files():
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        source = path.read_text(encoding="utf-8")
+        if not may_name(source, *STATUS_MESSAGE_SINKS):
+            continue  # no sink is called here, so there is nothing to collect
+        tree = ast.parse(source, filename=str(path))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -528,6 +537,8 @@ def test_error_placeholder_i18n_calls_pass_error_params():
     for key in sorted(baseline):
         pattern = re.compile(r"(?:window\.)?t\s*\(\s*['\"`]" + re.escape(key) + r"['\"`]")
         for path, source in source_texts:
+            if key not in source:
+                continue  # the pattern spells the key out
             for match in pattern.finditer(source):
                 call = _extract_call(source, match.start())
                 line = source.count("\n", 0, match.start()) + 1

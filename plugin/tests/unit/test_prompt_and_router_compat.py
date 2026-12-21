@@ -2,21 +2,21 @@ from __future__ import annotations
 
 import importlib
 
-from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
+from config.prompts.prompts_chara import get_character_prompt, is_default_prompt
 
 agent_router_module = importlib.import_module("main_routers.agent_router")
 
 
 def test_is_default_prompt_accepts_legacy_prompt_without_skills_line() -> None:
     legacy_prompt = "\n".join(
-        line for line in get_lanlan_prompt("zh").splitlines()
+        line for line in get_character_prompt("zh").splitlines()
         if not line.strip().startswith("- Skills: ")
     )
     assert is_default_prompt(legacy_prompt) is True
 
 
 def test_is_default_prompt_keeps_custom_skills_line_non_default() -> None:
-    base_prompt = get_lanlan_prompt("zh")
+    base_prompt = get_character_prompt("zh")
     default_skills_line = next(
         (line for line in base_prompt.splitlines() if line.strip().startswith("- Skills: ")),
         None,
@@ -33,7 +33,7 @@ def test_is_default_prompt_keeps_custom_skills_line_non_default() -> None:
 def test_is_default_prompt_accepts_legacy_prompt_without_memory_integrity() -> None:
     """Old stored default (before Memory Integrity was added) should still be recognised."""
     legacy_prompt = "\n".join(
-        line for line in get_lanlan_prompt("zh").splitlines()
+        line for line in get_character_prompt("zh").splitlines()
         if not line.strip().startswith("- Memory Integrity:")
     )
     assert is_default_prompt(legacy_prompt) is True
@@ -41,7 +41,7 @@ def test_is_default_prompt_accepts_legacy_prompt_without_memory_integrity() -> N
 
 def test_is_default_prompt_rejects_custom_memory_integrity_line() -> None:
     """User who edited the Memory Integrity line should NOT be treated as default."""
-    base_prompt = get_lanlan_prompt("zh")
+    base_prompt = get_character_prompt("zh")
     memory_line = next(
         line for line in base_prompt.splitlines()
         if line.strip().startswith("- Memory Integrity:")
@@ -64,16 +64,17 @@ def test_is_default_prompt_accepts_legacy_in_place_wording() -> None:
         "en": ('"settings/character setting"', '"character setting"'),
     }
     for lang, (current, legacy) in cases.items():
-        current_prompt = get_lanlan_prompt(lang)
+        current_prompt = get_character_prompt(lang, "v1")
         assert current in current_prompt, f"{lang}: current wording absent from template"
         legacy_prompt = current_prompt.replace(current, legacy)
         assert is_default_prompt(legacy_prompt) is True, f"{lang}: legacy wording not normalized"
+        assert is_default_prompt(get_character_prompt(lang, "v2")) is True, f"{lang}: v2 default not recognized"
 
 
 def test_is_default_prompt_accepts_legacy_screen_capture_typo() -> None:
     """Old shipped defaults had ``an screen capture`` typo — fixed to ``a screen capture``.
     Users who stored the typo'd version should still be classified as default."""
-    current_prompt = get_lanlan_prompt("zh")
+    current_prompt = get_character_prompt("zh")
     legacy_prompt = current_prompt.replace("a screen capture", "an screen capture")
     assert legacy_prompt != current_prompt
     assert is_default_prompt(legacy_prompt) is True

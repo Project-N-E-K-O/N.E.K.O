@@ -121,7 +121,7 @@
     function isPngtuberMobileWebPage() {
         if (isModelManagerPage()) return false;
         if (document.body?.classList.contains('electron-chat-window')) return false;
-        if (window.__LANLAN_IS_ELECTRON_PET__) return false;
+        if (window.__NEKO_IS_ELECTRON_PET__) return false;
         if (typeof window.isMobileWidth === 'function') return window.isMobileWidth();
         return window.innerWidth <= 768;
     }
@@ -187,6 +187,14 @@
             this.layeredLayerById = new Map();
             this.layeredAnimationFrame = null;
             this.layeredAnimationStart = 0;
+            this._idleTickMode = false;
+            this._idleTickFps = null;
+            this._layeredAnimationTick = null;
+            this._layeredAnimationTickFps = null;
+            this._layeredBreathingTick = null;
+            this._layeredBreathingTickFps = null;
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
             this.layeredCanvasPadding = 0;
             this.layeredCanvasLogicalWidth = 1;
             this.layeredCanvasLogicalHeight = 1;
@@ -248,7 +256,6 @@
             this._touchZoomState = null;
             this.isLocked = false;
             this._lockIconElement = null;
-            this._lockIconImages = null;
             this._mouseTrackingEnabled = window.mouseTrackingEnabled !== false;
             this._pngtuberFloatingControlsVisible = true;
             this._pngtuberControlsHover = false;
@@ -482,8 +489,16 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
+            this._interactiveBoostUntil = 0;
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
+            }
             this.clearLayeredTransientSlot('click');
-            if (this.lipSyncFrame) {
+            if (typeof this.lipSyncFrame === 'function') {
+                try { this.lipSyncFrame(); } catch (_) {}
+                this.lipSyncFrame = null;
+            } else if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
             }
@@ -507,6 +522,8 @@
                 (container.classList && container.classList.contains('hidden'))) {
                 return;
             }
+            // Static PNGs have no frame loop to flush motion cleared while paused.
+            this.applyTransform();
             this.flushReviewedSlotSync();
             this.flushReviewedEmotionClear();
             if (this.pendingEmotion?.metadata && !this.isSpeaking) this.flushPendingEmotion();
@@ -533,6 +550,11 @@
                 this.layeredAnimationFrame = null;
             }
             this._layeredAnimationDriveMode = null;
+            this._layeredAnimationTick = null;
+            this._layeredAnimationTickFps = null;
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
+            this._syncIdleTickStateFromLoops();
         }
 
         attachLayeredHotkeys() {
@@ -586,10 +608,18 @@
             }
             const rect = this.canvasElement.getBoundingClientRect();
             if (!rect.width || !rect.height) return;
-            const targetX = ((event.clientX - (rect.left + rect.width / 2)) / (rect.width / 2));
-            const targetY = ((event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2));
-            this.layeredPointer.targetX = Math.max(-1, Math.min(1, targetX));
-            this.layeredPointer.targetY = Math.max(-1, Math.min(1, targetY));
+            const targetX = Math.max(-1, Math.min(1, ((event.clientX - (rect.left + rect.width / 2)) / (rect.width / 2))));
+            const targetY = Math.max(-1, Math.min(1, ((event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2))));
+            // 桌面壳穿透态会定时派发坐标不变的合成 pointermove：只有坐标或归一化目标真的变了才续命升帧
+            if (this.layeredPointer.active
+                && this.layeredPointer.clientX === event.clientX
+                && this.layeredPointer.clientY === event.clientY
+                && Math.abs(targetX - (Number(this.layeredPointer.targetX) || 0)) < 0.0001
+                && Math.abs(targetY - (Number(this.layeredPointer.targetY) || 0)) < 0.0001) {
+                return;
+            }
+            this.layeredPointer.targetX = targetX;
+            this.layeredPointer.targetY = targetY;
             this.layeredPointer.clientX = event.clientX;
             this.layeredPointer.clientY = event.clientY;
             this.layeredPointer.active = true;
@@ -2625,8 +2655,14 @@
         // 满帧余温。否则以 PNGTUBER_ANIMATION_IDLE_FPS 定时器低频驱动（避免
         // rAF 请求把 Blink 主帧调度顶到显示器刷新率——live2d round-2 同款策略）。
         _layeredAnimationNeedsFullRate(timestamp) {
+            const boostNow = Number.isFinite(timestamp)
+                ? timestamp
+                : ((typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now());
+            if (this._interactiveBoostUntil && boostNow < this._interactiveBoostUntil) return true;
             if (this.hasReviewedActions()) {
-                if (this.isSpeaking || this._trackedPlayback?.openness > 0.001 || this._dragState || this._touchZoomState
+                if (this.isSpeaking || this._trackedPlayback?.openness > 0.001 || this.isDragging
+                    || this._dragState || this._touchZoomState
+                    || this._edgeSnapAnimationFrame || this._edgeSnapResolve
                     || this._reviewedTransition) return true;
                 const playback = this._trackedPlayback;
                 return !!playback && this.trackedLoopSelection(playback.data, timestamp - this.layeredAnimationStart).mix > 0;
@@ -2634,7 +2670,8 @@
             try {
                 // 页面级豁免（demo/模型管理器等）：与 VRM/MMD governor 的豁免对齐
                 if (window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ === true) return true;
-                if (this._dragState || this._touchZoomState) return true;
+                if (this.isDragging || this._dragState || this._touchZoomState
+                    || this._edgeSnapAnimationFrame || this._edgeSnapResolve) return true;
                 if (this.isSpeaking || this.lipSyncFrame || this.talkingHopFrame || this.speakingBounceFrame) return true;
                 if ((this.state || 'idle') !== 'idle') return true;
                 if (typeof this.layeredPointerNeedsFrame === 'function' && this.layeredPointerNeedsFrame(timestamp)) return true;
@@ -2647,16 +2684,219 @@
             return false;
         }
 
+        // ═══════ 帧率总闸与空闲低频 tick 模式（对齐 live2d-core / vrm-manager / mmd-core）═══════
+
+        // 排一帧辅助动画：Electron Pet 走 frame-pacing.requestPacedFrame（返回取消函数），
+        // 其它页面或未加载 frame-pacing 时退回原生 requestAnimationFrame（返回数字句柄）。
+        _schedulePacedFrame(callback) {
+            const pacing = window.nekoFramePacing;
+            if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                return pacing.requestPacedFrame(callback);
+            }
+            return requestAnimationFrame(callback);
+        }
+
+        _cancelPacedFrame(handle) {
+            if (!handle) return;
+            if (typeof handle === 'function') {
+                try { handle(); } catch (_) {}
+                return;
+            }
+            cancelAnimationFrame(handle);
+        }
+
+        // 用户配置的目标帧率；负数/非法值一律按 60，0 = 不限帧（跟随 VSync）
+        _resolveConfiguredTargetFps() {
+            const raw = typeof window.targetFrameRate === 'number' ? Number(window.targetFrameRate) : 60;
+            return Number.isFinite(raw) && raw >= 0 ? raw : 60;
+        }
+
+        // 静止地板帧率：不超过用户配置；配置为 0（不限帧）时仍压到地板省 CPU
+        _resolveIdleFps() {
+            const configured = this._resolveConfiguredTargetFps();
+            return configured === 0 ? PNGTUBER_ANIMATION_IDLE_FPS : Math.min(PNGTUBER_ANIMATION_IDLE_FPS, configured);
+        }
+
+        // 活动态应改用定时器驱动的帧率（Pet 窗口且配置帧率明显低于显示器刷新率时由
+        // frame-pacing.js 给出）；null = 留在 rAF 驱动
+        _resolveActiveTimerTickFps() {
+            const pacing = window.nekoFramePacing;
+            if (!pacing || typeof pacing.activeTimerTickFps !== 'function') return null;
+            const fps = Number(pacing.activeTimerTickFps(this._resolveConfiguredTargetFps()));
+            return Number.isFinite(fps) && fps > 0 ? fps : null;
+        }
+
+        // rAF 驱动下实际执行的帧率上限（与 live2d / vrm / mmd 的同名方法对称）
+        _resolveRafCapFps(fps) {
+            const requested = Number(fps);
+            const pacing = window.nekoFramePacing;
+            if (!pacing || typeof pacing.rafCapFps !== 'function') return requested;
+            const capped = Number(pacing.rafCapFps(requested));
+            return Number.isFinite(capped) && capped >= 0 ? capped : requested;
+        }
+
+        _hasActiveInteractionForPacing() {
+            const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            if (this._interactiveBoostUntil && now < this._interactiveBoostUntil) {
+                return true;
+            }
+            return !!(
+                this.isSpeaking
+                || this.lipSyncFrame
+                || this.speakingBounceFrame
+                || this.speakingBounceStart
+                || this.talkingHopFrame
+                || this.talkingHopStart
+                || this._edgeSnapAnimationFrame
+                || this._edgeSnapResolve
+                || this.isDragging
+                || this._dragState
+                || this._touchZoomState
+            );
+        }
+
+        _syncIdleTickStateFromLoops() {
+            const loopTimerFps = (this.layeredAnimationFrame && this._layeredAnimationDriveMode === 'timer' && this._layeredAnimationTickFps > 0)
+                ? this._layeredAnimationTickFps
+                : (!this.layeredAnimationFrame && this.layeredBreathingFrame && this._layeredBreathingDriveMode === 'timer' && this._layeredBreathingTickFps > 0)
+                    ? this._layeredBreathingTickFps
+                    : null;
+            if (loopTimerFps != null) {
+                // 无论是 30fps 空闲分层循环还是 20fps 呼吸循环，一旦进入说话/口型同步/弹跳/边缘回弹/拖拽等活跃交互，
+                // 绝不把 _idleTickFps 压在空闲地板上，否则 60Hz 普通屏上的辅助动画会被 frame-pacing 降帧卡顿。
+                // 高刷 Pet 屏上改报 activeTimerTickFps（配置帧率），60Hz 普通屏上置 false 放行原生 rAF。
+                if (this._hasActiveInteractionForPacing()) {
+                    const activeTimerFps = this._resolveActiveTimerTickFps();
+                    if (activeTimerFps != null) {
+                        this._idleTickMode = true;
+                        this._idleTickFps = activeTimerFps;
+                    } else {
+                        this._idleTickMode = false;
+                        this._idleTickFps = null;
+                    }
+                    return;
+                }
+                this._idleTickMode = true;
+                this._idleTickFps = loopTimerFps;
+                return;
+            }
+            this._idleTickMode = false;
+            this._idleTickFps = null;
+        }
+
+        _scheduleLayeredAnimationTimer(tick, fps) {
+            if (this.layeredAnimationFrame) {
+                if (this._layeredAnimationDriveMode === 'timer') {
+                    clearTimeout(this.layeredAnimationFrame);
+                } else {
+                    cancelAnimationFrame(this.layeredAnimationFrame);
+                }
+                this.layeredAnimationFrame = null;
+            }
+            const requested = Number(fps);
+            const tickFps = Number.isFinite(requested) && requested > 0 ? requested : this._resolveIdleFps();
+            this._layeredAnimationDriveMode = 'timer';
+            this._layeredAnimationTickFps = tickFps;
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
+            const intervalMs = Math.max(4, Math.round(1000 / Math.max(1, tickFps)));
+            this.layeredAnimationFrame = setTimeout(() => tick(performance.now()), intervalMs);
+            this._syncIdleTickStateFromLoops();
+        }
+
+        _enterIdleTickMode(fps) {
+            const requested = Number(fps);
+            const tickFps = Number.isFinite(requested) && requested > 0 ? requested : this._resolveIdleFps();
+            if (this._layeredAnimationDriveMode === 'timer' && this.layeredAnimationFrame) {
+                if (this._layeredAnimationTickFps === tickFps) {
+                    this._syncIdleTickStateFromLoops();
+                    return;
+                }
+                clearTimeout(this.layeredAnimationFrame);
+                this.layeredAnimationFrame = null;
+                if (this._layeredAnimationTick) {
+                    this._scheduleLayeredAnimationTimer(this._layeredAnimationTick, tickFps);
+                } else {
+                    this._layeredAnimationDriveMode = null;
+                    this._layeredAnimationTickFps = null;
+                    this._syncIdleTickStateFromLoops();
+                }
+                return;
+            }
+            if (this._renderingPaused || this._reviewedHidden || !this.isLayeredActive()) return;
+            if (!this.layeredAnimationFrame || !this._layeredAnimationTick) return;
+            if (this._layeredAnimationDriveMode === 'timer') {
+                clearTimeout(this.layeredAnimationFrame);
+            } else {
+                cancelAnimationFrame(this.layeredAnimationFrame);
+            }
+            this.layeredAnimationFrame = null;
+            this._scheduleLayeredAnimationTimer(this._layeredAnimationTick, tickFps);
+        }
+
+        _exitIdleTickMode(restartRaf = true) {
+            if (!this._idleTickMode && this._layeredAnimationDriveMode !== 'timer') return;
+            if (this._layeredAnimationDriveMode === 'timer' && this.layeredAnimationFrame) {
+                clearTimeout(this.layeredAnimationFrame);
+                this.layeredAnimationFrame = null;
+                this._layeredAnimationDriveMode = null;
+                this._layeredAnimationTickFps = null;
+            }
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
+            if (restartRaf && !this._renderingPaused && !this._reviewedHidden &&
+                this.isLayeredActive() && this._layeredAnimationTick &&
+                !this.layeredAnimationFrame && this.hasMotionLayersForCurrentState()) {
+                this._layeredAnimationDriveMode = 'raf';
+                this._layeredAnimationTickFps = null;
+                this._idleTickMode = false;
+                this._idleTickFps = null;
+                this.layeredAnimationFrame = requestAnimationFrame(this._layeredAnimationTick);
+                return;
+            }
+            this._syncIdleTickStateFromLoops();
+        }
+
+        // 帧率设置变更：有活动按新配置（Pet 高刷屏可留在定时器驱动）重排；空闲按新地板换周期
+        applyTargetFrameRate() {
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
+            if (this._renderingPaused || this._reviewedHidden || !this.isLayeredActive()) return;
+            if (this.layeredBreathingFrame && this._layeredBreathingDriveMode === 'timer') {
+                const configured = this._resolveConfiguredTargetFps();
+                this._layeredBreathingTickFps = configured === 0
+                    ? PNGTUBER_BREATHING_IDLE_FPS
+                    : Math.min(PNGTUBER_BREATHING_IDLE_FPS, configured);
+            }
+            if (!this.layeredAnimationFrame || !this._layeredAnimationTick) {
+                this._syncIdleTickStateFromLoops();
+                return;
+            }
+            if (this._layeredAnimationNeedsFullRate(performance.now())) {
+                const timerFps = this._resolveActiveTimerTickFps();
+                if (timerFps != null) {
+                    this._enterIdleTickMode(timerFps);
+                } else {
+                    this._exitIdleTickMode(true);
+                }
+            } else {
+                this._enterIdleTickMode(this._resolveIdleFps());
+            }
+        }
+
         startLayeredAnimationLoop(options = {}) {
             if (this._renderingPaused || this._reviewedHidden || this._trackedPlayback?.entryPending) return;
             this.startLayeredBreathingLoop();
             if (this.layeredAnimationFrame) {
-                // 已在低频定时器驱动中且此刻需要满帧：立即升频，不等下一拍
+                // 已在低频定时器驱动中且此刻需要满帧：立即升频（Pet 高刷屏改换配置帧率周期，否则切 rAF）
                 if (this._layeredAnimationDriveMode === 'timer' && this._layeredAnimationTick &&
                     this._layeredAnimationNeedsFullRate(performance.now())) {
-                    clearTimeout(this.layeredAnimationFrame);
-                    this._layeredAnimationDriveMode = 'raf';
-                    this.layeredAnimationFrame = requestAnimationFrame(this._layeredAnimationTick);
+                    const activeTimerFps = this._resolveActiveTimerTickFps();
+                    if (activeTimerFps != null) {
+                        this._enterIdleTickMode(activeTimerFps);
+                    } else {
+                        this._exitIdleTickMode(true);
+                    }
                 }
                 return;
             }
@@ -2664,34 +2904,87 @@
             if (!options.preserveTimeline || !this.layeredAnimationStart) {
                 this.layeredAnimationStart = performance.now();
             }
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
             const tick = (timestamp) => {
-                if (!this.isLayeredActive()) {
+                if (this._layeredAnimationTick !== tick) return;
+                this.layeredAnimationFrame = null;
+                if (this._renderingPaused || this._reviewedHidden || !this.isLayeredActive()) {
                     this.stopLayeredAnimationLoop();
                     return;
                 }
                 // 隐藏标签页跳过 canvas 绘制但保持链条（timer 驱动路径专用；
                 // rAF 路径在隐藏标签页本身就会被浏览器暂停）
                 if (!(typeof document !== 'undefined' && document.hidden)) {
-                    this.drawLayeredState(this.state || 'idle', timestamp);
+                    let shouldDraw = true;
+                    if (this._layeredAnimationDriveMode === 'raf') {
+                        const configuredFps = this._resolveConfiguredTargetFps();
+                        const capFps = this._resolveRafCapFps(configuredFps);
+                        const loosened = capFps !== configuredFps;
+                        if (capFps > 0) {
+                            const frameInterval = 1000 / capFps;
+                            if (loosened) {
+                                if (this._nextLayeredRenderTime <= 0 || timestamp - this._nextLayeredRenderTime > frameInterval * 4) {
+                                    this._nextLayeredRenderTime = timestamp;
+                                }
+                                if (timestamp < this._nextLayeredRenderTime) {
+                                    shouldDraw = false;
+                                } else {
+                                    this._nextLayeredRenderTime += frameInterval;
+                                    this._lastLayeredRenderTime = timestamp;
+                                }
+                            } else {
+                                this._nextLayeredRenderTime = 0;
+                                if (this._lastLayeredRenderTime > 0 &&
+                                    timestamp >= this._lastLayeredRenderTime &&
+                                    timestamp - this._lastLayeredRenderTime < frameInterval * 0.9) {
+                                    shouldDraw = false;
+                                } else {
+                                    this._lastLayeredRenderTime = timestamp;
+                                }
+                            }
+                        } else {
+                            this._nextLayeredRenderTime = 0;
+                            this._lastLayeredRenderTime = timestamp;
+                        }
+                    }
+                    if (shouldDraw) {
+                        this.drawLayeredState(this.state || 'idle', timestamp);
+                    }
+                }
+                if (this._layeredAnimationTick !== tick || this._renderingPaused || this._reviewedHidden || this.layeredAnimationFrame) {
+                    return;
                 }
                 if (!this.hasMotionLayersForCurrentState()) {
                     this.stopLayeredAnimationLoop();
                     return;
                 }
                 if (this._layeredAnimationNeedsFullRate(timestamp)) {
-                    this._layeredAnimationDriveMode = 'raf';
-                    this.layeredAnimationFrame = requestAnimationFrame(tick);
+                    const activeTimerFps = this._resolveActiveTimerTickFps();
+                    if (activeTimerFps != null) {
+                        this._scheduleLayeredAnimationTimer(tick, activeTimerFps);
+                    } else {
+                        this._layeredAnimationDriveMode = 'raf';
+                        this._layeredAnimationTickFps = null;
+                        this._idleTickMode = false;
+                        this._idleTickFps = null;
+                        this.layeredAnimationFrame = requestAnimationFrame(tick);
+                    }
                 } else {
-                    this._layeredAnimationDriveMode = 'timer';
-                    this.layeredAnimationFrame = setTimeout(
-                        () => tick(performance.now()),
-                        Math.round(1000 / (this.hasReviewedActions() ? 30 : PNGTUBER_ANIMATION_IDLE_FPS))
-                    );
+                    this._scheduleLayeredAnimationTimer(tick, this._resolveIdleFps());
                 }
             };
             this._layeredAnimationTick = tick;
-            this._layeredAnimationDriveMode = 'raf';
-            this.layeredAnimationFrame = requestAnimationFrame(tick);
+            const activeTimerFps = this._resolveActiveTimerTickFps();
+            if (activeTimerFps != null) {
+                this._scheduleLayeredAnimationTimer(tick, activeTimerFps);
+            } else {
+                this._layeredAnimationDriveMode = 'raf';
+                this._layeredAnimationTickFps = null;
+                this._idleTickMode = false;
+                this._idleTickFps = null;
+                this.layeredAnimationFrame = requestAnimationFrame(tick);
+            }
         }
 
         restartLayeredAnimationLoop(options = {}) {
@@ -2722,12 +3015,20 @@
         currentLayeredBreathingTransform(timestamp = performance.now()) {
             if (!this.layeredBreathingEnabled()) return { y: 0, scaleX: 1, scaleY: 1 };
             if (!this.layeredBreathingStart) return { y: 0, scaleX: 1, scaleY: 1 };
-            const elapsedSeconds = Math.max(0, (timestamp - this.layeredBreathingStart) / 1000);
-            const wave = (Math.sin(elapsedSeconds * Math.PI * 2 * 0.32) + 1) / 2;
+            // A short inhale, longer exhale and a quiet rest. Vary the rate
+            // continuously so a looping metronome isn't visible at rest.
+            const t = Math.max(0, (timestamp - this.layeredBreathingStart) / 1000);
+            const phase = (t / 5.6 + 0.06 * Math.sin(t * 0.31) + 0.025 * Math.sin(t * 0.79)) % 1;
+            const breath = p => {
+                if (p <= 0 || p >= 0.9) return 0;
+                const lift = p < 0.36 ? p / 0.36 : (0.9 - p) / 0.54;
+                return lift * lift * (3 - 2 * lift);
+            };
+            const depth = 0.82 + 0.18 * Math.cos(t * 0.43);
             return {
-                y: -2.6 * wave,
-                scaleX: 1 + 0.004 * wave,
-                scaleY: 1 + 0.009 * wave
+                y: 0,
+                scaleX: 1 + 0.0016 * depth * breath(phase),
+                scaleY: 1 + 0.0028 * depth * breath(phase - 0.035)
             };
         }
 
@@ -2738,11 +3039,18 @@
             // 呼吸是 0.32Hz 正弦（峰值速度 ~2.6px/s），全程用 20fps 定时器驱动即可：
             // 视觉与满帧 rAF 无差，且不会让 Blink 以显示器刷新率空跑主帧。
             // 拖拽/说话等高频视觉各自的路径会直接调 applyTransform，不依赖本循环。
-            const breathingIntervalMs = Math.round(1000 / PNGTUBER_BREATHING_IDLE_FPS);
+            const resolveBreathingFps = () => {
+                const configured = this._resolveConfiguredTargetFps();
+                return configured === 0
+                    ? PNGTUBER_BREATHING_IDLE_FPS
+                    : Math.min(PNGTUBER_BREATHING_IDLE_FPS, configured);
+            };
             // 页面级豁免（demo/模型管理器等）：保持原 rAF 满帧驱动
             const breathingUsesTimer = window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ !== true;
             const tick = (timestamp) => {
-                if (!this.layeredBreathingEnabled() || !this.container || this.container.style.display === 'none') {
+                if (this._layeredBreathingTick !== tick) return;
+                this.layeredBreathingFrame = null;
+                if (this._renderingPaused || !this.layeredBreathingEnabled() || !this.container || this.container.style.display === 'none') {
                     this.stopLayeredBreathingLoop();
                     return;
                 }
@@ -2752,18 +3060,40 @@
                     this.applyAnimationTransform(timestamp);
                     this.updateOverlayPositionsForAnimation(timestamp);
                 }
+                if (this._layeredBreathingTick !== tick || this._renderingPaused || this.layeredBreathingFrame) {
+                    return;
+                }
                 if (breathingUsesTimer) {
-                    this.layeredBreathingFrame = setTimeout(() => tick(performance.now()), breathingIntervalMs);
+                    const breathingFps = resolveBreathingFps();
+                    this._layeredBreathingDriveMode = 'timer';
+                    this._layeredBreathingTickFps = breathingFps;
+                    this.layeredBreathingFrame = setTimeout(
+                        () => tick(performance.now()),
+                        Math.max(4, Math.round(1000 / Math.max(1, breathingFps)))
+                    );
+                    this._syncIdleTickStateFromLoops();
                 } else {
-                    this.layeredBreathingFrame = requestAnimationFrame(tick);
+                    this._layeredBreathingDriveMode = 'raf';
+                    this._layeredBreathingTickFps = null;
+                    this.layeredBreathingFrame = this._schedulePacedFrame(tick);
+                    this._syncIdleTickStateFromLoops();
                 }
             };
+            this._layeredBreathingTick = tick;
             if (breathingUsesTimer) {
+                const breathingFps = resolveBreathingFps();
                 this._layeredBreathingDriveMode = 'timer';
-                this.layeredBreathingFrame = setTimeout(() => tick(performance.now()), breathingIntervalMs);
+                this._layeredBreathingTickFps = breathingFps;
+                this.layeredBreathingFrame = setTimeout(
+                    () => tick(performance.now()),
+                    Math.max(4, Math.round(1000 / Math.max(1, breathingFps)))
+                );
+                this._syncIdleTickStateFromLoops();
             } else {
                 this._layeredBreathingDriveMode = 'raf';
-                this.layeredBreathingFrame = requestAnimationFrame(tick);
+                this._layeredBreathingTickFps = null;
+                this.layeredBreathingFrame = this._schedulePacedFrame(tick);
+                this._syncIdleTickStateFromLoops();
             }
         }
 
@@ -2772,12 +3102,15 @@
                 if (this._layeredBreathingDriveMode === 'timer') {
                     clearTimeout(this.layeredBreathingFrame);
                 } else {
-                    cancelAnimationFrame(this.layeredBreathingFrame);
+                    this._cancelPacedFrame(this.layeredBreathingFrame);
                 }
                 this.layeredBreathingFrame = null;
             }
             this._layeredBreathingDriveMode = null;
+            this._layeredBreathingTick = null;
+            this._layeredBreathingTickFps = null;
             this.layeredBreathingStart = 0;
+            this._syncIdleTickStateFromLoops();
         }
 
         remixTick(timestamp = performance.now()) {
@@ -2801,6 +3134,12 @@
         stateHasModelMotion(stateName = this.state || 'idle') {
             const settings = this.currentRemixStateSettings();
             const animation = String(stateName === 'talking' ? settings.current_mo_anim : (settings.current_mc_anim || '')).toLowerCase();
+            // An idle pack must not keep the canvas loop running just for
+            // repeating hops. Allow any displacement from speech to settle.
+            if (stateName === 'idle' && animation.includes('bouncy')) {
+                const motion = this.remixModelMotionState;
+                return !!motion && (Math.abs(motion.x) > 0.01 || Math.abs(motion.y) > 0.01);
+            }
             if (animation.includes('bouncy') || animation.includes('bounce') || animation.includes('wobble') || animation.includes('float') || animation.includes('squish')) return true;
             const params = this.remixStateMotionParams(stateName);
             return (Math.abs(Number(params.xAmp) || 0) > 0.0001 && Math.abs(Number(params.xFrq) || 0) > 0.0001)
@@ -2835,7 +3174,7 @@
                 state.x += (0 - state.x) * 0.05;
                 state.y += (targetY - state.y) * 0.08;
                 state.yVel = 0;
-            } else if (animation.includes('bouncy')) {
+            } else if (animation.includes('bouncy') && stateName !== 'idle') {
                 if (state.y > -1) state.yVel = -energy;
                 state.yVel = Math.max(-90000000, Math.min(90000000, state.yVel + gravity * dt));
                 state.y = Math.min(0, state.y + state.yVel * dt);
@@ -3879,6 +4218,13 @@
             this.setState(this.state || 'idle');
         }
 
+        setAmbientMotion(x, y) {
+            if (this._ambientX === x && this._ambientY === y) return;
+            this._ambientX = x;
+            this._ambientY = y;
+            if (!this._renderingPaused) this.applyTransform();
+        }
+
         applyTransform(timestamp = performance.now()) {
             if (!this.image) return;
             const bounce = this.currentSpeakingBounceTransform();
@@ -3886,7 +4232,8 @@
             const talkingHop = this.currentTalkingHopTransform(timestamp);
             // 记录本帧动画位移/缩放，供 getStableAnchorRect() 还原静止锚点，
             // 让悬浮按钮等 UI 不跟随模型自主上下运动漂移。
-            this._appliedAnimOffsetY = bounce.y + breathing.y + talkingHop.y;
+            this._appliedAnimOffsetX = this._ambientX || 0;
+            this._appliedAnimOffsetY = bounce.y + breathing.y + talkingHop.y + (this._ambientY || 0);
             this._appliedAnimScaleX = bounce.scaleX * breathing.scaleX * talkingHop.scaleX;
             this._appliedAnimScaleY = bounce.scaleY * breathing.scaleY * talkingHop.scaleY;
             const placement = this.getActivePlacement();
@@ -3900,6 +4247,12 @@
                 this.container.style.pointerEvents = modelManagerPage ? 'auto' : 'none';
             }
             const centerAnchored = modelManagerPage || this.config.position_anchor === 'center';
+            // Scaling around the center would move the feet down on inhale.
+            // Compensate for breathing alone, keeping speech and impacts intact.
+            if (centerAnchored && breathing.scaleY !== 1) {
+                const height = (this.image.clientHeight || 0) * renderPlacement.scale;
+                this._appliedAnimOffsetY -= height * (breathing.scaleY - 1) * bounce.scaleY * talkingHop.scaleY / 2;
+            }
             this._appliedAnimCenterAnchored = centerAnchored;
             // 镜像时 finalScaleX 为负:right bottom 原点固定的是可见矩形的左边界,
             // getStableAnchorRect 需要据此选择保持不动的水平边
@@ -3932,7 +4285,7 @@
             const anchorTranslate = centerAnchored
                 ? 'translate(-50%, -50%)'
                 : 'translate(-100%, -100%)';
-            this.image.style.transform = `${anchorTranslate} translate(${renderPlacement.offsetX}px, ${renderPlacement.offsetY + bounce.y + breathing.y + talkingHop.y}px) scale(${finalScaleX}, ${finalScaleY})`;
+            this.image.style.transform = `${anchorTranslate} translate(${renderPlacement.offsetX + this._appliedAnimOffsetX}px, ${renderPlacement.offsetY + this._appliedAnimOffsetY}px) scale(${finalScaleX}, ${finalScaleY})`;
         }
 
         getActiveLayoutFields() {
@@ -4031,10 +4384,9 @@
         setLocked(locked, options = {}) {
             const { updateFloatingButtons = true } = options;
             this.isLocked = !!locked;
-            if (this._lockIconImages) {
-                const { locked: imgLocked, unlocked: imgUnlocked } = this._lockIconImages;
-                if (imgLocked) imgLocked.style.opacity = this.isLocked ? '1' : '0';
-                if (imgUnlocked) imgUnlocked.style.opacity = this.isLocked ? '0' : '1';
+            // 锁图标：状态写在 data-nk-locked 上，图形跟着换（见下面 setupHTMLLockIcon 建锁的那一段）
+            if (this._lockIconElement) {
+                this._lockIconElement.dataset.nkLocked = this.isLocked ? 'true' : 'false';
             }
             if (this.image) {
                 this.image.style.pointerEvents = this.isLocked ? 'none' : 'auto';
@@ -4082,6 +4434,7 @@
             let hasEnteredHoverRange = false;
             let stationaryFadeTimer = null;
             let pendingFrame = null;
+            let pendingFrameCancel = null;
 
             const getContainer = () => this.container
                 || document.getElementById(this.containerId || 'pngtuber-container');
@@ -4117,6 +4470,10 @@
             this._resetPngtuberLockedHoverFade = () => {
                 clearFadeActiveState();
                 isCtrlPressed = false;
+                if (pendingFrameCancel) {
+                    try { pendingFrameCancel(); } catch (_) {}
+                    pendingFrameCancel = null;
+                }
                 if (pendingFrame !== null) {
                     cancelAnimationFrame(pendingFrame);
                     pendingFrame = null;
@@ -4159,6 +4516,7 @@
 
             const evaluate = () => {
                 pendingFrame = null;
+                pendingFrameCancel = null;
                 const x = this._fadePointerX;
                 const y = this._fadePointerY;
                 if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -4177,6 +4535,10 @@
                                 stationaryFadeActive = true;
                                 // 定时期间视口可能已变(窗口最大化挪走模型、平板转到移动宽度),
                                 // 按最后指针位置重判一次;不再满足条件时 evaluate 会撤掉刚置上的静止淡化
+                                if (pendingFrameCancel) {
+                                    try { pendingFrameCancel(); } catch (_) {}
+                                    pendingFrameCancel = null;
+                                }
                                 if (pendingFrame !== null) {
                                     cancelAnimationFrame(pendingFrame);
                                 }
@@ -4212,8 +4574,13 @@
                 }
                 this._fadePointerX = event.clientX;
                 this._fadePointerY = event.clientY;
-                if (pendingFrame === null) {
-                    pendingFrame = requestAnimationFrame(evaluate);
+                if (pendingFrame === null && !pendingFrameCancel) {
+                    const pacing = window.nekoFramePacing;
+                    if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                        pendingFrameCancel = pacing.requestPacedFrame(evaluate);
+                    } else {
+                        pendingFrame = requestAnimationFrame(evaluate);
+                    }
                 }
             };
             const onKeyDown = (event) => {
@@ -4223,8 +4590,13 @@
                 // 指针静止时按下 Ctrl 也要立即重算淡化,否则 ctrlFadeActive
                 // 要等下一次 pointermove 或 1s 静止定时器才生效,与 onKeyUp
                 // 的即时 applyFade 不对称(wasPressed 挡掉按住时的自动重复)
-                if (!wasPressed && pendingFrame === null) {
-                    pendingFrame = requestAnimationFrame(evaluate);
+                if (!wasPressed && pendingFrame === null && !pendingFrameCancel) {
+                    const pacing = window.nekoFramePacing;
+                    if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                        pendingFrameCancel = pacing.requestPacedFrame(evaluate);
+                    } else {
+                        pendingFrame = requestAnimationFrame(evaluate);
+                    }
                 }
             };
             const onKeyUp = (event) => {
@@ -4253,8 +4625,13 @@
             };
             const onResize = () => {
                 // 视口变化会挪动模型,指针不动也要按最后位置重判(含已经淡化的情况)
-                if (pendingFrame === null) {
-                    pendingFrame = requestAnimationFrame(evaluate);
+                if (pendingFrame === null && !pendingFrameCancel) {
+                    const pacing = window.nekoFramePacing;
+                    if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                        pendingFrameCancel = pacing.requestPacedFrame(evaluate);
+                    } else {
+                        pendingFrame = requestAnimationFrame(evaluate);
+                    }
                 }
             };
             const onPointerOut = (event) => {
@@ -4266,9 +4643,13 @@
                 // 手指抬起同样产生 relatedTarget 为空的 pointerout,不能清掉鼠标造成的淡化
                 if (event.pointerType === 'touch'
                     || event.relatedTarget
-                    || window.__LANLAN_IS_ELECTRON_PET__) return;
+                    || window.__NEKO_IS_ELECTRON_PET__) return;
                 this._fadePointerX = NaN;
                 this._fadePointerY = NaN;
+                if (pendingFrameCancel) {
+                    try { pendingFrameCancel(); } catch (_) {}
+                    pendingFrameCancel = null;
+                }
                 if (pendingFrame !== null) {
                     cancelAnimationFrame(pendingFrame);
                     pendingFrame = null;
@@ -4303,6 +4684,7 @@
             const dragging = !!active;
             this._isDraggingModel = dragging;
             this.isDragging = dragging;
+            this._syncIdleTickStateFromLoops();
             // 与 Live2D/VRM/MMD 对齐：拖动开始经共享工具收起已展开的悬浮菜单弹窗，
             // 并屏蔽工具栏/按钮的命中（防拖动“粘手”）；DragHelpers 未加载的页面
             // （模型管理页等）退回直接切 body class
@@ -4312,6 +4694,12 @@
                     window.DragHelpers.disableButtonPointerEvents();
                 } else {
                     window.DragHelpers.restoreButtonPointerEvents();
+                }
+            } else if (window.NekoPointerGate && typeof window.NekoPointerGate.acquireScope === 'function') {
+                if (dragging) {
+                    window.NekoPointerGate.acquireScope('neko-model-dragging', 'pngtuber-drag');
+                } else {
+                    window.NekoPointerGate.releaseScope('neko-model-dragging', 'pngtuber-drag');
                 }
             } else {
                 document.body?.classList.toggle('neko-model-dragging', dragging);
@@ -4600,14 +4988,17 @@
 
         cancelEdgeSnapAnimation() {
             if (this._edgeSnapAnimationFrame !== null) {
-                cancelAnimationFrame(this._edgeSnapAnimationFrame);
+                this._cancelPacedFrame(this._edgeSnapAnimationFrame);
                 this._edgeSnapAnimationFrame = null;
             }
             if (this._edgeSnapResolve) {
                 const resolve = this._edgeSnapResolve;
                 this._edgeSnapResolve = null;
+                this._syncIdleTickStateFromLoops();
                 resolve(false);
+                return;
             }
+            this._syncIdleTickStateFromLoops();
         }
 
         beginExternalPositionDrag() {
@@ -4651,6 +5042,7 @@
             const startedAt = performance.now();
             return new Promise((resolve) => {
                 this._edgeSnapResolve = resolve;
+                this._syncIdleTickStateFromLoops();
                 const step = (timestamp) => {
                     const activeLayoutFields = this.getActiveLayoutFields();
                     if (activeLayoutFields.scale !== layoutFields.scale
@@ -4658,6 +5050,7 @@
                         || activeLayoutFields.offsetY !== layoutFields.offsetY) {
                         this._edgeSnapAnimationFrame = null;
                         this._edgeSnapResolve = null;
+                        this._syncIdleTickStateFromLoops();
                         this.applyTransform();
                         if (this.isLayeredActive()) this.drawLayeredState();
                         this.snapModelIntoScreen({ animate: true, durationMs: duration }).then(resolve);
@@ -4686,15 +5079,16 @@
                         startOffsetY + (target.offsetY - startOffsetY) * eased
                     );
                     if (progress < 1) {
-                        this._edgeSnapAnimationFrame = requestAnimationFrame(step);
+                        this._edgeSnapAnimationFrame = this._schedulePacedFrame(step);
                         return;
                     }
                     this._edgeSnapAnimationFrame = null;
                     this._edgeSnapResolve = null;
+                    this._syncIdleTickStateFromLoops();
                     this.applyEdgeSnapOffsets(target.offsetX, target.offsetY);
                     resolve(true);
                 };
-                this._edgeSnapAnimationFrame = requestAnimationFrame(step);
+                this._edgeSnapAnimationFrame = this._schedulePacedFrame(step);
             });
         }
 
@@ -4832,8 +5226,8 @@
                     ? switchScreenY - targetOriginY + (Number(pointerOffset.y) || 0)
                     : modelScreenY - targetOriginY;
 
-                await new Promise((resolve) => requestAnimationFrame(resolve));
-                await new Promise((resolve) => requestAnimationFrame(resolve));
+                await new Promise((resolve) => this._schedulePacedFrame(resolve));
+                await new Promise((resolve) => this._schedulePacedFrame(resolve));
                 if (this.isDragCompletionCurrent(state)) {
                     this.moveModelCenterToWindowPoint(desiredCenterX, desiredCenterY);
                 }
@@ -5146,7 +5540,7 @@
             if (isModelManagerPage()) return;
             const cfgType = (window.lanlan_config && window.lanlan_config.model_type || '').toLowerCase();
             if (cfgType !== 'pngtuber') return;
-            if (!document.getElementById('chat-container') || window.isViewerMode) {
+            if (!document.getElementById('react-chat-window-root') || window.isViewerMode) {
                 this.isLocked = false;
                 if (this.image) this.image.style.pointerEvents = 'auto';
                 return;
@@ -5164,52 +5558,26 @@
                 height: '32px',
                 cursor: 'pointer',
                 userSelect: 'none',
-                pointerEvents: 'auto',
                 transition: 'opacity 0.3s ease',
                 display: 'none'
             });
 
-            const iconVersion = window.APP_VERSION ? `?v=${window.APP_VERSION}` : `?v=${Date.now()}`;
-            const imgContainer = document.createElement('div');
-            Object.assign(imgContainer.style, {
-                position: 'relative',
-                width: '32px',
-                height: '32px'
-            });
-
-            const imgLocked = document.createElement('img');
-            imgLocked.src = `/static/icons/locked_icon.png${iconVersion}`;
-            imgLocked.alt = 'Locked';
-            Object.assign(imgLocked.style, {
-                position: 'absolute',
-                width: '32px',
-                height: '32px',
-                objectFit: 'contain',
-                pointerEvents: 'none',
-                opacity: this.isLocked ? '1' : '0',
-                transition: 'opacity 0.3s ease'
-            });
-
-            const imgUnlocked = document.createElement('img');
-            imgUnlocked.src = `/static/icons/unlocked_icon.png${iconVersion}`;
-            imgUnlocked.alt = 'Unlocked';
-            Object.assign(imgUnlocked.style, {
-                position: 'absolute',
-                width: '32px',
-                height: '32px',
-                objectFit: 'contain',
-                pointerEvents: 'none',
-                opacity: this.isLocked ? '0' : '1',
-                transition: 'opacity 0.3s ease'
-            });
-
-            imgContainer.appendChild(imgLocked);
-            imgContainer.appendChild(imgUnlocked);
-            lockIcon.appendChild(imgContainer);
+            // 锁的状态写在 data-nk-locked 上（样式表按它认「锁上」的样子），图标是登记表的 lock / unlock，跟着这个属性原地换。
+            // 四种形象（Live2D、VRM、MMD、PNGTuber）是同一套写法；改状态的地方只写属性
+            lockIcon.dataset.nkLocked = this.isLocked ? 'true' : 'false';
+            if (window.NekoIcons) {
+                const lockGlyph = window.NekoIcons.create(this.isLocked ? 'lock' : 'unlock', { className: 'nk-lock__icon' });
+                lockIcon.appendChild(lockGlyph);
+                if (typeof MutationObserver === 'function') {
+                    new MutationObserver(() => {
+                        const name = lockIcon.dataset.nkLocked === 'true' ? 'lock' : 'unlock';
+                        if (lockGlyph.getAttribute('data-nk-icon') !== name) window.NekoIcons.set(lockGlyph, name);
+                    }).observe(lockIcon, { attributes: true, attributeFilter: ['data-nk-locked'] });
+                }
+            }
             document.body.appendChild(lockIcon);
 
             this._lockIconElement = lockIcon;
-            this._lockIconImages = { locked: imgLocked, unlocked: imgUnlocked };
 
             lockIcon.addEventListener('click', (event) => {
                 event.stopPropagation();
@@ -5230,6 +5598,7 @@
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
             const rectRight = Number.isFinite(rect.right) ? rect.right : rect.left + rect.width;
             const rectBottom = Number.isFinite(rect.bottom) ? rect.bottom : rect.top + rect.height;
+            const animX = Number(this._appliedAnimOffsetX) || 0;
             const animY = Number(this._appliedAnimOffsetY) || 0;
             const animScaleX = Number(this._appliedAnimScaleX) || 1;
             const animScaleY = Number(this._appliedAnimScaleY) || 1;
@@ -5240,7 +5609,7 @@
                 // 水平方向:非镜像(finalScaleX>0)时右边界固定;镜像时 scale 为负,
                 // 变换后矩形从原点向右展开,固定的是左边界 rect.left。
                 const bottom = rectBottom - animY;
-                const left = this._appliedAnimMirrored ? rect.left : rectRight - stableWidth;
+                const left = (this._appliedAnimMirrored ? rect.left : rectRight - stableWidth) - animX;
                 return {
                     left,
                     top: bottom - stableHeight,
@@ -5251,7 +5620,7 @@
                 };
             }
             // transform-origin: center center —— 缩放围绕中心不动，中心点剥离 Y 向平移
-            const centerX = rect.left + rect.width / 2;
+            const centerX = rect.left + rect.width / 2 - animX;
             const centerY = rect.top + rect.height / 2 - animY;
             return {
                 left: centerX - stableWidth / 2,
@@ -5261,6 +5630,25 @@
                 width: stableWidth,
                 height: stableHeight
             };
+        }
+
+        _setLockIconPointerBlocked(lockIcon, reason, blocked, options) {
+            if (!lockIcon) return;
+            if (window.NekoPointerGate && typeof window.NekoPointerGate.setElementBlocked === 'function') {
+                window.NekoPointerGate.setElementBlocked(lockIcon, reason, blocked, options);
+                return;
+            }
+            if (blocked) {
+                if (typeof lockIcon.setAttribute === 'function') lockIcon.setAttribute('data-neko-pe-blocked', 'true');
+                if (lockIcon.style) lockIcon.style.pointerEvents = 'none';
+            } else {
+                if (typeof lockIcon.removeAttribute === 'function') lockIcon.removeAttribute('data-neko-pe-blocked');
+                if (lockIcon.style && typeof lockIcon.style.getPropertyValue === 'function' &&
+                    typeof lockIcon.style.removeProperty === 'function' &&
+                    lockIcon.style.getPropertyValue('pointer-events') === 'none') {
+                    lockIcon.style.removeProperty('pointer-events');
+                }
+            }
         }
 
         updateLockIconPosition() {
@@ -5276,12 +5664,16 @@
                 lockIcon.style.setProperty('display', 'none', 'important');
                 lockIcon.style.setProperty('visibility', 'hidden', 'important');
                 lockIcon.style.setProperty('opacity', '0', 'important');
+                this._setLockIconPointerBlocked(lockIcon, 'overlap', false);
+                this._setLockIconPointerBlocked(lockIcon, 'hidden', true);
                 return;
             }
             if (isYuiGuideFloatingToolbarSuppressed()) {
                 lockIcon.style.display = 'none';
                 lockIcon.style.visibility = 'hidden';
                 lockIcon.style.opacity = '0';
+                this._setLockIconPointerBlocked(lockIcon, 'overlap', false);
+                this._setLockIconPointerBlocked(lockIcon, 'hidden', true);
                 return;
             }
             // 用固定锚点定位，锁图标不随模型呼吸/弹跳上下漂移
@@ -5289,19 +5681,30 @@
                 ? this.getStableAnchorRect()
                 : (this.image ? this.image.getBoundingClientRect() : null);
             if (!rect || rect.width <= 0 || rect.height <= 0) {
-                if (!window.isInTutorial) lockIcon.style.display = 'none';
+                if (!window.isInTutorial) {
+                    lockIcon.style.display = 'none';
+                    this._setLockIconPointerBlocked(lockIcon, 'overlap', false);
+                    this._setLockIconPointerBlocked(lockIcon, 'hidden', true);
+                }
                 return;
             }
             if (this._pngtuberFloatingControlsVisible === false) {
                 lockIcon.style.display = 'none';
                 lockIcon.style.visibility = 'hidden';
                 lockIcon.style.opacity = '0';
+                this._setLockIconPointerBlocked(lockIcon, 'overlap', false);
+                this._setLockIconPointerBlocked(lockIcon, 'hidden', true);
                 return;
             }
             const lockGap = 28;
             const lockVerticalGap = 80;
-            const targetX = rect.right * 0.7 + rect.left * 0.3 + lockGap;
-            const targetY = rect.top * 0.3 + rect.bottom * 0.7 + lockVerticalGap;
+            // 锁挂在圆钮栏正下方（公共函数给位置）；栏的位置还没定时用原来的位置兜底
+            const lockAnchorUi = window.AvatarPopupUI;
+            const lockAnchor = lockAnchorUi && typeof lockAnchorUi.resolveLockIconPosition === 'function'
+                ? lockAnchorUi.resolveLockIconPosition('pngtuber', 32)
+                : null;
+            const targetX = lockAnchor ? lockAnchor.left : rect.right * 0.7 + rect.left * 0.3 + lockGap;
+            const targetY = lockAnchor ? lockAnchor.top : rect.top * 0.3 + rect.bottom * 0.7 + lockVerticalGap;
             const defaultMaxTop = window.innerHeight - 40;
             const maxTop = typeof window.getNekoYuiGuideLockIconMaxTop === 'function'
                 ? window.getNekoYuiGuideLockIconMaxTop(defaultMaxTop, 40)
@@ -5327,20 +5730,21 @@
                 });
             const shouldFade = this.container && this.container.classList.contains('locked-hover-fade');
             lockIcon.style.opacity = shouldFade ? '0.12' : (isOverlapped ? '0.3' : '');
-            lockIcon.style.pointerEvents = isOverlapped ? 'none' : 'auto';
+            this._setLockIconPointerBlocked(lockIcon, 'hidden', false, { clearLegacyInlineNone: true });
+            this._setLockIconPointerBlocked(lockIcon, 'overlap', isOverlapped, { clearLegacyInlineNone: true });
         }
 
-        resolveDirectLanlanName() {
+        resolveDirectCharacterName() {
             const direct = window.lanlan_config?.lanlan_name
                 || window.lanlan_config?.name
                 || window.current_lanlan_name
-                || window.currentLanlanName
+                || window.currentCharacterName
                 || window.lanlanName;
             return direct ? String(direct) : '';
         }
 
-        async resolveCurrentLanlanName() {
-            const direct = this.resolveDirectLanlanName();
+        async resolveCurrentCharacterName() {
+            const direct = this.resolveDirectCharacterName();
             if (direct) return direct;
             try {
                 const response = await fetch('/api/config');
@@ -5397,7 +5801,7 @@
                 pngtuber: Object.assign({}, this.config),
                 apply_runtime: false
             };
-            const queuedName = this.resolveDirectLanlanName();
+            const queuedName = this.resolveDirectCharacterName();
             if (!queuedName) {
                 console.warn('[PNGTuber] 无法从直读字段解析当前角色名，跳过位置保存');
                 return false;
@@ -5409,7 +5813,7 @@
                 if ((window.lanlan_config?.model_type || '').toLowerCase() !== 'pngtuber') {
                     return false;
                 }
-                if (this.resolveDirectLanlanName() !== queuedName) {
+                if (this.resolveDirectCharacterName() !== queuedName) {
                     return false;
                 }
                 // 入队到执行之间也可能进入转场（切换 / 同角色重载未完成 /
@@ -5457,6 +5861,7 @@
         // await 列表与重新预览）退回默认摆放与占位图。
         cancelInFlightLoad() {
             this._loadGeneration = (Number(this._loadGeneration) || 0) + 1;
+            window.appMutedLipSync?.stopForPNGTuber(this);
             this._latestLifecycleLoadToken = Math.max(
                 Number(this._latestLifecycleLoadToken) || 0,
                 pngtuberLoadSequence
@@ -5474,6 +5879,7 @@
             if (loadToken && loadToken < this._latestLifecycleLoadToken) return false;
             if (loadToken) this._latestLifecycleLoadToken = loadToken;
             const loadGeneration = ++this._loadGeneration;
+            window.appMutedLipSync?.stopForPNGTuber(this);
             this._inFlightLoadGeneration = loadGeneration;
             const isCurrentLoad = () => (
                 loadGeneration === this._loadGeneration
@@ -6062,13 +6468,14 @@
 
         stopSpeakingBounceAnimation() {
             if (this.speakingBounceFrame) {
-                cancelAnimationFrame(this.speakingBounceFrame);
+                this._cancelPacedFrame(this.speakingBounceFrame);
                 this.speakingBounceFrame = null;
             }
             this.speakingBounceStart = 0;
             this.speakingBounceDuration = 0;
             this.speakingBounceAmplitude = 0;
             this.speakingBounceSquish = 0;
+            this._syncIdleTickStateFromLoops();
             this.applyTransform();
         }
 
@@ -6084,22 +6491,24 @@
             this.speakingBounceAmplitude = config.amplitude;
             this.speakingBounceSquish = config.squish;
             if (this.speakingBounceFrame) {
-                cancelAnimationFrame(this.speakingBounceFrame);
+                this._cancelPacedFrame(this.speakingBounceFrame);
                 this.speakingBounceFrame = null;
             }
+            this._syncIdleTickStateFromLoops();
             const tick = (timestamp = performance.now()) => {
                 const progress = (timestamp - this.speakingBounceStart) / this.speakingBounceDuration;
                 if (progress >= 1 || !this.container || this.container.style.display === 'none') {
                     this.speakingBounceFrame = null;
                     this.speakingBounceStart = 0;
+                    this._syncIdleTickStateFromLoops();
                     this.applyTransform();
                     return;
                 }
                 this.applyAnimationTransform(timestamp);
                 this.updateOverlayPositionsForAnimation(timestamp);
-                this.speakingBounceFrame = requestAnimationFrame(tick);
+                this.speakingBounceFrame = this._schedulePacedFrame(tick);
             };
-            this.speakingBounceFrame = requestAnimationFrame(tick);
+            this.speakingBounceFrame = this._schedulePacedFrame(tick);
         }
 
         currentTalkingHopTransform(timestamp = performance.now()) {
@@ -6123,6 +6532,15 @@
             this.talkingHopStart = performance.now();
             this.talkingHopAmplitude = 4.5;
             this.talkingHopPeriodMs = 260;
+            this._syncIdleTickStateFromLoops();
+            const scheduleNext = () => {
+                const pacing = window.nekoFramePacing;
+                if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                    this.talkingHopFrame = pacing.requestPacedFrame(tick);
+                    return;
+                }
+                this.talkingHopFrame = requestAnimationFrame(tick);
+            };
             const tick = (timestamp = performance.now()) => {
                 if (!this.isSpeaking || !this.container || this.container.style.display === 'none') {
                     this.stopTalkingHopAnimation();
@@ -6130,9 +6548,9 @@
                 }
                 this.applyAnimationTransform(timestamp);
                 this.updateOverlayPositionsForAnimation(timestamp);
-                this.talkingHopFrame = requestAnimationFrame(tick);
+                scheduleNext();
             };
-            this.talkingHopFrame = requestAnimationFrame(tick);
+            scheduleNext();
         }
 
         startCostumeChangeHopAnimation() {
@@ -6142,6 +6560,7 @@
             this.talkingHopStart = performance.now();
             this.talkingHopAmplitude = 4.5;
             this.talkingHopPeriodMs = 260;
+            this._syncIdleTickStateFromLoops();
             const tick = (timestamp = performance.now()) => {
                 const elapsed = timestamp - this.talkingHopStart;
                 if (elapsed >= this.talkingHopPeriodMs || !this.container || this.container.style.display === 'none') {
@@ -6150,19 +6569,23 @@
                 }
                 this.applyAnimationTransform(timestamp);
                 this.updateOverlayPositionsForAnimation(timestamp);
-                this.talkingHopFrame = requestAnimationFrame(tick);
+                this.talkingHopFrame = this._schedulePacedFrame(tick);
             };
-            this.talkingHopFrame = requestAnimationFrame(tick);
+            this.talkingHopFrame = this._schedulePacedFrame(tick);
         }
 
         stopTalkingHopAnimation() {
-            if (this.talkingHopFrame) {
+            if (typeof this.talkingHopFrame === 'function') {
+                try { this.talkingHopFrame(); } catch (_) {}
+                this.talkingHopFrame = null;
+            } else if (this.talkingHopFrame) {
                 cancelAnimationFrame(this.talkingHopFrame);
                 this.talkingHopFrame = null;
             }
             this.talkingHopStart = 0;
             this.talkingHopAmplitude = 0;
             this.talkingHopPeriodMs = 0;
+            this._syncIdleTickStateFromLoops();
             this.applyTransform();
         }
 
@@ -6182,7 +6605,10 @@
                 this.startSpeakingMouthAnimation();
                 return false;
             }
-            if (this.lipSyncFrame) {
+            if (typeof this.lipSyncFrame === 'function') {
+                try { this.lipSyncFrame(); } catch (_) {}
+                this.lipSyncFrame = null;
+            } else if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
             }
@@ -6191,6 +6617,7 @@
                 this.speakingMouthTimer = null;
             }
             this.isSpeaking = true;
+            this._syncIdleTickStateFromLoops();
             this.startTalkingHopAnimation();
             this.syncLayeredSpeechSlot();
             this.lipSyncMouthOpen = 0;
@@ -6203,6 +6630,22 @@
             this.lipSyncPulseCloseAt = 0;
             const sampleSize = Math.max(32, Number(analyser.fftSize) || 2048);
             const dataArray = new Uint8Array(sampleSize);
+            const scheduleNext = () => {
+                const pacing = window.nekoFramePacing;
+                const pacedByTimer = !!(
+                    pacing
+                    && typeof pacing.requestPacedFrame === 'function'
+                    && (
+                        (typeof pacing.currentTimerTickFps === 'function' && pacing.currentTimerTickFps() != null)
+                        || (typeof pacing.activeTimerTickFps === 'function' && pacing.activeTimerTickFps() != null)
+                    )
+                );
+                if (pacedByTimer) {
+                    this.lipSyncFrame = pacing.requestPacedFrame(tick);
+                    return;
+                }
+                this.lipSyncFrame = requestAnimationFrame(tick);
+            };
             const tick = (timestamp = performance.now()) => {
                 if (!this.isSpeaking || !analyser || typeof analyser.getByteTimeDomainData !== 'function') {
                     this.stopLipSync();
@@ -6223,7 +6666,7 @@
                 if (this._trackedPlayback) {
                     // Continuous amplitude is rendered separately from the legacy binary pulse.
                     this.speakingMouthOpen = this.lipSyncMouthOpen >= 0.07;
-                    this.lipSyncFrame = requestAnimationFrame(tick);
+                    scheduleNext();
                     return;
                 }
                 const activeThreshold = 0.16;
@@ -6240,9 +6683,9 @@
                     this.applyLipSyncMouthState(false);
                     this.lipSyncNextPulseAt = timestamp + pulseGapMs;
                 }
-                this.lipSyncFrame = requestAnimationFrame(tick);
+                scheduleNext();
             };
-            this.lipSyncFrame = requestAnimationFrame(tick);
+            scheduleNext();
             return true;
         }
 
@@ -6250,7 +6693,10 @@
             this._trackedVisemeTimeline = null;
             this._trackedViseme = 'closed';
             this._trackedVisemeVote = null;
-            if (this.lipSyncFrame) {
+            if (typeof this.lipSyncFrame === 'function') {
+                try { this.lipSyncFrame(); } catch (_) {}
+                this.lipSyncFrame = null;
+            } else if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
             }
@@ -6260,6 +6706,7 @@
             this.lipSyncNextPulseAt = 0;
             this.lipSyncPulseCloseAt = 0;
             this.stopTalkingHopAnimation();
+            this._syncIdleTickStateFromLoops();
             if (this.speakingMouthOpen) {
                 this.speakingMouthOpen = false;
                 this.setState('idle', { restartLayeredAnimation: false });
@@ -6288,6 +6735,7 @@
         startSpeakingMouthAnimation() {
             if (this._renderingPaused) return;
             this.isSpeaking = true;
+            this._syncIdleTickStateFromLoops();
             this.startTalkingHopAnimation();
             // 分层包：说话在状态目录里有自己的那一格时，由它占住状态槽。
             // 必须放在下面两个 return 之前 —— 口型节拍会反复调用这里，
@@ -6321,6 +6769,7 @@
             this.stopLipSync();
             this.stopTalkingHopAnimation();
             this.stopSpeakingBounceAnimation();
+            this._syncIdleTickStateFromLoops();
         }
 
         renderedLayerCountForState(stateName) {
@@ -6553,6 +7002,11 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
+            this._interactiveBoostUntil = 0;
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
+            }
             this.stopSpeakingMouthAnimation();
             this.clearLayeredTransientSlot('click');
             this.clearLayeredTimers();
@@ -6566,6 +7020,142 @@
                 container.style.display = 'none';
                 container.classList.add('hidden');
             }
+        }
+
+        _hasRenderActivity() {
+            if (this._renderingPaused || this._reviewedHidden) return false;
+            const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            if (this._interactiveBoostUntil && now < this._interactiveBoostUntil) {
+                return true;
+            }
+            if (typeof this._hasActiveInteractionForPacing === 'function' && this._hasActiveInteractionForPacing()) {
+                return true;
+            }
+            if (typeof this._layeredAnimationNeedsFullRate === 'function') {
+                return Boolean(this._layeredAnimationNeedsFullRate(now));
+            }
+            return false;
+        }
+
+        boostInteractiveFPS(durationMs) {
+            if (this._renderingPaused || this._reviewedHidden) return;
+            const holdMs = Math.max(100, Number(durationMs) || 3000);
+            const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            const targetUntil = Math.max(this._interactiveBoostUntil || 0, now + holdMs);
+            this._interactiveBoostUntil = targetUntil;
+            if (this.isLayeredActive() && typeof this.hasMotionLayersForCurrentState === 'function' && this.hasMotionLayersForCurrentState()) {
+                if (this.layeredAnimationFrame && this._layeredAnimationTick) {
+                    const activeTimerFps = this._resolveActiveTimerTickFps();
+                    if (activeTimerFps != null) {
+                        this._enterIdleTickMode(activeTimerFps);
+                    } else {
+                        this._exitIdleTickMode(true);
+                    }
+                } else {
+                    this.startLayeredAnimationLoop({ preserveTimeline: true });
+                }
+            } else {
+                this._syncIdleTickStateFromLoops();
+            }
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
+            }
+            if (window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ === true) return;
+            const scheduleRestore = (delayMs) => {
+                if (this._interactiveBoostRestoreTimer) {
+                    clearTimeout(this._interactiveBoostRestoreTimer);
+                    this._interactiveBoostRestoreTimer = null;
+                }
+                this._interactiveBoostRestoreTimer = setTimeout(() => {
+                    this._interactiveBoostRestoreTimer = null;
+                    const currentNow = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+                        ? performance.now()
+                        : Date.now();
+                    if (this._interactiveBoostUntil && currentNow < this._interactiveBoostUntil) {
+                        if (!this._renderingPaused && !this._reviewedHidden) {
+                            scheduleRestore(Math.max(1, Math.ceil(this._interactiveBoostUntil - currentNow)));
+                        }
+                        return;
+                    }
+                    this._interactiveBoostUntil = 0;
+                    if (this._renderingPaused || this._reviewedHidden) return;
+                    if (!this._hasRenderActivity()) {
+                        if (this.isLayeredActive() && this.layeredAnimationFrame) {
+                            this._enterIdleTickMode(this._resolveIdleFps());
+                        } else {
+                            this._syncIdleTickStateFromLoops();
+                        }
+                    }
+                }, Math.max(1, Math.ceil(delayMs)));
+            };
+            scheduleRestore(targetUntil - now);
+        }
+
+        cleanupUI() {
+            if (this._pngtuberHideButtonsTimer) {
+                clearTimeout(this._pngtuberHideButtonsTimer);
+                this._pngtuberHideButtonsTimer = null;
+            }
+            if (this._pngtuberPointerEvaluateFrame) {
+                this._cancelPacedFrame(this._pngtuberPointerEvaluateFrame);
+                this._pngtuberPointerEvaluateFrame = null;
+            }
+            if (this._outsideClickHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+                document.removeEventListener('click', this._outsideClickHandler);
+                this._outsideClickHandler = null;
+            }
+            if (typeof this.closeAllPopups === 'function') {
+                try { this.closeAllPopups(); } catch (_) {}
+            }
+            if (typeof this.cleanupFloatingButtons === 'function') {
+                this.cleanupFloatingButtons();
+            } else if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+                document.querySelectorAll('#pngtuber-floating-buttons, #pngtuber-lock-icon, #pngtuber-return-button-container, [data-neko-sidepanel-owner^="pngtuber-popup-"]')
+                    .forEach((el) => {
+                        if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                            window._removeNekoFloatingButtonsElement(el);
+                        } else {
+                            el.remove();
+                        }
+                    });
+            }
+            this._lockIconElement = null;
+        }
+
+        getCaptureDrawable() {
+            if (this._reviewedHidden) return null;
+            const container = this.container || document.getElementById(this.containerId);
+            if (container && (container.classList?.contains('hidden') || container.style?.display === 'none')) {
+                return null;
+            }
+            if (this.isLayeredActive() && this.canvasElement) {
+                return this.canvasElement;
+            }
+            return this.image || this.imageElement || this.canvasElement || null;
+        }
+
+        getFloatingAnchor() {
+            const target = this.image || this.canvasElement || this.imageElement;
+            if (!target || typeof target.getBoundingClientRect !== 'function') return null;
+            const rect = target.getBoundingClientRect();
+            const left = Number(rect?.left);
+            const top = Number(rect?.top);
+            const width = Number(rect?.width);
+            const height = Number(rect?.height);
+            if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+                return null;
+            }
+            return {
+                left,
+                right: left + width,
+                top,
+                bottom: top + height,
+                width,
+                height,
+                centerX: left + width / 2,
+                centerY: top + height / 2
+            };
         }
 
         dispose() {
@@ -6588,19 +7178,12 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
-            if (this._pngtuberHideButtonsTimer) {
-                clearTimeout(this._pngtuberHideButtonsTimer);
-                this._pngtuberHideButtonsTimer = null;
+            this._interactiveBoostUntil = 0;
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
             }
-            if (this._pngtuberPointerEvaluateFrame) {
-                cancelAnimationFrame(this._pngtuberPointerEvaluateFrame);
-                this._pngtuberPointerEvaluateFrame = null;
-            }
-            if (typeof this.cleanupFloatingButtons === 'function') {
-                this.cleanupFloatingButtons();
-            }
-            this._lockIconElement = null;
-            this._lockIconImages = null;
+            this.cleanupUI();
             this.clearLayeredTimers();
             this.detachLayeredHotkeys();
             this.detachLayeredPlayEvent();
@@ -6709,7 +7292,7 @@
                 this._pngtuberHideButtonsTimer = null;
             }
             if (this._pngtuberPointerEvaluateFrame) {
-                cancelAnimationFrame(this._pngtuberPointerEvaluateFrame);
+                this._cancelPacedFrame(this._pngtuberPointerEvaluateFrame);
                 this._pngtuberPointerEvaluateFrame = null;
             }
             this._pngtuberFloatingControlsVisible = true;
@@ -6773,14 +7356,25 @@
                     visibleButtons.length * baseButtonSize + Math.max(0, visibleButtons.length - 1) * baseGap
                 );
                 const targetToolbarHeight = rect.height / 2;
-                const scale = Math.max(0.5, Math.min(1, targetToolbarHeight / baseToolbarHeight));
+                // 圆钮固定大小、站在她外侧（四种形象共用 AvatarPopupUI 里的站位函数）
+                const toolbarUi = window.AvatarPopupUI;
+                const scale = toolbarUi && typeof toolbarUi.getToolbarScale === 'function'
+                    ? toolbarUi.getToolbarScale(rect.height, baseToolbarHeight)
+                    : Math.max(0.5, Math.min(1, targetToolbarHeight / baseToolbarHeight));
                 const actualToolbarHeight = baseToolbarHeight * scale;
                 const actualToolbarWidth = baseButtonWidth * scale;
-                const targetX = rect.right * 0.8 + rect.left * 0.2;
+                const targetX = toolbarUi && typeof toolbarUi.resolveToolbarLeft === 'function'
+                    ? toolbarUi.resolveToolbarLeft(buttonsContainer, rect, window.innerWidth, scale)
+                    : rect.right * 0.8 + rect.left * 0.2;
                 const maxX = Math.max(12, window.innerWidth - actualToolbarWidth - 12);
                 const left = Math.max(12, Math.min(targetX, maxX));
-                const maxTop = Math.max(12, window.innerHeight - actualToolbarHeight - 12);
-                let top = rect.top + (rect.height - actualToolbarHeight) / 2;
+                // 下边界要给挂在栏下面的锁留位置
+                const lockReserve = toolbarUi && typeof toolbarUi.getToolbarLockReserve === 'function'
+                    ? toolbarUi.getToolbarLockReserve(scale)
+                    : 0;
+                const maxTop = Math.max(12, window.innerHeight - actualToolbarHeight - 12 - lockReserve);
+                // 居中时按「圆钮加锁」整列的高度算，整列的中线对在她的中线上
+                let top = rect.top + (rect.height - actualToolbarHeight - lockReserve) / 2;
                 top = Math.max(12, Math.min(maxTop, top));
                 buttonsContainer.style.flexDirection = 'column';
                 buttonsContainer.style.transformOrigin = 'left top';
@@ -6887,6 +7481,14 @@
             };
             const schedulePointerEvaluation = () => {
                 if (this._pngtuberPointerEvaluateFrame) return;
+                const pacing = window.nekoFramePacing;
+                if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                    this._pngtuberPointerEvaluateFrame = pacing.requestPacedFrame(() => {
+                        this._pngtuberPointerEvaluateFrame = null;
+                        evaluatePointerForFloatingControls();
+                    });
+                    return;
+                }
                 this._pngtuberPointerEvaluateFrame = requestAnimationFrame(() => {
                     this._pngtuberPointerEvaluateFrame = null;
                     evaluatePointerForFloatingControls();
@@ -6951,7 +7553,7 @@
             const buttonConfigs = this._buttonConfigs;
             buttonConfigs.forEach((config) => {
                 if (window.isMobileWidth && window.isMobileWidth() && (config.id === 'agent' || config.id === 'goodbye')) return;
-                const { btnWrapper, btn, imgOff, imgOn } = this.createButtonElement(config, buttonsContainer);
+                const { btnWrapper, btn } = this.createButtonElement(config, buttonsContainer);
 
                 btn.addEventListener('click', (e) => {
                     e.stopPropagation();
@@ -6998,7 +7600,7 @@
                 if (config.hasPopup && config.separatePopupTrigger) {
                     if (window.isMobileWidth && window.isMobileWidth() && config.id === 'mic') {
                         buttonsContainer.appendChild(btnWrapper);
-                        this._floatingButtons[config.id] = { button: btn, imgOff, imgOn, triggerButton: null, triggerImg: null };
+                        this._floatingButtons[config.id] = { button: btn, triggerButton: null, triggerImg: null };
                         return;
                     }
                     const popup = this.createPopup(config.id);
@@ -7006,14 +7608,13 @@
                     triggerBtn.type = 'button';
                     triggerBtn.className = 'pngtuber-trigger-btn';
                     triggerBtn.setAttribute('aria-label', 'Open popup');
-                    const iconVersion = window.APP_VERSION ? `?v=${window.APP_VERSION}` : '?v=1.0.0';
-                    triggerImg = document.createElement('img');
-                    triggerImg.src = '/static/icons/play_trigger_icon.png' + iconVersion;
-                    triggerImg.alt = '';
+                    // 展开小钮的图标：登记表的 chev-right（尺寸由 neko-avatar-menu.css 定成 14px）
+                    triggerImg = document.createElement('span');
+                    if (window.NekoIcons) triggerImg.appendChild(window.NekoIcons.create('chev-right'));
                     triggerImg.className = `pngtuber-trigger-icon-${config.id}`;
                     Object.assign(triggerImg.style, {
-                        width: '22px', height: '22px', objectFit: 'contain', pointerEvents: 'none',
-                        imageRendering: 'crisp-edges', transition: 'transform 0.3s cubic-bezier(0.1, 0.9, 0.2, 1)'
+                        pointerEvents: 'none',
+                        transition: 'transform 0.3s cubic-bezier(0.1, 0.9, 0.2, 1)'
                     });
                     Object.assign(triggerBtn.style, {
                         width: '24px', height: '24px', borderRadius: '50%',
@@ -7022,7 +7623,7 @@
                         border: 'var(--neko-btn-border, 1px solid rgba(255,255,255,0.18))',
                         display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
                         userSelect: 'none', boxShadow: 'var(--neko-btn-shadow, 0 2px 4px rgba(0,0,0,0.04), 0 4px 8px rgba(0,0,0,0.08))',
-                        transition: 'all 0.1s ease', pointerEvents: 'auto', marginLeft: '-10px'
+                        transition: 'all 0.1s ease', marginLeft: '-10px'
                     });
                     triggerBtn.appendChild(triggerImg);
                     triggerBtn.addEventListener('click', async (e) => {
@@ -7030,7 +7631,7 @@
                         const isVisible = popup.style.display === 'flex' && popup.style.opacity === '1';
                         this.showPopup(config.id, popup);
                         if (isVisible) return;
-                        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                        await new Promise((resolve) => this._schedulePacedFrame(() => this._schedulePacedFrame(resolve)));
                         if (config.id === 'mic' && typeof window.renderFloatingMicList === 'function') {
                             await window.renderFloatingMicList(popup);
                         } else if (config.id === 'screen') {
@@ -7053,7 +7654,7 @@
                 }
 
                 buttonsContainer.appendChild(btnWrapper);
-                this._floatingButtons[config.id] = { button: btn, imgOff, imgOn, triggerButton: triggerBtn, triggerImg };
+                this._floatingButtons[config.id] = { button: btn, triggerButton: triggerBtn, triggerImg };
             });
             applyResponsiveFloatingLayout();
 
@@ -7072,7 +7673,7 @@
                 this.setupLockedHoverFade();
             }
 
-            const scheduleLayout = () => requestAnimationFrame(() => {
+            const scheduleLayout = () => this._schedulePacedFrame(() => {
                 this.applyTransform();
                 applyResponsiveFloatingLayout();
                 this.updateLockIconPosition();
@@ -7130,6 +7731,13 @@
             document.addEventListener('click', this._outsideClickHandler);
             this._uiWindowHandlers.push({ event: 'click', handler: this._outsideClickHandler, target: document });
 
+            if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.notifyFloatingButtonsReady === 'function') {
+                window.AvatarRuntimeHost.notifyFloatingButtonsReady('pngtuber', this, { expectLegacyEvent: true });
+            } else {
+                window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
+                    detail: { kind: 'pngtuber', manager: this }
+                }));
+            }
             window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready'));
             window.dispatchEvent(new CustomEvent('pngtuber-floating-buttons-ready'));
         };
@@ -7139,19 +7747,45 @@
 
     async function hideOtherAvatarRuntimesForPNGTuber(options = {}) {
         const loadToken = Number(options.loadToken) || 0;
-        // 过期判定：本次加载已被更新的序列号/取消作废，或模型管理页已切走类型。
-        // removeModel 的 await 之后必须复查——挂起期间用户可能已切到 live2d
-        // （离开块作废了本次 token、live2d 分支已显示容器并加载模型），过期调用
-        // 若继续写 DOM 会把刚显示的 Live2D 容器与画布隐藏掉。主 app 调用方不传
-        // loadToken，行为与既往一致。
+        const startedDuringCatgirlSwitch = options.startedDuringCatgirlSwitch !== undefined
+            ? Boolean(options.startedDuringCatgirlSwitch)
+            : Boolean(window.appState?.isSwitchingCatgirl);
+        const capturedSwitchAttemptId = options.capturedSwitchAttemptId !== undefined
+            ? options.capturedSwitchAttemptId
+            : (startedDuringCatgirlSwitch ? window.appState?._currentSwitchAttemptId : null);
+        // 过期判定：本次加载已被更新的序列号/取消作废、原角色切换尝试已超时或被新切换取代，
+        // 或模型管理页已切走类型。removeModel / unmountOthers 的 await 之后必须复查，
+        // 防止过期调用误隐藏/退役后继形象。
         const isStaleCall = () => {
             if (typeof options.isCurrent === 'function' && !options.isCurrent()) return true;
+            if (startedDuringCatgirlSwitch) {
+                if (!window.appState?.isSwitchingCatgirl) return true;
+                if (capturedSwitchAttemptId !== null && capturedSwitchAttemptId !== undefined
+                    && window.appState?._currentSwitchAttemptId !== capturedSwitchAttemptId) {
+                    return true;
+                }
+            } else if (window.appState?.isSwitchingCatgirl) {
+                return true;
+            }
             if (loadToken && loadToken !== pngtuberLoadSequence) return true;
             return !!(document.body?.classList.contains('model-manager-page')
                 && window._modelManagerCurrentAvatarType
                 && window._modelManagerCurrentAvatarType !== 'pngtuber');
         };
         if (isStaleCall()) {
+            return;
+        }
+
+        if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.unmountOthers === 'function') {
+            const unmountReason = (options.pendingCommit === true || startedDuringCatgirlSwitch || window.appState?.isSwitchingCatgirl)
+                ? 'switch-pending-commit'
+                : 'switch';
+            await window.AvatarRuntimeHost.unmountOthers('pngtuber', unmountReason, {
+                isStale: isStaleCall,
+                forceAllOthers: options.forceAllOthers !== false,
+                onBeforeAdapterUnmount: options.onBeforeAdapterUnmount,
+                onAfterAdapterUnmount: options.onAfterAdapterUnmount
+            });
             return;
         }
 
@@ -7179,11 +7813,6 @@
             live2dContainer.style.display = 'none';
             live2dContainer.classList.add('hidden');
         }
-        const live2dCanvas = document.getElementById('live2d-canvas');
-        if (live2dCanvas) {
-            live2dCanvas.style.visibility = 'hidden';
-            live2dCanvas.style.pointerEvents = 'none';
-        }
         const vrmContainer = document.getElementById('vrm-container');
         if (vrmContainer) {
             vrmContainer.style.display = 'none';
@@ -7206,36 +7835,514 @@
 
     async function loadPNGTuberAvatar(config, options = {}) {
         const loadToken = ++pngtuberLoadSequence;
+        const resultTarget = options && typeof options.resultTarget === 'object' ? options.resultTarget : null;
+        if (resultTarget) {
+            resultTarget.loadToken = loadToken;
+        }
+        // 双向切换优先（switch-wins）与旧 VRM 生命周期归属契约：
+        // 1) 若启动于角色切换进行中（isSwitchingCatgirl === true），一旦切换结束或尝试号变更即静默放弃，
+        //    旧 VRM 归属 app-character.js（提交/前滚时 retireAfterNonVrmCommit，失败时 _restoreDeferredVrmUi）。
+        // 2) 若非切换加载途中开启/完成了角色切换、切换了角色名、或宿主 switchToken 被后继形象推进，
+        //    本次加载立即失权停止（不降级为破坏性 switch 卸载、不 show、不 commit），旧 VRM 归属后继胜出者
+        //    （新 PNGTuber 经 window._nekoPendingHotSwitchVrm 接力、角色切换提交、或非 VRM 提交触发宿主 retirePendingCommit）。
+        const startedDuringCatgirlSwitch = Boolean(window.appState?.isSwitchingCatgirl);
+        const capturedSwitchAttemptId = startedDuringCatgirlSwitch
+            ? window.appState?._currentSwitchAttemptId
+            : null;
+        const capturedSwitchAttemptCounter = window.appState?._switchAttemptCounter || 0;
+        const capturedCharacterName = window.lanlan_config?.lanlan_name || '';
+        const host = window.AvatarRuntimeHost || null;
+        const expectedHostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
+        const initialVrmManagerAtStart = window.vrmManager || null;
+        let initialVrmLoadTokenAtStart = initialVrmManagerAtStart ? (initialVrmManagerAtStart._activeLoadToken ?? 0) : 0;
+        let preservedVrmManagerRef = null;
+        let preservedVrmModelRef = null;
+        let expectedVrmToken = null;
+        const hasCompetingVrmLoadStarted = () => {
+            if (startedDuringCatgirlSwitch) return false;
+            const curVrm = window.vrmManager || null;
+            if (!curVrm || curVrm._isDisposed) return false;
+            if (preservedVrmManagerRef) {
+                if (curVrm !== preservedVrmManagerRef) {
+                    return Boolean(curVrm._isLoadingModel || curVrm.currentModel?.vrm);
+                }
+                if ((curVrm._activeLoadToken ?? null) !== expectedVrmToken) {
+                    return Boolean(
+                        curVrm._isLoadingModel
+                        || (curVrm.currentModel?.vrm && curVrm.currentModel !== preservedVrmModelRef)
+                    );
+                }
+                return false;
+            }
+            if (curVrm !== initialVrmManagerAtStart) {
+                return Boolean(curVrm._isLoadingModel || curVrm.currentModel?.vrm);
+            }
+            return Boolean(
+                (curVrm._activeLoadToken ?? 0) !== initialVrmLoadTokenAtStart
+                && (curVrm._isLoadingModel || curVrm.currentModel?.vrm)
+            );
+        };
+        const isSwitchScopeStillActive = () => {
+            if (!startedDuringCatgirlSwitch) {
+                if (window.appState?.isSwitchingCatgirl) return false;
+                if ((window.appState?._switchAttemptCounter || 0) !== capturedSwitchAttemptCounter) return false;
+                if (capturedCharacterName && (window.lanlan_config?.lanlan_name || '') !== capturedCharacterName) return false;
+                return true;
+            }
+            if (!window.appState?.isSwitchingCatgirl) return false;
+            if (capturedSwitchAttemptId !== null && capturedSwitchAttemptId !== undefined) {
+                return window.appState?._currentSwitchAttemptId === capturedSwitchAttemptId;
+            }
+            return true;
+        };
+        const isHostTokenStillCurrent = () => {
+            if (options.skipHostUnmount === true) return true;
+            if (expectedHostToken === null || !host || typeof host.getSwitchToken !== 'function') return true;
+            return host.getSwitchToken() === expectedHostToken;
+        };
         const isCurrentLoad = () => loadToken === pngtuberLoadSequence
+            && isSwitchScopeStillActive()
+            && isHostTokenStillCurrent()
+            && !hasCompetingVrmLoadStarted()
             && (typeof options.isCurrent !== 'function' || options.isCurrent());
-        if (!isCurrentLoad()) return window.pngtuberManager || null;
+        if (!isCurrentLoad()) {
+            if (resultTarget) {
+                resultTarget.stale = true;
+                resultTarget.mounted = false;
+            }
+            return window.pngtuberManager || null;
+        }
+        const isModelManagerPage = Boolean(document.body?.classList?.contains('model-manager-page'));
+        const preserveHostPendingVrm = options.preserveHostPendingVrm === true;
+        const shouldPreserveVrmDuringLoad = !startedDuringCatgirlSwitch
+            && !window.appState?.isSwitchingCatgirl
+            && !isModelManagerPage
+            && (options.skipHostUnmount !== true || preserveHostPendingVrm);
+        const hostActiveKind = (host && typeof host.getActiveKind === 'function') ? host.getActiveKind() : null;
+        const hostLatestRequestedKind = (host && typeof host.getLatestRequestedKind === 'function') ? host.getLatestRequestedKind() : null;
+        const cfgModelType = String(window.lanlan_config?.model_type || '').trim().toLowerCase();
+        const cfgLive3dSub = String(window.lanlan_config?.live3d_sub_type || '').trim().toLowerCase();
+        const isConfigExplicitlyOtherNonVrm = Boolean(
+            cfgModelType === 'live2d'
+            || (cfgModelType === 'live3d' && cfgLive3dSub === 'mmd')
+            || cfgModelType === 'mmd'
+        );
+        const getElById = (id) => (typeof document !== 'undefined' && document && typeof document.getElementById === 'function'
+            ? document.getElementById(id)
+            : null);
+        const vrmCanvasEl = getElById('vrm-canvas');
+        const isVrmCanvasHidden = Boolean(vrmCanvasEl && vrmCanvasEl.style?.visibility === 'hidden');
+        const vrmContainerEl = getElById('vrm-container');
+        const isVrmContainerVisible = Boolean(
+            vrmContainerEl
+            && vrmContainerEl.style?.display !== 'none'
+            && !vrmContainerEl.classList?.contains('hidden')
+        );
+        const liveVrmManager = (shouldPreserveVrmDuringLoad
+            && !isVrmCanvasHidden
+            && window.vrmManager
+            && !window.vrmManager._isDisposed
+            && window.vrmManager.currentModel?.vrm)
+            ? window.vrmManager
+            : null;
+        // 先按宿主令牌、VRM 加载令牌与模型身份校验未提交的回滚接力记录，
+        // 区分“上一轮未提交 PNGTuber 已调用 show() 导致 getActiveKind() 临时推断为 pngtuber”与“真实宿主切换”。
+        const hostSwitchedToOtherNonPngtuber = Boolean(
+            (hostActiveKind && hostActiveKind !== 'vrm' && hostActiveKind !== 'pngtuber')
+            || (hostLatestRequestedKind && hostLatestRequestedKind !== 'vrm' && hostLatestRequestedKind !== 'pngtuber')
+        );
+        const existingPendingRelay = window._nekoPendingHotSwitchVrm || null;
+        const hostTokenChangedSinceRelay = Boolean(
+            existingPendingRelay
+            && existingPendingRelay.expectedHostToken !== null
+            && expectedHostToken !== null
+            && existingPendingRelay.expectedHostToken !== expectedHostToken
+        );
+        const validPendingHotSwitchRelay = (liveVrmManager
+            && existingPendingRelay
+            && existingPendingRelay.manager === liveVrmManager
+            && existingPendingRelay.model === liveVrmManager.currentModel
+            && (liveVrmManager._activeLoadToken ?? null) === existingPendingRelay.expectedVrmToken
+            && !hostTokenChangedSinceRelay
+            && !hostSwitchedToOtherNonPngtuber)
+            ? existingPendingRelay
+            : null;
+        if (!validPendingHotSwitchRelay) {
+            window._nekoPendingHotSwitchVrm = null;
+        }
+        const isOtherKindOnHost = Boolean(
+            (hostActiveKind && hostActiveKind !== 'vrm')
+            || (hostLatestRequestedKind && hostLatestRequestedKind !== 'vrm')
+        );
+        const candidateVrmManager = (liveVrmManager && (
+            validPendingHotSwitchRelay
+            || preserveHostPendingVrm
+            || !isOtherKindOnHost
+        ))
+            ? liveVrmManager
+            : null;
+        const isVrmActiveWithoutContainer = Boolean(
+            !vrmContainerEl
+            && hostActiveKind === 'vrm'
+        );
+        const vrmToPreserveDuringLoad = (candidateVrmManager && (
+            preserveHostPendingVrm
+            || validPendingHotSwitchRelay
+            || isVrmContainerVisible
+            || isVrmActiveWithoutContainer
+            || (window._modelReloadInFlight === true && !isConfigExplicitlyOtherNonVrm)
+        ))
+            ? candidateVrmManager
+            : null;
+        const preservedVrmModel = vrmToPreserveDuringLoad ? vrmToPreserveDuringLoad.currentModel : null;
+        const canRestorePreservedVrmUi = Boolean(
+            vrmToPreserveDuringLoad
+            && !vrmToPreserveDuringLoad._goodbyeClicked
+            && !vrmToPreserveDuringLoad._isInReturnState
+        );
+        const inheritedProvisionalPngtuber = Boolean(
+            validPendingHotSwitchRelay?.provisionalShown || options.inheritedProvisionalPngtuber
+        );
+        const preservedVrmConfig = options.prevVrmConfig
+            || validPendingHotSwitchRelay?.prevVrmConfig
+            || ((cfgModelType === 'live3d' && cfgLive3dSub === 'vrm')
+                ? { modelType: 'live3d', live3dSubType: 'vrm', vrmModel: preservedVrmModel?.url || '' }
+                : { modelType: 'vrm', live3dSubType: '', vrmModel: preservedVrmModel?.url || '' });
+        preservedVrmManagerRef = vrmToPreserveDuringLoad;
+        preservedVrmModelRef = preservedVrmModel;
+        expectedVrmToken = vrmToPreserveDuringLoad
+            ? (vrmToPreserveDuringLoad._activeLoadToken ?? null)
+            : null;
+        let preservedVrmRetired = false;
+        let preservedVrmRestored = false;
+        let didShowPngtuber = false;
+        const myPendingRelay = vrmToPreserveDuringLoad ? {
+            manager: vrmToPreserveDuringLoad,
+            model: preservedVrmModel,
+            expectedVrmToken,
+            expectedHostToken,
+            provisionalShown: inheritedProvisionalPngtuber,
+            prevVrmConfig: preservedVrmConfig
+        } : null;
+        if (myPendingRelay) {
+            window._nekoPendingHotSwitchVrm = myPendingRelay;
+        } else {
+            window._nekoPendingHotSwitchVrm = null;
+        }
+        const isPreservedVrmStillUntouched = () => {
+            if (!vrmToPreserveDuringLoad
+                || preservedVrmRetired
+                || window.vrmManager !== vrmToPreserveDuringLoad
+                || vrmToPreserveDuringLoad._isDisposed
+                || vrmToPreserveDuringLoad.currentModel !== preservedVrmModel) {
+                return false;
+            }
+            if (expectedHostToken !== null
+                && host
+                && typeof host.getSwitchToken === 'function'
+                && host.getSwitchToken() !== expectedHostToken) {
+                return false;
+            }
+            const currentVrmToken = vrmToPreserveDuringLoad._activeLoadToken ?? null;
+            return currentVrmToken === expectedVrmToken;
+        };
+        const makeVrmUnmountHooks = () => {
+            let trackedUntouchedBefore = false;
+            let trackedTokenBefore = null;
+            let trackedNoCompetingBefore = false;
+            let trackedNonPreserveTokenBefore = null;
+            let trackedNonPreserveExpectedBump = false;
+            return {
+                onBeforeAdapterUnmount(kind, reason) {
+                    if (kind !== 'vrm') return;
+                    if (reason === 'switch-pending-commit') {
+                        trackedUntouchedBefore = isPreservedVrmStillUntouched();
+                        trackedTokenBefore = vrmToPreserveDuringLoad ? vrmToPreserveDuringLoad._activeLoadToken : null;
+                        return;
+                    }
+                    const curVrm = window.vrmManager || null;
+                    trackedNoCompetingBefore = !hasCompetingVrmLoadStarted();
+                    trackedNonPreserveTokenBefore = curVrm ? (curVrm._activeLoadToken ?? 0) : null;
+                    trackedNonPreserveExpectedBump = Boolean(
+                        curVrm
+                        && !curVrm._isDisposed
+                        && (
+                            typeof curVrm.retireAfterNonVrmCommit !== 'function'
+                            || curVrm._isLoadingModel
+                            || curVrm.currentModel?.vrm
+                        )
+                    );
+                },
+                onAfterAdapterUnmount(kind, reason) {
+                    if (kind !== 'vrm') return;
+                    if (reason === 'switch-pending-commit') {
+                        const expectedAfter = (trackedTokenBefore || 0) + 1;
+                        if (trackedUntouchedBefore
+                            && vrmToPreserveDuringLoad
+                            && window.vrmManager === vrmToPreserveDuringLoad
+                            && !vrmToPreserveDuringLoad._isDisposed
+                            && vrmToPreserveDuringLoad.currentModel === preservedVrmModel
+                            && vrmToPreserveDuringLoad._activeLoadToken === expectedAfter) {
+                            expectedVrmToken = expectedAfter;
+                            if (myPendingRelay) {
+                                myPendingRelay.expectedVrmToken = expectedAfter;
+                            }
+                        }
+                        trackedUntouchedBefore = false;
+                        trackedTokenBefore = null;
+                        return;
+                    }
+                    const curVrm = window.vrmManager || null;
+                    const expectedAfter = (trackedNonPreserveTokenBefore || 0) + 1;
+                    if (trackedNoCompetingBefore
+                        && trackedNonPreserveExpectedBump
+                        && !preservedVrmManagerRef
+                        && curVrm
+                        && curVrm === initialVrmManagerAtStart
+                        && !curVrm._isDisposed
+                        && (curVrm._activeLoadToken ?? 0) === expectedAfter
+                        && !curVrm.currentModel?.vrm
+                        && (!curVrm._loadState || curVrm._loadState === 'idle')) {
+                        initialVrmLoadTokenAtStart = expectedAfter;
+                    }
+                    trackedNoCompetingBefore = false;
+                    trackedNonPreserveTokenBefore = null;
+                    trackedNonPreserveExpectedBump = false;
+                }
+            };
+        };
+        const restorePreservedVrmOnFailure = () => {
+            if (preservedVrmRestored || !canRestorePreservedVrmUi || !isCurrentLoad() || !isPreservedVrmStillUntouched()) {
+                return false;
+            }
+            if (vrmToPreserveDuringLoad._goodbyeClicked || vrmToPreserveDuringLoad._isInReturnState) {
+                return false;
+            }
+            if (window.lanlan_config && !isConfigExplicitlyOtherNonVrm) {
+                const curCfgType = String(window.lanlan_config.model_type || '').trim().toLowerCase();
+                const curCfgSub = String(window.lanlan_config.live3d_sub_type || '').trim().toLowerCase();
+                const isCurOtherNonVrm = Boolean(
+                    curCfgType === 'live2d'
+                    || (curCfgType === 'live3d' && curCfgSub === 'mmd')
+                    || curCfgType === 'mmd'
+                );
+                if (isCurOtherNonVrm) {
+                    return false;
+                }
+            }
+            preservedVrmRestored = true;
+            if (window._nekoPendingHotSwitchVrm === myPendingRelay) {
+                window._nekoPendingHotSwitchVrm = null;
+            }
+            // 先恢复 VRM 配置与路径，再调用 setupFloatingButtons()，确保真实类型守卫放行重建工具栏与锁图标。
+            if (window.lanlan_config) {
+                const curCfgType = String(window.lanlan_config.model_type || '').trim().toLowerCase();
+                if (curCfgType === 'pngtuber') {
+                    window.lanlan_config.model_type = preservedVrmConfig.modelType || 'vrm';
+                    window.lanlan_config.live3d_sub_type = preservedVrmConfig.live3dSubType || '';
+                }
+            }
+            const restoredVrmUrl = preservedVrmConfig.vrmModel || preservedVrmModel?.url || '';
+            if (!window.vrmModel && restoredVrmUrl) {
+                window.vrmModel = restoredVrmUrl;
+            }
+            if ((didShowPngtuber || inheritedProvisionalPngtuber)
+                && window.pngtuberManager
+                && typeof window.pngtuberManager.hide === 'function') {
+                try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+            }
+            const vrmContainer = getElById('vrm-container');
+            if (vrmContainer) {
+                vrmContainer.classList.remove('hidden');
+                vrmContainer.style.display = 'block';
+            }
+            const domEl = vrmToPreserveDuringLoad.renderer?.domElement;
+            if (domEl && domEl.style && domEl.style.display === 'none') {
+                domEl.style.display = 'block';
+            }
+            if (typeof vrmToPreserveDuringLoad.resumeRendering === 'function') {
+                try { vrmToPreserveDuringLoad.resumeRendering(); } catch (_) { /* ignore */ }
+            }
+            if (typeof window._restorePausedVrmIdleRotation === 'function') {
+                try { window._restorePausedVrmIdleRotation(vrmToPreserveDuringLoad); } catch (_) { /* ignore */ }
+            }
+            if (!getElById('vrm-floating-buttons')
+                && !window.nekoYuiGuideSuppressFloatingToolbar
+                && typeof vrmToPreserveDuringLoad.setupFloatingButtons === 'function') {
+                try { vrmToPreserveDuringLoad.setupFloatingButtons(); } catch (_) { /* ignore */ }
+            }
+            if (options.skipMarkActive !== true) {
+                host?.markActive?.('vrm', { source: 'pngtuber-load-rollback' });
+            }
+            return true;
+        };
+        const unmountConcurrentOthers = async () => {
+            const preserveDuringConcurrent = Boolean(vrmToPreserveDuringLoad && isPreservedVrmStillUntouched());
+            const vrmUnmountHooks = makeVrmUnmountHooks();
+            if (options.skipHostUnmount !== true) {
+                await hideOtherAvatarRuntimesForPNGTuber({
+                    loadToken,
+                    isCurrent: isCurrentLoad,
+                    startedDuringCatgirlSwitch,
+                    capturedSwitchAttemptId,
+                    pendingCommit: preserveDuringConcurrent,
+                    forceAllOthers: false,
+                    onBeforeAdapterUnmount: vrmUnmountHooks?.onBeforeAdapterUnmount,
+                    onAfterAdapterUnmount: vrmUnmountHooks?.onAfterAdapterUnmount
+                });
+                return;
+            }
+            const activeHost = window.AvatarRuntimeHost;
+            if (activeHost && typeof activeHost.unmountOthers === 'function') {
+                const unmountReason = (preserveDuringConcurrent || startedDuringCatgirlSwitch || window.appState?.isSwitchingCatgirl)
+                    ? 'switch-pending-commit'
+                    : 'switch';
+                await activeHost.unmountOthers('pngtuber', unmountReason, {
+                    guard: options.hostGuard || null,
+                    isStale: () => !isCurrentLoad(),
+                    forceAllOthers: false,
+                    onBeforeAdapterUnmount: vrmUnmountHooks?.onBeforeAdapterUnmount,
+                    onAfterAdapterUnmount: vrmUnmountHooks?.onAfterAdapterUnmount
+                });
+            }
+        };
         window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
             detail: { loadToken }
         }));
         try {
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-            if (!isCurrentLoad()) return window.pngtuberManager || null;
+            if (options.skipHostUnmount !== true) {
+                const vrmUnmountHooks = makeVrmUnmountHooks();
+                await hideOtherAvatarRuntimesForPNGTuber({
+                    loadToken,
+                    isCurrent: isCurrentLoad,
+                    startedDuringCatgirlSwitch,
+                    capturedSwitchAttemptId,
+                    pendingCommit: Boolean(vrmToPreserveDuringLoad),
+                    onBeforeAdapterUnmount: vrmUnmountHooks?.onBeforeAdapterUnmount,
+                    onAfterAdapterUnmount: vrmUnmountHooks?.onAfterAdapterUnmount
+                });
+                if (!isCurrentLoad()) {
+                    if (resultTarget) {
+                        resultTarget.stale = true;
+                        resultTarget.mounted = false;
+                    }
+                    return window.pngtuberManager || null;
+                }
+            }
             if (!window.pngtuberManager) {
                 window.pngtuberManager = new PNGTuberManager();
             }
             const loaded = await window.pngtuberManager.load(config || {}, { loadToken, isCurrent: isCurrentLoad });
-            if (!loaded || !isCurrentLoad()) return window.pngtuberManager;
+            if (!loaded || !isCurrentLoad()) {
+                const current = isCurrentLoad();
+                if (resultTarget) {
+                    resultTarget.stale = !current;
+                    resultTarget.mounted = false;
+                    if (!loaded && current) {
+                        resultTarget.reason = 'load-failed';
+                    }
+                }
+                if (!loaded && current) {
+                    const restoredVrm = restorePreservedVrmOnFailure();
+                    if (!restoredVrm
+                        && inheritedProvisionalPngtuber
+                        && loadToken === pngtuberLoadSequence
+                        && window.pngtuberManager
+                        && typeof window.pngtuberManager.hide === 'function') {
+                        try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+                    }
+                    if (restoredVrm && window._modelReloadInFlight === true && !resultTarget) {
+                        throw new Error('PNGTuber model load failed');
+                    }
+                }
+                return window.pngtuberManager;
+            }
             if (document.body?.classList.contains('model-manager-page')
                 && window._modelManagerCurrentAvatarType
                 && window._modelManagerCurrentAvatarType !== 'pngtuber') {
                 window.pngtuberManager.hide();
+                if (resultTarget) {
+                    resultTarget.aborted = true;
+                    resultTarget.mounted = false;
+                    resultTarget.reason = 'model-manager-type-mismatch';
+                }
                 return window.pngtuberManager;
             }
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-            if (!isCurrentLoad()) return window.pngtuberManager;
+            await unmountConcurrentOthers();
+            if (!isCurrentLoad()) {
+                if (resultTarget) {
+                    resultTarget.stale = true;
+                    resultTarget.mounted = false;
+                }
+                return window.pngtuberManager;
+            }
             window.pngtuberManager.show();
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-            if (!isCurrentLoad()) return window.pngtuberManager;
+            didShowPngtuber = true;
+            if (myPendingRelay) {
+                myPendingRelay.provisionalShown = true;
+            }
+            await unmountConcurrentOthers();
+            if (!isCurrentLoad()) {
+                if (loadToken === pngtuberLoadSequence
+                    && window.pngtuberManager
+                    && typeof window.pngtuberManager.hide === 'function') {
+                    try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+                }
+                if (resultTarget) {
+                    resultTarget.stale = true;
+                    resultTarget.mounted = false;
+                }
+                return window.pngtuberManager;
+            }
+            if (!startedDuringCatgirlSwitch
+                && !window.appState?.isSwitchingCatgirl
+                && isPreservedVrmStillUntouched()) {
+                preservedVrmRetired = true;
+                if (window._nekoPendingHotSwitchVrm === myPendingRelay) {
+                    window._nekoPendingHotSwitchVrm = null;
+                }
+                if (typeof vrmToPreserveDuringLoad.retireAfterNonVrmCommit === 'function') {
+                    try { vrmToPreserveDuringLoad.retireAfterNonVrmCommit(); } catch (err) {
+                        console.warn('[PNGTuber] 退役旧 VRM 模型失败:', err);
+                    }
+                }
+            } else if (window._nekoPendingHotSwitchVrm === myPendingRelay) {
+                window._nekoPendingHotSwitchVrm = null;
+            }
+            if (options.skipMarkActive !== true) {
+                const marked = window.AvatarRuntimeHost?.markActive?.('pngtuber', { source: 'pngtuber-load' });
+                if (marked && resultTarget && typeof window.AvatarRuntimeHost?.getSwitchToken === 'function') {
+                    resultTarget.hostToken = window.AvatarRuntimeHost.getSwitchToken();
+                }
+            }
+            if (resultTarget) {
+                resultTarget.mounted = true;
+                resultTarget.stale = false;
+                resultTarget.manager = window.pngtuberManager;
+            }
             window.dispatchEvent(new CustomEvent('pngtuber-model-loaded', {
                 detail: { loadToken }
             }));
             return window.pngtuberManager;
+        } catch (err) {
+            const currentAtCatch = isCurrentLoad();
+            if (!currentAtCatch && resultTarget) {
+                resultTarget.stale = true;
+                resultTarget.mounted = false;
+            }
+            const restoredVrm = restorePreservedVrmOnFailure();
+            if (!restoredVrm
+                && (didShowPngtuber || inheritedProvisionalPngtuber)
+                && loadToken === pngtuberLoadSequence
+                && window.pngtuberManager
+                && typeof window.pngtuberManager.hide === 'function') {
+                try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+            }
+            throw err;
         } finally {
+            if (window._nekoPendingHotSwitchVrm === myPendingRelay) {
+                window._nekoPendingHotSwitchVrm = null;
+            }
             window.dispatchEvent(new CustomEvent('pngtuber-model-load-finished', {
                 detail: { loadToken }
             }));
@@ -7258,6 +8365,7 @@
     // 配合页面层的预览世代号一起丢弃在途预览，之后才能安全释放删除防护。
     function cancelPNGTuberAvatarLoads() {
         pngtuberLoadSequence += 1;
+        window._nekoPendingHotSwitchVrm = null;
         const manager = window.pngtuberManager;
         if (manager && typeof manager.cancelInFlightLoad === 'function') {
             try { manager.cancelInFlightLoad(); } catch (_) { /* ignore */ }
@@ -7269,4 +8377,196 @@
     window.loadPNGTuberAvatar = loadPNGTuberAvatar;
     window.playPNGTuberAnimation = playPNGTuberAnimation;
     window.cancelPNGTuberAvatarLoads = cancelPNGTuberAvatarLoads;
+
+    // 监听帧率变更事件（与 live2d-core.js / vrm-manager.js / mmd-core.js 同名事件对齐）
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-frame-rate-changed', () => {
+            const manager = window.pngtuberManager;
+            if (manager && typeof manager.applyTargetFrameRate === 'function') {
+                try { manager.applyTargetFrameRate(); } catch (_) {}
+            }
+        });
+    }
+
+    function createPNGTuberAvatarAdapter() {
+        const getManager = () => window.pngtuberManager || null;
+        const hideContainer = () => {
+            const container = document.getElementById('pngtuber-container');
+            if (container) {
+                container.style.display = 'none';
+                container.classList.add('hidden');
+            }
+        };
+
+        const isPNGTuberMounted = () => {
+            const mgr = getManager();
+            if (!mgr || mgr._reviewedHidden) return false;
+            const container = mgr.container || document.getElementById('pngtuber-container');
+            if (!container || container.style?.display === 'none' || container.classList?.contains('hidden')) {
+                return false;
+            }
+            const hasLayered = Boolean(typeof mgr.isLayeredActive === 'function' && mgr.isLayeredActive());
+            const img = mgr.image || mgr.imageElement;
+            const hasImage = Boolean(img && ((typeof img.getAttribute === 'function' && img.getAttribute('src')) || img.src));
+            return hasLayered || hasImage;
+        };
+
+        return {
+            kind: 'pngtuber',
+            containerId: 'pngtuber-container',
+            prefix: 'pngtuber',
+            getManager,
+            get _idleTickMode() {
+                const mgr = getManager();
+                return Boolean(mgr && mgr._idleTickMode);
+            },
+            get _idleTickFps() {
+                const mgr = getManager();
+                return mgr ? (mgr._idleTickFps ?? null) : null;
+            },
+            _enterIdleTickMode(fps) {
+                const mgr = getManager();
+                if (mgr && typeof mgr._enterIdleTickMode === 'function') {
+                    return mgr._enterIdleTickMode(fps);
+                }
+            },
+            _exitIdleTickMode(restartRaf) {
+                const mgr = getManager();
+                if (mgr && typeof mgr._exitIdleTickMode === 'function') {
+                    return mgr._exitIdleTickMode(restartRaf);
+                }
+            },
+            _hasRenderActivity() {
+                const mgr = getManager();
+                return Boolean(mgr && typeof mgr._hasRenderActivity === 'function' && mgr._hasRenderActivity());
+            },
+            boostInteractiveFPS(durationMs) {
+                const mgr = getManager();
+                if (mgr && typeof mgr.boostInteractiveFPS === 'function') {
+                    return mgr.boostInteractiveFPS(durationMs);
+                }
+            },
+            isMounted() {
+                return isPNGTuberMounted();
+            },
+            mount(spec = {}, guard = null) {
+                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                    return { stale: true };
+                }
+                if (spec && (spec.skipLoad === true || spec.prepareOnly === true)) {
+                    return { prepared: true, skipped: Boolean(spec.skipLoad), manager: getManager() };
+                }
+                const config = spec.config
+                    || (window.lanlan_config && window.lanlan_config.pngtuber)
+                    || (spec.modelPath ? { idle_image: spec.modelPath } : {});
+                const resultTarget = { mounted: false, stale: false, aborted: false, loadToken: null };
+                const startSeq = pngtuberLoadSequence;
+                return loadPNGTuberAvatar(config, {
+                    skipHostUnmount: true,
+                    skipMarkActive: true,
+                    hostGuard: guard,
+                    preserveHostPendingVrm: Boolean(spec && spec.preserveVrmForHostSwitch),
+                    prevVrmConfig: spec && spec.prevVrmConfig ? spec.prevVrmConfig : null,
+                    inheritedProvisionalPngtuber: Boolean(spec && spec.inheritedProvisionalPngtuber),
+                    resultTarget,
+                    isCurrent: () => !(guard && typeof guard.isStale === 'function' && guard.isStale())
+                }).then((manager) => {
+                    if ((guard && typeof guard.isStale === 'function' && guard.isStale()) || resultTarget.stale) {
+                        return { stale: true };
+                    }
+                    if (resultTarget.aborted) {
+                        return {
+                            aborted: true,
+                            reason: resultTarget.reason || 'aborted',
+                            manager: manager || getManager()
+                        };
+                    }
+                    const mounted = Boolean(resultTarget.mounted && isPNGTuberMounted());
+                    return {
+                        mounted,
+                        reason: resultTarget.reason || (mounted ? undefined : 'load-failed'),
+                        manager: manager || getManager()
+                    };
+                }, (err) => {
+                    const expectedLoadToken = resultTarget.loadToken;
+                    const supersededByDirectLoad = expectedLoadToken != null
+                        ? expectedLoadToken !== pngtuberLoadSequence
+                        : pngtuberLoadSequence > startSeq + 1;
+                    if ((guard && typeof guard.isStale === 'function' && guard.isStale())
+                        || resultTarget.stale
+                        || supersededByDirectLoad) {
+                        return { stale: true };
+                    }
+                    throw err;
+                });
+            },
+            unmount(reason = 'switch') {
+                cancelPNGTuberAvatarLoads();
+                const mgr = getManager();
+                if (mgr) {
+                    if (reason === 'dispose') {
+                        if (typeof mgr.dispose === 'function') {
+                            mgr.dispose();
+                        }
+                    } else {
+                        if (typeof mgr.hide === 'function') {
+                            mgr.hide();
+                        }
+                        if (typeof mgr.cleanupUI === 'function') {
+                            mgr.cleanupUI();
+                        }
+                    }
+                }
+                if (typeof window.cleanupPNGTuberOverlayUI === 'function') {
+                    window.cleanupPNGTuberOverlayUI();
+                }
+                hideContainer();
+            },
+            pauseRendering() {
+                const mgr = getManager();
+                if (mgr && typeof mgr.pauseRendering === 'function') {
+                    mgr.pauseRendering();
+                }
+            },
+            resumeRendering() {
+                const mgr = getManager();
+                if (mgr && typeof mgr.resumeRendering === 'function') {
+                    mgr.resumeRendering();
+                }
+            },
+            cleanupUI() {
+                const mgr = getManager();
+                if (mgr && typeof mgr.cleanupUI === 'function') {
+                    mgr.cleanupUI();
+                } else if (typeof window.cleanupPNGTuberOverlayUI === 'function') {
+                    window.cleanupPNGTuberOverlayUI();
+                }
+            },
+            setLocked(locked) {
+                const mgr = getManager();
+                if (!mgr) return;
+                if (typeof mgr.setLocked === 'function') {
+                    mgr.setLocked(Boolean(locked));
+                } else {
+                    mgr.isLocked = Boolean(locked);
+                }
+            },
+            isLocked() {
+                const mgr = getManager();
+                return Boolean(mgr && mgr.isLocked);
+            },
+            getCaptureDrawable() {
+                const mgr = getManager();
+                return mgr && typeof mgr.getCaptureDrawable === 'function' ? mgr.getCaptureDrawable() : null;
+            },
+            getFloatingAnchor() {
+                const mgr = getManager();
+                return mgr && typeof mgr.getFloatingAnchor === 'function' ? mgr.getFloatingAnchor() : null;
+            }
+        };
+    }
+
+    if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.registerAdapter === 'function') {
+        window.AvatarRuntimeHost.registerAdapter(createPNGTuberAvatarAdapter());
+    }
 })();

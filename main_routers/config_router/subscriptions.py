@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
@@ -143,13 +143,14 @@ def _status() -> dict[str, Any]:
 async def _notify_agent_server() -> None:
     """Let the task agent server drop clients it built from the previous configuration."""
     from config import TOOL_SERVER_PORT
-    from utils.internal_http_client import internal_service_event_hooks
+    from utils.internal_http_client import internal_service_event_hooks, internal_service_transport
 
     try:
         async with httpx.AsyncClient(
             timeout=5,
             proxy=None,
             trust_env=False,
+            transport=internal_service_transport(trust_env=False),
             event_hooks=internal_service_event_hooks(),
         ) as client:
             notify_resp = await client.post(f"http://127.0.0.1:{TOOL_SERVER_PORT}/notify_config_changed")
@@ -176,8 +177,16 @@ async def _run(fn, *args) -> Any:
         _refuse("save_failed", "Could not save the subscription settings. Please retry.", 500)
 
 
+async def _notify_memory_server() -> None:
+    """Reconcile memory_server summary alerts and backup backoff after subscription edits."""
+    from .core_config import _notify_memory_server_config_changed
+
+    await _notify_memory_server_config_changed()
+
+
 async def _changed() -> dict[str, Any]:
     await _notify_agent_server()
+    await _notify_memory_server()
     return await _run(_status)
 
 
@@ -294,7 +303,7 @@ async def subscription_models(plan_id: str):
     url, key = await asyncio.to_thread(_endpoint, plan, plan_id)
     if plan["auth"] == "api_key" and not key:
         _refuse("missing_key", "Enter this plan's key before listing models.")
-    return await _fetch_models(url, key, plan["provider_type"])
+    return await _fetch_models(url, key, plan["provider_type"], plan_id)
 
 
 @router.post("/subscriptions/{plan_id}/test", dependencies=[Depends(local_only)])
@@ -318,4 +327,6 @@ async def subscription_test(plan_id: str, body: TestRequest):
     url, key = await asyncio.to_thread(_endpoint, plan, plan_id)
     if plan["auth"] == "api_key" and not key:
         _refuse("missing_key", "Enter this plan's key before testing.")
-    return await _test_connectivity_candidates([url], key, model, plan["provider_type"], is_free=False)
+    return await _test_connectivity_candidates(
+        [url], key, model, plan["provider_type"], is_free=False, dialect=plan_id,
+    )

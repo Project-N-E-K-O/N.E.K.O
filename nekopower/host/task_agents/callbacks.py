@@ -40,7 +40,8 @@ from nekopower.host.permissions import (
 )
 from nekopower.host.plugin_runs import audited_run_entry
 from nekopower.host.preferences import feedback_text
-from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
+from nekopower.host.runtimes import RUNTIME_BUILTIN
+from nekopower.runtime_drivers import plugin_command_owner
 from .types import (
     logger,
     WEB_SEARCH_PLUGIN_ID,
@@ -53,7 +54,8 @@ from .types import (
     _may_be_a_record,
     answer_words,
     build_answers,
-    extract_permission_note,
+    format_permission_note,
+    normalize_permission_note,
     within_grounding_budget,
 )
 
@@ -245,21 +247,7 @@ class CallbacksMixin:
             # Give up on the runtime handle and release the slot so cold resume
             # can take over if the user already answered or answers later.
             unloaded, session.unloaded_answer = session.unloaded_answer, None
-            claimed = unloaded is not None
-            if claimed:
-                self._answering_closed.add(commission_id)
-            await self._release(commission_id)
-            if claimed and unloaded is not None:
-                self._spawn(
-                    self._answer_closed(
-                        commission_id,
-                        unloaded[0],
-                        claimed=True,
-                        question_id=unloaded[1],
-                        selected=unloaded[2],
-                        replied_in_chat=unloaded[3],
-                    )
-                )
+            await self._release_and_handoff_closed_answer(commission_id, unloaded=unloaded)
 
     async def _note_tool_answer(self, commission_id: str, question: dict[str, Any], answer: dict[str, Any]) -> None:
         """Put on record that the user answered what a tool asked (``tool_answered``), for the timeline.
@@ -312,45 +300,43 @@ class CallbacksMixin:
         # Anything that is not one of the four answers is a refusal. An
         # approval wider than the question offered is narrowed by the gate.
         resolved = choice if choice in CHOICES else "deny"
-        if direct is None:
-            # Prefer the user's raw utterance over the main dialogue model's
-            # paraphrased dispatch text so bare third-person paraphrases
-            # ("the user agrees, allow running the delete command") do not
-            # spuriously trigger ``tell()``.
-            #
-            # For approvals (``resolved != "deny"``), this tool call intentionally
-            # proceeds as approved and any substantive extra constraint is queued
-            # via ``tell()`` as follow-up steering for subsequent steps (replies
-            # asking to abort this call and use a different approach instead are
-            # classified as ``deny`` by ``_read_choice``). For denials
-            # (``resolved == "deny"``), any substantive reason or alternative
-            # direction (after stripping bare denial phrases) is also forwarded
-            # via ``tell()`` so the task agent knows how to adjust its plan.
-            from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+        has_note = answer.get("has_note") is True
+        split_reason = str(answer.get("split_reason") or "").strip()
+        also_new = str(answer.get("also_new") or "").strip()
+        if direct is None and (has_note or also_new):
+            # Forward the user's raw utterance verbatim (alongside the small-model
+            # verdict and any separately dispatched ``also_new`` task) to the waiting
+            # task agent so its big model can self-verify conditions/limits and avoid
+            # duplicating work dispatched to Target 2.
+            from config.nekopower_settings import (
+                ANSWER_SPLIT_REASON_MAX_TOKENS,
+                DISPATCH_TEXT_MAX_TOKENS,
+                DISPATCH_USER_TEXT_MAX_TOKENS,
+            )
+            from utils.tokenize import truncate_to_tokens
 
-            note_source = (
-                str(answer.get("user_text") or "")
-                if "user_text" in answer
-                else str(answer.get("text") or "")
-            )
-            also_new_val = str(answer.get("also_new") or "")
-            note_budget = (
-                DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
-                if also_new_val.strip()
-                else DISPATCH_USER_TEXT_MAX_TOKENS + 64
-            )
-            note = (
-                extract_permission_note(
-                    note_source,
-                    also_new=also_new_val,
-                    denied=(resolved == "deny"),
+            note_source = normalize_permission_note(answer.get("user_text") or "")
+            if note_source.strip() and within_grounding_budget(note_source, DISPATCH_USER_TEXT_MAX_TOKENS):
+                bounded_reason = (
+                    truncate_to_tokens(" ".join(split_reason.split()), ANSWER_SPLIT_REASON_MAX_TOKENS)
+                    if split_reason
+                    else ""
                 )
-                if note_source.strip() and within_grounding_budget(note_source, note_budget)
-                else ""
-            )
-            if note and within_grounding_budget(note, DISPATCH_USER_TEXT_MAX_TOKENS):
+                bounded_also_new = (
+                    truncate_to_tokens(
+                        " ".join(line.strip() for line in also_new.splitlines() if line.strip()),
+                        DISPATCH_TEXT_MAX_TOKENS,
+                    )
+                    if also_new
+                    else ""
+                )
+                note_text = format_permission_note(
+                    note_source,
+                    split_reason=bounded_reason,
+                    also_new=bounded_also_new,
+                )
                 try:
-                    await self.tell(commission_id, note)
+                    await self.tell(commission_id, note_text)
                 except asyncio.CancelledError:
                     raise
                 except Exception:  # noqa: BLE001 - the permission decision itself already stands
@@ -383,9 +369,11 @@ class CallbacksMixin:
         session = self._sessions.get(commission) if commission else None
         if session is None or session.session_id != session_id or session.closing:
             return {"allow": False}
-        kind = "dsh_native" if native else "runtime"
-        if native and session.runtime_name != RUNTIME_DSH:
+        driver = self._runtimes.driver_for(session.runtime_name) if native else None
+        actions = driver.capabilities.native_actions if driver is not None else None
+        if native and actions is None:
             return {"allow": False}
+        kind = actions.audit_kind if actions is not None else "runtime"
         if payload.get("phase") == "release" and native:
             session.job_sources.pop(payload.get("receipt"), None)
             return {"allow": False}
@@ -428,12 +416,11 @@ class CallbacksMixin:
             return {"allow": outcome.delivered}
         tool = payload.get("tool")
         if payload.get("phase") == "native_failure":
-            from nekopower.dsh.profile import GATED_TOOLS
             from nekopower.host import call_audit
 
-            if not native or tool not in (*GATED_TOOLS, *JOB_TOOLS):
+            if actions is None or tool not in (*actions.gated_tools(), *JOB_TOOLS):
                 return {"allow": False}
-            async with call_audit.call(self._ledger, commission, "dsh_native", tool) as record:
+            async with call_audit.call(self._ledger, commission, kind, tool) as record:
                 record.status = "failed"
                 record.reason = "native_failure"
             return {"allow": False}
@@ -505,7 +492,10 @@ class CallbacksMixin:
                     return {"allow": False}
                 decision = await self._permissions.check(
                     commission, category, detail={"tool": tool, "content_to": label},
-                    scope=GrantScope("dsh-stock" if native else "builtin-runtime", f"{tool}:{scope_ref}", recipient),
+                    scope=GrantScope(
+                        actions.grant_scope if actions is not None else "builtin-runtime",
+                        f"{tool}:{scope_ref}", recipient,
+                    ),
                 )
                 if decision.grant_id:
                     grants.append(decision.grant_id)
@@ -651,6 +641,18 @@ class CallbacksMixin:
             )
             if ruled is not None:
                 return ruled
+
+        plugin_driver = None
+        if category == "run_command" and self._runtimes.installed_driver is not None:
+            plugin_command = str(payload.get("command") or "")
+            owner = plugin_command_owner(plugin_command)
+            if owner is not None:
+                plugin_driver = self._runtimes.driver_for(owner)
+                if plugin_driver is None:
+                    # A replacement driver cannot approve another provider's
+                    # plugin, even under a blanket run_command grant.
+                    return {"allow": False}
+
         if self._space is not None and category == "run_command":
             command, cwd = payload.get("command"), payload.get("cwd")
             if (isinstance(command, str) and await self._space.named_in(command)) or (
@@ -671,14 +673,34 @@ class CallbacksMixin:
                 if decision.allow and await self._permissions.forbidden("run_command"):
                     # Forbidden while the question was open.
                     return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
-                return decision.to_json()
+                # One that adds a plugin as well is asked about as that too, below.
+                if not decision.allow or plugin_driver is None:
+                    return decision.to_json()
+        if plugin_driver is not None:
+            # A dsh plugin runs inside dsh with all its rights and no
+            # sandbox, and its tools are not asked about later: the user
+            # is told when one is added, whatever they allowed before.
+            # What they say yes to here is what counts as confirmed.
+            if await self._permissions.forbidden("run_command"):
+                return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
+            decision = await self._permissions.ask_each_time(session_id, "run_command", detail=detail)
+            if decision.allow and await self._permissions.forbidden("run_command"):
+                return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
+            if decision.allow:
+                plugin_driver.approve_plugin(plugin_command, str(payload.get("cwd") or ""))
+            return decision.to_json()
         if before_check is not None:
             before_check(category)
         session = self._sessions.get(session_id)
         if session is not None and session.runtime_name == RUNTIME_BUILTIN:
             decision = await self._permissions.check_builtin(session_id, category, detail=detail, writes=writes, recipient=recipient)
         else:
-            stock_tool = session is not None and session.runtime_name == RUNTIME_DSH and payload.get("private_route") is True
+            stock_tool = (
+                session is not None
+                and payload.get("private_route") is True
+                and (driver := self._runtimes.driver_for(session.runtime_name)) is not None
+                and driver.capabilities.native_actions is not None
+            )
             decision = await self._permissions.check_native(session_id, category, detail=detail, stock_tool=stock_tool, recipient=recipient)
         if grants is not None and decision.grant_id:
             grants.append(decision.grant_id)
@@ -1186,6 +1208,7 @@ class CallbacksMixin:
                     timeout=GOAL_EVALUATOR_TIMEOUT_SECONDS,
                     max_retries=0,
                     provider_type=api_cfg.get("provider_type"),
+                    api_protocol=api_cfg.get("api_protocol"),
                     streaming=False,
                 )
                 with llm_call_context("task_agent_goal_evaluate"):
@@ -1229,6 +1252,8 @@ class CallbacksMixin:
         # started for it are at work is refused, and no event comes:
         # ``_agents_still_at_work``.)
         await self._agents_still_at_work(session_id, payload)
+        if payload.get("create_pr") is True:
+            await self._authorize_pr_report(session_id, payload)
         duty = payload.get("duty")
         if not isinstance(duty, str) or not duty.strip():
             return None
@@ -1239,6 +1264,39 @@ class CallbacksMixin:
         except Exception:  # noqa: BLE001 - the report goes through whatever becomes of the card
             logger.warning("writing what a session says it takes failed", exc_info=True)
             return None
+
+    async def _authorize_pr_report(self, session_id: str, payload: dict[str, Any]) -> None:
+        from nekopower.host.permissions import GrantScope
+
+        commission_id = self._held_by.get(session_id)
+        if commission_id is None or payload.get("status") != "ready":
+            raise RuntimeError("Only the task's own ready report can request PR delivery.")
+        session = self._sessions.get(commission_id)
+        commission = await self._ledger.get(commission_id)
+        tree_id = self._tree_of.get(commission_id)
+        if (
+            session is None or not session.pr_repository or tree_id is None or commission is None
+            or not commission.pr_auto_allowed or commission.parent_id is not None
+        ):
+            raise RuntimeError("This task has no permission to publish its changes as a GitHub PR.")
+
+        current = self._permissions.current_run(commission_id)
+        scope = GrantScope("host:github-pr", tree_id, session.pr_repository)
+        decision = await self._permissions.check(
+            commission_id, "github_pr", scope=scope, hold_once=True,
+            detail={"tool": "publish_pull_request", "path": session.pr_repository},
+            allow_on_auto=lambda: bool(commission.pr_auto_allowed),
+        )
+        if (
+            not decision.allow or not self._permissions.grant_active(decision.grant_id)
+            or not current() or self._held_by.get(session_id) != commission_id or session.closing
+        ):
+            self._permissions.release_grant(decision.grant_id)
+            raise RuntimeError(decision.reason or "Permission to publish this PR is no longer active.")
+        # Transfer this accepted report to the host-owned landing after the run ends.
+        rules = self._permissions.current_rules(commission_id, "github_pr")
+        session.pr_permit = lambda: rules() and self._tree_of.get(commission_id) == tree_id
+        self._permissions.release_grant(decision.grant_id)
 
     async def _own_duty(self, session_id: str, duty: str) -> dict[str, Any] | None:
         """Write what a session says it takes on its card; returns what its task agent is told, if anything.

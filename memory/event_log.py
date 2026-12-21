@@ -1014,8 +1014,8 @@ class EventLog:
             # the replace itself succeeded and the new body is valid in place.
             dir_after = dir_before
         if dir_after != dir_before:
-            # An unsubscribe removed the directory and a late writer (a
-            # reflection task, /cache) recreated it between the checks and the
+            # A removal outside the lifecycle lease and a late writer
+            # recreated the directory between the checks and the
             # replace. The journal in the new directory can only be ours --
             # every journal writer needs the character lock held here -- so
             # take it back rather than hand the old history to the new one.
@@ -1274,8 +1274,11 @@ class EventLog:
         sync_load_view: SyncLoadView,
         sync_mutate_view: SyncMutateView,
         sync_save_view: SyncSaveView,
+        commit=None,
     ) -> str:
-        return await asyncio.to_thread(
+        # Fact votes fence the entire journal transaction, including append.
+        submit = commit if commit is not None else asyncio.to_thread
+        return await submit(
             self.record_and_save, name, event_type, payload,
             sync_load_view=sync_load_view,
             sync_mutate_view=sync_mutate_view,

@@ -2304,7 +2304,7 @@ def mmd_runtime_bytes(kind, *, vertices=3, morph_kinds=(), iterations=(), links=
     parents = list(parents) if parents is not None else [-1] * max(3, len(iterations))
     grants = grants or {}
     if kind == 'pmd':
-        raw = b'Pmd' + struct.pack('<f', 1.0) + bytes(276)
+        raw = bytearray(b'Pmd' + struct.pack('<f', 1.0) + bytes(276))
         weight = bytes(5) if vertex_weight is None else vertex_weight
         raw += struct.pack('<I', vertices) + (bytes(32) + weight + bytes(1)) * vertices
         raw += struct.pack('<2I', 0, materials)
@@ -2321,12 +2321,13 @@ def mmd_runtime_bytes(kind, *, vertices=3, morph_kinds=(), iterations=(), links=
         raw += struct.pack('<2BI', 0, 0, 0)
         if rigid_bone is not None:
             raw += bytes(1001) + struct.pack("<I20xh61xI", 1, rigid_bone, 0)
-        return raw
+        return bytes(raw)
     def text(value):
         encoded = value.encode(); return struct.pack('<i', len(encoded)) + encoded
     largest_bone = max(len(parents), max(parents, default=-1), max(grants.values(), default=-1))
     bone_code, bone_width = ("i", 4) if largest_bone > 32767 else ("h", 2) if largest_bone > 127 else ("b", 1)
-    raw = b'PMX ' + struct.pack('<f', 2.0) + bytes([8, 1, 0, 4, 1, 1, bone_width, 4, 1]) + text('Fixture') + text('') * 3
+    # A bytearray: bytes would be copied whole for each of up to 65537 bones (30 s on CI).
+    raw = bytearray(b'PMX ' + struct.pack('<f', 2.0) + bytes([8, 1, 0, 4, 1, 1, bone_width, 4, 1]) + text('Fixture') + text('') * 3)
     weight = bytes(1 + bone_width) if vertex_weight is None else vertex_weight
     raw += struct.pack('<i', vertices) + (bytes(32) + weight + struct.pack('<f', 1.0)) * vertices
     raw += struct.pack('<3i', 0, 0, materials)
@@ -2353,8 +2354,8 @@ def mmd_runtime_bytes(kind, *, vertices=3, morph_kinds=(), iterations=(), links=
                             for offset in offsets)
     raw += struct.pack('<i', 0)  # Display frames.
     if rigid_bone is None:
-        return raw + struct.pack('<2i', 0, 0)
-    return raw + struct.pack('<i', 1) + text('') * 2 + struct.pack('<' + bone_code, rigid_bone) + bytes(61) + struct.pack('<i', 0)
+        return bytes(raw) + struct.pack('<2i', 0, 0)
+    return bytes(raw) + struct.pack('<i', 1) + text('') * 2 + struct.pack('<' + bone_code, rigid_bone) + bytes(61) + struct.pack('<i', 0)
 
 
 @pytest.mark.parametrize("kind,weighted,accepted", [

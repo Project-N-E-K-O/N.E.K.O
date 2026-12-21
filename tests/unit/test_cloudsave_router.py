@@ -61,7 +61,7 @@ async def test_concurrent_downloads_serialize_before_async_apply_fence():
             with patch.object(
                 module, "is_cloudsave_provider_available", return_value=True,
             ), patch.object(
-                module, "_local_character_exists", return_value=False,
+                module, "_local_character_identity", AsyncMock(return_value=(False, None, 0)),
             ), patch.object(
                 module, "async_cloud_apply_fence", new=tracked_fence,
             ), patch.object(
@@ -1302,7 +1302,13 @@ def _make_active_session_mgr():
     """Create a mock LLMSessionManager with is_active=True."""
     mgr = AsyncMock()
     mgr.is_active = True
+    mgr.is_starting = False
     mgr.websocket = AsyncMock()
+
+    async def disconnect():
+        mgr.is_active = False
+
+    mgr.disconnected_by_server.side_effect = disconnect
     return mgr
 
 
@@ -1840,7 +1846,7 @@ async def test_cancelled_upload_finishes_worker_before_propagating_cancel():
     with patch.object(
         cloudsave_router_module,
         "get_config_manager",
-        return_value=object(),
+        return_value=SimpleNamespace(cloudsave_dir="cancelled-upload"),
     ), patch.object(
         cloudsave_router_module,
         "is_cloudsave_provider_available",
@@ -2319,3 +2325,102 @@ async def test_cloudsave_overwrite_of_an_ambiguous_chained_rename_names_the_char
         payload = json.loads(response.body)
         assert response.status_code == 409 and payload["code"] == "VISIT_DATA_AMBIGUOUS"
         assert payload["message_params"] == {"first": "云端角色", "second": "乙"}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handoff", ["new-manager", "restarted", "starting"])
+async def test_forced_download_preserves_session_ownership_during_disconnect(tmp_path, monkeypatch, handoff):
+    """A disconnect can yield to a replacement or return early without stopping the session."""
+    mgr = _make_active_session_mgr()
+    cm = _setup_force_test_env(tmp_path, active_mgr=mgr)
+    _write_runtime_state(cm, character_name="小满")
+    module = importlib.import_module("main_routers.cloudsave_router")
+    slot = module.get_role_state()["小满"]
+    next_manager = _make_active_session_mgr() if handoff == "new-manager" else mgr
+
+    async def replace():
+        mgr.is_active = handoff == "restarted"
+        mgr.is_starting = handoff == "starting"
+        slot.session_manager = next_manager
+
+    mgr.disconnected_by_server.side_effect = replace
+    release = AsyncMock(return_value=True)
+    monkeypatch.setattr(module, "release_memory_server_character", release)
+    monkeypatch.setattr(module, "is_cloudsave_provider_available", lambda _: True)
+    with patch.object(module, "import_cloudsave_character_unit", return_value={"detail": {}}) as apply, \
+         patch.object(module, "_reload_after_character_download", AsyncMock(return_value=(True, ""))):
+        response = await module.post_cloudsave_character_download(
+            "小满", _DummyRequest({"overwrite": True, "force": True}),
+        )
+
+    assert slot.session_manager is next_manager
+    assert response.status_code == 503
+    assert json.loads(response.body)["code"] == "SESSION_TERMINATE_FAILED"
+    release.assert_not_awaited()
+    apply.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["created", "deleted", "replaced", "generation", "active"])
+async def test_cloudsave_download_rechecks_the_released_identity_before_import(tmp_path, monkeypatch, change):
+    """A release for an earlier name owner cannot authorize a later overwrite."""
+    from utils.config_manager import assign_new_character_uid
+    from utils.recent_file import activate_recent_paths
+
+    name = "小满"
+    cm = _setup_force_test_env(tmp_path)
+    _write_runtime_state(cm, character_name="Other" if change == "created" else name)
+    cm.backfill_character_uids()
+    module = importlib.import_module("main_routers.cloudsave_router")
+    normal_preflight = module._visit_name_refusal
+    calls = 0
+
+    async def race(config_manager, character_name):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            if change == "generation":
+                activate_recent_paths([Path(cm.memory_dir) / name / "recent.json"])
+            elif change == "active":
+                module.get_role_state().update(_make_role_state_for_test({name: _make_active_session_mgr()}))
+            else:
+                payload = cm.load_characters()
+                roles = payload["猫娘"]
+                if change == "created":
+                    roles[name] = copy.deepcopy(roles["Other"])
+                if change == "deleted":
+                    del roles[name]
+                else:
+                    assign_new_character_uid(roles[name])
+                cm.save_characters(payload, bypass_write_fence=True)
+        return await normal_preflight(config_manager, character_name)
+
+    release = AsyncMock(return_value=True)
+    resume = AsyncMock(return_value=True)
+    monkeypatch.setattr(module, "_visit_name_refusal", race)
+    monkeypatch.setattr(module, "is_cloudsave_provider_available", lambda _: True)
+    monkeypatch.setattr(module, "release_memory_server_character", release)
+    monkeypatch.setattr(module, "notify_memory_server_reload", resume)
+    with patch.object(module, "import_cloudsave_character_unit", return_value={"detail": {}}) as apply, \
+         patch.object(module, "_reload_after_character_download", AsyncMock(return_value=(True, ""))):
+        response = await module.post_cloudsave_character_download(name, _DummyRequest({"overwrite": True}))
+
+    assert calls == 2
+    apply.assert_not_called()
+    assert response.status_code == 409
+    payload = json.loads(response.body)
+    if change == "active":
+        assert payload["code"] == "ACTIVE_SESSION_BLOCKED" and not payload.get("can_force")
+    else:
+        assert payload["code"] == "LOCAL_CHARACTER_CHANGED"
+        _assert_localized_error_payload(payload, "cloudsave.error.localCharacterChanged")
+    if change == "created":
+        release.assert_not_awaited()
+        resume.assert_not_awaited()
+    else:
+        release.assert_awaited_once()
+        token = release.await_args.kwargs["derived_task_claim_token"]
+        resume.assert_awaited_once()
+        assert resume.await_args.kwargs["release_derived_task_claims"] == {name: (token,)}

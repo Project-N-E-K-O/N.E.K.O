@@ -41,6 +41,8 @@ from plugin.logging_config import get_logger
 from plugin.server.messaging.llm_tool_registry import (
     get_plugin_tool_timeout,
     has_plugin_tool,
+    confirmed_tool_binding,
+    tool_host_instance_id,
 )
 
 logger = get_logger("server.routes.llm_tools")
@@ -122,6 +124,25 @@ async def reply_completed_callback(
     return {"ok": True}
 
 
+@router.post("/callback/{plugin_id}/{tool_name}/confirmed")
+async def confirmed_llm_tool_callback(
+    plugin_id: str, tool_name: str, body: Dict[str, Any] = Body(...),
+) -> Dict[str, Any]:
+    """Require both identities before invoking the captured host."""
+    instance = body.get("host_instance_id")
+    registration = body.get("registration_id")
+    if not instance or instance != tool_host_instance_id() or body.get("name") != tool_name:
+        raise HTTPException(status_code=409, detail="Tool host changed")
+    with state.acquire_plugin_hosts_read_lock():
+        host = state.plugin_hosts.get(plugin_id)
+        role = body.get("live_role")
+        binding = confirmed_tool_binding(plugin_id, tool_name, role, registration, host)
+        if binding is None:
+            raise HTTPException(status_code=409, detail="Tool registration changed")
+    result = await _invoke_tool(plugin_id, tool_name, body, host, binding=binding)
+    return {**result, "host_instance_id": instance, "registration_id": registration, "live_role": role}
+
+
 @router.post("/callback/{plugin_id}/{tool_name}")
 async def llm_tool_callback(
     plugin_id: str,
@@ -132,7 +153,8 @@ async def llm_tool_callback(
 
     Request body shape (sent by ``main_server``)::
 
-        {"name": str, "arguments": dict, "call_id": str, "raw_arguments": str}
+        {"name": str, "arguments": dict, "call_id": str, "raw_arguments": str,
+         "registration_id": str}  # Optional timeout selector for ordinary calls.
 
     Response body shape::
 
@@ -145,6 +167,10 @@ async def llm_tool_callback(
     because a 5xx makes the model see a dispatcher failure rather than a
     tool-level failure.
     """
+    return await _invoke_tool(plugin_id, tool_name, body)
+
+
+async def _invoke_tool(plugin_id, tool_name, body, host_obj=None, *, binding=None):
     arguments = body.get("arguments")
     if not isinstance(arguments, dict):
         # Defensive: the LLM might emit an empty arguments object as a
@@ -161,11 +187,9 @@ async def llm_tool_callback(
             "channel": "chat_tool",
         }
     elif "_ctx" in arguments:
-        raw_ctx = arguments.get("_ctx")
         arguments = dict(arguments)
-        arguments["_ctx"] = dict(raw_ctx) if isinstance(raw_ctx, dict) else {}
-        arguments["_ctx"].pop("host_reply", None)
-        arguments["_ctx"]["channel"] = "chat_tool"
+        # Reserved context is strictly host-owned; drop any model-supplied keys.
+        arguments["_ctx"] = {"channel": "chat_tool"}
     call_id = body.get("call_id") or ""
 
     # First sanity check: do we even know about this tool? Without this,
@@ -187,9 +211,9 @@ async def llm_tool_callback(
     # without clearing its tools (e.g. process kill), main_server still
     # has the registration but we can't dispatch — surface that as a
     # tool-level error.
-    host_obj = None
-    with state.acquire_plugin_hosts_read_lock():
-        host_obj = state.plugin_hosts.get(plugin_id)
+    if host_obj is None:
+        with state.acquire_plugin_hosts_read_lock():
+            host_obj = state.plugin_hosts.get(plugin_id)
     if host_obj is None:
         logger.warning(
             "llm_tool_callback: plugin not running plugin_id={}, tool={}",
@@ -218,7 +242,12 @@ async def llm_tool_callback(
     # produces a clean error JSON before main_server's HTTP timeout
     # fires (the await on ``trigger`` raises ``TimeoutError`` which we
     # convert into ``is_error: True`` below).
-    registered_timeout = get_plugin_tool_timeout(plugin_id, tool_name)
+    if binding is None:
+        registered_timeout = get_plugin_tool_timeout(plugin_id, tool_name, body.get("registration_id"))
+    else:
+        registered_timeout, handler_id = binding
+        # Reserved host context is removed by the executor before argument validation.
+        arguments = {**arguments, "_ctx": {**arguments.get("_ctx", {}), "_live_handler_id": handler_id}}
     timeout_seconds = (
         float(registered_timeout)
         if registered_timeout is not None and registered_timeout > 0

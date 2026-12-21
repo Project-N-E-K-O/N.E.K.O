@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 from contextlib import nullcontext
 from datetime import datetime
@@ -24,6 +25,7 @@ from plugin.server.infrastructure.config_profiles import (
     apply_user_config_profiles,
     get_profiles_state,
 )
+from plugin.server.infrastructure.config_protected import strip_manifest_only_sections
 from plugin.server.infrastructure.config_toml import load_toml_from_file, read_toml_file
 from plugin.utils.path_resolution import PathResolutionCache, canonical_read_path
 from plugin.server.infrastructure.config_fingerprint import fingerprint_config
@@ -99,21 +101,43 @@ def _resolve_plugin_config_core(
     include_effective_config: bool,
     validate_schema: bool,
     last_modified: float | None = None,
+    read_cache: PathResolutionCache | None = None,
+    strict_profile_read: bool = False,
+    required_profiles_dir: Path | None = None,
 ) -> dict[str, object]:
     manifest_plugin = manifest_config.get("plugin")
-    effective_config = strip_reserved_sections(deep_merge(manifest_config, base_config))
+    # Ignore [plugin] and [permissions] from state_dir/config/plugin.toml;
+    # keep [plugin_runtime] editable and preserve manifest [plugin] as authority.
+    sanitized_base = strip_manifest_only_sections(base_config)
+    effective_config = strip_reserved_sections(deep_merge(manifest_config, sanitized_base))
     if isinstance(manifest_plugin, Mapping):
-        effective_config["plugin"] = dict(manifest_plugin)
+        effective_config["plugin"] = copy.deepcopy(dict(manifest_plugin))
+    state_config_dir = config_path.parent
     if include_effective_config:
-        effective_config = apply_user_config_profiles(
-            plugin_id=plugin_id,
-            base_config=effective_config,
-            config_path=manifest_path,
-        )
+        if strict_profile_read:
+            profile_kwargs: dict[str, object] = {"strict_profile_read": True}
+            if required_profiles_dir is not None:
+                profile_kwargs["required_profiles_dir"] = required_profiles_dir
+            effective_config = apply_user_config_profiles(
+                plugin_id=plugin_id,
+                base_config=effective_config,
+                config_path=manifest_path,
+                state_config_dir=state_config_dir,
+                read_cache=read_cache,
+                **profile_kwargs,  # type: ignore[arg-type]
+            )
+        else:
+            effective_config = apply_user_config_profiles(
+                plugin_id=plugin_id,
+                base_config=effective_config,
+                config_path=manifest_path,
+                state_config_dir=state_config_dir,
+                read_cache=read_cache,
+            )
 
     if isinstance(manifest_plugin, Mapping):
         effective_config = dict(effective_config)
-        effective_config["plugin"] = dict(manifest_plugin)
+        effective_config["plugin"] = copy.deepcopy(dict(manifest_plugin))
 
     semantic_warnings = collect_plugin_toml_semantic_warnings(
         effective_config, toml_path=manifest_path
@@ -128,6 +152,8 @@ def _resolve_plugin_config_core(
     profiles_state = get_profiles_state(
         plugin_id=plugin_id,
         config_path=manifest_path,
+        state_config_dir=state_config_dir,
+        read_cache=read_cache,
     )
     if last_modified is None:
         last_modified = config_path.stat().st_mtime
@@ -137,7 +163,7 @@ def _resolve_plugin_config_core(
         "config_path": str(config_path),
         "manifest_path": str(manifest_path),
         "last_modified": datetime.fromtimestamp(last_modified).isoformat(),
-        "base_config": base_config,
+        "base_config": sanitized_base,
         "effective_config": effective_config,
         "config_fingerprint": fingerprint_config(effective_config),
         "profiles_state": profiles_state,
@@ -153,6 +179,8 @@ def resolve_plugin_config_from_path(
     base_config: dict[str, object] | None = None,
     include_effective_config: bool = True,
     validate_schema: bool = True,
+    strict_profile_read: bool = False,
+    required_profiles_dir: Path | None = None,
 ) -> dict[str, object]:
     """Materialize runtime config using current installation and storage paths."""
     # Profile and runtime writes use the same per-plugin lock. Keeping the
@@ -175,6 +203,8 @@ def resolve_plugin_config_from_path(
                 base_config=runtime_config,
                 include_effective_config=include_effective_config,
                 validate_schema=validate_schema,
+                strict_profile_read=strict_profile_read,
+                required_profiles_dir=required_profiles_dir,
             )
 
 
@@ -185,6 +215,7 @@ def read_plugin_config_from_path(
     base_config: dict[str, object] | None = None,
     include_effective_config: bool = True,
     validate_schema: bool = True,
+    strict_profile_read: bool = False,
     read_cache: PathResolutionCache | None = None,
 ) -> dict[str, object]:
     """Resolve discovery configuration without initializing runtime files."""
@@ -234,6 +265,8 @@ def read_plugin_config_from_path(
                 include_effective_config=include_effective_config,
                 validate_schema=validate_schema,
                 last_modified=modified,
+                read_cache=read_cache,
+                strict_profile_read=strict_profile_read,
             )
 
 

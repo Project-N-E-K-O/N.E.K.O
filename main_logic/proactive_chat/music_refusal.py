@@ -53,40 +53,40 @@ def _now(now: float | None) -> float:
     return time.time() if now is None else float(now)
 
 
-def reset_music_card_skips(lanlan_name: str) -> None:
+def reset_music_card_skips(character_name: str) -> None:
     """Restart the consecutive-skip streak after the user took a song."""
-    _music_card_epoch[lanlan_name] = _music_card_epoch.get(lanlan_name, 0) + 1
+    _music_card_epoch[character_name] = _music_card_epoch.get(character_name, 0) + 1
 
 
-def enter_music_refusal_cooldown(lanlan_name: str, reason: str, *, now: float | None = None) -> float:
+def enter_music_refusal_cooldown(character_name: str, reason: str, *, now: float | None = None) -> float:
     """Pause music recommendations for ``lanlan_name``; returns the deadline."""
     until = _now(now) + MUSIC_REFUSAL_COOLDOWN_SECONDS
-    _music_refusal_cooldown_until[lanlan_name] = until
-    reset_music_card_skips(lanlan_name)
+    _music_refusal_cooldown_until[character_name] = until
+    reset_music_card_skips(character_name)
     logger.info(
         "[%s] 用户拒绝音乐推荐（%s），音乐推荐暂停 %d 分钟",
-        lanlan_name,
+        character_name,
         reason,
         MUSIC_REFUSAL_COOLDOWN_SECONDS // 60,
     )
     return until
 
 
-def is_music_refusal_cooldown_active(lanlan_name: str, *, now: float | None = None) -> bool:
+def is_music_refusal_cooldown_active(character_name: str, *, now: float | None = None) -> bool:
     """Return whether a refusal cooldown currently blocks music for ``lanlan_name``."""
-    until = _music_refusal_cooldown_until.get(lanlan_name)
+    until = _music_refusal_cooldown_until.get(character_name)
     if until is None:
         return False
     if _now(now) >= until:
-        _music_refusal_cooldown_until.pop(lanlan_name, None)
+        _music_refusal_cooldown_until.pop(character_name, None)
         return False
     return True
 
 
-def _current_skip_streak(lanlan_name: str) -> int:
-    epoch = _music_card_epoch.get(lanlan_name, 0)
+def _current_skip_streak(character_name: str) -> int:
+    epoch = _music_card_epoch.get(character_name, 0)
     streak = 0
-    for decision, card_epoch in reversed(_music_card_choices.get(lanlan_name, {}).values()):
+    for decision, card_epoch in reversed(_music_card_choices.get(character_name, {}).values()):
         if decision != "skipped" or card_epoch != epoch:
             break
         streak += 1
@@ -94,7 +94,7 @@ def _current_skip_streak(lanlan_name: str) -> int:
 
 
 def record_music_card_choice(
-    lanlan_name: str,
+    character_name: str,
     card_id: str,
     decision: str,
     *,
@@ -106,28 +106,30 @@ def record_music_card_choice(
     repeated report of the same choice changes nothing; a changed choice
     (accept after a failed skip, or the reverse) replaces the earlier one.
     """
-    choices = _music_card_choices.setdefault(lanlan_name, {})
+    choices = _music_card_choices.setdefault(character_name, {})
     previous = choices.get(card_id)
     if previous is not None and previous[0] == decision:
         return False
-    epoch = previous[1] if previous is not None else _music_card_epoch.get(lanlan_name, 0)
+    epoch = previous[1] if previous is not None else _music_card_epoch.get(character_name, 0)
     choices[card_id] = (decision, epoch)
     while len(choices) > _MAX_TRACKED_CARDS:
         choices.pop(next(iter(choices)))
-    streak = _current_skip_streak(lanlan_name)
+    streak = _current_skip_streak(character_name)
     if streak >= MUSIC_CARD_SKIPS_TO_TRIGGER:
-        enter_music_refusal_cooldown(lanlan_name, f"连续跳过 {streak} 张音乐推荐卡片", now=now)
+        enter_music_refusal_cooldown(character_name, f"连续跳过 {streak} 张音乐推荐卡片", now=now)
         return True
     if decision == "skipped":
-        logger.info("[%s] 音乐推荐卡片被跳过（连续 %d 张）", lanlan_name, streak)
+        logger.info("[%s] 音乐推荐卡片被跳过（连续 %d 张）", character_name, streak)
     return False
 
 
 def on_user_utterance(bucket: str, event: Dict[str, Any]) -> None:
     """user_utterance sink: a verbal refusal starts the cooldown right away.
 
-    Same bucket dedup as ``memory.user_directives._on_user_utterance``: one
-    message is dispatched to both the "default" bucket and the character bucket.
+    Bucket dedup: one message is dispatched to both the "default" bucket and
+    the character bucket. A real character is handled only on its own bucket;
+    an empty or literal "default" character only ever gets the "default" copy,
+    which is then the one to handle.
     """
     if not isinstance(event, dict):
         return
@@ -137,11 +139,11 @@ def on_user_utterance(bucket: str, event: Dict[str, Any]) -> None:
     if canonical and canonical != "default":
         if bucket != canonical:
             return
-        lanlan_name = canonical
+        character_name = canonical
     else:
         if not bucket:
             return
-        lanlan_name = bucket
+        character_name = bucket
     content = event.get("content")
     if isinstance(content, list):
         content = " ".join(
@@ -151,4 +153,4 @@ def on_user_utterance(bucket: str, event: Dict[str, Any]) -> None:
         )
     if not isinstance(content, str) or not detect_music_refusal(content):
         return
-    enter_music_refusal_cooldown(lanlan_name, "口头拒绝")
+    enter_music_refusal_cooldown(character_name, "口头拒绝")

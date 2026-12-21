@@ -44,9 +44,72 @@ def plugin_source(plugin_id: str) -> tuple[Path, str]:
     return Path(path).parent, version
 
 
+def _hash_file_sha256(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(65536):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _root_scope_tag(root: Path) -> str:
+    """Return a non-absolute scope identity for ``root`` without leaking host paths."""
+    resolved = Path(root).expanduser().resolve(strict=False)
+    try:
+        from plugin.settings import (
+            PLUGIN_CONFIG_ROOTS,
+            get_builtin_plugin_config_root,
+            get_user_plugin_exec_root,
+        )
+
+        user_root = get_user_plugin_exec_root().resolve(strict=False)
+        try:
+            rel = resolved.relative_to(user_root).as_posix()
+            if rel and rel != ".":
+                return f"user:{rel}"
+        except ValueError:
+            pass
+
+        builtin_root = get_builtin_plugin_config_root().resolve(strict=False)
+        try:
+            rel = resolved.relative_to(builtin_root).as_posix()
+            if rel and rel != ".":
+                return f"builtin:{rel}"
+        except ValueError:
+            pass
+
+        for idx, cfg_root in enumerate(PLUGIN_CONFIG_ROOTS):
+            try:
+                rel = resolved.relative_to(Path(cfg_root).resolve(strict=False)).as_posix()
+                if rel and rel != ".":
+                    return f"root{idx}:{rel}"
+            except ValueError:
+                continue
+    except Exception:
+        pass
+    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()
+    return f"ext:{digest}"
+
+
+def _report_matches_scope(report: dict, expected_scope: str) -> bool:
+    """Verify that a cached report belongs to ``expected_scope``."""
+    scope = report.get("_source_scope")
+    if isinstance(scope, str) and scope:
+        return scope == expected_scope
+    source = report.get("_source")
+    if isinstance(source, dict) and isinstance(source.get("scope"), str) and source["scope"]:
+        return source["scope"] == expected_scope
+    source_root = report.get("_source_root")
+    if isinstance(source_root, str) and source_root:
+        return _root_scope_tag(Path(source_root)) == expected_scope
+    return False
+
+
 def source_revision(root: Path, version: str, *, stop: threading.Event | None = None) -> dict:
-    stat = (root / "plugin.toml").stat()
-    sources = []
+    manifest_path = root / "plugin.toml"
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+    sources: list[tuple[Any, ...]] = []
     truncated = False
     for index, path in enumerate(iter_capability_sources(root)):
         if stop is not None and stop.is_set():
@@ -54,13 +117,21 @@ def source_revision(root: Path, version: str, *, stop: threading.Event | None = 
         if index >= MAX_FILES:
             truncated = True
             break
-        source_stat = path.stat()
-        sources.append((path.relative_to(root).as_posix(), source_stat.st_mtime_ns, source_stat.st_size))
+        rel_posix = path.relative_to(root).as_posix()
+        try:
+            sources.append((rel_posix, _hash_file_sha256(path)))
+        except OSError:
+            try:
+                source_stat = path.stat()
+                sources.append(
+                    (rel_posix, source_stat.st_mtime_ns, source_stat.st_size, "unreadable")
+                )
+            except OSError:
+                sources.append((rel_posix, None, None, "unreadable"))
     return {
-        "root": str(root),
         "version": version,
-        "mtime_ns": stat.st_mtime_ns,
-        "size": stat.st_size,
+        "manifest_sha256": manifest_sha256,
+        "size": len(manifest_bytes),
         "python": hashlib.sha256(json.dumps(sources).encode()).hexdigest(),
         "truncated": truncated,
         "skipped": hashlib.sha256(
@@ -129,7 +200,10 @@ class CapabilityAnalysisService:
                 previous[1].cancel()
             if force:
                 self._reports[plugin_id] = _report(
-                    "queued", version=version, _source_root=str(root)
+                    "queued",
+                    version=version,
+                    _source_root=str(root),
+                    _source_scope=_root_scope_tag(root),
                 )
             # The token, not the future, supersedes this job: a later enqueue
             # replaces the entry and _current() stops this run from publishing.
@@ -212,11 +286,15 @@ class CapabilityAnalysisService:
                         self._reports[plugin_id] = saved
                 return
 
+            expected_scope = _root_scope_tag(root)
             with self._lock:
                 if not self._current(plugin_id, token):
                     return
                 self._reports[plugin_id] = _report(
-                    "running", version=version, _source_root=str(root)
+                    "running",
+                    version=version,
+                    _source_root=str(root),
+                    _source_scope=expected_scope,
                 )
             with self._source_lock(plugin_id, token):
                 sources = read_capability_sources(root, stop=self._stop)
@@ -225,7 +303,7 @@ class CapabilityAnalysisService:
                 version=version,
                 analyzed_at=datetime.now(timezone.utc).isoformat(),
                 _source=revision,
-                _source_root=str(root),
+                _source_scope=expected_scope,
             )
             with self._source_lock(plugin_id, token):
                 current = source_revision(root, version, stop=self._stop)
@@ -233,7 +311,9 @@ class CapabilityAnalysisService:
                 with self._lock:
                     if self._current(plugin_id, token):
                         self._reports[plugin_id] = _report(
-                            "unavailable", version=version, _source_root=str(root)
+                            "unavailable",
+                            version=version,
+                            _source_scope=expected_scope,
                         )
                 return
             self._publish(plugin_id, token, report)
@@ -251,7 +331,7 @@ class CapabilityAnalysisService:
                 "failed",
                 _source=revision,
                 version=version,
-                _source_root=str(root),
+                _source_scope=_root_scope_tag(root),
                 warnings=[{"code": "analysis_failed"}],
                 analyzed_at=datetime.now(timezone.utc).isoformat(),
             )
@@ -273,6 +353,7 @@ class CapabilityAnalysisService:
             with self._lock:
                 if not self._current(plugin_id, token):
                     return
+            report.pop("_source_root", None)
             report["_analyzer_version"] = ANALYZER_VERSION
             self.store.save(plugin_id, report)
             with self._lock:
@@ -282,6 +363,7 @@ class CapabilityAnalysisService:
     def report(
         self, plugin_id: str, root: Path, version: str, *, verify_revision: bool = True
     ) -> dict:
+        expected_scope = _root_scope_tag(root)
         with self._lock:
             job = self._jobs.get(plugin_id)
             analysis_scope = {"analysis_id": job[0]} if job and job[2:] == (root, version) else {}
@@ -292,15 +374,17 @@ class CapabilityAnalysisService:
             report = copy.deepcopy(cached)
         if report is None:
             report = self._read_cached_report(plugin_id)
-        if (
-            report
-            and report.get("_source_root") == str(root)
-            and report.get("version") == version
-        ):
+        if report and report.get("version") == version:
             status = report.get("status")
             if status in ("queued", "running"):
-                return {**report, **analysis_scope}
+                if report.get("_source_scope") == expected_scope or (
+                    "_source_scope" not in report and report.get("_source_root") == str(root)
+                ):
+                    return {**report, **analysis_scope}
+                return _report("unavailable", **analysis_scope)
             if not verify_revision:
+                if not _report_matches_scope(report, expected_scope):
+                    return _report("unavailable", **analysis_scope)
                 return report
             try:
                 # The revision walks the plugin tree, which update/uninstall
@@ -308,12 +392,12 @@ class CapabilityAnalysisService:
                 # only runs with the operation lock. Any plugin operation
                 # (start, stop, reload, install, ...) holds that lock, so do
                 # not wait: while it is busy, serve the cached report
-                # unverified, as before. approve_plugin re-reads details under
-                # the held lock (reused below), which verifies the revision
-                # and rejects a stale snapshot with PLUGIN_CONSENT_CHANGED.
+                # unverified ONLY if its scope matches expected_scope.
                 with hold_plugin_operation_file_lock(None, timeout=0):
                     revision = source_revision(root, version)
             except PluginOperationBusy:
+                if not _report_matches_scope(report, expected_scope):
+                    return _report("unavailable", **analysis_scope)
                 return {**report, **analysis_scope}
             except OSError:
                 revision = None

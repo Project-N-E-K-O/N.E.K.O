@@ -18,9 +18,10 @@ Project N.E.K.O. 接受范围明确的代码、文档、翻译、测试和内容
 
 - 修改 `app/`、`main_logic/` 或 `memory/` 下的 Python 时，PR 描述必须包含 `scripts/check_pr_report.py` 要求的回归报告章节。
 - 计数文件超过 20 个时，必须填写非空的“不拆分理由”。新文件、识别出的测试文件和同步修改的 i18n locale 组按门禁规则排除。
+- PR 改动、删除或改名界面设计总纲（`docs/design/ui-overhaul/00-design-language.md`）时，检查“Design spec change needs owner approval label”会一直失败，直到项目负责人看过改动并打上 `design-language-approved` 标签。提交者（包括 AI 代理）不得自己打这个标签。详见[界面改动](./ui-changes)。
 - 静态分析和插件测试以当前 workflow 为准，不要沿用旧检查清单。
 
-修改相应领域前，请阅读[测试](./testing)、[代码规范](./code-style)、[文档维护规范](./documentation)和 [Nuitka 打包](./nuitka-packaging)。
+修改相应领域前，请阅读[测试](./testing)、[代码规范](./code-style)、[界面改动](./ui-changes)、[文档维护规范](./documentation)和 [Nuitka 打包](./nuitka-packaging)。
 
 ## 报告问题与社区协作
 

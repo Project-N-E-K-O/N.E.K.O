@@ -1,0 +1,33 @@
+/* =====================================================================
+   桌面端提示小窗（/toast）的窗口宿主
+   ---------------------------------------------------------------------
+   提示条、语音提示、强提醒的样子在 static/css/neko-notices.css（和首页、聊天窗共用）；这里只管窗口本身：
+   透明常驻窗，html、body 保持透明与点击穿透（pointer-events: none），只有看得见的提示条和强提醒接管指针。
+   ===================================================================== */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  overflow: hidden;
+  pointer-events: none;
+  font-family: var(--nk-font);
+  color: var(--nk-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The Niri status window is a narrow native container even on wide displays.
+   The general mobile rule would move the hit region ten pixels to the left. */
+:root.neko-niri-status-toast-window-host #status-toast {
+  --neko-niri-status-layout: 1;
+  top: 20px;
+  right: 20px;
+  left: auto;
+  width: auto;
+  max-width: 500px;
+  min-width: 280px;
+  box-sizing: border-box;
+}

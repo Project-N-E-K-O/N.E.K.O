@@ -1,21 +1,87 @@
+/* 插件的界面以页签挂在任务悬浮窗里（static/app/app-plugin-views.js）。
+   新的悬浮窗（2026-12，static/css/agent-task-hud.css）：页签在面板标题下面一条，用样式库的 .nk-tabs（选中的那一个下面一道主色的线），
+   关闭钮是样式库的 .nk-winbtn；插件页选中时差事列表让位，内容在列表的位置上滚动。字、颜色、圆角都走 --nk-* 变量。
+   下面最后一节是老样子（悬浮窗的新脚本没加载上时退回去用）。 */
 #agent-content-navigation, #agent-plugin-content, #agent-plugin-content * {
     -webkit-app-region: no-drag;
-}
-#agent-task-hud.has-plugin-content {
-    /* Let the selected page own scrolling instead of scrolling the window chrome. */
-    overflow: hidden !important;
 }
 #agent-content-navigation {
     display: none;
     align-items: center;
-    gap: 6px;
+    gap: var(--nk-s-1, 4px);
     min-width: 0;
-    padding: 0 12px 8px;
-    border-bottom: 1px solid var(--neko-popup-separator, rgba(0, 0, 0, .08));
-    flex-shrink: 0;
     cursor: default;
 }
-#agent-content-tabs {
+.nkh-tabs-slot #agent-content-navigation {
+    margin: 0 var(--nk-s-1, 4px) var(--nk-s-1, 4px);
+    border-bottom: 1px solid var(--nk-line);
+}
+#agent-content-tabs.nk-tabs {
+    flex: 1;
+    min-width: 0;
+    border-bottom: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+#agent-content-tabs.nk-tabs::-webkit-scrollbar { display: none; }
+:root #agent-content-tabs.nk-tabs > button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    max-width: 180px;
+    height: 36px;
+    padding: 0 10px;
+    border: 0;
+    background: none;
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    cursor: pointer;
+}
+:root #agent-content-tabs.nk-tabs > button:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--nk-primary-ink); border-radius: var(--nk-r-row); }
+.nkh-tabs-slot .agent-plugin-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nkh-tabs-slot .agent-plugin-tab-unread {
+    display: none;
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--nk-primary);
+}
+.nkh-tabs-slot .has-unread .agent-plugin-tab-unread { display: block; }
+.nkh-tabs-slot #agent-plugin-close { flex: none; border: 0; padding: 0; background: none; cursor: pointer; }
+.nkh-tabs-slot #agent-plugin-close > .nk-icon { width: 16px; height: 16px; }
+.nkh-content-slot #agent-plugin-content {
+    display: none;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: var(--nk-s-1, 4px) var(--nk-s-4, 16px) var(--nk-s-3, 12px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--nk-line) transparent;
+    -webkit-user-select: text;
+    user-select: text;
+    cursor: default;
+}
+#agent-plugin-views, .agent-plugin-view { min-width: 0; width: 100%; }
+/* 插件页的内容在 iframe 里，里面的文档没声明配色方案；夜间根上是 color-scheme: dark，两边对不上时浏览器会给 iframe 垫一层白底
+   （字是跟着外面取的浅色，就看不清了）。让 iframe 元素和里面的文档一样按默认方案，底透出面板的玻璃 */
+.nkh-content-slot .agent-plugin-view iframe { color-scheme: normal; }
+
+/* ---- 老样子：悬浮窗的新脚本没加载上时（页签直接挂在 #agent-task-hud 上） ---- */
+#agent-task-hud.has-plugin-content:not(:has(.nkm)) {
+    /* Let the selected page own scrolling instead of scrolling the window chrome. */
+    overflow: hidden !important;
+}
+#agent-task-hud > #agent-content-navigation {
+    padding: 0 12px 8px;
+    border-bottom: 1px solid var(--nk-line, rgba(0, 0, 0, .08));
+    flex-shrink: 0;
+}
+#agent-task-hud > #agent-content-navigation #agent-content-tabs {
     display: flex;
     align-items: center;
     flex: 1;
@@ -23,63 +89,26 @@
     gap: 4px;
     overflow-x: auto;
     scrollbar-width: thin;
-    scrollbar-color: var(--neko-popup-separator, #dce5ec) transparent;
 }
-#agent-content-tabs button, #agent-plugin-close {
-    border: 0;
-    border-radius: 7px;
-    height: 30px;
-    flex-shrink: 0;
-    color: var(--neko-popup-text-sub, #667582);
-    background: transparent;
-    cursor: pointer;
-    font: inherit;
-    transition: background-color .15s ease, color .15s ease;
-}
-#agent-content-tabs button {
+#agent-task-hud > #agent-content-navigation #agent-content-tabs button,
+#agent-task-hud > #agent-content-navigation #agent-plugin-close {
     display: flex;
     align-items: center;
     gap: 6px;
-    max-width: 180px;
+    flex-shrink: 0;
+    height: 30px;
     padding: 0 10px;
-    font-size: 12px;
-    white-space: nowrap;
+    border: 0;
+    border-radius: var(--nk-r-row, 7px);
+    color: var(--nk-ink-2);
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
 }
-#agent-content-tabs button:hover, #agent-plugin-close:hover {
-    background: var(--neko-popup-accent-bg, rgba(42, 123, 196, .08));
-    color: var(--neko-popup-text, #333);
-}
-#agent-content-tabs button[aria-selected="true"] {
-    background: var(--neko-popup-accent-bg, rgba(42, 123, 196, .10));
-    color: var(--neko-popup-accent, #2a7bc4);
-    font-weight: 600;
-}
-#agent-content-tabs button:focus-visible, #agent-plugin-close:focus-visible {
-    outline: 2px solid var(--neko-popup-accent, #2a7bc4);
-    outline-offset: -2px;
-}
-.agent-plugin-tab-label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-.agent-plugin-tab-unread {
-    display: none;
-    width: 5px;
-    height: 5px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--neko-popup-accent, #2a7bc4);
-}
-.has-unread .agent-plugin-tab-unread { display: block; }
-#agent-plugin-close {
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    padding: 0;
-    font-size: 20px;
-    line-height: 1;
-}
-#agent-plugin-content {
+#agent-task-hud > #agent-content-navigation #agent-content-tabs button[aria-selected="true"] { color: var(--nk-primary-ink); background: var(--nk-primary-soft); }
+#agent-task-hud > #agent-content-navigation .agent-plugin-tab-unread { display: none; width: 5px; height: 5px; border-radius: 50%; background: var(--nk-primary); }
+#agent-task-hud > #agent-content-navigation .has-unread .agent-plugin-tab-unread { display: block; }
+#agent-task-hud > #agent-plugin-content {
     display: none;
     flex-direction: column;
     min-width: 0;
@@ -87,11 +116,6 @@
     padding: 0 14px 14px;
     overflow: auto;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
+    -webkit-user-select: text;
     user-select: text;
-    cursor: default;
-}
-#agent-plugin-views, .agent-plugin-view { min-width: 0; width: 100%; }
-@media (prefers-reduced-motion: reduce) {
-    #agent-content-tabs button, #agent-plugin-close { transition: none; }
 }

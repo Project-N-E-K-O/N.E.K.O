@@ -591,9 +591,15 @@ async def test_delete_rollback_at_launch_keeps_an_older_tombstone_of_the_same_na
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_delete_killed_after_roster_write_is_completed_at_launch(stage):
+    from utils.config_manager.reserved_schema import ensure_character_uids, get_character_uid
+
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Keep")
     _add_character(cm, "Gone")
+    roster = cm.load_characters()
+    ensure_character_uids(roster["猫娘"])
+    uid = get_character_uid(roster["猫娘"]["Gone"])
+    cm.save_characters(roster, bypass_write_fence=True)
 
     async def killed(_name):
         raise _ProcessKilled
@@ -603,7 +609,13 @@ async def test_delete_killed_after_roster_write_is_completed_at_launch(stage):
     assert "Gone" not in _roster_on_disk(cm)["猫娘"]
     assert _journal(cm)["step"] == "config_saved"
 
-    reports = recover_pending_character_operations(cm)
+    sync_dir = Path(cm.app_docs_dir) / "chat_sync"
+    sync_dir.mkdir(exist_ok=True)
+    (sync_dir / "state.sqlite3").touch()
+    assert _journal(cm)["character_uid"] == uid
+    with patch("services.chat_sync.runtime.notify_local_character_deleted") as notify:
+        reports = recover_pending_character_operations(cm)
+        notify.assert_awaited_once_with(cm, uid)
 
     assert [report["outcome"] for report in reports] == ["completed"]
     assert "Gone" not in _roster_on_disk(cm)["猫娘"]
@@ -2048,7 +2060,7 @@ def test_main_server_puts_its_start_on_record_for_pending_journals():
 
     assert startup.count(call) == 1
     # Before the early return of a blocked storage start-up: requests are served in that mode too.
-    assert startup.index(call) < startup.index("get_storage_startup_blocking_reason(_config_manager)")
+    assert startup.index(call) < startup.index("await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)")
 
 
 @pytest.mark.unit
@@ -2135,6 +2147,23 @@ def test_launcher_carries_journals_when_the_migration_completes(monkeypatch, tmp
         checkpoint=None,
     )
     assert calls == [(str(old_root), str(new_root))]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("resumed", [False, True])
+def test_launcher_keeps_source_journals_after_accepting_existing_target(monkeypatch, tmp_path, resumed):
+    old_root, new_root = tmp_path / "old", tmp_path / "new"
+    checkpoint = {
+        "status": "completed", "source_root": str(old_root), "target_root": str(new_root),
+        "accepted_existing_target": True,
+    }
+    calls = _launcher_for_carrying(
+        monkeypatch, tmp_path, current_root=new_root,
+        migration_result={"attempted": resumed, "completed": resumed, "payload": checkpoint,
+                          "source_root": str(old_root), "target_root": str(new_root)},
+        checkpoint=checkpoint,
+    )
+    assert calls == []
 
 
 @pytest.mark.unit

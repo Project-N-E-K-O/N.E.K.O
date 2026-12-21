@@ -17,9 +17,10 @@ All Python commands use `uv run`. User-visible i18n changes update all eight loc
 
 - Changes to Python under `app/`, `main_logic/`, or `memory/` require the regression-report section expected by `scripts/check_pr_report.py`.
 - A PR with more than 20 counted files requires a non-empty no-split rationale. New files, recognized test files, and synchronized i18n locale groups are excluded by that gate's rules.
+- A PR that edits, deletes, or renames the UI design-language spec (`docs/design/ui-overhaul/00-design-language.md`) fails the "Design spec change needs owner approval label" check until the project owner reviews the change and applies the `design-language-approved` label. Contributors, including AI agents, never apply that label themselves. See [UI Changes](./ui-changes).
 - Static analysis and plugin tests are defined by current workflows, not by an old checklist.
 
-Read [Testing](./testing), [Code Style](./code-style), [Documentation Maintenance](./documentation), and [Nuitka Packaging](./nuitka-packaging) before changing their areas.
+Read [Testing](./testing), [Code Style](./code-style), [UI Changes](./ui-changes), [Documentation Maintenance](./documentation), and [Nuitka Packaging](./nuitka-packaging) before changing their areas.
 
 Maintainer-only content tools have their own safety contracts. The [natural-expression candidate miner](./natural-expression-candidate-miner) accepts only explicitly supplied local data and never promotes runtime rules automatically.
 

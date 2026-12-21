@@ -1,0 +1,313 @@
+/* =====================================================================
+   版本问卷弹窗（showSurveyModal）— 晴窗与星辉设计语言
+   ---------------------------------------------------------------------
+   - 与共用弹窗一致采用纸面材质（--nk-surface-solid）+ --nk-scrim 柔化遮罩
+   - 保留 Theme Studio --nts-* 优先、回退 --nk-* 的覆盖顺序
+   - 保留 .modal-overlay 顶层输入契约与 z-index（由脚本写入）
+   - 选项行采用反平铺细线节奏：单选用四芒星（唯一），多选用 .nk-pawmark 爪印
+   - 多行填空复用样式库 textarea.nk-textarea；底部采用五档按钮（ghost + primary）
+   ===================================================================== */
+
+#survey-modal-overlay.modal-overlay {
+  padding: var(--nk-s-5);
+  box-sizing: border-box;
+  background: var(--nts-overlay-bg, var(--nk-scrim));
+  -webkit-backdrop-filter: blur(6px);
+          backdrop-filter: blur(6px);
+  animation: survey-scrim-in var(--nk-t-base) var(--nk-ease) both;
+}
+
+#survey-modal-overlay.modal-overlay.is-leaving {
+  animation: survey-scrim-out var(--nk-t-fast) ease-in both;
+  pointer-events: none;
+}
+
+#survey-modal-overlay .survey-modal-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: min(560px, calc(100vw - 32px));
+  max-width: 100%;
+  max-height: min(86vh, 760px);
+  box-sizing: border-box;
+  border-radius: var(--nts-modal-radius, var(--nk-r-panel));
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nts-modal-bg, var(--nk-surface-solid));
+  color: var(--nts-modal-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-2);
+  font-family: var(--nk-font);
+  text-align: left;
+  pointer-events: auto;
+  overflow: visible;
+}
+
+#survey-modal-overlay .survey-modal-head {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-4);
+  border-bottom: 1px solid var(--nk-line);
+  border-radius: var(--nts-modal-radius, var(--nk-r-panel)) var(--nts-modal-radius, var(--nk-r-panel)) 0 0;
+}
+
+#survey-modal-overlay .survey-modal-head > .nk-star {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--nk-primary);
+  filter: none;
+}
+
+#survey-modal-overlay .survey-modal-title {
+  margin: 0;
+  color: var(--nts-modal-text, var(--nk-ink));
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+}
+
+#survey-modal-overlay .survey-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-4);
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: var(--nk-s-4) var(--nk-s-6) var(--nk-s-5);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nk-line-strong) transparent;
+}
+
+#survey-modal-overlay .survey-modal-intro {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  white-space: pre-line;
+}
+
+#survey-modal-overlay .survey-q {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-2);
+}
+
+#survey-modal-overlay .survey-q + .survey-q {
+  padding-top: var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
+}
+
+#survey-modal-overlay .survey-q-label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--nk-s-1);
+  color: var(--nts-modal-text, var(--nk-ink));
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+}
+
+#survey-modal-overlay .survey-q-required {
+  flex: none;
+  color: var(--nk-danger);
+  font: 500 var(--nk-fs-md)/1 var(--nk-font);
+}
+
+#survey-modal-overlay .survey-opt-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-1);
+}
+
+#survey-modal-overlay .survey-opt {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--nk-s-3);
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 9px var(--nk-s-3);
+  border-radius: var(--nk-r-row);
+  border: 1.5px solid transparent;
+  background: transparent;
+  color: var(--nk-ink-2);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.45 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease,
+    color var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
+}
+
+#survey-modal-overlay .survey-opt:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+}
+
+#survey-modal-overlay .survey-opt:active {
+  transform: scale(.985);
+}
+
+#survey-modal-overlay .survey-opt.is-checked {
+  background: var(--nk-primary-soft);
+  border-color: color-mix(in srgb, var(--nk-primary) 55%, transparent);
+  color: var(--nk-ink);
+}
+
+#survey-modal-overlay .survey-opt > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+#survey-modal-overlay .survey-opt > input:focus-visible {
+  outline: 0;
+  box-shadow: none;
+}
+
+#survey-modal-overlay .survey-opt:has(> input:focus-visible) {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -2px;
+}
+
+#survey-modal-overlay .survey-opt > .nk-pawmark,
+#survey-modal-overlay .survey-opt > .survey-radio-mark {
+  flex: none;
+  margin-top: 1px;
+}
+
+/* 单选指示器：未选为空心圆环，选中点亮并浮现四芒星（唯一） */
+#survey-modal-overlay .survey-radio-mark {
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid var(--nk-edge);
+  background: var(--nk-surface-solid);
+  transition: border-color var(--nk-t-base) ease, background var(--nk-t-base) ease,
+    box-shadow var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
+}
+
+#survey-modal-overlay .survey-opt:hover > .survey-radio-mark,
+#survey-modal-overlay .survey-opt:hover > .nk-pawmark {
+  border-color: var(--nk-primary);
+}
+
+#survey-modal-overlay .survey-radio-mark::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  background: var(--nk-on-lit);
+  opacity: 0;
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+  transition: opacity var(--nk-t-base) ease;
+}
+
+#survey-modal-overlay .survey-opt > input:checked ~ .survey-radio-mark {
+  border-color: transparent;
+  background: var(--nk-lit) border-box;
+  box-shadow: var(--nk-lit-glow);
+}
+
+#survey-modal-overlay .survey-opt > input:checked ~ .survey-radio-mark::after {
+  opacity: 1;
+}
+
+#survey-modal-overlay .survey-radio-mark.is-just-lit::after {
+  animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both;
+}
+
+#survey-modal-overlay .survey-opt-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#survey-modal-overlay textarea.nk-textarea.survey-input {
+  --nk-textarea-max: 24vh;
+  min-height: calc(3lh + 22px + 2 * var(--nk-stroke));
+}
+
+#survey-modal-overlay .survey-q-err {
+  display: none;
+  margin-top: calc(var(--nk-s-1) * -1);
+  color: var(--nk-danger);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+#survey-modal-overlay .survey-q-err.is-visible {
+  display: block;
+}
+
+#survey-modal-overlay .survey-modal-footer {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-4) var(--nk-s-6) var(--nk-s-5);
+  border-top: 1px solid var(--nk-line);
+  overflow: visible;
+}
+
+#survey-modal-overlay .survey-btn-submit {
+  min-width: 120px;
+}
+
+/* 键盘焦点与主题对齐，盖过 dark-mode.css 全局蓝框 */
+:root #survey-modal-overlay :is(.nk-btn, .survey-modal-box):focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root #survey-modal-overlay .nk-btn--primary:focus-visible {
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+@keyframes survey-scrim-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes survey-scrim-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@media (max-width: 560px) {
+  #survey-modal-overlay.modal-overlay {
+    padding: var(--nk-s-3);
+  }
+
+  #survey-modal-overlay .survey-modal-head {
+    padding: var(--nk-s-5) var(--nk-s-5) var(--nk-s-3);
+  }
+
+  #survey-modal-overlay .survey-modal-form {
+    padding: var(--nk-s-4) var(--nk-s-5);
+  }
+
+  #survey-modal-overlay .survey-modal-footer {
+    padding: var(--nk-s-3) var(--nk-s-5) var(--nk-s-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #survey-modal-overlay.modal-overlay,
+  #survey-modal-overlay.modal-overlay.is-leaving,
+  #survey-modal-overlay .survey-radio-mark.is-just-lit::after {
+    animation-duration: 0.01ms !important;
+  }
+}

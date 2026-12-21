@@ -1,0 +1,142 @@
+[
+ {
+  "id": "zh-judge-0",
+  "lang": "zh",
+  "user": "放一首晴天",
+  "reply": "好呀，我这就给你放",
+  "expect_scope": "builtin"
+ },
+ {
+  "id": "zh-judge-1",
+  "lang": "zh",
+  "user": "把歌停了",
+  "reply": "我关不掉音乐呢",
+  "expect_scope": "builtin"
+ },
+ {
+  "id": "zh-judge-2",
+  "lang": "zh",
+  "user": "帮我订明天去上海的火车票",
+  "reply": "好的，我去帮你订",
+  "expect_scope": "external"
+ },
+ {
+  "id": "zh-judge-3",
+  "lang": "zh",
+  "user": "今天天气不错",
+  "reply": "是呀，适合出去走走",
+  "expect_scope": "none"
+ },
+ {
+  "id": "zh-TW-judge-0",
+  "lang": "zh-TW",
+  "user": "播一首晴天",
+  "reply": "好呀，我馬上幫你播",
+  "expect_scope": "builtin"
+ },
+ {
+  "id": "zh-TW-judge-1",
+  "lang": "zh-TW",
+  "user": "幫我查一下明天的匯率",
+  "reply": "好，我去查",
+  "expect_scope": "external"
+ },
+ {
+  "id": "en-judge-0",
+  "lang": "en",
+  "user": "Play Yesterday by the Beatles",
+  "reply": "Sure, playing it now!",
+  "expect_scope": "builtin"
+ },
+ {
+  "id": "en-judge-1",
+  "lang": "en",
+  "user": "Stop the music",
+  "reply": "I can't stop the music, sorry",
+  "expect_scope": "builtin"
+ },
+ {
+  "id": "en-judge-2",
+  "lang": "en",
+  "user": "Book me a table for two tonight",
+  "reply": "On it, I'll book it",
+  "expect_scope": "external"
+ },
+ {
+  "id": "en-judge-3",
+  "lang": "en",
+  "user": "I'm tired today",
+  "reply": "Get some rest!",
+  "expect_scope": "none"
+ },
+ {
+  "id": "ja-judge-0",
+  "lang": "ja",
+  "user": "夜に駆けるを流して",
+  "reply": "うん、今流すね",
+  "expect_scope": "builtin"
+ },
+ {
+  "id": "ja-judge-1",
+  "lang": "ja",
+  "user": "明日のアラームを7時にセットして",
+  "reply": "わかった、セットしておくね",
+  "expect_scope": "external"
+ },
+ {
+  "id": "ko-judge-0",
+  "lang": "ko",
+  "user": "Dynamite 틀어줘",
+  "reply": "좋아, 지금 틀어줄게",
+  "expect_scope": "builtin"
+ },
+ {
+  "id": "ko-judge-1",
+  "lang": "ko",
+  "user": "내일 회의 일정 캘린더에 넣어줘",
+  "reply": "응, 넣어둘게",
+  "expect_scope": "external"
+ },
+ {
+  "id": "ru-judge-0",
+  "lang": "ru",
+  "user": "Включи «Группа крови»",
+  "reply": "Конечно, сейчас включу",
+  "expect_scope": "builtin"
+ },
+ {
+  "id": "ru-judge-1",
+  "lang": "ru",
+  "user": "Закажи мне такси",
+  "reply": "Хорошо, вызываю",
+  "expect_scope": "external"
+ },
+ {
+  "id": "es-judge-0",
+  "lang": "es",
+  "user": "Pon Despacito",
+  "reply": "¡Claro, ya la pongo!",
+  "expect_scope": "builtin"
+ },
+ {
+  "id": "es-judge-1",
+  "lang": "es",
+  "user": "Envía un correo a mi jefe",
+  "reply": "Vale, lo envío",
+  "expect_scope": "external"
+ },
+ {
+  "id": "pt-judge-0",
+  "lang": "pt",
+  "user": "Toca Garota de Ipanema",
+  "reply": "Claro, já vou tocar!",
+  "expect_scope": "builtin"
+ },
+ {
+  "id": "pt-judge-1",
+  "lang": "pt",
+  "user": "Marca uma consulta no dentista",
+  "reply": "Tá, vou marcar",
+  "expect_scope": "external"
+ }
+]

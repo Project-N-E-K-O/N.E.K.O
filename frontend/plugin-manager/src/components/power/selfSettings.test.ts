@@ -16,7 +16,7 @@ import powerEs from '@/i18n/power/es'
 import powerPt from '@/i18n/power/pt'
 import AskBox from './AskBox.vue'
 import SettingChangesTab from './SettingChangesTab.vue'
-import AskBubble from './colony/AskBubble.vue'
+import ColonyAsk from './colony/ColonyAsk.vue'
 import {
   askFacts,
   askLines,
@@ -33,6 +33,7 @@ const selfSettingsApi = vi.hoisted(() => ({
   listSettingChanges: vi.fn(),
   listConsoleQuestions: vi.fn(),
   rollbackSettingChange: vi.fn(),
+  retryBackupCleanup: vi.fn(),
 }))
 
 vi.mock('@/api/selfSettings', async () => {
@@ -42,6 +43,7 @@ vi.mock('@/api/selfSettings', async () => {
     listSettingChanges: selfSettingsApi.listSettingChanges,
     listConsoleQuestions: selfSettingsApi.listConsoleQuestions,
     rollbackSettingChange: selfSettingsApi.rollbackSettingChange,
+    retryBackupCleanup: selfSettingsApi.retryBackupCleanup,
   }
 })
 
@@ -73,7 +75,6 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: routerReplace }),
 }))
 
-import FamiliarRuntime from '@/views/FamiliarRuntime.vue'
 
 const NativeMutationObserver = globalThis.MutationObserver
 let cleanups: Array<() => void> = []
@@ -199,7 +200,7 @@ describe('ask.ts setting_change helpers', () => {
       .toBe(powerEn.errors.setting_drifted)
   })
 
-  it('computes AskBubble quick-approve blocking rules accurately', () => {
+  it('computes the bubble quick-approve blocking rules accurately', () => {
     expect(blocksBubbleQuickApprove({
       category: 'self_persona',
       detail: {
@@ -348,8 +349,8 @@ describe('AskBox.vue setting_change rendering and safety guards', () => {
   })
 })
 
-describe('AskBubble.vue self-settings quick-approve guard', () => {
-  it('blocks direct quick-approve for self_persona and risky self_setting, keeping deny and more', async () => {
+describe('ColonyAsk.vue self-settings quick-approve guard', () => {
+  it('blocks direct quick-approve for self_persona and risky self_setting, leaving them to the whole question', async () => {
     const personaAsk: BoardAsk = {
       id: 'q-b-persona',
       kind: 'permission',
@@ -364,10 +365,9 @@ describe('AskBubble.vue self-settings quick-approve guard', () => {
         },
       },
     }
-    const r1 = await mount(AskBubble, { ask: personaAsk, name: 'Lanlan', busy: '', error: '' })
+    const r1 = await mount(ColonyAsk, { ask: personaAsk, name: 'Lanlan', busy: '', error: '' })
     expect(r1.container.querySelector('[data-choice="once"]')).toBeNull()
-    expect(r1.container.querySelector('[data-choice="deny"]')).toBeTruthy()
-    expect(r1.container.querySelector('[data-testid="bubble-more"]')).toBeTruthy()
+    expect(r1.container.querySelector('[data-testid="bubble-answer"]')).toBeTruthy()
 
     const warnedAsk: BoardAsk = {
       id: 'q-b-warned',
@@ -383,10 +383,9 @@ describe('AskBubble.vue self-settings quick-approve guard', () => {
         },
       },
     }
-    const r2 = await mount(AskBubble, { ask: warnedAsk, name: 'Lanlan', busy: '', error: '' })
+    const r2 = await mount(ColonyAsk, { ask: warnedAsk, name: 'Lanlan', busy: '', error: '' })
     expect(r2.container.querySelector('[data-choice="once"]')).toBeNull()
-    expect(r2.container.querySelector('[data-choice="deny"]')).toBeTruthy()
-    expect(r2.container.querySelector('[data-testid="bubble-more"]')).toBeTruthy()
+    expect(r2.container.querySelector('[data-testid="bubble-answer"]')).toBeTruthy()
 
     const safeMediumAsk: BoardAsk = {
       id: 'q-b-safe',
@@ -402,15 +401,15 @@ describe('AskBubble.vue self-settings quick-approve guard', () => {
         },
       },
     }
-    const r3 = await mount(AskBubble, { ask: safeMediumAsk, name: 'Lanlan', busy: '', error: '' })
+    const r3 = await mount(ColonyAsk, { ask: safeMediumAsk, name: 'Lanlan', busy: '', error: '' })
     expect(r3.container.querySelector('[data-choice="once"]')).toBeTruthy()
     expect(r3.container.querySelector('[data-choice="deny"]')).toBeTruthy()
-    // AskBubble renders frontend-localized setting summary rather than raw backend question.line/question.
+    // The bubble renders frontend-localized setting summary rather than raw backend question.line/question.
     expect(r3.container.querySelector('[data-testid="bubble-asked"]')?.textContent)
       .toBe(`${powerEn.settings.keys.autoMemoryRecallEnabled} · Lanlan: ${powerEn.settings.values.off} → ${powerEn.settings.values.on}`)
 
     // Even when backend fallback question is English, zh-CN UI renders Chinese setting summary and boolean labels.
-    const r3Zh = await mount(AskBubble, {
+    const r3Zh = await mount(ColonyAsk, {
       ask: { ...safeMediumAsk, question: 'Change autoMemoryRecallEnabled: off -> on' },
       name: 'Lanlan',
       busy: '',
@@ -501,6 +500,41 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
     created_at: 1764676900,
   }
 
+  it('offers a separate retry only for the pending change and keeps it after a transient error', async () => {
+    const pending = { ...sampleDisruptiveChange, recovery_backup_cleanup_pending: true }
+    selfSettingsApi.listSettingChanges
+      .mockResolvedValueOnce({ success: true, changes: [pending, sampleLowChange] })
+      .mockResolvedValue({ success: true, changes: [sampleDisruptiveChange, sampleLowChange] })
+    selfSettingsApi.retryBackupCleanup
+      .mockRejectedValueOnce({ response: { status: 503, data: { code: 'backup_cleanup_failed' } } })
+      .mockResolvedValueOnce({ success: true })
+    const { container } = await mount(SettingChangesTab)
+    const retry = () => container.querySelector('[data-setting-cleanup="chg-persona-2"]')
+    expect(container.querySelectorAll('[data-setting-cleanup]')).toHaveLength(1)
+    await click(retry())
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Try again')
+    await click(retry())
+    expect(selfSettingsApi.retryBackupCleanup).toHaveBeenCalledTimes(2)
+    expect(selfSettingsApi.retryBackupCleanup).toHaveBeenCalledWith('chg-persona-2')
+    expect(selfSettingsApi.rollbackSettingChange).not.toHaveBeenCalled()
+    expect(retry()).toBeNull()
+    expect(container.querySelector('[data-testid="settings-note"]')?.textContent).toContain('cleanup')
+  })
+
+  it('retires the retry when the server no longer owns the backup selection', async () => {
+    selfSettingsApi.listSettingChanges
+      .mockResolvedValueOnce({ success: true, changes: [{ ...sampleDisruptiveChange, recovery_backup_cleanup_pending: true }] })
+      .mockResolvedValue({ success: true, changes: [sampleDisruptiveChange] })
+    selfSettingsApi.retryBackupCleanup.mockRejectedValueOnce({
+      response: { status: 409, data: { code: 'backup_cleanup_unavailable' } },
+    })
+    const { container } = await mount(SettingChangesTab)
+    await click(container.querySelector('[data-setting-cleanup]'))
+    expect(container.querySelector('[data-setting-cleanup]')).toBeNull()
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('expired')
+    expect(selfSettingsApi.rollbackSettingChange).not.toHaveBeenCalled()
+  })
+
   it('lists setting changes and restores a non-disruptive change in one click', async () => {
     selfSettingsApi.listSettingChanges
       .mockResolvedValueOnce({ success: true, changes: [sampleLowChange, sampleRevertedChange] })
@@ -525,9 +559,36 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
     expect(selfSettingsApi.listSettingChanges).toHaveBeenCalledTimes(2)
   })
 
+  it('cuts a long value short in the list, and shows it whole when asked for', async () => {
+    const long = { ...sampleLowChange, change_id: 'chg-long', new_value: 'She likes walks by the sea. '.repeat(12) }
+    selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [sampleLowChange, long] })
+    const { container } = await mount(SettingChangesTab)
+    const diff = (id: string) => container.querySelector(`[data-change-id="${id}"] [data-testid="setting-diff-preview"]`)!
+    // Nothing is cut without a way to see the rest.
+    expect(container.querySelector('[data-setting-whole="chg-low-1"]')).toBeNull()
+    expect(diff('chg-low-1').classList.contains('change__diff--cut')).toBe(false)
+    expect(diff('chg-long').classList.contains('change__diff--cut')).toBe(true)
+    await click(container.querySelector('[data-setting-whole="chg-long"]'))
+    expect(diff('chg-long').classList.contains('change__diff--cut')).toBe(false)
+    expect(selfSettingsApi.rollbackSettingChange).not.toHaveBeenCalled()
+    await click(container.querySelector('[data-setting-whole="chg-long"]'))
+    expect(diff('chg-long').classList.contains('change__diff--cut')).toBe(true)
+  })
+
+  it('marks what a change puts at risk, but for a low one', async () => {
+    const medium = { ...sampleLowChange, change_id: 'chg-medium', risk: 'medium' as const }
+    selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [sampleLowChange, medium, sampleDisruptiveChange] })
+    const { container } = await mount(SettingChangesTab)
+    const marked = [...container.querySelectorAll('[data-testid="setting-risk-badge"]')].map(badge => badge.classList.contains('warn'))
+    expect(marked).toEqual([false, true, true])
+  })
+
   it('warns before rolling back a change that restarts session or clears recent history', async () => {
-    selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [sampleDisruptiveChange] })
-    selfSettingsApi.rollbackSettingChange.mockResolvedValueOnce({ success: true })
+    const rollback = { ...sampleDisruptiveChange, change_id: 'chg-rb', via: 'rollback', recovery_backup_cleanup_pending: true }
+    selfSettingsApi.listSettingChanges
+      .mockResolvedValueOnce({ success: true, changes: [sampleDisruptiveChange] })
+      .mockResolvedValue({ success: true, changes: [rollback] })
+    selfSettingsApi.rollbackSettingChange.mockResolvedValueOnce({ success: true, recovery_backup_cleanup_failed: true })
 
     const { container } = await mount(SettingChangesTab)
     await click(container.querySelector('[data-setting-restore="chg-persona-2"]'))
@@ -539,6 +600,9 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
 
     await click(document.body.querySelector('[data-testid="settings-confirm-rollback"]'))
     expect(selfSettingsApi.rollbackSettingChange).toHaveBeenCalledWith('chg-persona-2', { force: false })
+    expect(container.querySelector('[data-testid="settings-note"]')?.textContent).toContain('recovery backups')
+    expect(container.querySelector('[data-setting-cleanup="chg-rb"]')).toBeTruthy()
+    expect(selfSettingsApi.retryBackupCleanup).not.toHaveBeenCalled()
   })
 
   it('shows drift confirmation dialog on 409 setting_drifted and supports force override', async () => {
@@ -685,21 +749,6 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
   })
 })
 
-describe('FamiliarRuntime.vue settings tab wiring', () => {
-  it('exposes lazy-loaded 9th tab "settings" for /familiars/runtime?tab=settings', async () => {
-    routeState.query = { tab: 'settings' }
-    selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [] })
-
-    const { container } = await mount(FamiliarRuntime)
-    await vi.dynamicImportSettled()
-    await flush()
-
-    const tabsText = container.querySelector('[data-testid="runtime-tabs"]')?.textContent ?? ''
-    expect(tabsText).toContain(powerEn.runtime.tabs.settings)
-    expect(container.querySelector('[data-testid="settings-tab"]')).toBeTruthy()
-  })
-})
-
 describe('8-language power.settings locale parity, focusModeEnabled semantics, and forbidden-term check', () => {
   const allLocales: Record<string, Record<string, unknown>> = {
     'en-US': powerEn as unknown as Record<string, unknown>,
@@ -746,8 +795,6 @@ describe('8-language power.settings locale parity, focusModeEnabled semantics, a
       const askCategories = (messages.ask as { categories: Record<string, string> }).categories
       expect(askCategories.self_setting?.trim().length, `${locale}.ask.categories.self_setting`).toBeGreaterThan(0)
       expect(askCategories.self_persona?.trim().length, `${locale}.ask.categories.self_persona`).toBeGreaterThan(0)
-      const runtimeTabs = (messages.runtime as { tabs: Record<string, string> }).tabs
-      expect(runtimeTabs.settings?.trim().length, `${locale}.runtime.tabs.settings`).toBeGreaterThan(0)
     }
   })
 })

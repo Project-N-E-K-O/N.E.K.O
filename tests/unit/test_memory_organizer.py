@@ -158,27 +158,36 @@ async def test_the_organizer_judges_waiting_facts_without_a_conversation_of_its_
     from types import SimpleNamespace
     from app.memory_server import signal_extraction
     calls = []
+    import asyncio
+    commit = AsyncMock(side_effect=lambda: calls.append(('stage', NAME)))
     store = SimpleNamespace(
+        _get_persist_alock=lambda name: asyncio.Lock(),
+        aload_facts=AsyncMock(return_value=[{'id': 'from-phone', 'signal_processed': False}]),
         adetect_pending_signals=AsyncMock(return_value=([{'target': 'r1'}], ['from-phone'])),
-        amark_signal_processed=AsyncMock(side_effect=lambda name, ids: calls.append(('mark', ids))))
+        amark_signal_processed=AsyncMock(side_effect=lambda name, ids, **kw: calls.append(('mark', ids))))
     engine = SimpleNamespace(aauto_promote_stale=AsyncMock(return_value=0))
     monkeypatch.setattr(signal_extraction.runtime, 'fact_store', store)
     monkeypatch.setattr(signal_extraction.runtime, 'reflection_engine', engine)
     monkeypatch.setattr(signal_extraction.runtime, 'persona_manager', object())
-    dispatched = AsyncMock(side_effect=lambda name, signals, source: calls.append(('dispatch', signals)) or True)
+    dispatched = AsyncMock(side_effect=lambda name, signals, source, **kw: calls.append(('dispatch', signals)) or True)
     monkeypatch.setattr(signal_extraction, '_adispatch_evidence_signals', dispatched)
-    monkeypatch.setattr(signal_extraction, '_publish_extraction', lambda name: calls.append(('publish', name)))
+    async def begin(store, name):
+        return SimpleNamespace(name=name, store=store, domain=None, commit_judgment=commit,
+                               schedule=AsyncMock(side_effect=lambda: calls.append(('publish', name))))
+    monkeypatch.setattr('app.memory_server.extraction_handoff.begin_extraction', begin)
 
     await signal_extraction._judge_pending(NAME)
     assert calls == [] and not store.adetect_pending_signals.called
     gate[NAME] = True
     await signal_extraction._judge_pending(NAME)
     # Scores are applied before the facts are marked judged, and both leave in one snapshot.
-    assert calls == [('dispatch', [{'target': 'r1'}]), ('mark', ['from-phone']), ('publish', NAME)]
+    assert calls == [('stage', NAME), ('dispatch', [{'target': 'r1'}]), ('mark', ['from-phone']), ('publish', NAME)]
+    assert dispatched.await_args.kwargs['commit'] is commit
+    assert store.amark_signal_processed.await_args.kwargs['commit'] is commit
     calls.clear()
-    dispatched.side_effect = lambda name, signals, source: False
+    dispatched.side_effect = lambda name, signals, source, **kw: False
     await signal_extraction._judge_pending(NAME)
-    assert calls == []
+    assert calls == [('stage', NAME)]
 
 
 def _synced(owner_fixture):  # noqa: F811
@@ -630,3 +639,66 @@ async def test_a_merge_that_drops_nothing_this_device_held_leaves_no_notice(owne
     await server.exchange(owner)
     assert await owner.native.consume(UID)
     assert stored() == ['r-1'] and owner.adapter.evidence_trimmed_at(UID) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fail_at', [1, 2], ids=['initial-read', 'locked-recheck'])
+async def test_unreadable_organizer_skips_legacy_judgment_without_quarantining_writer(
+    owner, monkeypatch, fail_at,  # noqa: F811
+):
+    """The second read runs under the real writer lock after settlement."""
+    from pathlib import Path
+    from app.memory_server import signal_extraction
+
+    _synced(owner)
+    assert owner.native._tend_organizer_state('Neko', organizer.RANK_DESKTOP_EVIDENCE)
+    assert owner.native._capture('Neko', False)
+    await PublishingServer().exchange(owner)
+    assert owner.native.organizes('Neko')
+    monkeypatch.setattr(organizer, '_gate', owner.native.organizes)
+    store = owner.native.runtime.fact_store
+    store.aload_facts = AsyncMock(return_value=[{'id': 'mine', 'signal_processed': False}])
+    store.amark_signal_processed = AsyncMock()
+    dispatch = AsyncMock(return_value=True)
+    monkeypatch.setattr(signal_extraction, '_adispatch_evidence_signals', dispatch)
+
+    local = owner.adapter.local_path(owner.binding)
+    original_stat = Path.stat
+    reads = 0
+
+    def deny_once(path, *args, **kwargs):
+        nonlocal reads
+        if path == local:
+            reads += 1
+            if reads == fail_at:
+                raise PermissionError('synthetic snapshot read failure')
+        return original_stat(path, *args, **kwargs)
+
+    args = ('Neko', [{'source_fact_id': 'mine'}], ['mine'])
+    with patch.object(Path, 'stat', deny_once):
+        assert not await signal_extraction._commit_fact_judgments(*args)
+    assert reads == fail_at
+    dispatch.assert_not_awaited()
+    store.amark_signal_processed.assert_not_awaited()
+    assert owner.runtime.writer.check()['quarantined'] is False
+
+    assert await signal_extraction._commit_fact_judgments(*args)
+    dispatch.assert_awaited_once()
+    store.amark_signal_processed.assert_awaited_once_with('Neko', ['mine'])
+
+
+@pytest.mark.asyncio
+async def test_snapshot_hold_arriving_after_model_reply_cancels_the_desktop_vote(monkeypatch):
+    from app.memory_server import signal_extraction, long_term_sync
+    from types import SimpleNamespace
+    store = SimpleNamespace(aload_facts=AsyncMock(return_value=[
+        {'id': 'f', 'signal_processed': False, '_sync_metadata': {'status': 'pending'}}]),
+        amark_signal_processed=AsyncMock())
+    dispatch = AsyncMock(return_value=True)
+    monkeypatch.setattr(long_term_sync, '_published_organizer', lambda name: ('id', 'device', None))
+    monkeypatch.setattr(signal_extraction, '_organizes', lambda name: True)
+    monkeypatch.setattr(signal_extraction, '_adispatch_evidence_signals', dispatch)
+    monkeypatch.setattr(signal_extraction.runtime, 'fact_store', store)
+    assert not await signal_extraction._commit_fact_judgments(NAME, [{'source_fact_id': 'f'}], ['f'])
+    dispatch.assert_not_awaited()
+    store.amark_signal_processed.assert_not_awaited()

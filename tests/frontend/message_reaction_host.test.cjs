@@ -1,3 +1,5 @@
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -5,15 +7,14 @@ const vm = require('node:vm');
 const test = require('node:test');
 
 const base = path.join(__dirname, '../../static/app/app-react-chat-window');
-const sources = ['geometry-and-messages.js', 'message-bundle-actions-and-prompts.js']
-  .map(file => fs.readFileSync(path.join(base, file), 'utf8'));
+const { chatHostContext, runMigratedPartInContext } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
 const adapterSources = ['app-chat-text-utils.js', 'app-chat-adapter.js']
-  .map(file => fs.readFileSync(path.join(base, '..', file), 'utf8'));
+  .map(file => flatDomainScript(path.join(base, '..', file)));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 class TestNode {}
 
-function fixture({ withAdapter = false, withPreview = false, electron = true } = {}) {
+function fixture({ withAdapter = false, withPreview = false, electron = true, logger = console } = {}) {
   const calls = [];
   const events = [];
   let header = null;
@@ -22,12 +23,13 @@ function fixture({ withAdapter = false, withPreview = false, electron = true } =
   let timerId = 0;
   const I = {
     _sortKeySeq: 0,
-    state: { messages: [], _galgameRequestSeq: 0 },
+    state: { messages: [], _galgameRequestSeq: 0, viewProps: {} },
     renderWindow() {},
+    getCurrentChatSurfaceMode() { return 'compact'; },
+    getCurrentCompactChatState() { return 'default'; },
     isCatLocalChatActive() { return false; },
   };
   const window = {
-    __appReactChatWindowParts: I,
     appState: { lanlan_name: 'Neko' },
     addEventListener(type, listener) {
       if (!listeners.has(type)) listeners.set(type, []);
@@ -42,7 +44,7 @@ function fixture({ withAdapter = false, withPreview = false, electron = true } =
     nekoLocalMutationSecurity: { async getMutationHeaders() { return { 'X-CSRF-Token': 'test-csrf' }; } },
   };
   const ctx = vm.createContext({
-    window, console, Date, AbortController,
+    window, console: logger, Date, AbortController,
     Node: TestNode,
     document: { addEventListener() {}, documentElement: { dataset: {} } },
     CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
@@ -54,7 +56,9 @@ function fixture({ withAdapter = false, withPreview = false, electron = true } =
       });
     },
   });
-  for (const source of sources) vm.runInContext(source, ctx);
+  chatHostContext(ctx, I);
+  runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', ctx).initGeometryAndMessages();
+  runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
   I.renderWindow = () => {};
   I.invalidatePendingGalgameRequest = () => false;
   if (withAdapter) {
@@ -90,22 +94,87 @@ function fixture({ withAdapter = false, withPreview = false, electron = true } =
       let open = false;
       const view = {
         opens: 0,
-        frame: { dataset: {}, style: {}, offsetWidth: 100, offsetHeight: 50, setAttribute() {}, contains: () => false },
+        frame: { dataset: {}, style: { setProperty() {} }, offsetWidth: 100, offsetHeight: 50, setAttribute() {}, contains: () => false },
         isOpen: () => open,
         setOpen(next) { if (next && !open) view.opens += 1; open = next; return Promise.resolve(true); },
         update() {},
         observeLayout() {},
         preferredHeight: () => 50,
         setPlacement() {},
+        fitWidth() {},
+        syncCopyOverflow() {},
         escape() { if (open) onGesture('dismiss'); },
       };
       window.previewView = view;
       return view;
     };
-    vm.runInContext(fs.readFileSync(path.join(base, 'minimized-message-preview.js'), 'utf8'), ctx);
+    runMigratedPartInContext('static/app/app-react-chat-window/minimized-message-preview.js', ctx).initMinimizedMessagePreview();
   }
   return { I, window, calls, events, header, node: () => new TestNode(), expire() { for (const fn of [...timers.values()]) fn(); } };
 }
+
+test('host reports an empty completed message and keeps an empty streaming placeholder', () => {
+  const warnings = [];
+  const { I } = fixture({ logger: { ...console, warn: (...args) => warnings.push(args) } });
+
+  assert.equal(I.appendMessage({ id: 'empty', role: 'assistant' }), null);
+  assert.equal(I.state.messages.length, 0);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1].id, 'empty');
+
+  const pending = I.appendMessage(message('pending', { role: 'assistant', status: 'streaming', blocks: [] }));
+  assert.equal(pending.id, 'pending');
+  const updated = I.updateMessage('pending', { blocks: [{ type: 'text', text: 'First reply block' }] });
+  assert.equal(updated.blocks[0].text, 'First reply block');
+
+  const actionOnly = I.appendMessage(message('action', {
+    blocks: [], actions: [{ id: 'continue', action: 'continue', label: 'Continue' }],
+  }));
+  assert.equal(actionOnly.id, 'action');
+  assert.equal(warnings.length, 1);
+});
+
+test('host removes an empty placeholder that finishes without content', () => {
+  const warnings = [];
+  const { I } = fixture({ logger: { ...console, warn: (...args) => warnings.push(args) } });
+  I.appendMessage(message('pending', { role: 'assistant', status: 'streaming', blocks: [] }));
+
+  assert.equal(I.updateMessage('pending', { status: 'sent' }), null);
+  assert.equal(I.state.messages.length, 0);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1].id, 'pending');
+});
+
+test('history restore reports an empty saved message and keeps a live placeholder', () => {
+  const warnings = [];
+  const { I, window, events } = fixture({ logger: { ...console, warn: (...args) => warnings.push(args) } });
+  I.appendMessage(message('live', { role: 'assistant', turnId: 'live-turn', status: 'streaming', blocks: [] }));
+  window.currentTurnAssistantBubbles = [{ dataset: { reactChatMessageId: 'live' } }];
+
+  I.restoreChatHistory({ updatedAt: 50, messages: [
+    { id: 'legacy-empty', role: 'assistant', status: 'sent' },
+    message('saved-reply', { role: 'assistant' }),
+  ] });
+
+  assert.equal(I.state.messages.some(row => row.id === 'legacy-empty'), false);
+  assert.equal(I.state.messages.find(row => row.id === 'live').status, 'streaming');
+  assert.equal(I.state.messages.find(row => row.id === 'saved-reply').blocks.length, 1);
+  assert.equal(events.at(-1).detail.restoredReplyKeys.includes('message:legacy-empty'), false);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1].id, 'legacy-empty');
+});
+
+test('a saved message without blocks can be matched with its live reply', () => {
+  const { I, window } = fixture();
+  I.appendMessage(message('live', { role: 'assistant', turnId: 'live-turn', status: 'streaming' }));
+  window.currentTurnAssistantBubbles = [{ dataset: { reactChatMessageId: 'live' } }];
+
+  I.restoreChatHistory({ updatedAt: 50, messages: [{ id: 'live', role: 'assistant', sortKey: 1 }] });
+
+  assert.equal(I.state.messages.length, 1);
+  assert.equal(I.state.messages[0].blocks.length, 1);
+  assert.equal(I.state.messages[0].status, 'streaming');
+});
 
 test('host replacement distinguishes an empty reset from an ordinary snapshot', () => {
   const { I, events } = fixture();
@@ -328,9 +397,9 @@ test('desktop history restore keeps the destination streaming bubble and newer l
     live,
     message('new-local', { role: 'assistant', status: 'streaming', turnId: 'turn-2', createdAt: 30, sortKey: 40 }),
   ]);
-  window.currentTurnGeminiBubbles = [{ dataset: { reactChatMessageId: live.id } }];
-  window.currentGeminiMessage = window.currentTurnGeminiBubbles[0];
-  window._geminiTurnFullText = 'Partial';
+  window.currentTurnAssistantBubbles = [{ dataset: { reactChatMessageId: live.id } }];
+  window.currentAssistantMessage = window.currentTurnAssistantBubbles[0];
+  window._assistantTurnFullText = 'Partial';
 
   I.restoreChatHistory({ updatedAt: 50, handoffStartedAt: 30, messages: [
     message('saved-user', { createdAt: 10, sortKey: 10 }),
@@ -344,9 +413,9 @@ test('desktop history restore keeps the destination streaming bubble and newer l
   assert.equal(events.at(-1).detail.historyRestore, true);
   assert.equal(events.at(-1).detail.conversationReset, false);
   assert.deepEqual(Array.from(events.at(-1).detail.streamingTurnIds), ['turn-1', 'turn-2']);
-  window.appendMessage(' res', 'gemini', false);
+  window.appendMessage(' res', 'assistant', false);
   assert.equal(I.state.messages[1].blocks[0].text, 'Partial response');
-  window.appendMessage('ponse continued', 'gemini', false);
+  window.appendMessage('ponse continued', 'assistant', false);
   assert.equal(I.state.messages[1].id, live.id);
   assert.equal(I.state.messages[1].blocks[0].text, 'Partial response continued');
   assert.equal(I.updateMessage('new-local', { status: 'sent' }).status, 'sent');
@@ -354,7 +423,7 @@ test('desktop history restore keeps the destination streaming bubble and newer l
 
 test('desktop history restore keeps saved attachments and the longer local text across a live continuation', () => {
   const { I, window } = fixture({ withAdapter: true });
-  window.appendMessage('Local reply', 'gemini', true);
+  window.appendMessage('Local reply', 'assistant', true);
   const live = I.state.messages[0];
   const image = { type: 'image', url: 'https://example.test/reply.png' };
   I.restoreChatHistory({ updatedAt: Date.now(), messages: [
@@ -362,7 +431,7 @@ test('desktop history restore keeps saved attachments and the longer local text 
   ] });
   assert.equal(I.state.messages[0].blocks[0].text, 'Local reply');
   assert.equal(I.state.messages[0].blocks[1].url, image.url);
-  window.appendMessage(' continues', 'gemini', false);
+  window.appendMessage(' continues', 'assistant', false);
   assert.equal(I.state.messages[0].id, live.id);
   assert.equal(I.state.messages[0].blocks[0].text, 'Local reply continues');
   assert.equal(I.state.messages[0].blocks[1].url, image.url);
@@ -370,7 +439,7 @@ test('desktop history restore keeps saved attachments and the longer local text 
   const link = { type: 'link', label: 'Source', url: 'https://example.test/source' };
   I.updateMessage(live.id, { status: 'streaming', blocks: [I.state.messages[0].blocks[0], link] });
   assert.deepEqual(Array.from(I.state.messages[0].blocks, block => block.type), ['text', 'link']);
-  window.appendMessage(' again', 'gemini', false);
+  window.appendMessage(' again', 'assistant', false);
   assert.equal(I.state.messages[0].blocks[0].text, 'Local reply continues again');
   assert.equal(I.state.messages[0].blocks[1].url, link.url);
 
@@ -380,32 +449,32 @@ test('desktop history restore keeps saved attachments and the longer local text 
 
 test('a partial music command cannot overwrite the longer text restored during streaming', () => {
   const { I, window } = fixture({ withAdapter: true });
-  window.appendMessage('Hello', 'gemini', true);
+  window.appendMessage('Hello', 'assistant', true);
   const live = I.state.messages[0];
   I.restoreChatHistory({ updatedAt: Date.now(), messages: [
     { ...live, blocks: [{ type: 'text', text: 'Hello world' }] },
   ] });
-  window.appendMessage(' [pla', 'gemini', false);
+  window.appendMessage(' [pla', 'assistant', false);
   assert.equal(I.state.messages[0].blocks[0].text, 'Hello world');
-  window.appendMessage('y_music:Song]', 'gemini', false);
+  window.appendMessage('y_music:Song]', 'assistant', false);
   assert.equal(I.state.messages[0].blocks[0].text, 'Hello world');
-  window.appendMessage('world', 'gemini', false);
-  window.appendMessage(' [pla', 'gemini', false);
+  window.appendMessage('world', 'assistant', false);
+  window.appendMessage(' [pla', 'assistant', false);
   assert.equal(I.state.messages[0].blocks[0].text, 'Hello world [pla');
-  window.appendMessage('nt]', 'gemini', false);
+  window.appendMessage('nt]', 'assistant', false);
   assert.equal(I.state.messages[0].blocks[0].text, 'Hello world [plant]');
 });
 
 test('realistic structured streaming keeps the local text and restored attachment', () => {
   const { I, window } = fixture({ withAdapter: true });
   window.mergeMessagesEnabled = false;
-  window.appendMessage('## Local heading', 'gemini', true);
+  window.appendMessage('## Local heading', 'assistant', true);
   const live = I.state.messages[0];
   const image = { type: 'image', url: 'https://example.test/structured.png' };
   I.restoreChatHistory({ updatedAt: Date.now(), messages: [
     { ...live, blocks: [{ type: 'text', text: '## Other heading' }, image] },
   ] });
-  window.appendMessage(' continued', 'gemini', false);
+  window.appendMessage(' continued', 'assistant', false);
   assert.equal(I.state.messages[0].id, live.id);
   assert.equal(I.state.messages[0].blocks[0].text, '## Local heading continued');
   assert.equal(I.state.messages[0].blocks[1].url, image.url);
@@ -419,7 +488,7 @@ test('desktop history restore keeps distinct replies when a streaming prefix has
     blocks: [{ type: 'text', text: 'Hello again, friend' }],
   });
   I.setMessages([live]);
-  window.currentTurnGeminiBubbles = [{ dataset: { reactChatMessageId: live.id } }];
+  window.currentTurnAssistantBubbles = [{ dataset: { reactChatMessageId: live.id } }];
   I.restoreChatHistory({ updatedAt: 30, messages: [
     { ...live, id: 'first-reply', sortKey: 10, blocks: [{ type: 'text', text: 'Hello' }] },
     { ...live, id: 'second-reply', sortKey: 15, blocks: [{ type: 'text', text: 'Hello again' }] },
@@ -439,7 +508,7 @@ test('desktop history restore does not assign one saved prefix to either of two 
     blocks: [{ type: 'text', text }],
   }));
   I.setMessages(live);
-  window.currentTurnGeminiBubbles = live.map(row => ({ dataset: { reactChatMessageId: row.id } }));
+  window.currentTurnAssistantBubbles = live.map(row => ({ dataset: { reactChatMessageId: row.id } }));
   I.restoreChatHistory({ updatedAt: 30, messages: [
     { ...live[0], id: 'saved', sortKey: 10, blocks: [{ type: 'text', text: 'Hello' }] },
   ] });
@@ -450,19 +519,19 @@ test('desktop history restore does not assign one saved prefix to either of two 
 
 test('desktop history restore keeps an unmatched live reply separate from a completed reply', () => {
   const { I, window } = fixture({ withAdapter: true });
-  window.appendMessage('Hello again', 'gemini', true);
+  window.appendMessage('Hello again', 'assistant', true);
   const live = I.state.messages[0];
   I.restoreChatHistory({ updatedAt: live.createdAt + 10, messages: [
     { ...live, id: 'completed', sortKey: live.sortKey - 1, status: 'sent', blocks: [{ type: 'text', text: 'Hello' }] },
   ] });
   assert.deepEqual(Array.from(I.state.messages, row => row.id), ['completed', live.id]);
-  window.appendMessage(', friend', 'gemini', false);
+  window.appendMessage(', friend', 'assistant', false);
   assert.deepEqual(Array.from(I.state.messages, row => row.blocks[0].text), ['Hello', 'Hello again, friend']);
 });
 
 test('an empty desktop handoff keeps new local messages while an explicit reset discards older ones', () => {
   const { I, window } = fixture({ withAdapter: true });
-  window.appendMessage('Already streaming', 'gemini', true);
+  window.appendMessage('Already streaming', 'assistant', true);
   const live = I.state.messages[0];
   I.setMessages([
     { ...live, createdAt: 0, sortKey: 0 },
@@ -471,7 +540,7 @@ test('an empty desktop handoff keeps new local messages while an explicit reset 
   ]);
   I.restoreChatHistory({ updatedAt: 50, handoffStartedAt: 30, resetAt: 0, messages: [] });
   assert.deepEqual(Array.from(I.state.messages, row => row.id), [live.id, 'during-handoff', 'after-reset']);
-  window.appendMessage(' continues', 'gemini', false);
+  window.appendMessage(' continues', 'assistant', false);
   assert.equal(I.state.messages[0].blocks[0].text, 'Already streaming continues');
   I.restoreChatHistory({ updatedAt: 50, handoffStartedAt: 30, resetAt: 45, messages: [] });
   assert.deepEqual(Array.from(I.state.messages, row => row.id), ['after-reset']);
@@ -566,10 +635,19 @@ test('overlapping optimistic sends retain identity through reversed completion',
  assert.deepEqual(Array.from(f.I.state.messages,m=>m.reaction.emoji),['😊','😢']);
 });
 function finalizeFixture(analysis) {
- const websocket=fs.readFileSync(path.join(__dirname,'../../static/app/app-websocket.js'),'utf8');
+ const websocket=readWebSocketSource();
  const source=websocket.slice(websocket.indexOf('    function finalizeAssistantTurn('),websocket.indexOf('    function ensureAssistantTurnStarted('));
  const timers=[];const applied=[];const S={messageReactionTarget:{id:'original'}};
- const window={_geminiTurnFullText:'reply',analyzeEmotion:analysis,applyMessageReactionFromEmotion:(...args)=>applied.push(args),t:x=>x};
+ const window={
+  _assistantTurnFullText:'reply',
+  AssistantTurnPipeline:{
+   getSnapshot:()=>({fullText:'reply',spokenText:'',spokenSplit:false}),
+   getActiveBubble:()=>null,
+  },
+  analyzeEmotion:analysis,
+  applyMessageReactionFromEmotion:(...args)=>applied.push(args),
+  t:x=>x,
+ };
  const context=vm.createContext({window,S,console,Node:{ELEMENT_NODE:1},Promise,setTimeout(fn,delay){timers.push({fn,delay});},emitAssistantLifecycleEvent(){}});
  vm.runInContext(source+';this.finalize=finalizeAssistantTurn;',context);
  return {context,timers,applied,S,window};
@@ -581,7 +659,7 @@ test('finalization calls emotion once and carries original target through delaye
  assert.equal(calls,1);assert.equal(f.applied[0][0].id,'original');
 });
 test('agent callback still analyzes avatar emotion but cannot react to a user',async()=>{
- const f=finalizeFixture(async()=>result('😊'));f.context.finalize('agent',{enableMusic:false,enableReactions:false});
+ const f=finalizeFixture(async()=>result('😊'));f.context.finalize('agent',{enableReactions:false});
  await f.timers.find(t=>t.delay===100).fn();assert.equal(f.applied[0][0],null);
 });
 test('emotion timeout ignores late response',async()=>{
@@ -603,7 +681,7 @@ test('a pending reaction is collected after the avatar emotion and attached to t
 test('a pending reaction is not collected without a reaction target',async()=>{
  const fetched=[];const f=finalizeFixture(async()=>({emotion:'happy',confidence:0.9,reaction:null,reaction_pending:'tok-2'}));
  f.window.fetchEmotionReaction=async token=>{fetched.push(token);return null;};
- f.context.finalize('agent',{enableMusic:false,enableReactions:false});await f.timers.find(t=>t.delay===100).fn();await flush();
+ f.context.finalize('agent',{enableReactions:false});await f.timers.find(t=>t.delay===100).fn();await flush();
  assert.deepEqual(fetched,[]);
 });
 test('emotion failure never creates a reaction',async()=>{
@@ -611,7 +689,7 @@ test('emotion failure never creates a reaction',async()=>{
 });
 
 for(const source of ['chat','voice','proactive','game_route']) test('turn-start associates user target only for chat/voice: '+source,()=>{
- const websocket=fs.readFileSync(path.join(__dirname,'../../static/app/app-websocket.js'),'utf8');
+ const websocket=readWebSocketSource();
  const block=websocket.slice(websocket.indexOf('    function ensureAssistantTurnStarted('),websocket.indexOf('    function emitAssistantSpeechCancel('));
  let captured=null;const S={assistantTurnAwaitingBubble:true};const window={captureMessageReactionTarget(id){captured=id;return {id};}};
  const context=vm.createContext({S,window,Date,allocateAssistantTurnId:()=> 'turn',clearPendingAssistantTurnStart(){},logAssistantLifecycle(){},emitAssistantLifecycleEvent(){},normalizeAssistantTurnId:x=>x,resolveAssistantRequestId:x=>x});

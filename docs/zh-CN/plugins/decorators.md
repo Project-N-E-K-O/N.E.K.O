@@ -1,289 +1,203 @@
 # 装饰器
 
-所有装饰器均从 `plugin.sdk.plugin` 导入。
+装饰器告诉 N.E.K.O，什么时候运行你插件里的某个方法。这一页讲启动时、停止时、设置变化时运行的代码，还有定时运行的代码。所有装饰器都来自 `plugin.sdk.plugin`。下面的例子从 `config.example.toml` 的 `[tea]` 表里读取 `brew_minutes` 这项[设置](./storage#settings)。
 
 ```python
-from plugin.sdk.plugin import (
-    neko_plugin, plugin_entry, lifecycle, timer_interval, message,
-    on_event, custom_event,
-    hook, before_entry, after_entry, around_entry, replace_entry,
-    plugin, quick_action,  # 命名空间风格和命令面板提示
-)
-```
+from plugin.sdk.plugin import NekoPluginBase, lifecycle, neko_plugin, timer_interval
 
-## @neko_plugin
 
-将类标记为 N.E.K.O. 插件。所有插件类都**必须**使用此装饰器。
-
-```python
 @neko_plugin
-class MyPlugin(NekoPluginBase):
-    pass
+class TeaPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.brew_minutes = 3
+        self.cups = 0
+
+    @lifecycle(id="startup")
+    async def on_startup(self, **_):
+        self.brew_minutes = await self.config.get_int("tea.brew_minutes", 3)
+
+    @lifecycle(id="config_change")
+    async def on_config_change(self, old_config, new_config, mode, **_):
+        self.brew_minutes = new_config.get("tea", {}).get("brew_minutes", 3)
+
+    @lifecycle(id="shutdown")
+    async def on_shutdown(self, **_):
+        self.logger.info("停止了，一共泡了 %d 杯", self.cups)
+
+    @timer_interval(id="report", seconds=300)
+    async def report(self, **_):
+        self.report_status({"status": "ready", "cups": self.cups})
 ```
 
-## @plugin_entry
+| 装饰器 | 用来做什么 | 详见 |
+|---|---|---|
+| `@neko_plugin` | 标记插件类。必须有，写法见上 | 本页 |
+| `@plugin_entry` | 用户、Agent 或其他插件可以调用的功能 | [入口](./entries) |
+| `@llm_tool` | 角色聊天时调用的工具 | [角色能调用的工具](./tool-calling) |
+| `@ui.context`、`@ui.action` | 面板的数据和按钮 | [Hosted UI](./hosted-ui) |
+| `@lifecycle` | 启动、停止、设置变化、冻结 | [下文](#lifecycle) |
+| `@timer_interval` | 每隔几秒或几分钟做一件事 | [下文](#timer-interval) |
+| `@custom_event` | 只有其他插件能发起的调用 | [下文](#custom-event) |
+| `@quick_action` | 聊天工具栏里的按钮 | [下文](#quick-action) |
 
-定义一个可外部调用的入口点。它和 `@llm_tool` 的区别见[选择 `@plugin_entry` 还是 `@llm_tool`](/zh-CN/plugins/tool-calling#choosing-an-entry-type)。
+`@plugin_entry`、`@lifecycle`、`@timer_interval` 和 `@custom_event` 都要遵守两条规则：
+
+- 方法名不能以 `_` 开头。这样的方法会被忽略，而且没有任何提示。
+- 同一种装饰器里，每个 `id` 只能用一次。两个方法用了同一个 `id`，就只有一个会运行，同样没有提示。
+
+有些装饰器写了不报错，却什么都不做。见[写了也不会运行的](#accepted-but-never-run)。
+
+## @lifecycle {#lifecycle}
+
+| `id` | 什么时候运行 | 必须写成 | 抛出异常时 |
+|---|---|---|---|
+| `startup` | 每次启动时，在 `__init__` 之后，在所有入口和定时器之前 | `async def` | 插件照样运行，但会标成启动异常；也可以[改成别的处理方式](./runtime-model#start) |
+| `shutdown` | 每次停止时：停止、重载、冻结、N.E.K.O 关闭。崩溃之后别指望它会运行 | `async def` 或 `def` | 写进日志 |
+| `config_change` | 新设置发给正在运行的插件时 | `async def` 或 `def` | 用户会看到错误 |
+| `can_freeze` | 冻结插件之前 | `async def` 或 `def`。普通的 `def` 在线程里运行 | 插件不会冻结 |
+| `freeze` | 马上要冻结时 | `async def` | 插件不会冻结 |
+| `unfreeze` | 在 `startup` 之后，前提是恢复了保存的状态 | `async def` | 写进日志 |
+
+- 该写 `async def` 的地方写成普通的 `def`，就根本不会运行。日志里会写 `Lifecycle handler 'startup' must be 'async def'`。
+- 只有 `can_freeze` 的返回值有用。在 `startup` 里返回 `Err(...)` 不算报告失败，要抛出异常才行。
+- `startup` 约有 10 秒，`shutdown` 约有 1.5 秒。见[超时](./runtime-model#timeouts)。
+- `startup`、你的入口和 `shutdown` 可能运行在不同的事件循环上。不要在一处打开 HTTP 会话，又拿到另一处去用。见[事件循环](./runtime-model#event-loops-and-blocking-calls)。
+
+### 设置变化时 {#when-settings-change}
+
+用户保存了某个正在运行的插件的设置，再点**热更新**，就会运行 `config_change`。只保存不会触发它。没有这个钩子，`self.config` 也能拿到新值，但用户还是会被要求重载插件。
+
+| 参数 | 值 |
+|---|---|
+| `old_config`、`new_config` | 变化之前和之后的全部设置，都是 dict |
+| `mode` | 点了**热更新**之后是 `"sync"`。调用 HTTP API 的程序还可以发 `"temporary"`（只管到插件停止）或 `"permanent"`（同时保存） |
+
+- 这时 `self.config` 返回的已经是新值。
+- 在 `"temporary"` 模式下，如果钩子抛出异常，会恢复成旧值。
+- 它没运行完，新的调用就得等着，所以别让它跑太久。
+- 插件自己改[设置](./storage#settings)时不会触发它。`self.config.update(...)` 之后，要自己更新属性。
+
+### 冻结和唤醒 {#sleep-and-wake-up}
+
+只有插件设成了[按需启动](./runtime-model#start-on-demand)，并且设了 `idle_freeze_seconds`，才会调用 `can_freeze` 和 `freeze`。`unfreeze` 不一样：任何一次启动，只要恢复了保存的状态，就会运行它。
+
+没有 `can_freeze`，插件随时都可能被冻结。如果你的插件在两次调用之间也有事要做，就加上它：
 
 ```python
-@plugin_entry(
-    id="process",                # 入口点 ID（如果省略则从方法名自动生成）
-    name="Process Data",         # 显示名称
-    description="Process data",  # 描述
-    params=MyParamsModel,        # Pydantic 模型：调用时校验输入（自动生成 schema）
-    # input_schema={...},        # 替代方式：JSON Schema，只发布、不校验；不能与 params 同时使用
-    kind="action",               # "action" | "service" | "hook" | "custom"
-    auto_start=False,            # 元数据标志；普通入口不会在加载时自动执行
-    persist=False,               # 覆盖调用后的状态快照策略
-    model_validate=True,         # 用 params 模型校验输入（False 时传原始参数）
-    timeout=30.0,                # 执行超时时间（秒）
-    llm_result_fields=["text"],  # 为 LLM 消费提取的字段
-    # llm_result_model=MyResult, # 替代方式：用于结果 schema 的 Pydantic 模型（与 llm_result_fields 互斥）
-    output_schema={...},         # 返回值的 JSON Schema（输出契约）
-    strict_output=False,         # True：返回值不符合契约时本次调用失败
-    metadata={"category": "data"}  # 附加元数据
-)
-async def process(self, data: str, **_):
-    return Ok({"result": data})
+@lifecycle(id="can_freeze")
+async def can_freeze(self, **_):
+    if self._jobs:
+        return {"allow": False, "reason": "正在生成报告"}
+    if self._next_reminder is not None:
+        return {"allow": True, "wake_at": self._next_reminder.isoformat()}
+    return True
 ```
 
-### 参数
+| 返回 | 含义 |
+|---|---|
+| `True`，或者什么都不返回 | 可以冻结 |
+| `False` | 现在不行 |
+| `{"allow": True or False, "reason": "...", "wake_at": "..."}` | 同上，还能附上原因（最多 240 个字符）。`allow: True` 时，`wake_at` 会让插件到那个时间重新启动，最多晚 10 秒左右 |
+| 其他任何值、抛出异常，或者 5 秒内没有回答 | 现在不行 |
 
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `id` | `str` | 方法名 | 唯一入口点标识符 |
-| `name` | `str` | `None` | 显示名称 |
-| `description` | `str` | `""` | 描述 |
-| `input_schema` | `dict` | `None` | 发布给调用方的 JSON Schema。**运行时不校验**；与 `params` 互斥 |
-| `params` | `type` | `None` | Pydantic 模型。处理器运行前用它校验输入，其 schema 作为 `input_schema` 发布 |
-| `kind` | `str` | `"action"` | 入口类型 |
-| `auto_start` | `bool` | `False` | 元数据标志；普通 `plugin_entry` 不会在加载时自动执行 |
-| `persist` | `bool` | `None` | 覆盖该入口执行后是否保存已配置的可冻结状态 |
-| `model_validate` | `bool` | `True` | 用 `params` 模型校验输入；`False` 时传原始参数 |
-| `timeout` | `float` | `None` | 执行超时时间（秒） |
-| `llm_result_fields` | `list[str]` | `None` | 用于 LLM 结果提取的字段 |
-| `llm_result_model` | `type` | `None` | 用于结果 schema 的 Pydantic 模型 |
-| `fields` | `type` | `None` | `llm_result_model` 的别名 |
-| `metadata` | `dict` | `None` | 附加元数据 |
-| `output_schema` | `dict` | `None` | 返回值的 JSON Schema。不写时，返回注解是 Pydantic 模型就自动推导。见[入口与参数](./entries)的「输出契约」一节 |
-| `strict_output` | `bool` | `False` | 返回值不符合输出契约时，除了记告警日志，还让本次调用失败（`PLUGIN_OUTPUT_SCHEMA_VIOLATION`）。默认只记告警。只有从 Pydantic 返回注解推导的契约会被检查，所以对显式的 `output_schema` 不起作用 |
+- 每次冻结之前会问它两遍。回答「现在不行」之后，大约每 10 秒会再问一次。回答要快，也不要顺手改动什么。
+- `wake_at` 是 ISO 8601 格式的时间。不带时区就当作 UTC，所以要用带时区的 `datetime`。读不懂的值会被忽略。
+- N.E.K.O 一关闭，`wake_at` 就作废了。如果插件是用户停掉的，它也不起作用。
 
-`output_schema` 和 `llm_result_fields` / `llm_result_model` 互不影响：后两者决定模型读哪些字段，`output_schema` 描述整个返回值。两者可以同时用。
+要更新 [`__freezable__`](./storage#state-kept-across-a-freeze) 里列出的属性，`freeze` 是最后的机会。连保存在内，一共约有 1.5 秒。`shutdown` 在它之后运行，在那里做的改动不会保存。
 
-从 Pydantic 返回注解推导的契约，运行时由 model 校验（和 `params` 一样）；显式写的 `output_schema` 只发布（和 `input_schema` 一样）。见[入口与参数](./entries)的「输出契约」一节。
+下次启动时，这些属性在 `startup` 运行之前就已经恢复好了。不要在 `startup` 里重置它们。
 
-::: tip
-只有在处理器有意接受宿主额外字段时才使用 `**_`。显式签名的处理器会由运行时过滤不支持的关键字参数，因此它不是硬性要求。
-:::
+## @timer_interval {#timer-interval}
 
-运行时入口必须使用 `async def`；宿主会拒绝同步入口处理器。
-
-## @lifecycle
-
-定义可选的启动、关闭、外部配置变更和进程挂起处理器。初始化应使用
-`startup`；普通的 `@plugin_entry(auto_start=True)` 不会在插件进程启动时执行。
+插件运行期间，每隔一段时间就运行一次这个方法。
 
 ```python
-@lifecycle(id="startup")
-async def on_startup(self, **_):
-    cfg = await self.config.dump()
-    self.timeout = cfg.get("my_settings", {}).get("timeout", 30)
-    return Ok({"status": "ready"})
-
-@lifecycle(id="shutdown")
-async def on_shutdown(self, **_):
-    stop = getattr(self, "_worker_stop", None)  # 你自己启动的工作线程的 threading.Event
-    if stop:
-        stop.set()
-    return Ok({"status": "stopped"})
-
-@lifecycle(id="config_change")
-async def on_config_change(self, old_config, new_config, mode):
-    self.timeout = new_config.get("my_settings", {}).get("timeout", 30)
-    return Ok({"status": "config_updated"})
+@timer_interval(id="check_news", seconds=900)
+async def check_news(self, **_):
+    if not self._started:
+        self._started = True  # 跳过刚启动时的那一次
+        return
+    await self._fetch_news()
 ```
 
-| 生命周期 ID 或操作 | 发生时机 | 常见用途 |
-| --- | --- | --- |
-| `startup` | 插件进程启动 | 读取并校验配置、准备普通资源 |
-| `shutdown` | 插件进程停止 | 停止自己启动的线程、保存状态、释放普通资源 |
-| 插件管理器“重载” | 用户点击重载 | 先执行 `shutdown`，再启动进程并执行 `startup` |
-| `config_change` | 配置由外部修改 | 不重启地应用新设置 |
-| `freeze` / `unfreeze` | 插件被挂起或恢复 | 暂停或恢复工作 |
+`self._started` 在 `__init__` 里设为 `False`。
 
-SDK 仍兼容 `reload` 生命周期 ID，但插件管理器的重载按钮会重启进程，不会分派该事件。通过 `await self.ctx.update_own_config(...)` 或 `await self.config.update(...)` 更新配置时，也不会向同一进程回派 `config_change`；调用后应主动刷新派生状态。
+| 参数 | 默认值 | 含义 |
+|---|---|---|
+| `id` | 必填 | 日志里显示的名字 |
+| `seconds` | 必填 | 两次运行之间的间隔，是大于 0 的整数。直接写数字：`neko-plugin check` 不接受变量 |
+| `auto_start` | `True` | 设成 `False` 就永远不会运行，之后也没有办法启动它 |
+| `permissions` | `None` | 见[收窄某个入口或工具](./permissions#narrow-one-entry-or-tool) |
+| `name`、`description`、`metadata` | | 只是存下来，没有别的作用 |
 
-`startup`、`shutdown` 和每次定时器触发各自运行在独立的事件循环里（`asyncio.run`）；所有入口调用共用另一个长期运行的命令循环。在 `startup` 里用 `asyncio.create_task` 创建的任务会在 `startup` 返回时被取消；在一个阶段创建的异步 client 或 session 不能在另一个阶段使用或关闭。异步 client 应在使用它的那次调用里创建（`async with ...`）。
+- 方法必须是 `async def`。它不会收到参数，返回值也会被忽略。
+- `startup` 一结束，就运行第一次。
+- 间隔从一次运行结束时算起。同一个定时器的两次运行绝不会重叠。
+- 某次运行抛出异常，错误会写进日志，下一次照常运行。
+- 运行没有时限。给你的网络调用设一个。
+- 定时器可能和入口同时运行，记得[保护共用的数据](./runtime-model#protect-data-you-share)。
+- 插件冻结时，定时器不运行。
 
-## @timer_interval
+## @custom_event {#custom-event}
 
-定义按固定间隔执行的定时任务。
-
-```python
-@timer_interval(
-    id="cleanup",
-    seconds=3600,           # 每小时执行一次
-    name="Cleanup Task",
-    auto_start=True          # 自动启动（默认值：True）
-)
-async def cleanup(self, **_):
-    # 在专用定时器线程中运行；每次触发都用新的事件循环
-    return Ok({"cleaned": True})
-```
-
-::: info
-定时任务必须使用 `async def`。每个任务在独立的定时器线程中运行，每次触发都在新的事件循环里执行（`asyncio.run`），所以不要把异步 client 存在 `self` 上跨次复用；异常会被记录，但不会停止计时器。
-:::
-
-## @message
-
-注册一个消息处理器。
-
-::: warning 宿主不会分发
-宿主目前不会把宿主消息或聊天消息投递给 `@message` 处理器。只有其他插件用 `self.plugins.call_event("<plugin_id>:message:<id>", ...)` 显式调用时，它才会运行。不要基于它构建功能。
-:::
+这样的方法可以由其他插件调用，但不会列在插件管理器里，也不会提供给 Agent。如果你不需要这一点，就用 [`@plugin_entry`](./entries)，它更容易测试。
 
 ```python
-@message(
-    id="handle_chat",
-    source="chat",           # 按消息来源过滤
-)
-async def handle_chat(self, text: str, sender: str, **_):
-    return Ok({"handled": True})
-```
-
-## @on_event
-
-通用事件处理器，用于自定义事件类型。
-
-```python
-@on_event(
-    event_type="custom_event",
-    id="my_handler",
-    kind="hook"
-)
-async def custom_handler(self, event_data: str, **_):
-    return Ok({"processed": True})
-```
-
-## @custom_event
-
-带触发方法控制的专用事件处理器。
-
-```python
-@custom_event(
-    event_type="data_refresh",
-    id="refresh_handler",
-    trigger_method="message",  # 此事件的触发方式
-    auto_start=False
-)
-async def on_refresh(self, source: str, **_):
+@custom_event(event_type="sync", id="refresh")
+async def refresh(self, source: str = "", **_):
     return Ok({"refreshed": True})
 ```
 
-## @quick_action
-
-把插件入口标记为命令面板中的优先快捷操作。它必须写在 `@plugin_entry` 下方，让 Python 先应用它：
+其他插件这样调用它：
 
 ```python
-@plugin_entry(id="get_weather", name="获取天气")
-@quick_action(icon="🌤️", priority=10)
-async def get_weather(self, city: str = ""):
-    return Ok({"city": city})
+result = await self.plugins.call_event("my_plugin:sync:refresh", {"source": "diary"})
 ```
 
-`priority` 越大，展示越靠前。这个装饰器只修改展示元数据，不会改变 Agent 路由，也不会自动执行入口。
+- 方法必须是 `async def`。参数按名字传入，不做检查。遇到不认识的参数会抛出 `TypeError`，所以要留着 `**_`。
+- 调用方会得到 `Ok` 或 `Err`，和 [`call_entry`](./sdk-reference#call-another-plugin) 一样。不传 `timeout=` 的话，它等 10 秒。
+- `event_type` 可以随便起，但不能用 `plugin_entry`、`lifecycle`、`message` 和 `timer`。
+- 同时写上 `auto_start=True` 和 `trigger_method="auto"`，这个方法会在 `startup` 之后运行一次，不带参数。`trigger_method` 没有别的作用。
+- `@on_event(event_type=..., id=...)` 是这个装饰器的通用写法。用它时，只写 `auto_start=True` 就够了，同样会运行那一次。
+- 有自定义事件的插件不能[按需启动](./runtime-model#start-on-demand)。
 
----
+## @quick_action {#quick-action}
 
-## 钩子装饰器（AOP）
-
-::: warning 目前只登记元数据、不会执行
-这些装饰器只在方法上记录钩子元数据。当前的宿主和 SDK 都不会执行它们（`HookExecutorMixin` 只是一个会抛出 `NotImplementedError` 的契约占位），所以它们**不会**拦截、修改、中止或替换任何入口调用。这类逻辑请写在入口本身或它调用的辅助函数里。下文描述的是设计中的语义。
-:::
-
-### @before_entry
-
-设计上在目标入口点之前运行，可以修改参数或中止执行（目前不会执行）。
+把入口变成聊天工具栏里的一个按钮。用户把插件放到工具栏上，点一下，就能看到它的快捷动作。
 
 ```python
-@before_entry(target="process", priority=0)
-def validate_input(self, *, args, entry_id, **_):
-    if not args.get("data"):
-        return Err(SdkError("data is required"))
-    # 返回 None 继续执行，或返回 Err 中止执行
+@plugin_entry(id="roll", name="掷骰子", description="掷一个骰子。", llm_result_fields=["summary"])
+@quick_action(icon="play", priority=10)
+async def roll(self, **_):
+    return Ok({"summary": f"你掷出了 {random.randint(1, 6)} 点。"})
 ```
 
-### @after_entry
+- 写在 `@plugin_entry` 下面。
+- 只显示没有必填参数的入口。
+- 按钮上的文字是入口的 `name`。`priority` 越大，排得越靠前。
+- `icon` 可以是 `bolt`、`star`、`puzzle`、`sliders`、`gear`、`search`、`external`、`link`、`music`、`palette`、`play`、`watch`、`export`、`translate`、`choices`、`screenshot`、`image-add`、`props`。写成别的，包括 emoji，都显示 `bolt`。
+- 点击之后，用户会看到结果里 `summary`、`message`、`text`、`title` 或 `result` 的文字，最多 400 个字符。过了 20 秒还没有结果，就显示「已在后台执行」，之后的结果不会再显示在那里。
+- `@plugin_entry(quick_action=True)` 效果一样，只是不能设图标和优先级。
+- 它不影响 Agent 什么时候使用这个入口。
 
-设计上在目标入口点之后运行，可以修改或替换结果（目前不会执行）。
+想决定点击工具栏上的插件时发生什么，见 [`[plugin.toolbar]`](./plugin-toml#plugin-toolbar)。
 
-```python
-@after_entry(target="process", priority=0)
-def log_result(self, *, result, entry_id, **_):
-    self.logger.info(f"Entry {entry_id} returned: {result}")
-    # 返回 None 保留原始结果，或返回新值替换结果
-```
+## 写了也不会运行的 {#accepted-but-never-run}
 
-### @around_entry
+下面这些写法，N.E.K.O 不会报错，但它们什么都不做。不要用。
 
-设计上包装目标入口点，完全控制执行流程（目前不会执行）。
+| 代码 | 改用 |
+|---|---|
+| `@message(...)` | 监听[对话](./sdk-reference#conversations)。其他插件也没法调用这个方法 |
+| `@before_entry`、`@after_entry`、`@around_entry`、`@replace_entry`、`@hook` | 把代码写进入口，或者写进入口调用的方法 |
+| `@lifecycle(id="reload")` | `shutdown` 和 `startup`。重载时这两个都会运行 |
+| `@plugin_entry` 里的 `auto_start=True` | `@lifecycle(id="startup")`。入口本身能用，但绝不会自己运行 |
+| `@timer_interval(auto_start=False)` | 去掉 `auto_start` |
 
-```python
-@around_entry(target="process", priority=0)
-async def timing_wrapper(self, *, proceed, args, **_):
-    import time
-    start = time.time()
-    result = await proceed(**args)
-    elapsed = time.time() - start
-    self.logger.info(f"Took {elapsed:.2f}s")
-    return result
-```
+旧的入口钩子要删掉。它们从不运行，但[收窄权限](./permissions#narrow-one-entry-or-tool)时仍然会算上它们。
 
-### @replace_entry
+## 简写：`plugin.*` {#short-form-plugin}
 
-设计上完全替换目标入口点（目前不会执行）。
-
-```python
-@replace_entry(target="old_entry", priority=0)
-async def new_implementation(self, **kwargs):
-    return Ok({"replaced": True})
-```
-
-### 钩子参数
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `target` | `str` | `"*"` | 要钩住的入口 ID（`"*"` = 所有入口） |
-| `priority` | `int` | `0` | 执行顺序（值越小越先执行） |
-| `condition` | `str` | `None` | 可选的条件表达式 |
-
----
-
-## 命名空间风格替代方式：`plugin.*`
-
-为了更简洁的语法，可以使用 `plugin` 命名空间对象：
-
-```python
-from plugin.sdk.plugin import plugin
-
-@plugin.entry(id="greet", description="Say hello")
-async def greet(self, name: str = "World", **_):
-    return Ok({"message": f"Hello, {name}!"})
-
-@plugin.lifecycle(id="startup")
-async def on_startup(self, **_):
-    return Ok({"status": "ready"})
-
-@plugin.hook(target="greet", timing="before")  # 只登记元数据，目前不会执行
-def validate(self, *, args, **_):
-    pass
-
-@plugin.timer(id="heartbeat", seconds=60)
-async def heartbeat(self, **_):
-    return Ok({"alive": True})
-
-@plugin.message(id="on_chat", source="chat")  # 宿主不会分发，见 @message
-async def on_chat(self, text: str, **_):
-    return Ok({"handled": True})
-```
+`from plugin.sdk.plugin import plugin` 提供同样的装饰器，只是名字更短：`@plugin.entry`、`@plugin.lifecycle`、`@plugin.timer`、`@plugin.custom_event` 和 `@plugin.event`。参数都一样。

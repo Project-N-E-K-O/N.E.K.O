@@ -148,11 +148,19 @@ def test_provider_compatibility():
     print("测试: 提供商兼容性检查")
     print("="*70)
 
-    from config.providers import get_cache_kwargs
+    from config.providers import DIALECT_CACHE_PROVIDER, DIALECTS_WITHOUT_BODY_CACHE, get_cache_kwargs
 
+    # Requests reach a row by their dialect (the chosen provider or protocol);
+    # rows no dialect maps to are read only by the config migration.
+    dialect_of = {
+        row: dialect for dialect, row in DIALECT_CACHE_PROVIDER.items()
+        if dialect not in DIALECTS_WITHOUT_BODY_CACHE
+    }
     for provider_id, config in PROVIDER_CACHE_CONFIG.items():
+        if provider_id not in dialect_of:
+            continue
         cache_config = get_cache_kwargs(
-            config["base_url"],
+            dialect_of[provider_id],
             model="qwen3.8-flash" if config.get("body_flag_model_prefixes") else None,
         )
 
@@ -167,13 +175,13 @@ def test_provider_compatibility():
     # Only providers with requires_body_flag=True (Anthropic and DashScope) should enable body-level cache_control.
     body_flag_providers = [
         name for name, c in PROVIDER_CACHE_CONFIG.items()
-        if get_cache_kwargs(
-            c["base_url"],
+        if name in dialect_of and get_cache_kwargs(
+            dialect_of[name],
             model="qwen3.8-flash" if c.get("body_flag_model_prefixes") else None,
         )["enable_cache_control"]
     ]
     expected_body_flag = [
-        name for name, c in PROVIDER_CACHE_CONFIG.items() if c["requires_body_flag"]
+        name for name, c in PROVIDER_CACHE_CONFIG.items() if name in dialect_of and c["requires_body_flag"]
     ]
     assert body_flag_providers == expected_body_flag, (
         f"enable_cache_control 应仅对 requires_body_flag=True 的 provider 开启: "
@@ -188,7 +196,8 @@ def test_provider_compatibility():
         "qwen_token_plan",
         "qwen_token_plan_intl",
     }
-    assert set(body_flag_providers) == expected_body_flag_set, (
+    assert {name for name, c in PROVIDER_CACHE_CONFIG.items() if c["requires_body_flag"]} == expected_body_flag_set
+    assert set(body_flag_providers) == expected_body_flag_set & set(dialect_of), (
         f"unexpected body-flag providers: {body_flag_providers}"
     )
 
@@ -217,9 +226,8 @@ def test_session_cache_header():
 
     from config.providers import get_cache_kwargs
 
-    dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    qwen_config = get_cache_kwargs(dashscope_url, model="qwen3.8-flash")
-    omitted_model_config = get_cache_kwargs(dashscope_url)
+    qwen_config = get_cache_kwargs("qwen", model="qwen3.8-flash")
+    omitted_model_config = get_cache_kwargs("qwen")
 
     print("\n  qwen (DashScope):")
     print(f"    enable_cache_control (qwen3.8-flash): {qwen_config['enable_cache_control']}")
@@ -248,7 +256,7 @@ def test_body_flag_drives_enable_cache_control():
     print("测试: requires_body_flag 驱动 enable_cache_control")
     print("="*70)
 
-    from config.providers import CACHE_PROVIDERS, CacheProviderConfig, get_cache_kwargs
+    from config.providers import CACHE_PROVIDERS, DIALECT_CACHE_PROVIDER, CacheProviderConfig, get_cache_kwargs
 
     fake = CacheProviderConfig(
         provider_id="anthropic_test",
@@ -262,14 +270,16 @@ def test_body_flag_drives_enable_cache_control():
         header_value="on",
     )
     CACHE_PROVIDERS["anthropic_test"] = fake
+    DIALECT_CACHE_PROVIDER["anthropic_test"] = "anthropic_test"
     try:
-        kw = get_cache_kwargs("https://anthropic-test.example/v1/messages")
+        kw = get_cache_kwargs("anthropic_test")
         print(f"  body-flag provider → {kw}")
         assert kw["enable_cache_control"] is True, "requires_body_flag 应驱动 enable_cache_control"
         assert kw["default_headers"] == {"x-test-cache": "on"}, "header 与 body flag 正交，应同时注入"
         print("  [PASS] requires_body_flag 正确驱动 enable_cache_control 且与 header 正交")
     finally:
         del CACHE_PROVIDERS["anthropic_test"]
+        del DIALECT_CACHE_PROVIDER["anthropic_test"]
 
 
 def test_inject_cache_control_helper():

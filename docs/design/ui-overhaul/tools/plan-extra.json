@@ -1,0 +1,8 @@
+[
+  { "name": "theme_packages", "url": "/settings/theme-packages", "wait": 4000, "steps": [ { "shot": "default" } ] },
+  { "name": "plugin_dashboard", "url": "/api/agent/user_plugin/dashboard", "wait": 7000, "steps": [ { "shot": "default" } ] },
+  { "name": "plugin_dashboard_model_api", "url": "/api/agent/user_plugin/dashboard?page=model-api", "wait": 7000, "steps": [ { "shot": "default" } ] },
+  { "name": "feedback_devices", "url": "/api/proactive/feedback/devices", "wait": 3000, "themes": ["light"], "steps": [ { "shot": "default" } ] },
+  { "name": "cookies_guide", "url": "/api/auth/guide", "wait": 3000, "themes": ["light"], "steps": [ { "shot": "default" } ] },
+  { "name": "auth_page", "url": "/api/auth/page", "wait": 3000, "themes": ["light"], "steps": [ { "shot": "default" } ] }
+]

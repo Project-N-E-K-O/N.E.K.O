@@ -120,8 +120,6 @@
               v-else-if="!isProtectedKey(k) && isOverriddenKey(k)"
               :disabled="fieldReadOnly(k)"
               size="small"
-              type="primary"
-              text
               @click="resetObjectKey(k)"
             >
               {{ t('common.reset') }}
@@ -131,7 +129,6 @@
               :disabled="fieldReadOnly(k)"
               size="small"
               type="danger"
-              text
               @click="removeObjectKey(k)"
             >
               {{ t('common.delete') }}
@@ -141,7 +138,7 @@
 
         <div class="add">
           <el-button size="small" :text="compact" :disabled="isReadOnly" @click="openAddKey">
-            {{ t('plugins.addField') }}
+            {{ t(compact && !path ? 'plugins.configUi.addRootField' : 'plugins.addField') }}
           </el-button>
         </div>
       </div>
@@ -167,7 +164,7 @@
           </el-form-item>
         </el-form>
         <template #footer>
-          <el-button @click="addKeyDialog = false">{{ t('common.cancel') }}</el-button>
+          <el-button text @click="addKeyDialog = false">{{ t('common.cancel') }}</el-button>
           <el-button type="primary" @click="confirmAddKey">{{ t('common.confirm') }}</el-button>
         </template>
       </el-dialog>
@@ -206,7 +203,6 @@
             <el-button
               size="small"
               type="danger"
-              text
               :disabled="isReadOnly"
               @click="removeArrayIndex(idx)"
             >
@@ -921,9 +917,9 @@ function confirmAddKey() {
 
 .obj,
 .arr {
-  border-left: 2px solid var(--el-border-color-lighter);
+  border-left: 2px solid var(--nk-line);
   padding-left: 14px;
-  margin: 6px 0 12px;
+  margin: 6px 0 var(--nk-s-3);
 }
 
 .row {
@@ -935,7 +931,7 @@ function confirmAddKey() {
 }
 
 .row + .row {
-  border-top: 1px dashed var(--el-border-color-lighter);
+  border-top: 1px dashed var(--nk-line);
 }
 
 .k {
@@ -956,11 +952,12 @@ function confirmAddKey() {
   overflow-wrap: anywhere;
 }
 .field-title {
-  font-weight: 600;
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 .field-description {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   font-weight: 400;
   white-space: pre-wrap;
 }
@@ -972,8 +969,10 @@ function confirmAddKey() {
   min-width: 0;
 }
 .field-key {
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
 }
 
 .v {
@@ -990,19 +989,19 @@ function confirmAddKey() {
 }
 
 .add {
-  margin-top: 12px;
+  margin-top: var(--nk-s-3);
 }
 
 .diff-added {
-  background: color-mix(in srgb, var(--el-color-success) 12%, transparent);
+  background: var(--nk-ok-soft);
 }
 
 .diff-modified {
-  background: color-mix(in srgb, var(--el-color-warning) 14%, transparent);
+  background: var(--nk-warn-soft);
 }
 
 .diff-deleted {
-  background: color-mix(in srgb, var(--el-color-danger) 10%, transparent);
+  background: var(--nk-danger-soft);
 }
 
 .input-wrap {
@@ -1036,185 +1035,120 @@ function confirmAddKey() {
   }
 }
 
-/* Scalar fields use a reading-order grid; real TOML tables keep their hierarchy. */
+/* ── In a plugin's page (compact): one row per setting, its name and a line on it at the left, its
+   control at the right; rows divided by thin lines. A table at the top level is a group with a small
+   title; a table inside it is set in by a line at its left. ── */
 .cve.compact > .obj,
 .cve.compact > .arr {
   border: 0;
   margin: 0;
   padding: 0;
 }
-.cve.compact > .obj {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
-  gap: 12px 28px;
-  align-items: start;
-}
 .compact > .obj > .row {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 9px;
-  padding: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "name control" "note control";
+  gap: 4px var(--nk-s-6);
+  align-items: center;
+  padding: 16px 0;
   min-width: 0;
   border: 0;
 }
-.compact > .obj > .row > .k,
-.compact > .arr > .row > .k {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+.compact > .obj > .row:not(.section-row) + .row:not(.section-row) {
+  border-top: 1px solid var(--nk-line);
+}
+.compact > .obj > .row > .k {
+  grid-area: name;
+  display: block;
   min-width: 0;
   max-width: none;
   padding: 0;
-  font-size: 13px;
+}
+.compact > .obj > .row > .v {
+  display: contents;
+}
+.compact > .obj > .row > .v > .field-value-line {
+  grid-area: control;
+}
+.compact .field-label {
+  gap: 4px;
 }
 .compact .k label {
   overflow-wrap: anywhere;
   cursor: pointer;
-  line-height: 1.5;
-  font-weight: 500;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
 }
-.compact > .obj > .row > .v,
-.compact > .arr > .row > .v {
-  min-width: 0;
+.compact .field-description {
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
-.compact > .obj > .row > .ops,
-.compact > .arr > .row > .ops {
-  min-width: 0;
-  padding: 0;
+/* Its name in the configuration file: for whoever looks for it, so on the row pointed at. */
+.compact .field-key {
+  color: var(--nk-ink-3);
+  order: 2;
+  opacity: 0;
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
-.field-value-line {
+.compact .unsaved-dot {
+  order: 1;
+}
+.compact .row:hover > .k .field-key,
+.compact .row:focus-within > .k .field-key {
+  opacity: 1;
+}
+@media (hover: none) {
+  .compact .field-key {
+    opacity: 1;
+  }
+}
+/* The control, and under it what can be done to a setting this profile changed. */
+.compact .field-value-line {
   position: relative;
-  padding-right: 36px;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.field-input {
-  width: 100%;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
   min-width: 0;
 }
-.field-value-line > :deep(.field-actions) {
-  font-size: 12px;
+.compact .field-input {
+  width: 240px;
+  max-width: 100%;
+  min-width: 0;
 }
-.field-value-line > :deep(.field-actions:not(.has-direct-actions)) {
-  position: absolute;
-  right: 0;
-  top: 0;
+.compact .field-input.number-input {
+  width: 120px;
 }
-.field-value-line > :deep(.has-direct-actions) {
-  padding-top: 2px;
-}
-.field-value-line > :deep(.has-direct-actions .more-actions) {
-  position: absolute;
-  right: 0;
-  top: 0;
-}
-.compact .input-wrap :deep(.el-input),
-.compact .input-wrap :deep(.el-textarea),
-.compact .input-wrap :deep(.el-input-number) {
-  width: 100%;
-}
-.compact .input-wrap :deep(.el-input__wrapper) {
-  min-height: 32px;
-  border-radius: 6px;
-  background: var(--el-bg-color);
-}
-.compact .input-wrap :deep(.el-input__inner),
-.compact .input-wrap :deep(.el-textarea__inner) {
-  font-size: 14px;
-  text-align: left;
-}
-.compact .input-wrap :deep(.el-input-number__increase) {
-  border-radius: 0 7px 0 0;
-}
-.compact .input-wrap :deep(.el-input-number__decrease) {
-  border-radius: 0 0 7px 0;
-}
-.compact.is-root > .obj {
-  gap: 20px;
-}
-.compact.is-root > .obj > .section-row {
-  grid-column: 1 / -1;
-  grid-template-columns: minmax(0, 1fr) auto;
-  padding: 16px;
-  gap: 16px 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 12px;
-  background: var(--el-bg-color);
-}
-.compact.is-root > .obj > .section-row > .k {
-  font-size: 16px;
-}
-.compact.is-root > .obj > .section-row > .k label {
-  font-weight: 600;
-}
-.compact.is-root > .obj > .section-row > .ops {
-  grid-column: 2;
-  grid-row: 1;
-  align-items: center;
-}
-.compact.is-root > .obj > .section-row > .v {
-  grid-column: 1 / -1;
-  grid-row: 2;
-}
-.compact > .obj > .wide-row {
-  grid-column: 1 / -1;
-}
-.compact > .obj > .table-row {
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 16px;
-}
-.compact > .obj > .table-row > .v {
-  grid-column: 1 / -1;
-  grid-row: 2;
-  padding-left: 18px;
-  border-left: 2px solid var(--el-border-color-lighter);
-}
-.compact > .obj > .table-row > .ops {
-  grid-column: 2;
-  grid-row: 1;
-}
-.compact > .obj > .boolean-row {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 14px;
-  background: var(--el-fill-color-extra-light);
-  border-radius: 8px;
-  min-height: 56px;
-  align-self: end;
-}
-.compact > .obj > .boolean-row > .k {
-  padding-right: 0 !important;
-}
-.compact > .obj > .boolean-row > .v {
-  display: contents;
-}
-.boolean-row .field-value-line {
-  padding-right: 0;
-  justify-content: flex-end;
-}
-.boolean-row .field-input {
+.compact .field-input.boolean-input {
   width: auto;
 }
-.boolean-row .field-value-line > :deep(.field-actions) {
-  position: static;
+.compact .boolean-input .input-wrap {
+  display: flex;
+  justify-content: flex-end;
 }
-.boolean-row .field-value-line > :deep(.field-actions .more-actions) {
-  position: static;
+/* The "more" of a row waits in the sheet's own margin, so it takes no place in the row. */
+.compact .field-value-line > :deep(.field-actions .more-actions) {
+  position: absolute;
+  right: -34px;
+  top: 2px;
 }
-.boolean-row .source-note {
-  grid-column: 1 / -1;
+.compact > .obj > .wide-row:not(.section-row):not(.table-row) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "name" "note" "control";
+}
+.compact > .obj > .wide-row:not(.section-row):not(.table-row) .field-input {
+  width: 100%;
 }
 .compact .source-note {
+  grid-area: note;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 8px;
-  margin-top: 7px;
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
+  gap: 2px var(--nk-s-2);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
 }
 .compact .source-note > span + span {
   max-width: 100%;
@@ -1226,11 +1160,64 @@ function confirmAddKey() {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--el-color-primary);
+  background: var(--nk-primary);
   flex-shrink: 0;
 }
-.compact > .obj > .unsaved-row:not(.section-row):not(.table-row) > .k {
-  color: var(--el-color-primary);
+.compact .input-wrap :deep(.el-input),
+.compact .input-wrap :deep(.el-textarea),
+.compact .input-wrap :deep(.el-select),
+.compact .input-wrap :deep(.el-input-number) {
+  width: 100%;
+}
+.compact .input-wrap :deep(.el-input__wrapper) {
+  min-height: 36px;
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+}
+.compact .input-wrap :deep(.el-input__inner),
+.compact .input-wrap :deep(.el-textarea__inner) {
+  font-size: var(--nk-fs-sm);
+  text-align: left;
+}
+
+/* A group: a small title, its rows under it; groups are told apart by space alone. */
+.compact.is-root > .obj > .section-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "name ops" "rows rows";
+  gap: 0 var(--nk-s-3);
+  padding: 0;
+  scroll-margin-top: var(--nk-s-10);
+}
+.compact.is-root > .obj > .row + .section-row {
+  margin-top: var(--nk-s-6);
+}
+.compact.is-root > .obj > .section-row > .k {
+  padding-top: var(--nk-s-2);
+}
+.compact.is-root > .obj > .section-row > .k label {
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  cursor: default;
+}
+.compact > .obj > :is(.section-row, .table-row) > .v {
+  display: block;
+  grid-area: rows;
+  min-width: 0;
+}
+.compact > .obj > :is(.section-row, .table-row) > .ops {
+  grid-area: ops;
+  min-width: 0;
+  padding: 0;
+}
+.compact > .obj > .table-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "name ops" "rows rows";
+  gap: 0 var(--nk-s-3);
+}
+.compact > .obj > .table-row > .v {
+  margin-top: var(--nk-s-2);
+  padding-inline-start: var(--nk-s-5);
+  box-shadow: inset 1.5px 0 0 var(--nk-line);
 }
 .compact .diff-added,
 .compact .diff-modified,
@@ -1239,55 +1226,55 @@ function confirmAddKey() {
 }
 .compact > .obj > .add,
 .compact > .arr > .add {
-  grid-column: 1 / -1;
-  margin: -6px 0 0;
+  margin: var(--nk-s-1) 0 0 -11px;
   padding: 0;
-}
-.compact .add > .el-button {
-  color: var(--el-text-color-secondary);
-  margin-left: -10px;
 }
 .compact > .arr > .row {
   display: grid;
   grid-template-columns: 26px minmax(0, 1fr) auto;
-  gap: 12px;
+  gap: var(--nk-s-3);
   align-items: start;
   padding: 10px 0;
-  border-top: 1px solid var(--el-border-color-extra-light);
+  border: 0;
+}
+.compact > .arr > .row + .row {
+  border-top: 1px solid var(--nk-line);
+}
+.compact > .arr > .row > .k {
+  min-width: 0;
+  max-width: none;
+  padding: 6px 0 0;
+}
+.compact > .arr > .row > .v {
+  min-width: 0;
+}
+.compact > .arr > .row > .ops {
+  min-width: 0;
+  padding: 0;
 }
 .compact > .obj > .row:hover > .v > .field-value-line :deep(.more-actions),
 .compact > .obj > .row:focus-within > .v > .field-value-line :deep(.more-actions),
-.compact > .obj > .section-row:hover > .ops :deep(.more-actions),
-.compact > .obj > .section-row:focus-within > .ops :deep(.more-actions) {
+.compact > .obj > :is(.section-row, .table-row):hover > .ops :deep(.more-actions),
+.compact > .obj > :is(.section-row, .table-row):focus-within > .ops :deep(.more-actions) {
   opacity: 1;
 }
-/* Each object chooses its column count from its own available width, including
-   nested objects and array items. Long text and containers span the grid. */
-.compact > .obj > .row:not(.section-row):not(.table-row):not(.wide-row):not(.boolean-row) {
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  align-items: start;
-  gap: 12px;
-}
-.compact > .obj > .row:not(.section-row):not(.table-row):not(.wide-row):not(.boolean-row) > .k {
-  padding-top: 7px;
-}
-.compact > .obj > .boolean-row {
-  padding: 0;
-  min-height: 32px;
-  align-self: start;
-  background: transparent;
-}
-.compact > .obj > .boolean-row > .v {
-  display: block;
-}
-.compact > .obj > .table-row > .v {
-  min-width: 0;
-  padding-left: 12px;
-}
-.compact .field-value-line {
-  min-width: 0;
-}
+/* Narrow: the control goes under the name, as wide as the sheet. */
 @container config-fields (max-width: 520px) {
+  .compact > .obj > .row:not(.section-row):not(.table-row):not(.boolean-row) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "name" "control" "note";
+    gap: 8px;
+  }
+  .compact .field-value-line {
+    align-items: stretch;
+  }
+  .compact .field-input,
+  .compact .field-input.number-input {
+    width: 100%;
+  }
+  .compact .field-value-line > :deep(.field-actions .more-actions) {
+    position: static;
+  }
   .compact > .arr > .row {
     grid-template-columns: 26px minmax(0, 1fr);
     gap: 8px;
@@ -1296,21 +1283,6 @@ function confirmAddKey() {
     grid-column: 2;
     display: flex;
     flex-wrap: wrap;
-  }
-  .compact > .arr > .row > .ops .el-button {
-    max-width: 100%;
-    margin-left: 0;
-    height: auto;
-    min-height: 28px;
-    white-space: normal;
-  }
-
-  .compact > .obj > .row:not(.section-row):not(.table-row):not(.wide-row):not(.boolean-row) {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
-  }
-  .compact.is-root > .obj > .section-row {
-    padding: 12px;
   }
 }
 </style>

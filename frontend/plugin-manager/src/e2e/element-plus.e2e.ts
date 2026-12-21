@@ -72,10 +72,15 @@ test('preserves the global message offset and overlay z-index', async ({ page })
   await page.addInitScript(() => {
     window.localStorage.setItem('neko-dark-mode', 'true')
   })
-  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
-  await page.locator('.header__actions .header-btn').last().click()
+  // A message: refreshing the plugin list while the status read fails warns of a partial refresh.
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(page.locator('.installed')).toBeVisible()
+  await page.route('**/plugin/status*', (route) => route.fulfill({ status: 500, json: { detail: 'unavailable' } }))
+  await page.getByTestId('plugin-list-more-actions').click()
+  await page.locator('.action-menu__popper:visible [data-action="refresh"]').click()
 
-  const message = page.locator('.el-message')
+  // The failed read and the partial refresh each say so: the first message is the one at the top.
+  const message = page.locator('.el-message').first()
   await expect(message).toBeVisible()
   await expect(message).toHaveCSS('top', '54px')
   expect(
@@ -84,7 +89,7 @@ test('preserves the global message offset and overlay z-index', async ({ page })
   await expect(page.locator('html')).toHaveClass(/dark/)
 })
 
-test('resolves routed components and the loading directive on the plugin list', async ({
+test('resolves routed components and the loading directive in the market head', async ({
   page,
 }) => {
   let finishAccountSummary: (() => void) | undefined
@@ -103,11 +108,12 @@ test('resolves routed components and the loading directive on the plugin list', 
     })
   })
 
-  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await expect(page.locator('.plugin-workbench')).toBeVisible()
-  await page.locator('.market-auth-trigger--connected').click()
+  // The market account sits in the Market tab's head now (it was on the plugin list's toolbar).
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  await expect(page.locator('.market-panel')).toBeVisible()
+  await page.locator('[data-testid="market-account"][data-account="connected"]').click()
 
-  const accountCard = page.locator('.market-account-card')
+  const accountCard = page.locator('.market-account')
   await expect(accountCard).toBeVisible()
   await expect(accountCard.locator('.el-loading-mask')).toBeVisible()
 
@@ -151,7 +157,8 @@ test('preserves the configured Element Plus locale on plugin detail dialogs', as
 
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/demo`)
   await expect(page.locator('.plugin-detail')).toBeVisible()
-  await page.getByRole('button', { name: '停止' }).click()
+  await page.getByTestId('plugin-detail-more').click()
+  await page.locator('.action-menu__popper:visible [data-action="reload"]').click()
 
   const messageBox = page.locator('.el-message-box')
   const overlay = page.locator('.el-overlay.is-message-box')
@@ -178,12 +185,16 @@ test('renders every top-level route without unresolved Element Plus components',
     { path: '/familiars/space', selector: '.familiar-space' },
     { path: '/familiars/runtime', selector: '.familiar-runtime' },
     { path: '/plugins/_overview', selector: '.dashboard' },
-    { path: '/plugins', selector: '.plugin-workbench' },
+    { path: '/plugins', selector: '.installed' },
     { path: '/runs', selector: '.runs-page' },
     { path: '/packages', selector: '.package-manager' },
     { path: '/logs/_server', selector: '.logs-page' },
-    { path: '/market', selector: '.market-workbench' },
+    { path: '/market', selector: '.market-panel' },
     { path: '/adapter/demo/ui', selector: '.adapter-ui' },
+    { path: '/dev', selector: '.dev-center' },
+    { path: '/settings', selector: '[data-testid="settings-common"]' },
+    { path: '/settings/advanced', selector: '[data-testid="settings-advanced"]' },
+    { path: '/dev/plugin/demo', selector: '.diagnose' },
   ]
 
   for (const route of routes) {
@@ -197,7 +208,7 @@ test('renders every top-level route without unresolved Element Plus components',
 for (const initialAutoStart of [undefined, false]) {
   const initialPreference = initialAutoStart === undefined ? 'omitted' : 'false'
 
-  test(`auto-start stays independent of manual start when the preference is ${initialPreference}`, async ({
+  test(`"start with N.E.K.O" stays apart from starting by hand when the preference is ${initialPreference}`, async ({
     page,
   }, testInfo) => {
     // Exercise the built UI and its HTTP contract. This stateful API stub does
@@ -260,35 +271,81 @@ for (const initialAutoStart of [undefined, false]) {
       })
     })
 
-    await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/demo?tab=info`)
-    const autoStartControl = page.getByTestId('plugin-auto-start-switch')
-    const autoStartSwitch = page.getByRole('switch', { name: 'Auto Start', exact: true })
-    await expect(autoStartControl).toBeVisible()
-    await expect(autoStartSwitch).not.toBeChecked()
-    await expect(autoStartSwitch).toBeEnabled()
-
+    // Started by hand, on its diagnosis page: that says nothing about the next time N.E.K.O starts.
+    await page.goto(`${PREVIEW_ORIGIN}/ui/dev/plugin/demo`)
     await page.getByRole('button', { name: 'Start', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled()
     await expect(page.locator('.el-message--success')).toHaveText('Plugin started successfully')
-    await expect(autoStartSwitch).not.toBeChecked()
     expect(mutations).toEqual([{ method: 'POST', action: 'start', body: null }])
 
-    await autoStartControl.click()
-    await expect(autoStartSwitch).toBeChecked()
-    await expect(autoStartSwitch).toBeEnabled()
-    expect(mutations).toEqual([
+    // On its own page the choice is in "More".
+    await page.getByTestId('diagnose-detail').click()
+    await page.getByTestId('plugin-detail-state').click()
+    await expect(page.locator('.plugin-bar').getByRole('switch')).toBeChecked()
+    const choice = page.locator('.action-menu__popper:visible [data-action="autoStart"]')
+    await page.getByTestId('plugin-detail-more').click()
+    await expect(choice).toHaveAttribute('data-checked', 'false')
+    await choice.click()
+    await expect.poll(() => mutations).toEqual([
       { method: 'POST', action: 'start', body: null },
       { method: 'PUT', action: 'auto-start', body: { auto_start: true } },
     ])
 
     await page.reload()
-    await expect(autoStartControl).toBeVisible()
-    await expect(autoStartSwitch).toBeChecked()
-    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled()
+    await expect(page.getByTestId('detail-state')).toHaveAttribute('data-state', 'on')
+    await page.getByTestId('plugin-detail-more').click()
+    await expect(choice).toHaveAttribute('data-checked', 'true')
     expect(mutations).toHaveLength(2)
+
+    // Turned off there alone: the plugin goes on running, and is still in use.
+    await choice.click()
+    await expect.poll(() => mutations.at(-1)).toEqual({ method: 'PUT', action: 'auto-start', body: { auto_start: false } })
+    // The answer was taken in (the choice shows it) before looking at what it did not do.
+    await expect(page.locator('.el-message--success').last()).toContainText('Demo')
+    await expect(page.locator('.action-menu__popper:visible')).toHaveCount(0)
+    await page.getByTestId('plugin-detail-more').click()
+    await expect(choice).toHaveAttribute('data-checked', 'false')
+    await expect(page.getByTestId('detail-state')).toHaveAttribute('data-state', 'on')
+    await page.getByTestId('plugin-detail-state').click()
+    await expect(page.locator('.plugin-bar').getByRole('switch')).toBeChecked()
+    expect(mutations).toHaveLength(3)
     await testInfo.attach(`auto-start-${initialPreference}-after-refresh`, {
       body: await page.screenshot(),
       contentType: 'image/png',
     })
   })
 }
+
+// Opening a list that ran out of the window used to scroll the whole page up: the focus moved into the
+// list, and the browser brought it into view by moving the (overflow: hidden) page, title bar and all.
+test('a card’s menu stays inside a low window and leaves the page where it is', async ({ page }) => {
+  const plugins = Array.from({ length: 9 }, (_, index) => ({
+    id: `demo-${index}`, name: `Demo ${index}`, description: '', version: '1.0.0', type: 'plugin',
+    status: 'running', runtime_enabled: true, entries: [], list_actions: [],
+  }))
+  await page.route('**/plugins?*', (route) => route.fulfill({ json: { plugins, message: '' } }))
+  await page.route('**/plugin/status', (route) =>
+    route.fulfill({ json: { plugins: Object.fromEntries(plugins.map(({ id }) => [id, { status: 'running', plugin_id: id }])) } })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  const more = page.getByTestId('plugin-tile-more').nth(4)
+  await expect(more).toBeVisible()
+  for (const size of [{ width: 1024, height: 576 }, { width: 729, height: 360 }]) {
+    await page.setViewportSize(size)
+    await more.evaluate((element) => element.scrollIntoView({ block: 'center' }))
+    await more.click()
+    const menu = page.locator('.action-menu__popper:visible')
+    await expect(menu).toBeVisible()
+    const last = menu.locator('.el-dropdown-menu__item').last()
+    // The keys work once the opened list has taken the focus.
+    await expect.poll(() => menu.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+    await page.keyboard.press('End')
+    await expect(last).toBeInViewport({ ratio: 1 })
+    const box = (await menu.boundingBox())!
+    expect(box.y, `top at ${size.height}`).toBeGreaterThanOrEqual(0)
+    expect(box.y + box.height, `bottom at ${size.height}`).toBeLessThanOrEqual(size.height)
+    expect(await page.evaluate(() => [document.documentElement.scrollTop, document.body.scrollTop])).toEqual([0, 0])
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+  }
+})

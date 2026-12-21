@@ -29,8 +29,7 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after merging main (8-locale governance cards, activity context prompt keys) into the GAL curtain consent strings.
-    const LOCALE_VERSION = '2026-12-04-gal-curtain-consent-governance-cards-merge';
+    const LOCALE_VERSION = '2026-12-21-legacy-lanlan-terms';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -393,11 +392,14 @@
 
     // 服务端 uiLanguage 强制覆盖；生效时本窗口不跟随其他窗口写入的 i18nextLng。
     let serverUiLanguageOverride = null;
+    let pendingInterfaceLanguage = '';
 
     // 获取初始语言：uiLanguage 强制覆盖 > URL 参数 > Steam 设置 > localStorage / 浏览器设置 > 默认中文
     async function getInitialLanguage() {
         const serverLanguages = await getServerLanguagePreferences();
         serverUiLanguageOverride = serverLanguages.uiLanguage || null;
+        // A desktop selection made during this request is newer than the startup snapshot.
+        if (pendingInterfaceLanguage) return pendingInterfaceLanguage;
         if (serverLanguages.uiLanguage) {
             return serverLanguages.uiLanguage;
         }
@@ -437,6 +439,147 @@
     // 是否已到终态：正常函数已导出（exportNormalFunctions），或已导出最终回退。
     // 10 秒安全网的临时回退不算终态；30 秒最终期限只在还没到终态时生效。
     let i18nInitSettled = false;
+    let initialLocaleNoticePending = false;
+
+    function releaseInitialLocaleNotice() {
+        if (!initialLocaleNoticePending) return;
+        initialLocaleNoticePending = false;
+        window.dispatchEvent(new CustomEvent('localechange'));
+    }
+
+    function applyInterfaceLanguage(language, duringInit = false) {
+        const failed = () => {
+            console.warn('[i18n] Failed to apply the desktop interface language');
+            // First-read consumers (e.g. toast windows) still need a ready signal.
+            if (duringInit) releaseInitialLocaleNotice();
+        };
+        try {
+            Promise.resolve(window.changeLanguage(language)).catch(failed);
+        } catch (_) {
+            failed();
+        }
+    }
+
+    // A game pre-opened as about:blank keeps its native opener and has no
+    // preload, even after navigation. Listen only to this same-origin opener.
+    // The relay contains no character names and never feeds back into IPC.
+    const OPENER_LANGUAGE_EVENT = 'neko:opener-interface-language';
+
+    function canUseDesktopLanguage(target) {
+        return target && !target.closed && target.top === target
+            && (target.location.protocol === 'https:' || target.location.protocol === 'http:')
+            && target.location.origin === window.location.origin
+            && !/^\/feed(?:\/|$)/.test(target.location.pathname);
+    }
+
+    function hasLanguageBridge(target) {
+        return target.dispatchEvent(new target.CustomEvent('neko:has-interface-language-bridge', {
+            cancelable: true
+        })) === false;
+    }
+
+    function followDesktopOpener() {
+        const opener = window.opener;
+        if (!opener) return;
+        let listening = false;
+
+        function canFollow() {
+            try {
+                return window.opener === opener && canUseDesktopLanguage(window)
+                    && canUseDesktopLanguage(opener) && !hasLanguageBridge(window) && hasLanguageBridge(opener);
+            } catch (_) { return false; } // The opener may have navigated away.
+        }
+
+        function onLanguage(event) {
+            const language = event.detail;
+            if (!SUPPORTED_LANGUAGES.includes(language) || !canFollow()) return;
+            if (language === (pendingInterfaceLanguage || _latestRequestedLanguage || window.i18n?.language)) return;
+            receiveInterfaceLanguage(language);
+        }
+
+        function attach() {
+            if (listening || !canFollow()) return;
+            opener.addEventListener(OPENER_LANGUAGE_EVENT, onLanguage);
+            listening = true;
+        }
+
+        attach();
+        if (!listening) return;
+        window.addEventListener('pagehide', () => {
+            try { opener.removeEventListener(OPENER_LANGUAGE_EVENT, onLanguage); } catch (_) { /* navigated */ }
+            listening = false;
+        });
+        window.addEventListener('pageshow', attach);
+    }
+
+    function onInterfaceLanguage(event) {
+        if (/^\/feed(?:\/|$)/.test(window.location.pathname)) return;
+        // Isolated preload worlds can pass plain strings across the DOM boundary.
+        if (!event.cancelable || event.defaultPrevented || typeof event.detail !== 'string') return;
+        let payload;
+        try {
+            payload = JSON.parse(event.detail);
+        } catch (_) {
+            return;
+        }
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+            || !SUPPORTED_LANGUAGES.includes(payload.language)
+            || (payload.characterName != null && typeof payload.characterName !== 'string')
+            || Object.keys(payload).some(key => key !== 'language' && key !== 'characterName')) return;
+
+        // Ack ownership synchronously so preload never invokes a second fallback.
+        event.preventDefault();
+        const { language } = payload;
+        const name = payload.characterName?.trim();
+        try { localStorage.setItem('i18nextLng', language); } catch (_) { /* storage may be disabled */ }
+        if (name) {
+            try {
+                window.setConversationLanguagePreference(language, name, { source: 'interface-language' });
+            } catch (_) {
+                console.warn('[i18n] Failed to update the character language preference');
+            }
+        }
+        if (canUseDesktopLanguage(window) && hasLanguageBridge(window)) {
+            window.dispatchEvent(new CustomEvent(OPENER_LANGUAGE_EVENT, { detail: language }));
+        }
+        receiveInterfaceLanguage(language);
+    }
+
+    function receiveInterfaceLanguage(language) {
+        if (typeof window.changeLanguage === 'function') {
+            applyInterfaceLanguage(language);
+            return;
+        }
+
+        // Do not call the raw library until it has a resource store. Keep only the
+        // latest UI request, while each character preference above is independent.
+        pendingInterfaceLanguage = language;
+        INITIAL_LANGUAGE = language;
+        if (i18nInitSettled && window.i18n?.isInitialized === false) {
+            window.i18n.language = language;
+            document.documentElement.lang = language;
+            window.dispatchEvent(new CustomEvent('localechange', {
+                detail: { language, source: 'interface-language' }
+            }));
+        }
+    }
+
+    function notifyInitialLanguageReady() {
+        const language = pendingInterfaceLanguage;
+        pendingInterfaceLanguage = '';
+        if (language && language !== i18next.language) {
+            // languageChanged publishes localechange once the new strings are ready.
+            initialLocaleNoticePending = true;
+            applyInterfaceLanguage(language, true);
+        } else {
+            window.dispatchEvent(new CustomEvent('localechange'));
+        }
+    }
+
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('neko:interface-language', onInterfaceLanguage);
+        followDesktopOpener();
+    }
 
     // ==================== CDN 动态加载 ====================
 
@@ -595,7 +738,12 @@
         // 走最终回退并派发 localechange，让只等这一次信号的地方（toast.html 排队的提示等）
         // 不再无限等待。之后如果资源到了，finalizeInit 仍会换成正常函数。
         setTimeout(function () {
-            if (i18nInitSettled) return;
+            if (i18nInitSettled) {
+                // A desktop selection can still be waiting for a second resource
+                // bundle. Unblock startup consumers without discarding working i18next.
+                releaseInitialLocaleNotice();
+                return;
+            }
             console.error('[i18n] Initialization did not finish within 30s, using fallback functions');
             exportFallbackFunctions();
         }, 30000);
@@ -720,7 +868,7 @@
             ]);
 
             // 使用获取到的语言设置
-            INITIAL_LANGUAGE = steamLang;
+            INITIAL_LANGUAGE = pendingInterfaceLanguage || steamLang;
             console.log(`[i18n] 使用语言: ${INITIAL_LANGUAGE}`);
 
             // 构建资源对象
@@ -766,7 +914,7 @@
                 document.documentElement.lang = i18next.language;
                 exportNormalFunctions();
                 updatePageTexts();
-                window.dispatchEvent(new CustomEvent('localechange'));
+                notifyInitialLanguageReady();
             });
         } catch (error) {
             console.error('[i18n] 手动加载翻译文件失败:', error);
@@ -823,6 +971,7 @@
 
         if (temporary) return;
         i18nInitSettled = true;
+        if (pendingInterfaceLanguage) document.documentElement.lang = pendingInterfaceLanguage;
 
         window.i18n = {
             isInitialized: false,
@@ -864,7 +1013,7 @@
             // 获取语言设置（优先 Steam API）。放在 try 里：它会写 localStorage，存储被禁用时
             // 会抛错，不能让已经占位的初始化悄悄中断。
             const language = await getInitialLanguage();
-            INITIAL_LANGUAGE = language;
+            INITIAL_LANGUAGE = pendingInterfaceLanguage || language;
 
             // 初始化 i18next
             console.log('[i18n] 开始初始化 i18next...');
@@ -917,7 +1066,7 @@
                         document.documentElement.lang = i18next.language;
                         exportNormalFunctions();
                         updatePageTexts();
-                        window.dispatchEvent(new CustomEvent('localechange'));
+                        notifyInitialLanguageReady();
                     };
 
                     // 确保资源已经加载
@@ -1064,13 +1213,15 @@
         window.updatePageTexts = updatePageTexts;
         window.updateLive2DDynamicTexts = updateLive2DDynamicTexts;
         window.translateStatusMessage = translateStatusMessage;
+        window.statusMessageKind = statusMessageKind;
 
         // 监听语言变化（用于更新文本）
         i18next.on('languageChanged', (lng) => {
             // 保存语言选择到 localStorage
-            localStorage.setItem('i18nextLng', lng);
+            try { localStorage.setItem('i18nextLng', lng); } catch (_) { /* render even without storage */ }
             // 更新 HTML lang 属性，用于 CSS 语言特定样式
             document.documentElement.lang = lng;
+            initialLocaleNoticePending = false;
             updatePageTexts();
             updateLive2DDynamicTexts();
             window.dispatchEvent(new CustomEvent('localechange'));
@@ -1117,6 +1268,13 @@
      */
     function setI18nPlainText(element, text) {
         if (element.children && element.children.length > 0) {
+            const hasNonActionRefChild = Array.from(element.children).some(
+                child => !(child.classList && child.classList.contains('nk-action-ref'))
+            );
+            if (!hasNonActionRefChild) {
+                element.textContent = text;
+                return;
+            }
             const ownTextNode = Array.from(element.childNodes).find(node => (
                 node.nodeType === 3 && node.nodeValue.trim() !== ''
             ));
@@ -1275,6 +1433,11 @@
                 element.setAttribute('aria-label', text);
             }
         });
+
+        // 译文替换会通过 textContent 清除既有 .nk-action-ref 子节点，更新完立即补回操作名高亮
+        if (typeof window !== 'undefined' && window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+            window.NekoUI.highlightActionRefs(document);
+        }
     }
 
     /**
@@ -1365,6 +1528,44 @@
             );
     }
 
+    // 哪些状态码算出错、哪些算提醒：提示条左边那颗记号按这个挑（showStatusToast 的 kind）。
+    // 没列的（正在刷新、切换角色这类平常话）不给种类，用默认的肉垫。
+    const STATUS_KIND_BY_CODE = {
+        error: [
+            'API_ARREARS', 'API_QUOTA_TIME', 'API_ACCESS_DENIED', 'API_RATE_LIMIT', 'API_RATE_LIMIT_SESSION',
+            'API_KEY_REJECTED', 'API_1008_FALLBACK', 'API_UNKNOWN_ERROR', 'AGENT_QUOTA_EXCEEDED',
+            'CONNECTION_REFUSED', 'CONNECTION_CLOSED_ABNORMAL', 'CONNECTION_TIMEOUT', 'RESPONSE_TIMEOUT',
+            'SESSION_START_CRITICAL', 'SESSION_START_FAILED', 'INTERNAL_UPDATE_FAILED', 'SERVER_ERROR',
+            'ERROR_1011_MIC_CHECK', 'ERROR_1007_ARREARS', 'LLM_CONNECTION_FAILED', 'LLM_CONNECTION_EXHAUSTED',
+            'LLM_NO_RESPONSE', 'TEXT_GEN_ERROR', 'TEXT_GEN_ERROR_AFTER_PARTIAL', 'TTS_CONNECTION_FAILED',
+            'MEMORY_SERVER_NOT_RUNNING', 'MEMORY_SERVER_CRASHED', 'MEMORY_WRITE_FAILED'
+        ],
+        warn: [
+            'API_POLICY_VIOLATION', 'API_POLICY_VIOLATION_PARTIAL', 'API_IDLE_TIMEOUT', 'IMAGE_BLOCKED',
+            'LIVE_PLAINTEXT_CONNECTION', 'TURN_IMAGES_TRIMMED', 'SERVER_BUSY_THROTTLE', 'UPSTREAM_SERVER_BUSY', 'ASR_INGRESS_BACKPRESSURE',
+            'ASR_MULTIMODAL_TURN_FAILED', 'LEGACY_VISION_DEPRECATED', 'CHAT_MODEL_IMAGE_UNSUPPORTED',
+            'CHAT_MODEL_IMAGE_SKIPPED', 'NO_USER_MESSAGE', 'LLM_RETRY', 'LLM_UPSTREAM_ERROR',
+            'TTS_RECONNECTING', 'TTS_WATERMARK_DETECTED', 'MEMORY_SERVER_COOLDOWN', 'MEMORY_WRITE_PENDING',
+            'MEMORY_WRITE_UNKNOWN', 'MEMORY_SUMMARY_CONFIG_ERROR', 'MEMORY_SUMMARY_FAILED_REPEATEDLY',
+            'MEMORY_SUMMARY_HARD_CAP_TRIMMED'
+        ]
+    };
+
+    /**
+     * @param {string|object} message 和 translateStatusMessage 收的是同一个东西：{code, details} 或它的 JSON 字符串
+     * @returns {'error'|'warn'|undefined}
+     */
+    function statusMessageKind(message) {
+        let payload = message;
+        if (typeof payload === 'string') {
+            try { payload = JSON.parse(payload); } catch (e) { /* 旧式的纯文字，往下只认密钥被拒 */ }
+        }
+        // 和 translateStatusMessage 同一个判断：话翻成了「密钥无效」，记号就得是出错
+        if (looksLikeApiKeyRejected(payload)) return 'error';
+        const code = payload && typeof payload === 'object' ? payload.code : '';
+        return Object.keys(STATUS_KIND_BY_CODE).find((kind) => STATUS_KIND_BY_CODE[kind].includes(code));
+    }
+
     function translateStatusMessage(message) {
         // Attempt to parse JSON strings into objects
         if (typeof message === 'string') {
@@ -1385,7 +1586,40 @@
         // Support structured error objects: {"code": "XXX", "details": {...}}
         if (message && typeof message === 'object') {
             if (message.code && typeof message.code === 'string') {
-                return i18next.t(`errors.${message.code}`, message.details || {});
+                const details = (message.details && typeof message.details === 'object')
+                    ? message.details
+                    : {};
+                let translated = i18next.t(`errors.${message.code}`, details);
+                if (
+                    message.code === 'API_POLICY_VIOLATION' ||
+                    message.code === 'API_POLICY_VIOLATION_PARTIAL'
+                ) {
+                    const reasonTokens = [];
+                    const ignoredReasons = {
+                        STOP: true,
+                        NONE: true,
+                        NULL: true,
+                        FINISH_REASON_UNSPECIFIED: true,
+                        BLOCK_REASON_UNSPECIFIED: true,
+                        BLOCKED_REASON_UNSPECIFIED: true,
+                        TURN_COMPLETE_REASON_UNSPECIFIED: true
+                    };
+                    [details.block_reason, details.finish_reason].forEach(function (raw) {
+                        if (raw == null) return;
+                        const cleaned = String(raw)
+                            .replace(/^(?:FinishReason|BlockedReason|TurnCompleteReason)\./, '')
+                            .trim();
+                        if (!cleaned || ignoredReasons[cleaned.toUpperCase()]) return;
+                        const duplicate = reasonTokens.some(function (existing) {
+                            return existing.toLowerCase() === cleaned.toLowerCase();
+                        });
+                        if (!duplicate) reasonTokens.push(cleaned);
+                    });
+                    if (reasonTokens.length > 0) {
+                        translated += ' [' + reasonTokens.join(' / ') + ']';
+                    }
+                }
+                return translated;
             }
             if (message.message) {
                 message = message.message;

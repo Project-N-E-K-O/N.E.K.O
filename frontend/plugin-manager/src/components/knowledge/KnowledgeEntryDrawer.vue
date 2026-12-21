@@ -1,94 +1,94 @@
 <template>
-  <el-drawer v-model="drawerOpen" class="knowledge-entry-drawer" size="620px">
-    <template #header>
-      <div v-if="selectedEntry" class="entry-drawer-header">
-        <strong :title="selectedEntry.title">{{ selectedEntry.title }}</strong>
-        <div class="entry-drawer-meta">
-          <el-tag effect="plain">{{ selectedEntry.source?.name || selectedEntry.pack_id }}</el-tag>
-          <el-tag effect="plain" :type="selectedEntry.material_type === 'corpus' ? 'warning' : 'primary'">
-            {{ materialTypeLabel(selectedEntry.material_type) }}
-          </el-tag>
-          <el-tag :type="selectedEntry.disabled ? 'danger' : 'success'" effect="plain">
-            {{ selectedEntry.disabled ? t('knowledge.entryDisabled') : t('knowledge.entryEnabled') }}
-          </el-tag>
-        </div>
-      </div>
+  <!-- One entry, opened from its row: what it says, the words that bring it up, and whether she uses it. -->
+  <ConsoleDrawer
+    v-model="drawerOpen"
+    :title="selectedEntry?.title ?? ''"
+    :close-label="t('common.close')"
+    size="min(560px, calc(100vw - 48px))"
+    drawer-class="knowledge-entry-drawer"
+    testid="knowledge-entry-drawer"
+  >
+    <template #sub>
+      <span v-if="selectedEntry" class="entry-drawer__sub">
+        <StateDot :kind="selectedEntry.disabled ? 'off' : 'on'" :text="selectedEntry.disabled ? w('entries.off') : w('entries.on')" />
+        <span class="entry-drawer__from" :title="selectedEntry.pack_id">{{ w('entries.from', { name: selectedEntry.source?.name || selectedEntry.pack_id }) }}</span>
+        <span class="entry-drawer__kind">{{ selectedEntry.material_type === 'corpus' ? t('knowledge.typeCorpus') : t('knowledge.typeKnowledge') }}</span>
+      </span>
     </template>
-    <div v-if="selectedEntry" class="entry-drawer-body">
-      <section class="entry-detail-section">
-        <h3>{{ t('knowledge.summary') }}</h3>
-        <p>{{ selectedEntry.summary || EMPTY_MARK }}</p>
+
+    <div v-if="selectedEntry" class="entry-drawer">
+      <section v-if="selectedEntry.summary" class="entry-part">
+        <h3 class="entry-part__title">{{ t('knowledge.summary') }}</h3>
+        <p class="entry-part__text">{{ selectedEntry.summary }}</p>
       </section>
 
-      <section v-if="selectedEntryTermGroups.length" class="entry-detail-section">
-        <h3>{{ t('knowledge.terms') }}</h3>
-        <div class="term-groups">
-          <section v-for="group in selectedEntryTermGroups" :key="group.key" class="term-group">
-            <span>{{ group.label }}</span>
-            <div class="chip-list">
-              <el-tag v-for="value in group.values" :key="value" effect="plain">{{ value }}</el-tag>
-            </div>
-          </section>
+      <section class="entry-part">
+        <h3 class="entry-part__title">{{ t('knowledge.content') }}</h3>
+        <p class="entry-part__text entry-part__text--full" data-testid="knowledge-entry-content">{{ selectedEntry.content }}</p>
+      </section>
+
+      <section v-for="group in termGroups" :key="group.key" class="entry-part" :data-terms="group.key">
+        <h3 class="entry-part__title">{{ group.label }}</h3>
+        <div class="entry-words">
+          <span v-for="value in group.values" :key="value" class="entry-word">{{ value }}</span>
         </div>
       </section>
 
-      <section v-if="selectedEntry.tags?.length" class="entry-detail-section">
-        <h3>{{ t('knowledge.tags') }}</h3>
-        <div class="chip-list">
-          <el-tag v-for="tag in selectedEntry.tags" :key="tag" effect="plain">{{ tag }}</el-tag>
-        </div>
-      </section>
-
-      <section class="entry-detail-section">
-        <h3>{{ t('knowledge.content') }}</h3>
-        <pre class="entry-content">{{ selectedEntry.content }}</pre>
-      </section>
-
-      <section class="entry-detail-section">
-        <h3>{{ t('knowledge.source') }}</h3>
-        <dl class="source-detail">
-          <div><dt>{{ t('knowledge.pack') }}</dt><dd>{{ selectedEntry.source?.name || EMPTY_MARK }} ({{ selectedEntry.pack_id }})</dd></div>
-          <div>
+      <section v-if="selectedEntry.source?.homepage || selectedEntry.source?.license" class="entry-part">
+        <h3 class="entry-part__title">{{ t('knowledge.source') }}</h3>
+        <dl class="entry-facts">
+          <template v-if="selectedEntry.source?.homepage">
             <dt>{{ t('knowledge.homepage') }}</dt>
-            <dd>
-              <a
-                v-if="selectedEntry.source?.homepage"
-                href="#"
-                @click.prevent="openExternalUrl(selectedEntry.source.homepage)"
-              >{{ selectedEntry.source.homepage }}</a>
-              <template v-else>{{ EMPTY_MARK }}</template>
-            </dd>
-          </div>
-          <div><dt>{{ t('knowledge.license') }}</dt><dd>{{ selectedEntry.source?.license || EMPTY_MARK }}</dd></div>
+            <dd><a href="#" class="entry-facts__link" @click.prevent="openExternalUrl(selectedEntry.source.homepage)">{{ selectedEntry.source.homepage }}</a></dd>
+          </template>
+          <template v-if="selectedEntry.source?.license">
+            <dt>{{ t('knowledge.license') }}</dt>
+            <dd>{{ selectedEntry.source.license }}</dd>
+          </template>
         </dl>
       </section>
+
+      <section class="entry-part entry-part--set">
+        <KnowledgeRow :name="w('entries.use')" :hint="w('entries.useHint')">
+          <el-switch
+            :model-value="!selectedEntry.disabled"
+            :loading="pending"
+            :aria-label="w('entries.use')"
+            data-testid="knowledge-entry-switch"
+            @change="emit('toggle', selectedEntry, !$event)"
+          />
+        </KnowledgeRow>
+      </section>
     </div>
-  </el-drawer>
+  </ConsoleDrawer>
 </template>
 
 <script setup lang="ts">
 /** Entry detail presentation; the page keeps request identity and write reconciliation. */
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { KnowledgeEntryDetail, KnowledgeMaterialType } from '@/api/knowledge'
+import type { KnowledgeEntryDetail } from '@/api/knowledge'
+import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
+import StateDot from '@/components/console/StateDot.vue'
 import { openExternalUrl } from '@/utils/openExternal'
+import KnowledgeRow from './KnowledgeRow.vue'
+import { useKnowledgeWords } from './words'
 
-const props = defineProps<{ selectedEntry: KnowledgeEntryDetail | null }>()
+const props = defineProps<{ selectedEntry: KnowledgeEntryDetail | null; pending: boolean }>()
+const emit = defineEmits<{ toggle: [entry: KnowledgeEntryDetail, disabled: boolean] }>()
 const drawerOpen = defineModel<boolean>({ required: true })
 const { t } = useI18n()
-const EMPTY_MARK = '—'
-const selectedEntryTermGroups = computed(() => {
+const { w } = useKnowledgeWords()
+
+const termGroups = computed(() => {
   const entry = props.selectedEntry
   if (!entry) return []
   return [
     { key: 'alias', label: t('knowledge.aliasTerms'), values: uniqueTerms(entry.terms?.alias) },
     { key: 'recognition', label: t('knowledge.recognitionPhrases'), values: uniqueTerms(entry.terms?.recognition) },
+    { key: 'tags', label: t('knowledge.tags'), values: uniqueTerms(entry.tags) },
   ].filter((group) => group.values.length > 0)
 })
-
-function materialTypeLabel(type: KnowledgeMaterialType | string | null | undefined): string {
-  return type === 'corpus' ? t('knowledge.typeCorpus') : t('knowledge.typeKnowledge')
-}
 
 function uniqueTerms(values: unknown): string[] {
   if (!Array.isArray(values)) return []
@@ -97,174 +97,24 @@ function uniqueTerms(values: unknown): string[] {
 </script>
 
 <style scoped>
-dt {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
+.entry-drawer__sub { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px var(--nk-s-4); }
+.entry-drawer__from { overflow-wrap: anywhere; }
+.entry-drawer__kind { color: var(--nk-ink-3); }
 
-dd {
-  margin: 4px 0 0;
-  color: var(--el-text-color-primary);
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
-}
+/* One sheet: the parts are divided by a thin line, nothing gets a box of its own. */
+.entry-part { padding: var(--nk-s-5) 0; }
+.entry-part:first-child { padding-top: 0; }
+.entry-part + .entry-part { border-top: 1px solid var(--nk-line); }
+.entry-part__title { margin: 0 0 var(--nk-s-2); color: var(--nk-ink-2); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); }
+.entry-part__text { margin: 0; color: var(--nk-ink); font-size: var(--nk-fs-md); line-height: 1.75; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.entry-part__text--full { white-space: pre-wrap; }
+.entry-part--set { padding: var(--nk-s-1) 0 0; }
 
-:global(.knowledge-entry-drawer) {
-  --knowledge-surface: var(--surface-card);
-  --knowledge-surface-muted: var(--surface-inset);
-  --knowledge-line: var(--surface-border);
-  min-width: 0;
-}
+.entry-words { display: flex; flex-wrap: wrap; gap: var(--nk-s-2); min-width: 0; }
+.entry-word { display: inline-flex; align-items: center; min-height: 24px; max-width: 100%; padding: 2px 10px; box-sizing: border-box; border-radius: var(--nk-r-pill); background: var(--nk-surface-sunken); color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 
-:global(.knowledge-entry-drawer .el-drawer__header) {
-  margin: 0;
-  padding: 30px 30px 22px;
-  border-bottom: 1px solid var(--knowledge-line);
-}
-
-:global(.knowledge-entry-drawer .el-drawer__body) {
-  padding: 0;
-  color: var(--el-text-color-regular);
-}
-
-.entry-drawer-header {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-}
-
-.entry-drawer-header strong {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--el-text-color-primary);
-  font-size: 17px;
-  line-height: 1.45;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.entry-drawer-meta,
-.chip-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-}
-
-.entry-drawer-meta :deep(.el-tag),
-.chip-list :deep(.el-tag) {
-  max-width: 100%;
-  border-radius: var(--radius-chip);
-}
-
-.chip-list :deep(.el-tag__content) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.entry-drawer-body {
-  display: grid;
-  gap: 18px;
-  padding: 28px 30px 42px;
-}
-
-.entry-detail-section {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-  padding: 16px 18px;
-  border: 1px solid var(--knowledge-line);
-  border-radius: var(--radius-panel);
-  background: var(--knowledge-surface-muted);
-}
-
-.entry-detail-section h3 {
-  margin: 0;
-  color: var(--el-text-color-primary);
-  font-size: 14px;
-  font-weight: 700;
-  line-height: 1.35;
-}
-
-.entry-detail-section p {
-  margin: 0;
-  color: var(--el-text-color-regular);
-  font-size: 14px;
-  line-height: 1.75;
-  overflow-wrap: anywhere;
-}
-
-.term-groups {
-  display: grid;
-  gap: 12px;
-}
-
-.term-group {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-
-.term-group > span {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.entry-content {
-  max-height: 360px;
-  margin: 0;
-  padding: 12px 14px;
-  overflow: auto;
-  border: 1px solid var(--el-border-color-extra-light);
-  border-radius: var(--radius-panel);
-  background: var(--knowledge-surface);
-  color: var(--el-text-color-regular);
-  font-size: 13px;
-  line-height: 1.8;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.source-detail {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-}
-
-.source-detail div {
-  display: grid;
-  grid-template-columns: minmax(80px, auto) minmax(0, 1fr);
-  gap: 8px;
-}
-
-.source-detail dd {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-
-.source-detail a {
-  color: var(--el-color-primary);
-}
-
-@media (max-width: 640px) {
-  :global(.knowledge-entry-drawer) {
-      width: min(100vw, 620px) !important;
-    }
-
-  :global(.knowledge-entry-drawer .el-drawer__header) {
-      padding: 26px 18px 18px;
-    }
-
-  .entry-drawer-body {
-      gap: 14px;
-      padding: 22px 18px 32px;
-    }
-}
+.entry-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px var(--nk-s-5); margin: 0; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.entry-facts dt { color: var(--nk-ink-3); }
+.entry-facts dd { margin: 0; min-width: 0; color: var(--nk-ink); overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.entry-facts__link { color: var(--nk-primary-ink); letter-spacing: 0; }
 </style>

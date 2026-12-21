@@ -1,8 +1,9 @@
 'use strict';
 
-// 悬浮窗任务卡上使魔最近汇报的进展（task.milestone，使魔干活途中用 report 的 progress 报的一两句）：
-// 在「正在做」那一行下面单独一行，办完、失败、卡住或叫停后不再显示。
-// 在 vm 里跑 common-ui-hud.js 的真实源码，用一个只够用的假 DOM。
+// 悬浮窗里一件差事的第三行：在办时是使魔最近汇报的进展（task.milestone，使魔干活途中用 report 的 progress 报的一两句，
+// 小旗图标），结束了是结果（ui_notice 优先于 outcome_brief），补的那句没送到时是那句提示（危险色），等你回话时没有
+// （下面挂着问答卡）。插件报了步数时第三行换成进度条（第二行写「第几步」）。
+// 在 vm 里跑 common-ui-hud.js 的真实源码：AgentHUD._toHudTask 把一件任务换成悬浮窗认的差事（形状见 agent-hud-view.js 开头）。
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,46 +14,12 @@ const vm = require('node:vm');
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const HUD_SOURCE = fs.readFileSync(path.join(PROJECT_ROOT, 'static/common-ui-hud.js'), 'utf8');
 
-function element(className = '') {
-    const node = {
-        className, textContent: '', title: '', style: {}, children: [], parentNode: null, dataset: {},
-        get nextSibling() {
-            if (!node.parentNode) return null;
-            const siblings = node.parentNode.children;
-            return siblings[siblings.indexOf(node) + 1] || null;
-        },
-        // As in a real DOM, a node that is put somewhere is taken from where it was first.
-        appendChild(child) { node.insertBefore(child, null); return child; },
-        insertBefore(child, before) {
-            if (child.parentNode) child.remove();
-            child.parentNode = node;
-            const at = before ? node.children.indexOf(before) : -1;
-            if (at < 0) node.children.push(child); else node.children.splice(at, 0, child);
-            return child;
-        },
-        remove() {
-            if (node.parentNode) node.parentNode.children = node.parentNode.children.filter((item) => item !== node);
-            node.parentNode = null;
-        },
-        querySelector(selector) {
-            const wanted = selector.replace(/^\./, '');
-            for (const child of node.children) {
-                if (child.className === wanted) return child;
-                const below = child.querySelector(selector);
-                if (below) return below;
-            }
-            return null;
-        }
-    };
-    return node;
-}
-
 function load() {
     const document = {
         baseURI: 'http://127.0.0.1:48911/',
         body: null,
         head: { appendChild() {} },
-        createElement: () => element(),
+        createElement: () => ({ style: {}, dataset: {}, setAttribute() {}, appendChild() {} }),
         getElementById: () => null,
         querySelectorAll: () => []
     };
@@ -61,7 +28,9 @@ function load() {
         location: { href: 'http://127.0.0.1:48911/', origin: 'http://127.0.0.1:48911' },
         addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; },
         localStorage: { getItem: () => null, setItem() {} },
-        t: (key) => key
+        t: (key) => key,
+        // What a task asks is read by the HUD only where the module that answers it is there.
+        NekoPowerAsk: { render() { return null; } }
     };
     const context = vm.createContext({
         window, document, localStorage: window.localStorage, URL, console, setTimeout, clearTimeout,
@@ -71,108 +40,64 @@ function load() {
     return window.AgentHUD;
 }
 
-function card() {
-    const node = element('task-card');
-    node.appendChild(element('task-card-header'));
-    node.appendChild(element('task-card-desc'));
-    node.appendChild(element('task-progress-row'));
-    return node;
-}
+const task = (over = {}) => ({ id: 'c1', type: 'task_agent', status: 'running', params: { description: '整理下载文件夹' }, familiar: { preset: 'general', level: 2 }, ...over });
 
-const names = (node) => node.children.map((child) => child.className);
-
-test('the latest milestone is one line right under what the familiar is doing', () => {
+test('while it works, the third line is the latest milestone, trimmed', () => {
     const hud = load();
-    const node = card();
-
-    hud._syncTaskMilestoneRow(node, { status: 'running', milestone: '  已扫描完 2,314 个文件，开始归档。 ' });
-
-    assert.deepEqual(names(node), ['task-card-header', 'task-card-desc', 'task-card-milestone', 'task-progress-row']);
-    const row = node.querySelector('.task-card-milestone');
-    assert.equal(row.textContent, '\u{1F6A9} 已扫描完 2,314 个文件，开始归档。');
-    assert.equal(row.title, '已扫描完 2,314 个文件，开始归档。');
-    assert.equal(row.style.whiteSpace, 'nowrap');
-    assert.equal(row.style.textOverflow, 'ellipsis');
-
-    // A newer milestone takes the same row.
-    hud._syncTaskMilestoneRow(node, { status: 'waiting_user', milestone: 'Sorting the videos.' });
-    assert.equal(names(node).filter((name) => name === 'task-card-milestone').length, 1);
-    assert.equal(node.querySelector('.task-card-milestone').textContent, '\u{1F6A9} Sorting the videos.');
+    const row = hud._toHudTask(task({ milestone: '  已扫描完 2,314 个文件，开始归档。 ', doing: '正在归档' }));
+    assert.equal(row.status, 'running');
+    assert.equal(row.note, '已扫描完 2,314 个文件，开始归档。');
+    assert.equal(row.noteTone, '');
+    // What it is doing is the second line, on its own.
+    assert.equal(row.doing, '正在归档');
 });
 
-test('with a question on the card it still goes right under what the familiar is doing', () => {
+test('no milestone, or only blanks: no third line', () => {
     const hud = load();
-    const node = element('task-card');
-    node.appendChild(element('task-card-header'));
-    node.appendChild(element('task-card-desc'));
-    node.appendChild(element('task-ask'));
-    node.appendChild(element('task-progress-row'));
-
-    hud._syncTaskMilestoneRow(node, { status: 'waiting_user', milestone: 'Half done.' });
-
-    assert.deepEqual(names(node), ['task-card-header', 'task-card-desc', 'task-card-milestone', 'task-ask', 'task-progress-row']);
+    for (const milestone of [undefined, null, '', '   ', 42]) {
+        assert.equal(hud._toHudTask(task({ milestone })).note, '', String(milestone));
+    }
 });
 
-test('a milestone that came before what the familiar is doing moves under it once that comes', () => {
+test('waiting for the user: the question card stands where the third line would be', () => {
     const hud = load();
-    const node = element('task-card');
-    node.appendChild(element('task-card-header'));
-    node.appendChild(element('task-progress-row'));
-
-    // The milestone first, with no row of what it is doing yet.
-    hud._syncTaskMilestoneRow(node, { status: 'running', milestone: 'Half done.' });
-    assert.deepEqual(names(node), ['task-card-header', 'task-card-milestone', 'task-progress-row']);
-
-    // Then what it is doing: the real description row goes before the progress row, and the
-    // milestone row is put back under it on the same update.
-    const task = { status: 'running', doing: 'bash: make', milestone: 'Half done.', params: { description: 'Build it' } };
-    hud._syncTaskDescriptionRow(node, task, true);
-    hud._syncTaskMilestoneRow(node, task);
-    assert.deepEqual(names(node), ['task-card-header', 'task-card-desc', 'task-card-milestone', 'task-progress-row']);
-
-    // Synced again with nothing new: it stays where it is, once.
-    hud._syncTaskMilestoneRow(node, task);
-    assert.deepEqual(names(node), ['task-card-header', 'task-card-desc', 'task-card-milestone', 'task-progress-row']);
+    const row = hud._toHudTask(task({
+        status: 'waiting_user', milestone: 'Half done.',
+        question: { id: 'q1', kind: 'report', question: 'Which one do I keep?' }
+    }));
+    assert.equal(row.status, 'ask');
+    assert.equal(row.note, '');
+    assert.equal(row.ask.qid, 'q1');
+    assert.equal(row.ask.taskId, 'c1');
 });
 
-test('without a description row it goes before the progress row', () => {
-    const hud = load();
-    const node = element('task-card');
-    node.appendChild(element('task-card-header'));
-    node.appendChild(element('task-progress-row'));
-
-    hud._syncTaskMilestoneRow(node, { status: 'running', milestone: 'Half done.' });
-
-    assert.deepEqual(names(node), ['task-card-header', 'task-card-milestone', 'task-progress-row']);
-});
-
-test('no milestone, or a task that is over, shows no milestone row', () => {
+test('once it is over, the third line is what came of it, never the old milestone', () => {
     const hud = load();
     for (const status of ['completed', 'failed', 'blocked', 'cancelled']) {
-        const node = card();
-        hud._syncTaskMilestoneRow(node, { status: 'running', milestone: 'Half done.' });
-        hud._syncTaskMilestoneRow(node, { status, milestone: 'Half done.' });
-        assert.equal(node.querySelector('.task-card-milestone'), null, status);
+        const row = hud._toHudTask(task({ status, milestone: 'Half done.', outcome_brief: 'Sorted 23 files.' }));
+        assert.equal(row.note, 'Sorted 23 files.', status);
     }
-    const node = card();
-    hud._syncTaskMilestoneRow(node, { status: 'running' });
-    hud._syncTaskMilestoneRow(node, { status: 'running', milestone: '   ' });
-    assert.equal(node.querySelector('.task-card-milestone'), null);
-    // The host says none as null once a task is over: a row that was there goes.
-    hud._syncTaskMilestoneRow(node, { status: 'running', milestone: 'Half done.' });
-    hud._syncTaskMilestoneRow(node, { status: 'queued', milestone: null });
-    assert.equal(node.querySelector('.task-card-milestone'), null);
+    assert.equal(hud._toHudTask(task({ status: 'cancelled', milestone: 'Half done.' })).note, '');
+    assert.equal(hud._toHudTask(task({ status: 'queued', milestone: 'Half done.' })).note, '');
 });
 
-test('both the new card and the update of a card keep the milestone row in step', () => {
-    // A card is put together by _createTaskCard and updated by _updateTaskCard: each must sync the row,
-    // or a milestone that came after the card was made would never show.
-    const calls = HUD_SOURCE.match(/this\._syncTaskMilestoneRow\(card, task\);/g) || [];
-    assert.equal(calls.length, 2);
-    for (const name of ['_createTaskCard', '_updateTaskCard']) {
-        const start = HUD_SOURCE.indexOf(`window.AgentHUD.${name} = function`);
-        assert.ok(start >= 0, name);
-        const end = HUD_SOURCE.indexOf('\nwindow.AgentHUD.', start + 1);
-        assert.ok(HUD_SOURCE.slice(start, end).includes('this._syncTaskMilestoneRow(card, task);'), name);
-    }
+test('the sentence added to an answer that was not taken stands on the third line for a while, in the danger tone', () => {
+    const hud = load();
+    hud._askNotices = { c1: '回答送到了，补的那句没送到。' };
+    const row = hud._toHudTask(task({ milestone: 'Half done.' }));
+    assert.equal(row.note, '回答送到了，补的那句没送到。');
+    assert.equal(row.noteTone, 'danger');
+});
+
+test('a plugin that tells its steps: the steps go to the bar, not to the third line', () => {
+    const hud = load();
+    const row = hud._toHudTask({ id: 'p1', type: 'user_plugin', status: 'running', params: { description: 'weather', plugin_name: '天气查询' }, step: 2, step_total: 5, progress: 0.4 });
+    assert.equal(row.kind, 'plugin');
+    assert.equal(row.who, '天气查询');
+    assert.deepEqual([...row.steps], [2, 5]);
+    assert.equal(row.progress, 0.4);
+    // No steps told (or nonsense): none drawn.
+    assert.equal(hud._toHudTask({ id: 'p2', type: 'user_plugin', status: 'running', step: 2, step_total: 0 }).steps, undefined);
+    // A familiar's steps are not a plugin's: never shown as a bar.
+    assert.equal(hud._toHudTask(task({ step: 1, step_total: 3 })).steps, undefined);
 });

@@ -12,33 +12,33 @@
       <div class="metrics-bar__cells">
         <template v-if="hasMetrics">
           <div class="metrics-cell">
-            <el-icon class="metrics-cell__icon" :size="13"><Lightning /></el-icon>
+            <el-icon class="metrics-cell__icon" :size="13"><BoltIcon /></el-icon>
             <span class="metrics-cell__value">{{ cpuDisplay }}</span>
             <span class="metrics-cell__label">CPU</span>
           </div>
           <div class="metrics-cell">
-            <el-icon class="metrics-cell__icon" :size="13"><Coin /></el-icon>
+            <el-icon class="metrics-cell__icon" :size="13"><CoinIcon /></el-icon>
             <span class="metrics-cell__value">{{ memDisplay }}</span>
             <span class="metrics-cell__label">{{ t('metrics.memory') }}</span>
           </div>
           <div class="metrics-cell">
-            <el-icon class="metrics-cell__icon" :size="13"><Connection /></el-icon>
+            <el-icon class="metrics-cell__icon" :size="13"><StackIcon /></el-icon>
             <span class="metrics-cell__value">{{ metrics!.num_threads }}</span>
             <span class="metrics-cell__label">{{ t('metrics.threads') }}</span>
           </div>
           <div v-if="metrics!.pending_requests != null" class="metrics-cell">
-            <el-icon class="metrics-cell__icon" :size="13"><Message /></el-icon>
+            <el-icon class="metrics-cell__icon" :size="13"><ChatIcon /></el-icon>
             <span class="metrics-cell__value">{{ metrics!.pending_requests }}</span>
             <span class="metrics-cell__label">{{ t('metrics.pendingRequests') }}</span>
           </div>
           <div v-if="metrics!.total_executions != null" class="metrics-cell">
-            <el-icon class="metrics-cell__icon" :size="13"><DataAnalysis /></el-icon>
+            <el-icon class="metrics-cell__icon" :size="13"><ChartIcon /></el-icon>
             <span class="metrics-cell__value">{{ metrics!.total_executions }}</span>
             <span class="metrics-cell__label">{{ t('metrics.totalExecutions') }}</span>
           </div>
         </template>
         <div v-else class="metrics-cell metrics-cell--empty">
-          <el-icon class="metrics-cell__icon" :size="13"><Lightning /></el-icon>
+          <el-icon class="metrics-cell__icon" :size="13"><BoltIcon /></el-icon>
           <span class="metrics-cell__value">{{ emptyDisplay }}</span>
         </div>
       </div>
@@ -49,9 +49,15 @@
 <script setup lang="ts">
 import { computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Lightning, Coin, Connection, Message, DataAnalysis } from '@element-plus/icons-vue'
+import { iconBolt, iconChart, iconChat, iconCoin, iconStack } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { useMetricsStore } from '@/stores/metrics'
 import type { PluginMetrics } from '@/types/api'
+const BoltIcon = nekoElIcon(iconBolt)
+const ChartIcon = nekoElIcon(iconChart)
+const ChatIcon = nekoElIcon(iconChat)
+const CoinIcon = nekoElIcon(iconCoin)
+const StackIcon = nekoElIcon(iconStack)
 
 interface Props {
   pluginId: string
@@ -194,45 +200,44 @@ watch([() => props.pluginId, isRunning], ([newId, running]) => {
 .metrics-cell {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--nk-s-1);
   padding: 4px 10px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--el-fill-color-light) 70%, transparent);
-  border: 1px solid color-mix(in srgb, var(--el-border-color) 30%, transparent);
-  font-size: 12px;
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+  border: 1px solid var(--nk-card-edge);
+  font-size: var(--nk-fs-xs);
   line-height: 1;
   transition:
-    background-color 0.2s ease,
-    border-color 0.2s ease,
-    transform 0.2s ease;
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease);
 }
 
 .metrics-cell:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 6%, var(--el-bg-color));
-  border-color: color-mix(in srgb, var(--el-color-primary) 20%, var(--el-border-color));
-  transform: translateY(-1px);
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
 }
 
 .metrics-cell--empty {
   max-width: 100%;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .metrics-cell__icon {
   flex-shrink: 0;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .metrics-cell__value {
-  font-weight: 650;
+  font-family: var(--nk-font-num);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
 }
 
 .metrics-cell__label {
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
-  max-width: 60px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
+  max-width: 64px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -245,7 +250,8 @@ watch([() => props.pluginId, isRunning], ([newId, running]) => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .metrics-bar {
+  .metrics-bar,
+  .metrics-cell {
     transition: none !important;
   }
 }

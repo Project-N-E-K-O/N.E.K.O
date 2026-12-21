@@ -182,11 +182,12 @@ test('侧栏里 id 带 # 的适配器，编码后仍进到正确的适配器页'
     route.fulfill({ contentType: 'text/html', body: '<html><body>adapter panel</body></html>' }),
   )
 
-  // 从侧栏点进去，而不是直接 goto 适配器页：这条路由链接就是被修的地方。
+  // 从开发者中心点进去，而不是直接 goto 适配器页：这条路由链接（id 编码进路径）就是被修的地方。
   await page.goto(`${PREVIEW_ORIGIN}/ui/`, { waitUntil: 'load' })
   await page.evaluate(() => document.getElementById('plugin-manager-boot-shell')?.remove())
+  await page.locator('.sidebar .nav-dev').click()
 
-  const adapterItem = page.locator('.sidebar .nav-item--sub', { hasText: '哈希适配器' })
+  const adapterItem = page.locator('.dev-center .dev-row', { hasText: '哈希适配器' })
   await expect(adapterItem).toBeVisible({ timeout: 15_000 })
   await adapterItem.click()
 

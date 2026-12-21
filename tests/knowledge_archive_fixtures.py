@@ -21,11 +21,18 @@ from utils.embedding_contract import EmbedDeferred
 
 def specification(dimension=64, quantization="int8"):
     """Use a complete synthetic identity, never loading a native encoder."""
-    return {"model_id": f"local-text-retrieval-v1-{dimension}d-{quantization}-mlen1024",
+    return {"model_id": f"local-text-retrieval-v1-{dimension}d-{quantization}-mlen1024-qdprefix1",
             "profile": "local-text-retrieval-v1", "dimension": dimension,
             "quantization": quantization, "max_length": 1024,
-            "processing_version": "neko-onnx-last-token-truncate-l2-v1",
+            "processing_version": "neko-onnx-last-token-truncate-l2-v2",
             "weights_sha256": {key: "a" * 64 for key in ("model", "external_data", "tokenizer")}}
+
+
+def v1_specification(dimension=64, quantization="int8"):
+    """The identity of packs made before the input prefixes (processing v1)."""
+    return {**specification(dimension, quantization),
+            "model_id": f"local-text-retrieval-v1-{dimension}d-{quantization}-mlen1024",
+            "processing_version": "neko-onnx-last-token-truncate-l2-v1"}
 
 
 def make_chunk_plan_archive(tmp_path, *, reverse=False):

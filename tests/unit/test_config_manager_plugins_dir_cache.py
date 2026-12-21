@@ -103,9 +103,11 @@ def test_get_plugins_directory_follows_storage_env_without_replacing_singleton(
     assert config_manager_module._config_manager is singleton
 
 
+@pytest.mark.parametrize("split_anchor", [False, True])
 def test_get_config_manager_survives_host_storage_env_refresh(
     _isolated_config_manager_env,
     monkeypatch: pytest.MonkeyPatch,
+    split_anchor: bool,
 ) -> None:
     """Re-exporting the current storage layout (as the plugin host does) keeps the same instance."""
     from utils.storage_layout import build_storage_layout, export_storage_layout_to_env
@@ -134,6 +136,7 @@ def test_get_config_manager_survives_host_storage_env_refresh(
         build_storage_layout(
             selected_root=first.app_docs_dir,
             anchor_root=first.anchor_root,
+            policy_anchor_root=tmp_path / "policy" if split_anchor else first.anchor_root,
             source="active_runtime",
         ),
         environ=refreshed_env,

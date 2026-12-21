@@ -28,9 +28,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.websocket_source_harness import read_websocket_source
+from tests.support.shell_template import expand_init_domains
+
 ROOT = Path(__file__).resolve().parents[2]
 DESIGN = ROOT / "docs" / "design" / "visit-infrastructure.md"
-WS = ROOT / "static" / "app" / "app-websocket.js"
 CHAT = ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
 DISPLAY_RELAY = ROOT / "static" / "visit" / "display-relay.js"
 CAT_SCENE = ROOT / "static" / "visit" / "cat-scene.js"
@@ -39,13 +41,13 @@ NATIVE_CAT_BRIDGE = ROOT / "static" / "visit" / "native-cat-bridge.js"
 CAT_SCENE_CSS = ROOT / "static" / "css" / "visit-cat-scene.css"
 CAT_WORLD_CSS = ROOT / "static" / "css" / "visit-cat-world.css"
 CAT_RESOURCE_REGISTRY = ROOT / "static" / "avatar" / "avatar-ui-buttons" / "cat-resource-registry.js"
-IDLE_PLAYGROUND = ROOT / "static" / "avatar" / "avatar-ui-buttons" / "idle-playground.js"
-PERSONA = ROOT / "static" / "app" / "visit-persona-panel.js"
+PERSONA = ROOT / "frontend/app-shell/src/foundation/visit-persona-panel.ts"
 ADAPTER = ROOT / "static" / "app" / "app-chat-adapter.js"
 SUBMIT = ROOT / "static" / "app" / "app-react-chat-window" / "message-bundle-actions-and-prompts.js"
 SCHEMA = ROOT / "frontend" / "react-neko-chat" / "src" / "message-schema.ts"
-BLOCK_VIEW = ROOT / "frontend" / "react-neko-chat" / "src" / "MessageBlockView.tsx"
+BLOCK_VIEW = ROOT / "frontend" / "react-neko-chat" / "src" / "messages" / "MessageBlockView.tsx"
 INDEX_CSS = ROOT / "static" / "css" / "index.css"
+DIALOGS_CSS = ROOT / "static" / "css" / "visit-dialogs.css"
 PERSONA_WINDOW_CSS = ROOT / "static" / "css" / "visit_persona_window.css"
 PERSONA_TEMPLATE = ROOT / "templates" / "visit_persona.html"
 TEMPLATES = (ROOT / "templates" / "index.html", ROOT / "templates" / "chat.html")
@@ -53,12 +55,14 @@ LOCALES = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
 
 
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    from tests.static_app_parts import read_path_or_parts, read_visit_chat_sources
+
+    return read_visit_chat_sources() if path == CHAT else read_path_or_parts(path)
 
 
 def _function_body(source: str, name: str) -> str:
     """Body of ``function name(...) {...}`` (brace matched; good enough for these files)."""
-    match = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", source)
+    match = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)(?:\s*:\s*[^{]+)?\s*\{", source)
     assert match, name
     depth, i = 1, match.end()
     while depth:
@@ -96,7 +100,7 @@ def _design_status_codes() -> set[str]:
 
 
 def test_onopen_sends_visit_bind_with_the_csrf_token():
-    source = _read(WS)
+    source = read_websocket_source()
     onopen = source[source.index("S.socket.onopen = function"):source.index("S.socket.onmessage = function")]
     assert "_sendVisitBind(_thisSocket)" in onopen
     bind = _function_body(source, "_sendVisitBind")
@@ -109,16 +113,16 @@ def test_onopen_sends_visit_bind_with_the_csrf_token():
 
 
 def test_every_visit_downlink_type_is_dispatched():
-    source = _read(WS)
+    source = read_websocket_source()
     generic = source[source.index("// 串门帧（visit_*）统一再派发一份"):]
-    generic = generic[:generic.index("// Persistent display resources")]
+    generic = generic[:generic.index("Object.prototype.hasOwnProperty.call(handlers, handledType)")]
     assert "response.type.indexOf('visit_') === 0" in generic
     assert "new CustomEvent('neko-visit-frame', { detail: response })" in generic
     downlink = {"visit_line", "visit_line_delta", "visit_line_abort", "visit_typing",
                 "visit_state_change", "visit_invite", "visit_debrief"}
     block = source[source.index("// 串门帧（§4.5 全部 visit_* 下行）"):]
-    block = block[:block.index("return;\n                }") + 1]
-    found = set(re.findall(r"response\.type === '(visit_[a-z_]+)'", block))
+    block = block[:block.index("} satisfies WsHandlers;")]
+    found = set(re.findall(r"^        (visit_[a-z_]+): handleVisitFrame,", block, re.M))
     assert downlink <= found
     assert "nekoVisitChat.handleFrame(response)" in block
     # Cat scenes use the generic visit_* event and do not enter the dialogue state machine.
@@ -134,8 +138,8 @@ def test_chat_surface_handles_every_state_change_action_of_the_design():
 
 
 def test_status_toast_map_keys_are_exactly_the_design_codes():
-    source = _read(WS)
-    block = source[source.index("var VISIT_STATUS_TOAST_KEYS = {"):]
+    source = read_websocket_source()
+    block = source[source.index("var VISIT_STATUS_TOAST_KEYS: Record<string, string> = {"):]
     block = block[:block.index("};")]
     keys = set(re.findall(r"^\s+([A-Za-z_]+):", block, re.M))
     assert keys == _design_status_codes()
@@ -144,7 +148,7 @@ def test_status_toast_map_keys_are_exactly_the_design_codes():
 
 
 def test_blob_branch_is_untouched():
-    source = _read(WS)
+    source = read_websocket_source()
     pinned = (
         "            // Binary audio data\n"
         "            if (event.data instanceof Blob) {\n"
@@ -158,13 +162,13 @@ def test_blob_branch_is_untouched():
         "                return;\n"
         "            }\n"
     )
-    assert pinned in source
+    assert "\n".join(line[4:] for line in pinned.splitlines()) in source
 
 
 def test_chat_window_skips_the_iframe_but_still_renders_lines():
-    source = _read(WS)
+    source = read_websocket_source()
     block = source[source.index("// 串门帧（§4.5 全部 visit_* 下行）"):]
-    block = block[:block.index("return;\n                }") + 1]
+    block = block[:block.index("} satisfies WsHandlers;")]
     bridge = block.index("nekoVisitParentBridge.onStateChange")
     guard = block.rfind("_isVisitChatFollowerWindow()", 0, bridge)
     assert guard != -1 and "!_isVisitChatFollowerWindow()" in block
@@ -204,10 +208,10 @@ def test_chat_window_relays_visit_lifecycle_to_the_pet_window():
     assert "phase: 'commit'" in snapshot_relay
 
     index = _read(ROOT / "templates" / "index.html")
-    chat_template = _read(ROOT / "templates" / "chat.html")
+    chat_template = expand_init_domains(_read(ROOT / "templates" / "chat.html"))
     assert index.index("/static/visit/parent-bridge.js") < index.index("/static/visit/display-relay.js")
     assert chat_template.index("/static/visit/display-relay.js") < chat_template.index(
-        "/static/app/app-react-chat-window/visit-chat.js"
+        'data-init-domain="chat-host-features"'
     )
 
 
@@ -330,10 +334,10 @@ def test_cat_world_relay_http_and_assets_form_one_bounded_pipeline():
 
 
 def test_cat_scene_visible_runner_is_loaded_after_chat_api_and_uses_group_resources():
-    index = _read(ROOT / "templates" / "index.html")
+    index = expand_init_domains(_read(ROOT / "templates" / "index.html"))
     assert "/static/css/visit-cat-scene.css" in index
     assert index.index("/static/visit/display-relay.js") < index.index(
-        "/static/app/app-react-chat-window/visit-chat.js"
+        'data-init-domain="chat-host-features"'
     ) < index.index("/static/visit/native-cat-bridge.js") < index.index(
         "/static/visit/cat-scene.js"
     )
@@ -346,7 +350,10 @@ def test_cat_scene_visible_runner_is_loaded_after_chat_api_and_uses_group_resour
     assert "retainedCatPhase || lastDisplayState" in relay
 
     registry = _read(CAT_RESOURCE_REGISTRY)
-    assert "function getAppearanceForGroup(groupId, slot, options)" in registry
+    assert re.search(
+        r"function getAppearanceForGroup\(\s*groupId(?::\s*string)?,\s*slot(?::\s*string)?,\s*options\??(?::\s*Record<string,\s*any>)?,?\s*\)",
+        registry,
+    )
     read_slot = _function_body(registry, "readSlot")
     assert "Number.isSafeInteger(options.seed)" in read_slot
     assert "(options.seed >>> 0) % urls.length" in read_slot
@@ -417,7 +424,9 @@ def test_cat_scene_reuses_visit_http_and_guards_existing_model_return():
     assert "dispatchVisitStatus({ action: 'ended', visit_id: visitId })" in reconcile
     assert "confirmCatVisitEnded: confirmCatVisitEnded" in chat
 
-    playground = _read(IDLE_PLAYGROUND)
+    from tests.unit.avatar_ui_buttons_source import read_avatar_ui_button_part
+
+    playground = read_avatar_ui_button_part("idle-playground.js")
     dispatch = _function_body(playground, "_dispatchNekoIdleReturnClickFromButton")
     guard_helper = _function_body(playground, "_guardNekoVisitCatReturn")
     guard = guard_helper.index("visitCatScene.guardModelReturn(commitReturn)")
@@ -472,12 +481,11 @@ def test_index_css_has_the_tool_rules():
 
 @pytest.mark.parametrize("template", TEMPLATES, ids=lambda p: p.name)
 def test_both_templates_load_the_chat_surface_before_the_host_api(template):
-    html = _read(template)
-    chat = html.index("/static/app/app-react-chat-window/visit-chat.js")
-    persona = html.index("/static/app/visit-persona-panel.js")
-    host_api = html.index("/static/app/app-react-chat-window/resize-drag-and-api.js")
-    # resize-drag-and-api.js deletes __appReactChatWindowParts at its end; this must precede it
-    assert chat < host_api and persona > 0
+    html = expand_init_domains(_read(template))
+    chat = html.index('data-init-domain="chat-host-features"')
+    persona = html.index('data-init-domain="visit-persona-panel"')
+    host_api = html.index('data-init-domain="chat-host-api"')
+    assert chat < persona < host_api
 
 
 def test_chat_surface_has_no_raf_and_no_websocket():
@@ -601,7 +609,7 @@ def test_persona_panel_endpoints_and_review_flag():
     urls = set(re.findall(r"'(/api/visit/[^'?]*)", panel))
     assert urls == {"/api/visit/persona", "/api/visit/persona/regenerate"}
     assert "getMutationHeaders" in panel
-    assert "var body = { reviewed: true };" in _function_body(panel, "save")
+    assert re.search(r"var body(?:: \w+)? = \{ reviewed: true \};", _function_body(panel, "save"))
     assert "window.openVisitPersonaPreview = function" in panel
 
 
@@ -642,8 +650,8 @@ def test_every_key_the_chat_surface_uses_exists_in_every_locale():
     used = set()
     for path in (CHAT, PERSONA):
         used |= set(re.findall(r"\bt\('((?:visit|chat)\.[A-Za-z0-9_.]+[A-Za-z0-9_])'", _read(path)))
-    ws = _read(WS)
-    block = ws[ws.index("var VISIT_STATUS_TOAST_KEYS = {"):]
+    ws = read_websocket_source()
+    block = ws[ws.index("var VISIT_STATUS_TOAST_KEYS: Record<string, string> = {"):]
     used |= set(re.findall(r":\s*'(visit\.[^']+)'", block[:block.index("};")]))
     for lang in LOCALES:
         flat = _flatten("", _locale(lang))
@@ -654,8 +662,9 @@ def test_every_key_the_chat_surface_uses_exists_in_every_locale():
 def test_no_dehumanizing_address_in_visit_copy():
     banned = ("主人", "ご主人", "주인", "хозяин", "master")
     for lang in LOCALES:
-        for key in _flatten("visit", _locale(lang)["visit"]):
-            node = _locale(lang)
+        locale = _locale(lang)
+        for key in _flatten("visit", locale["visit"]):
+            node = locale
             for part in key.split("."):
                 node = node[part]
             low = str(node).lower()
@@ -677,7 +686,7 @@ def test_persona_panel_escape_and_failed_first_generation():
 
 
 def test_refused_bind_refreshes_the_token_and_retries_once_per_socket():
-    source = _read(WS)
+    source = read_websocket_source()
     status = _function_body(source, "_showVisitStatus")
     # Recognize only rejection of bind itself (backend reason:bind_refused), and retry using the connection that received this status
     assert "code === 'VISIT_E_UNAUTHORIZED' && details && details.reason === 'bind_refused'" in status
@@ -737,13 +746,15 @@ def test_visit_dialog_owns_compact_input_until_it_closes():
     assert "var releaseInteractive = acquireForceInteractiveLease();" in body
     close = body[body.index("close: function (value)"):body.index("setLines: function (lines)")]
     assert "releaseInteractive();" in close
-    lease = _function_body(source, "acquireForceInteractiveLease")
+    lease = _function_body(source, "acquireForceInteractiveLease").replace("state!.", "state.")
     assert "window.__nekoAcquireForceInteractiveLease" in lease
     assert "window.__nekoForceInteractiveLeaseState" in lease
     assert "state.count += 1;" in lease and "state.count = Math.max(0, state.count - 1);" in lease
     assert "if (state.count === 0)" in lease
 
-    css = _read(INDEX_CSS)
+    css = _read(DIALOGS_CSS)
+    for template in TEMPLATES:
+        assert "/static/css/visit-dialogs.css?v=" in _read(template), template.name
     overlay = re.search(r"\.visit-dialog-overlay\s*\{([^}]*)\}", css, re.S)
     dialog = re.search(r"\.visit-dialog\s*\{([^}]*)\}", css, re.S)
     assert overlay and "background: transparent" in overlay.group(1)
@@ -767,7 +778,7 @@ def test_persona_panel_keeps_actions_outside_its_scrollable_body():
     actions = re.search(r"\.visit-persona-actions\s*\{([^}]*)\}", css, re.S)
     assert root and "overflow-y: auto" in root.group(1)
     assert "#visit-persona-window-root::-webkit-scrollbar" in css
-    assert "width: 8px" in css and "rgba(64, 197, 241, 0.55)" in css
+    assert "width: 8px" in css and "var(--nk-line-strong)" in css
     assert actions and "flex: 0 0 auto" in actions.group(1)
     assert actions and "position: sticky" in actions.group(1) and "bottom: 0" in actions.group(1)
 
@@ -795,7 +806,7 @@ def test_persona_panel_owns_compact_input_and_has_no_dim_backdrop():
     assert "window.__nekoAcquireForceInteractiveLease" in lease
     assert "window.__nekoForceInteractiveLeaseState" in lease
 
-    css = _read(INDEX_CSS)
+    css = _read(DIALOGS_CSS)
     overlay = re.search(r"\.modal-overlay\.visit-persona-overlay\s*\{([^}]*)\}", css, re.S)
     dialog = re.search(r"\.visit-persona-overlay \.visit-persona\s*\{([^}]*)\}", css, re.S)
     assert overlay and "background: transparent" in overlay.group(1)
@@ -814,7 +825,7 @@ def test_persona_panel_is_reused_only_for_the_same_character():
     source = _read(PERSONA)
     assert "if (openPanel.catgirl === catgirl) return openPanel.result;" in source
     assert "openPanel.close(false);" in source
-    assert "panel.close = close;" in source
+    assert "close: close" in source
 
 
 def test_persona_panel_displays_the_real_character_name_instead_of_the_placeholder():

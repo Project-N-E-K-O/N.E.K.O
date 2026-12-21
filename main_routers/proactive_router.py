@@ -80,7 +80,6 @@ _PROACTIVE_BOOL_FIELDS = (
     "proactivePersonalChatEnabled",
     "proactiveMusicEnabled",
     "proactiveMemeEnabled",
-    "proactiveMiniGameInviteEnabled",
     "proactiveTheaterInviteEnabled",
 )
 _PROACTIVE_INT_FIELDS = (
@@ -90,6 +89,9 @@ _PROACTIVE_INT_FIELDS = (
 _PROACTIVE_FIELDS = _PROACTIVE_BOOL_FIELDS + _PROACTIVE_INT_FIELDS
 # Writable fields: exclude user-owned fields from the full set.
 _PROACTIVE_WRITABLE_FIELDS = frozenset(_PROACTIVE_FIELDS) - _USER_OWNED_FIELDS
+# Deprecated proactive keys accepted as a silent no-op when sent alone by older
+# clients or shells; requests mixing unknown or user-owned keys keep rejecting.
+_DEPRECATED_PROACTIVE_FIELDS = frozenset({"proactiveMiniGameInviteEnabled"})
 
 
 # Server-defined preset modes avoid separate copies in every caller.
@@ -106,7 +108,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": False,
         "proactiveMusicEnabled": False,
         "proactiveMemeEnabled": False,
-        "proactiveMiniGameInviteEnabled": False,
         "proactiveTheaterInviteEnabled": False,
     },
     "normal": {
@@ -118,7 +119,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": True,
         "proactiveMusicEnabled": True,
         "proactiveMemeEnabled": True,
-        "proactiveMiniGameInviteEnabled": True,
         "proactiveTheaterInviteEnabled": True,
         "proactiveChatInterval": 15,
         "proactiveVisionInterval": 10,
@@ -134,7 +134,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": True,
         "proactiveMusicEnabled": False,
         "proactiveMemeEnabled": False,
-        "proactiveMiniGameInviteEnabled": False,
         "proactiveTheaterInviteEnabled": False,
         "proactiveChatInterval": 60,
         "proactiveVisionInterval": 60,
@@ -149,7 +148,6 @@ PROACTIVE_PRESETS: dict[str, dict[str, Any]] = {
         "proactivePersonalChatEnabled": True,
         "proactiveMusicEnabled": True,
         "proactiveMemeEnabled": True,
-        "proactiveMiniGameInviteEnabled": True,
         "proactiveTheaterInviteEnabled": True,
         "proactiveChatInterval": 5,
         "proactiveVisionInterval": 5,
@@ -315,6 +313,12 @@ async def update_proactive_settings(request: Request):
         rejected_user_owned = sorted(set(data.keys()) & _USER_OWNED_FIELDS)
         payload = {k: v for k, v in data.items() if k in _PROACTIVE_WRITABLE_FIELDS}
         if not payload:
+            if (
+                not rejected_user_owned
+                and data
+                and set(data.keys()) <= _DEPRECATED_PROACTIVE_FIELDS
+            ):
+                return {"success": True, "applied": {}}
             err: dict[str, Any] = {"success": False, "error": "没有可识别的主动搭话字段"}
             if rejected_user_owned:
                 err["rejected_user_owned"] = rejected_user_owned

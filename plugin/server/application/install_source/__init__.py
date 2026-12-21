@@ -64,6 +64,7 @@ def build_install_source_manager() -> InstallSourceManager:
     at runtime.
     """
 
+    from plugin.server.infrastructure.host_state_store import get_host_state_store
     from plugin.settings import (
         get_builtin_plugin_config_root,
         get_user_plugin_config_root,
@@ -85,6 +86,8 @@ def build_install_source_manager() -> InstallSourceManager:
         builtin_root=builtin_root,
         user_root=user_root,
         scanner=scanner,
+        host_state_store=get_host_state_store(),
+        explicit_lock_path=False,
     )
 
 

@@ -29,17 +29,40 @@ import asyncio
 import logging
 import random
 import time
-from typing import TYPE_CHECKING, Any, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence
 
 import numpy as np
 
-from config.turn_context_settings import TURN_CONTEXT_ITEM_MAX_TOKENS, TURN_CONTEXT_QUERY_MAX_CHARS
+from config.turn_context_settings import (
+    TURN_CONTEXT_ITEM_MAX_TOKENS,
+    TURN_CONTEXT_KNOWLEDGE_RARE_PASSAGES,
+    TURN_CONTEXT_QUERY_MAX_CHARS,
+    TURN_CONTEXT_RARE_TERM_MAX_DOCS,
+)
 from .chunking import MAX_HEADER_CHARS, chunk_bodies
 from .models import MATERIAL_TYPES
-from .passive import PASSIVE_SEMANTIC_CANDIDATES, PassiveHit, select_hits, thresholds_for
+from .passive import (
+    PASSIVE_LEXICAL_TOP,
+    PASSIVE_PACK_LEADERS,
+    PackEvidence,
+    PassiveHit,
+    message_passage_terms,
+    select_hits,
+    thresholds_for,
+)
 from .registry import Registry
 from .render import RenderCard, render_reference_block, render_turn_cards
-from .retrieval import LEXICAL_CANDIDATES, RankedHit, SemanticMatch, best_excerpt_index, fuse, semantic_candidates
+from .retrieval import (
+    LEXICAL_CANDIDATES,
+    PackSemantics,
+    RankedHit,
+    SemanticMatch,
+    best_excerpt_index,
+    fuse,
+    pack_semantic_matches,
+    semantic_candidates,
+)
 from .store import StoredEntry, VectorSnapshot, normalize_vector
 from .text import title_key
 
@@ -65,6 +88,22 @@ def _disabled_in(entry: StoredEntry, registry: Registry) -> bool:
     """
     record = registry.packs.get(entry.pack_id)
     return entry.disabled or (record is not None and title_key(entry.title) in record.disabled_titles)
+
+
+@dataclass(frozen=True, slots=True)
+class _PassiveLexical:
+    """What the index says about a chat message before any vector is in."""
+
+    excluded_ids: set[int]
+    missing_cards: set[str]
+    disabled_ids: set[int]
+    exact_ids: list[int]
+    lexical_ids: list[int]
+    named_ids: list[int]
+    # Every pack's own leading keyword candidates, best first.
+    pack_lexical: Mapping[str, Sequence[int]]
+    # Rare passages each card shares with the message (see ``passive``).
+    passages: Mapping[int, int]
 
 
 class QueryEngine:
@@ -197,6 +236,30 @@ class QueryEngine:
         text = str(text or "").strip()[:TURN_CONTEXT_QUERY_MAX_CHARS]
         budget = min(max(int(budget_ms or DEFAULT_QUERY_BUDGET_MS), 50), MAX_QUERY_BUDGET_MS) / 1000
         excluded = {str(card_id) for card_id in exclude_card_ids or ()}
+        registry = self._runtime._registry
+        # Only a completed index check can establish that a row is missing.
+        missing_cards: set[str] = set()
+        disabled: dict[str, set[str]] = {}
+
+        def revoked(card_id: str) -> bool:
+            # Recheck carried cards against current policy even if Main missed
+            # a management response. A change can also race this lookup.
+            current = self._runtime._registry
+            pack_id, _, key = card_id.partition("/")
+            record = current.packs.get(pack_id)
+            if (not current.enabled or record is None or not record.enabled or not record.auto_context
+                    or record.effective_material_type != "knowledge" or pack_id in self._runtime._broken_packs):
+                return True
+            # Removing one source can leave its pack enabled without adding
+            # its old titles to disabled_titles.
+            snapshot = registry.packs.get(pack_id)
+            if snapshot is None or snapshot.pack_sha256 != record.pack_sha256:
+                return True
+            if card_id in missing_cards:
+                return True
+            if pack_id not in disabled:
+                disabled[pack_id] = set(record.disabled_titles)
+            return key in disabled[pack_id]
 
         def finish(result: str, **extra: Any) -> dict[str, Any]:
             elapsed = int((time.monotonic() - started) * 1000)
@@ -222,6 +285,8 @@ class QueryEngine:
                 "ok": True,
                 "result": result,
                 **sections,
+                "revoked_card_ids": sorted(card for card in excluded.union(sections["knowledge"]["card_ids"])
+                                           if revoked(card)),
                 "retrieval_mode": extra.get("retrieval_mode", ""),
                 "elapsed_ms": elapsed,
             }
@@ -232,7 +297,6 @@ class QueryEngine:
             return finish("disabled")
         if not text:
             return finish("miss")
-        registry = self._runtime._registry
         allowed = [
             pack_id
             for pack_id in self._allowed_pack_ids(registry, "auto")
@@ -251,7 +315,7 @@ class QueryEngine:
                     if not allowed:
                         return finish("miss")
                     picked, retrieval_mode = await self._passive_pick(
-                        text, allowed, deadline, registry, excluded
+                        text, allowed, deadline, registry, excluded, missing_cards
                     )
                     if not any(picked.values()):
                         return finish("miss", retrieval_mode=retrieval_mode)
@@ -274,12 +338,12 @@ class QueryEngine:
         deadline: float,
         registry: Registry,
         excluded: set[str],
+        missing_cards: set[str],
     ) -> tuple[dict[str, list[PassiveHit]], str]:
-        """Candidates from all three signals, judged per material type."""
+        """Candidates from every signal, judged per material type and, for
+        the vector bars, by each pack's own calibration."""
         model_id = self._runtime._current_model_id()
-        # Read together, with no await between: the generation names this
-        # very snapshot in the calibration cache.
-        snapshot, snapshot_key = self._runtime._vector_snapshot()
+        snapshot, _snapshot_key = self._runtime._vector_snapshot()
         snapshot = await self._runtime._compatible_vector_snapshot(snapshot)
         vector_packs = [
             pack_id
@@ -313,9 +377,22 @@ class QueryEngine:
         # Cards the session still carries are left out before any cut, so
         # they cannot take the slots of the next-best cards. Disabled cards
         # stay out of the vector cut and the calibration background too.
-        excluded_ids, disabled_ids, exact_ids, lexical_ids, named_ids = await self._runtime._query_thread(
-            self._passive_lexical_search, text, allowed, registry, excluded
+        # Shared passages only count together with a vector score: without
+        # a query vector on the way they are not looked up at all.
+        # Only a type with vectors can use shared passages; its packs without
+        # vectors still count as holders when a passage's rarity is judged.
+        scored = set(vector_packs) & set(snapshot.pack_ids) if snapshot is not None else set()
+        passage_packs = {
+            material_type: packs
+            for material_type, packs in type_packs.items()
+            if scored & set(packs)
+        } if embed_task is not None else {}
+        lexical = await self._runtime._query_thread(
+            self._passive_lexical_search, text, allowed, registry, excluded, passage_packs,
         )
+        # Preserve the completed check even if vector scoring or fetching
+        # candidates times out before this method can return.
+        missing_cards.update(lexical.missing_cards)
         query_vector: np.ndarray | None = None
         if embed_task is not None:
             remaining = deadline - time.monotonic()
@@ -326,11 +403,19 @@ class QueryEngine:
                 blob = normalize_vector(embed_task.result())
                 if blob is not None:
                     query_vector = np.frombuffer(blob, dtype="<f4")
-        # Each material type gets its own candidate cut, so many close cards
-        # of one type never push the other type's leader out.
-        semantic_by_type: dict[str, list[SemanticMatch]] = {}
+        pack_lexical = {
+            pack_id: list(ids[:PASSIVE_LEXICAL_TOP]) for pack_id, ids in lexical.pack_lexical.items()
+        }
+        lexical_candidates = list(dict.fromkeys([
+            *lexical.exact_ids, *lexical.named_ids, *lexical.lexical_ids,
+            *(entry_id for ids in pack_lexical.values() for entry_id in ids),
+            *lexical.passages,
+        ]))
+        # Every pack is scored on its own: its leaders are never pushed out
+        # by another pack's many close cards, and each keyword or passage
+        # candidate gets its real score rather than a place in a shared cut.
+        semantic_by_type: dict[str, PackSemantics] = {}
         if query_vector is not None:
-            vector_excluded = excluded_ids | disabled_ids
             # One hop per type: a query cancelled or timed out between them
             # does not go on scanning the other type while holding its slot.
             for material_type, packs in type_packs.items():
@@ -338,12 +423,18 @@ class QueryEngine:
                 if type_vector_packs:
                     semantic_by_type[material_type] = await self._runtime._query_thread(
                         self._passive_semantic_search, snapshot, query_vector,
-                        type_vector_packs, vector_excluded,
+                        type_vector_packs, lexical.disabled_ids, lexical.excluded_ids,
+                        lexical_candidates,
                     )
-        semantic = [match for matches in semantic_by_type.values() for match in matches]
-        candidate_ids = list(dict.fromkeys(
-            [*exact_ids, *named_ids, *lexical_ids, *(m.entry_id for m in semantic)]
-        ))
+        candidate_ids = list(dict.fromkeys([
+            *lexical_candidates,
+            *(
+                match.entry_id
+                for semantics in semantic_by_type.values()
+                for matches in semantics.leaders.values()
+                for match in matches
+            ),
+        ]))
         entries = await self._runtime._query_thread(self._runtime._store.fetch_entries, candidate_ids)
         allowed_set = await self._runtime._query_thread(self._runtime._current_packs, allowed, registry)
         picked: dict[str, list[PassiveHit]] = {}
@@ -359,75 +450,132 @@ class QueryEngine:
                 and not _disabled_in(entry, registry)
                 and f"{entry.pack_id}/{title_key(entry.title)}" not in excluded
             }
-            type_vector_packs = [pack_id for pack_id in vector_packs if pack_id in type_set]
-            background = (
-                self._runtime._calibration.background(
-                    snapshot, snapshot_key, type_vector_packs, material_type, self._runtime._thread,
-                    excluded_entry_ids=disabled_ids,
+            semantics = semantic_by_type.get(material_type)
+            backgrounds = (
+                self._runtime._calibration.backgrounds(
+                    snapshot,
+                    {
+                        pack_id: material
+                        for pack_id, material in semantics.materials.items()
+                        if pack_id in type_set
+                    },
+                    self._runtime._thread,
+                    # A snapshot replaced during this lookup is read, never measured.
+                    schedule=self._runtime._vector_snapshot()[0] is snapshot,
                 )
-                if query_vector is not None and type_vector_packs
-                else None
+                if semantics is not None
+                else {}
             )
+            packs = {
+                pack_id: PackEvidence(
+                    thresholds=thresholds_for(material_type, backgrounds.get(pack_id)),
+                    lexical=pack_lexical.get(pack_id, ()),
+                    leaders=semantics.leaders.get(pack_id, ()) if semantics is not None else (),
+                )
+                for pack_id in sorted(type_set)
+            }
             picked[material_type] = select_hits(
                 text,
                 entries=entries,
                 usable=usable,
-                exact_ids=[entry_id for entry_id in exact_ids if entry_id in usable],
-                named_ids=[entry_id for entry_id in named_ids if entry_id in usable],
-                lexical_ids=[entry_id for entry_id in lexical_ids if entry_id in usable],
-                semantic=[
-                    match for match in semantic_by_type.get(material_type, ())
-                    if match.entry_id in usable
-                ],
-                thresholds=thresholds_for(material_type, background),
+                exact_ids=[entry_id for entry_id in lexical.exact_ids if entry_id in usable],
+                named_ids=[entry_id for entry_id in lexical.named_ids if entry_id in usable],
+                lexical_ids=[entry_id for entry_id in lexical.lexical_ids if entry_id in usable],
+                packs=packs,
+                scores=semantics.scores if semantics is not None else {},
+                passages=lexical.passages,
             )
         return picked, ("hybrid" if query_vector is not None else "bm25")
 
-    def _excluded_entry_ids(self, card_ids: set[str]) -> set[int]:
-        """Entry ids of ``pack_id/title_key`` card ids."""
+    def _carried_entries(
+        self, card_ids: set[str], pack_ids: list[str], registry: Registry,
+    ) -> tuple[set[int], set[str]]:
+        """Return existing entry IDs and missing card IDs only for the titles checked."""
+        if not card_ids:
+            return set(), set()
+        eligible = set(pack_ids)
         titles: dict[str, list[str]] = {}
+        missing: set[str] = set()
         for card_id in card_ids:
             pack_id, _, key = card_id.partition("/")
-            if pack_id and key:
+            if pack_id in eligible and key:
                 titles.setdefault(pack_id, []).append(key)
-        return self._runtime._store.entry_ids_by_title(titles) if titles else set()
+                missing.add(card_id)
+        existing: set[int] = set()
+        store = self._runtime._store
+        # An unpublished replacement can roll back between these reads.
+        # Only the revision that supplied the titles can prove a removal.
+        with store.read_snapshot():
+            # The index's disabled bit can roll back before publication.
+            # Only the published disabled_titles policy can revoke a present card.
+            for pack_id, key, entry_id in store.entries_by_title(titles):
+                existing.add(entry_id)
+                missing.discard(f"{pack_id}/{key}")
+            if missing:
+                current = self._runtime._current_packs(pack_ids, registry)
+                missing = {card for card in missing if card.partition("/")[0] in current}
+        return existing, missing
 
     def _passive_lexical_search(
-        self, text: str, pack_ids: list[str], registry: Registry, excluded_cards: set[str]
-    ) -> tuple[set[int], set[int], list[int], list[int], list[int]]:
+        self,
+        text: str,
+        pack_ids: list[str],
+        registry: Registry,
+        excluded_cards: set[str],
+        passage_packs: Mapping[str, Sequence[str]],
+    ) -> _PassiveLexical:
         """Exclusions and keyword candidates in one worker-thread hop.
 
-        Returns the entry ids of ``excluded_cards``, the disabled entry ids of
+        The entry ids of ``excluded_cards``, the disabled entry ids of
         ``pack_ids`` (index and registry snapshot), then the exact, keyword
-        and named candidates.
+        (overall and per pack) and named candidates. With ``passage_packs``
+        (the packs of each material type), also the cards sharing rare
+        passages with the message; a passage is rare within one type.
+        All of it reads the index over one connection.
         """
-        excluded_ids = self._excluded_entry_ids(excluded_cards)
-        snapshot_disabled = self._snapshot_only_disabled(pack_ids, registry)
-        disabled_ids = self._runtime._store.disabled_entry_ids(pack_ids) | snapshot_disabled
-        # Disabled index rows are filtered in SQL already.
-        excluded = excluded_ids | snapshot_disabled
-        exact_ids, lexical_ids = self._runtime._store.lexical_candidates(
-            text, pack_ids=pack_ids, limit=LEXICAL_CANDIDATES, exclude_ids=excluded,
+        store = self._runtime._store
+        with store.reading():
+            excluded_ids, missing_cards = self._carried_entries(excluded_cards, pack_ids, registry)
+            snapshot_disabled = self._snapshot_only_disabled(pack_ids, registry)
+            disabled_ids = store.disabled_entry_ids(pack_ids) | snapshot_disabled
+            # Disabled index rows are filtered in SQL already.
+            excluded = excluded_ids | snapshot_disabled
+            exact_ids, lexical_ids, pack_lexical = store.lexical_candidates_by_pack(
+                text, pack_ids=pack_ids, limit=LEXICAL_CANDIDATES, exclude_ids=excluded,
+            )
+            named_ids = store.named_candidates(text, pack_ids=pack_ids, exclude_ids=excluded)
+            passages: dict[int, int] = {}
+            terms = message_passage_terms(text) if passage_packs else []
+            if len(terms) >= TURN_CONTEXT_KNOWLEDGE_RARE_PASSAGES:
+                passages = store.rare_passage_counts(
+                    terms,
+                    pack_groups=list(passage_packs.values()),
+                    max_entries=TURN_CONTEXT_RARE_TERM_MAX_DOCS,
+                    min_shared=TURN_CONTEXT_KNOWLEDGE_RARE_PASSAGES,
+                    exclude_ids=excluded,
+                )
+        return _PassiveLexical(
+            excluded_ids, missing_cards, disabled_ids, exact_ids, lexical_ids, named_ids, pack_lexical, passages,
         )
-        named_ids = self._runtime._store.named_candidates(text, pack_ids=pack_ids, exclude_ids=excluded)
-        return excluded_ids, disabled_ids, exact_ids, lexical_ids, named_ids
 
     def _passive_semantic_search(
         self,
         snapshot: VectorSnapshot | None,
         query_vector: np.ndarray,
         pack_ids: list[str],
-        excluded_ids: set[int],
-    ) -> list[SemanticMatch]:
-        """Vector candidates of one material type, with its own cut so many
-        close cards of one type never push the other type's leader out."""
-        return semantic_candidates(
+        disabled_ids: Collection[int],
+        carried_ids: Collection[int],
+        candidate_ids: Collection[int],
+    ) -> PackSemantics:
+        """Vector evidence of one material type, each pack scored on its own."""
+        return pack_semantic_matches(
             snapshot,
             query_vector,
-            allowed_pack_ids=pack_ids,
-            exclude_entry_ids=excluded_ids,
-            limit=PASSIVE_SEMANTIC_CANDIDATES,
-            threshold=-1.0,
+            pack_ids=pack_ids,
+            disabled_entry_ids=disabled_ids,
+            skipped_entry_ids=carried_ids,
+            leaders=PASSIVE_PACK_LEADERS,
+            entry_ids=candidate_ids,
         )
 
     def _render_turn_sections(

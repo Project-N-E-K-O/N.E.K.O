@@ -37,27 +37,270 @@
 
 /* Logo styling */
 .VPNavBarTitle .logo {
-  border-radius: 50%;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
 }
 
-/* Hero image – make banner larger */
-.VPHero .VPImage {
-  max-width: 420px !important;
-  max-height: unset !important;
+/* Home only. Match the app's 晴窗 and 星辉 palettes from static/css/neko-ui.css. */
+.VPHome {
+  --nk-ink: #223751;
+  --nk-ink-2: #49617f;
+  --nk-primary-ink: #215f97;
+  /* Keep the pale hero glow, but give white button text enough contrast even on hover. */
+  --nk-lit: linear-gradient(90deg, #116ea5, #975889);
+  --vp-home-hero-image-background-image: linear-gradient(90deg, #40c5f1, #d9b6d8);
+  --nk-on-lit: #fff;
+  --nk-star: #fff;
+  --nk-star-corner: linear-gradient(45deg, #d9b6d8, #efb6d8);
+  --nk-star-scale: 1;
+  --nk-ink-sky: #3d6682;
+  --nk-r-card: 22px;
+  --nk-r-panel: 36px;
+  --nk-lit-shadow: 0 5px 10px rgb(43 83 119 / .23);
+  --nk-lit-glow: 0 0 0 transparent;
+  --nk-hover: brightness(1.06);
+  --nk-hover-ring: 0 0 0 transparent;
+  --nk-press: .97;
+  --nk-t-fast: 200ms;
+  --nk-t-base: 360ms;
+  --nk-ease: cubic-bezier(.45, .05, .25, 1);
+  --nk-star-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 0C12.7 6.9 17.1 11.3 24 12C17.1 12.7 12.7 17.1 12 24C11.3 17.1 6.9 12.7 0 12C6.9 11.3 11.3 6.9 12 0Z'/%3E%3C/svg%3E");
+  --nk-glass-sky: linear-gradient(180deg, #d0edff 20%, #f9e1f1 90%);
+  --nk-refraction: url('./assets/refract-day.webp');
+  --nk-rim: rgb(255 255 255 / .88);
+  --nk-shadow: rgb(43 77 112 / .19);
+  --nk-surface: rgb(255 255 255 / .8);
+  --nk-wash: linear-gradient(157deg, #d0edff80, transparent 55%);
+  --vp-c-brand-1: var(--nk-primary-ink);
+  --vp-c-brand-soft: #40c5f11f;
+  --vp-c-text-1: var(--nk-ink);
+  --vp-c-text-2: var(--nk-ink-2);
+  --vp-home-hero-name-color: var(--nk-primary-ink);
+  --vp-home-hero-name-background: none;
+  --vp-home-hero-image-filter: blur(64px);
+  background: var(--nk-wash) top center / 100% 920px no-repeat;
+}
+.dark .VPHome {
+  --nk-ink: #eeeafa;
+  --nk-ink-2: #c4bedf;
+  --nk-primary-ink: #ffd88a;
+  --nk-lit: linear-gradient(90deg, #ffd074, #f3b3b8);
+  --vp-home-hero-image-background-image: var(--nk-lit);
+  --nk-on-lit: #1c1a3d;
+  --nk-star: #ffd074;
+  --nk-star-corner: linear-gradient(45deg, #ffd074, #fff0c4);
+  --nk-star-scale: 1.2;
+  --nk-ink-sky: #eeeafa;
+  --nk-lit-shadow: 0 5px 12px rgb(4 6 28 / .5);
+  --nk-lit-glow: 0 0 14px rgb(255 208 116 / .38);
+  --nk-hover: brightness(1.12);
+  --nk-hover-ring: 0 0 0 1.5px rgb(255 208 116 / .82);
+  --nk-t-fast: 90ms;
+  --nk-t-base: 150ms;
+  --nk-ease: cubic-bezier(.1, .8, .2, 1);
+  --nk-glass-sky: linear-gradient(180deg, #1d1c48 20%, #2c2259 90%);
+  --nk-refraction: none;
+  --nk-rim: rgb(190 186 255 / .3);
+  --nk-shadow: rgb(4 6 28 / .5);
+  --nk-surface: #1d1c45;
+  --nk-wash: radial-gradient(ellipse at 75% 30%, #2c2259, transparent 67%);
+  --vp-c-brand-soft: #ffd07420;
+}
+/* Mirror the app’s system font stacks without loading its global window styles. */
+.VPHome, .VPHome [lang], .Layout:has(.VPHome) .VPNav {
+  --nk-font: "Noto Sans SC", "Source Han Sans SC", "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --nk-font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STZhongsong", "Noto Sans SC", serif;
+  --nk-ls: 1;
+  --nk-fw-title: 400;
+  --nk-fw-title-strong: 500;
+  --nk-track: calc(var(--nk-ls) * .08em);
+  --nk-track-wide: calc(var(--nk-ls) * .18em);
+  --vp-font-family-base: var(--nk-font);
+  font-family: var(--nk-font);
+  font-synthesis: none;
+}
+.VPHome:lang(ja), .Layout:has(.VPHome) .VPNav:lang(ja) {
+  --nk-font: "Noto Sans JP", "Source Han Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans SC", sans-serif;
+  --nk-font-display: "Noto Serif JP", "Source Han Serif JP", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif SC", serif;
+}
+.VPHome:lang(en), .VPHome [lang="en"], .Layout:has(.VPHome) .VPNav:lang(en) {
+  --nk-font: "Source Sans 3", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
+  --nk-font-display: "Source Serif 4", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
+  --nk-ls: .22;
+  --nk-fw-title: 300;
+  --nk-fw-title-strong: 400;
+}
+.Layout:has(.VPHome) .VPNavBarTitle .title {
+  font: 400 17px/1.4 var(--nk-font-display);
+  letter-spacing: calc(var(--nk-ls) * .06em);
+}
+.VPHome .VPHero .name {
+  font: 400 22px/1.4 var(--nk-font-display);
+  letter-spacing: calc(var(--nk-ls) * .06em);
+  margin-bottom: 8px;
+}
+.VPHome .VPHero .text {
+  font: var(--nk-fw-title) 30px/1.4 var(--nk-font-display);
+  color: var(--nk-ink);
+  letter-spacing: calc(var(--nk-ls) * .06em);
+  text-wrap: balance;
+}
+/* Title-only subset of the chat UI’s Yozai Medium, renamed under the OFL.
+ * Regenerate from frontend/react-neko-chat/public/assets/Yozai-Medium.ttf
+ * when the Chinese hero title changes. See /fonts/LICENSE-Yozai-OFL-1.1.txt. */
+@font-face {
+  font-family: "Neko Title";
+  src: url("/fonts/neko-title.woff2?v=2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+.VPHome:lang(zh-CN) .VPHero .text {
+  font-family: "Neko Title", var(--nk-font-display);
+  font-weight: 500;
+}
+.VPHome .VPHero .tagline {
+  font: 400 17px/1.65 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  text-wrap: balance;
+}
+.VPHome .VPHero .tagline span { white-space: nowrap; }
+.VPHome .VPFeature .title {
+  font: var(--nk-fw-title-strong) 17px/1.55 var(--nk-font-display);
+  letter-spacing: var(--nk-track-wide);
+}
+.VPHome .VPFeature .details {
+  font: 400 15px/1.75 var(--nk-font);
+  letter-spacing: var(--nk-track);
+}
+.VPHome .VPFeature .link-text {
+  font-weight: 500;
+  letter-spacing: var(--nk-track);
+}
+.VPHome .VPHero .image-bg { opacity: .24; }
+.VPHome .VPHero .image-src {
+  max-width: none !important;
+  max-height: none !important;
+  box-shadow: 0 0 0 4px var(--nk-rim), 0 12px 36px -6px var(--nk-shadow);
+  border-radius: var(--nk-r-card);
+}
+.VPHome .VPHero .VPButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  font: 500 15px/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls) * .12em);
+  text-decoration: none;
+  padding-inline: 16px;
+  background: var(--nk-surface);
+  color: var(--nk-primary-ink);
+  border: 1px solid var(--nk-rim);
+  box-shadow: 0 3px 8px var(--nk-shadow);
+}
+.VPHome .VPHero .action:first-child .VPButton {
+  position: relative;
+  overflow: visible;
+  background: var(--nk-lit) border-box;
+  color: var(--nk-on-lit);
+  border-color: transparent;
+  border-top-right-radius: 0;
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+.VPHome .VPHero .action:first-child .VPButton::after {
+  content: '';
+  position: absolute;
+  top: -9px;
+  right: -9px;
+  width: 18px;
+  height: 18px;
+  background: var(--nk-star-corner);
+  mask: var(--nk-star-mask) center / contain no-repeat;
+  scale: var(--nk-star-scale);
+  pointer-events: none;
+}
+.VPHome :is(.VPButton, .VPFeature):focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 4px;
+}
+.VPHome .VPHero .VPButton:hover { filter: var(--nk-hover); }
+.VPHome .VPHero .action:first-child .VPButton:hover {
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .VPHome .VPHero .VPButton, .VPHome .VPFeature {
+    transition: transform var(--nk-t-fast) var(--nk-ease),
+      filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+  }
+  .VPHome .VPHero .VPButton:active { transform: scale(var(--nk-press)); }
+}
+.VPHome .VPFeature {
+  background: var(--nk-surface);
+  box-shadow: 0 3px 14px -5px var(--nk-shadow);
+  border-radius: var(--nk-r-card);
+}
+.VPHome .VPFeature:hover { border-color: var(--nk-primary-ink); }
+@media (min-width: 768px) and (max-width: 1023px) {
+  .Layout:has(.VPHome) .VPNavBarSearch { padding-left: 8px; }
+  .Layout:has(.VPHome) .DocSearch-Button { width: 40px; padding: 0; justify-content: center; }
+  .Layout:has(.VPHome) .DocSearch-Button-Keys,
+  .Layout:has(.VPHome) .DocSearch-Button-Placeholder { display: none; }
+  .Layout:has(.VPHome) .VPNavBarMenuLink,
+  .Layout:has(.VPHome) .VPNavBarMenuGroup > .button { padding-inline: 6px; }
 }
 @media (min-width: 960px) {
-  .VPHero .VPImage {
-    max-width: 520px !important;
+  .VPHome .VPHero.has-image .main { max-width: 51.5%; }
+  .VPHome .VPHero .image-container { transform: none; }
+  .VPHome .VPHero .image-src { width: min(560px, 98%); }
+}
+@media (min-width: 640px) {
+  .VPHome .VPHero .text { font-size: 42px; }
+  .VPHome .VPHero .name { font-size: 30px; }
+}
+@media (min-width: 960px) and (max-width: 1079px) {
+  .VPHome .VPHero .actions { display: grid; grid-template-columns: repeat(2, max-content); }
+  .VPHome .VPHero .VPButton { width: 100%; }
+}
+@media (max-width: 639px) {
+  .VPHome .VPHero .tagline { font-size: 15px; }
+  .VPHome .VPHero .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: auto;
+    max-width: 360px;
+  }
+  .VPHome .VPHero .VPButton { width: 100%; padding-inline: 4px; font-size: 13px; }
+}
+/* Keep the two title lines together as the hero changes to two columns. */
+@media (max-width: 639px) {
+  .VPHome:lang(zh-CN) .VPHero .text { font-size: min(30px, calc((100vw - 52px) / 10.6)); }
+}
+@media (min-width: 960px) and (max-width: 1023px) {
+  .VPHome:lang(zh-CN) .VPHero .text { font-size: 39px; }
+}
+.VPHome:lang(en) .VPHero .text,
+.VPHome:lang(ja) .VPHero .text {
+  font-size: min(36px, calc((100vw - 52px) / 14));
+}
+@media (min-width: 960px) {
+  .VPHome:lang(en) .VPHero .text,
+  .VPHome:lang(ja) .VPHero .text {
+    font-size: clamp(30px, calc((100vw - 128px) * .036), 40px);
   }
 }
-
-/* Feature card hover effect */
-.VPFeature {
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+@media (max-width: 395px) {
+  .VPHome:lang(en) .VPHero .text { font-weight: 400; }
 }
-.VPFeature:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 16px rgba(217, 102, 198, 0.15);
+@media (min-width: 960px) and (max-width: 1279px) {
+  .VPHome .VPHero .VPButton { padding-inline: 12px; font-size: 13px; }
+}
+@media (max-width: 959px) {
+  .VPHome .VPHero { padding-top: calc(var(--vp-nav-height) + 36px); padding-bottom: 36px; }
+  .VPHome .VPHero .image { margin: 0 0 28px; }
+  .VPHome .VPHero .image-container { width: min(560px, 100%); height: auto; aspect-ratio: 460/215; }
+  .VPHome .VPHero .image-src { width: 100%; }
+  .VPHome .VPHero .image-bg { width: 80%; height: 85%; }
+  .VPHome .VPHero .actions { padding-top: 20px; }
 }
 
 /* Custom badge styling */

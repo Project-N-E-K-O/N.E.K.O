@@ -25,7 +25,14 @@ import re
 from copy import deepcopy
 
 from config import get_character_nickname
-from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
+from config.prompts.prompts_chara import get_character_prompt, is_default_prompt
+from config.prompts.prompts_persona_v2 import (
+    DEFAULT_PROMPT_VERSION,
+    PROMPT_VERSION_V2,
+    infer_synced_persona_prompt_version,
+    normalize_prompt_version,
+    preset_supports_v1_fallback,
+)
 from utils.persona_presets import PERSONA_OVERRIDE_FIELDS
 from utils.voice_config import read_legacy_voice_id
 
@@ -109,6 +116,30 @@ def _get_default_yui_free_voice_id() -> str:
         if voice_id:
             return voice_id
     return next((str(voice_id).strip() for voice_id in free_voices.values() if str(voice_id or "").strip()), "")
+
+
+def is_default_free_voice_id(voice_id: str) -> bool:
+    """Whether this is a free voice the program puts on cards by itself.
+
+    ``ensure_default_yui_voice_for_free_api`` binds one to the default YUI card, and every
+    new character starts with another. They are defaults rather than somebody's choice, so a
+    voice picked in the settings outranks them. Picking the very same voice by hand leaves
+    the same value on the card and cannot be told apart.
+    """
+    if not voice_id:
+        return False
+    from utils.api_config_loader import get_free_voices, get_new_character_default_voice_id
+
+    # "yui" is the overseas binding; the mainland one depends on the language at the time.
+    defaults = {
+        "yui", _get_default_yui_free_voice_id(), get_new_character_default_voice_id(),
+        *_DEPRECATED_FREE_YUI_VOICE_IDS,
+    }
+    defaults.update(
+        str(voice).strip() for key, voice in (get_free_voices() or {}).items()
+        if str(key).startswith("yui_")
+    )
+    return voice_id in defaults
 
 
 async def ensure_default_yui_voice_for_free_api(config_manager, core_cfg: dict | None = None) -> bool:
@@ -271,6 +302,55 @@ def _build_effective_character_payload(
     return effective_payload
 
 
+def _resolve_character_prompt_version(character_payload: dict) -> str:
+    """Resolve the active prompt version (``'v2'`` default or ``'v1'``) for a character card."""
+    if not isinstance(character_payload, dict):
+        return DEFAULT_PROMPT_VERSION
+
+    override = _get_persona_override(character_payload)
+    if isinstance(override, dict):
+        preset_id = str(override.get("preset_id") or "").strip()
+        if preset_id and not preset_supports_v1_fallback(preset_id):
+            return PROMPT_VERSION_V2
+        raw_override_version = override.get("prompt_version")
+        if raw_override_version is None or not str(raw_override_version).strip():
+            if override.get("source") == "chat_sync":
+                return infer_synced_persona_prompt_version(
+                    preset_id,
+                    override.get("prompt_guidance"),
+                )
+        return normalize_prompt_version(raw_override_version)
+
+    # The explicit per-card switch is independent of any selected preset and of its authored text.
+    selected = get_reserved(character_payload, "default_prompt_version", default=None)
+    if selected in ("v1", "v2"):
+        return selected
+    raw_base_version = get_reserved(
+        character_payload,
+        "persona_prompt_version",
+        default=None,
+    )
+    return normalize_prompt_version(raw_base_version)
+
+
+def _has_custom_system_prompt(character_payload: dict) -> bool:
+    """Return True when the card carries a hand-written non-default ``system_prompt``."""
+    if not isinstance(character_payload, dict):
+        return False
+    stored_prompt = get_reserved(
+        character_payload,
+        "system_prompt",
+        default=None,
+        legacy_keys=("system_prompt",),
+    )
+    if stored_prompt is None or is_default_prompt(stored_prompt):
+        return False
+    if _has_generated_persona_selection_prompt(stored_prompt):
+        cleaned = strip_generated_persona_selection_prompt(stored_prompt)
+        return bool(cleaned and not is_default_prompt(cleaned))
+    return True
+
+
 def _append_persona_guidance_to_prompt(prompt_text: str, character_payload: dict) -> str:
     override = _get_persona_override(character_payload)
     if not isinstance(override, dict):
@@ -285,11 +365,16 @@ def _append_persona_guidance_to_prompt(prompt_text: str, character_payload: dict
         guidance = str(override.get("prompt_guidance") or "").strip()
         from_preset = bool(preset_id and guidance)
     elif preset_id:
-        # Resolve using the current global language at runtime so the persona prompt follows language changes,
-        # like the base LANLAN prompt. Fall back to the stored string only if code removed preset_id.
+        # Resolve using the current global language and stored prompt_version at runtime
+        # so the persona prompt follows language changes, like the base LANLAN prompt.
+        # Fall back to the stored string only if code removed preset_id.
         try:
             from utils.persona_presets import get_persona_prompt_guidance
-            guidance = (get_persona_prompt_guidance(preset_id) or "").strip()
+            prompt_version = _resolve_character_prompt_version(character_payload)
+            if prompt_version == DEFAULT_PROMPT_VERSION:
+                guidance = (get_persona_prompt_guidance(preset_id) or "").strip()
+            else:
+                guidance = (get_persona_prompt_guidance(preset_id, None, prompt_version) or "").strip()
             from_preset = bool(guidance)
         except Exception:
             guidance = ""
@@ -302,7 +387,7 @@ def _append_persona_guidance_to_prompt(prompt_text: str, character_payload: dict
 
     # A preset's guidance is a **complete standalone** persona prompt whose skeleton (fictional-character
     # introduction + <Context Awareness> + <WARNING> + <IMPORTANT>) exactly matches the default base.
-    # Appending directly repeats the whole skeleton (~1500 characters), and lanlan_prompt_map sends it to
+    # Appending directly repeats the whole skeleton (~1500 characters), and character_prompt_map sends it to
     # **every** consumer: main-chat system prompt, proactive messages, break reminders, plugins, etc.
     # If base is still the default prompt, the preset already supplies the complete persona: replace base to avoid duplication.
     # Append only when the user wrote a nondefault custom system_prompt, preserving their content.
@@ -548,13 +633,25 @@ def _resolve_effective_character_prompt(character_payload: dict) -> str:
         default=None,
         legacy_keys=("system_prompt",),
     )
+    prompt_version = _resolve_character_prompt_version(character_payload)
+
+    def _default_base_prompt() -> str:
+        if prompt_version == DEFAULT_PROMPT_VERSION:
+            return get_character_prompt()
+        return get_character_prompt(None, prompt_version)
+
     if stored_prompt is None or is_default_prompt(stored_prompt):
-        return get_lanlan_prompt()
+        return _default_base_prompt()
 
     # The old personality feature wrote the entire templated personality prompt directly into system_prompt.
     # Such historical fragments must no longer be fed directly to the model, whether or not persona_override remains.
     if _has_generated_persona_selection_prompt(stored_prompt):
         cleaned_prompt = strip_generated_persona_selection_prompt(stored_prompt)
-        return cleaned_prompt or get_lanlan_prompt()
+        if not cleaned_prompt or is_default_prompt(cleaned_prompt):
+            return _default_base_prompt()
+        stored_prompt = cleaned_prompt
 
+    # A card can use the bundled v2 rules with its own text. Switching back restores the author's original prompt.
+    if not _get_persona_override(character_payload) and get_reserved(character_payload, "default_prompt_version") == "v2":
+        return _default_base_prompt() + "\n\n" + stored_prompt
     return stored_prompt

@@ -13,17 +13,22 @@
         <details :open="tool.state === 'missing'">
           <summary class="authoring-toolchain__summary">
             <el-icon class="authoring-toolchain__icon" aria-hidden="true">
-              <CircleCheckFilled v-if="tool.state === 'ok'" />
-              <WarningFilled v-else-if="tool.state === 'missing'" />
-              <QuestionFilled v-else />
+              <CheckCircleIcon v-if="tool.state === 'ok'" />
+              <WarningIcon v-else-if="tool.state === 'missing'" />
+              <HelpIcon v-else />
             </el-icon>
             <span class="authoring-toolchain__name">{{ TOOL_NAMES[tool.id] }}</span>
-            <el-tag size="small" :type="tool.required ? 'danger' : 'info'" effect="plain">
+            <span class="authoring-toolchain__sep" aria-hidden="true">·</span>
+            <span
+              class="authoring-toolchain__req"
+              :class="{ 'authoring-toolchain__req--required': tool.required }"
+            >
               {{ t(tool.required ? 'authoring.toolRequired' : 'authoring.toolRecommended') }}
-            </el-tag>
-            <span class="authoring-toolchain__state authoring-small">
+            </span>
+            <span class="authoring-toolchain__state">
               {{ stateText(tool) }}
             </span>
+            <NekoIcon :icon="iconChevDown" class="fold-chev" />
           </summary>
           <div class="authoring-toolchain__help">
             <p>{{ guide.tools[tool.id].purpose }}</p>
@@ -33,7 +38,7 @@
               :key="install.platform"
               class="authoring-toolchain__install"
             >
-              <strong class="authoring-small">{{ install.platform }}</strong>
+              <span class="authoring-toolchain__platform">{{ install.platform }}</span>
               <AuthoringGuideCommand
                 v-for="command in install.commands"
                 :key="command"
@@ -66,11 +71,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { CircleCheckFilled, QuestionFilled, WarningFilled } from '@element-plus/icons-vue'
+import { iconCheckCircle, iconChevDown, iconHelp, iconWarning } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import AuthoringGuideCommand from '@/components/authoring/AuthoringGuideCommand.vue'
 import { publishGuide } from '@/components/authoring/publishGuide'
 import { TOOL_NAMES, type ToolCheck, type ToolchainPage } from '@/components/authoring/publishFlow'
 import { openExternalUrl } from '@/utils/openExternal'
+const CheckCircleIcon = nekoElIcon(iconCheckCircle)
+const HelpIcon = nekoElIcon(iconHelp)
+const WarningIcon = nekoElIcon(iconWarning)
 
 /** Step 0: each tool with its state, and how to install it when it is missing. */
 defineProps<{ page: ToolchainPage; error: string }>()
@@ -87,76 +97,188 @@ function stateText(tool: ToolCheck) {
 </script>
 
 <style scoped>
+/* Unified hairline group list (no nested card per tool) */
 .authoring-toolchain__list {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
   margin: 0;
   padding: 0;
   list-style: none;
+  border-top: 1px solid var(--nk-line);
 }
+
 .authoring-toolchain__item {
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-control);
-  background: var(--surface-card);
+  position: relative;
+  border-bottom: 1px solid var(--nk-line);
 }
-.authoring-toolchain__item--missing {
-  border-color: color-mix(in srgb, var(--el-color-warning) 50%, var(--surface-border));
+
+.authoring-toolchain__item--missing::before {
+  content: '';
+  position: absolute;
+  inset: 6px auto 6px 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--nk-warn);
+  pointer-events: none;
 }
+
 .authoring-toolchain__summary {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-sm);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) var(--nk-s-2);
+  border-radius: var(--nk-r-row);
   cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
 }
+
+.authoring-toolchain__item--missing .authoring-toolchain__summary {
+  padding-left: var(--nk-s-3);
+}
+
+.authoring-toolchain__summary::-webkit-details-marker {
+  display: none;
+}
+
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
+.authoring-toolchain__summary > .fold-chev {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--nk-ink-3);
+  transform: rotate(-90deg);
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.authoring-toolchain__item details[open] .authoring-toolchain__summary > .fold-chev {
+  transform: none;
+}
+
+.authoring-toolchain__summary:hover {
+  background: var(--nk-primary-soft);
+}
+
+.authoring-toolchain__summary:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -2px;
+}
+
 .authoring-toolchain__icon {
-  font-size: 18px;
+  font-size: var(--nk-fs-md);
+  flex-shrink: 0;
 }
+
 .authoring-toolchain__item--ok .authoring-toolchain__icon {
-  color: var(--el-color-success);
+  color: var(--nk-ok);
 }
+
 .authoring-toolchain__item--missing .authoring-toolchain__icon {
-  color: var(--el-color-warning);
+  color: var(--nk-warn);
 }
+
 .authoring-toolchain__item--unknown .authoring-toolchain__icon {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-3);
 }
+
 .authoring-toolchain__name {
-  font-weight: 600;
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink);
 }
+
+.authoring-toolchain__sep {
+  color: var(--nk-ink-3);
+  user-select: none;
+}
+
+.authoring-toolchain__req {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-3);
+}
+
+.authoring-toolchain__req--required {
+  color: var(--nk-danger);
+  font-weight: 500;
+}
+
 .authoring-toolchain__state {
-  margin-left: auto;
-  color: var(--el-text-color-secondary);
+  margin-inline-start: auto;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
   overflow-wrap: anywhere;
 }
+
 .authoring-toolchain__help {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
-  padding: 0 var(--spacing-md) var(--spacing-md);
-  line-height: 1.7;
+  gap: var(--nk-s-2);
+  margin: 0 0 var(--nk-s-3);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  font-size: var(--nk-fs-sm);
+  line-height: 1.65;
+  color: var(--nk-ink-2);
 }
+
 .authoring-toolchain__help p,
 .authoring-toolchain__help ol {
   margin: 0;
 }
+
 .authoring-toolchain__help ol {
   padding-left: 1.4em;
-}
-.authoring-toolchain__help h5 {
-  margin: var(--spacing-xs) 0 0;
-  font-size: 13px;
-}
-.authoring-toolchain__install {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
+
+.authoring-toolchain__help h5 {
+  margin: var(--nk-s-1) 0 0;
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+.authoring-toolchain__platform {
+  font: var(--nk-type-note);
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+.authoring-toolchain__install {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .authoring-toolchain__links {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--spacing-md);
+  gap: var(--nk-s-4);
+}
+
+.authoring-toolchain__links a {
+  color: var(--nk-primary-ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.authoring-toolchain__links a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .authoring-toolchain__summary,
+  .authoring-toolchain__summary > .fold-chev {
+    transition: none;
+  }
 }
 </style>

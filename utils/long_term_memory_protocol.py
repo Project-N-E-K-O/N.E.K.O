@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta
+import hashlib
+import json
 import math
 import re
 
@@ -40,6 +42,21 @@ def _identifier(value, limit):
     return value
 
 
+def _signal_votes(value):
+    if not isinstance(value, list) or len(value) > 1000:
+        raise ValueError('invalid_long_term_memory')
+    seen = set()
+    for vote in value:
+        if not isinstance(vote, dict) or vote.keys() != {'subject', 'factId', 'sourceMessageIds'}:
+            raise ValueError('invalid_long_term_memory')
+        subject, fid, ids = vote['subject'], _identifier(vote['factId'], 200), vote['sourceMessageIds']
+        if not isinstance(subject, str) or subject not in SUBJECTS or (subject, fid) in seen:
+            raise ValueError('invalid_long_term_memory')
+        if not isinstance(ids, list) or len(ids) > 200 or len({_identifier(mid, 200) for mid in ids}) != len(ids):
+            raise ValueError('invalid_long_term_memory')
+        seen.add((subject, fid))
+
+
 def _number(value):
     if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > MAX_INTEGER:
         raise ValueError('invalid_long_term_memory')
@@ -52,6 +69,27 @@ def _timestamp(value):
         datetime(1970, 1, 1) + timedelta(milliseconds=value)
     except OverflowError:
         raise ValueError("invalid_long_term_memory") from None
+
+
+def retired_wording_id(kind, subject, original, text):
+    identity = json.dumps([kind, subject, original, text], ensure_ascii=False, separators=(',', ':'))
+    return 'retired:' + hashlib.sha256(identity.encode()).hexdigest()
+
+
+def validate_permanent_suppression(marker):
+    if not isinstance(marker, dict) or not {"at", "reason"} <= marker.keys() <= {"at", "reason", "issue", "mergedInto", "restates"}:
+        raise ValueError("invalid_long_term_memory")
+    _timestamp(marker["at"])
+    if type(marker["at"]) is not int:
+        raise ValueError("invalid_long_term_memory")
+    _text(marker["reason"], 200)
+    issues = ("contradiction", "redundant", "hollow", "self_rule", "unclear", "stale",
+              "card_conflict", "self_words", "ingame_or_plot_detail")
+    if "issue" in marker and marker["issue"] not in issues:
+        raise ValueError("invalid_long_term_memory")
+    for key in ("mergedInto", "restates"):
+        if key in marker:
+            _text(marker[key], 200)
 
 
 def _cold(value, active):
@@ -221,6 +259,22 @@ def document(value):
                         datetime(1970, 1, 1) + timedelta(milliseconds=item)
                     except OverflowError:
                         raise ValueError("invalid_long_term_memory") from None
+            elif key == "retiredOriginalId":
+                _identifier(item, 200)
+                if ("permanentSuppression" not in row["metadata"] or row["id"] == item
+                        or row["id"] != retired_wording_id(row["kind"], row["subject"], item, row["text"])):
+                    raise ValueError("invalid_long_term_memory")
+            elif key == "permanentSuppression":
+                if value["schemaVersion"] != 3 or row["kind"] == "fact" or row["metadata"].get("status") != "superseded":
+                    raise ValueError("invalid_long_term_memory")
+                validate_permanent_suppression(item)
+            elif key == 'signalVotes':
+                if value["schemaVersion"] != 3 or row["kind"] == 'fact':
+                    raise ValueError('invalid_long_term_memory')
+                _signal_votes(item)
+            elif key == "userPinned":
+                if value["schemaVersion"] != 3 or row["kind"] != "persona" or type(item) is not bool:
+                    raise ValueError("invalid_long_term_memory")
             elif key in _BOOL_FIELDS:
                 if type(item) is not bool:
                     raise ValueError("invalid_long_term_memory")
@@ -246,9 +300,9 @@ def document(value):
                 _versions(item)
             elif key == 'recentMentions':
                 if not isinstance(item, list) or len(item) > 3: raise ValueError('invalid_long_term_memory')
-                for row in item:
-                    if not isinstance(row, dict) or set(row) != {'messageId', 'at'}: raise ValueError('invalid_long_term_memory')
-                    _text(row['messageId'], 160); _number(row['at'])
+                for mention in item:
+                    if not isinstance(mention, dict) or set(mention) != {'messageId', 'at'}: raise ValueError('invalid_long_term_memory')
+                    _text(mention['messageId'], 160); _number(mention['at'])
             elif key == "status":
                 if not isinstance(item, str) or item not in _STATUS:
                     raise ValueError("invalid_long_term_memory")

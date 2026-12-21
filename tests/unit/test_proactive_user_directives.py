@@ -25,7 +25,6 @@ import pytest
 import memory.anti_repeat as anti_repeat_module
 import memory.user_directives as user_directives_module
 from config.prompts.prompts_directives import (
-    extract_directives,
     is_semantically_empty_term,
     term_needs_case_sensitive_match,
 )
@@ -78,7 +77,7 @@ def _install_quiet_corpus(monkeypatch):
 
 async def _run_guard(
     *,
-    lanlan_name,
+    character_name,
     response_text,
     make_llm,
     source_tag="CHAT",
@@ -95,7 +94,7 @@ async def _run_guard(
     output = await _guard_phase2_output(
         mgr=mgr,
         proactive_sid="sid",
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         response_text=response_text,
         full_text=response_text,
         source_tag=source_tag,
@@ -177,15 +176,20 @@ def test_bare_referents_never_hard_block(monkeypatch, term, draft):
     assert _proactive_directive_hits("Neko", draft) == []
 
 
-@pytest.mark.parametrize("utterance,draft", [
-    ("stop talking about me", "Hey, let me know how the build went!"),
-    ("stop talking about us", "Want us to pick a movie tonight?"),
-    ("以后别提我们了", "我们要不要一起看个电影？"),
-    ("别再说你自己了", "你自己最近还好吗？"),
-    ("别再提自己了", "自己一个人别硬扛啊。"),
+@pytest.mark.parametrize("term,draft", [
+    # stop talking about me
+    ("me", "Hey, let me know how the build went!"),
+    # stop talking about us
+    ("us", "Want us to pick a movie tonight?"),
+    # 以后别提我们了
+    ("我们", "我们要不要一起看个电影？"),
+    # 别再说你自己了
+    ("你自己", "你自己最近还好吗？"),
+    # 别再提自己了
+    ("自己", "自己一个人别硬扛啊。"),
 ])
 def test_pronoun_directives_never_silence_ordinary_drafts(
-    monkeypatch, utterance, draft,
+    monkeypatch, term, draft,
 ):
     """Personal pronouns are the same axis as demonstratives, and hurt more.
 
@@ -196,12 +200,9 @@ def test_pronoun_directives_never_silence_ordinary_drafts(
     first built for (``it`` matching ``favorite``), and with the escalating
     TTL the blast radius went from 3 days to 30.
     """  # noqa: DOCSTRING_CJK  # Quotes the user's actual spoken phrase.
-    # Premise assertion: this test matters only if extraction actually produces this term. Future regex/
-    # length changes could otherwise make it silently vacuous.
-    hits = extract_directives(utterance)
-    assert hits, f"{utterance!r} 不再被抽成 ban_topic，本测试的前提已失效"
-    terms = [t for _, _, t in hits]
-    _install_directives(monkeypatch, terms)
+    # Such terms reach the store from manual entries and older files; the
+    # extraction model drops them, the hard gate must ignore them regardless.
+    _install_directives(monkeypatch, [term])
 
     assert _proactive_directive_hits("Neko", draft) == []
 
@@ -767,7 +768,7 @@ async def test_banned_draft_is_dropped_without_any_llm_call(monkeypatch):
         raise AssertionError("ban gate must not trigger a regen LLM call")
 
     output, mgr = await _run_guard(
-        lanlan_name="ban-gate-test",
+        character_name="ban-gate-test",
         response_text="博士今天又加班到这么晚，要注意身体呀。",
         make_llm=make_llm,
     )
@@ -794,7 +795,7 @@ async def test_clean_draft_passes_the_gate(monkeypatch):
         raise AssertionError("clean draft should not regen")
 
     output, _mgr = await _run_guard(
-        lanlan_name="ban-gate-pass-test",
+        character_name="ban-gate-pass-test",
         response_text="博士今天的晚饭吃了什么呀？",
         make_llm=make_llm,
     )
@@ -813,7 +814,7 @@ async def test_no_active_directives_leaves_gate_transparent(monkeypatch):
         raise AssertionError("should not regen")
 
     output, _mgr = await _run_guard(
-        lanlan_name="ban-gate-empty-test",
+        character_name="ban-gate-empty-test",
         response_text="博士今天又加班到这么晚，要注意身体呀。",
         make_llm=make_llm,
     )
@@ -839,7 +840,7 @@ async def _run_material_exempt_guard(monkeypatch, response_text, terms):
         raise AssertionError("should not regen")
 
     output, _mgr = await _run_guard(
-        lanlan_name="ban-gate-music-test",
+        character_name="ban-gate-music-test",
         response_text=response_text,
         make_llm=make_llm,
         source_tag="MUSIC",
@@ -902,7 +903,7 @@ async def test_regen_output_is_gated_too(monkeypatch):
         return _FakeLlm()
 
     output, mgr = await _run_guard(
-        lanlan_name="ban-gate-regen-test",
+        character_name="ban-gate-regen-test",
         response_text="屏幕上这个按钮好好看啊。",
         make_llm=make_llm,
     )

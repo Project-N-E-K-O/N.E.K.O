@@ -5,15 +5,13 @@
     </div>
     <div v-if="loading" class="loading-overlay">
       <el-icon class="is-loading" :size="32">
-        <Loading />
+        <SpinnerIcon />
       </el-icon>
       <span>{{ t('plugins.ui.loading') }}</span>
     </div>
     
     <div v-else-if="error" class="error-overlay">
-      <el-icon :size="48" color="var(--el-color-danger)">
-        <WarningFilled />
-      </el-icon>
+      <NekoIcon :icon="iconWarningEntry" :size="48" class="error-icon nk-icon--mono" />
       <p class="error-message">{{ error }}</p>
       <el-button type="primary" @click="reload">
         {{ t('common.retry') }}
@@ -21,9 +19,7 @@
     </div>
     
     <div v-else-if="!hasUI" class="no-ui-overlay">
-      <el-icon :size="48" color="var(--el-color-info)">
-        <InfoFilled />
-      </el-icon>
+      <NekoIcon :icon="iconInfoEntry" :size="48" class="no-ui-icon" />
       <p>{{ t('plugins.ui.noUI') }}</p>
     </div>
     
@@ -47,10 +43,13 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Loading, WarningFilled, InfoFilled } from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
+import { iconInfoEntry, iconSpinner, iconWarningEntry } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { get } from '@/api'
 import { PANEL_FILL_HEIGHT } from '@/utils/constants'
 import { usePluginDisplayFrame } from '@/composables/usePluginDisplay'
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 const props = withDefaults(defineProps<{
   pluginId: string
@@ -277,9 +276,9 @@ watch(() => props.pluginId, () => {
   position: relative;
   width: 100%;
   min-height: 0;
-  border: 1px solid var(--el-border-color);
-  border-radius: var(--el-border-radius-base);
-  background: var(--el-bg-color);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
   overflow: hidden;
 }
 
@@ -292,8 +291,8 @@ watch(() => props.pluginId, () => {
   display: block;
 }
 
-.plugin-ui-frame:fullscreen { height: 100% !important; background: var(--el-bg-color); }
-.plugin-display-exit { flex: none; padding: 6px 10px; text-align: right; background: var(--el-bg-color); }
+.plugin-ui-frame:fullscreen { height: 100% !important; background: var(--nk-surface-solid); }
+.plugin-display-exit { flex: none; padding: 6px 10px; text-align: right; background: var(--nk-surface-solid); border-bottom: 1px solid var(--nk-line); }
 
 .loading-overlay,
 .error-overlay,
@@ -308,10 +307,10 @@ watch(() => props.pluginId, () => {
   align-items: center;
   justify-content: safe center;
   overflow: auto;
-  padding: var(--spacing-lg);
-  gap: 12px;
-  background: var(--el-bg-color);
-  color: var(--el-text-color-secondary);
+  padding: var(--nk-s-6);
+  gap: var(--nk-s-3);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
 }
 
 .loading-overlay > *,
@@ -320,14 +319,22 @@ watch(() => props.pluginId, () => {
   flex-shrink: 0;
 }
 
+.error-icon {
+  color: var(--nk-danger);
+}
+
+.no-ui-icon {
+  color: var(--nk-ink-3);
+}
+
 .error-message {
   margin: 0;
-  color: var(--el-color-danger);
+  color: var(--nk-danger);
   text-align: center;
   max-width: 80%;
 }
 
 .loading-overlay .el-icon {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
 }
 </style>

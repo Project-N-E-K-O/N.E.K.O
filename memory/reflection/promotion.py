@@ -58,7 +58,7 @@ from ._shared import (
 )
 
 class PromotionMixin:
-    def auto_promote_stale(self, lanlan_name: str) -> int:
+    def auto_promote_stale(self, character_name: str) -> int:
         """Score-driven pending → confirmed (RFC §3.9.1 / §4.1 PR-1 scope).
 
         Deprecated sync version — retained for backward-compat callers
@@ -70,7 +70,7 @@ class PromotionMixin:
           in PR-1 this function carries no promotion responsibility
         Returns number of transitions.
         """
-        reflections = self.load_reflections(lanlan_name)
+        reflections = self.load_reflections(character_name)
         now = datetime.now()
         transitions = 0
         confirmed_ids: list[str] = []
@@ -87,10 +87,10 @@ class PromotionMixin:
                 try:
                     # Cold facts as stubs: a withdrawn fact still has to count as withdrawn.
                     facts = self._facts_by_id(
-                        self._fact_store.load_facts_full(lanlan_name, include_cold_stubs=True)
+                        self._fact_store.load_facts_full(character_name, include_cold_stubs=True)
                     )
                 except Exception as e:  # noqa: BLE001
-                    logger.debug(f"[Reflection] {lanlan_name}: 读取事实失败，按已存的来源计数判断: {e}")
+                    logger.debug(f"[Reflection] {character_name}: 读取事实失败，按已存的来源计数判断: {e}")
                     facts = {}
             if awaits_user_signal(r, facts):
                 continue
@@ -99,15 +99,15 @@ class PromotionMixin:
             confirmed_ids.append(r['id'])
             transitions += 1
             logger.info(
-                f"[Reflection] {lanlan_name}: pending→confirmed"
-                f" (score driven): {r['text'][:50]}..."
+                f"[Reflection] {character_name}: pending→confirmed"
+                f" (score driven): id={r.get('id')} text_len={len(r.get('text') or '')}"
             )
 
         if transitions:
-            self.save_reflections(lanlan_name, reflections)
+            self.save_reflections(character_name, reflections)
             if confirmed_ids:
                 self._batch_mark_surfaced_handled(
-                    lanlan_name, confirmed_ids, 'confirmed',
+                    character_name, confirmed_ids, 'confirmed',
                 )
         return transitions
 
@@ -118,7 +118,7 @@ class PromotionMixin:
             if isinstance(f, dict) and isinstance(f.get('id'), str)
         }
 
-    def _facts_as_they_stand(self, lanlan_name: str):
+    def _facts_as_they_stand(self, character_name: str):
         """An async getter of every fact by id, archived ones included.
 
         The promotion gates count a reflection's sources by these, so a fact
@@ -134,19 +134,19 @@ class PromotionMixin:
                 try:
                     cache.append(self._facts_by_id(
                         await self._fact_store.aload_facts_full(
-                            lanlan_name, include_cold_stubs=True,
+                            character_name, include_cold_stubs=True,
                         )
                     ))
                 except Exception as e:  # noqa: BLE001
                     logger.debug(
-                        f"[Reflection] {lanlan_name}: 读取事实失败，按已存的来源计数判断: {e}"
+                        f"[Reflection] {character_name}: 读取事实失败，按已存的来源计数判断: {e}"
                     )
                     cache.append({})
             return cache[0]
 
         return facts
 
-    async def aauto_promote_stale(self, lanlan_name: str) -> int:
+    async def aauto_promote_stale(self, character_name: str) -> int:
         """P2.a.2: serialized by the character-level asyncio.Lock. Score-driven
         pending → confirmed (§3.9.1) + confirmed → promoted via merge-on-promote
         (RFC §3.9.3, PR-3). The promote pass uses `_apromote_with_merge`,
@@ -158,13 +158,13 @@ class PromotionMixin:
         `last_promote_attempt_at` / `promote_attempt_count` per reflection.
         """
         from memory import organizer
-        if not organizer.allowed(lanlan_name):
+        if not organizer.allowed(character_name):
             # Another device organizes this character; its promotions arrive by snapshot.
             # Group and member partitions never sync, so they keep their lifecycle here.
-            await self.aauto_promote_time_driven(lanlan_name, scoped_only=True)
+            await self.aauto_promote_time_driven(character_name, scoped_only=True)
             return 0
-        async with self._get_alock(lanlan_name):
-            transitions = await self._aauto_promote_stale_locked(lanlan_name)
+        async with self._get_alock(character_name):
+            transitions = await self._aauto_promote_stale_locked(character_name)
         # Promote pass runs OUTSIDE the per-character lock because each
         # `_apromote_with_merge` re-acquires the lock internally and also
         # acquires the persona lock. Keeping the outer lock here would
@@ -172,16 +172,16 @@ class PromotionMixin:
         # writes (e.g. arecord_mentions) for the duration of the network
         # round-trip — RFC §3.3.3 outer-async-inner-sync chain breaks down
         # if we hold across the LLM await.
-        await self._aauto_promote_score_driven(lanlan_name)
+        await self._aauto_promote_score_driven(character_name)
         # Simplified group memory: scoped reflections produce no evidence, so both score-driven
         # passes skip them. Time-driven passes advance lifecycle, including legacy scoped pending,
         # by age with zero LLM cost. Centralizing here keeps four existing
         # caller（evidence_loops / post_turn / routes / signal_extraction）
         # callers unaware of mode differences.
-        await self.aauto_promote_time_driven(lanlan_name, scoped_only=True)
+        await self.aauto_promote_time_driven(character_name, scoped_only=True)
         return transitions
 
-    async def _aauto_promote_score_driven(self, lanlan_name: str) -> int:
+    async def _aauto_promote_score_driven(self, character_name: str) -> int:
         """Score-driven confirmed → promoted (RFC §3.9.1).
 
         Iterates `confirmed` reflections; for each whose
@@ -200,10 +200,10 @@ class PromotionMixin:
         # the inner lock + status recheck will catch).
         from memory.scopes import is_legacy_private_entry
 
-        reflections = await self._aload_reflections_full(lanlan_name)
+        reflections = await self._aload_reflections_full(character_name)
         now = datetime.now()
         attempts = 0
-        facts = self._facts_as_they_stand(lanlan_name)
+        facts = self._facts_as_they_stand(character_name)
         for r in reflections:
             if r.get('status') != 'confirmed':
                 continue
@@ -220,27 +220,27 @@ class PromotionMixin:
                 # Rests only on the AI's own words and the user never backed
                 # it: score alone does not write it into persona.
                 logger.debug(
-                    f"[Promote] {lanlan_name}/{r.get('id')}: 只有 AI 自述、"
+                    f"[Promote] {character_name}/{r.get('id')}: 只有 AI 自述、"
                     f"没有用户信号，暂不升格"
                 )
                 continue
             try:
-                outcome = await self._apromote_with_merge(lanlan_name, r)
+                outcome = await self._apromote_with_merge(character_name, r)
                 attempts += 1
                 logger.info(
-                    f"[Promote] {lanlan_name}/{r.get('id')}: "
+                    f"[Promote] {character_name}/{r.get('id')}: "
                     f"outcome={outcome}"
                 )
             except Exception as e:  # noqa: BLE001
                 # Per-reflection failures don't sink the loop. The throttle
                 # state in the reflection itself gates retries.
                 logger.warning(
-                    f"[Promote] {lanlan_name}/{r.get('id')}: "
+                    f"[Promote] {character_name}/{r.get('id')}: "
                     f"unhandled error: {e}"
                 )
         return attempts
 
-    async def _aauto_promote_stale_locked(self, lanlan_name: str) -> int:
+    async def _aauto_promote_stale_locked(self, character_name: str) -> int:
         """Score-driven pending → confirmed only.
 
         Must run **after** all evidence signals for this tick have been
@@ -250,11 +250,11 @@ class PromotionMixin:
         """
         from memory.scopes import is_legacy_private_entry
 
-        reflections = await self._aload_reflections_full(lanlan_name)
+        reflections = await self._aload_reflections_full(character_name)
         now = datetime.now()
         transitions = 0
         confirmed_ids: list[str] = []
-        facts = self._facts_as_they_stand(lanlan_name)
+        facts = self._facts_as_they_stand(character_name)
 
         for r in reflections:
             if r.get('status') != 'pending':
@@ -278,8 +278,8 @@ class PromotionMixin:
             confirmed_ids.append(r['id'])
             transitions += 1
             logger.info(
-                f"[Reflection] {lanlan_name}: pending→confirmed"
-                f" (score driven): {r['text'][:50]}..."
+                f"[Reflection] {character_name}: pending→confirmed"
+                f" (score driven): id={r.get('id')} text_len={len(r.get('text') or '')}"
             )
 
         if transitions:
@@ -290,16 +290,16 @@ class PromotionMixin:
                 r for r in reflections
                 if r.get('status') not in REFLECTION_TERMINAL_STATUSES
             ]
-            await self.asave_reflections(lanlan_name, active)
+            await self.asave_reflections(character_name, active)
             if confirmed_ids:
                 await self._abatch_mark_surfaced_handled(
-                    lanlan_name, confirmed_ids, 'confirmed',
+                    character_name, confirmed_ids, 'confirmed',
                 )
         return transitions
 
     @staticmethod
     def _time_driven_held_back(
-        lanlan_name: str, reflection: dict, now: datetime, facts_by_id=None,
+        character_name: str, reflection: dict, now: datetime, facts_by_id=None,
     ) -> bool:
         """Whether the time-driven path must leave ``reflection`` where it is.
 
@@ -310,12 +310,12 @@ class PromotionMixin:
         rid = reflection.get('id')
         if evidence_score(reflection, now) < 0:
             logger.debug(
-                f"[Reflection] {lanlan_name}/{rid}: 净分为负，不按时间推进"
+                f"[Reflection] {character_name}/{rid}: 净分为负，不按时间推进"
             )
             return True
         if awaits_user_signal(reflection, facts_by_id):
             logger.debug(
-                f"[Reflection] {lanlan_name}/{rid}: 只有 AI 自述、没有用户信号，"
+                f"[Reflection] {character_name}/{rid}: 只有 AI 自述、没有用户信号，"
                 f"不按时间推进"
             )
             return True
@@ -329,7 +329,7 @@ class PromotionMixin:
         if rid:
             promoted_ids.append(rid)
 
-    async def _aretired_from_promotion(self, lanlan_name: str):
+    async def _aretired_from_promotion(self, character_name: str):
         """A predicate: is this reflection retired by introspection, itself or
         behind the persona line it repeats?
 
@@ -341,15 +341,15 @@ class PromotionMixin:
         promotion waits for the next round.
         """
         try:
-            persona = await self._persona_manager.aget_persona(lanlan_name)
+            persona = await self._persona_manager.aget_persona(character_name)
         except Exception as e:
-            logger.warning(f"[Promote] {lanlan_name}: 读取人格失败，本轮不升格: {e}")
+            logger.warning(f"[Promote] {character_name}: 读取人格失败，本轮不升格: {e}")
             return lambda _reflection: True
         hides = self._persona_manager.retired_persona_hides(persona or {})
         return lambda reflection: is_permanently_suppressed(reflection) or bool(hides(reflection))
 
     async def aauto_promote_time_driven(
-        self, lanlan_name: str, *, scoped_only: bool = False,
+        self, character_name: str, *, scoped_only: bool = False,
     ) -> int:
         """Time-driven lifecycle: the "strong memory OFF" fallback, and the
         one-and-only lifecycle for scoped (group/member) reflections.
@@ -386,7 +386,7 @@ class PromotionMixin:
         # Private reflections belong to the organizing device. This is a separate
         # question from scoped_only: on a weak-memory device that mode must stay
         # as the caller gave it, or scoped reflections would start entering persona.
-        private_here = organizer.allowed(lanlan_name)
+        private_here = organizer.allowed(character_name)
         from config import (
             WEAK_MEMORY_AUTO_CONFIRM_DAYS,
             WEAK_MEMORY_AUTO_PROMOTE_DAYS,
@@ -395,14 +395,14 @@ class PromotionMixin:
         from memory.scopes import is_legacy_private_entry, subject_from_entry
 
         from memory.persona import PersonaManager
-        async with self._get_alock(lanlan_name):
-            reflections = await self._aload_reflections_full(lanlan_name)
+        async with self._get_alock(character_name):
+            reflections = await self._aload_reflections_full(character_name)
             now = datetime.now()
             transitions = 0
             confirmed_ids: list[str] = []
             promoted_ids: list[str] = []
             denied_ids: list[str] = []
-            facts = self._facts_as_they_stand(lanlan_name)
+            facts = self._facts_as_they_stand(character_name)
 
             # Pass 1: pending → confirmed by created_at age
             for r in reflections:
@@ -427,7 +427,7 @@ class PromotionMixin:
                 age_days = (now - created).total_seconds() / 86400
                 if age_days < WEAK_MEMORY_AUTO_CONFIRM_DAYS:
                     continue
-                if self._time_driven_held_back(lanlan_name, r, now, await facts()):
+                if self._time_driven_held_back(character_name, r, now, await facts()):
                     continue
                 r['status'] = 'confirmed'
                 r['confirmed_at'] = now.isoformat()
@@ -437,15 +437,15 @@ class PromotionMixin:
                     confirmed_ids.append(rid)
                 transitions += 1
                 logger.info(
-                    f"[Reflection] {lanlan_name}: pending→confirmed "
+                    f"[Reflection] {character_name}: pending→confirmed "
                     f"(time-driven, {int(age_days)}d): "
-                    + (f"{rid}" if subj is not None else f"{r.get('text', '')[:50]}...")
+                    f"id={rid} text_len={len(r.get('text') or '')}"
                 )
 
             # Pass 2: confirmed → promoted/denied by confirmed_at age
             # Newly confirmed Pass-1 entries have confirmed_at=now, age zero, below
             # fourteen-day thresholds; no reflection pending->promoted in one pass.
-            retired = await self._aretired_from_promotion(lanlan_name)
+            retired = await self._aretired_from_promotion(character_name)
             for r in reflections:
                 if r.get('status') != 'confirmed':
                     continue
@@ -485,7 +485,7 @@ class PromotionMixin:
                     age_days = (now - confirmed_at).total_seconds() / 86400
                     if age_days < WEAK_MEMORY_AUTO_PROMOTE_DAYS:
                         continue
-                if self._time_driven_held_back(lanlan_name, r, now, await facts()):
+                if self._time_driven_held_back(character_name, r, now, await facts()):
                     continue
 
                 # Direct persona.aadd_fact, simple pre-RFC merge, with three returns:
@@ -502,7 +502,7 @@ class PromotionMixin:
                 already_applied = bool(
                     rid
                     and await self._ascoped_promotion_already_applied(
-                        lanlan_name, rid, promote_subject,
+                        character_name, rid, promote_subject,
                     )
                 )
                 if already_applied:
@@ -512,7 +512,7 @@ class PromotionMixin:
                     # or erase source_id provenance. Check before writing.
                     code = PersonaManager.FACT_ADDED
                     logger.info(
-                        f"[Reflection] {lanlan_name}/{rid}: scoped 提升已存在，"
+                        f"[Reflection] {character_name}/{rid}: scoped 提升已存在，"
                         f"跳过重复写入"
                     )
                     self._apply_time_driven_promotion(
@@ -526,7 +526,7 @@ class PromotionMixin:
                         if promote_subject is not None else {}
                     )
                     code = await self._persona_manager.aadd_fact(
-                        lanlan_name, r.get('text', ''),
+                        character_name, r.get('text', ''),
                         entity=r.get('entity', 'relationship'),
                         source='reflection_time_driven',
                         source_id=rid,
@@ -536,7 +536,7 @@ class PromotionMixin:
                     )
                 except Exception as e:
                     logger.warning(
-                        f"[Promote] {lanlan_name}/{rid}: time-driven aadd_fact 失败: {e}"
+                        f"[Promote] {character_name}/{rid}: time-driven aadd_fact 失败: {e}"
                     )
                     continue
 
@@ -544,7 +544,7 @@ class PromotionMixin:
                     code == PersonaManager.FACT_QUEUED_CORRECTION
                     and rid
                     and await self._ascoped_promotion_already_applied(
-                        lanlan_name, rid, promote_subject,
+                        character_name, rid, promote_subject,
                     )
                 ):
                     # Idempotent retry: persona source_id already exists,
@@ -553,19 +553,16 @@ class PromotionMixin:
                     # causing infinite self-correction. Treat already promoted.
                     code = PersonaManager.FACT_ADDED
                     logger.info(
-                        f"[Reflection] {lanlan_name}/{rid}: scoped 提升已存在，"
+                        f"[Reflection] {character_name}/{rid}: scoped 提升已存在，"
                         f"按幂等完成处理"
                     )
                 if code == PersonaManager.FACT_ADDED:
                     self._apply_time_driven_promotion(r, rid, now, promoted_ids)
                     transitions += 1
                     logger.info(
-                        f"[Reflection] {lanlan_name}: confirmed→promoted "
+                        f"[Reflection] {character_name}: confirmed→promoted "
                         f"(time-driven, {int(age_days)}d, no LLM): "
-                        + (
-                            f"{rid}" if promote_subject is not None
-                            else f"{r.get('text', '')[:50]}..."
-                        )
+                        f"id={rid} text_len={len(r.get('text') or '')}"
                     )
                 elif code == PersonaManager.FACT_REJECTED_CARD:
                     r['status'] = 'denied'
@@ -574,7 +571,7 @@ class PromotionMixin:
                         denied_ids.append(rid)
                     transitions += 1
                     logger.info(
-                        f"[Reflection] {lanlan_name}: confirmed→denied "
+                        f"[Reflection] {character_name}: confirmed→denied "
                         f"(time-driven, 角色卡矛盾): {rid}"
                     )
                 elif (
@@ -585,7 +582,7 @@ class PromotionMixin:
                     r['promoted_via'] = 'correction_queue'
                     transitions += 1
                     logger.info(
-                        f"[Reflection] {lanlan_name}: confirmed→promoted "
+                        f"[Reflection] {character_name}: confirmed→promoted "
                         f"(time-driven, 已送矛盾审视，以裁决结果为准): {rid}"
                     )
                 # Legacy FACT_QUEUED_CORRECTION stays confirmed for next-pass retry.
@@ -600,7 +597,7 @@ class PromotionMixin:
             # Any confirmed/promoted/denied transition triggers save; gating only on
             # promoted_ids loses denied changes for pure FACT_REJECTED_CARD batches.
             if transitions:
-                await self.asave_reflections(lanlan_name, reflections)
+                await self.asave_reflections(character_name, reflections)
                 confirmed_or_promoted = confirmed_ids + promoted_ids
                 if confirmed_or_promoted or denied_ids:
                     aload_surfaced = getattr(self, 'aload_surfaced', None)
@@ -611,7 +608,7 @@ class PromotionMixin:
                         and apply_batch_mark is not None
                         and asave_surfaced is not None
                     ):
-                        surfaced = await aload_surfaced(lanlan_name)
+                        surfaced = await aload_surfaced(character_name)
                         surfaced_changed = False
                         if confirmed_or_promoted and apply_batch_mark(
                             surfaced, confirmed_or_promoted, 'confirmed',
@@ -622,21 +619,21 @@ class PromotionMixin:
                         ):
                             surfaced_changed = True
                         if surfaced_changed:
-                            await asave_surfaced(lanlan_name, surfaced)
+                            await asave_surfaced(character_name, surfaced)
                     else:
                         if confirmed_or_promoted:
                             await self._abatch_mark_surfaced_handled(
-                                lanlan_name, confirmed_or_promoted, 'confirmed',
+                                character_name, confirmed_or_promoted, 'confirmed',
                             )
                         if denied_ids:
                             await self._abatch_mark_surfaced_handled(
-                                lanlan_name, denied_ids, 'denied',
+                                character_name, denied_ids, 'denied',
                             )
 
         return transitions
 
     async def _ascoped_promotion_already_applied(
-        self, lanlan_name: str, reflection_id: str, subject=None,
+        self, character_name: str, reflection_id: str, subject=None,
     ) -> bool:
         """True when this reflection already produced a persona entry in scope.
 
@@ -644,7 +641,7 @@ class PromotionMixin:
         failure between them leaves a durable entry whose retry would be
         rejected as a self-contradiction forever."""
         try:
-            persona = await self._persona_manager.aensure_persona(lanlan_name)
+            persona = await self._persona_manager.aensure_persona(character_name)
         except Exception:
             return False
         if not isinstance(persona, dict):
@@ -673,7 +670,7 @@ class PromotionMixin:
         return False
 
     async def _abump_reflection_recheck_attempts(
-        self, lanlan_name: str, rid: str, reason: str,
+        self, character_name: str, rid: str, reason: str,
     ) -> None:
         """Increment the given reflection's ``recheck_attempts`` counter.
 
@@ -685,8 +682,8 @@ class PromotionMixin:
         Best-effort — save failures don't raise; the next run tries again.
         """
         try:
-            async with self._get_alock(lanlan_name):
-                current = await self._aload_reflections_full(lanlan_name)
+            async with self._get_alock(character_name):
+                current = await self._aload_reflections_full(character_name)
                 for r in current:
                     if r.get('id') == rid:
                         r['recheck_attempts'] = (r.get('recheck_attempts') or 0) + 1
@@ -699,18 +696,18 @@ class PromotionMixin:
                             x for x in current
                             if x.get('status') not in REFLECTION_TERMINAL_STATUSES
                         ]
-                        await self.asave_reflections(lanlan_name, active)
+                        await self.asave_reflections(character_name, active)
                         logger.debug(
-                            f"[Recheck-Reflection] {lanlan_name} {rid}: "
+                            f"[Recheck-Reflection] {character_name} {rid}: "
                             f"recheck_attempts → {r['recheck_attempts']} ({reason})"
                         )
                         return
         except Exception as e:
             logger.debug(
-                f"[Recheck-Reflection] {lanlan_name} {rid}: bump attempts 失败: {e}"
+                f"[Recheck-Reflection] {character_name} {rid}: bump attempts 失败: {e}"
             )
 
-    async def arecheck_one_legacy_reflection(self, lanlan_name: str) -> bool:
+    async def arecheck_one_legacy_reflection(self, character_name: str) -> bool:
         """Schema v1 → v2 slow recheck (processes only 1 entry per call).
 
         Finds the character's oldest non-archived reflection with
@@ -732,7 +729,7 @@ class PromotionMixin:
           loaded by load_reflections)
         """
         from memory import organizer
-        if not organizer.allowed(lanlan_name):
+        if not organizer.allowed(character_name):
             return False
         from config import (
             MEMORY_SCHEMA_VERSION_CURRENT as _SCHEMA_V,
@@ -755,7 +752,7 @@ class PromotionMixin:
         )
 
         # ── Unlocked: choose candidates + LLM ──
-        reflections = await self.aload_reflections(lanlan_name)
+        reflections = await self.aload_reflections(character_name)
         candidates = [
             r for r in reflections
             if isinstance(r, dict)
@@ -787,7 +784,7 @@ class PromotionMixin:
             cts = c.get('created_at', '')
             if not cid or not cts:
                 logger.debug(
-                    f"[Recheck-Reflection] {lanlan_name}: skip malformed legacy "
+                    f"[Recheck-Reflection] {character_name}: skip malformed legacy "
                     f"reflection (id={cid!r} created_at={cts!r})"
                 )
                 continue
@@ -804,7 +801,7 @@ class PromotionMixin:
         target_subject = subject_from_entry(target)
         if source_fact_ids:
             try:
-                all_facts = await self._fact_store.aload_facts_full(lanlan_name)
+                all_facts = await self._fact_store.aload_facts_full(character_name)
                 fact_by_id = {
                     f.get('id'): f
                     for f in all_facts
@@ -845,6 +842,7 @@ class PromotionMixin:
                 timeout=60, max_retries=0,
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; the answer is one small two-field JSON
                 provider_type=api_config.get('provider_type'),
+                api_protocol=api_config.get('api_protocol'),
             )
             try:
                 resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # prompt assembled from token-capped memory components (REFLECTION_*/RECALL_* budgets in the prompt builder).
@@ -869,9 +867,9 @@ class PromotionMixin:
         # candidate filters after MAX (Codex review PR #1316 P2).
         if failure_reason is not None:
             logger.debug(
-                f"[Recheck-Reflection] {lanlan_name} {rid}: 跳过本轮 ({failure_reason})"
+                f"[Recheck-Reflection] {character_name} {rid}: 跳过本轮 ({failure_reason})"
             )
-            await self._abump_reflection_recheck_attempts(lanlan_name, rid, failure_reason)
+            await self._abump_reflection_recheck_attempts(character_name, rid, failure_reason)
             return False
 
         # Resolve ISO timestamps against created_at.
@@ -885,15 +883,15 @@ class PromotionMixin:
 
         # ── Locked: reload + locate ID + update + save ──
         save_failed_reason: str | None = None
-        async with self._get_alock(lanlan_name):
-            current = await self._aload_reflections_full(lanlan_name)
+        async with self._get_alock(character_name):
+            current = await self._aload_reflections_full(character_name)
             found = None
             for r in current:
                 if r.get('id') == rid:
                     found = r
                     break
             if found is None:
-                logger.debug(f"[Recheck-Reflection] {lanlan_name} {rid}: 锁内已不存在")
+                logger.debug(f"[Recheck-Reflection] {character_name} {rid}: 锁内已不存在")
                 return False
             # Recheck schema_version, suppression, and scope validity against concurrent changes.
             if (found.get('schema_version') or 1) >= _SCHEMA_V:
@@ -908,7 +906,7 @@ class PromotionMixin:
             found['event_end_at'] = event_end_at
             found['schema_version'] = _SCHEMA_V
             try:
-                await self.asave_reflections(lanlan_name, current)
+                await self.asave_reflections(character_name, current)
             except Exception as e:
                 # Persistence failures also count recheck_attempts; otherwise cloudsave maintenance /
                 # readonly filesystems / permissions repeatedly rejudge identical reflections every 30s,
@@ -918,20 +916,20 @@ class PromotionMixin:
 
         if save_failed_reason is not None:
             logger.warning(
-                f"[Recheck-Reflection] {lanlan_name} {rid}: {save_failed_reason}"
+                f"[Recheck-Reflection] {character_name} {rid}: {save_failed_reason}"
             )
             await self._abump_reflection_recheck_attempts(
-                lanlan_name, rid, save_failed_reason,
+                character_name, rid, save_failed_reason,
             )
             return False
 
         logger.info(
-            f"[Recheck-Reflection] {lanlan_name} {rid}: v1→v{_SCHEMA_V} "
+            f"[Recheck-Reflection] {character_name} {rid}: v1→v{_SCHEMA_V} "
             f"scope={new_scope} when={event_when_raw}"
         )
         return True
 
-    async def areset_confirmed_at_to_now(self, lanlan_name: str) -> int:
+    async def areset_confirmed_at_to_now(self, character_name: str) -> int:
         """On→off migration: reset every confirmed reflection's confirmed_at to now,
         making the time-driven fallback run the full 14-day clock.
 
@@ -948,8 +946,8 @@ class PromotionMixin:
         """
         from memory.scopes import is_legacy_private_entry
 
-        async with self._get_alock(lanlan_name):
-            reflections = await self._aload_reflections_full(lanlan_name)
+        async with self._get_alock(character_name):
+            reflections = await self._aload_reflections_full(character_name)
             now_iso = datetime.now().isoformat()
             count = 0
             for r in reflections:
@@ -969,5 +967,5 @@ class PromotionMixin:
                     r for r in reflections
                     if r.get('status') not in REFLECTION_TERMINAL_STATUSES
                 ]
-                await self.asave_reflections(lanlan_name, active)
+                await self.asave_reflections(character_name, active)
         return count

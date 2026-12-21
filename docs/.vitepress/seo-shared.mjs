@@ -7,6 +7,7 @@ export const LOCALES = /** @type {const} */ ([
     hreflang: 'en',
     htmlLang: 'en-US',
     ogLocale: 'en_US',
+    hasHome: true,
     docsLabel: 'N.E.K.O. Docs',
   },
   {
@@ -15,6 +16,7 @@ export const LOCALES = /** @type {const} */ ([
     hreflang: 'zh-CN',
     htmlLang: 'zh-CN',
     ogLocale: 'zh_CN',
+    hasHome: true,
     docsLabel: 'N.E.K.O. 文档',
   },
   {
@@ -23,10 +25,30 @@ export const LOCALES = /** @type {const} */ ([
     hreflang: 'ja',
     htmlLang: 'ja',
     ogLocale: 'ja_JP',
+    hasHome: true,
     docsLabel: 'N.E.K.O. ドキュメント',
+  },
+  {
+    key: 'ko',
+    prefix: '/ko',
+    hreflang: 'ko',
+    htmlLang: 'ko',
+    ogLocale: 'ko_KR',
+    docsLabel: 'N.E.K.O. 문서',
+    hasHome: false,
+  },
+  {
+    key: 'ru',
+    prefix: '/ru',
+    hreflang: 'ru',
+    htmlLang: 'ru',
+    ogLocale: 'ru_RU',
+    docsLabel: 'Документация N.E.K.O.',
+    hasHome: false,
   },
 ])
 
 export const LOCALE_HOME_PATHS = new Set(
-  LOCALES.map(({ prefix }) => (prefix ? `${prefix}/` : '/')),
+  LOCALES.filter(({ hasHome }) => hasHome)
+    .map(({ prefix }) => (prefix ? `${prefix}/` : '/')),
 )

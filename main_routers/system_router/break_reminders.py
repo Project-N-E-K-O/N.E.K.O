@@ -30,7 +30,7 @@ from ..shared_state import get_config_manager
 
 async def _deliver_break_reminder_via_llm(
     *,
-    lanlan_name: str,
+    character_name: str,
     mgr,
     system_prompt: str,
     channel: str,
@@ -39,7 +39,7 @@ async def _deliver_break_reminder_via_llm(
 ) -> tuple[str | None, str | None]:
     """Preserve the former Router helper signature for external callers."""
     result = await _deliver_break_reminder_via_llm_domain(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         mgr=mgr,
         config_manager=get_config_manager(),
         system_prompt=system_prompt,

@@ -39,6 +39,7 @@ import asyncio
 import time
 from contextlib import nullcontext
 
+from config.ws_events import WsEventType
 from utils.conversation_settings_constants import (
     normalize_independent_asr_provider_preference_handshake,
 )
@@ -67,6 +68,7 @@ from utils.external_route_registry import (
 )
 from utils.theater_activity import is_theater_active
 from utils.external_route_registry import is_external_route_active
+from utils.takeover_lease import get_takeover_lease_registry
 from utils.visit_route_state import DISPLAY_SOCKET_CONNECTION, VISIT_ROUTE_KIND, VISIT_SOCKET_BOUND_ATTR
 from utils.icebreaker_route_state import (
     finalize_icebreaker_route,
@@ -74,6 +76,7 @@ from utils.icebreaker_route_state import (
 )
 from main_logic.music_context import clear_music_playback_connection
 from main_logic.music_playback import handle_music_playback_state
+from . import terminal_control as _terminals
 
 
 _VOICE_BINARY_MAGIC = b"NEKO"
@@ -88,7 +91,34 @@ _VOICE_BINARY_HEADER_BYTES = 8
 _VOICE_BINARY_MAX_DURATION_MS = 120
 
 
-async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previous):
+def _is_unpatched_helper(fn, expected_module: str, expected_qualname: str) -> bool:
+    """Return True when ``fn`` is still the unpatched legacy helper from ``expected_module``."""
+    return (
+        callable(fn)
+        and getattr(fn, "__module__", "") == expected_module
+        and getattr(fn, "__qualname__", "") == expected_qualname
+        and not hasattr(fn, "__wrapped__")
+    )
+
+
+def _is_theater_blocking(character_name: str) -> bool:
+    """Query theater activity via TakeoverLeaseRegistry while honoring module-level patches."""
+    if _is_unpatched_helper(is_theater_active, "utils.theater_activity", "is_theater_active"):
+        return get_takeover_lease_registry().is_theater_active(character_name)
+    return bool(is_theater_active(character_name))
+
+
+def _has_active_external_route(character_name: str) -> bool:
+    """Return True only when a registered external route actually accepts input.
+
+    Theater input guards must not be bypassed by a RESERVED lease (such as a
+    visit awaiting local-account resolution) or a CHARACTER_MUTATION barrier
+    where no external route dispatcher will consume text or PCM frames.
+    """
+    return bool(is_external_route_active(character_name))
+
+
+async def _flush_reviewed_input_activity(websocket, manager, character_name, previous):
     """Keep only the newest trailing activity, without blocking the receive loop."""
     try:
         while previous.get("pending") is not None:
@@ -107,8 +137,9 @@ async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previo
                 previous.pop("pending", None)
                 if timestamp <= previous.get("timestamp", 0):
                     continue
-                await websocket.send_json({"type": "reviewed_input_activity",
-                                           "lanlan_name": lanlan_name, "timestamp": timestamp})
+                await websocket.send_json(WsEventType.REVIEWED_INPUT_ACTIVITY.frame(
+                    lanlan_name=character_name, timestamp=timestamp,
+                ))
                 previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
     except asyncio.CancelledError:
         raise
@@ -117,11 +148,11 @@ async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previo
         logger.debug("Input activity relay ended before its trailing notification")
 
 
-async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_name, previous):
+async def _relay_reviewed_input_activity(websocket, manager, message, character_name, previous):
     """Echo bounded UI activity on the existing display socket, never into AI input."""
     timestamp = message.get("timestamp")
     now = time.time() * 1000
-    if (message.get("lanlan_name") != lanlan_name
+    if (message.get("lanlan_name") != character_name
             or type(timestamp) not in (int, float)
             or not now - 5000 <= timestamp <= now
             or timestamp <= max(previous.get("timestamp", 0), previous.get("pending", 0))):
@@ -137,11 +168,12 @@ async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_nam
             previous["pending"] = timestamp
             task = previous.get("task")
             if task is None or task.done():
-                previous["task"] = asyncio.create_task(_flush_reviewed_input_activity(websocket, manager, lanlan_name, previous))
+                previous["task"] = asyncio.create_task(_flush_reviewed_input_activity(websocket, manager, character_name, previous))
             return
         previous.pop("pending", None)
-        await websocket.send_json({"type": "reviewed_input_activity",
-                                   "lanlan_name": lanlan_name, "timestamp": timestamp})
+        await websocket.send_json(WsEventType.REVIEWED_INPUT_ACTIVITY.frame(
+            lanlan_name=character_name, timestamp=timestamp,
+        ))
         previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
 
 
@@ -202,19 +234,19 @@ router = APIRouter(tags=["websocket"])
 logger = get_module_logger(__name__, "Main")
 
 
-async def _show_waiting_enable_card(websocket, lanlan_name: str) -> None:
+async def _show_waiting_enable_card(websocket, character_name: str) -> None:
     """Show again the enable_nekopower card that waits, on a page that has just (re)connected.
 
     The card lives in this process, not the agent process: the page gets it whether
     or not the agent process's question list (/api/agent/questions) can be read.
     """
-    enable_card = nekopower_enable.card_frame(lanlan_name)
+    enable_card = nekopower_enable.card_frame(character_name)
     if enable_card is None:
         return
     try:
         await websocket.send_json(enable_card)
     except Exception as e:
-        logger.debug("[%s] enable_nekopower card not sent on connect: %s", lanlan_name, type(e).__name__)
+        logger.debug("[%s] enable_nekopower card not sent on connect: %s", character_name, type(e).__name__)
 
 # Lock for session management
 _lock = asyncio.Lock()
@@ -230,6 +262,7 @@ _greeting_tasks: dict[str, asyncio.Task] = {}
 _SESSION_INPUT_TYPES = frozenset({"audio", "screen", "camera", "text", "avatar_drop_image", "user_image"})
 _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
 _ORDERED_STREAM_INPUT_TYPES = frozenset({"audio", "avatar_drop_image", "user_image"})
+_MAX_UNCAPTIONED_REQUESTS = 64
 _CAT_GREETING_MAX_DURATION_SECONDS = 7 * 24 * 3600
 _CAT_GREETING_TIERS = frozenset({"cat1", "cat2", "cat3"})
 _CAT_GREETING_EPISODE_KINDS = frozenset({"rest_after_activity", "rested", "activity"})
@@ -244,9 +277,55 @@ def _fire_task(coro):
     return task
 
 
-def _visit_owns_input(lanlan_name: str) -> bool:
+async def _queue_visual_input(manager, message: dict, *, websocket=None, waiting=None) -> bool:
+    """Dispatch manual images and their dependents without blocking socket reads."""
+    pair = getattr(manager, "pair_visual_input", None)
+    request = pair(message, waiting=waiting, websocket=websocket) if callable(pair) else None
+    kind = message.get("input_type")
+    manual = kind in {"screen", "camera"} and (
+        callable(getattr(manager, "should_order_visual_attachment", None))
+        and manager.should_order_visual_attachment(message)
+    )
+    # The offline attachment queue is shared across controller handovers.
+    # Caption keys already include the socket id. Unpaired photos are for
+    # the next text, so every prospective consumer must wait for them.
+    pending = getattr(manager, "_pending_visual_uploads", None)
+    if not manual and not pending:
+        return False
+    if pending is None:
+        pending = manager._pending_visual_uploads = {}
+    session = manager.session
+    key = None if message.get("input_kind") == "image_only" else message.get("_attachment_request_id")
+    uploads = [task for task, (target, owner, _) in pending.items()
+               if target is session and not task.done() and owner in (None, key)]
+    if kind == "text":
+        if not uploads:
+            return False
+        _fire_task(manager.stream_after_attachments(
+            message, uploads, session,
+            source_socket=websocket if websocket is not None else manager.websocket,
+        ))
+        return True
+    if not manual and (kind not in {"avatar_drop_image", "user_image"} or not uploads):
+        return False
+
+    # Keep images from one submission in wire order, including extra uploads.
+    # Fall back to backpressure at the existing uncaptioned-request limit.
+    if len(pending) >= _MAX_UNCAPTIONED_REQUESTS:
+        await asyncio.wait(tuple(pending), return_when=asyncio.FIRST_COMPLETED)
+        if manager.session is not session:
+            if request is not None:
+                request.retired = True
+            return True
+    task = _fire_task(manager.stream_after_attachments(message, uploads, session))
+    pending[task] = (session, key, request)
+    task.add_done_callback(pending.pop)
+    return True
+
+
+def _visit_owns_input(character_name: str) -> bool:
     """The visit route currently owns the character's input (registry lookup; no visit import)."""
-    spec = get_active_external_route(lanlan_name)
+    spec = get_active_external_route(character_name)
     return spec is not None and spec.kind == VISIT_ROUTE_KIND
 
 
@@ -303,8 +382,8 @@ async def _dispatch_voice_identity_control(manager, websocket, message: dict, *,
         details = {"event": message.get("event"), "request_id": message.get("request_id"),
                    "ok": False, "reason": "preview_owner_changed"}
     try:
-        await websocket.send_text(json.dumps({"type": "status", "message": json.dumps({
-            "code": "VOICE_IDENTITY_CONTROL_RESULT", "details": details})}))
+        await websocket.send_text(json.dumps(WsEventType.STATUS.frame(message=json.dumps({
+            "code": "VOICE_IDENTITY_CONTROL_RESULT", "details": details}))))
     except Exception:
         if details.get("token"):
             from main_logic.voice_input.preview import preview_isolation_registry
@@ -386,7 +465,7 @@ def _apply_session_language_message(manager, message: dict) -> str | None:
     return render_language
 
 
-async def _decline_ordinary_input_for_theater(websocket, lanlan_name: str, input_type: str) -> None:
+async def _decline_ordinary_input_for_theater(websocket, character_name: str, input_type: str) -> None:
     """Tell the client an ordinary text/image/avatar turn was dropped because a theater is running.
 
     Server-side backstop for the frontend guards: another window (the Electron
@@ -395,17 +474,16 @@ async def _decline_ordinary_input_for_theater(websocket, lanlan_name: str, input
     its TTS with the theater dialogue and writing to the hidden ordinary
     history. Theater requests use their own HTTP routes and never reach here.
     """
-    logger.info("[%s] theater session active: declining ordinary %s input", lanlan_name, input_type)
+    logger.info("[%s] theater session active: declining ordinary %s input", character_name, input_type)
     try:
-        await websocket.send_text(json.dumps({
-            "type": "status",
-            "message": json.dumps({
+        await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
+            message=json.dumps({
                 "code": "THEATER_SESSION_ACTIVE",
                 "details": {"reason": "theater_session_active", "input_type": input_type},
             }),
-        }))
+        )))
     except Exception as exc:
-        logger.debug("[%s] theater input decline notice failed: %s", lanlan_name, exc)
+        logger.debug("[%s] theater input decline notice failed: %s", character_name, exc)
 
 
 # lanlan_name -> in-flight task ending an ordinary voice session because PCM
@@ -414,7 +492,7 @@ async def _decline_ordinary_input_for_theater(websocket, lanlan_name: str, input
 _theater_voice_end_tasks: dict[str, asyncio.Task] = {}
 
 
-def _drop_ordinary_audio_for_theater(websocket, manager, lanlan_name: str) -> None:
+def _drop_ordinary_audio_for_theater(websocket, manager, character_name: str) -> None:
     """Drop one ordinary PCM frame while a theater runs, ending a live voice session once.
 
     Server-side backstop for the frontend theater voice guard: a microphone
@@ -427,12 +505,12 @@ def _drop_ordinary_audio_for_theater(websocket, manager, lanlan_name: str) -> No
     the microphone tears it down and the user sees the theater voice notice.
     The theater never sends PCM over this socket, so its own path is untouched.
     """
-    pending = _theater_voice_end_tasks.get(lanlan_name)
+    pending = _theater_voice_end_tasks.get(character_name)
     if pending is not None and not pending.done():
         return
     if getattr(manager, "is_active", False) is not True or getattr(manager, "input_mode", None) != "audio":
         return
-    logger.info("[%s] theater session active: ending ordinary voice session still streaming audio", lanlan_name)
+    logger.info("[%s] theater session active: ending ordinary voice session still streaming audio", character_name)
     expected_session = getattr(manager, "session", None)
 
     async def _end() -> None:
@@ -447,7 +525,7 @@ def _drop_ordinary_audio_for_theater(websocket, manager, lanlan_name: str) -> No
                 or getattr(manager, "is_active", False) is not True
                 or getattr(manager, "input_mode", None) != "audio"
             ):
-                logger.info("[%s] ordinary voice session changed before the theater teardown; leaving it", lanlan_name)
+                logger.info("[%s] ordinary voice session changed before the theater teardown; leaving it", character_name)
             else:
                 notify_session_ended = getattr(manager, "send_session_ended_by_server", None)
                 if callable(notify_session_ended):
@@ -457,15 +535,15 @@ def _drop_ordinary_audio_for_theater(websocket, manager, lanlan_name: str) -> No
                 else:
                     await manager.end_session(by_server=True, expected_session=expected_session)
         except Exception as exc:
-            logger.warning("[%s] ending ordinary voice for theater failed: %s", lanlan_name, exc)
-        await _decline_ordinary_input_for_theater(websocket, lanlan_name, "audio")
+            logger.warning("[%s] ending ordinary voice for theater failed: %s", character_name, exc)
+        await _decline_ordinary_input_for_theater(websocket, character_name, "audio")
 
     task = _fire_task(_end())
-    _theater_voice_end_tasks[lanlan_name] = task
+    _theater_voice_end_tasks[character_name] = task
 
     def _forget(done: asyncio.Task) -> None:
-        if _theater_voice_end_tasks.get(lanlan_name) is done:
-            _theater_voice_end_tasks.pop(lanlan_name, None)
+        if _theater_voice_end_tasks.get(character_name) is done:
+            _theater_voice_end_tasks.pop(character_name, None)
 
     task.add_done_callback(_forget)
 
@@ -474,7 +552,7 @@ def _reserve_avatar_interaction_ingress(
     manager,
     message: dict,
     *,
-    lanlan_name: str,
+    character_name: str,
 ) -> bool:
     """Keep defensive ingress failures inside the current WS message."""
     try:
@@ -482,7 +560,7 @@ def _reserve_avatar_interaction_ingress(
     except Exception as exc:
         logger.warning(
             "[%s] note_avatar_interaction_ingress failed: %s",
-            lanlan_name,
+            character_name,
             exc,
         )
         return False
@@ -492,7 +570,7 @@ def _record_stream_engagement_ingress(
     manager,
     message: dict,
     *,
-    lanlan_name: str,
+    character_name: str,
 ) -> bool:
     """Expose genuine one-shot text/image engagement before stream routing."""
     if message.get("input_type") not in _TEXT_SESSION_INPUT_TYPES:
@@ -502,13 +580,13 @@ def _record_stream_engagement_ingress(
     except Exception as exc:
         logger.warning(
             "[%s] text/image ingress engagement failed: %s",
-            lanlan_name,
+            character_name,
             exc,
         )
         return False
 
 
-def _schedule_greeting_task(lanlan_name: str, kind: str, coro_factory) -> bool:
+def _schedule_greeting_task(character_name: str, kind: str, coro_factory) -> bool:
     """Start at most one greeting-like task per character at a time.
 
     All greeting sources share this gate: ordinary reconnect/switch greetings,
@@ -516,11 +594,11 @@ def _schedule_greeting_task(lanlan_name: str, kind: str, coro_factory) -> bool:
     rather than a ready coroutine is important: a coalesced request must not
     construct an unawaited coroutine merely to discard it.
     """
-    existing = _greeting_tasks.get(lanlan_name)
+    existing = _greeting_tasks.get(character_name)
     if existing is not None and not existing.done():
         logger.info(
             "[%s] %s greeting request coalesced: another greeting task is in flight",
-            lanlan_name,
+            character_name,
             kind,
         )
         return False
@@ -531,11 +609,11 @@ def _schedule_greeting_task(lanlan_name: str, kind: str, coro_factory) -> bool:
     if task is None:
         return True
 
-    _greeting_tasks[lanlan_name] = task
+    _greeting_tasks[character_name] = task
 
     def _clear_if_current(completed_task):
-        if _greeting_tasks.get(lanlan_name) is completed_task:
-            _greeting_tasks.pop(lanlan_name, None)
+        if _greeting_tasks.get(character_name) is completed_task:
+            _greeting_tasks.pop(character_name, None)
 
     task.add_done_callback(_clear_if_current)
     return True
@@ -587,7 +665,7 @@ def _normalize_cat_greeting_check(message: dict) -> tuple[float, str, bool, dict
     return duration, tier, was_auto, episode
 
 
-async def _publish_agent_intent_restore_signal(lanlan_name: str, *, new_session: bool = False) -> None:
+async def _publish_agent_intent_restore_signal(character_name: str, *, new_session: bool = False) -> None:
     """Tell agent_server (via ZMQ) that a real client session is alive,
     so it can restore persisted agent runtime intent (analyzer_enabled +
     5 sub flags). Agent-side once-flag means duplicate signals are cheap.
@@ -603,7 +681,7 @@ async def _publish_agent_intent_restore_signal(lanlan_name: str, *, new_session:
         from main_logic.agent_event_bus import publish_session_event
         await publish_session_event({
             "event_type": "agent_intent_restore_signal",
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "new_session": bool(new_session),
         })
     except Exception as exc:
@@ -667,7 +745,7 @@ def _sanitize_dims(d, value_max: int) -> dict:
     return out
 
 
-def _handle_ws_telemetry(message: dict, *, lanlan_name: str) -> None:
+def _handle_ws_telemetry(message: dict, *, character_name: str) -> None:
     """Forward frontend WS telemetry messages to utils.instrument.
 
     The ``lanlan_name`` parameter is kept only for logging / context and is **not**
@@ -720,6 +798,13 @@ def _handle_ws_telemetry(message: dict, *, lanlan_name: str) -> None:
         logger.debug(f"WS telemetry handler error (non-critical): {e}")
 
 
+@router.websocket("/ws/companion/visible")
+async def visible_captions(websocket: WebSocket):
+    from .browser_viewing import browser_host
+
+    await browser_host.serve(websocket)
+
+
 @router.websocket("/ws/{lanlan_name}")
 async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     _config_manager = get_config_manager()
@@ -749,10 +834,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 current_catgirl, switch_revision = await current_catgirl_switch_snapshot(_config_manager)
                 if current_catgirl in session_manager:
                     # Redirect only to the committed role, never an arbitrary live session.
-                    await websocket.send_text(json.dumps({
-                        "type": "catgirl_switched", "new_catgirl": current_catgirl,
-                        "old_catgirl": lanlan_name, "switch_revision": switch_revision,
-                    }))
+                    await websocket.send_text(json.dumps(WsEventType.CATGIRL_SWITCHED.frame(
+                        new_catgirl=current_catgirl,
+                        old_catgirl=lanlan_name, switch_revision=switch_revision,
+                    )))
                     logger.info(f"已通知前端切换到正确的角色: {current_catgirl}")
                     # Briefly allow client message handling so onclose cannot precede onmessage.
                     await asyncio.sleep(0.5)
@@ -762,55 +847,191 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         return
     
     this_session_id = uuid.uuid4()
+    # A socket can close between the image and caption. Once the caption
+    # arrives, Core or the pairing guide owns cleanup, even after handover.
+    awaiting_caption: dict[str, object] = {}
+
+    def _discard_diverted_caption(message: dict) -> None:
+        # A rejected or externally handled text will never reach the ordinary
+        # pairing step. Never trust a client-supplied internal attachment key.
+        if not awaiting_caption or message.get("action") != "stream_data" or message.get("input_type") != "text":
+            return
+        rid = message.get("request_id")
+        if rid:
+            key = f"{this_session_id}:{rid}"
+            receipt = awaiting_caption.pop(key, None)
+            if receipt is not None:
+                mgr.discard_text_attachments(key, receipt=receipt)
+
+    def _depart_viewing() -> None:
+        # A natural invitation can exist before the optional viewer is loaded.
+        # Withdraw only this window's invitation, never its successor's.
+        manager = session_manager.get(lanlan_name)
+        owner = getattr(manager, "_role_runtime", None)
+        view = owner and owner.component("viewing")
+        if view and view.invitation and view.invitation.controller is websocket:
+            view.withdraw_invitation()
+
+        # The extension can have opened the viewer on a different connection.
+        # Ordinary chat teardown must not import or construct that host.
+        host = getattr(sys.modules.get(f"{__package__}.browser_viewing"), "browser_host", None)
+        if host is not None:
+            host.depart(websocket)
+
+    async def _on_terminal_demoted() -> None:
+        # This socket just handed input control to another terminal: drop the
+        # registrations that route microphone control and capture requests to
+        # it, the same way a disconnect would.
+        #
+        # It also counts as never having engaged voice again. Its microphone
+        # lease is revoked below (or already belongs to another socket), and
+        # each page numbers its lease messages on its own. If this socket got
+        # control back still marked as engaged, its passive snapshot would be
+        # applied to a lease it does not hold and raise the generation past
+        # what the next controller has counted to: that controller's controls
+        # would then be rejected as stale until its page reloads. Starting
+        # voice again claims the lease anew.
+        nonlocal voice_input_claimed
+        voice_input_claimed = False
+        # The page stops its screen share once it is read-only, but that
+        # screen_share_stopped is then a read-only frame and dropped: stop it
+        # here, so frames it sent before do not reach the next controller's
+        # session. Later frames and attached screenshots are kept. Done before
+        # the first await below: the next controller is told its role once
+        # this callback yields, and its own frames must come after this point.
+        _depart_viewing()
+        demoted_manager = session_manager[lanlan_name] if lanlan_name in session_manager else None
+        stop_share = getattr(demoted_manager, "handle_screen_share_stopped", None)
+        if callable(stop_share):
+            try:
+                stop_share()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[%s] screen share stop on demotion failed: %s", lanlan_name, exc)
+        # Before the first await too: a window capture asked meanwhile must not
+        # pick this socket, which can no longer answer it.
+        try:
+            from utils.capture_bridge import unmark_capture_client
+            unmark_capture_client(lanlan_name, expected_websocket=websocket)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[capture_bridge] unmark on demotion failed: %s", exc)
+        registered_voice = _voice_connection_sockets.get(lanlan_name)
+        if registered_voice is not None and registered_voice[0] == this_session_id:
+            _voice_connection_sockets.pop(lanlan_name, None)
+            if lanlan_name in session_manager:
+                clear_voice_ws = getattr(session_manager[lanlan_name], "_clear_voice_input_websocket", None)
+                if callable(clear_voice_ws):
+                    clear_voice_ws()
+        if lanlan_name in session_manager:
+            revoke_voice_connection = getattr(
+                session_manager[lanlan_name], "_revoke_voice_input_connection", None,
+            )
+            if callable(revoke_voice_connection):
+                try:
+                    await revoke_voice_connection(str(this_session_id))
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("[%s] voice lease revoke on demotion failed: %s", lanlan_name, exc)
+
+    async def _sync_action_state(manager) -> None:
+        from config.session_settings import role_runtime_enabled
+
+        if manager is not None and role_runtime_enabled():
+            from main_logic.role_runtime.install_work import send_action_state
+
+            await send_action_state(manager, websocket)
+
+    async def _on_terminal_promoted() -> None:
+        # This read-only socket just took input control. Agent results that
+        # waited for a connection are delivered on accept, which a read-only
+        # socket skipped: deliver them now. Looked up again because saving
+        # settings rebuilds the manager.
+        if lanlan_name not in session_manager:
+            return
+        promoted_mgr = session_manager[lanlan_name]
+        if promoted_mgr.pending_agent_callbacks:
+            logger.info(f"[{lanlan_name}] read-only terminal took control: "
+                        f"{len(promoted_mgr.pending_agent_callbacks)} pending callbacks, scheduling delivery")
+            _fire_task(promoted_mgr.trigger_agent_callbacks())
+        # Promotion can end a reload without another accept. Recheck elapsed
+        # pauses and re-arm any remaining wake on the newly bound socket.
+        if promoted_mgr.websocket is websocket:
+            await _sync_action_state(promoted_mgr)
+
     # [DIAG] Per-connection stream_data counters expose first packet #1 after reconnect.
     # sd_log_counter = 0
     async with _lock:
         session_id = get_session_id()
-        session_id[lanlan_name] = this_session_id
-    logger.info(f"⭐ WebSocket accepted: {websocket.client}, new session id: {session_id[lanlan_name]}, lanlan_name: {lanlan_name}")
-    
-    # Set session_manager websocket immediately for proactive chat.
-    # Even if cleanup() runs after this, start_session sets websocket again.
-    # Serialize against character_runtime reload swaps (which hold rs.websocket_lock
-    # while replacing rs.session_manager) so a reconnecting socket cannot bind to an
-    # expiring manager and be discarded when the replacement manager is installed.
-    mgr = None
-    while True:
-        candidate = session_manager.get(lanlan_name)
-        if candidate is None:
-            async with _lock:
-                if session_id.get(lanlan_name) == this_session_id:
-                    session_id.pop(lanlan_name, None)
-            await websocket.close()
-            return
-        ws_lock = getattr(candidate, "websocket_lock", None)
-        if ws_lock is None:
-            if session_id.get(lanlan_name) == this_session_id:
-                if getattr(candidate, "_reload_pending", False):
-                    candidate._reload_pending = False
-                candidate.websocket = websocket
-            mgr = candidate
-            break
-        async with ws_lock:
-            current = session_manager.get(lanlan_name)
-            if current is None:
+        # With several terminals only the controller takes the session id and
+        # the manager websocket; a single connection always takes both, as before.
+        _terminal = _terminals.admit(
+            lanlan_name,
+            websocket,
+            this_session_id,
+            session_id_map=session_id,
+            session_manager=session_manager,
+            on_demoted=_on_terminal_demoted,
+            on_promoted=_on_terminal_promoted,
+        )
+        _terminal_readonly = _terminals.is_readonly(_terminal)
+        if not _terminal_readonly:
+            session_id[lanlan_name] = this_session_id
+    logger.info(f"⭐ WebSocket accepted: {websocket.client}, new session id: {this_session_id}, lanlan_name: {lanlan_name}"
+                + (" (read-only terminal)" if _terminal_readonly else ""))
+
+    try:
+        # Set session_manager websocket immediately for proactive chat.
+        # Even if cleanup() runs after this, start_session sets websocket again.
+        # Serialize against character_runtime reload swaps (which hold rs.websocket_lock
+        # while replacing rs.session_manager) so a reconnecting socket cannot bind to an
+        # expiring manager and be discarded when the replacement manager is installed.
+        # A read-only terminal never wrote session_id above, so the
+        # ``session_id == this_session_id`` guards leave the manager alone for it.
+        mgr = None
+        while True:
+            candidate = session_manager.get(lanlan_name)
+            if candidate is None:
                 async with _lock:
                     if session_id.get(lanlan_name) == this_session_id:
                         session_id.pop(lanlan_name, None)
+                _terminals.depart(_terminal)
                 await websocket.close()
                 return
-            current_lock = getattr(current, "websocket_lock", None)
-            if current_lock is not None and current_lock is not ws_lock:
-                # Character slot was replaced with a fresh lock; release old lock and retry.
-                continue
-            if session_id.get(lanlan_name) == this_session_id:
-                if getattr(current, "_reload_pending", False):
-                    current._reload_pending = False
-                current.websocket = websocket
-            mgr = current
-            break
-    logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
-    await _show_waiting_enable_card(websocket, lanlan_name)
+            ws_lock = getattr(candidate, "websocket_lock", None)
+            if ws_lock is None:
+                if session_id.get(lanlan_name) == this_session_id:
+                    if getattr(candidate, "_reload_pending", False):
+                        candidate._reload_pending = False
+                    candidate.websocket = websocket
+                mgr = candidate
+                break
+            async with ws_lock:
+                current = session_manager.get(lanlan_name)
+                if current is None:
+                    async with _lock:
+                        if session_id.get(lanlan_name) == this_session_id:
+                            session_id.pop(lanlan_name, None)
+                    _terminals.depart(_terminal)
+                    await websocket.close()
+                    return
+                current_lock = getattr(current, "websocket_lock", None)
+                if current_lock is not None and current_lock is not ws_lock:
+                    # Character slot was replaced with a fresh lock; release old lock and retry.
+                    continue
+                if session_id.get(lanlan_name) == this_session_id:
+                    if getattr(current, "_reload_pending", False):
+                        current._reload_pending = False
+                    current.websocket = websocket
+                mgr = current
+                break
+        if not _terminal_readonly:
+            logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
+        await _show_waiting_enable_card(websocket, lanlan_name)
+        await _sync_action_state(mgr)
+    except BaseException:
+        # Not yet inside the try/finally below (the accept was cancelled or
+        # failed): take this socket off the roster here, or a dead controller
+        # would keep the next page read-only.
+        _terminals.depart(_terminal)
+        raise
 
     # Engagement-deferred voice-input claim. Claiming the manager-wide voice
     # connection identity at accept time would let a second socket for the
@@ -1005,9 +1226,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 try:
                     await websocket.send_text(
                         json.dumps(
-                            {
-                                "type": "status",
-                                "message": json.dumps(
+                            WsEventType.STATUS.frame(
+                                message=json.dumps(
                                     {
                                         "code": "VOICE_INPUT_CONTROL_REJECTED",
                                         "details": {
@@ -1015,7 +1235,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                                         },
                                     }
                                 ),
-                            }
+                            )
                         )
                     )
                 except Exception:
@@ -1025,13 +1245,14 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             return
         await voice_mgr.stream_data(message)
 
-    if mgr.pending_agent_callbacks:
+    if mgr.pending_agent_callbacks and not _terminal_readonly:
         logger.info(f"[{lanlan_name}] websocket reconnect: {len(mgr.pending_agent_callbacks)} pending callbacks, scheduling delivery")
         _fire_task(mgr.trigger_agent_callbacks())
 
     # finally must read this variable on every path, including BaseException interrupting
     # try-else; SystemExit/KeyboardInterrupt bypass else.
     _ws_disconnect_reason = "unknown"
+    _terminal_departure = None
     reviewed_input_activity = {}
     try:
         register_chat_avatar_connection(websocket)
@@ -1084,6 +1305,39 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 logger.info(f"角色 {lanlan_name} 已被重命名或删除，关闭旧连接")
                 await websocket.close()
                 break
+            if _terminals.is_readonly(_terminal):
+                # Read-only terminal (another terminal controls input): default
+                # deny. Only connection-local actions, the control requests and
+                # this page's own music player state pass; everything else,
+                # including actions added later, is dropped without a reply.
+                if malformed:
+                    if malformed_frames >= 10:
+                        await websocket.close(code=1008)
+                        break
+                    continue
+                readonly_action = message.get("action")
+                _discard_diverted_caption(message)
+                if readonly_action == "ping":
+                    await websocket.send_text(json.dumps(WsEventType.PONG.frame()))
+                elif readonly_action == "telemetry":
+                    _handle_ws_telemetry(message, character_name=lanlan_name)
+                elif readonly_action == "reply_tail_capabilities":
+                    try:
+                        websocket.state.reply_tail_version = 1 if message.get("version") == 1 else 0
+                    except Exception:
+                        pass
+                elif readonly_action == _terminals.CONTROL_TYPE:
+                    await _terminals.handle_control(_terminal, message)
+                elif _is_music_playback_state_message(message):
+                    # A demoted page keeps playing the song it started. Its
+                    # player state takes the same narrow path as a superseded
+                    # socket's below: recorded as context, no session authority.
+                    handle_music_playback_state(
+                        session_manager[lanlan_name],
+                        message,
+                        websocket=websocket,
+                    )
+                continue
             if (session_id.get(lanlan_name) != this_session_id
                     and not (malformed and (_owns_voice_connection() or _voice_identity_vacated()))):
                 # Separate connection identities: losing the global session_id
@@ -1116,6 +1370,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 if message.get("action") == "reviewed_input_activity":
                     # UI activity carries no authority and must not close an active recorder.
                     continue
+                if message.get("action") == "screen_inspection_response":
+                    # A late screen-read reply from a displaced window. Its
+                    # request belonged to this socket and is already
+                    # superseded; drop it instead of closing a live recorder.
+                    continue
                 if message.get("action") == "proactive_vision_invalidate":
                     # Every open window runs the switch sync, a superseded
                     # one included. Ending in-flight screen access only takes
@@ -1145,10 +1404,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # wrongly tells the window that just acquired the character it is leaving. Use send_status's
                 # format so frontend localization follows the same status path.
                 try:
-                    await websocket.send_text(json.dumps({
-                        "type": "status",
-                        "message": json.dumps({"code": "CHARACTER_SWITCHING_TERMINAL", "details": {"name": lanlan_name}}),
-                    }))
+                    await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
+                        message=json.dumps({"code": "CHARACTER_SWITCHING_TERMINAL", "details": {"name": lanlan_name}}),
+                    )))
                 except Exception as send_err:
                     logger.debug(f"CHARACTER_SWITCHING_TERMINAL 未能送达旧连接: {send_err}")
                 await websocket.close()
@@ -1159,6 +1417,27 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     break
                 continue
             action = message.get("action")
+
+            if action in ("start_session", "stream_data", "avatar_interaction"):
+                if _terminals.input_blocked(_terminal, message):
+                    # Another terminal is queued and this one is finishing its
+                    # turn before handing over: no new turn may start. Control
+                    # messages (end, pause, microphone) keep flowing.
+                    _discard_diverted_caption(message)
+                    continue
+                _terminals.note_input(_terminal, message)
+            elif action == "cat_greeting_check" and _terminals.input_blocked(_terminal):
+                # The return from cat form (goodbye_state) still goes through;
+                # its greeting would start a new turn, so it is skipped. The
+                # finished cat time is used up so no later return reuses it.
+                session_manager[lanlan_name].consume_goodbye_cycle_duration()
+                continue
+
+            if action == "browser_pairing":
+                from .browser_viewing import browser_host
+
+                await browser_host.control(session_manager[lanlan_name], websocket, message)
+                continue
 
             if action == "reviewed_input_activity":
                 await _relay_reviewed_input_activity(websocket, session_manager[lanlan_name],
@@ -1191,7 +1470,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             # forward to utils.instrument through the same reporting channel as Python metrics.
             # Return early without polluting business dispatch below; session_manager state is unnecessary.
             if action == "telemetry":
-                _handle_ws_telemetry(message, lanlan_name=lanlan_name)
+                _handle_ws_telemetry(message, character_name=lanlan_name)
                 continue
 
             if action == "proactive_vision_consent":
@@ -1387,24 +1666,22 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # Pass input_mode to tell the session manager which mode to use.
                     # main_server preloads audio modules in the background; Python import locks wait for first import automatically.
                     mode = 'text' if input_type in _TEXT_SESSION_INPUT_TYPES else 'audio'
-                    if mode == "audio" and is_theater_active(lanlan_name):
+                    if mode == "audio" and _is_theater_blocking(lanlan_name):
                         # Server-side backstop for the frontend theater voice guard:
                         # decline before claiming the voice lease, then fail the
                         # pending start on this socket so the client does not wait
                         # for its start timeout.
                         logger.info("[%s] theater session active: declining ordinary voice start", lanlan_name)
                         try:
-                            await websocket.send_text(json.dumps({
-                                "type": "session_failed",
-                                "input_mode": "audio",
-                            }))
-                            await websocket.send_text(json.dumps({
-                                "type": "status",
-                                "message": json.dumps({
+                            await websocket.send_text(json.dumps(WsEventType.SESSION_FAILED.frame(
+                                input_mode="audio",
+                            )))
+                            await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
+                                message=json.dumps({
                                     "code": "THEATER_SESSION_ACTIVE",
                                     "details": {"reason": "theater_session_active"},
                                 }),
-                            }))
+                            )))
                         except Exception as exc:
                             logger.debug("[%s] theater voice decline notice failed: %s", lanlan_name, exc)
                         continue
@@ -1471,17 +1748,18 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 input_type = message.get("input_type")
                 if (
                     input_type in _TEXT_SESSION_INPUT_TYPES
-                    and is_theater_active(lanlan_name)
-                    and not is_external_route_active(lanlan_name)
+                    and _is_theater_blocking(lanlan_name)
+                    and not _has_active_external_route(lanlan_name)
                 ):
                     # Decline before stamping ingress so a dropped turn never
                     # counts as user engagement.
+                    _discard_diverted_caption(message)
                     await _decline_ordinary_input_for_theater(websocket, lanlan_name, input_type)
                     continue
                 if (
                     input_type == "audio"
-                    and is_theater_active(lanlan_name)
-                    and not is_external_route_active(lanlan_name)
+                    and _is_theater_blocking(lanlan_name)
+                    and not _has_active_external_route(lanlan_name)
                 ):
                     # External routes own their own voice and are offered input
                     # before ordinary chat; only ordinary PCM is dropped here.
@@ -1497,6 +1775,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # can never look newer than a proactive commit merely because
                 # its task started later.
                 message = _stamp_user_input_ingress(message)
+                # A controller handover keeps the shared offline queue. Bind the
+                # attachment pair to its admitting socket before any await, even
+                # when startup delays replay. Keep the client's ID for receipts.
+                if input_type in _TEXT_SESSION_INPUT_TYPES or input_type in {"screen", "camera"}:
+                    rid = message.get("request_id")
+                    message["_attachment_request_id"] = f"{this_session_id}:{rid}" if rid else None
                 stream_mgr = session_manager[lanlan_name]
                 if input_type in {"screen", "camera"}:
                     # Screen consent at arrival, before validation awaits: a
@@ -1511,7 +1795,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 _record_stream_engagement_ingress(
                     stream_mgr,
                     message,
-                    lanlan_name=lanlan_name,
+                    character_name=lanlan_name,
                 )
                 if (
                     input_type != "audio"
@@ -1522,6 +1806,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # Microphone PCM still goes through routing: visits discard PCM and throttle voice-unavailable notices, without inspecting content.
                     from main_routers.visit_router import display_socket as _visit_display
 
+                    _discard_diverted_caption(message)
                     await _visit_display.refuse(websocket, message.get("request_id"))
                     continue
                 if input_type == "audio":
@@ -1537,6 +1822,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # reject before generic dispatch so no other route claims it and it cannot leak into ordinary chat.
                         from main_routers.visit_router import display_socket as _visit_display
 
+                        _discard_diverted_caption(message)
                         await _visit_display.refuse_orphan_line(websocket, message.get("request_id"))
                         continue
                     # Ownership can change during dispatch, with another route releasing as visits start. Pass the originating connection
@@ -1546,6 +1832,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         claim = await route_external_stream_message(lanlan_name, message)
                     finally:
                         DISPLAY_SOCKET_CONNECTION.reset(connection_token)
+                    if claim in (RouteClaim.CLAIMED, RouteClaim.UNSETTLED):
+                        _discard_diverted_caption(message)
                     if claim is RouteClaim.UNSETTLED:
                         # The owner kept changing: the input reached no route
                         # and must not leak into ordinary chat, but its request
@@ -1566,7 +1854,19 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # rejecting as saying-goodbye; frontend request_id marks non-delivery and restores text.
                         from main_routers.visit_router import display_socket as _visit_display
 
+                        _discard_diverted_caption(message)
                         await _visit_display.refuse_orphan_line(websocket, message.get("request_id"))
+                        continue
+                if (input_type == "text" and isinstance(message.get("data"), str)
+                        and message["data"].strip() == "/neko watch"):
+                    from .browser_viewing import browser_host
+                    from services.chat_sync.source import is_chat_input_source
+
+                    if is_chat_input_source(message.get("source")) and await browser_host.guide(
+                        stream_mgr, websocket, message.get("request_id"),
+                        attachment_id=message["_attachment_request_id"],
+                    ):
+                        awaiting_caption.pop(message["_attachment_request_id"], None)
                         continue
                 # Only ordinary, selected text is observed here. Keep the original
                 # request_id and message publication semantics untouched.
@@ -1586,6 +1886,16 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                             )
                     except Exception:
                         logger.debug("Conversation input observation failed", exc_info=True)
+                    try:
+                        from services.chat_sync.source import is_chat_input_source as _is_typed_source
+
+                        if _is_typed_source(message.get("source")):
+                            # Typed text is never echoed back to the page, so
+                            # copy it to read-only terminals here, at the one
+                            # place the controller's accepted input arrives.
+                            _terminals.mirror_user_text(lanlan_name, websocket, message["data"])
+                    except Exception:
+                        logger.debug("read-only copy of typed text failed", exc_info=True)
                 # [DIAG] Missing STT after character switches: verify frontend audio arrival.
                 # _input_type_dbg = message.get("input_type")
                 # _data = message.get("data")
@@ -1603,6 +1913,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     session_manager[lanlan_name]._avatar_position = av_pos
                 else:
                     session_manager[lanlan_name]._avatar_position = None
+                if input_type != "audio" and await _queue_visual_input(
+                    stream_mgr, message, websocket=websocket, waiting=awaiting_caption,
+                ):
+                    continue
                 if input_type in _ORDERED_STREAM_INPUT_TYPES:
                     await stream_mgr.stream_data(message)
                 else:
@@ -1622,7 +1936,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                             )
 
             elif action == "avatar_interaction":
-                if is_theater_active(lanlan_name):
+                if _is_theater_blocking(lanlan_name):
                     await _decline_ordinary_input_for_theater(websocket, lanlan_name, "avatar_interaction")
                     continue
                 message = _stamp_user_input_ingress(message)
@@ -1634,7 +1948,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 reserved = _reserve_avatar_interaction_ingress(
                     avatar_mgr,
                     message,
-                    lanlan_name=lanlan_name,
+                    character_name=lanlan_name,
                 )
                 message = {
                     **message,
@@ -1730,6 +2044,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 from utils.capture_bridge import resolve_capture_response
                 resolve_capture_response(lanlan_name, message)
 
+            elif action == "screen_inspection_response":
+                from main_logic.screen_inspection import resolve_response
+                resolve_response(session_manager[lanlan_name], websocket, message)
+
             elif action == "screenshot_response":
                 declined = message.get("declined") is True
                 raw = "" if declined else message.get("data", "")
@@ -1758,7 +2076,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # excluding simultaneous second windows: absent disconnection timestamp gives since_disconnect=inf,
                 # falsely simulating new sessions and enabling multiwindow budget farming. Counted at try entry, sole means
                 # count=1. Greetings do not use this restriction, preserving existing behavior.
-                budget_new_session = new_session and _ws_active_count.get(lanlan_name, 1) <= 1
+                # Read-only terminals are counted but never own a session.
+                budget_new_session = new_session and (
+                    _ws_active_count.get(lanlan_name, 1) - _terminals.readonly_count(lanlan_name)
+                ) <= 1
                 #
                 # Also the first actual-user-entered-session signal after agent_server starts:
                 # Use it to restore Agent runtime intent: analyzer_enabled and five subflags
@@ -1856,7 +2177,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
             elif action == "ping":
                 # Heartbeat keepalive: reply pong.
-                await websocket.send_text(json.dumps({"type": "pong"}))
+                await websocket.send_text(json.dumps(WsEventType.PONG.frame()))
                 # logger.debug(f"Received heartbeat ping; replied pong")
 
             elif action == "language_update":
@@ -1912,6 +2233,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 except Exception:
                     logger.debug("[plugin-bus] playback observation not published", exc_info=True)
 
+            elif action == _terminals.CONTROL_TYPE:
+                await _terminals.handle_control(_terminal, message)
+
             elif action == "visit_bind":
                 from main_routers.visit_router import display_socket as _visit_display
 
@@ -1948,13 +2272,23 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         try:
             if lanlan_name in session_manager:
                 await session_manager[lanlan_name].send_status(json.dumps({"code": "SERVER_ERROR"}))
-        except: # noqa
+        except Exception:
+            # Best-effort error status send; the websocket may already be closed.
             pass
     else:
         # finally reached without disconnect/error means break from while True;
         # every break path above sets reason. This fallback prevents NameError.
         _ws_disconnect_reason = "normal_break"
     finally:
+        # Synchronous, before any await: no frame is copied to this socket and
+        # no handover picks it once it is closing.
+        _terminal_departure = _terminals.depart(_terminal)
+        if awaiting_caption:
+            discard = getattr(session_manager.get(lanlan_name), "discard_text_attachments", None)
+            if callable(discard):
+                for key in awaiting_caption:
+                    discard(key)
+        _depart_viewing()
         unregister_chat_avatar_connection(websocket)
         control_cancellation = None
         activity_task = reviewed_input_activity.get("task")
@@ -1986,7 +2320,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             pass
         logger.info(f"Cleaning up WebSocket resources: {websocket.client}")
         # Record disconnect time to distinguish refresh/reconnect next time.
-        _ws_disconnect_time[lanlan_name] = time.time()
+        # A read-only terminal's reconnects must not make the next new page
+        # look like a refresh.
+        if _terminal_departure is None or not _terminal_departure.was_readonly:
+            _ws_disconnect_time[lanlan_name] = time.time()
         # Release active-connection count, symmetric with +1 at try entry.
         _ws_active_count[lanlan_name] = max(0, _ws_active_count.get(lanlan_name, 1) - 1)
         # Release capture_bridge registration and resolve all pending futures with errors,
@@ -2115,5 +2452,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 )
             else:
                 await session_manager[lanlan_name].cleanup(expected_websocket=websocket)
+        try:
+            # The controller left while another terminal was queued: hand it
+            # control now that the ordinary disconnect cleanup is done.
+            await _terminals.finish_departure(_terminal_departure)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[%s] handing control after disconnect failed: %s", lanlan_name, exc)
         if control_cancellation is not None:
             raise control_cancellation

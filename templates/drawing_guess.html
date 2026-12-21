@@ -7,14 +7,14 @@
   <script>
     (function () {
       var params = new URLSearchParams(window.location.search || '');
-      var queryLanlan = params.get('lanlan_name') || '';
+      var queryCharacterName = params.get('lanlan_name') || '';
       var querySession = params.get('session_id') || '';
-      window.lanlan_config = window.lanlan_config || { lanlan_name: queryLanlan || '' };
-      if (queryLanlan && !window.lanlan_config.lanlan_name) {
-        window.lanlan_config.lanlan_name = queryLanlan;
+      window.lanlan_config = window.lanlan_config || { lanlan_name: queryCharacterName || '' };
+      if (queryCharacterName && !window.lanlan_config.lanlan_name) {
+        window.lanlan_config.lanlan_name = queryCharacterName;
       }
       window.__DRAWING_GUESS_BOOT__ = {
-        lanlanName: queryLanlan,
+        lanlanName: queryCharacterName,
         sessionId: querySession
       };
       window._cardExportPage = true;
@@ -86,6 +86,13 @@
       margin: 0;
       background: linear-gradient(135deg, #e8f7ff 0%, #f8fbff 46%, #edf5ff 100%);
       color: var(--dg-ink);
+      -webkit-user-select: none;
+      user-select: none;
+    }
+
+    :where(input, textarea, [contenteditable]:not([contenteditable="false"]), pre, code, .nk-selectable) {
+      -webkit-user-select: text;
+      user-select: text;
     }
 
     body {
@@ -123,6 +130,14 @@
       background:
         linear-gradient(180deg, rgba(255, 255, 255, 0.52), rgba(255, 255, 255, 0.12)),
         transparent;
+    }
+
+    /* 两栏各自的最小宽度加起来是 1034：比这窄又还没到上下叠（900）时，画布那一栏让一让，
+       不然右栏伸出窗口，「发送」点不到 */
+    @media (min-width: 901px) and (max-width: 1033px) {
+      .dg-page {
+        grid-template-columns: minmax(0, 1fr) 360px;
+      }
     }
 
     .dg-main,
@@ -1280,6 +1295,19 @@
       min-height: 512px;
     }
 
+    /* 窗口矮（宽的那种排法里两块都得挤在一屏）：她的画面先让，聊天留住标题、几句话和输入框。
+       脚本按同一组数分（drawing-guess.js 的 sideMinHeights） */
+    @media (min-width: 901px) and (max-height: 548px) {
+      .dg-side {
+        grid-template-rows: minmax(96px, 40%) 12px minmax(0, 1fr);
+        min-height: 0;
+      }
+
+      .dg-side .dg-model-stage {
+        min-height: 0;
+      }
+    }
+
     .dg-side.is-resizing,
     .dg-side.is-resizing * {
       cursor: row-resize !important;
@@ -1667,7 +1695,11 @@
       display: none;
     }
 
+    /* 字多、窗口矮时只有正文变矮、自己滚，「开始」一直露着 */
     .dg-dialog {
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - 48px);
       width: min(620px, 100%);
       border: 1px solid var(--dg-line);
       border-radius: 14px;
@@ -1678,6 +1710,10 @@
     }
 
     .dg-dialog-body {
+      flex: 0 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 20px;
     }
 
@@ -1880,7 +1916,7 @@
         <div class="dg-status" aria-live="polite">
           <span id="route-status" class="dg-status-pill" data-i18n="drawingGuess.status.loadingCharacter">正在读取当前角色</span>
           <span><span data-i18n="drawingGuess.layout.character">角色</span>: <strong id="character-name">-</strong></span>
-          <span><span data-i18n="drawingGuess.layout.session">会话</span>: <strong id="session-id">-</strong></span>
+          <span><span data-i18n="drawingGuess.layout.session">会话</span>: <strong id="session-id" class="nk-selectable">-</strong></span>
         </div>
       </header>
 
@@ -2146,8 +2182,9 @@
   <script src="/static/libs/index.min.js?v={{ static_asset_version }}"></script>
   <script src="/static/libs/ogg-opus-decoder.min.js?v={{ static_asset_version }}"></script>
   <script src="/static/ogg-opus-decoder-wrapper.js?v={{ static_asset_version }}"></script>
-  <script src="/static/app/app-state.js?v={{ static_asset_version }}"></script>
-  <script src="/static/app/app-audio-playback.js?v={{ static_asset_version }}"></script>
+  <script src="/static/dist/app-shell/neko-drawing-guess.iife.js?v={{ static_asset_version }}"></script>
+  <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-state"></script>
+  <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-audio-playback"></script>
   <script src="/static/live2d/live2d-core.js?v={{ static_asset_version }}"></script>
   <script src="/static/live2d/live2d-emotion.js?v={{ static_asset_version }}"></script>
   <script src="/static/avatar/avatar-touch-gestures.js?v={{ static_asset_version }}"></script>
@@ -2177,18 +2214,8 @@
   <script src="/static/avatar/avatar-popup-common.js?v={{ static_asset_version }}"></script>
   <script src="/static/avatar/avatar-ui-popup.js?v={{ static_asset_version }}"></script>
   <script src="/static/avatar/avatar-ui-popup-config.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/core.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-assets-and-question.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-playground.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-actions-and-audio.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/methods-setup.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/methods-buttons.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/methods-return.js?v={{ static_asset_version }}"></script>
-  <script src="/static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js?v={{ static_asset_version }}"></script>
+  <script src="/static/dist/app-shell/neko-avatar-buttons-base.iife.js?v={{ static_asset_version }}"></script>
+  <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="avatar-ui-buttons-base"></script>
   <script src="/static/vrm/vrm-init.js?v={{ static_asset_version }}"></script>
   <script src="/static/mmd/mmd-init.js?v={{ static_asset_version }}"></script>
   <script src="/static/game/games/drawing_guess/drawing-guess.js?v={{ static_asset_version }}"></script>

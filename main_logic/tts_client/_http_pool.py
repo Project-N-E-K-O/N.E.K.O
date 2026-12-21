@@ -32,7 +32,7 @@ once, and only when no response has arrived yet.
 
 from __future__ import annotations
 
-import httpx
+import httpx2 as httpx
 
 from utils.http.pool_utils import (
     DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,

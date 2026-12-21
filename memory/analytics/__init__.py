@@ -31,6 +31,7 @@ from .lineage import (
 )
 from .snapshots import (
     acreate_snapshot,
+    adelete_snapshot,
     alist_snapshots,
     arestore_snapshot,
     create_snapshot_sync,
@@ -51,6 +52,7 @@ __all__ = [
     "abuild_memory_overview",
     "abuild_star_map",
     "acreate_snapshot",
+    "adelete_snapshot",
     "afind_related_memories",
     "agenerate_imprint_note",
     "alabel_star_map_clusters",

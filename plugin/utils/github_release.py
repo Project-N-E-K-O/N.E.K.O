@@ -49,15 +49,24 @@ def release_asset_is_downloadable(asset: object) -> bool:
     )
 
 
-def missing_release_assets(payload: object, plugin_id: str) -> list[str]:
+def missing_release_assets(payload: object, plugin_id: str, package_name: str | None) -> list[str]:
+    """Names of the standard Release files that cannot be downloaded yet.
+
+    ``package_name`` is the package's file name as release.yml sets it. None
+    means that name is not known: any package then counts, as the Release
+    workflow uploads exactly one.
+    """
     assets = payload.get("assets") if isinstance(payload, dict) else None
     ready = {
         asset.get("name")
         for asset in (assets if isinstance(assets, list) else [])
         if release_asset_is_downloadable(asset)
     }
+    if package_name is None:
+        packages = (name for name in ready if isinstance(name, str) and name.endswith(".neko-plugin"))
+        package_name = next(packages, "*.neko-plugin")
     expected = (
-        f"{plugin_id}.neko-plugin",
+        package_name,
         f"{plugin_id}{RELEASE_CHECK_SUFFIX}",
         MARKET_EVIDENCE_NAME,
     )

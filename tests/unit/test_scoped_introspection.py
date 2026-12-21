@@ -25,7 +25,7 @@ from memory.scopes import MemorySubject
 NAME = "小天"
 GROUP = MemorySubject.group_chat("neko_visit", "room1")
 OTHER_GROUP = MemorySubject.group_chat("neko_visit", "room2")
-_TAG_RE = re.compile(r'(?m)^- \[\d+(?: P)?(?: RO)?\] ')
+_TAG_RE = re.compile(r'(?m)^- \[\d+(?: P)?(?: RO)?(?: · [0-9-]+)?\] ')
 
 
 def _day(ago: int) -> str:
@@ -138,15 +138,16 @@ async def test_annotated_scoped_render_matches_injected_render(tmp_path):
     kinds = {line.text: line.kind for line in annotator.lines.values()}
     assert kinds["群里周五一起打游戏"] == "persona"
     assert kinds["群里成为了大家的庇护所"] == "reflection"
-    assert re.search(r'- \[\d+ P\] 群里周五一起打游戏', annotated)
-    assert re.search(r'- \[\d+\] 群里成为了大家的庇护所', annotated)
+    assert re.search(r'- \[\d+ P\] 群里周五一起打游戏', annotated), "人格条目没存时间，不标日期"
+    today = datetime.now().strftime('%m-%d')
+    assert re.search(r'- \[\d+ · ' + today + r'\] 群里成为了大家的庇护所', annotated), "反思标上记下的日期"
 
 
 # ── a run ───────────────────────────────────────────────────────────
 
 
 def _number(prompt: str, text: str) -> int:
-    match = re.search(r'\[(\d+)(?: P)?(?: RO)?\] ' + re.escape(text), prompt)
+    match = re.search(r'\[(\d+)(?: P)?(?: RO)?(?: · [0-9-]+)?\] ' + re.escape(text), prompt)
     assert match, f"{text!r} not numbered in the prompt"
     return int(match.group(1))
 

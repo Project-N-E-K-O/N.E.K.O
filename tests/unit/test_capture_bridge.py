@@ -82,6 +82,7 @@ async def test_computer_use_capture_requires_capability_and_returns_full_frame()
         import json
 
         request = json.loads(sock.sent[-1])
+        assert list(request) == ["type", "request_id"]
         assert request["type"] == "capture_bridge_computer_use_request"
         capture_bridge.resolve_capture_response("neko", {
             "request_id": request["request_id"],
@@ -129,7 +130,12 @@ async def test_region_only_newest_renderer_does_not_shadow_window_capture_client
         await window_sock.send_event.wait()
         import json
 
+        assert "示例" in window_sock.sent[-1]
         request = json.loads(window_sock.sent[-1])
+        assert list(request.items()) == [
+            ("type", "capture_bridge_request"), ("request_id", request["request_id"]),
+            ("target_id", "1"), ("pid", 100), ("title", "示例"),
+        ]
         capture_bridge.resolve_capture_response(
             "window",
             {
@@ -141,7 +147,7 @@ async def test_region_only_newest_renderer_does_not_shadow_window_capture_client
 
     reply_task = asyncio.create_task(_replier())
     result = await capture_bridge.request_capture_screenshot(
-        {"target_id": "1", "pid": 100, "title": "t"}, timeout=1.0
+        {"target_id": 1, "pid": 100, "title": "示例"}, timeout=1.0
     )
     await reply_task
 
@@ -189,6 +195,7 @@ async def test_region_request_uses_distinct_message_and_preserves_cancel():
         await sock.send_event.wait()
         import json
         request = json.loads(sock.sent[-1])
+        assert list(request) == ["type", "request_id", "selection_only", "copy_to_clipboard", "session_timeout_ms"]
         assert request["type"] == "capture_bridge_region_request"
         assert request["selection_only"] is True
         assert request["copy_to_clipboard"] is False

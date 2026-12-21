@@ -1,0 +1,32 @@
+/** Element Plus Descriptions「晴窗与星辉」透明底+柔和分组格皮肤（随 el-descriptions 按需共置）。 */
+:root .el-descriptions {
+  --el-descriptions-table-border: 1px solid var(--nk-line);
+  --el-descriptions-item-bordered-label-background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-sm);
+}
+:root .el-descriptions__title {
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
+}
+:root .el-descriptions__body {
+  background-color: transparent;
+}
+:root .el-descriptions__body .el-descriptions__table .el-descriptions__cell {
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink);
+}
+:root .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell {
+  font-weight: 500;
+  color: var(--nk-ink-2);
+}
+:root .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell.is-bordered-label {
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font-weight: 500;
+}
+:root .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell.is-bordered-content {
+  background: transparent;
+  color: var(--nk-ink);
+}

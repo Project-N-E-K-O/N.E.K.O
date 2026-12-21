@@ -1,12 +1,16 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // Deterministic browser lifecycle tests. Audio nodes and frame delivery are controlled;
 // the app playback, global bridge and Live2D manager methods are production code.
+const { initWebSocketInContext } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('./foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '../..');
-const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+const read = name => name === 'static/app/app-audio-playback.js' || name === 'static/app/app-muted-lipsync.js'
+    ? flatDomainScript(name) : fs.readFileSync(path.join(root, name), 'utf8');
 
 function fixture({ paced = false, playbackTransform = source => source } = {}) {
     const frames = new Map(), timers = new Map(), listeners = new Map();
@@ -22,7 +26,7 @@ function fixture({ paced = false, playbackTransform = source => source } = {}) {
     const document = {
         readyState: 'loading', hidden: false, visibilityState: 'visible',
         getElementById() { return null; }, addEventListener: add, removeEventListener() {},
-        body: { classList: { contains() { return false; } } },
+        body: { classList: { add() {}, contains() { return false; } } },
     };
     const queueFrame = fn => { const id = ++serial; frames.set(id, fn); return id; };
     const setTimer = (fn, ms) => { const id = ++serial; timers.set(id, { fn, ms }); return id; };
@@ -53,8 +57,12 @@ function fixture({ paced = false, playbackTransform = source => source } = {}) {
         CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
         resetOggOpusDecoder: async () => {},
     });
-    const run = name => vm.runInContext(read(name), context, { filename: name });
-    run('static/app/app-state.js');
+    const run = name => vm.runInContext(
+        name === 'static/app/app-chat-text-utils.js' || name === 'static/app/app-chat-adapter.js'
+            ? flatDomainScript(name) : read(name),
+        context, { filename: name },
+    );
+    vm.runInContext(foundationScript('app-state'), context, { filename: 'app-state.ts' });
     run('static/live2d/live2d-core.js');
     run('static/live2d/live2d-emotion.js');
     run('static/live2d/live2d-model.js');
@@ -310,14 +318,14 @@ async function checkCharacterSwitchCancellation({ paced = false, speechActive = 
 
     // Use the production text-turn and character-switch entry points, not a
     // synthetic cancellation event. Text can advance before old audio drains.
-    f.run('static/app/app-websocket.js');
+    initWebSocketInContext(f.context);
     f.S.assistantTurnId = null;
     f.S.assistantPendingTurnServerId = 'text-turn';
     f.S.assistantTurnAwaitingBubble = true;
     f.window.appWebSocket.ensureAssistantTurnStarted('gemini_response_first_chunk', 'text-turn');
     assert.equal(f.S.assistantTurnId, 'text-turn');
     if (speechActive) assert.equal(f.S.assistantSpeechActiveTurnId, 'audio-turn');
-    vm.runInContext(characterTransform(read('static/app/app-character.js')), f.context);
+    vm.runInContext(characterTransform(flatDomainScript('static/app/app-character.js')), f.context);
     const switchTask = f.window.appCharacter.handleCatgirlSwitch('new-character', 'old-character');
     try {
         assert.deepEqual(requests, ['/api/characters']);
@@ -353,7 +361,7 @@ for (const paced of [false, true]) {
             checkCharacterSwitchCancellation({ paced, speechActive }));
     }
     test(`text-first cancellation mutation fails the real overlapping-turn regression (${paced ? 'paced timer' : 'rAF'})`, async () => {
-        const source = read('static/app/app-character.js');
+        const source = flatDomainScript('static/app/app-character.js');
         const mutant = source.replace(
             'var turnId = S.assistantSpeechActiveTurnId || S.assistantTurnId || null;',
             'var turnId = S.assistantTurnId || S.assistantSpeechActiveTurnId || null;');
@@ -392,7 +400,7 @@ for (const termination of ['socket_close', 'session_ended_by_server']) {
             f.window.location.protocol = 'http:';
             f.window.location.host = 'localhost:48911';
             f.window.lanlan_config.lanlan_name = '';
-            f.run('static/app/app-websocket.js');
+            initWebSocketInContext(f.context);
             f.window.appWebSocket.connectWebSocket();
             const source = f.schedule('audio-turn');
             const oldFrame = [...f.frames.values()][0];
@@ -664,7 +672,7 @@ function streamingAudioFixture({ paced = false } = {}) {
         duration: length / sampleRate, sampleRate,
         copyToChannel(data) { this.pcm = [...data]; },
     });
-    f.run('static/app/app-websocket.js');
+    initWebSocketInContext(f.context);
     f.window.appWebSocket.connectWebSocket();
     f.window.__YuiGuideDirector = {
         shouldGuideAudioDriveMouth: () => true,
@@ -689,6 +697,94 @@ function streamingAudioFixture({ paced = false } = {}) {
     return { ...f, queue, signals, header, blob, pcm, handoff, cleanup,
         decoderResets: () => decoderResets };
 }
+
+function mutedReplyFixture() {
+    const f = streamingAudioFixture({ paced: true });
+    let now = 0;
+    f.context.performance.now = () => now;
+    f.S.speakerGainNode.context = f.S.audioPlayerContext;
+    f.window.reactChatWindowHost = { appendMessage() {}, updateMessage() {} };
+    f.window.mergeMessagesEnabled = true;
+    f.run('static/app/app-chat-text-utils.js');
+    f.run('static/app/app-chat-adapter.js');
+    f.run('static/app/app-muted-lipsync.js');
+    return {
+        ...f,
+        voice: f.window.appVolume.voice,
+        reply(text, options = {}) {
+            return f.S.socket.onmessage({
+                data: JSON.stringify({ type: 'gemini_response', turn_id: 't', isNewMessage: true, text, ...options })
+            });
+        },
+        advance(ms) {
+            now += ms;
+            f.frame();
+        }
+    };
+}
+
+test('zero volume animates only new reply text and releases Live2D after its estimated duration', async () => {
+    const f = mutedReplyFixture();
+    await f.reply('普通回复');
+    assert.equal(f.manager.hasActiveLipSync(), false);
+
+    f.voice.preview(0);
+    await f.reply('🔔 [play_music:sample]');
+    assert.equal(f.manager.hasActiveLipSync(), false);
+    await f.reply('只给 TTS 的文字', { ui_enabled: false, tts_enabled: true });
+    assert.equal(f.manager.hasActiveLipSync(), false);
+    await f.reply('已经播放过的串门台词', {
+        metadata: {
+            source: 'neko_visit', kind: 'visit_line', session_id: 'visit',
+            mirror: { kind: 'visit_line', session_id: 'visit' }
+        }
+    });
+    assert.equal(f.manager.hasActiveLipSync(), false);
+    assert.equal(f.frames.size, 0);
+
+    await f.reply('第一句', { tts_enabled: false });
+    f.advance(80);
+    assert.ok(f.render()[0] > .4);
+    assert.equal(f.S.lipSyncActive, false);
+    assert.equal(f.sources.length, 0);
+
+    await f.reply('第二句', { isNewMessage: false });
+    f.emit('neko-assistant-turn-end', { turnId: 't' });
+    f.advance(350);
+    assert.ok(f.manager.hasActiveLipSync(), 'later text extends the animation through turn end');
+    f.advance(321);
+    assert.equal(f.manager.hasActiveLipSync(), false);
+    assert.equal(f.render()[0], .23, 'the model regains its idle mouth expression');
+    assert.equal(f.frames.size, 0);
+    await f.cleanup();
+});
+
+test('the mute button drives text, then yields to cancel, sound restoration, and real audio', async () => {
+    const f = mutedReplyFixture();
+    f.voice.setMuted(true);
+    await f.reply('静音时出字');
+    f.advance(80);
+    assert.ok(f.render()[0] > .4);
+    f.emit('neko-assistant-speech-cancel', { turnId: 'older-turn' });
+    assert.ok(f.manager.hasActiveLipSync());
+    f.emit('neko-assistant-speech-cancel', { turnId: 't' });
+    assert.equal(f.manager.hasActiveLipSync(), false);
+    assert.equal(f.frames.size, 0);
+
+    await f.reply('下一句');
+    f.voice.setMuted(false);
+    assert.equal(f.manager.hasActiveLipSync(), false);
+    assert.equal(f.frames.size, 0);
+
+    f.voice.setMuted(true);
+    await f.reply('合成音频仍可能在静音切换期间送达');
+    assert.ok(f.manager.hasActiveLipSync());
+    const audioSource = f.schedule('t');
+    assert.ok(audioSource);
+    assert.equal(f.S.lipSyncActive, true);
+    assert.equal(f.frames.size, 1, 'the audio loop owns the mouth after the handoff');
+    await f.cleanup();
+});
 
 for (const paced of [false, true]) {
     for (const phase of ['header-only', 'blob-read', 'ogg-decode', 'decoder-reset']) {
@@ -1007,50 +1103,3 @@ for (const state of ['cancelled', 'cancelled-in-flight', 'skipped-header', 'text
         }
     });
 }
-
-test('viewer adapters fence decode completion and late end after clear', async () => {
-    const f = fixture();
-    const viewer = read('templates/viewer.html');
-    const start = viewer.indexOf('        let audioContext = null;');
-    const end = viewer.indexOf('        function connectWebSocket()', start);
-    assert.ok(start >= 0 && end > start);
-    vm.runInContext(viewer.slice(start, end) + '\nwindow.viewerAudioTest = { playAudioChunk, clearAudioQueue, startLipSync, stopLipSync };', f.context);
-    const decodes = [], created = [];
-    f.window.AudioContext = class {
-        constructor() { this.destination = {}; }
-        createAnalyser() { return f.analyser; }
-        decodeAudioData() { return new Promise(resolve => decodes.push(resolve)); }
-        createBufferSource() { const src = { connect() {}, start() {} }; created.push(src); return src; }
-        close() { return Promise.resolve(); }
-    };
-    const api = f.window.viewerAudioTest;
-    const pending = api.playAudioChunk(new ArrayBuffer(16));
-    api.clearAudioQueue();
-    decodes.shift()({});
-    await pending;
-    assert.equal(created.length, 0, 'cancel during decode cannot restart lip sync');
-    const first = api.playAudioChunk(new ArrayBuffer(16));
-    decodes.shift()({});
-    for (let i = 0; i < 4; i++) await Promise.resolve();
-    const oldSource = created.at(-1);
-    assert.ok(oldSource, JSON.stringify(f.errors));
-    api.clearAudioQueue();
-    const second = api.playAudioChunk(new ArrayBuffer(16));
-    decodes.shift()({});
-    for (let i = 0; i < 4; i++) await Promise.resolve();
-    oldSource.onended();
-    await first;
-    assert.ok(f.manager.hasActiveLipSync());
-    assert.equal(f.frames.size, 1);
-    created.at(-1).onended();
-    await second;
-    assert.equal(f.manager.hasActiveLipSync(), false);
-    assert.equal(f.frames.size, 0);
-    f.window.AudioContext.prototype.createBufferSource = () => ({ connect() {},
-        start() { throw new Error('source failed'); } });
-    const failedStart = api.playAudioChunk(new ArrayBuffer(16));
-    decodes.shift()({});
-    await failedStart;
-    assert.equal(f.manager.hasActiveLipSync(), false, 'failed start must release its owner');
-    assert.equal(f.frames.size, 0);
-});

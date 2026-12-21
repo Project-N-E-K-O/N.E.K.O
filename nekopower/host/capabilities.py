@@ -894,10 +894,13 @@ class CapabilityRegistry:
     async def summary(self) -> CatalogSummary:
         installed = await self._catalog.installed()
         running = [plugin for plugin in installed if plugin.get("status") == "running"]
+        callable_plugins = [
+            plugin for plugin in installed if plugin.get("status") in {"running", "standby"}
+        ]
         return CatalogSummary(
             installed=len(installed),
             running=len(running),
-            routable=len(routable_plugins(running)),
+            routable=len(routable_plugins(callable_plugins)),
             enabled=self.plugins_enabled(),
         )
 

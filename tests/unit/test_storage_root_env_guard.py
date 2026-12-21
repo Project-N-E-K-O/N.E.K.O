@@ -26,6 +26,7 @@ from tests import storage_root_env_guard as guard
 from utils.storage.layout import (
     NEKO_STORAGE_ANCHOR_ROOT_ENV,
     NEKO_STORAGE_CLOUDSAVE_ROOT_ENV,
+    NEKO_STORAGE_RUNTIME_LAYOUT_ENV,
     NEKO_STORAGE_SELECTED_ROOT_ENV,
 )
 
@@ -33,11 +34,11 @@ pytestmark = pytest.mark.unit
 
 
 def test_guarded_keys_are_exactly_the_layout_exporter_keys():
-    # export_storage_layout_to_env writes these three; a fourth key added there
-    # without extending the guard would leak silently.
+    # Keep every exporter key guarded against leaks into other tests.
     assert set(guard.STORAGE_ROOT_ENV_KEYS) == {
         NEKO_STORAGE_SELECTED_ROOT_ENV,
         NEKO_STORAGE_ANCHOR_ROOT_ENV,
+        NEKO_STORAGE_RUNTIME_LAYOUT_ENV,
         NEKO_STORAGE_CLOUDSAVE_ROOT_ENV,
     }
 

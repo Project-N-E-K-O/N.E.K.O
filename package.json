@@ -1,0 +1,23 @@
+{
+  "name": "neko-frontend",
+  "private": true,
+  "version": "0.0.0",
+  "workspaces": [
+    "frontend/app-shell",
+    "frontend/react-neko-chat",
+    "frontend/plugin-manager",
+    "frontend/shared-contracts",
+    "frontend/shared-yui-guide"
+  ],
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspace=frontend/app-shell && npm run test --workspace=frontend/react-neko-chat && npm run test:unit --workspace=frontend/plugin-manager",
+    "typecheck": "npm run typecheck --workspace=frontend/app-shell && npm run typecheck --workspace=frontend/react-neko-chat && npm run type-check --workspace=frontend/plugin-manager"
+  },
+  "overrides": {
+    "katex": "^0.19.1"
+  }
+}

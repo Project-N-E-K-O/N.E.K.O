@@ -6,7 +6,7 @@ from dataclasses import replace
 from functools import partial
 from unittest.mock import AsyncMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic.asr_client._infra import AsrSessionConfig, _RealtimeAsrSessionImpl

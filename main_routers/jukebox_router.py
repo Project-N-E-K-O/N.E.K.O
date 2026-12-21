@@ -1666,16 +1666,18 @@ async def export_config(
         
         export_data["bindings"] = md5_bindings
 
-        # Write configuration files.
-        with open(export_dir / "config.json", "w", encoding="utf-8") as f:
-            json.dump(export_data, f, ensure_ascii=False, indent=2)
-
-        # Package ZIP archives.
+        # Write configuration files and package ZIP archive off the event loop.
         zip_path = temp_path / "jukebox_export.zip"
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for file_path in export_dir.rglob("*"):
-                if file_path.is_file():
-                    zf.write(file_path, file_path.relative_to(export_dir))
+
+        def _write_config_and_pack_zip() -> None:
+            with open(export_dir / "config.json", "w", encoding="utf-8") as f:
+                json.dump(export_data, f, ensure_ascii=False, indent=2)
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for file_path in export_dir.rglob("*"):
+                    if file_path.is_file():
+                        zf.write(file_path, file_path.relative_to(export_dir))
+
+        await await_retirement(asyncio.to_thread(_write_config_and_pack_zip))
 
         # Stream responses rather than loading large files entirely into memory.
         # BackgroundTask cleans temporary directories after responses finish.
@@ -1724,40 +1726,47 @@ async def import_config(file: UploadFile = File(...)):
         temp_path = Path(temp_dir)
         zip_path = temp_path / "import.zip"
 
-        with open(zip_path, "wb") as buffer:
-            await await_retirement(asyncio.to_thread(shutil.copyfileobj, file.file, buffer))
+        def _save_upload_zip() -> None:
+            with open(zip_path, "wb") as buffer:
+                shutil.copyfileobj(file.file, buffer)
+
+        await await_retirement(asyncio.to_thread(_save_upload_zip))
 
         extract_dir = temp_path / "extracted"
-        extract_dir.mkdir()
 
-        # Extract ZIP safely against Zip Slip.
-        try:
-            zf = zipfile.ZipFile(zip_path, "r")
-        except zipfile.BadZipFile as err:
-            raise HTTPException(400, "导入文件不是有效的 ZIP 压缩包") from err
+        def _extract_import_zip() -> None:
+            extract_dir.mkdir()
+            # Extract ZIP safely against Zip Slip.
+            try:
+                zf = zipfile.ZipFile(zip_path, "r")
+            except zipfile.BadZipFile as err:
+                raise HTTPException(400, "导入文件不是有效的 ZIP 压缩包") from err
 
-        with zf:
-            # Bound total extracted size against ZIP bombs.
-            total_uncompressed = sum(info.file_size for info in zf.infolist())
-            max_uncompressed = MAX_ZIP_SIZE
-            if total_uncompressed > max_uncompressed:
-                raise HTTPException(400, f"解压后总大小超出限制 ({total_uncompressed} > {max_uncompressed})")
+            resolved_extract_dir = extract_dir.resolve()
+            with zf:
+                # Bound total extracted size against ZIP bombs.
+                total_uncompressed = sum(info.file_size for info in zf.infolist())
+                max_uncompressed = MAX_ZIP_SIZE
+                if total_uncompressed > max_uncompressed:
+                    raise HTTPException(400, f"解压后总大小超出限制 ({total_uncompressed} > {max_uncompressed})")
 
-            for member in zf.namelist():
-                # Validate path safety.
-                member_path = (extract_dir / member).resolve()
-                try:
-                    member_path.relative_to(extract_dir.resolve())
-                except ValueError as err:
-                    raise HTTPException(400, f"导入包包含非法路径: {member}") from err
+                for member in zf.namelist():
+                    # Validate path safety.
+                    member_path = (extract_dir / member).resolve()
+                    try:
+                        member_path.relative_to(resolved_extract_dir)
+                    except ValueError as err:
+                        raise HTTPException(400, f"导入包包含非法路径: {member}") from err
 
-                # Extract safely.
-                if member.endswith('/'):
-                    member_path.mkdir(parents=True, exist_ok=True)
-                else:
-                    member_path.parent.mkdir(parents=True, exist_ok=True)
-                    with zf.open(member) as src, open(member_path, 'wb') as dst:
-                        await await_retirement(asyncio.to_thread(shutil.copyfileobj, src, dst))
+                    # Extract safely.
+                    if member.endswith('/'):
+                        member_path.mkdir(parents=True, exist_ok=True)
+                    else:
+                        member_path.parent.mkdir(parents=True, exist_ok=True)
+                        with zf.open(member) as src, open(member_path, 'wb') as dst:
+                            shutil.copyfileobj(src, dst)
+
+        await await_retirement(asyncio.to_thread(_extract_import_zip))
 
         config_path = extract_dir / "config.json"
         if not config_path.exists():
@@ -2000,17 +2009,24 @@ async def pack_folder(files: List[UploadFile] = File(...)):
                 file_path.relative_to(temp_path.resolve())
             except ValueError as err:
                 raise HTTPException(400, f"文件名包含非法路径: {file.filename}") from err
-            file_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(file_path, "wb") as f:
-                await await_retirement(asyncio.to_thread(shutil.copyfileobj, file.file, f))
+            def _save_upload_file(upload_stream=file.file, target=file_path) -> None:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with open(target, "wb") as f:
+                    shutil.copyfileobj(upload_stream, f)
 
-        # Create ZIP files.
+            await await_retirement(asyncio.to_thread(_save_upload_file))
+
+        # Create ZIP files off the event loop.
         zip_path = temp_path / "packed.zip"
-        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-            for file_path in temp_path.rglob('*'):
-                if file_path.is_file() and file_path.name != 'packed.zip':
-                    arcname = file_path.relative_to(temp_path)
-                    zf.write(file_path, arcname)
+
+        def _pack_zip() -> None:
+            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+                for file_path in temp_path.rglob('*'):
+                    if file_path.is_file() and file_path.name != 'packed.zip':
+                        arcname = file_path.relative_to(temp_path)
+                        zf.write(file_path, arcname)
+
+        await await_retirement(asyncio.to_thread(_pack_zip))
 
         # Stream responses rather than loading large files entirely into memory.
         # BackgroundTask cleans temporary directories after responses finish.

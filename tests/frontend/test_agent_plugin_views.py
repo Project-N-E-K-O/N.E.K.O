@@ -18,6 +18,7 @@ def _open_hud(page: Page, running_server: str, surface_path: str = "chat") -> No
         " && typeof NekoChatWindow.mountPluginContent === 'function'"
         " && window.AgentHUD && window.checkAndToggleTaskHUD"
         " && window.reactChatWindowHost && window.appState"
+        " && typeof window.appChatAvatar?.setTutorialAvatarOverride === 'function'"
     )
     page.wait_for_function("() => appState.socket && appState.socket.readyState === 1")
     page.evaluate("""() => {
@@ -40,8 +41,19 @@ def _open_hud(page: Page, running_server: str, surface_path: str = "chat") -> No
             time: '12:00:00', status: 'sent',
             blocks: [{type: 'text', text: 'Ordinary chat stays here'}]
         });
+        // Lock the fixture identity through the same override used by tutorials.
+        // The synchronous avatar update normalizes the message before the snapshot,
+        // even if the model thumbnail finishes loading while the HUD is open.
+        window.__NEKO_TUTORIAL_ASSISTANT_NAME_OVERRIDE__ = 'Alice';
+        const avatar = document.createElement('canvas');
+        avatar.width = avatar.height = 1;
+        window.appChatAvatar.setTutorialAvatarOverride(avatar.toDataURL(), 'live2d');
         AgentHUD.updateAgentTaskHUD({success: true, tasks: [], running_count: 0, queued_count: 0});
     }""")
+    [ordinary] = page.evaluate("reactChatWindowHost.getState().messages")
+    assert ordinary["id"] == "ordinary-chat-message"
+    assert ordinary["role"] == "assistant" and ordinary["author"] == "Alice"
+    assert ordinary["blocks"][0]["text"] == "Ordinary chat stays here"
 
 
 def _view(card_id="view-one", plugin_id="demo", **fields):
@@ -92,7 +104,8 @@ def _task_update(page: Page, status="running") -> None:
             queued_count: status === 'queued' ? 1 : 0
         });
     }""", status)
-    expect(page.locator('#agent-task-list .task-card')).to_have_count(1)
+    # The task HUD draws one row a task in its list (static/agent-hud/agent-hud-view.js).
+    expect(page.locator('#agent-task-list > .nkh-item')).to_have_count(1)
 
 
 @pytest.mark.frontend
@@ -185,14 +198,15 @@ def test_closing_one_plugin_preserves_other_content_and_agent_tasks(mock_page, r
     _task_update(page)
     page.locator('.agent-plugin-tab').filter(has_text='First download').click()
     expect(_content(page, 'view-one')).to_be_visible()
-    expect(page.locator('#agent-task-hud-cancel')).to_be_hidden()
+    # While a plugin's page is shown, the HUD's 「全部停下」 is not offered.
+    expect(page.locator('.nkh-stopall')).to_have_count(0)
     page.locator('#agent-plugin-close').click()
     expect(_content(page, 'view-one')).to_have_count(0)
     expect(_content(page, 'view-two').frame_locator('iframe').get_by_text('Second content', exact=True)).to_be_visible()
     assert _change(page, first, html='<p>Stale completion</p>') is False
     expect(_content(page, 'view-one')).to_have_count(0)
     page.locator('#agent-content-tasks-tab').click()
-    expect(page.locator('#agent-task-list .task-card')).to_have_count(1)
+    expect(page.locator('#agent-task-list > .nkh-item')).to_have_count(1)
     assert page.evaluate("window._agentTaskMap.get('existing-agent-task').status") == 'running'
     assert page.evaluate("reactChatWindowHost.getState().messages") == messages
     assert cancel_requests == []
@@ -365,15 +379,13 @@ def test_compact_plugin_tabs_keep_chrome_visible_and_do_not_steal_selection(mock
     ))
     _receive(page, first)
     hud = page.locator('#agent-task-hud')
-    page.evaluate("""() => {
-        Object.assign(document.getElementById('agent-task-hud').style,
-            {top: '100px', left: '100px', right: 'auto', transform: 'none'});
-    }""")
+    # The star at (130, 103): the panel's top left corner at (100, 100).
+    page.evaluate("() => AgentHUD._view.place(130, 103)")
     expect(_content(page, 'view-one').frame_locator('iframe').get_by_role('button')).to_be_visible()
     expect(page.locator('#agent-plugin-select')).to_have_count(0)
     navigation = page.locator('#agent-content-navigation')
     assert navigation.bounding_box()['height'] < 45
-    assert hud.bounding_box()['width'] <= 322
+    assert page.locator('.nkm-panel').bounding_box()['width'] <= 322
     screenshot = tmp_path / 'agent-hud.png'
     hud.screenshot(path=str(screenshot), animations='disabled')
     print(f'\nHUD screenshot: {screenshot}')
@@ -407,9 +419,10 @@ def test_compact_plugin_tabs_keep_chrome_visible_and_do_not_steal_selection(mock
     content_panel.evaluate('(panel) => { panel.scrollTop = panel.scrollHeight; }')
     assert navigation.bounding_box() == before
     expect(page.locator('#agent-plugin-close')).to_be_visible()
-    page.locator('#agent-task-hud-minimize').click()
+    page.locator('.nkh-fold').click()
     expect(navigation).to_be_hidden()
-    expect(page.locator('#agent-task-hud-title')).to_be_visible()
+    # Folded into the sill, the HUD still shows its star (the toggle to open it again).
+    expect(page.locator('.nkm-star')).to_be_visible()
     _receive(page, _view('while-collapsed', 'another-plugin'))
     expect(hud).to_have_attribute('data-agent-hud-collapsed', 'true')
     expect(navigation).to_be_hidden()

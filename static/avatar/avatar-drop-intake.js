@@ -164,9 +164,12 @@
             }
         }
 
-        var pngImage = document.querySelector('#pngtuber-container .pngtuber-image');
-        if (isVisibleElement(pngImage)) {
-            var pngRect = normalizeRect(pngImage.getBoundingClientRect());
+        var pngImage = Array.from(document.querySelectorAll('#pngtuber-container .pngtuber-image'))
+            .find(isVisibleElement);
+        if (pngImage) {
+            // The desktop preload can override the image or canvas method.
+            // Read the native DOM bounds in the same window coordinates as DragEvent.
+            var pngRect = normalizeRect(Element.prototype.getBoundingClientRect.call(pngImage));
             if (pngRect && isUsefulVisualRect(pngRect)) {
                 return { type: 'pngtuber', rect: pngRect };
             }
@@ -175,11 +178,32 @@
         return null;
     }
 
-    function getDropTargetAtPoint(x, y) {
+    function getModelDropPoint(event, modelType) {
+        var point = { x: event.clientX, y: event.clientY };
+        if (modelType === 'pngtuber') return point;
+
+        var crop = window.__nekoNiriPetPhysicalCrop;
+        var getState = crop && (crop.getLayoutState || crop.getState);
+        var state = typeof getState === 'function' && getState.call(crop);
+        if (!state || !state.enabled) return point;
+
+        // [ARCHIVED / ALPHA] 完整「节能模式」已归档（桌面端默认关闭、仅 alpha flag 启用），「节能探身」裁剪期间仍复用此契约。
+        // Live2D uses its virtual renderer bounds. The power-save host also
+        // exposes virtual bounds for the active VRM and MMD surfaces.
+        if (modelType !== 'live2d' && !String(state.source || '').startsWith('power-save:')) return point;
+
+        // DragEvent coordinates are window-local. Match the model's current
+        // layout offset, which can change before a native resize is committed.
+        var toVirtualPoint = crop.toLayoutVirtualPoint || crop.toVirtualPoint;
+        return typeof toVirtualPoint === 'function' ? toVirtualPoint.call(crop, point) || point : point;
+    }
+
+    function getDropTargetAtPoint(event) {
         var target = getActiveAnchorBounds() || getFallbackBounds();
         if (!target || !target.rect) return null;
+        var point = getModelDropPoint(event, target.type);
         var hitRect = inflateRect(target.rect, 28);
-        if (!pointInRect(x, y, hitRect)) return null;
+        if (!pointInRect(point.x, point.y, hitRect)) return null;
         return { type: target.type, rect: hitRect, visualRect: target.rect };
     }
 
@@ -194,21 +218,15 @@
         var targetElement = getTargetElement(event.target);
         if (!targetElement) return false;
 
+        var root = document.getElementById('react-chat-window-root');
+        if (root && root.contains(targetElement)) return true;
         var shell = document.getElementById('react-chat-window-shell');
         if (shell && shell.contains(targetElement)) return true;
-        var inputArea = document.getElementById('text-input-area');
-        if (inputArea && inputArea.contains(targetElement)) return true;
-        var textInput = document.getElementById('textInputBox');
-        if (textInput && textInput.contains(targetElement)) return true;
 
         if (typeof targetElement.closest !== 'function') return false;
         return !!targetElement.closest([
             '#react-chat-window-root',
             '#react-chat-window-shell',
-            '#text-input-area',
-            '#textInputBox',
-            '#screenshot-thumbnail-container',
-            '#screenshots-list',
             '.compact-chat-surface-frame',
             '.compact-chat-surface-shell',
             '.composer-panel',
@@ -223,14 +241,15 @@
         if (document.getElementById(STYLE_ID)) return;
         var style = document.createElement('style');
         style.id = STYLE_ID;
+        // 这里只管跟着鼠标走的位置和显隐，样子在 static/css/home-notices.css
         style.textContent = [
             '#' + OVERLAY_ID + ' {',
             '  position: fixed;',
-            '  left: 0;',
-            '  top: 0;',
+            // The crop translates the body; cancel that shift for the cursor bubble.
+            '  left: calc(var(--neko-niri-pet-crop-offset-x, 0) * 1px);',
+            '  top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);',
             '  pointer-events: none;',
             '  z-index: 2147483000;',
-            '  box-sizing: border-box;',
             '  opacity: 0;',
             '  transform: translate3d(-9999px, -9999px, 0);',
             '  transition: opacity 120ms ease;',
@@ -238,30 +257,6 @@
             '}',
             '#' + OVERLAY_ID + '.is-visible {',
             '  opacity: 1;',
-            '}',
-            '#' + OVERLAY_ID + ' .avatar-drop-label {',
-            '  position: relative;',
-            '  display: block;',
-            '  max-width: min(300px, 72vw);',
-            '  padding: 8px 12px;',
-            '  border-radius: 14px;',
-            '  background: rgba(32, 36, 48, 0.9);',
-            '  color: #fff;',
-            '  font: 600 13px/1.3 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
-            '  white-space: normal;',
-            '  box-shadow: 0 8px 20px rgba(20, 24, 40, 0.24);',
-            '  backdrop-filter: blur(12px);',
-            '  -webkit-backdrop-filter: blur(12px);',
-            '}',
-            '#' + OVERLAY_ID + ' .avatar-drop-label::before {',
-            '  content: "";',
-            '  position: absolute;',
-            '  left: -5px;',
-            '  top: 50%;',
-            '  width: 10px;',
-            '  height: 10px;',
-            '  transform: translateY(-50%) rotate(45deg);',
-            '  background: rgba(32, 36, 48, 0.9);',
             '}'
         ].join('\n');
         document.head.appendChild(style);
@@ -273,7 +268,11 @@
         if (overlay) return overlay;
         overlay = document.createElement('div');
         overlay.id = OVERLAY_ID;
+        overlay.className = 'nk-glass--sky';
         overlay.setAttribute('aria-hidden', 'true');
+        var mark = document.createElement('span');
+        mark.className = 'neko-notice-mark';
+        overlay.appendChild(mark);
         var label = document.createElement('div');
         label.className = 'avatar-drop-label';
         overlay.appendChild(label);
@@ -308,8 +307,8 @@
     }
 
     function setBubbleTarget(event, overlay) {
-        var viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
-        var viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+        var viewportWidth = document.documentElement.clientWidth || window.innerWidth || 0;
+        var viewportHeight = document.documentElement.clientHeight || window.innerHeight || 0;
         var width = overlay.offsetWidth || 180;
         var height = overlay.offsetHeight || 36;
         var rawX = Number(event && event.clientX) + 18;
@@ -328,7 +327,7 @@
         scheduleBubbleFollow();
     }
 
-    function showOverlay(target, labelText, event) {
+    function showOverlay(labelText, event) {
         window.clearTimeout(hideTimer);
         var overlay = getOverlay();
         var label = overlay.querySelector('.avatar-drop-label');
@@ -377,7 +376,7 @@
         options = options || {};
         if (!event || !dataTransferHasFiles(event.dataTransfer)) return null;
         if (isChatSurfaceDropTarget(event)) return null;
-        var target = getDropTargetAtPoint(event.clientX, event.clientY);
+        var target = getDropTargetAtPoint(event);
         if (target) {
             activeTarget = target;
             lastTargetAt = Date.now();
@@ -415,7 +414,7 @@
         if (event.dataTransfer) {
             event.dataTransfer.dropEffect = isHomeTutorialInteractionLocked() ? 'none' : 'copy';
         }
-        showOverlay(target, tr('app.avatarDropOverlay', {}, 'Release to hand over files'), event);
+        showOverlay(tr('app.avatarDropOverlay', {}, 'Release to hand over files'), event);
     }
 
     async function handleDrop(event) {
@@ -448,7 +447,7 @@
         }
 
         busy = true;
-        showOverlay(target, tr('app.avatarDropParsing', {}, 'Reading dropped files...'), event);
+        showOverlay(tr('app.avatarDropParsing', {}, 'Reading dropped files...'), event);
         showToast(tr('app.avatarDropParsing', {}, 'Reading dropped files...'), 1800);
 
         try {
@@ -510,8 +509,8 @@
         document.addEventListener('drop', handleDrop, true);
         document.addEventListener('dragend', function () { hideOverlay(0); }, true);
         document.addEventListener('dragleave', function (event) {
-            var viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
-            var viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+            var viewportWidth = document.documentElement.clientWidth || window.innerWidth || 0;
+            var viewportHeight = document.documentElement.clientHeight || window.innerHeight || 0;
             if (!event.relatedTarget
                     && (event.clientX <= 0 || event.clientY <= 0
                         || event.clientX >= viewportWidth || event.clientY >= viewportHeight)) {

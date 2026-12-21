@@ -144,7 +144,7 @@ async def test_native_contract_request_binds_verdict_to_current_phase_and_exact_
     requests = []
 
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_key": "test"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen", "api_key": "test"}
 
     class Client:
         async def __aenter__(self): return self

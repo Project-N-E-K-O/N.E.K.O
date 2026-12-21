@@ -659,10 +659,10 @@ async def test_real_output_and_late_turn_end_share_frozen_message_identity(monke
     manager = _make_manager()
     save = AsyncMock()
     monkeypatch.setattr(source_module, "save_original", save)
-    await TurnMixin.send_lanlan_response(manager, "  完整\n", turn_id="old-speech")
+    await TurnMixin.send_character_response(manager, "  完整\n", turn_id="old-speech")
     manager.current_speech_id = "new-speech"
-    await TurnMixin.send_lanlan_response(manager, "新回复", turn_id="new-speech")
-    await TurnMixin.send_lanlan_response(manager, "🙂  ", turn_id="old-speech")
+    await TurnMixin.send_character_response(manager, "新回复", turn_id="new-speech")
+    await TurnMixin.send_character_response(manager, "🙂  ", turn_id="old-speech")
     messages = [item["data"] for item in manager.sync_message_queue.messages]
     record_ids = [message["chat_original_source"]["recordId"] for message in messages]
     assert record_ids[0] == record_ids[2]
@@ -707,7 +707,7 @@ async def test_actual_connector_saves_exact_reply_and_keeps_memory_projection_se
         "chat_original_id": excluded["recordId"],
     }})
     queue.put_nowait({"type": "system", "data": "session end", "_memory_settlement_done": completed})
-    connector = asyncio.create_task(cross_server.run_sync_connector(queue, "Lan", config={"monitor": False, "bullet": False}))
+    connector = asyncio.create_task(cross_server.run_sync_connector(queue, "Lan", config={"bullet": False}))
     try:
         await asyncio.wait_for(completed, 10)  # Hang guard only.
     finally:
@@ -746,7 +746,7 @@ async def test_actual_tool_dispatch_syncs_complete_reply_text(
 
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
     monkeypatch.setattr(
-        "httpx.AsyncClient.send",
+        "httpx2.AsyncClient.send",
         AsyncMock(side_effect=AssertionError("unexpected_http")),
     )
     runtime = make_runtime(tmp_path)
@@ -819,7 +819,7 @@ async def test_actual_tool_dispatch_syncs_complete_reply_text(
         [{"role": "user", "content": "Invoke the synthetic echo."}]
     ):
         if chunk.content:
-            await TurnMixin.send_lanlan_response(
+            await TurnMixin.send_character_response(
                 manager,
                 chunk.content,
                 is_first_chunk=not visible,
@@ -850,7 +850,7 @@ async def test_actual_tool_dispatch_syncs_complete_reply_text(
     )
     connector = asyncio.create_task(
         cross_server.run_sync_connector(
-            queue, "Lan", config={"monitor": False, "bullet": False}
+            queue, "Lan", config={"bullet": False}
         )
     )
     try:

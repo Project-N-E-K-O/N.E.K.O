@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any, Mapping
 
+from .numeric_v2_action_projection import normalize_player_departure_state
 from .numeric_v2_json import strip_single_json_fence
 from .numeric_v2_performance import mixed_performance_blocks, valid_mixed_performance_policy
 from .numeric_v2_transition_text import is_placeholder_accept_input
@@ -470,7 +471,11 @@ def _parse_output(
     if combined_evaluation:
         evaluation = payload.pop("turn_evaluation", None)
         required = {"scene_complete", "metric_changes", "fact_candidates"}
-        allowed = required | ({"history_query"} if combined_history_lookup else set())
+        allowed = (
+            required
+            | {"departure_attempt_quote", "player_departure_state"}
+            | ({"history_query"} if combined_history_lookup else set())
+        )
         if (not isinstance(evaluation, dict)
                 or not required <= set(evaluation) <= allowed
                 or not isinstance(evaluation.get("history_query", ""), str)
@@ -478,6 +483,14 @@ def _parse_output(
                 or not isinstance(evaluation["metric_changes"], dict)
                 or not isinstance(evaluation["fact_candidates"], list)):
             raise NumericV2ActorOutputError("numeric_v2_actor_turn_evaluation_invalid")
+        # Normalize malformed optional departure metadata instead of discarding a valid Actor body.
+        evaluation = dict(evaluation)
+        if "departure_attempt_quote" in evaluation and not isinstance(evaluation["departure_attempt_quote"], str):
+            evaluation["departure_attempt_quote"] = ""
+        if "player_departure_state" in evaluation:
+            evaluation["player_departure_state"] = normalize_player_departure_state(
+                evaluation["player_departure_state"]
+            )
     if reinvitation_only:
         # 先严格核对模型原始字段再归一化，不能删除越权建议/状态后把违规输出当作成功。
         if set(payload) != {"performance", "transition_offered"}:

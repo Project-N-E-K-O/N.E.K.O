@@ -77,15 +77,15 @@ def _normalize_mode(mode: object) -> str:
     if not isinstance(mode, str):
         raise ServerDomainError(
             code="INVALID_ARGUMENT",
-            message="mode must be 'temporary' or 'permanent'",
+            message="mode must be 'temporary', 'permanent', or 'sync'",
             status_code=400,
             details={},
         )
     normalized_mode = mode.strip().lower()
-    if normalized_mode not in {"temporary", "permanent"}:
+    if normalized_mode not in {"temporary", "permanent", "sync"}:
         raise ServerDomainError(
             code="INVALID_ARGUMENT",
-            message="mode must be 'temporary' or 'permanent'",
+            message="mode must be 'temporary', 'permanent', or 'sync'",
             status_code=400,
             details={},
         )
@@ -369,8 +369,12 @@ class ConfigCommandService:
         mode: object,
         profile: object,
     ) -> dict[str, object]:
-        normalized_updates = _normalize_config_updates(updates)
         normalized_mode = _normalize_mode(mode)
+        normalized_updates = (
+            {}
+            if normalized_mode == "sync" and updates is None
+            else _normalize_config_updates(updates)
+        )
         normalized_profile: str | None
         if profile is None:
             normalized_profile = None

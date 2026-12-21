@@ -213,10 +213,15 @@ const MMD_DEBUG_STORAGE_KEY = 'mmd_debug_settings';
             transform: translateX(16px);
         }
         .mmd-debug-toast {
+            --mmd-debug-toast-inset: min(60px, calc(var(--neko-pet-visible-height, 100vh) / 4));
             position: fixed;
-            bottom: 60px;
-            left: 50%;
+            bottom: calc(var(--neko-pet-visible-bottom-inset, 0px) + var(--mmd-debug-toast-inset));
+            left: calc(var(--neko-pet-visible-left, 0px) + var(--neko-pet-visible-width, 100vw) / 2);
             transform: translateX(-50%) translateY(10px);
+            box-sizing: border-box;
+            width: max-content;
+            max-width: max(0px, calc(var(--neko-pet-visible-width, 100vw) - 16px));
+            overflow-wrap: anywhere;
             background: rgba(0,0,0,0.7);
             color: #fff;
             padding: 8px 18px;
@@ -383,10 +388,16 @@ function buildMMDDebugPanel() {
     title.className = 'mmd-debug-title';
     const titleText = document.createElement('span');
     titleText.className = 'mmd-debug-title-text';
-    titleText.textContent = '🎨 渲染调试';
+    titleText.textContent = '渲染调试';
     const closeBtn = document.createElement('span');
-    closeBtn.textContent = '✕';
-    closeBtn.style.cssText = 'cursor:pointer; font-size:16px; color:#aaa; padding:2px 4px;';
+    // 关闭：登记表的 x（16px，居中）；没有登记表时退回字符
+    if (window.NekoIcons) {
+        closeBtn.appendChild(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
+        closeBtn.style.cssText = 'cursor:pointer; color:#aaa; padding:2px; display:inline-grid; place-items:center;';
+    } else {
+        closeBtn.textContent = '✕';
+        closeBtn.style.cssText = 'cursor:pointer; font-size:16px; color:#aaa; padding:2px 4px;';
+    }
     closeBtn.addEventListener('click', () => hideMMDDebugPanel());
     title.appendChild(titleText);
     title.appendChild(closeBtn);

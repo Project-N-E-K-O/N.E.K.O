@@ -148,6 +148,9 @@ async def test_same_profile_with_different_weights_never_queries_as_current(tmp_
             self.calls += 1
             return [1.0] + [0.0] * 63
 
+        async def embed_queries(self, texts):
+            return [await self.embed_query(text) for text in texts]
+
     embedder = ChangedWeights()
     service = KnowledgeService(tmp_path / "installed", embedder=embedder)
     await service.start()

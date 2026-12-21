@@ -25,7 +25,7 @@ class SyntheticRuntime:
         self.calls = []
         self.originals = [{"messageId": "b" * 32, "text": "synthetic"}]
         self.local_reply_records = []
-        self.state = SimpleNamespace(binding=lambda _uid: None)
+        self.state = SimpleNamespace(binding=lambda _uid: None, bindings=lambda: [])
 
     async def status(self):
         """Return a bound role and an unrelated stale role to check local projection."""
@@ -235,6 +235,11 @@ def test_cloud_discovery_preview_and_explicit_import_do_not_require_existing_loc
     result = client.post(f"/api/chat-sync/cloud/characters/{cloud_uid}/import", json={"revision": 1, "profileHash": "d" * 64})
     assert result.status_code == 200
     runtime.profiles.import_role.assert_awaited_once_with(cloud_uid, 1, "d" * 64)
+    runtime.profiles.import_role.side_effect = OSError("locked snapshot")
+    unavailable = client.post(f"/api/chat-sync/cloud/characters/{cloud_uid}/import",
+                              json={"revision": 1, "profileHash": "d" * 64})
+    assert unavailable.status_code == 503
+    assert unavailable.json() == {"detail": "chat_sync_unavailable"}
     assert client.post(f"/api/chat-sync/cloud/characters/{cloud_uid}/import", json={
         "revision": 1, "profileHash": "d" * 64, "profile": {}}).status_code == 422
 
@@ -293,7 +298,7 @@ def test_card_save_choice_is_local_authorized_and_rejects_extra_fields(local_cli
     assert runtime.save_character_sync_choice.await_count == 1
 
 
-@pytest.mark.parametrize("origin", ["https://untrusted.invalid", "https://sync.nekotech.cn.untrusted.invalid", "http://sync.nekotech.cn"])
+@pytest.mark.parametrize("origin", ["https://untrusted.invalid", "https://sync.project-neko.cn.untrusted.invalid", "http://sync.project-neko.cn"])
 def test_browser_cannot_choose_the_oauth_destination(local_client, origin):
     """A supplied origin never reaches the runtime; recovery always uses its built-in service."""
     from unittest.mock import AsyncMock
@@ -415,3 +420,152 @@ def test_retired_recent_display_does_not_read_chat_history(local_client):
     result = client.get(f'/api/chat-sync/characters/{UID}/recent-display')
     assert result.status_code == 404
     assert runtime.calls == []
+
+
+@pytest.mark.parametrize("failure", ["missing", "corrupt"])
+def test_cloud_directory_rejects_fallback_or_corrupt_roster(local_client, monkeypatch, failure):
+    client, runtime = local_client
+    runtime.profiles = SimpleNamespace(cloud_roles=AsyncMock(return_value={
+        "characters": [{"characterSyncId": UID, "displayName": "Cloud"}],
+    }))
+
+    async def characters(*, require_authoritative=False, allow_missing_default=True):
+        if not require_authoritative or allow_missing_default:
+            return {"猫娘": {}}
+        if failure == "missing":
+            raise FileNotFoundError("missing roster")
+        return {"猫娘": {"Synthetic": {"_reserved": {"character_uid": "bad"}}}}
+
+    monkeypatch.setattr(routes, "get_config_manager", lambda: SimpleNamespace(aload_characters=characters))
+    response = client.get("/api/chat-sync/cloud/characters")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "chat_sync_unavailable"}
+
+
+def test_cloud_characters_does_not_report_unknown_binding_as_unbound(local_client):
+    client, runtime = local_client
+    runtime.profiles = SimpleNamespace(cloud_roles=AsyncMock(return_value={
+        "characters": [{"characterSyncId": "f" * 32, "displayName": "Cloud"}],
+    }))
+
+    def fail_read():
+        raise sqlite3.OperationalError("locked state")
+
+    runtime.state.bindings = fail_read
+    response = client.get("/api/chat-sync/cloud/characters")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "chat_sync_unavailable"}
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_cloud_characters_annotates_bound_and_locally_deleted_roles(local_client):
+    """Cloud directory annotations distinguish bound local roles from tombstoned local-deleted roles."""
+    client, runtime = local_client
+    deleted_uid = "e" * 32
+    unbound_uid = "f" * 32
+    runtime.state = SimpleNamespace(
+        binding=lambda _uid: None,
+        bindings=lambda: [
+            {"character_uid": UID, "owner_id": OWNER, "local_deleted_at": None},
+            {"character_uid": deleted_uid, "owner_id": OWNER, "local_deleted_at": 1700000000000},
+        ],
+    )
+    runtime.profiles = SimpleNamespace(
+        cloud_roles=AsyncMock(return_value={"characters": [
+            {"characterSyncId": UID, "displayName": "Neko"},
+            {"characterSyncId": deleted_uid, "displayName": "DeletedLocally"},
+            {"characterSyncId": unbound_uid, "displayName": "CloudOnly"},
+        ]}),
+    )
+    response = client.get("/api/chat-sync/cloud/characters")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json() == {"characters": [
+        {"characterSyncId": UID, "displayName": "Neko", "boundLocally": True, "locallyDeleted": False},
+        {"characterSyncId": deleted_uid, "displayName": "DeletedLocally", "boundLocally": False, "locallyDeleted": True},
+        {"characterSyncId": unbound_uid, "displayName": "CloudOnly", "boundLocally": False, "locallyDeleted": False},
+    ]}
+
+
+def test_delete_cloud_character_enforces_local_access_uid_format_and_error_mapping(local_client):
+    """DELETE /api/chat-sync/cloud/characters/{uid} stays local-only and maps adapter error codes."""
+    client, runtime = local_client
+    cloud_uid = "f" * 32
+    runtime.profiles = SimpleNamespace(
+        delete_cloud_role=AsyncMock(return_value={"characterSyncId": cloud_uid, "deleted": True}),
+    )
+    # Cross-origin request is blocked with 403.
+    blocked = client.delete(
+        f"/api/chat-sync/cloud/characters/{cloud_uid}",
+        headers={"Origin": "https://evil.test"},
+    )
+    assert blocked.status_code == 403
+    assert blocked.headers["Cache-Control"] == "no-store"
+    runtime.profiles.delete_cloud_role.assert_not_awaited()
+
+    # Invalid UID format fails fast with 400.
+    bad = client.delete("/api/chat-sync/cloud/characters/not-a-hex-uid")
+    assert bad.status_code == 400
+    assert bad.json() == {"detail": "invalid_chat_sync_character"}
+    runtime.profiles.delete_cloud_role.assert_not_awaited()
+
+    # Valid unbound deletion succeeds.
+    ok = client.delete(f"/api/chat-sync/cloud/characters/{cloud_uid}")
+    assert ok.status_code == 200
+    assert ok.headers["Cache-Control"] == "no-store"
+    assert ok.json() == {"characterSyncId": cloud_uid, "deleted": True}
+    runtime.profiles.delete_cloud_role.assert_awaited_once_with(cloud_uid)
+
+    # Bound deletion rejection maps to 409.
+    runtime.profiles.delete_cloud_role = AsyncMock(side_effect=ValueError("chat_sync_delete_bound_forbidden"))
+    conflict = client.delete(f"/api/chat-sync/cloud/characters/{UID}")
+    assert conflict.status_code == 409
+    assert conflict.json() == {"detail": "chat_sync_delete_bound_forbidden"}
+
+
+def test_installation_recovery_route_works_without_local_characters_and_maps_io_errors(local_client, monkeypatch):
+    """POST /api/chat-sync/recovery/preview works with zero local characters and enforces local/body gates."""
+    client, runtime = local_client
+    runtime.recover_writer_installation = AsyncMock(return_value={"deletions": {"count": 0}})
+
+    async def empty_characters():
+        return {"猫娘": {}}
+
+    monkeypatch.setattr(routes, "get_config_manager", lambda: SimpleNamespace(aload_characters=empty_characters))
+
+    # Cross-origin request is rejected with 403.
+    blocked = client.post("/api/chat-sync/recovery/preview", headers={"Origin": "https://evil.test"})
+    assert blocked.status_code == 403
+    assert blocked.headers["Cache-Control"] == "no-store"
+    runtime.recover_writer_installation.assert_not_awaited()
+
+    # Unexpected body is rejected with 422.
+    bad_body = client.post("/api/chat-sync/recovery/preview", json={"serviceUrl": "https://evil.test"})
+    assert bad_body.status_code == 422
+    runtime.recover_writer_installation.assert_not_awaited()
+
+    # Empty POST succeeds even when there are no local characters.
+    ok = client.post("/api/chat-sync/recovery/preview")
+    assert ok.status_code == 200
+    assert ok.headers["Cache-Control"] == "no-store"
+    assert ok.json() == {"deletions": {"count": 0}}
+    runtime.recover_writer_installation.assert_awaited_once_with()
+
+    # Storage errors map to 503 chat_sync_unavailable without leaking paths.
+    for exc in (OSError("private witness path"), sqlite3.OperationalError("locked db")):
+        runtime.recover_writer_installation = AsyncMock(side_effect=exc)
+        err = client.post("/api/chat-sync/recovery/preview")
+        assert err.status_code == 503
+        assert err.headers["Cache-Control"] == "no-store"
+        assert err.json() == {"detail": "chat_sync_unavailable"}
+
+
+def test_per_character_recovery_route_maps_storage_errors_to_503(local_client):
+    """Storage failures on per-character recovery map to 503 chat_sync_unavailable."""
+    client, runtime = local_client
+    for exc in (OSError("private path"), sqlite3.OperationalError("locked db")):
+        runtime.recover_writer_role = AsyncMock(side_effect=exc)
+        err = client.post(f"/api/chat-sync/characters/{UID}/recovery/preview")
+        assert err.status_code == 503
+        assert err.headers["Cache-Control"] == "no-store"
+        assert err.json() == {"detail": "chat_sync_unavailable"}

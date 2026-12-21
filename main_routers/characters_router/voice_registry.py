@@ -19,6 +19,7 @@ state responses.
 Split out of the former monolithic ``main_routers/characters_router.py``.
 """
 
+from ._card_identity import legacy_card_identity, legacy_delete_receipt
 from ._shared import _json_no_store_response, _validate_existing_character_path_name, logger, router
 from .notify import send_reload_page_notice
 
@@ -68,10 +69,14 @@ def _is_current_catgirl_voice_session_starting(name: str, characters, session_ma
     mgr = session_manager.get(name) if session_manager else None
     if not mgr:
         return False
+    if not getattr(mgr, "is_starting", False):
+        return False
+    starting_mode = getattr(mgr, "starting_input_mode", None)
+    if starting_mode == "audio":
+        return True
     return bool(
-        getattr(mgr, "is_starting", False)
-        and not getattr(mgr, "is_active", False)
-        and (getattr(mgr, "starting_input_mode", None) or getattr(mgr, "input_mode", "")) == "audio"
+        not getattr(mgr, "is_active", False)
+        and (starting_mode or getattr(mgr, "input_mode", "")) == "audio"
     )
 
 
@@ -116,8 +121,11 @@ async def update_catgirl_voice_id(name: str, request: Request):
             }, status_code=400)
 
         # User-selected voice: lazily migrate this entry to the structured object (migrate each entry only when used; see voice_id_to_storage_value).
-        set_reserved(characters['猫娘'][name], 'voice_id', _config_manager.voice_id_to_storage_value(voice_id))
+        role = characters['猫娘'][name]
+        before = legacy_card_identity(role)
+        set_reserved(role, 'voice_id', _config_manager.voice_id_to_storage_value(voice_id))
         _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
+        delete_receipt = legacy_delete_receipt(before, role)
 
         is_current_catgirl = (name == characters.get('当前猫娘', ''))
 
@@ -132,7 +140,7 @@ async def update_catgirl_voice_id(name: str, request: Request):
         raise
     if cancelled:
         raise asyncio.CancelledError
-    return result
+    return {**result, **delete_receipt}
 
 
 async def _refresh_character_voice(
@@ -259,8 +267,11 @@ async def unregister_voice(name: str):
                 return _voice_session_starting_response()
 
             # COMPAT(v1->v2): consistently store in _reserved.voice_id; the legacy flat voice_id is no longer written or deleted.
-            set_reserved(characters['猫娘'][name], 'voice_id', '')
+            role = characters['猫娘'][name]
+            before = legacy_card_identity(role)
+            set_reserved(role, 'voice_id', '')
             _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
+            delete_receipt = legacy_delete_receipt(before, role)
 
             is_current_catgirl = (name == characters.get('当前猫娘', ''))
 
@@ -282,7 +293,7 @@ async def unregister_voice(name: str):
             raise
         if cancelled:
             raise asyncio.CancelledError
-        return result
+        return {**result, **delete_receipt}
 
     except MaintenanceModeError:
         raise

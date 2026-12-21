@@ -23,6 +23,12 @@ def contract_checker():
     return module
 
 
+@pytest.fixture(scope="module")
+def real_tree_violations(contract_checker):
+    """Everything the checker reports on this repository, scanned once for the module."""
+    return contract_checker.run(PROJECT_ROOT)
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("source", "expected"),
@@ -341,6 +347,85 @@ def _write_minimal_core_layout(root: Path) -> None:
         "    def __init__(self):\n        pass\n",
         encoding="utf-8",
     )
+
+
+def _collaborator_violations(checker, root: Path, owner: str, source: str):
+    _write_minimal_core_layout(root)
+    core = root / "main_logic" / "core"
+    # Stand-in for any current or future mixin, discovered by shape.
+    (core / "flow.py").write_text("class FlowMixin:\n    pass\n", encoding="utf-8")
+    (core / owner).write_text(source, encoding="utf-8")
+    return [
+        v for v in checker.run(root)
+        if v.code == "CORE_COLLABORATOR_DIRECTION"
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("from . import flow as bridge", "flow"),
+        ("from ..core.flow import FlowMixin as Host", "flow"),
+        ("import main_logic.core.manager as manager_impl", "manager"),
+        ("from main_logic.core import LLMSessionManager as Host", "LLMSessionManager"),
+        ("from . import *", "LLMSessionManager"),
+        ("from main_logic import core as api\nHost = api.LLMSessionManager", "LLMSessionManager"),
+        ("from .. import core as api\nhost = getattr(api, 'flow')", "flow"),
+        ("import main_logic as ml\nclass C:\n    host = ml.core.flow", "flow"),
+        ("from importlib import import_module as load\nhost = load('.flow', 'main_logic.core')", "flow"),
+        ("def capture(host=__import__('main_logic.core.manager')):\n    pass", "manager"),
+        ("from typing import TYPE_CHECKING as tc\nif tc:\n    pass\nelse:\n    from . import flow", "flow"),
+        ("import typing as t\nif not t.TYPE_CHECKING:\n    from . import flow", "flow"),
+        ("TYPE_CHECKING = True\nif TYPE_CHECKING:\n    from . import flow", "flow"),
+        ("from typing import TYPE_CHECKING as tc\ntc = True\nif tc:\n    from . import flow", "flow"),
+    ],
+)
+def test_collaborator_rejects_eager_back_edges(contract_checker, tmp_path, source, target):
+    violations = _collaborator_violations(contract_checker, tmp_path, "reply_turn.py", source)
+    assert len(violations) == 1
+    assert violations[0].path.name == "reply_turn.py"
+    assert f"main_logic.core.{target}" in violations[0].message
+
+
+@pytest.mark.unit
+def test_asr_collaborator_uses_same_import_direction(contract_checker, tmp_path):
+    violations = _collaborator_violations(
+        contract_checker, tmp_path, "asr_activation.py", "from .manager import LLMSessionManager"
+    )
+    assert [v.path.name for v in violations] == ["asr_activation.py"]
+
+
+@pytest.mark.unit
+def test_collaborator_allows_type_only_imports_late_binding_and_peer_helpers(contract_checker, tmp_path):
+    source = """\
+from __future__ import annotations
+import typing as t
+from typing import TYPE_CHECKING as tc
+from main_logic import core as api
+from .proactive_context import ProactiveContextAssembler
+from another_package import manager, flow
+if tc:
+    from .manager import LLMSessionManager
+if t.TYPE_CHECKING:
+    from . import flow as flow_type
+if not tc:
+    from . import _shared
+else:
+    from . import manager as typed_manager
+
+class Coordinator:
+    host: api.LLMSessionManager
+    def read(self, owner: api.LLMSessionManager) -> api.flow.FlowMixin:
+        from . import flow as bridge
+        return bridge.FlowMixin
+    async def deferred(self):
+        from main_logic.core.manager import LLMSessionManager
+        return LLMSessionManager
+    def lazy(self):
+        return getattr(api, "flow")
+"""
+    assert not _collaborator_violations(contract_checker, tmp_path, "proactive_stream.py", source)
 
 
 def _write_minimal_speaker_shadow_layout(root: Path) -> Path:
@@ -1049,6 +1134,28 @@ def test_run_flags_asr_layering_violations_in_bridge_owner_submodules(
 
     assert "Core route changes must go through _set_microphone_route()" in messages
     assert "Core must not read IndependentAsrRuntime.lifecycle" in messages
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("receiver", ["host", "self._host"])
+def test_asr_pipeline_cannot_bypass_route_and_runtime_ownership(contract_checker, tmp_path, receiver):
+    _write_minimal_core_layout(tmp_path)
+    helper = tmp_path / "main_logic" / "core" / "asr_pipeline.py"
+    helper.write_text(
+        "def bad(self):\n"
+        "    host = self._host\n"
+        f"    {receiver}._asr_route_mode = 'native'\n"
+        f"    rt = {receiver}._asr_runtime\n"
+        f"    return rt.lifecycle, {receiver}._asr_runtime.required\n",
+        encoding="utf-8",
+    )
+    messages = [
+        violation.message for violation in contract_checker.run(tmp_path)
+        if violation.path == helper and violation.code == "ASR_LAYERING"
+    ]
+    assert "Core route changes must go through _set_microphone_route()" in messages
+    assert "Core must not read IndependentAsrRuntime.required" in messages
+    assert any("IndependentAsrRuntime.lifecycle" in message for message in messages)
 
 
 @pytest.mark.unit
@@ -3009,9 +3116,9 @@ def test_lock_gate_holds_on_the_real_core_package(contract_checker) -> None:
 
 
 @pytest.mark.unit
-def test_interception_layers_hold_on_the_real_tree(contract_checker) -> None:
+def test_interception_layers_hold_on_the_real_tree(real_tree_violations) -> None:
     violations = [
-        violation for violation in contract_checker.run(PROJECT_ROOT)
+        violation for violation in real_tree_violations
         if violation.code == "ASR_LAYERING"
     ]
     assert violations == [], "\n".join(v.render(PROJECT_ROOT) for v in violations)
@@ -3073,9 +3180,240 @@ def test_transport_interception_contract_must_remain_neutral(
 
 
 @pytest.mark.unit
-def test_ingress_interception_layers_hold_on_the_real_tree(contract_checker) -> None:
+def test_ingress_interception_layers_hold_on_the_real_tree(real_tree_violations) -> None:
     violations = [
-        violation for violation in contract_checker.run(PROJECT_ROOT)
+        violation for violation in real_tree_violations
         if violation.code == "VOICE_INPUT_LAYERING"
     ]
     assert violations == [], "\n".join(v.render(PROJECT_ROOT) for v in violations)
+
+
+@pytest.mark.unit
+def test_tts_layering_holds_on_the_real_tree(contract_checker) -> None:
+    violations = contract_checker.check_tts_layering(
+        PROJECT_ROOT,
+        PROJECT_ROOT / "main_logic" / "core",
+    )
+    assert violations == [], "\n".join(v.render(PROJECT_ROOT) for v in violations)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("module", ["tts_runtime.py", "tts_pipeline.py"])
+def test_microphone_ingress_cannot_migrate_to_synthesis(contract_checker, tmp_path, module) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / module
+    probe.write_text(
+        "from main_logic.asr_client import runtime\n"
+        "def _enqueue_audio_stream_data(self, message):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    messages = [
+        violation.message for violation in contract_checker.run(tmp_path)
+        if violation.path == probe and violation.code == "ASR_LAYERING"
+    ]
+    assert any("must not import main_logic.asr_client" in message for message in messages)
+    assert any("_enqueue_audio_stream_data" in message for message in messages)
+
+
+@pytest.mark.unit
+def test_run_wires_tts_layering_on_core_package(contract_checker, tmp_path) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / "tts_runtime.py"
+    probe.write_text(
+        "from main_logic.tts_client.workers.gptsovits import GPTSOVITS_END_TIMEOUT_SECONDS\n"
+        "class TtsRuntimeMixin:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    violations = [
+        violation for violation in contract_checker.run(tmp_path)
+        if violation.path == probe and violation.code == "TTS_LAYERING"
+    ]
+    assert violations
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "from main_logic.tts_client.workers.gptsovits import GPTSOVITS_END_TIMEOUT_SECONDS\n",
+        "from utils.gptsovits_config import is_gsv_disabled_voice_id\n",
+        "from utils.qwen_token_plan_tts import QWEN_TOKEN_PLAN_TTS_DEFAULT_MODEL\n",
+        "from utils.tts.providers.mimo import MIMO_PRESET_CATALOG\n",
+        "from main_logic.tts_client import VLLM_OMNI_DEFAULT_BASE_URL\n",
+        "from main_logic.tts_client import is_vllm_omni_tts_enabled\n",
+        "from main_logic.tts_client import gptsovits_tts_worker\n",
+        "from main_logic import tts_client as tts\ndef f():\n    return tts.VLLM_OMNI_DEFAULT_BASE_URL\n",
+        "from main_logic import core as _core_facade\ndef f():\n    return _core_facade.VLLM_OMNI_DEFAULT_BASE_URL\n",
+        "def f():\n    from main_logic import tts_client as tts\n    return tts.VLLM_OMNI_DEFAULT_BASE_URL\n",
+        (
+            "from main_logic import tts_client as tts\n"
+            "def f():\n    return tts.VLLM_OMNI_DEFAULT_BASE_URL\n"
+            "def g():\n    import logging as tts\n    return tts.getLogger(__name__)\n"
+        ),
+        (
+            "def f():\n"
+            "    try:\n        pass\n"
+            "    except ImportError:\n"
+            "        from main_logic import tts_client as tts\n"
+            "        return tts.VLLM_OMNI_DEFAULT_BASE_URL\n"
+        ),
+        (
+            "from main_logic import tts_client as tts\n"
+            "class C:\n"
+            "    import logging as tts\n"
+            "    def f(self):\n        return tts.VLLM_OMNI_DEFAULT_BASE_URL\n"
+        ),
+        (
+            "class C:\n"
+            "    from main_logic import tts_client as tts\n"
+            "    def f(self, x=tts.VLLM_OMNI_DEFAULT_BASE_URL):\n        return x\n"
+        ),
+        "import main_logic.tts_client as tts\ndef f():\n    return tts.vllm_omni_tts_worker\n",
+        "import main_logic.tts_client\ndef f():\n    return main_logic.tts_client.GPTSOVITS_END_TIMEOUT_SECONDS\n",
+        "from main_logic import tts_client as tts\ndef f():\n    return getattr(tts, 'VLLM_OMNI_DEFAULT_MODEL')\n",
+        "import importlib\ndef load():\n    return importlib.import_module('main_logic.tts_client.workers.vllm_omni')\n",
+        "import importlib\ndef load(mod_name):\n    return importlib.import_module(mod_name)\n",
+        "def f(provider_key):\n    return provider_key == 'vllm_omni'\n",
+        "def f(provider_key):\n    return provider_key.lower() == 'vllm_omni'\n",
+        "def f(self):\n    return self._tts_active_provider_key != 'local_cosyvoice'\n",
+        "def f(self):\n    return str(self._tts_active_provider_key or '').strip() == 'gptsovits'\n",
+        "def f(core_config):\n    return core_config['ttsModelProvider'] == 'vllm_omni'\n",
+        "def f(core_config):\n    return str(core_config.get('ttsModelProvider') or '').strip() == 'vllm_omni'\n",
+        "def f(core_config):\n    return str(core_config.get('TTS_PROVIDER') or '').lower() in ('qwen_token_plan',)\n",
+    ],
+)
+def test_tts_layering_rejects_provider_coupling_in_core(
+    contract_checker,
+    tmp_path,
+    snippet: str,
+) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / "tts_probe.py"
+    probe.write_text(snippet, encoding="utf-8")
+    violations = [
+        violation
+        for violation in contract_checker.check_tts_layering(tmp_path, tmp_path / "main_logic" / "core")
+        if violation.path == probe and violation.code == "TTS_LAYERING"
+    ]
+    assert violations, f"Expected TTS_LAYERING violation for:\n{snippet}"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "from main_logic.tts_client import get_tts_worker, dummy_tts_worker, resolve_tts_api_key\n",
+        "from main_logic import tts_client as tts\ndef f():\n    return tts.get_tts_worker, tts.resolve_tts_api_key\n",
+        (
+            "def f():\n    from main_logic import tts_client as tts\n    return tts.get_tts_worker\n"
+            "def g(tts):\n    return tts.VLLM_OMNI_DEFAULT_BASE_URL\n"
+        ),
+        (
+            "from main_logic import tts_client as tts\n"
+            "def g(tts):\n    return tts.VLLM_OMNI_DEFAULT_BASE_URL\n"
+        ),
+        "def f(provider_key):\n    return provider_key is None\n",
+        "def f(provider_key):\n    return provider_key.strip() == ''\n",
+        "def f(core_api_type):\n    return core_api_type == 'free'\n",
+    ],
+)
+def test_tts_layering_allows_general_facade_and_free_route(
+    contract_checker,
+    tmp_path,
+    snippet: str,
+) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / "tts_probe.py"
+    probe.write_text(snippet, encoding="utf-8")
+    violations = [
+        violation
+        for violation in contract_checker.check_tts_layering(tmp_path, tmp_path / "main_logic" / "core")
+        if violation.path == probe and violation.code == "TTS_LAYERING"
+    ]
+    assert violations == []
+
+
+@pytest.mark.unit
+def test_realtime_layering_holds_on_the_real_tree(contract_checker) -> None:
+    violations = contract_checker.check_realtime_layering(
+        PROJECT_ROOT / "main_logic" / "core",
+    )
+    assert violations == [], "\n".join(v.render(PROJECT_ROOT) for v in violations)
+
+
+@pytest.mark.unit
+def test_run_wires_realtime_layering_on_core_package(contract_checker, tmp_path) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / "lifecycle.py"
+    probe.write_text(
+        "class LifecycleMixin:\n"
+        "    def f(self, sess):\n"
+        "        return getattr(sess, '_is_gemini', False)\n",
+        encoding="utf-8",
+    )
+    violations = [
+        violation for violation in contract_checker.run(tmp_path)
+        if violation.path == probe and violation.code == "REALTIME_LAYERING"
+    ]
+    assert violations
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def f(sess):\n    return sess._is_gemini\n",
+        "def f(sess):\n    return getattr(sess, '_is_gemini', False)\n",
+        "def f(sess):\n    return hasattr(sess, '_realtime_dialect')\n",
+        "def f(sess):\n    return getattr(sess, '_supports_native_image', False)\n",
+        "def f(sess):\n    return getattr(sess, '_visual_delivery_mode', 'native')\n",
+        "def f(sess):\n    return getattr(sess, '_response_arbiter', None)\n",
+        "def f(sess):\n    return sess._is_free_proxy\n",
+        "def f(sess):\n    return sess._is_free_provider\n",
+    ],
+)
+def test_realtime_layering_rejects_private_session_attr_access(
+    contract_checker,
+    tmp_path,
+    snippet: str,
+) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / "realtime_probe.py"
+    probe.write_text(snippet, encoding="utf-8")
+    violations = [
+        violation
+        for violation in contract_checker.check_realtime_layering(
+            tmp_path / "main_logic" / "core"
+        )
+        if violation.path == probe and violation.code == "REALTIME_LAYERING"
+    ]
+    assert violations, f"Expected REALTIME_LAYERING violation for:\n{snippet}"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def f(sess):\n    return sess.supports_separate_passive_swap_prime()\n",
+        "def f(sess):\n    return getattr(sess, 'uses_websocket_native_image_delivery', None)\n",
+        "def f(sess, probe):\n    return sess.bind_external_turn_pause_guard(probe)\n",
+    ],
+)
+def test_realtime_layering_allows_neutral_capabilities(
+    contract_checker,
+    tmp_path,
+    snippet: str,
+) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / "realtime_probe.py"
+    probe.write_text(snippet, encoding="utf-8")
+    violations = [
+        violation
+        for violation in contract_checker.check_realtime_layering(
+            tmp_path / "main_logic" / "core"
+        )
+        if violation.path == probe and violation.code == "REALTIME_LAYERING"
+    ]
+    assert violations == []

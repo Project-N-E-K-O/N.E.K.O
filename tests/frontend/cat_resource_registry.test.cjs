@@ -1,3 +1,4 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -5,10 +6,13 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
-const REGISTRY_PATH = path.join(
-  PROJECT_ROOT,
-  'static/avatar/avatar-ui-buttons/cat-resource-registry.js',
-);
+const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+const {
+  readAvatarPartSource,
+  extractFunctionSource,
+} = require('./_avatar_base_vm_helper.cjs');
+const REGISTRY_LEGACY_PATH = 'static/avatar/avatar-ui-buttons/cat-resource-registry.js';
+const readRegistrySource = () => readAvatarPartSource('cat-resource-registry.js', { repoRoot: PROJECT_ROOT });
 const APPEARANCE_DIR = path.join(
   PROJECT_ROOT,
   'static/assets/cat-resources/appearance/dev_neko',
@@ -21,7 +25,6 @@ const RESOURCE_GROUPS = ['dev_neko', 'yui_neko'];
 const REGISTRY_TEMPLATES = [
   'templates/index.html',
   'templates/chat.html',
-  'templates/viewer.html',
   'templates/card_maker.html',
   'templates/character_card_manager.html',
   'templates/drawing_guess.html',
@@ -31,70 +34,92 @@ const REGISTRY_TEMPLATES = [
 ];
 
 const VISUAL_ACTION_ASSETS = Object.freeze([
-  { actionId: 'cat1_happy', slot: 'action.cat1.happy', file: 'cat-idle-cat1-happy.webp', durationMs: 4040, bounds: [512, 512, 83, 48, 406, 493], metadata: {} },
-  { actionId: 'cat1_touch', slot: 'action.cat1.touch', file: 'cat-idle-cat1-touch.webp', durationMs: 6040, bounds: [512, 512, 59, 0, 437, 510], metadata: {} },
-  { actionId: 'cat1_cosplay_1', slot: 'action.cat1.cosplay_1', file: 'cat-idle-cat1-cos-1.webp', durationMs: 4040, bounds: [512, 512, 2, 3, 495, 510], metadata: {} },
-  { actionId: 'cat1_change', slot: 'action.cat1.change', file: 'cat-idle-cat1-change.webp', durationMs: 6040, bounds: [512, 512, 33, 24, 501, 512], metadata: {} },
-  { actionId: 'cat1_cosplay_2', slot: 'action.cat1.cosplay_2', file: 'cat-idle-cat1-cos-2.webp', durationMs: 6040, bounds: [512, 512, 83, 41, 408, 498], metadata: {} },
-  { actionId: 'cat1_eat_2', slot: 'action.cat1.eat_2', file: 'cat-idle-cat1-eat-2.webp', durationMs: 5040, bounds: [512, 512, 27, 1, 401, 512], metadata: {} },
-  { actionId: 'cat1_eat_3', slot: 'action.cat1.eat_3', file: 'cat-idle-cat1-eat-3.webp', durationMs: 4040, bounds: [512, 512, 53, 46, 463, 493], metadata: {} },
-  { actionId: 'cat1_laugh', slot: 'action.cat1.laugh', file: 'cat-idle-cat1-laugh.webp', durationMs: 4040, bounds: [512, 512, 89, 46, 408, 501], metadata: {} },
-  { actionId: 'cat1_lion_dance', slot: 'action.cat1.lion_dance', file: 'cat-idle-cat1-lion_dance.webp', durationMs: 4040, bounds: [512, 704, 76, 4, 436, 687], metadata: { artLayout: 'tall-bottom' } },
-  { actionId: 'cat1_love_1', slot: 'action.cat1.love_1', file: 'cat-idle-cat1-love-1.webp', durationMs: 4040, bounds: [512, 512, 53, 49, 396, 496], metadata: {} },
-  { actionId: 'cat1_mouse', slot: 'action.cat1.mouse', file: 'cat-idle-cat1-mouse.webp', durationMs: 5040, bounds: [896, 512, 6, 42, 851, 508], metadata: { wideArt: true, artLayout: 'wide-centered' } },
-  { actionId: 'cat1_wave', slot: 'action.cat1.wave', file: 'cat-idle-cat1-wave.webp', durationMs: 4040, bounds: [512, 512, 80, 48, 399, 510], metadata: {} },
-  { actionId: 'cat1_sad', slot: 'action.cat1.sad', file: 'cat-idle-cat1-sad-1.webp', durationMs: 4040, bounds: [512, 512, 86, 54, 434, 493], metadata: {} },
-  { actionId: 'cat1_sad_2', slot: 'action.cat1.sad_2', file: 'cat-idle-cat1-sad-2.webp', durationMs: 6040, bounds: [512, 512, 91, 51, 420, 502], metadata: {} },
-  { actionId: 'cat1_scared', slot: 'action.cat1.scared', file: 'cat-idle-cat1-scared.webp', durationMs: 4040, bounds: [512, 512, 27, 1, 434, 512], metadata: {} },
-  { actionId: 'cat1_stroke', slot: 'action.cat1.stroke', file: 'cat-idle-cat1-stroke.webp', durationMs: 7980, bounds: [512, 512, 86, 14, 435, 492], metadata: {} },
-  { actionId: 'cat1_wagging', slot: 'action.cat1.wagging', file: 'cat-idle-cat1-wagging.webp', durationMs: 4040, bounds: [512, 512, 0, 44, 400, 512], metadata: {} },
-  { actionId: 'cat1_banana', slot: 'action.cat1.banana', file: 'cat-idle-cat1-banana.webp', durationMs: 5040, bounds: [896, 512, 174, 23, 736, 510], metadata: { wideArt: true, artLayout: 'wide-centered' } },
-  { actionId: 'cat1_catnip_1', slot: 'action.cat1.catnip_1', file: 'cat-idle-cat1-catnip-1.webp', durationMs: 6040, bounds: [512, 512, 14, 34, 424, 493], metadata: {} },
-  { actionId: 'cat1_catnip_2', slot: 'action.cat1.catnip_2', file: 'cat-idle-cat1-catnip-2.webp', durationMs: 6040, bounds: [512, 512, 68, 43, 398, 493], metadata: {} },
-  { actionId: 'cat1_cry', slot: 'action.cat1.cry', file: 'cat-idle-cat1-sad-3.webp', durationMs: 5040, bounds: [512, 512, 58, 46, 454, 510], metadata: {} },
-  { actionId: 'cat1_ninjutsu', slot: 'action.cat1.ninjutsu', file: 'cat-idle-cat1-ninjutsu.webp', durationMs: 6040, bounds: [896, 512, 2, 2, 893, 504], metadata: { wideArt: true, artLayout: 'wide-centered' } },
-  { actionId: 'cat1_wag_1', slot: 'action.cat1.wag_1', file: 'cat-idle-cat1-wag-1.webp', durationMs: 5040, bounds: [512, 512, 64, 44, 392, 510], metadata: {} },
-  { actionId: 'cat1_wag_2', slot: 'action.cat1.wag_2', file: 'cat-idle-cat1-wag-2.webp', durationMs: 5040, bounds: [512, 512, 23, 46, 392, 511], metadata: {} },
-  { actionId: 'cat2_back1_1', slot: 'action.cat2.back1_1', file: 'cat-idle-cat2-back1-1.webp', durationMs: 4040, bounds: [640, 512, 42, 15, 636, 494], metadata: { wideArt: true, artLayout: 'wide-125-centered' } },
-  { actionId: 'cat2_turn_1', slot: 'action.cat2.turn_1', file: 'cat-idle-cat2-turn-1.webp', durationMs: 5040, bounds: [896, 512, 202, 108, 706, 448], metadata: { wideArt: true, artLayout: 'wide-centered' } },
-  { actionId: 'cat3_turn_2', slot: 'action.cat3.turn_2', file: 'cat-idle-cat3-turn-2.webp', durationMs: 5930, bounds: [512, 512, 13, 99, 500, 466], metadata: {} },
-  { actionId: 'cat3_back1_1', slot: 'action.cat3.back1_1', file: 'cat-idle-cat3-back1-1.webp', durationMs: 5040, bounds: [512, 512, 59, 5, 501, 498], metadata: {} },
-  { actionId: 'cat3_back1_2', slot: 'action.cat3.back1_2', file: 'cat-idle-cat3-back1-2.webp', durationMs: 5390, bounds: [512, 512, 58, 46, 485, 499], metadata: {} },
+  { actionId: 'cat1_happy', slot: 'action.cat1.happy', file: 'cat-idle-cat1-happy.webp', durationMs: 4040, bounds: [256, 256, 41, 23, 204, 247], metadata: {} },
+  { actionId: 'cat1_touch', slot: 'action.cat1.touch', file: 'cat-idle-cat1-touch.webp', durationMs: 6040, bounds: [256, 256, 29, 0, 219, 256], metadata: {} },
+  { actionId: 'cat1_cosplay_1', slot: 'action.cat1.cosplay_1', file: 'cat-idle-cat1-cos-1.webp', durationMs: 4040, bounds: [256, 256, 0, 1, 248, 256], metadata: {} },
+  { actionId: 'cat1_change', slot: 'action.cat1.change', file: 'cat-idle-cat1-change.webp', durationMs: 6040, bounds: [256, 256, 16, 11, 251, 256], metadata: {} },
+  { actionId: 'cat1_cosplay_2', slot: 'action.cat1.cosplay_2', file: 'cat-idle-cat1-cos-2.webp', durationMs: 6040, bounds: [256, 256, 41, 20, 205, 250], metadata: {} },
+  { actionId: 'cat1_eat_2', slot: 'action.cat1.eat_2', file: 'cat-idle-cat1-eat-2.webp', durationMs: 5040, bounds: [256, 256, 13, 0, 201, 256], metadata: {} },
+  { actionId: 'cat1_eat_3', slot: 'action.cat1.eat_3', file: 'cat-idle-cat1-eat-3.webp', durationMs: 4040, bounds: [256, 256, 26, 22, 232, 247], metadata: {} },
+  { actionId: 'cat1_laugh', slot: 'action.cat1.laugh', file: 'cat-idle-cat1-laugh.webp', durationMs: 4040, bounds: [256, 256, 44, 22, 205, 251], metadata: {} },
+  { actionId: 'cat1_lion_dance', slot: 'action.cat1.lion_dance', file: 'cat-idle-cat1-lion_dance.webp', durationMs: 4040, bounds: [256, 352, 37, 1, 219, 344], metadata: { artLayout: 'tall-bottom' } },
+  { actionId: 'cat1_love_1', slot: 'action.cat1.love_1', file: 'cat-idle-cat1-love-1.webp', durationMs: 4040, bounds: [256, 256, 26, 24, 199, 249], metadata: {} },
+  { actionId: 'cat1_mouse', slot: 'action.cat1.mouse', file: 'cat-idle-cat1-mouse.webp', durationMs: 5040, bounds: [448, 256, 2, 20, 426, 255], metadata: { wideArt: true, artLayout: 'wide-centered' } },
+  { actionId: 'cat1_wave', slot: 'action.cat1.wave', file: 'cat-idle-cat1-wave.webp', durationMs: 4040, bounds: [256, 256, 39, 23, 200, 256], metadata: {} },
+  { actionId: 'cat1_sad', slot: 'action.cat1.sad', file: 'cat-idle-cat1-sad-1.webp', durationMs: 4040, bounds: [256, 256, 42, 26, 218, 247], metadata: {} },
+  { actionId: 'cat1_sad_2', slot: 'action.cat1.sad_2', file: 'cat-idle-cat1-sad-2.webp', durationMs: 6040, bounds: [256, 256, 45, 25, 211, 252], metadata: {} },
+  { actionId: 'cat1_scared', slot: 'action.cat1.scared', file: 'cat-idle-cat1-scared.webp', durationMs: 4040, bounds: [256, 256, 13, 0, 218, 256], metadata: {} },
+  { actionId: 'cat1_stroke', slot: 'action.cat1.stroke', file: 'cat-idle-cat1-stroke.webp', durationMs: 7980, bounds: [256, 256, 42, 6, 218, 247], metadata: {} },
+  { actionId: 'cat1_wagging', slot: 'action.cat1.wagging', file: 'cat-idle-cat1-wagging.webp', durationMs: 4040, bounds: [256, 256, 0, 21, 201, 256], metadata: {} },
+  { actionId: 'cat1_banana', slot: 'action.cat1.banana', file: 'cat-idle-cat1-banana.webp', durationMs: 5040, bounds: [448, 256, 86, 11, 369, 256], metadata: { wideArt: true, artLayout: 'wide-centered' } },
+  { actionId: 'cat1_catnip_1', slot: 'action.cat1.catnip_1', file: 'cat-idle-cat1-catnip-1.webp', durationMs: 6040, bounds: [256, 256, 6, 16, 213, 247], metadata: {} },
+  { actionId: 'cat1_catnip_2', slot: 'action.cat1.catnip_2', file: 'cat-idle-cat1-catnip-2.webp', durationMs: 6040, bounds: [256, 256, 33, 21, 200, 247], metadata: {} },
+  { actionId: 'cat1_cry', slot: 'action.cat1.cry', file: 'cat-idle-cat1-sad-3.webp', durationMs: 5040, bounds: [256, 256, 28, 22, 228, 256], metadata: {} },
+  { actionId: 'cat1_ninjutsu', slot: 'action.cat1.ninjutsu', file: 'cat-idle-cat1-ninjutsu.webp', durationMs: 6040, bounds: [448, 256, 0, 0, 447, 253], metadata: { wideArt: true, artLayout: 'wide-centered' } },
+  { actionId: 'cat1_wag_1', slot: 'action.cat1.wag_1', file: 'cat-idle-cat1-wag-1.webp', durationMs: 5040, bounds: [256, 256, 31, 21, 197, 256], metadata: {} },
+  { actionId: 'cat1_wag_2', slot: 'action.cat1.wag_2', file: 'cat-idle-cat1-wag-2.webp', durationMs: 5040, bounds: [256, 256, 11, 22, 197, 256], metadata: {} },
+  { actionId: 'cat2_back1_1', slot: 'action.cat2.back1_1', file: 'cat-idle-cat2-back1-1.webp', durationMs: 4040, bounds: [320, 256, 20, 7, 319, 248], metadata: { wideArt: true, artLayout: 'wide-125-centered' } },
+  { actionId: 'cat2_turn_1', slot: 'action.cat2.turn_1', file: 'cat-idle-cat2-turn-1.webp', durationMs: 5040, bounds: [448, 256, 100, 53, 354, 225], metadata: { wideArt: true, artLayout: 'wide-centered' } },
+  { actionId: 'cat3_turn_2', slot: 'action.cat3.turn_2', file: 'cat-idle-cat3-turn-2.webp', durationMs: 5930, bounds: [256, 256, 6, 49, 251, 234], metadata: {} },
+  { actionId: 'cat3_back1_1', slot: 'action.cat3.back1_1', file: 'cat-idle-cat3-back1-1.webp', durationMs: 5040, bounds: [256, 256, 29, 2, 251, 250], metadata: {} },
+  { actionId: 'cat3_back1_2', slot: 'action.cat3.back1_2', file: 'cat-idle-cat3-back1-2.webp', durationMs: 5390, bounds: [256, 256, 28, 22, 243, 250], metadata: {} },
 ]);
 
-function loadRegistry(source = fs.readFileSync(REGISTRY_PATH, 'utf8'), overrides = {}, group = 'dev_neko') {
+function loadRegistry(source = readRegistrySource(), overrides = {}, group = 'dev_neko') {
   const window = { __nekoCatResourceGroup: group };
-  vm.runInNewContext(source, { window, ...overrides }, {
-    filename: REGISTRY_PATH,
+  const ctx = { window, ...overrides };
+  vm.runInNewContext(source, ctx, {
+    filename: REGISTRY_LEGACY_PATH,
   });
+  if (!window.NekoCatResourceRegistry && typeof ctx.createNekoCatResourceRegistry === 'function') {
+    window.NekoCatResourceRegistry = ctx.createNekoCatResourceRegistry(window);
+  }
   return window.NekoCatResourceRegistry;
 }
 
-test('cat states override one appearance at a time and keep the existing normal selection as fallback', () => {
-  const source = fs.readFileSync(REGISTRY_PATH, 'utf8');
+test('happy is the default for every tier and missing variants keep the selected asset', () => {
+  const source = readRegistrySource();
   const registry = loadRegistry(source);
-  assert.equal(registry.defaultCatState, 'normal');
-  assert.deepEqual(Object.keys(registry.stateAppearances), ['normal', 'happy', 'angry', 'sad', 'tired']);
-  for (const state of Object.keys(registry.stateAppearances)) {
-    for (const tier of ['cat1', 'cat2', 'cat3']) {
-      for (const pose of ['idle', 'hover']) {
-        const slot = `${pose === 'hover' ? 'click' : 'idle'}.${tier}`;
-        const getNormalUrl = () => registry.getAppearance(slot, { random: false }).url;
-        assert.equal(registry.resolveStateAppearanceUrl(state, tier, pose, getNormalUrl), getNormalUrl());
+  assert.equal(registry.defaultCatState, 'happy');
+  assert.deepEqual(Object.keys(registry.stateAppearances), ['happy', 'angry', 'sad']);
+  const overrides = {
+    'sad.cat1.idle': 'idle.cat1.sad',
+    'sad.cat1.hover': 'click.cat1.sad',
+    'angry.cat1.idle': 'idle.cat1.angry',
+    'angry.cat1.hover': 'click.cat1.angry',
+  };
+  for (const group of RESOURCE_GROUPS) {
+    const current = loadRegistry(source, {}, group);
+    for (const state of Object.keys(current.stateAppearances)) {
+      for (const tier of ['cat1', 'cat2', 'cat3']) {
+        for (const pose of ['idle', 'hover']) {
+          const slot = overrides[[state, tier, pose].join('.')];
+          const resolve = reg => reg.resolveStateAppearanceUrl(state, tier, pose, () => '/selected');
+          if (!slot) {
+            assert.equal(resolve(current), '/selected');
+            continue;
+          }
+          const url = current.getAppearance(slot).url;
+          assert.equal(resolve(current), url);
+          const base = current.getAppearance(pose === 'idle' ? 'idle.cat1' : 'click.cat1').url;
+          assert.equal(current.getStatePoseBaseUrl(url + '?v=123'), base);
+          const missing = registryWithEmptySlot(slot, group);
+          assert.equal(missing.getAppearance(slot).groupId, group);
+          assert.equal(missing.getAppearance(slot).available, false);
+          assert.equal(resolve(missing), '/selected');
+        }
       }
     }
+    assert.match(current.getAppearance('click.cat1.angry').url, /click\/cat-idle-cat1-click-angry\.webp$/);
+    const hiss = current.getAppearance('action.cat1.hiss').url;
+    assert.match(hiss, /action\/cat-idle-cat1-hiss\.webp$/);
+    assert.equal(current.getAppearanceDurationMs(hiss), 6750);
+    assert.deepEqual({ ...current.getAppearanceVisibleInsets(hiss) }, expectedInsets([256, 256, 2, 16, 222, 247]));
+    const idle = current.getAppearance('idle.cat1').url;
+    assert.equal(current.getAppearanceFrameBottom(hiss + '?v=1'), 1 - current.getAppearanceVisibleInsets(idle).bottom);
+    assert.equal(current.getAppearanceFrameBottom(current.getAppearance('click.cat1.angry').url), null);
+    assert.match(current.getAppearance('movement.cat1.stretch').url, /movement\/cat-idle-cat4-2\.gif$/);
   }
-
-  const withOverrides = loadRegistry(source.replace(
-    'sad: defineCatStateAppearance(),',
-    `sad: defineCatStateAppearance({ cat1: { idle: 'action.cat1.sad' }, cat2: { hover: 'unregistered.slot' } }),`,
-  ));
-  const getNormalUrl = () => '/normal';
-  const resolve = (tier, pose) => withOverrides.resolveStateAppearanceUrl('sad', tier, pose, getNormalUrl);
-  assert.equal(resolve('cat1', 'idle'), registry.getAppearance('action.cat1.sad').url);
-  assert.equal(resolve('cat1', 'hover'), getNormalUrl());
-  assert.equal(resolve('cat2', 'hover'), getNormalUrl());
-  assert.equal(resolve('cat3', 'idle'), getNormalUrl());
 });
 
 function parseAnimatedWebpDurationMs(buffer) {
@@ -144,7 +169,7 @@ function textFilesUnder(directory) {
 // Slot ids the registry source declares for one group block, so extra registry
 // slots that the manifest does not describe are caught too.
 function registrySlotIds(blockStart, blockEnd, groupId) {
-  const source = fs.readFileSync(REGISTRY_PATH, 'utf8');
+  const source = readMigratedPartSource(REGISTRY_LEGACY_PATH, { repoRoot: PROJECT_ROOT });
   const start = source.indexOf(blockStart);
   const end = source.indexOf(blockEnd, start);
   assert.ok(start >= 0 && end > start, `registry block ${blockStart}`);
@@ -216,7 +241,7 @@ test('static cat manifests and registry stay slot-compatible', () => {
     'cat1_idle_random',
     'cat2_idle_random',
     'cat3_idle_random',
-    'cat1_inactive_sad',
+    'cat1_hiss',
     'cat2_nap_feedback',
     'cat3_sleep_feedback',
     'cat1_hiss_stretch',
@@ -244,7 +269,7 @@ test('every animation in the action directory is registered exactly once', () =>
     .map((resourcePath) => path.basename(resourcePath))
     .sort();
 
-  assert.equal(actionFiles.length, 32, 'audited action directory size');
+  assert.equal(actionFiles.length, 33, 'audited action directory size');
   assert.deepEqual(registeredActionFiles, actionFiles, 'no action asset may remain outside the manifest');
   assert.equal(new Set(registeredActionFiles).size, registeredActionFiles.length,
     'one action file must not be assigned to multiple slots');
@@ -268,12 +293,16 @@ test('every animation in the action directory is registered exactly once', () =>
 });
 
 test('preload resource group takes precedence over stale session storage', () => {
-  const source = fs.readFileSync(REGISTRY_PATH, 'utf8');
+  const source = readRegistrySource();
   const window = {
     __nekoCatResourceGroup: 'yui_neko',
     sessionStorage: { getItem: () => 'dev_neko' },
   };
-  vm.runInNewContext(source, { window }, { filename: REGISTRY_PATH });
+  const ctx = { window };
+  vm.runInNewContext(source, ctx, { filename: REGISTRY_LEGACY_PATH });
+  if (!window.NekoCatResourceRegistry && typeof ctx.createNekoCatResourceRegistry === 'function') {
+    window.NekoCatResourceRegistry = ctx.createNekoCatResourceRegistry(window);
+  }
   assert.equal(window.NekoCatResourceRegistry.selectedAppearanceGroupId, 'yui_neko');
   assert.equal(window.NekoCatResourceRegistry.selectedVoiceGroupId, 'yui_neko');
 });
@@ -325,7 +354,7 @@ test('every animated WebP appearance has its exact one-cycle duration registered
   const files = fs.readdirSync(APPEARANCE_DIR, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.webp'))
     .map((entry) => path.join(entry.parentPath, entry.name));
-  assert.equal(files.length, 43);
+  assert.equal(files.length, 48);
   for (const filename of files) {
     const relative = path.relative(APPEARANCE_DIR, filename).split(path.sep).join('/');
     const url = `/static/assets/cat-resources/appearance/dev_neko/${relative}`;
@@ -338,39 +367,25 @@ test('every animated WebP appearance has its exact one-cycle duration registered
 });
 
 test('compact mirror messages carry wide-art metadata from the active registry', () => {
-  const coreSource = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/core.js'),
-    'utf8',
+  const coreSource = readAvatarPartSource('core.js', { repoRoot: PROJECT_ROOT });
+  const dragSource = readAvatarPartSource('idle-drag-and-subactions.js', { repoRoot: PROJECT_ROOT });
+  const mirrorSource = readMigratedPartSource(
+    'static/app/app-react-chat-window/bootstrap-state-and-geometry.js',
+    { repoRoot: PROJECT_ROOT },
   );
-  const dragSource = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js'),
-    'utf8',
-  );
-  const mirrorSource = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/app/app-react-chat-window/bootstrap-state-and-geometry.js'),
-    'utf8',
-  );
-  assert.match(coreSource, /function _isNekoCatAppearanceWideArtUrl\(slot, assetUrl\)/);
+  assert.match(coreSource, /function _isNekoCatAppearanceWideArtUrl\(\s*slot\s*,\s*assetUrl\s*\)/);
   assert.match(dragSource, /const assetUrl = options\.assetUrl \|\| currentArtUrl \|\| _getNekoIdleReturnAssetUrl\(_NEKO_IDLE_TIER_CAT1\)/);
-  assert.match(dragSource, /const artLayout = requestedArtLayout === 'wide-centered' \|\| requestedArtLayout === 'tall-bottom'/);
+  assert.match(dragSource, /const artLayout = requestedArtLayout === ['"]wide-centered['"] \|\| requestedArtLayout === ['"]tall-bottom['"]/);
   assert.match(dragSource, /artLayout,/);
-  assert.match(dragSource, /wideArt:\s*artLayout === 'wide-centered' \|\|/);
-  assert.match(mirrorSource, /detail && detail\.wideArt === true/);
+  assert.match(dragSource, /wideArt:\s*artLayout === ['"]wide-centered['"] \|\|/);
+  assert.match(mirrorSource, /(?:detail && )?detail\.wideArt === true/);
   assert.match(mirrorSource, /data-neko-cat1-art-layout/);
 });
 
 function createCompactMirrorProducer(registry, idleUrl) {
-  const coreSource = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/core.js'),
-    'utf8',
-  );
-  const helperStart = coreSource.indexOf('function _isNekoCatAppearanceWideArtUrl(');
-  const helperEnd = coreSource.indexOf('\nconst _NEKO_IDLE_CAT1_RAPID_DRAG_ASSET_URL', helperStart);
-  assert.ok(helperStart >= 0 && helperEnd > helperStart, 'missing wide-art producer helper');
-  const source = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js'),
-    'utf8',
-  );
+  const coreSource = readAvatarPartSource('core.js', { repoRoot: PROJECT_ROOT });
+  const wideArtHelperSource = extractFunctionSource(coreSource, '_isNekoCatAppearanceWideArtUrl');
+  const source = readAvatarPartSource('idle-drag-and-subactions.js', { repoRoot: PROJECT_ROOT });
   const start = source.indexOf('function _getNekoIdleScreenRectFromCompactSurfaceRect(');
   const end = source.indexOf('function _deactivateNekoIdleCat1CompactMirrors(', start);
   assert.ok(start >= 0 && end > start, 'missing compact mirror producer');
@@ -384,6 +399,7 @@ function createCompactMirrorProducer(registry, idleUrl) {
   };
   const context = vm.createContext({
     _NEKO_CAT_RESOURCE_REGISTRY: registry,
+    getCatResourceRegistry: () => registry,
     _NEKO_IDLE_TIER_CAT1: 'cat1',
     _NEKO_IDLE_CAT1_COMPACT_TOP_EDGE_OVERLAP_PX: 28,
     _NEKO_IDLE_CAT1_COMPACT_TOP_EDGE_SIDE_PADDING_PX: 12,
@@ -391,7 +407,7 @@ function createCompactMirrorProducer(registry, idleUrl) {
     _normalizeNekoIdleScreenRect: (rect) => rect,
     _getNekoDesktopVirtualViewportOrigin: () => ({ x: 0, y: 0 }),
     _getNekoDesktopVirtualElementRect: () => ({ width: 80, height: 80 }),
-    _getNekoIdleCurrentLanlanName: () => '',
+    _getNekoIdleCurrentCharacterName: () => '',
     clearTimeout: () => {},
     setTimeout: () => 1,
     CustomEvent: function CustomEvent(type, init) {
@@ -403,7 +419,7 @@ function createCompactMirrorProducer(registry, idleUrl) {
     window,
   });
   vm.runInContext(
-    `${coreSource.slice(helperStart, helperEnd)}\n${source.slice(start, end)}\nthis.producer = _setNekoIdleCat1CompactMirrorActive;`,
+    `${wideArtHelperSource}\n${source.slice(start, end)}\nthis.producer = _setNekoIdleCat1CompactMirrorActive;`,
     context,
   );
   const producer = context.producer;
@@ -487,9 +503,9 @@ test('every registered action exposes the design dependency matrix', () => {
     },
     cat2_idle_random: { appearance: ['action.cat2.back1_1', 'action.cat2.turn_1'], voice: [] },
     cat3_idle_random: { appearance: ['action.cat3.turn_2', 'action.cat3.back1_1', 'action.cat3.back1_2'], voice: [] },
-    cat1_inactive_sad: { appearance: ['action.cat1.sad'], voice: [] },
     cat2_nap_feedback: { appearance: ['idle.cat2'], voice: ['cat2.sleep'] },
     cat3_sleep_feedback: { appearance: ['idle.cat3'], voice: ['cat3.sleep'] },
+    cat1_hiss: { appearance: ['action.cat1.hiss'], voice: ['cat1.hiss'] },
     cat1_hiss_stretch: { appearance: ['movement.cat1.stretch'], voice: ['cat1.hiss'] },
     cat1_oiia: { appearance: ['action.cat1.oiia'], voice: ['cat1.oiia'] },
   };
@@ -534,24 +550,18 @@ test('capability reads do not consume the random selection pool', () => {
   assert.equal(randomCalls, 1);
 });
 
-function registryWithEmptySlot(slot) {
-  const source = fs.readFileSync(REGISTRY_PATH, 'utf8');
-  const escapedSlot = slot.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&');
-  const arrayPattern = new RegExp(`(\\s*'${escapedSlot}'\\s*:\\s*)\\[[^\\]]*\\]`);
-  const objectUrlsPattern = new RegExp(`(\\s*'${escapedSlot}'\\s*:\\s*\\{\\s*urls:\\s*)\\[[^\\]]*\\]`);
-  let replacements = 0;
-  let updated = source.replace(arrayPattern, (_match, prefix) => {
-    replacements += 1;
-    return `${prefix}[]`;
-  });
-  if (replacements === 0) {
-    updated = source.replace(objectUrlsPattern, (_match, prefix) => {
-      replacements += 1;
-      return `${prefix}[]`;
-    });
-  }
-  assert.equal(replacements, 1, `registry slot ${slot} should be replaceable exactly once`);
-  return loadRegistry(updated);
+function registryWithEmptySlot(slot, group = 'dev_neko') {
+  const source = readRegistrySource();
+  const markerMatch = source.match(/const actionDependencies\s*=\s*\{/);
+  assert.ok(markerMatch, 'missing actionDependencies block');
+  // Clear only the requested group before the registry derives pose fallbacks.
+  const updated = source.replace(markerMatch[0], `
+    const target = [appearanceGroups, voiceGroups]
+      .map(groups => groups[window.__nekoCatResourceGroup])
+      .find(slots => Object.hasOwn(slots, ${JSON.stringify(slot)}));
+    target[${JSON.stringify(slot)}] = [];
+    ${markerMatch[0]}`);
+  return loadRegistry(updated, {}, group);
 }
 
 test('missing action resources are rejected with a stable dependency reason', () => {
@@ -576,9 +586,10 @@ test('missing action resources are rejected with a stable dependency reason', ()
     ['cat3_idle_random', 'action.cat3.turn_2', 'appearance_unavailable'],
     ['cat3_idle_random', 'action.cat3.back1_1', 'appearance_unavailable'],
     ['cat3_idle_random', 'action.cat3.back1_2', 'appearance_unavailable'],
-    ['cat1_inactive_sad', 'action.cat1.sad', 'appearance_unavailable'],
     ['cat2_nap_feedback', 'idle.cat2', 'appearance_unavailable'],
     ['cat3_sleep_feedback', 'cat3.sleep', 'voice_unavailable'],
+    ['cat1_hiss', 'action.cat1.hiss', 'appearance_unavailable'],
+    ['cat1_hiss', 'cat1.hiss', 'voice_unavailable'],
     ['cat1_hiss_stretch', 'cat1.hiss', 'voice_unavailable'],
     ['cat1_oiia', 'action.cat1.oiia', 'appearance_unavailable'],
     ['cat1_oiia', 'cat1.oiia', 'voice_unavailable'],
@@ -612,8 +623,7 @@ test('unknown slots return an explicit unavailable result without throwing', () 
 test('missing optional hover art preserves the cat and does not pause or cancel movement', () => {
   const registry = registryWithEmptySlot('click.cat1');
   assert.equal(registry.getActionCapabilities('cat1_social_ping').available, true);
-  const source = fs.readFileSync(path.join(PROJECT_ROOT,
-    'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js'), 'utf8');
+  const source = readAvatarPartSource('idle-journey-and-presentation.js', { repoRoot: PROJECT_ROOT });
   const start = source.indexOf('function _playNekoIdleHoverArt(');
   const end = source.indexOf('function _finishNekoIdleHoverArtAfterPlayback(', start);
   const profile = { walkingSubstate: 'walking', assets: { interactive: () => '' } };
@@ -648,10 +658,13 @@ test('missing optional hover art preserves the cat and does not pause or cancel 
 });
 
 test('return transition restarts canonical cat animations and preserves their version', () => {
-  const source = fs.readFileSync(path.join(PROJECT_ROOT,
-    'static/app/app-ui/return-transitions.js'), 'utf8');
+  const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+  const source = readMigratedPartSource('static/app/app-ui/return-transitions.js', {
+    repoRoot: PROJECT_ROOT,
+    transpile: true,
+  });
   const start = source.indexOf('function buildNekoModelCatRevealPlaybackUrl(');
-  const end = source.indexOf('I.restartNekoModelCatRevealArt =', start);
+  const end = source.indexOf('rt.restartNekoModelCatRevealArt =', start);
   assert.ok(start >= 0 && end > start);
   const context = vm.createContext({ URL, window: { location: { href: 'http://localhost/' } } });
   vm.runInContext(source.slice(start, end), context);
@@ -668,10 +681,13 @@ test('return transition restarts canonical cat animations and preserves their ve
 });
 
 test('return transition reuses a few reveal URLs and never one another return art shows', () => {
-  const source = fs.readFileSync(path.join(PROJECT_ROOT,
-    'static/app/app-ui/return-transitions.js'), 'utf8');
+  const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+  const source = readMigratedPartSource('static/app/app-ui/return-transitions.js', {
+    repoRoot: PROJECT_ROOT,
+    transpile: true,
+  });
   const start = source.indexOf('function buildNekoModelCatRevealPlaybackUrl(');
-  const end = source.indexOf('I.restartNekoModelCatRevealArt =', start);
+  const end = source.indexOf('rt.restartNekoModelCatRevealArt =', start);
   const arts = [];
   const makeArt = (src) => {
     const art = { attrs: { src }, getAttribute(name) { return this.attrs[name] ?? null; } };
@@ -713,10 +729,9 @@ test('return transition reuses a few reveal URLs and never one another return ar
 });
 
 test('return button art retries a failed load of the same source, then gives up', () => {
-  const source = fs.readFileSync(path.join(PROJECT_ROOT,
-    'static/avatar/avatar-ui-buttons/methods-return.js'), 'utf8');
+  const source = readAvatarPartSource('methods-return.js', { repoRoot: PROJECT_ROOT });
   const start = source.indexOf('const _NEKO_IDLE_RETURN_ART_RETRY_DELAYS_MS');
-  const end = source.indexOf('Object.assign(AvatarButtonMixin.methods', start);
+  const end = source.indexOf('function initMethodsReturn(', start);
   assert.ok(start >= 0 && end > start);
   let timers = [];
   let nextTimerId = 0;
@@ -727,6 +742,9 @@ test('return button art retries a failed load of the same source, then gives up'
     setTimeout: (fn, ms) => { nextTimerId += 1; timers.push({ id: nextTimerId, fn, ms }); return nextTimerId; },
     clearTimeout: (id) => { timers = timers.filter((timer) => timer.id !== id); },
   });
+  context.window = { NekoCatResourceRegistry: loadRegistry() };
+  context._setNekoIdleHoverSource = (art, src) => { art.src = art.__nekoIdleHoverSrc = src; };
+  context._getNekoIdleReturnAssetVersionSuffix = () => '?v=1';
   vm.runInContext(`${source.slice(start, end)};this.install = _installNekoIdleReturnArtLoadRetry;`, context);
 
   const listeners = {};
@@ -797,21 +815,81 @@ test('return button art retries a failed load of the same source, then gives up'
   fire('error');
   assert.equal(timers.length, 0);
   assert.ok(warnings.length >= 5);
+
+  // Choose the happy fallback once, only when the mood image fails.
+  const registry = context.window.NekoCatResourceRegistry;
+  for (const slot of ['idle.cat1.sad', 'idle.cat1.angry']) {
+    art.attrs.src = registry.getAppearance(slot).url + '?v=1';
+    fire('error');
+    // Keep the version query so idle owners still recognise their base image.
+    assert.equal(art.attrs.src, registry.getAppearance('idle.cat1').url + '?v=1');
+  }
+  for (const slot of ['click.cat1.sad', 'click.cat1.angry']) {
+    art.attrs.src = art.__nekoIdleHoverSrc = registry.getAppearance(slot).url + '?v=1';
+    const fallback = registry.getAppearance('action.cat1.wag_2').url + '?v=1';
+    let draws = 0;
+    art.__nekoIdleHoverFallback = () => { draws++; return fallback; };
+    fire('error');
+    assert.equal(draws, 1);
+    assert.equal(art.attrs.src, fallback);
+    assert.equal(art.__nekoIdleHoverSrc, fallback);
+    assert.equal(art.__nekoIdleHoverFallback, null);
+  }
+  art.attrs.src = art.__nekoIdleHoverSrc = registry.getAppearance('click.cat1.sad').url + '?v=1';
+  fire('error');
+  assert.equal(art.attrs.src, registry.getAppearance('click.cat1').url + '?v=1');
+  assert.equal(timers.length, 0);
 });
 
 test('registry loads before core in every Avatar and chat template', () => {
   for (const relativePath of REGISTRY_TEMPLATES) {
-    const source = fs.readFileSync(path.join(PROJECT_ROOT, relativePath), 'utf8');
-    const registryIndex = source.indexOf('cat-resource-registry.js');
-    assert.ok(registryIndex >= 0, `${relativePath} must load the resource registry`);
-    const registryTag = source.slice(Math.max(0, registryIndex - 120), registryIndex + 180);
-    assert.match(registryTag, /cat-resource-registry\.js\?v=\{\{\s*static_asset_version/,
-      `${relativePath} must version the resource registry`);
-    const coreIndex = source.indexOf('avatar-ui-buttons/core.js');
-    if (relativePath === 'templates/chat.html') {
-      assert.equal(coreIndex, -1, 'chat.html must remain a chat-only window');
+    const source = expandInitDomains(fs.readFileSync(path.join(PROJECT_ROOT, relativePath), 'utf8'));
+    if (relativePath === 'templates/index.html') {
+      assert.equal(source.indexOf('/static/avatar/avatar-ui-buttons/'), -1,
+        'templates/index.html must not load legacy avatar-ui-buttons scripts');
+      const bundleMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/neko-pet-shell\.iife\.js\?v=\{\{\s*static_asset_version[^"]*"><\/script>/
+      );
+      const registryInitMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="cat-resource-registry"><\/script>/
+      );
+      const homeExtrasInitMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="avatar-ui-buttons-home-extras"><\/script>/
+      );
+      const baseInitMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="avatar-ui-buttons-base"><\/script>/
+      );
+      assert.ok(bundleMatch, 'templates/index.html must load versioned neko-pet-shell.iife.js');
+      assert.ok(registryInitMatch && registryInitMatch.index > bundleMatch.index,
+        'templates/index.html must activate cat-resource-registry via versioned init.js after pet-shell');
+      assert.ok(homeExtrasInitMatch && homeExtrasInitMatch.index > registryInitMatch.index,
+        'templates/index.html must activate avatar-ui-buttons-home-extras after cat-resource-registry');
+      assert.ok(baseInitMatch && baseInitMatch.index > homeExtrasInitMatch.index,
+        'templates/index.html must activate avatar-ui-buttons-base after avatar-ui-buttons-home-extras');
+    } else if (relativePath === 'templates/chat.html') {
+      assert.equal(source.indexOf('avatar-ui-buttons/cat-resource-registry.js'), -1,
+        'chat.html must use app-shell init for cat-resource-registry');
+      assert.equal(source.indexOf('avatar-ui-buttons/core.js'), -1,
+        'chat.html must remain a chat-only window');
+      const bundleIndex = source.indexOf('neko-chat-shell.iife.js');
+      const initMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="cat-resource-registry"><\/script>/
+      );
+      assert.ok(bundleIndex >= 0, 'chat.html must load neko-chat-shell.iife.js');
+      assert.ok(initMatch && initMatch.index > bundleIndex,
+        'chat.html must activate cat-resource-registry via versioned init.js after chat-shell');
     } else {
-      assert.ok(coreIndex > registryIndex, `${relativePath} must load registry before core`);
+      assert.equal(source.indexOf('/static/avatar/avatar-ui-buttons/'), -1,
+        `${relativePath} must not load legacy avatar-ui-buttons scripts`);
+      const bundleMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/neko-avatar-buttons-base\.iife\.js\?v=\{\{\s*static_asset_version[^"]*"><\/script>/
+      );
+      const initMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="avatar-ui-buttons-base"><\/script>/
+      );
+      assert.ok(bundleMatch, `${relativePath} must load versioned neko-avatar-buttons-base.iife.js`);
+      assert.ok(initMatch && initMatch.index > bundleMatch.index,
+        `${relativePath} must activate avatar-ui-buttons-base via versioned init.js after bundle`);
     }
   }
 });

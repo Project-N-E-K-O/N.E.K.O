@@ -732,7 +732,7 @@ async def test_declined_proactive_screenshot_keeps_the_voice_turn_frames() -> No
         captured_at=record.started_at, consent_epoch=0,
     )
     runtime._proactive_screenshot_request_id = "shot-1"
-    runtime._screenshot_future = None
+    runtime._screenshot_requests = {}
     LLMSessionManager.resolve_screenshot_request(
         runtime, "", declined=True, request_id="shot-1",
     )

@@ -26,14 +26,14 @@
     },
     "days": 3,
     "app_closed": {
-      "overnight_probability": 0.0,
-      "crashes": 2
-    },
-    "proactive": {
-      "max_requests_per_linger": 12
+      "crashes": 2,
+      "overnight": [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]],
+      "_overnight": "夜里不关机也不合盖，只看闪退和断线",
+      "restart_probability": 0.2,
+      "_restart": "每个时段 20% 会碰到一次临时重启（系统更新，按顺序关掉、几分钟后自己起来），看按顺序关掉再开和闪退各自接不接得上"
     },
     "routine": {
-      "skip_day_probability": 0.0
+      "skip_day_probability": [0, 0, 0, 0, 0, 0, 0]
     }
   },
   "judge": {

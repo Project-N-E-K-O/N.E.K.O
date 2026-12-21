@@ -1,0 +1,5 @@
+/** Element Plus Tabs「晴窗与星辉」皮肤（随 el-tabs 按需共置）。 */
+:root .el-tabs__nav-wrap::after { background-color: var(--nk-line); height: 1px; }
+:root .el-tabs__item { font-weight: 500; letter-spacing: calc(var(--nk-ls, 1) * .1em); color: var(--nk-ink-2); }
+:root .el-tabs__item:is(.is-active, :hover) { color: var(--nk-ink); }
+:root .el-tabs__active-bar { height: 3px; border-radius: 3px 3px 0 0; background-color: var(--nk-primary); }

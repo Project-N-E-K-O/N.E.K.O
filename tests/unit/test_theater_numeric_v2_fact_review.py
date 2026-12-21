@@ -350,7 +350,7 @@ async def test_actor_fact_approval_uses_same_call_budget_and_no_new_thinking_set
             )))
 
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen"}
 
     async def factory(*args, **kwargs):
         calls.append(kwargs)

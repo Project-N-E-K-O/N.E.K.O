@@ -27,6 +27,7 @@ import hashlib
 import re
 import logging
 import sqlite3
+import threading
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -35,9 +36,19 @@ from typing import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
 import numpy as np
 
+from utils.knowledge_package import PROCESSING_VERSION
+
 from .chunking import MAX_EMBED_CHARS, MAX_HEADER_CHARS, KnowledgeChunk, derive_chunks
-from .models import KnowledgeEntry, KnowledgePack
-from .text import fts_match_expression, loose_surface, search_tokens, strict_surface, title_key
+from .models import KnowledgeEntry, KnowledgePack, KnowledgePackError
+from .text import (
+    fts_match_expression,
+    is_cjk_token,
+    loose_surface,
+    passage_view,
+    search_tokens,
+    strict_surface,
+    title_key,
+)
 
 # Tags compare like titles: width- and case-insensitive.
 tag_key = title_key
@@ -117,6 +128,10 @@ def _alnum_count(unit: str) -> int:
 
 class KnowledgeStoreError(Exception):
     """The index could not be used as it is; the caller rebuilds it."""
+
+
+class ChunkPlanMismatch(KnowledgePackError):
+    """The tokenizer changed the layout after the rebuild budget was checked."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +253,19 @@ def count_pack_chunks(
     return sum(len(chunks) for _entry, chunks in _plan_pack_chunks(pack, fit=fit, seed_vectors=seed_vectors))
 
 
+# Index matches of one CJK passage checked against the cards' text before the
+# passage is given up as not rare (see ``KnowledgeStore.rare_passage_counts``).
+MAX_PASSAGE_MATCHES = 64
+
+
+def _passage_view_of(entry: StoredEntry) -> str:
+    """An entry's indexed text, normalized like ``passage_terms``."""
+    parts = [entry.title, entry.summary, entry.content, *entry.tags]
+    for values in entry.terms.values():
+        parts.extend(values)
+    return passage_view(" ".join(parts))
+
+
 class KnowledgeStore:
     def __init__(self, database_path: Path) -> None:
         self.database_path = Path(database_path)
@@ -245,6 +273,8 @@ class KnowledgeStore:
         # longest-name cache (``_name_lengths``) is valid for one generation.
         self._names_generation = 0
         self._name_lengths_cache: tuple[int, tuple[int, int]] | None = None
+        # The connection the reads of one thread share inside ``reading()``.
+        self._shared = threading.local()
 
     # ── connections ─────────────────────────────────────────────────
 
@@ -261,11 +291,47 @@ class KnowledgeStore:
 
     @contextmanager
     def _read(self) -> Iterator[sqlite3.Connection]:
+        shared = getattr(self._shared, "conn", None)
+        if shared is not None:
+            yield shared
+            return
         conn = self._connect()
         try:
             yield conn
         finally:
             conn.close()
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """Let this thread's reads inside the block share one connection.
+
+        Each statement can see a different revision unless the caller
+        also holds a read_snapshot().
+        """
+        if getattr(self._shared, "conn", None) is not None:
+            yield
+            return
+        conn = self._connect()
+        self._shared.conn = conn
+        try:
+            yield
+        finally:
+            self._shared.conn = None
+            conn.close()
+
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Pin related reads to one SQLite revision, joining an existing transaction."""
+        with self.reading():
+            conn = self._shared.conn
+            if conn.in_transaction:
+                yield
+                return
+            conn.execute("BEGIN")
+            try:
+                yield
+            finally:
+                conn.rollback()
 
     @contextmanager
     def _write(self, *, names: bool = False) -> Iterator[sqlite3.Connection]:
@@ -371,22 +437,24 @@ class KnowledgeStore:
         ``enabled_only`` keeps only entries not disabled in the index, which
         are the few a stale registry snapshot still disables.
         """
+        return {entry_id for _, _, entry_id in self.entries_by_title(titles, enabled_only=enabled_only)}
+
+    def entries_by_title(
+        self, titles: Mapping[str, Iterable[str]], *, enabled_only: bool = False
+    ) -> Iterator[tuple[str, str, int]]:
+        """Yield pack, title key and index ID together for one snapshot of the requested cards."""
         flag = " AND disabled=0" if enabled_only else ""
-        ids: set[int] = set()
         with self._read() as conn:
             for pack_id, keys in titles.items():
                 keys = list(keys)
                 if not keys:
                     continue
-                ids.update(
-                    int(row[0])
-                    for row in conn.execute(
-                        "SELECT id FROM entries WHERE pack_id=?"
-                        f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
-                        (pack_id, json.dumps(keys, ensure_ascii=False)),
-                    )
-                )
-        return ids
+                for row in conn.execute(
+                    "SELECT id, title_key FROM entries WHERE pack_id=?"
+                    f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
+                    (pack_id, json.dumps(keys, ensure_ascii=False)),
+                ):
+                    yield pack_id, str(row[1]), int(row[0])
 
     def pack_versions(self) -> dict[str, str]:
         with self._read() as conn:
@@ -405,6 +473,7 @@ class KnowledgeStore:
         commit_gate: Callable[[], bool] | None = None,
         fit: Callable[[str], bool] | None = None,
         seed_vectors: Sequence[Mapping] = (),
+        expected_chunks: int | None = None,
     ) -> int:
         """Replace one pack's rows atomically; returns the number of chunks.
 
@@ -490,6 +559,10 @@ class KnowledgeStore:
                         ),
                     )
                 chunk_total += len(chunks)
+            # Check inside the transaction so a changed tokenizer cannot
+            # replace the last usable rows with an unbudgeted layout.
+            if expected_chunks is not None and chunk_total != expected_chunks:
+                raise ChunkPlanMismatch("chunk_count_mismatch")
             conn.execute(
                 "INSERT INTO packs (pack_id, pack_sha256, surfaces) VALUES (?, ?, ?)"
                 " ON CONFLICT(pack_id) DO UPDATE SET"
@@ -827,6 +900,120 @@ class KnowledgeStore:
             )
         return exact, ranked
 
+    def lexical_candidates_by_pack(
+        self,
+        query: str,
+        *,
+        pack_ids: Sequence[str],
+        limit: int,
+        exclude_ids: Collection[int] = (),
+    ) -> tuple[list[int], list[int], dict[str, list[int]]]:
+        """``lexical_candidates``, plus every pack's own BM25 order.
+
+        Returns (exact surface hits, BM25-ranked hits over all of ``pack_ids``,
+        ``{pack_id: its own BM25-ranked hits}``), each list best first and at
+        most ``limit`` long. One scan of the index serves all three: the
+        overall list is cut from the per-pack ones, since anything among the
+        best ``limit`` overall is among the best ``limit`` of its pack.
+        """
+        with self._read() as conn:
+            exact = self._exact_ids(
+                conn, query, pack_ids=pack_ids, include_disabled=False, limit=limit,
+                exclude_ids=exclude_ids,
+            )
+            expression = fts_match_expression(query)
+            if not expression or not pack_ids:
+                return exact, [], {}
+            clause, args = self._pack_clause(pack_ids, False, exclude_ids)
+            rows = conn.execute(
+                "SELECT id, pack_id, score FROM ("
+                " SELECT id, pack_id, score,"
+                "  ROW_NUMBER() OVER (PARTITION BY pack_id ORDER BY score, id) AS position FROM ("
+                "  SELECT f.rowid AS id, e.pack_id AS pack_id, bm25(entries_fts) AS score"
+                "  FROM entries_fts f JOIN entries e ON e.id=f.rowid"
+                f"  WHERE entries_fts MATCH ?{clause}))"
+                " WHERE position <= ? ORDER BY score, id",
+                (expression, *args, limit),
+            ).fetchall()
+        by_pack: dict[str, list[int]] = {}
+        for entry_id, pack_id, _score in rows:
+            by_pack.setdefault(str(pack_id), []).append(int(entry_id))
+        return exact, [int(row[0]) for row in rows[:limit]], by_pack
+
+    def rare_passage_counts(
+        self,
+        terms: Sequence[str],
+        *,
+        pack_groups: Sequence[Sequence[str]],
+        max_entries: int,
+        min_shared: int,
+        exclude_ids: Collection[int] = (),
+    ) -> dict[int, int]:
+        """Entries holding at least ``min_shared`` rare ones of ``terms``.
+
+        ``terms`` come from ``passage_terms``. A term is rare within one of
+        ``pack_groups`` (the packs of one material type) when at most
+        ``max_entries`` enabled entries of that group hold it; the result
+        maps each entry to how many rare terms it holds. ``exclude_ids`` are
+        left out of the result but still count as holders: whether a term is
+        rare must not depend on which cards a session already carries.
+
+        Each term is one phrase lookup in the full-text index. A word is one
+        token, which the index matches whole. A CJK fragment is several
+        bigrams, which also match across a break ("AB, BC" for "ABC"), so an
+        entry found for one holds it only if its text does; the fragment is
+        rare when at most ``max_entries`` entries really hold it. One whose
+        first ``MAX_PASSAGE_MATCHES`` index matches do not settle that counts
+        as not rare.
+        """
+        groups = [list(group) for group in pack_groups if group]
+        phrases = {
+            term: f'"{" ".join(tokens)}"'
+            for term in dict.fromkeys(terms)
+            if '"' not in term and (tokens := search_tokens(term))
+        }
+        if not phrases or not groups or min_shared <= 0:
+            return {}
+        excluded = set(exclude_ids)
+        views: dict[int, str] = {}
+        counts: dict[int, int] = {}
+        with self._read() as conn:
+
+            def holding(entry_ids: list[int], term: str) -> list[int]:
+                unread = [entry_id for entry_id in entry_ids if entry_id not in views]
+                if unread:
+                    for entry_id, entry in self._fetch(conn, unread).items():
+                        views[entry_id] = _passage_view_of(entry)
+                return [entry_id for entry_id in entry_ids if term in views.get(entry_id, "")]
+
+            for group in groups:
+                sql = (
+                    "SELECT f.rowid FROM entries_fts f JOIN entries e ON e.id=f.rowid"
+                    " WHERE entries_fts MATCH ? AND e.disabled=0"
+                    f" AND e.pack_id IN ({','.join('?' for _ in group)}) LIMIT ?"
+                )
+                held: Counter[int] = Counter()
+                for term, phrase in phrases.items():
+                    if not is_cjk_token(term):
+                        holders = [int(row[0]) for row in conn.execute(sql, (phrase, *group, max_entries + 1))]
+                    else:
+                        # One match more than checked tells "exactly that many" from "more".
+                        cursor = conn.execute(sql, (phrase, *group, MAX_PASSAGE_MATCHES + 1))
+                        holders, matched = [], 0
+                        while len(holders) <= max_entries and (rows := cursor.fetchmany(max_entries + 1)):
+                            matched += len(rows)
+                            holders.extend(holding([int(row[0]) for row in rows], term))
+                        cursor.close()
+                        if len(holders) <= max_entries and matched > MAX_PASSAGE_MATCHES:
+                            continue  # not settled within the matches checked
+                    if 0 < len(holders) <= max_entries:
+                        held.update(holders)
+                counts.update(
+                    (entry_id, shared) for entry_id, shared in held.items()
+                    if shared >= min_shared and entry_id not in excluded
+                )
+        return counts
+
     def entries_with_tag(self, tag: str, pack_ids: Sequence[str]) -> list[tuple[int, str, str]]:
         """Enabled entries carrying ``tag``: (id, pack_id, title)."""
         if not pack_ids:
@@ -1038,8 +1225,13 @@ class KnowledgeStore:
         # Export needs one complete stored provenance identity, independently
         # of the loaded encoder. Reuse this scan without fetching vector BLOBs
         # into Python or issuing another query for every listed pack.
-        export_columns = (", SUM(c.vector IS NOT NULL), COUNT(s.spec_sha256), COUNT(DISTINCT c.spec_sha256)"
+        # Only the current processing version is exported (see
+        # ``archive.export_archive``): complete vectors in an older one, stored
+        # before an upgrade and not recomputed yet, are not ready either.
+        export_columns = (", SUM(c.vector IS NOT NULL), COUNT(s.spec_sha256), COUNT(DISTINCT c.spec_sha256),"
+                          " SUM(json_extract(s.specification, '$.processing_version') IS ?)"
                           if include_export_readiness else "")
+        export_args = (PROCESSING_VERSION,) if include_export_readiness else ()
         export_join = (" LEFT JOIN vector_specs s ON s.spec_sha256=c.spec_sha256 AND s.model_id=c.model_id"
                        if include_export_readiness else "")
         with self._read() as conn:
@@ -1048,14 +1240,15 @@ class KnowledgeStore:
                 " SUM(CASE WHEN c.vector IS NOT NULL AND c.model_id IS ?" + spec_clause + " THEN 1 ELSE 0 END),"
                 " SUM(CASE WHEN c.attempts >= ? THEN 1 ELSE 0 END)" + export_columns
                 + " FROM chunks c" + export_join + " GROUP BY c.pack_id",
-                (model_id, *spec_args, MAX_EMBED_ATTEMPTS),
+                (model_id, *spec_args, MAX_EMBED_ATTEMPTS, *export_args),
             )
             return {
                 str(row[0]): {
                     "total": int(row[1]),
                     "ready": int(row[2] or 0) if model_id else 0,
                     "failed": int(row[3] or 0),
-                    **({"export_ready": int(row[1] > 0 and row[4] == row[1] and row[5] == row[1] and row[6] == 1)}
+                    **({"export_ready": int(row[1] > 0 and row[4] == row[1] and row[5] == row[1] and row[6] == 1
+                                            and row[7] == row[1])}
                        if include_export_readiness else {}),
                 }
                 for row in rows

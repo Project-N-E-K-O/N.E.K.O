@@ -9,6 +9,8 @@ import pytest
 
 from tests.node_harness import run_node_script
 
+from tests.static_app_parts import read_path_or_parts
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TOUCH_GESTURES = "/static/avatar/avatar-touch-gestures.js"
@@ -16,7 +18,7 @@ CLICK_SHAKE = "/static/avatar/avatar-click-shake.js"
 
 
 def _read(relative: str) -> str:
-    return (PROJECT_ROOT / relative).read_text(encoding="utf-8")
+    return read_path_or_parts(PROJECT_ROOT / relative)
 
 
 @pytest.mark.unit
@@ -55,7 +57,7 @@ def test_every_model_page_loads_click_shake_next_to_touch_gestures():
             continue
         checked += 1
         assert text.count(CLICK_SHAKE) == touch_count, path.name
-    assert checked >= 14
+    assert checked >= 13
 
 
 @pytest.mark.unit

@@ -81,6 +81,17 @@ def test_wake_ups_keep_their_simulated_spacing(selfcheck):
     assert selfcheck["every_40_first_offset"] >= 39.9
 
 
+def test_with_the_lid_closed_time_goes_by_in_one_jump_and_every_sleeper_wakes_once(selfcheck):
+    # Eight hours in one step: none of the loops runs in between, as on a laptop asleep ...
+    assert selfcheck["lid"]["reached"] is True and selfcheck["lid"]["steps"] == 1
+    assert selfcheck["lid_sim_elapsed"] == pytest.approx(8 * 3600.0, abs=5.0)
+    # ... and when it opens, each sleeper that came due fires once (not 720 times), after the jump.
+    assert selfcheck["lid_woken_once"] == [1, 1, 1]
+    assert selfcheck["lid_woke_after_the_jump"] is True
+    # Then they go on at their own pace: a 40-second loop wakes three times in the next 125 seconds.
+    assert selfcheck["after_lid_every_40"] == 3
+
+
 def test_short_pollers_are_swept_along_not_stepped_through(selfcheck):
     # A 0.5 s poller would run 7200 times in a real hour; here it only runs
     # when a step lands, so about once per step.

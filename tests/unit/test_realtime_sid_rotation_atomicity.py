@@ -60,7 +60,13 @@ class _FakeQueue:
 
     def put(self, item):
         self.messages.append(item)
-        if item == ("__interrupt__", None):
+        if (
+            isinstance(item, tuple)
+            and len(item) == 2
+            and item[0] == "__interrupt__"
+            and isinstance(item[1], int)
+            and not isinstance(item[1], bool)
+        ):
             self.interrupt_enqueued.set()
 
     def empty(self):
@@ -247,7 +253,11 @@ async def test_pipeline_clear_resets_the_done_ledger_with_the_interrupt():
 
     await _clear_pipeline(mgr)
 
-    assert mgr.tts_request_queue.messages == [("__interrupt__", None)]
+    assert len(mgr.tts_request_queue.messages) == 1
+    assert mgr.tts_request_queue.messages[0][0] == "__interrupt__"
+    assert isinstance(mgr.tts_request_queue.messages[0][1], int)
+    assert not isinstance(mgr.tts_request_queue.messages[0][1], bool)
+    assert mgr.tts_request_queue.messages[0][1] >= 1
     assert mgr._tts_done_queued_for_turn is False
     assert mgr._tts_done_pending_until_ready is False
 
@@ -268,9 +278,13 @@ async def _cancel_inside_the_interrupt_sleep(mgr):
         (await asyncio.gather(task, return_exceptions=True))[0],
         asyncio.CancelledError,
     )
-    assert mgr.tts_request_queue.messages == [("__interrupt__", None)], (
-        "test must cancel after the interrupt was queued, or it proves nothing"
-    )
+    assert (
+        len(mgr.tts_request_queue.messages) == 1
+        and mgr.tts_request_queue.messages[0][0] == "__interrupt__"
+        and isinstance(mgr.tts_request_queue.messages[0][1], int)
+        and not isinstance(mgr.tts_request_queue.messages[0][1], bool)
+        and mgr.tts_request_queue.messages[0][1] >= 1
+    ), "test must cancel after the interrupt was queued, or it proves nothing"
 
 
 @pytest.mark.asyncio
@@ -326,6 +340,75 @@ async def test_a_done_request_during_the_interrupt_window_cannot_own_the_ledger(
     assert mgr._tts_done_queued_for_turn is False, (
         "the clear must re-take the ledger after its interrupt window"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["text", "transcript"])
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize("early", ["queued", "deferred", "stale"])
+async def test_retry_reclaims_done_when_its_first_text_arrives(source, pending, early):
+    """A retry keeps the speech ID. A done during backoff cannot close later text."""
+    mgr = _make_manager()
+    mgr.tts_cache_lock = asyncio.Lock()
+    mgr.use_tts = True
+    mgr.tts_thread = _FakeAliveThread()
+    mgr.tts_ready = True
+    mgr._tts_normalize_enabled = False
+    mgr._tts_soft_flush_supported = False
+    mgr._active_text_request_id = "req"
+    mgr._current_ai_turn_text = "discarded"
+    mgr.sync_message_queue = None
+    mgr.websocket = None
+    sid = mgr.current_speech_id
+    await mgr.handle_response_discarded("api_error", 1, 3, True, request_id="req")
+    assert mgr.current_speech_id == sid
+
+    # The first text callback also awaits UI publication. Put the racing
+    # request there, after any first-chunk cleanup but before TTS admission.
+    racing_status = []
+
+    async def publish(*args, **kwargs):
+        mgr.tts_ready = early != "deferred"
+        racing_status.append(await mgr._request_tts_done_for_turn(
+            "finish_proactive_delivery", expected_speech_id="other" if early == "stale" else sid,
+        ))
+        mgr.tts_ready = not pending
+        return True
+
+    mgr.send_character_response = publish
+    mgr._note_voice_reply_turn_emitted = lambda _sid: None
+    accept = mgr.handle_text_data if source == "text" else mgr.handle_output_transcript
+    await accept("retry", is_first_chunk=True)
+    assert racing_status == [early]
+    assert not mgr._tts_done_pending_until_ready
+    assert not mgr._tts_replay_done
+    status = await mgr._request_tts_done_for_turn("retry", expected_speech_id=sid)
+    if pending:
+        mgr.tts_ready = True
+        await mgr._flush_tts_pending_chunks()
+    assert status == ("deferred" if pending else "queued")
+    assert mgr.tts_request_queue.messages[-2:] == [(sid, "retry"), (None, None)]
+    assert await mgr._request_tts_done_for_turn("duplicate", expected_speech_id=sid) == "already"
+
+
+@pytest.mark.asyncio
+async def test_only_first_nonempty_retry_text_for_the_live_speech_can_reopen_done():
+    mgr = _make_manager()
+    sid = mgr.current_speech_id
+    mgr._tts_retry_waiting_for_text = sid
+    async with mgr.tts_cache_lock:
+        mgr._begin_retry_audio_locked(sid, "")
+        assert mgr._tts_done_queued_for_turn
+        mgr.current_speech_id = "next"
+        mgr._begin_retry_audio_locked(sid, "late")
+        mgr._begin_retry_audio_locked("next", "other")
+        assert mgr._tts_done_queued_for_turn
+        mgr.current_speech_id = sid
+        mgr._begin_retry_audio_locked(sid, "first")
+        assert not mgr._tts_done_queued_for_turn
+        mgr._tts_done_queued_for_turn = True
+        mgr._begin_retry_audio_locked(sid, "later")
+        assert mgr._tts_done_queued_for_turn
 
 
 @pytest.mark.asyncio

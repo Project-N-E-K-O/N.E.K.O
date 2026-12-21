@@ -74,7 +74,7 @@ Model が利用するメモリ経路は二つあります。
 1. **自動 new-dialog context** — startup/hot-swap が `GET /new_dialog/{lanlan_name}` を取得します。Memory Server は persona、利用可能な reflection、圧縮済み recent history、time-sensitive context を initial prompt に render します。
 2. **オンデマンド recall** — `recall_memory` は自然言語 `query`、`time` expression、または両方を `POST /query_memory/{lanlan_name}` に送ります。検索対象は fact と reflection で、persona はすでに自動 render されるため除外されます。
 
-Transcript persistence は `main_logic/cross_server.py` が別途調整します。incremental content は `/cache`、turn/session boundary は `/process`、`/renew`、`/settle` を使います。永続化された fact/reflection がすべて自動注入されるわけではありません。
+Transcript persistence は `main_logic/cross_server.py` が別途調整します。incremental content は `/cache`、turn/session boundary は `/settle` を使います（`/process` と `/renew` は後方互換エイリアスとして残しています）。永続化された fact/reflection がすべて自動注入されるわけではありません。
 
 ## 実行境界
 

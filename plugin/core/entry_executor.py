@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
 from typing import Any
 
+from plugin._types.events import STANDARD_EVENT_TYPES
 from plugin._types.exceptions import (
     OUTPUT_SCHEMA_VIOLATION_CODE,
     PluginEntryNotFoundError,
@@ -49,6 +50,10 @@ _WARN_INTERVAL = 60.0
 _WARN_KEYS_MAX = 1024
 # Keys ok(), fail() and finish() all write (``meta`` is optional).
 _ENVELOPE_KEYS = frozenset({"success", "code", "data", "message", "error", "time", "trace_id"})
+# Standard event types other than plugin_entry (lifecycle, message, timer) are
+# dispatched only by the plugin's own host process. A TRIGGER_CUSTOM (e.g. a
+# cross-plugin call) must not run these handlers.
+_HOST_ONLY_EVENT_TYPES = frozenset(STANDARD_EVENT_TYPES) - {"plugin_entry"}
 
 
 # Default of EntryExecutor(maps_generation=...): the maps reflect the instance's current generation.
@@ -475,6 +480,19 @@ class EntryExecutor:
         label = f"{event_type}.{event_id}"
         # Resolved with the handler, not re-read after it returns.
         entry_meta = self._call_meta(event_type, event_id, method)
+        context = args.get("_ctx")
+        if isinstance(context, dict) and "_live_handler_id" in context:
+            # The name may have been re-registered between HTTP confirmation
+            # and dequeuing this TRIGGER. Check the selected entry before hooks.
+            registry = getattr(self._instance, "_llm_tool_registry", None)
+            if (event_type != "plugin_entry" or registry is None
+                    or not registry.matches_live_handler(event_id, context["_live_handler_id"], method)):
+                raise PluginExecutionError(self.plugin_id, event_id, "Tool registration changed")
+            args = dict(args)
+            context = dict(args.pop("_ctx"))
+            del context["_live_handler_id"]
+            if context:
+                args["_ctx"] = context
         budget = self._timeout(entry_meta, timeout)
         budget = remaining_budget(budget, deadline)
         if budget is not None and budget <= 0:
@@ -501,8 +519,10 @@ class EntryExecutor:
         with ExitStack() as scopes:
             scopes.enter_context(self._context._handler_scope(label))
             scopes.enter_context(self._context._run_scope(host_context.get("run_id")))
+            # ``_ctx["lanlan_name"]`` is a legacy name for the character name. Plugins
+            # read it, so the key stays.
             scopes.enter_context(
-                self._context._lanlan_scope(host_context.get("lanlan_name"))
+                self._context._character_scope(host_context.get("lanlan_name"))
             )
             task = asyncio.create_task(method(**call_args))
 
@@ -567,6 +587,8 @@ async def execute_entry_command(
     }
     try:
         deadline = request_deadline(message, None)
+        if message.get("type") == "TRIGGER_CUSTOM" and event_type in _HOST_ONLY_EVENT_TYPES:
+            raise PluginEntryNotFoundError(executor.plugin_id, event_id)
         with request_scope(message):
             reply["data"] = await executor.invoke(
                 event_type,

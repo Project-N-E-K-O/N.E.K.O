@@ -93,7 +93,7 @@ async def test_cover_is_stored_and_sent_only_as_low_resolution_jpeg(tmp_path, mo
     import base64
     import io
     import sys
-    import httpx
+    import httpx2 as httpx
     from PIL import Image
     engine, instance, _ = _budget_engine(tmp_path, monkeypatch, [])
     buffer = io.BytesIO()
@@ -128,7 +128,9 @@ async def test_cover_is_stored_and_sent_only_as_low_resolution_jpeg(tmp_path, mo
 
 
 @pytest.mark.asyncio
-async def test_synthesis_byte_budget_counts_shared_laugh_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_synthesis_byte_budget_counts_shared_laugh_once(tmp_path, monkeypatch, enabled):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if enabled else "0")
     engine, instance, _ = _budget_engine(tmp_path, monkeypatch, [
         {'at': 5, 'kind': 'comment', 'text': 'first'},
         {'at': 15, 'kind': 'laugh', 'text': ''},
@@ -142,6 +144,11 @@ async def test_synthesis_byte_budget_counts_shared_laugh_once(tmp_path, monkeypa
     assert [(cue['at'], cue['audio'].rsplit('/', 1)[1]) for cue in job['events']] == [
         (5, 'comment-0.wav'), (15, 'laugh.wav'), (35, 'laugh.wav')]
     assert job['skipped_cues'] == [{'index': 2, 'reason': 'audio_budget_exceeded'}]
+    if enabled:
+        size = sum(path.stat().st_size for path in (tmp_path / 'job').glob('*.wav'))
+        assert job["usage"]["prepared_audio"] == {"files": 2, "bytes": size, "cues": 3}
+    else:
+        assert "prepared_audio" not in job["usage"]
     # Staging is imported wholesale; rejected audio must not be persisted.
     assert sorted(path.name for path in (tmp_path / 'job').glob('*.wav')) == ['comment-0.wav', 'laugh.wav']
 
@@ -293,7 +300,7 @@ def test_overflowing_model_cue_does_not_discard_valid_cues(field):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('failure', ['missing', 'http', 'empty'])
 async def test_subtitles_try_remaining_tracks(failure):
-    import httpx
+    import httpx2 as httpx
     from main_logic.watch_together.engine import fetch_subtitles
     tracks = [{'lan': 'en', 'subtitle_url': 'https://subs.test/fallback'},
               {'lan': 'zh-Hans', 'subtitle_url': 'https://subs.test/preferred'}]
@@ -338,7 +345,7 @@ def test_danmaku_sample_is_bounded_and_time_balanced():
 
 @pytest.mark.asyncio
 async def test_subtitles_skip_invalid_times_and_normalize_numeric_strings():
-    import httpx
+    import httpx2 as httpx
     from main_logic.watch_together.engine import fetch_subtitles
     rows = [{'from': value, 'to': 2} for value in [None, {}, True, 'bad', 10**1000, float('inf'), -1]]
     rows += [{'from': '1', 'to': '2', 'content': 'valid'}, {'from': 3, 'to': 2}]
@@ -388,11 +395,86 @@ def test_vision_request_stats_counts_structure_only():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["off", "on", "cancel", "failure"])
+async def test_encode_only_next_window_during_analysis(tmp_path, monkeypatch, mode):
+    import asyncio
+    import threading
+    from main_logic.watch_together import engine
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0" if mode == "off" else "1")
+    player = engine.Engine(tmp_path, None, "Cat")
+    frame = tmp_path / "frame.jpg"
+    frame.write_bytes(b"jpeg")
+    samples = [(at, frame) for at in range(0, 90, 5)]
+    started, resume, joined = asyncio.Event(), threading.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    original = engine._encode_window_frame_blocks
+    reads, calls = [], []
+
+    def encode(items):
+        at = items[0][0]
+        reads.append(at)
+        if at == 30 and mode != "off":
+            loop.call_soon_threadsafe(started.set)
+            try:
+                assert resume.wait(5)
+            finally:
+                joined.set()
+        return original(items)
+
+    async def analyze(blocks, job, **kwargs):
+        start = player.last_vision_request["window_start"]
+        calls.append(start)
+        assert blocks == original(engine._frame_window(samples, start, start + 30))
+        assert kwargs == {"cache_system_prompt": True}
+        if start == 0 and mode != "off":
+            await started.wait()
+            if mode == "failure":
+                raise ValueError("analysis failed")
+            if mode == "cancel":
+                await asyncio.Future()
+        elif mode == "off":
+            assert reads == calls
+        return {"events": []}
+
+    monkeypatch.setattr(engine, "_encode_window_frame_blocks", encode)
+    monkeypatch.setattr(player, "llm", analyze)
+
+    async def run():
+        prepared = None
+        for start in (0, 30, 60):
+            _, prepared = await player._analyze_window(
+                [], {}, start=start, length=90, samples=samples, prepared=prepared, cache_system_prompt=True,
+            )
+        assert prepared is None
+
+    task = asyncio.create_task(run())
+    if mode != "off":
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            assert reads == [0, 30] and calls == [0]
+            if mode == "cancel":
+                task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            resume.set()
+    if mode in ("cancel", "failure"):
+        with pytest.raises(asyncio.CancelledError if mode == "cancel" else ValueError):
+            await task
+        assert calls == [0] and reads == [0, 30]
+    else:
+        await task
+        assert reads == calls == [0, 30, 60]
+    assert joined.is_set() == (mode != "off")
+
+
+@pytest.mark.asyncio
 async def test_each_window_records_request_size_before_the_vision_call(tmp_path, monkeypatch, capsys):
     import json
     engine, instance, _ = _budget_engine(tmp_path, monkeypatch, [])
     seen = []
-    async def llm(blocks, job):
+    async def llm(blocks, job, **_kwargs):
         # The size must already describe this request if the call fails.
         seen.append((dict(instance.last_vision_request), blocks))
         return {'events': []}
@@ -408,6 +490,29 @@ async def test_each_window_records_request_size_before_the_vision_call(tmp_path,
     assert printed == [stats for stats, _ in seen]
     # Failures after the vision loop must not be blamed on its last request.
     assert instance.last_vision_request is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('seconds,cached', [(60, True), (61, True), (31, True), (30, False), (20, False)])
+async def test_analysis_caches_the_system_prompt_only_when_windows_repeat_it(tmp_path, monkeypatch, seconds, cached):
+    import math
+    import sys
+    from unittest.mock import AsyncMock
+    engine, instance, _ = _budget_engine(tmp_path, monkeypatch, [])
+    sys.modules['bilibili_api'].video.Video().get_info.return_value = {
+        'title': 'Video', 'pages': [{'duration': seconds, 'cid': 1}], 'stat': {'danmaku': 101}}
+    monkeypatch.setattr(engine, 'duration_async',
+                        AsyncMock(side_effect=lambda path: seconds if path.name == 'video.mp4' else 1))
+    flags = []
+    async def llm(blocks, job, **kwargs):
+        flags.append(kwargs)
+        return {'events': []}
+    monkeypatch.setattr(instance, 'llm', llm)
+    await instance.prepare({'id': 'job'}, 'BV1GJ411x7h7', 'cat')
+    windows = math.ceil(seconds / 30)
+    assert len(flags) == windows and (windows >= 2) is cached
+    # Every window of one video gets the same flag: one window has no later request to reuse a write.
+    assert flags == [{'cache_system_prompt': cached}] * windows
 
 
 @pytest.mark.asyncio
@@ -462,7 +567,7 @@ async def test_failure_while_assembling_a_window_does_not_report_the_previous_re
             return [(0.0, frames[0]), (35.0, frames[1])]
         return []
     monkeypatch.setattr(engine.media, 'run_async', run_async)
-    async def llm(blocks, job):
+    async def llm(blocks, job, **_kwargs):
         # Window 1's frame vanishes before it is read.
         frames[1].unlink()
         return {'events': []}

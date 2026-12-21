@@ -25,6 +25,7 @@ from config import (
     MEMORY_SERVER_PORT,
     MINI_GAME_INVITE_ENABLED,
     MINI_GAME_INVITE_FORCE_GAME_TYPE,
+    WORK_BREAK_INVITE_AVAILABLE_GAMES,
     PROACTIVE_EXTERNAL_PER_ITEM_MAX_TOKENS,
     PROACTIVE_EXTERNAL_TOTAL_MAX_TOKENS,
     PROACTIVE_PHASE1_FETCH_PER_SOURCE,
@@ -48,6 +49,7 @@ from config.prompts.prompts_proactive import (
 )
 from config.prompts.prompts_sys import _loc
 from main_logic.omni_realtime_client import OmniRealtimeClient
+from main_logic.proactive_chat.attention import DispatchSkipped, Opportunity, ProactiveDispatch
 from main_logic.proactive_chat.contracts import (
     PROACTIVE_REASON_CHAT_DELIVERED,
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
@@ -57,6 +59,7 @@ from main_logic.proactive_chat.contracts import (
     PROACTIVE_REASON_PASS_ACTIVITY_BUSY,
     PROACTIVE_REASON_PASS_BUSY,
     PROACTIVE_REASON_PASS_DISABLED,
+    PROACTIVE_REASON_PASS_THROTTLED,
     PROACTIVE_REASON_PASS_DUPLICATE,
     PROACTIVE_REASON_PASS_PRIVACY,
     ProactiveChatCommand,
@@ -177,10 +180,22 @@ __all__ = [
 logger = get_module_logger(__name__, "Main")
 
 
+def _admit_optional_break(opening: Opportunity | None, capability: str, *, scheduled: bool) -> bool:
+    """A throttled suggestion may yield to a requested break, never the reverse."""
+    if opening is not None:
+        try:
+            opening.admit_candidate(capability)
+        except DispatchSkipped as skipped:
+            if scheduled and skipped.reason == PROACTIVE_REASON_PASS_THROTTLED:
+                return False
+            raise
+    return True
+
+
 def _consume_repeat_suppressed_break_reminder(
     mgr,
     *,
-    lanlan_name: str,
+    character_name: str,
     channel: str,
 ) -> None:
     """Consume a must-fire source that the repeat guard deliberately dropped."""
@@ -194,7 +209,7 @@ def _consume_repeat_suppressed_break_reminder(
     except Exception as mark_err:
         logger.warning(
             "[%s] %s after repeat suppression failed: %s",
-            lanlan_name,
+            character_name,
             marker_name,
             mark_err,
         )
@@ -235,6 +250,8 @@ def _proactive_model_config(
         vision_provider_type=image_config.get("provider_type"),
         vision_is_custom=bool(image_config.get("is_custom")),
         image_choice=image_choice,
+        conversation_api_protocol=conversation_config.get("api_protocol"),
+        vision_api_protocol=image_config.get("api_protocol"),
     )
     return image_choice, model_config
 
@@ -327,7 +344,7 @@ def _open_threads_for_activity_state(
 
 
 async def _fetch_user_profile_payload(
-    lanlan_name: str,
+    character_name: str,
     lang: str,
     *,
     include_dialog: bool,
@@ -344,7 +361,7 @@ async def _fetch_user_profile_payload(
         if lang:
             query_params["lang"] = lang
         resp = await client.get(
-            f"http://127.0.0.1:{memory_server_port}/user_profile/{lanlan_name}",
+            f"http://127.0.0.1:{memory_server_port}/user_profile/{character_name}",
             params=query_params,
             timeout=2.0,
         )
@@ -356,13 +373,13 @@ async def _fetch_user_profile_payload(
         return payload
     except Exception as exc:
         logger.debug(
-            f"[{lanlan_name}] 共享用户画像切片获取失败（不影响主流程）: {type(exc).__name__}"
+            f"[{character_name}] 共享用户画像切片获取失败（不影响主流程）: {type(exc).__name__}"
         )
         return None
 
 
 async def _fetch_proactive_user_profile_slices(
-    lanlan_name: str,
+    character_name: str,
     lang: str,
     *,
     memory_server_port: int = MEMORY_SERVER_PORT,
@@ -374,7 +391,7 @@ async def _fetch_proactive_user_profile_slices(
     never stalls or fails.
     """
     payload = await _fetch_user_profile_payload(
-        lanlan_name,
+        character_name,
         lang,
         include_dialog=False,
         memory_server_port=memory_server_port,
@@ -387,7 +404,7 @@ async def _fetch_proactive_user_profile_slices(
 
 
 async def _fetch_proactive_phase2_user_profile_slices(
-    lanlan_name: str,
+    character_name: str,
     lang: str,
     *,
     memory_server_port: int = MEMORY_SERVER_PORT,
@@ -400,7 +417,7 @@ async def _fetch_proactive_phase2_user_profile_slices(
     from Phase 2 while preserving the character's own ``inner_thoughts``.
     """
     payload = await _fetch_user_profile_payload(
-        lanlan_name,
+        character_name,
         lang,
         include_dialog=True,
         memory_server_port=memory_server_port,
@@ -497,7 +514,7 @@ def _render_followup_topic_hooks(
 
 
 def _drop_reminiscence_cues(
-    lanlan_name: str,
+    character_name: str,
     proactive_lang: str,
     commitment: dict[str, Any] | None,
     commitment_ids: list[Any],
@@ -524,7 +541,7 @@ def _drop_reminiscence_cues(
             clarification=keep_clarification,
         )
     except Exception as err:
-        logger.debug(f"[{lanlan_name}] non-reminiscence cue build failed: {err}")
+        logger.debug(f"[{character_name}] non-reminiscence cue build failed: {err}")
         return "", [], []
     if not prompt:
         return "", [], []
@@ -731,14 +748,14 @@ async def _privacy_mode_active_for_round() -> bool:
 
 
 async def _withhold_revoked_vision_sources(
-    sources: dict[str, dict], vision_consent_check: Any, *, lanlan_name: str, stage: str,
+    sources: dict[str, dict], vision_consent_check: Any, *, character_name: str, stage: str,
 ) -> bool:
     """Drop screen/window sources in place if consent is gone; return whether it did."""
     if not _PROACTIVE_VISION_SOURCE_MODES.intersection(sources):
         return False
     if not await _vision_consent_declined(vision_consent_check):
         return False
-    logger.info("[%s] 视觉授权已撤回（%s），丢弃屏幕/窗口来源", lanlan_name, stage)
+    logger.info("[%s] 视觉授权已撤回（%s），丢弃屏幕/窗口来源", character_name, stage)
     for mode in _PROACTIVE_VISION_SOURCE_MODES:
         sources.pop(mode, None)
     return True
@@ -748,7 +765,7 @@ async def _collect_sources_under_vision_consent(
     *,
     command: ProactiveChatCommand,
     enabled_modes: list[str],
-    lanlan_name: str,
+    character_name: str,
     vision_consent_check: Any,
     mgr: Any = None,
 ) -> tuple[list[str], dict[str, dict], bool]:
@@ -765,7 +782,7 @@ async def _collect_sources_under_vision_consent(
         _PROACTIVE_VISION_SOURCE_MODES.intersection(enabled_modes)
         and await _vision_consent_declined(vision_consent_check)
     ):
-        logger.info("[%s] 视觉授权已撤回，本轮不读取屏幕/窗口来源", lanlan_name)
+        logger.info("[%s] 视觉授权已撤回，本轮不读取屏幕/窗口来源", character_name)
         enabled_modes = [
             mode for mode in enabled_modes if mode not in _PROACTIVE_VISION_SOURCE_MODES
         ]
@@ -773,7 +790,7 @@ async def _collect_sources_under_vision_consent(
     sources = await collect_proactive_sources(
         command=command,
         enabled_modes=enabled_modes,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         log=logger,
         community_locale=(
             _resolve_proactive_locale(command, mgr, fmt="full")
@@ -781,7 +798,7 @@ async def _collect_sources_under_vision_consent(
         ),
     )
     if await _withhold_revoked_vision_sources(
-        sources, vision_consent_check, lanlan_name=lanlan_name, stage="采集期间",
+        sources, vision_consent_check, character_name=character_name, stage="采集期间",
     ):
         withheld = True
     return enabled_modes, sources, withheld
@@ -804,27 +821,28 @@ async def handle_proactive_chat(
     Proactive chat: two-phase architecture — Phase 1 merged LLM (web screening + music/meme keywords, 1 call), Phase 2 persona-aware chat generation.
     """
     lifecycle: ProactiveLifecycle | None = None
+    opening: Opportunity | None = None
     try:
         _config_manager = config_manager
         # Character data is intentionally fetched by the Router before JSON
         # parsing to preserve the endpoint's legacy exception priority.
-        master_name_current, her_name_current, _, _, _, lanlan_prompt_map, _, _, _ = (
+        master_name_current, her_name_current, _, _, _, character_prompt_map, _, _, _ = (
             character_data
         )
-        lanlan_name = command.lanlan_name or her_name_current
+        character_name = command.lanlan_name or her_name_current
         is_playing_music = command.is_playing_music
         is_music_occupied = command.is_music_occupied
         current_track = command.current_track
         # Card skips and verbal refusals are counted on the backend, so every
         # window sees them; the frontend flag only covers player-side skips.
-        music_cooldown = command.music_cooldown or is_music_refusal_cooldown_active(lanlan_name)
+        music_cooldown = command.music_cooldown or is_music_refusal_cooldown_active(character_name)
 
         # Get session manager.
-        mgr = session_manager.get(lanlan_name)
+        mgr = session_manager.get(character_name)
         vision_consent_epoch = getattr(mgr, "_proactive_vision_revocation_epoch", 0)
         manager_exists = bool(mgr)
         entry_result = _decide_manager_entry_guard(
-            lanlan_name,
+            character_name,
             manager_exists=manager_exists,
             goodbye_silent=(
                 getattr(mgr, "is_goodbye_silent", lambda: False)()
@@ -834,25 +852,25 @@ async def handle_proactive_chat(
         )
         if entry_result is not None:
             if entry_result.body.get("reason_code") == PROACTIVE_REASON_PASS_DISABLED:
-                logger.info("[%s] 主动搭话本轮未发起：goodbye silent", lanlan_name)
+                logger.info("[%s] 主动搭话本轮未发起：goodbye silent", character_name)
             return ProactiveChatResult(
                 body=entry_result.body,
                 status_code=entry_result.status_code,
             )
 
         try:
-            game_route_active = bool(game_route_active_for(lanlan_name))
+            game_route_active = bool(game_route_active_for(character_name))
         except Exception as game_route_err:
             logger.warning(
                 "[%s] proactive game-route guard failed closed: %s",
-                lanlan_name,
+                character_name,
                 game_route_err,
             )
             game_route_active = None
         entry_result = _decide_game_route_entry_guard(game_route_active)
         if entry_result is not None:
             if game_route_active:
-                logger.info("[%s] 主动搭话本轮未发起：游戏路由 active", lanlan_name)
+                logger.info("[%s] 主动搭话本轮未发起：游戏路由 active", character_name)
             return ProactiveChatResult(
                 body=entry_result.body,
                 status_code=entry_result.status_code,
@@ -869,6 +887,7 @@ async def handle_proactive_chat(
         # and another active proactive turn (phase != IDLE) into an O(1) decision.
         # Retain mgr.is_active only to check session instantiation.
         probe_session = mgr.session if mgr.is_active else None
+        opening = Opportunity.capture(mgr)
 
         # ========== Voice mode fast path ==========
         # Voice mode bypasses Phase1/2 without claiming proactive phase; read-only
@@ -904,7 +923,7 @@ async def handle_proactive_chat(
             # repeats after5min. With genuine-message time, button-only activity never advances
             # past delivered_at, leaving pending until explicit button click / speech.
             _voice_entry_advance = _advance_mini_game_invite_entry(
-                lanlan_name,
+                character_name,
                 getattr(mgr, "last_user_message_time", None),
             )
             # advance implicitly dismissed → push WS to clear prompt UI consistently across windows.
@@ -923,13 +942,15 @@ async def handle_proactive_chat(
             if entry_result is not None:
                 logger.info(
                     "[%s] 主动搭话本轮未发起：语音模式 AI 正在响应中（409）",
-                    lanlan_name,
+                    character_name,
                 )
                 return ProactiveChatResult(
                     body=entry_result.body,
                     status_code=entry_result.status_code,
                 )
             voice_language = _resolve_proactive_locale(command, mgr, fmt="full")
+            if opening is not None:
+                opening.admit_candidate("proactive.voice")
             delivered = await mgr.trigger_voice_proactive_nudge(
                 language=voice_language,
                 allow_vision=_voice_fast_path_allows_vision(
@@ -940,18 +961,21 @@ async def handle_proactive_chat(
                 # a revocation or switch-off during the awaits above (e.g.
                 # the mini-game invite push) must already end its vision.
                 vision_consent_epoch=vision_consent_epoch,
+                **({"still_allowed": opening.allowed} if opening is not None else {}),
             )
             if delivered:
+                if opening is not None:
+                    opening.finish("accepted")
                 # Chat counter for1h+10 chats cooldown: voice nudge counts as proactive delivery,
                 # symmetric with text path count after _record_proactive_chat.
-                _mini_game_invite_count_post_response_chat(lanlan_name)
+                _mini_game_invite_count_post_response_chat(character_name)
                 # Persist cumulative successful proactive deliveries for force-first.
                 await _increment_proactive_chat_total(
-                    lanlan_name, **state_storage_kwargs
+                    character_name, **state_storage_kwargs
                 )
             else:
                 logger.info(
-                    "[%s] 主动搭话本轮未发起：语音 nudge 被 guard 跳过", lanlan_name
+                    "[%s] 主动搭话本轮未发起：语音 nudge 被 guard 跳过", character_name
                 )
             # No Focus cooldown here: a voice nudge is realtime and never runs a
             # Focus thinking-on reply, so it is not a Focus proactive turn — the
@@ -980,7 +1004,7 @@ async def handle_proactive_chat(
         lifecycle = ProactiveLifecycle(
             mgr=mgr,
             state_event=_SE.PROACTIVE_DONE,
-            lanlan_name=lanlan_name,
+            lanlan_name=character_name,
             log=logger,
             screenshot_request_id=uuid4().hex,
         )
@@ -993,7 +1017,7 @@ async def handle_proactive_chat(
         )
         if entry_result is not None:
             logger.info(
-                "[%s] 主动搭话本轮未发起：AI 正在响应或已有一轮在跑（409）", lanlan_name
+                "[%s] 主动搭话本轮未发起：AI 正在响应或已有一轮在跑（409）", character_name
             )
             return ProactiveChatResult(
                 body=entry_result.body,
@@ -1009,7 +1033,15 @@ async def handle_proactive_chat(
             return await lifecycle.finalize(result)
 
         def _round_preempted() -> bool:
-            return not lifecycle.owns_round() or mgr.state.is_proactive_preempted()
+            return (
+                not lifecycle.owns_round() or mgr.state.is_proactive_preempted()
+                or (opening is not None and not opening.allowed())
+            )
+
+        dispatch = (
+            ProactiveDispatch(opening.owner.kernel.role_id, lambda: not _round_preempted(), opening)
+            if opening is not None else None
+        )
 
         def _proactive_preempted_json(where: str) -> dict:
             # Fine-grained state snapshots stay DEBUG; unified _end_proactive emits troubleshooting
@@ -1017,7 +1049,7 @@ async def handle_proactive_chat(
             # avoiding duplicate skip info in one round.
             logger.debug(
                 "[%s] proactive %s preempted by user takeover (state=%s)",
-                lanlan_name,
+                character_name,
                 where,
                 mgr.state.snapshot(),
             )
@@ -1028,7 +1060,7 @@ async def handle_proactive_chat(
                 "message": f"proactive {where} preempted by user takeover",
             }
 
-        print(f"[{lanlan_name}] 开始主动搭话流程（两阶段架构）...")
+        print(f"[{character_name}] 开始主动搭话流程（两阶段架构）...")
 
         # ========== Fetch user-activity snapshot ==========
         # Fetch before enabled_modes parsing because propensity may narrow
@@ -1051,25 +1083,25 @@ async def handle_proactive_chat(
             # Fail closed: unreadable means privacy enabled. Ordinary disabled privacy makes
             # ais_privacy_mode_enabled return False without entering this except.
             logger.warning(
-                f"[{lanlan_name}] privacy mode check failed, defaulting to enabled: {_pm_err}",
+                f"[{character_name}] privacy mode check failed, defaulting to enabled: {_pm_err}",
             )
             privacy_mode = True
         if not _should_fetch_activity_snapshot(privacy_mode):
             print(
-                f"[{lanlan_name}] 隐私模式开启，跳过 activity tracker，按无限制策略搭话"
+                f"[{character_name}] 隐私模式开启，跳过 activity tracker，按无限制策略搭话"
             )
             activity_snapshot = None
         else:
             try:
                 activity_snapshot = await mgr._activity_tracker.get_snapshot()
                 print(
-                    f"[{lanlan_name}] activity snapshot: state={activity_snapshot.state} "
+                    f"[{character_name}] activity snapshot: state={activity_snapshot.state} "
                     f"propensity={activity_snapshot.propensity} reasons={activity_snapshot.propensity_reasons} "
                     f"skip_prob={activity_snapshot.skip_probability:.2f} tone={activity_snapshot.tone}"
                 )
             except Exception as _act_err:
                 logger.warning(
-                    f"[{lanlan_name}] activity snapshot fetch failed: {_act_err}; falling back to open propensity"
+                    f"[{character_name}] activity snapshot fetch failed: {_act_err}; falling back to open propensity"
                 )
                 activity_snapshot = None
 
@@ -1082,7 +1114,7 @@ async def handle_proactive_chat(
             activity_snapshot,
         )
         _text_entry_advance = _advance_mini_game_invite_entry(
-            lanlan_name,
+            character_name,
             _text_last_user_msg_at,
         )
         # Push WS on implicit dismiss (symmetric voice fast path, codex P2).
@@ -1093,30 +1125,30 @@ async def handle_proactive_chat(
                 action=_text_entry_advance.action,
             )
 
-        # User toggle: frontend CHAT_MODE_CONFIG's ``proactiveMiniGameInviteEnabled``
-        # passes through request body ``mini_game_invite_enabled``, default True for
-        # legacy clients. Evaluate before _debug_force_invite so disabled user toggle with
-        # enabled server debug flag retains upstream early-return gates (closed / skip_probability),
-        # rather than flag bypassing suppression too.
-        # CodeRabbit Major: original checked toggle only in _maybe_deliver_mini_game_invite,
-        # after flag already bypassed upstream gates; toggle returned None there and caller
-        # continued ordinary source picking, leaking through blocked contexts.
-        _user_invite_toggle = command.mini_game_invite_enabled
+        # User toggle for ordinary proactive invites: only theater remains
+        # user-toggleable on the ordinary proactive path (the five mini-games
+        # launched from the chat toolbar / slash commands / work-break reminders
+        # no longer auto-trigger during ordinary proactive chat). Evaluate before
+        # _debug_force_invite so a disabled theater toggle with a forced theater
+        # debug flag retains upstream early-return gates (closed / skip_probability).
         _theater_invite_toggle = command.theater_invite_enabled
+        _force_non_theater_debug = bool(
+            MINI_GAME_INVITE_ENABLED
+            and MINI_GAME_INVITE_FORCE_GAME_TYPE is not None
+            and MINI_GAME_INVITE_FORCE_GAME_TYPE != "theater"
+        )
 
         # Non-None ``MINI_GAME_INVITE_FORCE_GAME_TYPE`` bypasses all upstream
         # early-return gates (closed / skip_probability / restricted_screen_only),
-        # ensuring ``_maybe_deliver_mini_game_invite`` receives the call each round:
-        # enabling forces this specific mini-game. Local manual testing only; production
-        # has ``MINI_GAME_INVITE_ENABLED`` master switch plus default-None flag as safeguards.
-        # User toggle off disables flag, matching toggle check at _maybe_deliver_mini_game_invite
-        # entry; frontend toggle is sole authority.
-        # CodeRabbit Major: checking outside ``_maybe_deliver_mini_game_invite`` is necessary,
-        # since upstream gates already passed inside, too late to guarantee forced delivery.
+        # ensuring ``_attempt_mini_game_invite_delivery`` receives the call each round.
+        # Local manual testing only; production keeps the flag None.
         _debug_force_invite = (
             MINI_GAME_INVITE_FORCE_GAME_TYPE is not None
-            and (_theater_invite_toggle if MINI_GAME_INVITE_FORCE_GAME_TYPE == "theater"
-                 else _user_invite_toggle)
+            and (
+                _theater_invite_toggle
+                if MINI_GAME_INVITE_FORCE_GAME_TYPE == "theater"
+                else MINI_GAME_INVITE_ENABLED
+            )
         )
 
         # ========== Hard short-circuit: propensity=closed ==========
@@ -1133,7 +1165,7 @@ async def handle_proactive_chat(
         )
         if activity_result is not None:
             print(
-                f"[{lanlan_name}] propensity=closed (state={activity_snapshot.state}), 跳过本轮 proactive"
+                f"[{character_name}] propensity=closed (state={activity_snapshot.state}), 跳过本轮 proactive"
             )
             return await _end_proactive(
                 ProactiveChatResult(
@@ -1168,12 +1200,12 @@ async def handle_proactive_chat(
         if activity_schedule.fixed_mode:
             if activity_schedule.has_must_fire:
                 print(
-                    f"[{lanlan_name}] propensity=restricted_screen_only 但有 must-fire 提醒待发，跳过本轮抖动 sleep"
+                    f"[{character_name}] propensity=restricted_screen_only 但有 must-fire 提醒待发，跳过本轮抖动 sleep"
                 )
             elif activity_schedule.jitter_max > 0:
                 _jitter = random.uniform(0.0, activity_schedule.jitter_max)
                 print(
-                    f"[{lanlan_name}] propensity=restricted_screen_only, "
+                    f"[{character_name}] propensity=restricted_screen_only, "
                     f"后端注入 {_jitter:.2f}s 间隔抖动"
                     f"（base={activity_schedule.base_interval:.1f}s）"
                 )
@@ -1215,14 +1247,24 @@ async def handle_proactive_chat(
             # CodeRabbit Major review (PR #1226). Mirrors the
             # placeholder substitution the normal Phase 2 path does at
             # line ~5300 (LANLAN_NAME / MASTER_NAME).
-            _break_character_prompt = lanlan_prompt_map.get(lanlan_name, "")
+            _break_character_prompt = character_prompt_map.get(character_name, "")
             if _break_character_prompt:
                 _break_character_prompt = _break_character_prompt.replace(
-                    "{LANLAN_NAME}", lanlan_name
+                    "{LANLAN_NAME}", character_name
                 ).replace("{MASTER_NAME}", master_name_current)
 
-            # Anti-slack first — single-behavior 'back to work' nudge.
-            if activity_snapshot.anti_slack_pending is not None:
+            # A transition out of work is an observation, not an appointment.
+            # A veto on that suggestion must not mask a scheduled break.
+            water_pending = activity_snapshot.work_break_pending
+            prefs_for_break = mgr._activity_tracker._sm._prefs if water_pending is not None else None
+            # The tracker also arms water breaks on a default interval. Only
+            # an explicit interval carries a standing request through quiet.
+            scheduled = opening is not None and "work_break_minutes" in getattr(prefs_for_break, "thresholds", {})
+            optional = opening is None or opening.allowed()
+            if (
+                activity_snapshot.anti_slack_pending is not None and optional
+                and _admit_optional_break(opening, "work.anti_slack", scheduled=scheduled)
+            ):
                 anti_pending = activity_snapshot.anti_slack_pending
                 anti_prompt = _render_anti_slack_prompt(
                     pending=anti_pending,
@@ -1230,9 +1272,10 @@ async def handle_proactive_chat(
                     lang=_break_lang,
                 )
                 reminder_delivery = await _deliver_break_reminder_via_llm(
-                    lanlan_name=lanlan_name,
+                    character_name=character_name,
                     mgr=mgr,
                     config_manager=break_config_manager_provider(),
+                    **({"dispatch": dispatch} if dispatch is not None else {}),
                     system_prompt=_compose_break_system_prompt(
                         _break_character_prompt,
                         anti_prompt,
@@ -1245,7 +1288,7 @@ async def handle_proactive_chat(
                 if reminder_delivery.repeat_suppressed:
                     _consume_repeat_suppressed_break_reminder(
                         mgr,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         channel="anti_slack",
                     )
                     return await _end_proactive(
@@ -1264,7 +1307,7 @@ async def handle_proactive_chat(
                     except Exception as _mark_err:
                         logger.warning(
                             "[%s] mark_anti_slack_used failed: %s",
-                            lanlan_name,
+                            character_name,
                             _mark_err,
                         )
                     # Mini-game cooldown counter — same contract as the
@@ -1272,9 +1315,9 @@ async def handle_proactive_chat(
                     # proactive emission counts as one of the "10 chats
                     # since user responded" gate. No-op when no prior
                     # invite is pending. Codex/CodeRabbit Minor: PR #1226.
-                    _mini_game_invite_count_post_response_chat(lanlan_name)
+                    _mini_game_invite_count_post_response_chat(character_name)
                     await _increment_proactive_chat_total(
-                        lanlan_name, **state_storage_kwargs
+                        character_name, **state_storage_kwargs
                     )
                     return await _end_proactive(
                         ProactiveChatResult(
@@ -1301,13 +1344,14 @@ async def handle_proactive_chat(
                     )
                 )
 
-            # Water-break — 50% pivots to a rest+game-invite combo
-            # (gated on mini-game cooldown / user toggle / global
-            # kill switch / existence of a valid game_type). Any of
-            # those gates failing falls through to the regular
-            # drink/stretch nudge instead of breaking the must-fire.
-            water_pending = activity_snapshot.work_break_pending
-            prefs_for_break = mgr._activity_tracker._sm._prefs
+            # Water-break — 50% pivots to a rest+game-invite combo across
+            # WORK_BREAK_INVITE_AVAILABLE_GAMES (all 5 mini-games plus theater
+            # when proactiveTheaterInviteEnabled is on), gated on mini-game
+            # cooldown / global kill switch / readiness / valid game_type. Any
+            # gate failing falls through to the regular drink/stretch nudge
+            # instead of breaking the must-fire.
+            if water_pending is None or (not optional and not scheduled):
+                raise DispatchSkipped(PROACTIVE_REASON_PASS_DISABLED)
             _gi_prob = prefs_for_break.work_break_game_invite_probability
             if _gi_prob is None:
                 # Resolved at import time — see tracker.py defaults.
@@ -1320,13 +1364,16 @@ async def handle_proactive_chat(
             chosen_game_type: str | None = None
             selected_theater = None
             gi_prompt: str | None = None
-            if MINI_GAME_INVITE_ENABLED and (_user_invite_toggle or _theater_invite_toggle) and _gi_prob > 0:
+            if optional and MINI_GAME_INVITE_ENABLED and _gi_prob > 0:
                 import random as _random
 
                 if _random.random() < _gi_prob:
                     chosen_game_type = _pick_mini_game_type(
-                        lanlan_name, manager=mgr, user_toggle_enabled=_user_invite_toggle,
+                        character_name,
+                        manager=mgr,
+                        user_toggle_enabled=True,
                         theater_toggle_enabled=_theater_invite_toggle,
+                        available_games=WORK_BREAK_INVITE_AVAILABLE_GAMES,
                     )
                     if chosen_game_type == "theater":
                         selected_theater = await _select_theater_story()
@@ -1341,7 +1388,9 @@ async def handle_proactive_chat(
                             theater_story=selected_theater,
                         )
                         if gi_prompt is not None:
-                            branch_game_invite = True
+                            branch_game_invite = _admit_optional_break(
+                                opening, "work.break_invite", scheduled=scheduled,
+                            )
 
             if (
                 branch_game_invite
@@ -1349,9 +1398,10 @@ async def handle_proactive_chat(
                 and gi_prompt is not None
             ):
                 reminder_delivery = await _deliver_break_reminder_via_llm(
-                    lanlan_name=lanlan_name,
+                    character_name=character_name,
                     mgr=mgr,
                     config_manager=break_config_manager_provider(),
+                    **({"dispatch": dispatch} if dispatch is not None else {}),
                     system_prompt=_compose_break_system_prompt(
                         _break_character_prompt,
                         gi_prompt,
@@ -1364,7 +1414,7 @@ async def handle_proactive_chat(
                 if reminder_delivery.repeat_suppressed:
                     _consume_repeat_suppressed_break_reminder(
                         mgr,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         channel="work_break_game_invite",
                     )
                     return await _end_proactive(
@@ -1379,11 +1429,11 @@ async def handle_proactive_chat(
                     )
                 if delivered_text:
                     invite_session_id = str(uuid4())
-                    _mini_game_invite_record_delivered(lanlan_name, invite_session_id)
-                    _mini_game_invite_get_state(lanlan_name)["last_game_type"] = (
+                    _mini_game_invite_record_delivered(character_name, invite_session_id)
+                    _mini_game_invite_get_state(character_name)["last_game_type"] = (
                         chosen_game_type
                     )
-                    _mini_game_invite_get_state(lanlan_name)["theater_selection"] = selected_theater
+                    _mini_game_invite_get_state(character_name)["theater_selection"] = selected_theater
                     # Persist counter+1 + ever_delivered atomically (mini-game cooldown
                     # contract). Track success so we can fall back to the plain
                     # _increment_proactive_chat_total if persistence fails — otherwise
@@ -1393,13 +1443,13 @@ async def handle_proactive_chat(
                     _persist_ok = False
                     try:
                         await _record_invite_delivery_persistent(
-                            lanlan_name, **state_storage_kwargs
+                            character_name, **state_storage_kwargs
                         )
                         _persist_ok = True
                     except Exception as _persist_err:
                         logger.warning(
                             "[%s] record_invite_delivery_persistent failed: %s",
-                            lanlan_name,
+                            character_name,
                             _persist_err,
                         )
                     try:
@@ -1426,7 +1476,7 @@ async def handle_proactive_chat(
                     except Exception as _ws_err:
                         logger.warning(
                             "[%s] work_break+game_invite options WS push failed: %s",
-                            lanlan_name,
+                            character_name,
                             _ws_err,
                         )
                     try:
@@ -1434,7 +1484,7 @@ async def handle_proactive_chat(
                     except Exception as _mark_err:
                         logger.warning(
                             "[%s] mark_work_break_used failed: %s",
-                            lanlan_name,
+                            character_name,
                             _mark_err,
                         )
                     if not _persist_ok:
@@ -1442,7 +1492,7 @@ async def handle_proactive_chat(
                         # Fall back to the plain in-memory increment so the
                         # round still counts toward proactive_chat totals.
                         await _increment_proactive_chat_total(
-                            lanlan_name, **state_storage_kwargs
+                            character_name, **state_storage_kwargs
                         )
                     return await _end_proactive(
                         ProactiveChatResult(
@@ -1472,15 +1522,18 @@ async def handle_proactive_chat(
                 )
 
             # Regular drink/stretch nudge branch
+            if opening is not None:
+                opening.admit_candidate("work.break", source="reminder" if scheduled else "ambient")
             wb_prompt, wb_seed = _render_work_break_prompt(
                 pending=water_pending,
                 master_name=master_name_current,
                 lang=_break_lang,
             )
             reminder_delivery = await _deliver_break_reminder_via_llm(
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 mgr=mgr,
                 config_manager=break_config_manager_provider(),
+                **({"dispatch": dispatch} if dispatch is not None else {}),
                 system_prompt=_compose_break_system_prompt(
                     _break_character_prompt,
                     wb_prompt,
@@ -1493,7 +1546,7 @@ async def handle_proactive_chat(
             if reminder_delivery.repeat_suppressed:
                 _consume_repeat_suppressed_break_reminder(
                     mgr,
-                    lanlan_name=lanlan_name,
+                    character_name=character_name,
                     channel="work_break",
                 )
                 return await _end_proactive(
@@ -1512,13 +1565,13 @@ async def handle_proactive_chat(
                 except Exception as _mark_err:
                     logger.warning(
                         "[%s] mark_work_break_used failed: %s",
-                        lanlan_name,
+                        character_name,
                         _mark_err,
                     )
                 # Same chats-since-response counter as anti_slack branch.
-                _mini_game_invite_count_post_response_chat(lanlan_name)
+                _mini_game_invite_count_post_response_chat(character_name)
                 await _increment_proactive_chat_total(
-                    lanlan_name, **state_storage_kwargs
+                    character_name, **state_storage_kwargs
                 )
                 return await _end_proactive(
                     ProactiveChatResult(
@@ -1543,6 +1596,9 @@ async def handle_proactive_chat(
                 )
             )
 
+        if opening is not None and not opening.allowed():
+            raise DispatchSkipped(PROACTIVE_REASON_PASS_DISABLED)
+
         # ========== Probabilistic skip (intensity-driven gate) ==========
         # ``skip_probability`` is rolled BEFORE we burn LLM cost.
         # Default 0 for non-gaming and varied gaming, so this only
@@ -1561,7 +1617,7 @@ async def handle_proactive_chat(
         )
         if activity_result is not None:
             print(
-                f"[{lanlan_name}] skip_probability={activity_snapshot.skip_probability:.2f} "
+                f"[{character_name}] skip_probability={activity_snapshot.skip_probability:.2f} "
                 f"rolled (state={activity_snapshot.state} intensity={activity_snapshot.game_intensity} "
                 f"genre={activity_snapshot.game_genre})，本轮跳过"
             )
@@ -1601,11 +1657,11 @@ async def handle_proactive_chat(
         # without vision, as following up needs no external material.
         if source_mode_selection.restricted_to_vision:
             print(
-                f"[{lanlan_name}] propensity=restricted_screen_only, 收紧 enabled_modes 到仅 vision"
+                f"[{character_name}] propensity=restricted_screen_only, 收紧 enabled_modes 到仅 vision"
             )
         elif source_mode_selection.text_only_followup:
             print(
-                f"[{lanlan_name}] propensity=restricted_screen_only 但有未收尾话题，允许 text-only 跟进"
+                f"[{character_name}] propensity=restricted_screen_only 但有未收尾话题，允许 text-only 跟进"
             )
         elif source_mode_selection.result is not None:
             return await _end_proactive(
@@ -1615,7 +1671,7 @@ async def handle_proactive_chat(
                 )
             )
 
-        print(f"[{lanlan_name}] 启用的搭话模式: {enabled_modes}")
+        print(f"[{character_name}] 启用的搭话模式: {enabled_modes}")
 
         # ========== Mini-game invitation short circuit ==========
         # After propensity / skip_probability / restricted_screen_only gates,
@@ -1629,20 +1685,21 @@ async def handle_proactive_chat(
             invite_lang = _resolve_proactive_locale(command, mgr, fmt="full")
         except Exception:
             invite_lang = "zh"
-        # _user_invite_toggle already computed before _debug_force_invite above:
-        # disabled toggle also disables flag, preserving early-return gates.
+        # Ordinary proactive short-circuit only invites theater unless the local
+        # developer debug flag MINI_GAME_INVITE_FORCE_GAME_TYPE forces another game.
         invite_short_circuit = await run_mini_game_invite_short_circuit(
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             mgr=mgr,
             activity_snapshot=activity_snapshot,
             invite_lang=invite_lang,
             master_name=master_name_current,
-            user_toggle_enabled=_user_invite_toggle,
+            user_toggle_enabled=_force_non_theater_debug,
             theater_toggle_enabled=_theater_invite_toggle,
+            **({"dispatch": dispatch} if dispatch is not None else {}),
             round_id=lifecycle.screenshot_request_id,
             # A theater invite is spoken in the character's own voice.
-            character_prompt=lanlan_prompt_map.get(lanlan_name, "").replace(
-                "{LANLAN_NAME}", lanlan_name).replace("{MASTER_NAME}", master_name_current),
+            character_prompt=character_prompt_map.get(character_name, "").replace(
+                "{LANLAN_NAME}", character_name).replace("{MASTER_NAME}", master_name_current),
             **state_storage_kwargs,
         )
         if invite_short_circuit is not None:
@@ -1655,7 +1712,7 @@ async def handle_proactive_chat(
                 except Exception as _ws_err:
                     logger.warning(
                         "[%s] mini-game invite options WS push failed: %s",
-                        lanlan_name,
+                        character_name,
                         _ws_err,
                     )
             return await _end_proactive(
@@ -1677,7 +1734,7 @@ async def handle_proactive_chat(
         )
         if source_result is not None:
             print(
-                f"[{lanlan_name}] enabled_modes 空 + mini-game miss + 无 unfinished_thread → pass"
+                f"[{character_name}] enabled_modes 空 + mini-game miss + 无 unfinished_thread → pass"
             )
             return await _end_proactive(
                 ProactiveChatResult(
@@ -1696,7 +1753,7 @@ async def handle_proactive_chat(
             await _collect_sources_under_vision_consent(
                 command=command,
                 enabled_modes=enabled_modes,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 vision_consent_check=vision_consent_check,
                 mgr=mgr,
             )
@@ -1729,7 +1786,7 @@ async def handle_proactive_chat(
                     )
                 )
             print(
-                f"[{lanlan_name}] sources 为空但有未收尾话题，进入 text-only 跟进路径"
+                f"[{character_name}] sources 为空但有未收尾话题，进入 text-only 跟进路径"
             )
 
         # Phase1 preemption check after concurrent source fetch, before LLM.
@@ -1739,7 +1796,7 @@ async def handle_proactive_chat(
             )
 
         print(
-            f"[{lanlan_name}] 成功获取 {len(sources)} 个信息源: {list(sources.keys())}"
+            f"[{character_name}] 成功获取 {len(sources)} 个信息源: {list(sources.keys())}"
         )
 
         # ========== 1. Fetch memory context (New Dialog) ==========
@@ -1767,7 +1824,7 @@ async def handle_proactive_chat(
 
             _pt_client = get_internal_http_client()
             resp = await _pt_client.get(
-                f"http://127.0.0.1:{MEMORY_SERVER_PORT}/new_dialog/{lanlan_name}",
+                f"http://127.0.0.1:{MEMORY_SERVER_PORT}/new_dialog/{character_name}",
                 params={
                     **(_new_dialog_locale_params(command, mgr) or {}),
                     "include_user_profile": "0",
@@ -1779,10 +1836,10 @@ async def handle_proactive_chat(
                 raw_memory_context = resp.text
             else:
                 logger.warning(
-                    f"[{lanlan_name}] 记忆服务返回非200状态: {resp.status_code}，使用空上下文"
+                    f"[{character_name}] 记忆服务返回非200状态: {resp.status_code}，使用空上下文"
                 )
         except Exception as e:
-            logger.warning(f"[{lanlan_name}] 获取记忆上下文失败，使用空上下文: {e}")
+            logger.warning(f"[{character_name}] 获取记忆上下文失败，使用空上下文: {e}")
 
         # Parse new_dialog by separating inner thoughts from dialogue history.
         # Locale-independent split logic lives in prompts_memory.split_inner_thoughts_and_history,
@@ -1798,7 +1855,7 @@ async def handle_proactive_chat(
                 logger.warning(
                     "[%s] new_dialog 未匹配到内心活动分隔句（任一 locale），"
                     "整段归入对话历史，当前内心留空",
-                    lanlan_name,
+                    character_name,
                 )
                 return text, ""
             inner_thoughts_part, history_part = split
@@ -1821,7 +1878,7 @@ async def handle_proactive_chat(
         # See _resolve_proactive_locale docstring.
         # ========== 3. Inject recent proactive records ==========
         proactive_chat_history_prompt = _format_recent_proactive_chats(
-            lanlan_name, proactive_lang
+            character_name, proactive_lang
         )
 
         # Compute open_threads concurrently with Phase1 unified LLM below.
@@ -1831,7 +1888,7 @@ async def handle_proactive_chat(
             mgr._activity_tracker.kickoff_open_threads_compute(lang=topic_hook_lang)
         except Exception as _ot_err:
             logger.debug(
-                f"[{lanlan_name}] kickoff_open_threads_compute failed: {_ot_err}"
+                f"[{character_name}] kickoff_open_threads_compute failed: {_ot_err}"
             )
 
         # ========== 3.5 Reflection + callback topics (memory_server API) ==========
@@ -1852,7 +1909,7 @@ async def handle_proactive_chat(
         )
         if not _allow_reminiscence:
             print(
-                f"[{lanlan_name}] propensity=restricted_screen_only, 跳过反思/回忆话题获取"
+                f"[{character_name}] propensity=restricted_screen_only, 跳过反思/回忆话题获取"
             )
         # Reuse internal_http_client singleton; every proactive turn uses this path.
         # Read-only: fetch followup_topics candidates for current prompt injection.
@@ -1868,7 +1925,7 @@ async def handle_proactive_chat(
                 _mem_base = f"http://127.0.0.1:{MEMORY_SERVER_PORT}"
                 _mem_client = get_internal_http_client()
                 _topics_resp = await _mem_client.get(
-                    f"{_mem_base}/followup_topics/{lanlan_name}",
+                    f"{_mem_base}/followup_topics/{character_name}",
                     timeout=5.0,
                 )
                 if _topics_resp.status_code == 200:
@@ -1896,15 +1953,15 @@ async def handle_proactive_chat(
                                 )
                         except Exception as _followup_prompt_err:
                             logger.debug(
-                                f"[{lanlan_name}] followup topic prompt build failed: {_followup_prompt_err}"
+                                f"[{character_name}] followup topic prompt build failed: {_followup_prompt_err}"
                             )
                         print(
-                            f"[{lanlan_name}] 回调话题候选: {len(_followup_topics)} 条"
+                            f"[{character_name}] 回调话题候选: {len(_followup_topics)} 条"
                             f"{'，另有 1 条快到期的承诺' if _due_commitment else ''}"
                             f"{'，另有 1 条待确认记忆线索' if _due_clarification else ''}"
                         )
             except Exception as e:
-                logger.debug(f"[{lanlan_name}] 回调话题获取失败（不影响主流程）: {e}")
+                logger.debug(f"[{character_name}] 回调话题获取失败（不影响主流程）: {e}")
 
         # Phase1 preemption before optional profile GET: if user intervened during
         # followup topic fetch, skip the profile HTTP round-trip and exit early.
@@ -1923,7 +1980,7 @@ async def handle_proactive_chat(
         # intentionally independent of privacy mode.
         user_profile_p1_section, _ = (
             await _fetch_proactive_user_profile_slices(
-                lanlan_name,
+                character_name,
                 topic_hook_lang,
                 memory_server_port=MEMORY_SERVER_PORT,
             )
@@ -1999,7 +2056,7 @@ async def handle_proactive_chat(
 
         # Consent may be revoked while waiting for memory or follow-ups after collection; screen/window content must not enter any model call.
         await _withhold_revoked_vision_sources(
-            sources, vision_consent_check, lanlan_name=lanlan_name, stage="Phase 1 前",
+            sources, vision_consent_check, character_name=character_name, stage="Phase 1 前",
         )
         # This round uses screen/window content: recheck consent before every subsequent model call and the final commit.
         round_uses_vision_material = bool(_PROACTIVE_VISION_SOURCE_MODES.intersection(sources))
@@ -2007,10 +2064,10 @@ async def handle_proactive_chat(
         music_content = sources.get("music")
         meme_content = sources.get("meme")
         logger.debug(
-            f"[{lanlan_name}] 主动搭话-音乐内容: type={type(music_content)}, success={music_content.get('success') if music_content else 'N/A'}"
+            f"[{character_name}] 主动搭话-音乐内容: type={type(music_content)}, success={music_content.get('success') if music_content else 'N/A'}"
         )
         logger.debug(
-            f"[{lanlan_name}] 主动搭话-表情包内容: type={type(meme_content)}, success={meme_content.get('success') if meme_content else 'N/A'}"
+            f"[{character_name}] 主动搭话-表情包内容: type={type(meme_content)}, success={meme_content.get('success') if meme_content else 'N/A'}"
         )
 
         all_web_links: list[dict] = []
@@ -2047,7 +2104,7 @@ async def handle_proactive_chat(
                     if is_playing_music
                     else "用户连续秒关，音乐冷却中"
                 )
-                logger.debug(f"[{lanlan_name}]-{reason}，强制屏蔽 Phase 1 搜歌逻辑")
+                logger.debug(f"[{character_name}]-{reason}，强制屏蔽 Phase 1 搜歌逻辑")
             music_content = None
             sources.pop("music", None)
 
@@ -2061,17 +2118,19 @@ async def handle_proactive_chat(
         # per-reflection cooldown; this is channel-level fallback).
         # ============================================================
         source_weight_selection = _select_weighted_sources(
-            lanlan_name,
+            character_name,
             enabled_modes,
             sources,
             has_reminiscence=bool(_surfaced_reflection_ids),
+            opening=opening,
+            followup=bool(_has_unfinished_thread or _surfaced_commitment_ids or _surfaced_clarification_ids),
         )
         if source_weight_selection.weights:
             source_weights = source_weight_selection.weights
             suppressed = source_weight_selection.suppressed
             weight_str = " ".join(f"{ch}={w:.3f}" for ch, w in source_weights.items())
             logger.debug(
-                f"[{lanlan_name}] 来源权重: {weight_str} | 剔除: {suppressed or '无'}"
+                f"[{character_name}] 来源权重: {weight_str} | 剔除: {suppressed or '无'}"
             )
 
             for ch in suppressed:
@@ -2085,7 +2144,7 @@ async def handle_proactive_chat(
                 # Background deep-topic pool uses independent one-shot trigger, not proactive prompt consumption.
                 if followup_topics_prompt:
                     print(
-                        f"[{lanlan_name}] reminiscence channel suppressed by weight, dropping followup section"
+                        f"[{character_name}] reminiscence channel suppressed by weight, dropping followup section"
                     )
                 _followup_topics = []
                 (
@@ -2093,7 +2152,7 @@ async def handle_proactive_chat(
                     _surfaced_reflection_ids,
                     _surfaced_commitment_ids,
                 ) = _drop_reminiscence_cues(
-                    lanlan_name,
+                    character_name,
                     topic_hook_lang,
                     _due_commitment,
                     _surfaced_commitment_ids,
@@ -2216,9 +2275,10 @@ async def handle_proactive_chat(
                     )
                 )
         unified_parsed = await _run_unified_phase1(
+            dispatch=dispatch,
             model_config=model_config,
             proactive_lang=proactive_lang,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             master_name=master_name_current,
             merged_web_content=merged_web_content,
             memory_context=enriched_memory_context,
@@ -2241,7 +2301,7 @@ async def handle_proactive_chat(
                 web_parsed.get("source")
             ):
                 print(
-                    f"[{lanlan_name}] Phase 1 社区卡牌选择未匹配，跳过: "
+                    f"[{character_name}] Phase 1 社区卡牌选择未匹配，跳过: "
                     f"{web_parsed.get('title', '')[:60]}"
                 )
             elif matched is None and _unmatched_pick_may_be_grounded_news(
@@ -2252,7 +2312,7 @@ async def handle_proactive_chat(
                 linkless_records=phase1_linkless_records,
             ):
                 print(
-                    f"[{lanlan_name}] Phase 1 海外新闻选择未匹配，跳过: "
+                    f"[{character_name}] Phase 1 海外新闻选择未匹配，跳过: "
                     f"{web_parsed.get('title', '')[:60]}"
                 )
             else:
@@ -2268,7 +2328,7 @@ async def handle_proactive_chat(
                 needs_recheck = bool(topic_key) and matched is None
                 if needs_recheck and _should_skip_source(topic_key):
                     print(
-                        f"[{lanlan_name}] Phase 1 title-only 话题命中衰减，跳过: {web_parsed.get('title', '')[:60]}"
+                        f"[{character_name}] Phase 1 title-only 话题命中衰减，跳过: {web_parsed.get('title', '')[:60]}"
                     )
                 else:
                     if matched:
@@ -2276,11 +2336,11 @@ async def handle_proactive_chat(
                             matched, web_parsed
                         )
                         print(
-                            f"[{lanlan_name}] Phase 1 链接预匹配成功: {matched.get('title', '')[:60]}"
+                            f"[{character_name}] Phase 1 链接预匹配成功: {matched.get('title', '')[:60]}"
                         )
                     else:
                         print(
-                            f"[{lanlan_name}] Phase 1 未在 web_links 中匹配到标题: {web_parsed.get('title', '')[:60]}"
+                            f"[{character_name}] Phase 1 未在 web_links 中匹配到标题: {web_parsed.get('title', '')[:60]}"
                         )
                     # Retain topic_key for persistence after Phase2 regardless of matching;
                     # even title-only topics decay, preventing repeatedly surfacing identical titles.
@@ -2295,9 +2355,9 @@ async def handle_proactive_chat(
         # Parallel post-fetch: music + memes using LLM-generated keywords.
         # ============================================================
         if has_music_task and unified_parsed.get("music_pass"):
-            print(f"[{lanlan_name}] Phase 1 音乐通道明确 PASS，跳过后置 fetch")
+            print(f"[{character_name}] Phase 1 音乐通道明确 PASS，跳过后置 fetch")
         if has_meme_task and unified_parsed.get("meme_pass"):
-            print(f"[{lanlan_name}] Phase 1 表情包通道明确 PASS，跳过后置 fetch")
+            print(f"[{character_name}] Phase 1 表情包通道明确 PASS，跳过后置 fetch")
         needs_phase1_followups = (
             has_music_task and not unified_parsed.get("music_pass")
         ) or (has_meme_task and not unified_parsed.get("meme_pass"))
@@ -2316,7 +2376,7 @@ async def handle_proactive_chat(
             music_content=music_content,
             meme_content=meme_content,
             proactive_lang=proactive_lang,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             log=logger,
         )
 
@@ -2330,7 +2390,7 @@ async def handle_proactive_chat(
             lang=proactive_lang,
             source_hash=_source_hash,
             should_skip_source=_should_skip_source,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
         )
         music_content = music_selection.content
         if music_selection.link:
@@ -2338,10 +2398,10 @@ async def handle_proactive_chat(
             selected_music_link = music_selection.link
             selected_music_topic_key = music_selection.topic_key
             logger.debug(
-                f"[{lanlan_name}]- Phase 1 音乐话题已添加 "
+                f"[{character_name}]- Phase 1 音乐话题已添加 "
                 f"(topic_len={len(music_topic)})"
             )
-            print(f"[{lanlan_name}]- Phase 1 音乐话题: {music_topic[:100]}")
+            print(f"[{character_name}]- Phase 1 音乐话题: {music_topic[:100]}")
             phase1_topics.append(("music", music_topic))
 
         # ============================================================
@@ -2360,7 +2420,7 @@ async def handle_proactive_chat(
                     meme_topic_key = _source_hash(meme_url, meme_title)
                     if meme_topic_key and _should_skip_source(meme_topic_key):
                         logger.debug(
-                            f"[{lanlan_name}]- Phase 1 表情包候选去重命中，跳过: {meme_title[:30]}"
+                            f"[{character_name}]- Phase 1 表情包候选去重命中，跳过: {meme_title[:30]}"
                         )
                         continue
                     if _round_preempted():
@@ -2385,7 +2445,7 @@ async def handle_proactive_chat(
                     if not moderation.allowed:
                         logger.info(
                             "[%s]- Phase 1 meme candidate moderation blocked: reason=%s cached=%s url_hash=%s title=%s",
-                            lanlan_name,
+                            character_name,
                             moderation.reason,
                             moderation.cached,
                             moderation.url_hash,
@@ -2399,7 +2459,7 @@ async def handle_proactive_chat(
                         )
                         logger.info(
                             "[%s]- 已记录被 moderation 拦截的表情包 source 衰减历史: url_hash=%s",
-                            lanlan_name,
+                            character_name,
                             meme_topic_key[:16],
                         )
                         continue
@@ -2411,7 +2471,7 @@ async def handle_proactive_chat(
                             logger.info(
                                 "[%s]- Phase 1 表情包代理预检达到上限(%d)，"
                                 "跳过本轮 meme 通道",
-                                lanlan_name,
+                                character_name,
                                 _MEME_PROXY_CANDIDATE_CHECK_LIMIT,
                             )
                             break
@@ -2439,7 +2499,7 @@ async def handle_proactive_chat(
                             logger.info(
                                 "[%s]- Phase 1 表情包代理不可取，跳过候选: "
                                 "reason=%s title=%s url=%s",
-                                lanlan_name,
+                                character_name,
                                 proxy_reason,
                                 meme_title[:30],
                                 meme_url[:100],
@@ -2452,7 +2512,7 @@ async def handle_proactive_chat(
                         source=meme_source,
                     )
                     logger.debug(
-                        f"[{lanlan_name}]- Phase 1 表情包话题已添加 (限额1张): {single_meme_topic}"
+                        f"[{character_name}]- Phase 1 表情包话题已添加 (限额1张): {single_meme_topic}"
                     )
                     phase1_topics.append(("meme", single_meme_topic))
                     selected_meme_link = {
@@ -2462,15 +2522,15 @@ async def handle_proactive_chat(
                         "type": candidate_meme.get("type", "meme"),
                     }
                     selected_meme_topic_key = meme_topic_key
-                    logger.debug(f"[{lanlan_name}] 预选表情包话题: {meme_title[:30]}")
+                    logger.debug(f"[{character_name}] 预选表情包话题: {meme_title[:30]}")
                     break
                 else:
                     logger.debug(
-                        f"[{lanlan_name}]- Phase 1 未选出可用表情包候选，跳过表情包话题"
+                        f"[{character_name}]- Phase 1 未选出可用表情包候选，跳过表情包话题"
                     )
             else:
                 logger.warning(
-                    f"[{lanlan_name}] Phase 1 表情包数据为空，跳过表情包话题"
+                    f"[{character_name}] Phase 1 表情包数据为空，跳过表情包话题"
                 )
 
         phase1_decision = _decide_phase1_channels(
@@ -2480,13 +2540,13 @@ async def handle_proactive_chat(
             has_due_commitment=bool(_surfaced_commitment_ids),
         )
         if phase1_decision.result is not None:
-            print(f"[{lanlan_name}] Phase 1 所有通道均无可用话题")
+            print(f"[{character_name}] Phase 1 所有通道均无可用话题")
             return await _end_proactive(
                 ProactiveChatResult(body=phase1_decision.result.body)
             )
         if not phase1_topics and not vision_content:
             print(
-                f"[{lanlan_name}] Phase 1 无话题但有未收尾话题或快到期的承诺，进入 text-only 跟进 Phase 2"
+                f"[{character_name}] Phase 1 无话题但有未收尾话题或快到期的承诺，进入 text-only 跟进 Phase 2"
             )
 
         # Phase1 preemption check after topic assembly, before Phase2.
@@ -2498,7 +2558,7 @@ async def handle_proactive_chat(
         # Collect channel results.
         active_channels = phase1_decision.active_channels
         print(
-            f"[{lanlan_name}] Phase 1 结果: phase1_topics={phase1_topics}, vision_content={'有' if vision_content else '无'}"
+            f"[{character_name}] Phase 1 结果: phase1_topics={phase1_topics}, vision_content={'有' if vision_content else '无'}"
         )
         web_topic = phase1_decision.web_topic
         music_topic = phase1_decision.music_topic
@@ -2536,7 +2596,7 @@ async def handle_proactive_chat(
                     )
                 )
         print(
-            f"[{lanlan_name}] Phase 1 可用通道: {active_channels}，主通道: {primary_channel}"
+            f"[{character_name}] Phase 1 可用通道: {active_channels}，主通道: {primary_channel}"
         )
 
         # ================================================================
@@ -2550,11 +2610,11 @@ async def handle_proactive_chat(
         # ================================================================
 
         # Fetch complete persona and replace template variables.
-        character_prompt = lanlan_prompt_map.get(lanlan_name, "")
+        character_prompt = character_prompt_map.get(character_name, "")
         if not character_prompt:
-            logger.warning(f"[{lanlan_name}] 未找到角色人设，使用空字符串")
+            logger.warning(f"[{character_name}] 未找到角色人设，使用空字符串")
         character_prompt = character_prompt.replace(
-            "{LANLAN_NAME}", lanlan_name
+            "{LANLAN_NAME}", character_name
         ).replace("{MASTER_NAME}", master_name_current)
 
         # --- Request fresh frontend screenshot, replacing Phase1's old image ---
@@ -2565,7 +2625,7 @@ async def handle_proactive_chat(
         messenger_can_see_images = False
         if vision_content and messenger_candidate:
             messenger_can_see_images = await query_messenger_image_support(
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 log=logger,
             )
             if _round_preempted():
@@ -2601,23 +2661,23 @@ async def handle_proactive_chat(
                             overlay_avatar_annotation,
                             fresh_b64,
                             av_pos,
-                            lanlan_name,
+                            character_name,
                             proactive_lang,
                         )
                     except Exception as ann_err:
                         logger.warning(
-                            f"[{lanlan_name}] Phase 2 avatar annotation failed: {ann_err}"
+                            f"[{character_name}] Phase 2 avatar annotation failed: {ann_err}"
                         )
                 screenshot_b64_for_phase2 = fresh_b64
                 print(
-                    f"[{lanlan_name}] Phase 2 获取到最新截图 ({len(fresh_b64) // 1024}KB)"
+                    f"[{character_name}] Phase 2 获取到最新截图 ({len(fresh_b64) // 1024}KB)"
                 )
             # Technical failures may reuse an old image; explicit refusals must not restore this round's visual input through an old image.
             elif not fresh.declined:
                 screenshot_b64_for_phase2 = vision_content.get("screenshot_b64", "")
                 if screenshot_b64_for_phase2:
                     print(
-                        f"[{lanlan_name}] Phase 2 刷新截图失败，退回使用 Phase 1 旧截图"
+                        f"[{character_name}] Phase 2 刷新截图失败，退回使用 Phase 1 旧截图"
                     )
 
         # Build screen-content section (vision).
@@ -2635,9 +2695,9 @@ async def handle_proactive_chat(
             )
             hint = get_screen_img_hint(master_name_current, proactive_lang)
             screen_section = f"{sl}\n{window_line}{hint}\n{sf}"
-            print(f"[{lanlan_name}] Phase 2 将使用 vision 模型直接看截图")
+            print(f"[{character_name}] Phase 2 将使用 vision 模型直接看截图")
         else:
-            print(f"[{lanlan_name}] Phase 2 无截图或无 vision 模型，跳过屏幕分析")
+            print(f"[{character_name}] Phase 2 无截图或无 vision 模型，跳过屏幕分析")
 
         # Build web-topic section.
         external_section = ""
@@ -2664,7 +2724,7 @@ async def handle_proactive_chat(
             music_section = f"{msh}\n{music_topic}\n{msf}"
         elif is_playing_music:
             print(
-                f"[{lanlan_name}] 正在播放音乐，已屏蔽音乐推荐素材（仅保留 playing_hint）"
+                f"[{character_name}] 正在播放音乐，已屏蔽音乐推荐素材（仅保留 playing_hint）"
             )
             music_section = ""
 
@@ -2746,7 +2806,7 @@ async def handle_proactive_chat(
                 )
             except Exception as _enrich_err:
                 logger.debug(
-                    f"[{lanlan_name}] fresh enrichment fetch failed: {_enrich_err}"
+                    f"[{character_name}] fresh enrichment fetch failed: {_enrich_err}"
                 )
                 display_snap = activity_snapshot
             state_section = format_activity_state_section(display_snap, proactive_lang)
@@ -2772,7 +2832,7 @@ async def handle_proactive_chat(
         # preserving the character's own inner_thoughts.
         user_profile_dialog_section, user_profile_p2_section = (
             await _fetch_proactive_phase2_user_profile_slices(
-                lanlan_name,
+                character_name,
                 proactive_lang,
                 memory_server_port=MEMORY_SERVER_PORT,
             )
@@ -2799,7 +2859,7 @@ async def handle_proactive_chat(
         # Soft prompt constraint here; hard drop at output, see
         # generation.py _proactive_directive_hits. Neither level adds LLM calls.
         phase2_memory_context = _append_directives_section(
-            phase2_memory_context, lanlan_name, proactive_lang,
+            phase2_memory_context, character_name, proactive_lang,
         )
 
         phase2_prompt_context = Phase2PromptContext(
@@ -2847,7 +2907,7 @@ async def handle_proactive_chat(
         # Do not inject strict_constraint during music_cooldown; frontend/backend already removed
         # music entirely, so expose no music instructions that could distort other-source selection.
         print(
-            f"[{lanlan_name}] Phase 2 prompt 长度: {len(phase2_system_prompt)}, "
+            f"[{character_name}] Phase 2 prompt 长度: {len(phase2_system_prompt)}, "
             f"动态上下文: {len(dynamic_context_for_phase2)} 字符"
         )
         # Phase1 final preemption check: request_fresh_screenshot awaits up to 3s,
@@ -2951,7 +3011,7 @@ async def handle_proactive_chat(
         for_owner_block = ""
         for_owner_ids: list[int] = []
         if messenger_candidate:
-            for_owner_items = await peek_owner_inbox(lanlan_name=lanlan_name, log=logger)
+            for_owner_items = await peek_owner_inbox(character_name=character_name, log=logger)
             for_owner_block, for_owner_ids = format_for_owner_block(for_owner_items)
 
         # Recorded as offered once the model answered, whatever the answer: a
@@ -2960,7 +3020,7 @@ async def handle_proactive_chat(
         # after generation, so nothing is awaited between the last consent
         # check and the send.
         commitment_offer = CommitmentOffer(
-            lanlan_name,
+            character_name,
             _surfaced_commitment_ids,
             clarification_ids=_surfaced_clarification_ids,
             memory_server_port=MEMORY_SERVER_PORT,
@@ -2969,11 +3029,12 @@ async def handle_proactive_chat(
             on_model_reply=commitment_offer.mark_model_replied,
             mgr=mgr,
             vision_consent_epoch=vision_consent_epoch,
-            round_is_current=lifecycle.owns_round,
+            dispatch=dispatch,
+            round_is_current=dispatch.current if dispatch is not None else lifecycle.owns_round,
             vision_consent_required=round_uses_vision_material,
             proactive_sid=proactive_sid,
             model_config=model_config,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             proactive_lang=proactive_lang,
             master_name=master_name_current,
             system_prompt=phase2_system_prompt,
@@ -3009,7 +3070,7 @@ async def handle_proactive_chat(
             ))
         # Consent was revoked during generation: the response uses screen/window content, and the screenshot would persist into the next round; do not commit it.
         if round_uses_vision_material and await _vision_consent_declined(vision_consent_check):
-            logger.info("[%s] 视觉授权在生成期间撤回，放弃本轮投递", lanlan_name)
+            logger.info("[%s] 视觉授权在生成期间撤回，放弃本轮投递", character_name)
             return await _end_proactive(ProactiveChatResult(
                 body=_proactive_pass_body(
                     PROACTIVE_REASON_PASS_PRIVACY,
@@ -3035,10 +3096,15 @@ async def handle_proactive_chat(
             )
             and not await _privacy_mode_active_for_round()
         )
+        if opening is not None and not opening.current():
+            return await _end_proactive(ProactiveChatResult(
+                body=_proactive_preempted_json("phase2_before_delivery"),
+            ))
         delivery_commit = await _commit_proactive_delivery(
+            **({"dispatch": dispatch} if dispatch is not None else {}),
             mgr=mgr,
             proactive_sid=proactive_sid,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             response_text=response_text,
             source_tag=source_tag,
             active_channels=active_channels,
@@ -3066,7 +3132,7 @@ async def handle_proactive_chat(
         if committed_delivery is None:  # Defensive: the stage contract is exhaustive.
             raise RuntimeError("delivery commit returned neither result nor delivery")
         if for_owner_ids:
-            await ack_owner_inbox(lanlan_name=lanlan_name, item_ids=for_owner_ids, log=logger)
+            await ack_owner_inbox(character_name=character_name, item_ids=for_owner_ids, log=logger)
         if (
             committed_delivery.is_music_used
             and committed_delivery.delivered_music_link
@@ -3082,7 +3148,7 @@ async def handle_proactive_chat(
         recorded_result = await _record_committed_delivery(
             mgr=mgr,
             delivery=committed_delivery,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             response_text=response_text,
             source_tag=source_tag,
             active_channels=active_channels,
@@ -3112,6 +3178,12 @@ async def handle_proactive_chat(
             )
         )
 
+    except DispatchSkipped as skipped:
+        # Phase 1 has no speech claim. Leave DONE and ID ownership with
+        # the existing lifecycle even when this opening has been retired.
+        result = ProactiveChatResult(body=_proactive_pass_body(skipped.reason))
+        # A reloading role can decline at capture, before a round exists.
+        return result if lifecycle is None else await lifecycle.finalize(result)
     except asyncio.CancelledError:
         if lifecycle is not None:
             await lifecycle.safe_done()
@@ -3140,6 +3212,8 @@ async def handle_proactive_chat(
             status_code=500,
         )
     finally:
+        if opening is not None:
+            opening.finish("skipped")
         # Also retire the ID on cancellation; a delayed cleanup cannot clear
         # the ID of a newer round admitted after PROACTIVE_DONE.
         if lifecycle is not None:

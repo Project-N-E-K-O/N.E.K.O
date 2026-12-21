@@ -12,7 +12,7 @@ from pathlib import Path
 import uvicorn
 import pytest
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from playwright.sync_api import BrowserContext, Page, expect
@@ -20,6 +20,7 @@ from playwright.sync_api import BrowserContext, Page, expect
 from main_routers import theme_packages_router
 from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
 from services.theme_packages import ThemePackage, ThemePackageStore
+from tests.chat_styles import read_chat_styles
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -55,6 +56,8 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
         <link rel="stylesheet" href="/chat.css">
         <link id="neko-theme-package" rel="stylesheet" href="/api/theme-packages/active.css">
         <script defer src="/theme-packages.js"></script>
+        <!-- 样式库（neko-ui.css）里晴空玻璃上的字色；聊天条没有主题包字色时用它 -->
+        <style>:root { --nk-ink-sky: #3d6682; }</style>
         </head><body>
         <div class="chat-window">
           <header class="window-topbar">Chat</header>
@@ -73,8 +76,11 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
             </div></div>
             </div>
           </div>
-          <div class="compact-chat-surface-frame" data-compact-chat-state="default">
-            <div class="compact-chat-capsule-text">Compact preview</div>
+          <div class="compact-chat-surface-shell">
+          <div class="compact-chat-surface-frame" data-compact-chat-state="default"></div>
+            <div class="compact-chat-speech"><span class="compact-chat-speech-view"><span class="compact-chat-speech-line">
+              <span class="compact-chat-capsule-text">Compact preview</span>
+            </span></span></div>
           </div>
           <button class="composer-tool-btn composer-overflow-btn">More tools</button>
           <div class="composer-overflow-popover"><button class="composer-tool-btn">Translate</button></div>
@@ -88,7 +94,7 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
             reads.append(route.request.url)
             route.fulfill(body=stylesheet, content_type="text/css")
         elif path == "/chat.css":
-            route.fulfill(path=ROOT / "frontend/react-neko-chat/src/styles.css", content_type="text/css")
+            route.fulfill(body=read_chat_styles(), content_type="text/css")
         elif path == "/host.css":
             route.fulfill(path=ROOT / "static/css/index.css", content_type="text/css")
         elif path == "/theme-packages.js":
@@ -158,7 +164,8 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
     for label in (page.get_by_role("columnheader", name="Header", exact=True), page.get_by_text("Python")):
         assert label.evaluate("el => getComputedStyle(el).webkitTextFillColor === getComputedStyle(el).color")
     expect(page.locator(".compact-chat-surface-frame")).to_have_css("backdrop-filter", "blur(8px)")
-    expect(page.locator(".compact-chat-capsule-text")).to_have_css("color", "rgb(52, 83, 108)")
+    # 主题包没给聊天条字色：用样式库晴空玻璃上的字色（主题包给了就用主题包的，见下面夜间那一句）
+    expect(page.locator(".compact-chat-capsule-text")).to_have_css("color", "rgb(61, 102, 130)")
     expect(page.locator(".message-block-markdown")).to_have_css("font-family", '"Courier New", monospace')
     expect(page.locator(".message-block-markdown")).to_have_css("font-size", "18px")
     expect(page.locator(".message-block-markdown")).to_have_css("line-height", "27px")
@@ -244,7 +251,7 @@ def test_themed_backgrounds_use_effective_chat_opacity(page: Page, background, t
           </div>
         </html>
     """)
-    page.add_style_tag(path=ROOT / "frontend/react-neko-chat/src/styles.css")
+    page.add_style_tag(content=read_chat_styles())
     page.add_style_tag(content=stylesheet)
     page.add_script_tag(path=ROOT / "static/theme-manager.js")
     measure_alphas = """() => {
@@ -263,6 +270,84 @@ def test_themed_backgrounds_use_effective_chat_opacity(page: Page, background, t
         for value, expected_alpha in zip((0, 50, 100), expected_alphas, strict=True):
             page.evaluate("value => window.NekoUiOpacityPreferences.set('chat', value)", value)
             assert page.evaluate(measure_alphas) == [expected_alpha] * 3
+
+
+_RESTYLED_FULL_COMPOSER = """
+    <html>
+      <div id="react-chat-window-shell" data-chat-surface-mode="full">
+        <footer class="composer-panel chat-surface-mode-full">
+          <div class="composer-input-shell">
+            <textarea class="composer-input" placeholder="Say something"></textarea>
+            <div class="composer-bottom-bar">
+              <div class="composer-bottom-tools">
+                <button class="composer-tool-btn composer-tool-btn--music" type="button">Music</button>
+              </div>
+              <div class="composer-send-actions">
+                <button class="send-button-circle" id="restyled-send" type="submit"><span class="send-button-paw"></span></button>
+              </div>
+            </div>
+          </div>
+          <div id="probe"></div>
+        </footer>
+      </div>
+    </html>
+"""
+
+# Same expressions the restyled full composer falls back to, resolved inside the same scope.
+_RESTYLED_FULL_PROBE = """expr => {
+    const probe = document.querySelector('#probe');
+    probe.style.cssText = 'position:absolute;inset:0;pointer-events:none;' + expr;
+    const cs = getComputedStyle(probe);
+    const out = { background: cs.backgroundColor, color: cs.color };
+    probe.style.cssText = '';
+    return out;
+}"""
+
+
+@pytest.mark.parametrize("themed", [False, True], ids=["design-variables", "theme-package"])
+def test_restyled_full_composer_prefers_theme_package_and_follows_chat_opacity(page: Page, themed):
+    colors = {
+        "--nts-input-bg": "#336699",
+        "--nts-input-text": "#112233",
+        "--nts-button-text": "#445566",
+        "--nts-send-bg": "#224466",
+        "--nts-send-text": "#ffeedd",
+    } if themed else {}
+    page.set_content(_RESTYLED_FULL_COMPOSER)
+    page.add_style_tag(path=ROOT / "static/css/neko-ui.css")
+    page.add_style_tag(content=read_chat_styles())
+    if themed:
+        page.add_style_tag(content=ThemePackage(info={}, images={}, light=colors, dark=colors).stylesheet())
+    page.add_script_tag(path=ROOT / "static/theme-manager.js")
+    shell = page.locator(".composer-input-shell")
+    field = page.get_by_placeholder("Say something")
+    tool = page.locator(".composer-tool-btn--music")
+    send = page.locator("#restyled-send")
+    sunken = "background: color-mix(in srgb, var(--nk-surface-sunken) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);"
+
+    # Night first goes through the old [data-theme="dark"] rules: the restyled scope must still win.
+    for mode in ("light", "dark"):
+        page.evaluate("mode => document.documentElement.dataset.theme = mode", mode)
+        page.evaluate("() => window.NekoUiOpacityPreferences.set('chat', 50)")  # default, factor 1
+        if themed:
+            expect(shell).to_have_css("background-color", "color(srgb 0.2 0.4 0.6)")
+            expect(field).to_have_css("color", "rgb(17, 34, 51)")
+            expect(tool).to_have_css("color", "rgb(68, 85, 102)")
+            assert send.evaluate("el => getComputedStyle(el, '::after').backgroundColor") == "rgb(34, 68, 102)"
+        else:
+            expected = page.evaluate(_RESTYLED_FULL_PROBE, sunken)["background"]
+            assert expected not in ("rgba(0, 0, 0, 0)", "")
+            expect(shell).to_have_css("background-color", expected)
+            expect(field).to_have_css("color", page.evaluate(_RESTYLED_FULL_PROBE, "color: var(--nk-ink);")["color"])
+            expect(tool).to_have_css("color", page.evaluate(_RESTYLED_FULL_PROBE, "color: var(--nk-icon);")["color"])
+            assert "linear-gradient" in send.evaluate("el => getComputedStyle(el, '::after').backgroundImage")
+        # The ice glass of the panel is a gradient, so the whole layer follows the chat opacity.
+        assert page.evaluate("() => getComputedStyle(document.querySelector('footer'), '::before').opacity") == "1"
+        page.evaluate("() => window.NekoUiOpacityPreferences.set('chat', 25)")  # factor 0.5
+        assert page.evaluate("() => getComputedStyle(document.querySelector('footer'), '::before').opacity") == "0.5"
+        if not themed:
+            expect(shell).to_have_css("background-color", page.evaluate(_RESTYLED_FULL_PROBE, sunken)["background"])
+            assert shell.evaluate("el => getComputedStyle(el).backgroundColor") != expected
 
 
 @pytest.fixture
@@ -375,7 +460,7 @@ def theme_settings_chat_app(theme_settings_app):
 
     @app.get("/chat-styles.css")
     def chat_styles():
-        return FileResponse(ROOT / "frontend/react-neko-chat/src/styles.css", media_type="text/css")
+        return Response(read_chat_styles(), media_type="text/css")
 
     @app.get("/theme-chat-preview")
     @app.get("/chat_full")
@@ -409,10 +494,15 @@ def theme_settings_chat_app(theme_settings_app):
             <div class="composer-input-shell"><textarea class="composer-input" placeholder="Full"></textarea></div>
             <button class="composer-tool-btn composer-overflow-btn">Tools</button>
             <div class="composer-overflow-popover">Menu</div>
-            <div class="compact-chat-surface-frame" data-compact-chat-state="input" data-compact-tool-toggle-visible="true">
-              <textarea class="composer-input" placeholder="Compact"></textarea>
-              <button class="send-button-circle" id="compact-send" type="submit"><img alt=""></button>
-              <button class="send-button-circle" id="compact-tools" type="button"><img alt=""></button>
+            <div class="compact-chat-surface-shell">
+              <div class="compact-chat-surface-frame" data-compact-chat-state="input">
+                <textarea class="composer-input" placeholder="Compact"></textarea>
+                <button class="compact-input-tool-plus" id="compact-tools" type="button" data-out="true"></button>
+                <button class="send-button-circle compact-input-tool-toggle" id="compact-send" type="submit" data-face="send">
+                  <span class="compact-orb-disc"><span class="compact-orb-face"></span>
+                    <span class="compact-orb-litbox"><span class="compact-orb-lit"></span></span></span>
+                </button>
+              </div>
             </div>
             <div class="compact-export-history-scroll">Compact history</div>
         """, media_type="text/html")
@@ -585,12 +675,15 @@ def test_host_settings_preview_install_apply_and_reset(
             expect(light_sample.locator(".sample-message")).to_have_css("background-color", "rgb(216, 137, 98)")
             expect(page.locator("#theme-preview-dark")).to_be_hidden()
             install = page.locator("#theme-install")
-            install.hover()
-            expect(install).to_have_css("background-color", "rgb(6, 107, 157)")
-            expect(install).to_have_css("color", "rgb(255, 255, 255)")
+            # The lit button comes from the design library: its ink follows the light / dark ground.
+            on_lit = "el => getComputedStyle(el).color === (() => { const p = document.createElement('i');" \
+                " p.style.color = 'var(--nk-on-lit)'; el.before(p); const c = getComputedStyle(p).color; p.remove(); return c; })()"
+            light_ink = install.evaluate("el => getComputedStyle(el).color")
+            assert install.evaluate("el => getComputedStyle(el).backgroundImage").startswith("linear-gradient")
+            page.wait_for_function("(" + on_lit + ")(document.getElementById('theme-install'))")
             page.evaluate("document.documentElement.dataset.theme = 'dark'")
-            expect(install).to_have_css("background-color", "rgb(161, 219, 247)")
-            expect(install).to_have_css("color", "rgb(16, 46, 64)")
+            page.wait_for_function("ink => getComputedStyle(document.getElementById('theme-install')).color !== ink", arg=light_ink)
+            page.wait_for_function("(" + on_lit + ")(document.getElementById('theme-install'))")
             page.evaluate("delete document.documentElement.dataset.theme")
             page.locator("#theme-cancel").click()
             expect(page.locator("#theme-preview")).to_be_hidden()
@@ -642,7 +735,8 @@ def test_host_settings_preview_install_apply_and_reset(
             ) == "color(srgb 0.2 0.4 0.6)"
             for field in (full_input, compact_input):
                 expect(field).to_have_css("color", "rgb(17, 34, 51)")
-                assert field.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgb(255, 255, 255)"
+            assert full_input.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgb(255, 255, 255)"
+            assert compact_input.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgba(0, 0, 0, 0)"
             code = chat.locator(".message-code-block")
             status = chat.locator(".message-block-status")
             panel = chat.locator(".message-list")
@@ -679,9 +773,10 @@ def test_host_settings_preview_install_apply_and_reset(
             }""") == 0
             chat.evaluate("document.documentElement.dataset.theme = 'dark'")
             expect(full_input).to_have_css("color", "rgb(232, 234, 237)")
-            expect(compact_input).to_have_css("color", "rgb(233, 244, 255)")
-            for field in (full_input, compact_input):
-                assert field.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgb(255, 238, 187)"
+            # 主题包夜间没给输入字色：compact 回到样式库的墨色，不沿用白天主题的字色
+            expect(compact_input).not_to_have_css("color", "rgb(17, 34, 51)")
+            assert full_input.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgb(255, 238, 187)"
+            assert compact_input.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgba(0, 0, 0, 0)"
             expect(status).to_have_css("color", "rgb(232, 180, 74)")
             expect(popover).to_have_css("border-top-left-radius", "12px")
             expect(panel).to_have_css("box-shadow", "none")
@@ -745,17 +840,23 @@ def test_host_settings_preview_install_apply_and_reset(
             bubble = chat.locator(".message-bubble-assistant")
             assert "rgb(17, 34, 51) 0px 0px 0px 2px inset" in bubble.evaluate("el => getComputedStyle(el).boxShadow")
             expect(bubble).to_have_css("border-top-width", "0px")
-            for selector in ("#full-send", "#compact-send"):
-                button = chat.locator(selector)
-                expect(button).to_have_css("background-color", "rgb(34, 68, 102)")
-                expect(button.locator("img")).to_be_hidden()
-                assert button.evaluate("el => getComputedStyle(el, '::after').backgroundColor") == "rgb(255, 255, 255)"
-            expect(chat.locator("#compact-tools")).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+            full_send = chat.locator("#full-send")
+            expect(full_send).to_have_css("background-color", "rgb(34, 68, 102)")
+            expect(full_send.locator("img")).to_be_hidden()
+            assert full_send.evaluate("el => getComputedStyle(el, '::after').backgroundColor") == "rgb(255, 255, 255)"
+            compact_send = chat.locator("#compact-send")
+            expect(compact_send).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+            assert compact_send.evaluate("el => getComputedStyle(el, '::after').content") == "none"
+            lit_paint = compact_send.locator(".compact-orb-lit").evaluate(
+                "el => getComputedStyle(el).backgroundImage + ' ' + getComputedStyle(el).backgroundColor"
+            )
+            assert "rgb(34, 68, 102)" in lit_paint
+            expect(chat.locator("#compact-tools")).not_to_have_css("background-color", "rgb(34, 68, 102)")
             chat.evaluate("document.documentElement.dataset.theme = 'dark'")
             expect(chat.locator(".window-topbar")).to_have_css("background-color", "rgba(50, 50, 72, 0.35)")
             expect(chat.get_by_placeholder("Full")).to_have_css("color", "rgb(232, 234, 237)")
             expect(chat.get_by_placeholder("Compact")).to_have_css("color", "rgb(17, 34, 51)")
-            expect(chat.locator("#compact-send img")).to_have_css("display", "block")
+            expect(chat.locator("#compact-send img")).to_have_count(0)
             chat.close()
         elif format_version == 1:
             chat = page.context.new_page()
@@ -783,3 +884,19 @@ def test_host_settings_preview_install_apply_and_reset(
             expect(chat.locator(".chat-body")).to_have_css("backdrop-filter", "none")
             assert panel.bounding_box() == box
             chat.close()
+
+
+def test_theme_settings_title_bar_stays_while_scrolling(page: Page, theme_settings_app):
+    app, _store = theme_settings_app
+    page.set_viewport_size({"width": 720, "height": 240})
+    with _serve_app(app) as origin:
+        page.goto(origin + "/settings/theme-packages")
+        expect(page.locator(".theme-intro")).to_be_visible()
+        top = page.evaluate(
+            """() => {
+                window.scrollTo(0, 120);
+                return [window.scrollY, document.querySelector('.theme-heading').getBoundingClientRect().top];
+            }"""
+        )
+    assert top[0] > 0
+    assert top[1] == 0

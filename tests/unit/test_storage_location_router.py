@@ -7,7 +7,7 @@ import os
 import shutil
 import threading
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import FastAPI, Response
@@ -18,7 +18,7 @@ from main_routers.shared_state import init_shared_state
 from utils.cloudsave_runtime import CLOUDSAVE_DISABLED_ENV, ROOT_MODE_MAINTENANCE_READONLY
 from utils import native_directory
 from utils import storage_location_bootstrap as storage_location_bootstrap_module
-from utils.config_manager import ConfigManager
+from utils.config_manager import ConfigManager, reset_config_manager_cache
 from utils.config_manager import storage_roots as storage_roots_module
 from utils.storage_layout import resolve_storage_layout
 from utils.storage_migration import (
@@ -29,10 +29,10 @@ from utils.storage_migration import (
     save_storage_migration,
 )
 from utils.storage_policy import (
-    compute_anchor_root,
     get_storage_policy_path,
     load_storage_policy,
     normalize_runtime_root,
+    resolve_anchor_root,
     save_storage_policy,
 )
 from utils import file_utils as file_utils_module
@@ -700,6 +700,915 @@ def _build_client(config_manager, *, request_app_shutdown=None, release_storage_
     return TestClient(app)
 
 
+@pytest.fixture
+def storage_launch_environment(monkeypatch):
+    reset_config_manager_cache()
+    # Track the launcher's env writes even for values absent at test entry.
+    for name in ("NEKO_RUNTIME_STATE_DIR", "NEKO_STORAGE_SELECTED_ROOT",
+                 "NEKO_STORAGE_ANCHOR_ROOT", "NEKO_STORAGE_RUNTIME_LAYOUT", "NEKO_STORAGE_CLOUDSAVE_ROOT"):
+        monkeypatch.setenv(name, "")
+    try:
+        yield
+    finally:
+        reset_config_manager_cache()
+
+
+@pytest.fixture
+def hobby_launch_roots(tmp_path, monkeypatch, storage_launch_environment):
+    from launcher_core import runtime as launcher
+
+    standard = tmp_path.resolve() / "standard"
+    source = standard / "N.E.K.O"
+    target = tmp_path.resolve() / "target" / "N.E.K.O"
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+
+    (source / "config").mkdir(parents=True)
+    (source / "config/characters.json").write_bytes(b"{}")
+    assert not launcher._resolve_storage_layout_for_launch()["migration_result"]["attempted"]
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    save_storage_policy(manager, selected_root=source, selection_source="current")
+    return manager, source, target
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("boundary", ["published", "backed_up", "sync_error"])
+def test_hobby_rollback_launcher_reports_preserved_work_before_reselect(
+    tmp_path, monkeypatch, hobby_launch_roots, boundary,
+):
+    from launcher_core import runtime as launcher
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _interrupt_publish, _original
+    from utils import storage_migration as migration
+
+    manager, source, target = hobby_launch_roots
+    original = _original(source, "journal")
+    previous = _original(target, "cover")
+    _interrupt_publish(manager, source, target, monkeypatch, boundary)
+    transaction = Path(migration.migration_transaction_root(load_storage_migration(manager)))
+
+    def start():
+        result = launcher._resolve_storage_layout_for_launch()
+        assert result["layout"]["selected_root"] == str(source)
+        return result["migration_result"]
+
+    def client():
+        return _build_client(launcher.get_config_manager("N.E.K.O", migrate=False))
+
+    selection = {"selected_root": str(source), "selection_source": "recovered"}
+    if boundary == "backed_up":
+        publish = migration._publish_without_overwrite
+
+        def unavailable(staged, destination, **kwargs):
+            if destination.name.startswith("hobbies.neko-kept-"):
+                raise OSError("cannot move the retained copy")
+            return publish(staged, destination, **kwargs)
+
+        with monkeypatch.context() as failure:
+            failure.setattr(migration, "_publish_without_overwrite", unavailable)
+            assert start()["error_code"] == "migration_hobby_keep_failed"
+        with client() as api:
+            status = api.get("/api/storage/location/status").json()
+            assert not status["ready"] and status["blocking_reason"] == "migration_pending"
+            detail = status["migration"]
+            assert not detail["can_accept_target"]
+            assert detail["status"] == "rollback_required"
+            assert detail["error_code"] == "migration_hobby_keep_failed"
+            assert Path(detail["transaction_root"]) == transaction
+            assert not detail["retained_hobby_paths"]
+            assert api.post("/api/storage/location/select", json=selection).status_code == 409
+        assert (transaction / "stage" / _BOOK).read_bytes() == original
+        assert (source / _BOOK).read_bytes() == original
+        assert any(
+            copy.is_file() and copy.read_bytes() == previous
+            for copy in (target / _BOOK, transaction / "backup" / _BOOK)
+        )
+
+    assert start()["error_code"] == "migration_requires_newer_version"
+    with client() as api:
+        before = api.get("/api/storage/location/bootstrap").json()
+        assert before["recovery_required"] and not before["migration_pending"]
+        (location,) = before["migration"]["retained_hobby_paths"]
+    kept = Path(location)
+    assert kept.is_absolute() and kept.is_relative_to(target / "companion")
+    assert not kept.is_relative_to(target / _BOOK.parent)
+    assert not transaction.exists()
+    assert not start()["attempted"]
+    with client() as api:
+        status = api.get("/api/storage/location/status").json()
+        assert not status["ready"] and status["blocking_reason"] == "recovery_required"
+        assert status["migration"]["retained_hobby_paths"] == [location]
+        assert (kept / _BOOK.name).read_bytes() == original
+        if boundary == "backed_up":
+            # The user already archived this copy. Do not advertise a stale path.
+            kept.rename(tmp_path / "archived")
+            assert not api.get("/api/storage/location/bootstrap").json()["migration"]["retained_hobby_paths"]
+        checkpoint_path = get_storage_migration_path(manager)
+        if boundary == "sync_error":
+            original_record = checkpoint_path.read_bytes()
+            monkeypatch.setattr(migration, "_fsync_directory", Mock(side_effect=OSError("sync failed")))
+        selected = api.post("/api/storage/location/select", json=selection).json()
+        assert selected["result"] == "continue_current_session"
+        assert api.get("/api/storage/location/status").json()["ready"]
+        if boundary == "sync_error":
+            assert checkpoint_path.read_bytes() == original_record
+    assert not start()["attempted"]
+    assert (source / _BOOK).read_bytes() == original
+    assert (target / _BOOK).read_bytes() == previous
+    retained = tmp_path / "archived" if boundary == "backed_up" else kept
+    assert (retained / _BOOK.name).read_bytes() == original
+
+
+@pytest.mark.unit
+def test_recovery_launcher_requires_choice_if_original_moves_after_retention(
+    tmp_path, monkeypatch, hobby_launch_roots,
+):
+    from launcher_core import runtime as launcher
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _interrupt_publish, _original
+    from utils import storage_migration as migration
+
+    manager, source, target = hobby_launch_roots
+    original = _original(source, "journal")
+    previous = _original(target, "cover")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(load_storage_migration(manager)))
+    archived = tmp_path / "archived"
+    remove = migration._remove_transaction
+
+    def archive_before_cleanup(path):
+        if path == transaction and not archived.exists():
+            # The source was still present when the rollback saved its copy.
+            (kept,) = (target / "companion").glob("hobbies.neko-kept-*")
+            assert (kept / _BOOK.name).read_bytes() == original
+            (source / _BOOK.parent).rename(archived)
+        return remove(path)
+
+    monkeypatch.setattr(migration, "_remove_transaction", archive_before_cleanup)
+    first = launcher._resolve_storage_layout_for_launch()
+    assert (archived / _BOOK.name).read_bytes() == original
+    assert first["layout"]["selected_root"] == str(source)
+    assert first["migration_result"]["error_code"] == "migration_requires_newer_version"
+    restarted = launcher._resolve_storage_layout_for_launch()
+    assert not restarted["migration_result"]["attempted"]
+    assert restarted["layout"]["selected_root"] == str(source)
+    with _build_client(launcher.get_config_manager("N.E.K.O", migrate=False)) as api:
+        status = api.get("/api/storage/location/status").json()
+        assert not status["ready"] and status["blocking_reason"] == "recovery_required"
+        (location,) = status["migration"]["retained_hobby_paths"]
+        selection = {"selected_root": str(source), "selection_source": "recovered"}
+        assert api.post("/api/storage/location/select", json=selection).status_code == 200
+        assert api.get("/api/storage/location/status").json()["ready"]
+    assert (Path(location) / _BOOK.name).read_bytes() == original
+    assert (target / _BOOK).read_bytes() == previous
+    assert (archived / _BOOK.name).read_bytes() == original
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("other_visible", [False, True])
+def test_unavailable_retained_hobby_notice_does_not_block_original_root(
+    monkeypatch, hobby_launch_roots, other_visible,
+):
+    from launcher_core import runtime as launcher
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _interrupt_publish, _original
+
+    manager, source, target = hobby_launch_roots
+    original = _original(source, "journal")
+    previous = _original(target, "cover")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    result = launcher._resolve_storage_layout_for_launch()["migration_result"]
+    assert result["error_code"] == "migration_requires_newer_version"
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    checkpoint = load_storage_migration(manager)
+    (saved,) = checkpoint["retained_hobby_paths"]
+    kept = Path(saved)
+    visible = []
+    if other_visible:
+        other = kept.with_name("hobbies.neko-kept-0123456789ab")
+        other.mkdir()
+        visible.append(str(other))
+        info = other.stat()
+        checkpoint["retained_hobby_receipts"][str(other)] = {"dev": info.st_dev, "ino": info.st_ino}
+        save_storage_migration(manager, {**checkpoint, "retained_hobby_paths": [saved, *visible]})
+
+    # Retention is complete. An unavailable notice must not prevent the
+    # next launch from showing other copies or resuming at the original root.
+    is_dir = Path.is_dir
+
+    def unavailable(path):
+        if path == kept:
+            raise OSError("retained directory temporarily unavailable")
+        return is_dir(path)
+
+    monkeypatch.setattr(Path, "is_dir", unavailable)
+    assert not launcher._resolve_storage_layout_for_launch()["migration_result"]["attempted"]
+    with _build_client(launcher.get_config_manager("N.E.K.O", migrate=False)) as api:
+        for endpoint in ("bootstrap", "status"):
+            response = api.get(f"/api/storage/location/{endpoint}")
+            assert response.status_code == 200
+            assert response.json()["blocking_reason"] == "recovery_required"
+            assert response.json()["migration"]["retained_hobby_paths"] == visible
+        selection = {"selected_root": str(source), "selection_source": "recovered"}
+        result = api.post("/api/storage/location/select", json=selection)
+        assert result.status_code == 200 and result.json()["result"] == "continue_current_session"
+        assert api.get("/api/storage/location/status").json()["ready"]
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    assert not launcher._resolve_storage_layout_for_launch()["migration_result"]["attempted"]
+    with _build_client(launcher.get_config_manager("N.E.K.O", migrate=False)) as api:
+        for endpoint in ("bootstrap", "status"):
+            response = api.get(f"/api/storage/location/{endpoint}").json()
+            assert not response["blocking_reason"]
+            assert saved in response["migration"]["retained_hobby_paths"]
+        lstat = Path.lstat
+
+        def remounted(path):
+            info = lstat(path)
+            if path == kept:
+                return os.stat_result((info.st_mode, info.st_ino, info.st_dev + 1, *info[3:]))
+            return info
+
+        with monkeypatch.context() as volume:
+            volume.setattr(Path, "lstat", remounted)
+            detail = api.get("/api/storage/location/status").json()["migration"]
+            assert saved not in detail["retained_hobby_paths"]
+            assert detail["unverified_hobby_paths"] == [saved]
+        parked = kept.with_name("archived")
+        kept.rename(parked)
+        kept.mkdir()
+        assert saved not in api.get("/api/storage/location/status").json()["migration"]["retained_hobby_paths"]
+        kept.rmdir()
+        parked.rename(kept)
+    assert (kept / _BOOK.name).read_bytes() == (source / _BOOK).read_bytes() == original
+    assert (target / _BOOK).read_bytes() == previous
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("arrival", ["none", "after-restart"])
+def test_empty_preview_stays_bound_when_no_confirmation_dialog_was_needed(hobby_launch_roots, arrival):
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _original
+
+    manager, source, target = hobby_launch_roots
+    selection = {"selected_root": str(target), "selection_source": "legacy"}
+    with _build_client(manager, request_app_shutdown=lambda: None) as api:
+        preview = api.post("/api/storage/location/select", json=selection).json()
+        assert not preview["requires_existing_target_confirmation"]
+        selection["target_work_revision"] = preview["target_work_revision"]
+        assert selection["target_work_revision"]
+        assert api.post("/api/storage/location/restart", json=selection).status_code == 200
+
+    if arrival == "after-restart":
+        c = _original(target, "C")
+    result = run_pending_storage_migration(manager)
+    if arrival == "none":
+        assert result["completed"]
+    else:
+        assert result["error_code"] == "target_confirmation_required"
+        assert (target / _BOOK).read_bytes() == c
+        assert Path(load_storage_policy(manager)["selected_root"]) == source
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("entry", ["preflight", "select"])
+@pytest.mark.parametrize("change", ["same", "edited", "appeared", "missing-revision"])
+def test_restart_uses_the_displayed_target_work(hobby_launch_roots, entry, change):
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _edit_journal, _original
+
+    manager, source, target = hobby_launch_roots
+    a = _original(source, "A")
+    (target / "config").mkdir(parents=True)
+    (target / "config/characters.json").write_bytes(b'{"current":"B"}')
+    if change != "appeared":
+        expected = _original(target, "B")
+
+    selection = {"selected_root": str(target), "selection_source": "custom"}
+    stops = []
+    with _build_client(manager, request_app_shutdown=lambda: stops.append(True)) as api:
+        root = "/api/storage/location/"
+        preview = api.post(root + entry, json=selection).json()
+        assert preview["requires_existing_target_confirmation"]
+        if change == "appeared":
+            expected = _original(target, "C")
+        elif change == "edited":
+            expected = _edit_journal(target / _BOOK)
+        confirmed = {**selection, "confirm_existing_target_content": True}
+        if change != "missing-revision":
+            confirmed["target_work_revision"] = preview.get("target_work_revision", "")
+        response = api.post(root + "restart", json=confirmed)
+        if change != "same":
+            assert response.status_code == 409 and response.json()["error_code"] == "target_confirmation_required"
+            assert not stops and not load_storage_migration(manager)
+            assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == expected
+            # A fresh preview and an explicit new choice can go ahead.
+            refreshed = api.post(root + "preflight", json=selection).json()
+            confirmed["target_work_revision"] = refreshed["target_work_revision"]
+            response = api.post(root + "restart", json=confirmed)
+        assert response.status_code == 200 and stops == [True]
+    assert run_pending_storage_migration(manager)["completed"]
+    assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == a
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("selection", ["legacy", "recovered"])
+@pytest.mark.parametrize("has_config", [False, True], ids=["empty-config", "user-config"])
+@pytest.mark.parametrize("writer", [False, True], ids=["reader", "writer"])
+def test_recovery_launcher_distinguishes_hobby_confirmation_from_config_reuse(
+    monkeypatch, hobby_launch_roots, selection, has_config, writer,
+):
+    from launcher_core import runtime as launcher
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _ENTRY, _original
+    from utils import storage_migration as migration
+
+    # Keep exercising the recovery-only release alongside the real writer.
+    if not writer:
+        reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != _ENTRY)
+        monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    manager, source, target = hobby_launch_roots
+    source_work = _original(source, "journal") if writer else None
+    config = Path("config/characters.json")
+    current = b'{"current":"A"}'
+    previous = b'{"current":"B"}'
+    (source / config).write_bytes(current)
+    (target / config.parent).mkdir(parents=True)
+    if has_config:
+        (target / config).write_bytes(previous)
+    work = _original(target, "cover")
+
+    request = {"selected_root": str(target), "selection_source": selection}
+    with _build_client(manager, request_app_shutdown=lambda: None) as api:
+        preview = api.post("/api/storage/location/preflight", json=request).json()
+        assert preview["requires_existing_target_confirmation"]
+        assert api.post("/api/storage/location/select", json=request).json()["result"] == "restart_required"
+        refused = api.post("/api/storage/location/restart", json=request)
+        assert refused.status_code == 409 and refused.json()["error_code"] == "target_confirmation_required"
+        confirmed = {
+            **request, "confirm_existing_target_content": True,
+            "target_work_revision": preview["target_work_revision"],
+        }
+        started = api.post("/api/storage/location/restart", json=confirmed)
+        assert started.json()["result"] == "restart_initiated"
+
+    assert launcher._resolve_storage_layout_for_launch()["migration_result"]["completed"]
+    assert not launcher._resolve_storage_layout_for_launch()["migration_result"]["attempted"]
+    selected = launcher.get_config_manager("N.E.K.O", migrate=False)
+    assert Path(selected.app_docs_dir) == target
+    assert (target / config).read_bytes() == (previous if has_config else current)
+    assert (target / _BOOK).read_bytes() == work
+    assert (source / config).read_bytes() == current
+    if writer:
+        assert (source / _BOOK).read_bytes() == source_work
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("occupant", ["empty-file", "empty-subdir", "arriving-file"])
+def test_reusing_hobbies_never_replaces_a_nonempty_config(hobby_launch_roots, monkeypatch, occupant):
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _original
+    from utils import storage_migration as migration
+
+    manager, source, target = hobby_launch_roots
+    current = source / "config/characters.json"
+    current.write_bytes(b'{"current":"A"}')
+    work = _original(target, "cover")
+    marker = target / "config/marker"
+    marker.parent.mkdir()
+    if occupant == "arriving-file":
+        copy = migration._copy_and_verify_entry
+
+        def fill_during_copy(original, staged, **kwargs):
+            result = copy(original, staged, **kwargs)
+            if original == current.parent:
+                marker.write_bytes(b"arrived")
+            return result
+
+        monkeypatch.setattr(migration, "_copy_and_verify_entry", fill_during_copy)
+    elif occupant == "empty-subdir":
+        marker.mkdir()
+    else:
+        marker.touch()
+
+    create_pending_storage_migration(
+        manager, source_root=source, target_root=target,
+        selection_source="legacy", confirmed_existing_target_content=True,
+    )
+    result = run_pending_storage_migration(manager)
+    if occupant == "arriving-file":
+        assert result["error_code"] == "target_changed_during_migration"
+        assert marker.read_bytes() == b"arrived"
+    else:
+        assert result["completed"] and marker.exists()
+    assert not (target / "config/characters.json").exists()
+    assert (target / _BOOK).read_bytes() == work
+    assert current.read_bytes() == b'{"current":"A"}'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("scenario", "selection", "reader_error", "writer_error"),
+    [
+        ("no_hobbies", "custom", None, None),
+        ("source_hobbies", "custom", "migration_requires_newer_version", None),
+        ("target_hobbies", "custom", "target_confirmation_required", "target_confirmation_required"),
+        ("target_hobbies", "legacy", "target_confirmation_required", None),
+        ("target_hobbies", "recovered", "target_confirmation_required", None),
+        ("committed", "custom", None, None),
+    ],
+)
+def test_hobby_recovery_launcher_keeps_the_authoritative_root(
+    hobby_launch_roots, scenario, selection, reader_error, writer_error,
+):
+    from launcher_core import runtime as launcher
+    from utils.storage.migration import MIGRATED_RUNTIME_ENTRY_NAMES
+
+    # A recovery-only release must not leave newer data behind. A writer can
+    # copy it, or adopt an existing legacy target without replacing its work.
+    error = writer_error if "companion/hobbies" in MIGRATED_RUNTIME_ENTRY_NAMES else reader_error
+
+    manager, source, target = hobby_launch_roots
+
+    def put(root, relative, data):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    work = "companion/hobbies/role.sqlite"
+    if scenario in ("source_hobbies", "committed"):
+        put(source, work, b"source-work")
+    if scenario in ("target_hobbies", "committed"):
+        put(target, work, b"target-work")
+    checkpoint = create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source=selection,
+    )
+    if scenario == "committed":
+        # Simulate a newer writer that switched roots just before the process stopped.
+        put(target, "config/characters.json", b'{"active":true}')
+        save_storage_policy(manager, selected_root=target, selection_source="custom")
+        save_storage_migration(manager, {
+            **checkpoint, "status": "committing", "published_entries": ["config", "companion/hobbies"],
+        })
+
+    first = launcher._resolve_storage_layout_for_launch()
+    selected = source if error else target
+    assert first["layout"]["selected_root"] == str(selected)
+    assert first["migration_result"]["attempted"]
+    assert first["migration_result"]["completed"] is (error is None)
+    if error:
+        assert first["migration_result"]["error_code"] == error
+    restarted = launcher._resolve_storage_layout_for_launch()
+    assert not restarted["migration_result"]["attempted"]
+    assert restarted["layout"]["selected_root"] == str(selected)
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    assert Path(manager.app_docs_dir) == selected
+
+    if error:
+        assert not (target / "config/characters.json").exists()
+        assert (source / "config/characters.json").read_bytes() == b"{}"
+        with _build_client(manager) as client:
+            status = client.get("/api/storage/location/status").json()
+            assert status["blocking_reason"] == "recovery_required"
+            assert not status["storage"]["migration_pending"]
+            assert status["migration"]["error_code"] == error
+            assert not status["migration"].get("retained_hobby_paths")
+            result = client.post("/api/storage/location/select", json={
+                "selected_root": str(source), "selection_source": "recovered",
+            }).json()
+            assert result["result"] == "continue_current_session"
+            assert client.get("/api/storage/location/status").json()["ready"]
+        assert load_storage_migration(manager) is None
+        assert load_storage_policy(manager)["selected_root"] == str(source)
+    else:
+        expected = b'{"active":true}' if scenario == "committed" else b"{}"
+        assert (target / "config/characters.json").read_bytes() == expected
+        assert load_storage_migration(manager)["status"] == "completed"
+        if scenario == "source_hobbies":
+            assert (target / work).read_bytes() == b"source-work"
+        if scenario == "no_hobbies":
+            assert not (target / "companion/hobbies").exists()
+    if scenario in ("source_hobbies", "committed"):
+        assert (source / work).read_bytes() == b"source-work"
+    if scenario in ("target_hobbies", "committed"):
+        assert (target / work).read_bytes() == b"target-work"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "standard_parts",
+    [("AppData", "Local"), ("Library", "Application Support")],
+    ids=["windows-path", "macos-path"],
+)
+@pytest.mark.parametrize("isolated", [False, True], ids=["ordinary", "isolated"])
+def test_storage_routes_use_the_same_anchor_as_startup(
+    tmp_path, monkeypatch, storage_launch_environment, standard_parts, isolated,
+):
+    from launcher_core import runtime as launcher
+
+    tmp_path = tmp_path.resolve()
+    standard_parent = tmp_path.joinpath(*standard_parts)
+    system_anchor = standard_parent / "N.E.K.O"
+    source_root = tmp_path / "profile" / "N.E.K.O" if isolated else system_anchor
+    target_root = tmp_path / "target" / "N.E.K.O"
+    marker = source_root / "config" / "characters.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard_parent)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard_parent])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(tmp_path / "runtime") if isolated else "")
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(source_root) if isolated else "")
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(source_root) if isolated else "")
+    monkeypatch.setenv("NEKO_STORAGE_CLOUDSAVE_ROOT", "")
+
+    launcher._resolve_storage_layout_for_launch()
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    shutdown_calls = []
+
+    with _build_client(manager, request_app_shutdown=lambda: shutdown_calls.append(True)) as client:
+        bootstrap = client.get("/api/storage/location/bootstrap").json()
+        assert bootstrap["selection_required"]
+        assert bootstrap["anchor_root"] == str(source_root)
+        confirm = client.post("/api/storage/location/select", json={
+            "selected_root": str(source_root),
+            "selection_source": "current",
+        })
+        assert confirm.json()["ok"], confirm.json()
+        assert (source_root / "state" / "storage_policy.json").is_file()
+        assert client.get("/api/storage/location/status").json()["ready"]
+
+        selection = {"selected_root": str(target_root), "selection_source": "recommended"}
+        assert client.post("/api/storage/location/preflight", json=selection).json()["permission_ok"]
+        assert client.post("/api/storage/location/select", json=selection).json()["result"] == "restart_required"
+        response = client.post("/api/storage/location/restart", json=selection)
+        assert response.json()["result"] == "restart_initiated", response.json()
+        assert client.get("/api/storage/location/status").json()["blocking_reason"] == "migration_pending"
+
+    assert shutdown_calls == [True]
+    assert (source_root / "state" / "storage_migration.json").is_file()
+    result = launcher._resolve_storage_layout_for_launch()
+    assert result["migration_result"]["completed"] is True, result
+    assert result["layout"]["selected_root"] == str(target_root)
+    assert (target_root / "config" / marker.name).read_text(encoding="utf-8") == "{}"
+
+    with _build_client(launcher.get_config_manager("N.E.K.O", migrate=False)) as client:
+        bootstrap = client.get("/api/storage/location/bootstrap").json()
+        assert bootstrap["anchor_root"] == str(source_root)
+        assert bootstrap["selection_required"] is False
+    if isolated:
+        assert not (system_anchor / "state").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("use_runtime_lock", [False, True], ids=["ordinary", "runtime-lock-only"])
+def test_migration_keeps_policy_and_instance_anchors_distinct(
+    tmp_path, monkeypatch, storage_launch_environment, use_runtime_lock,
+):
+    from launcher_core import runtime as launcher
+
+    tmp_path = tmp_path.resolve()
+    standard_parent = tmp_path / "standard"
+    source_root = standard_parent / "N.E.K.O"
+    state_anchor = tmp_path / "other-anchor"
+    target_root = tmp_path / "target" / "N.E.K.O"
+    policy_path = source_root / "state" / "storage_policy.json"
+    cloudsave_root = state_anchor / "cloudsave"
+    cloudsave_manifest = cloudsave_root / "manifest.json"
+    marker = source_root / "config" / "characters.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("{}", encoding="utf-8")
+    atomic_write_json(policy_path, {
+        "anchor_root": str(state_anchor),
+        "selected_root": str(source_root),
+        "first_run_completed": True,
+    })
+    atomic_write_json(cloudsave_manifest, {"test_instance": "original"})
+
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard_parent)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard_parent])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    if use_runtime_lock:
+        monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(tmp_path / "runtime-lock"))
+
+    first_layout = launcher._resolve_storage_layout_for_launch()["layout"]
+    assert first_layout["anchor_root"] == str(state_anchor)
+    assert first_layout["policy_anchor_root"] == str(source_root)
+    assert first_layout["cloudsave_root"] == str(cloudsave_root)
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    with _build_client(manager, request_app_shutdown=lambda: None) as client:
+        reserved = client.post("/api/storage/location/preflight", json={
+            "selected_root": str(policy_path.parent / "reserved"),
+            "selection_source": "recommended",
+        })
+        assert reserved.json()["error_code"] == "selected_root_inside_state"
+        assert client.post("/api/storage/location/select", json={
+            "selected_root": str(source_root),
+            "selection_source": "current",
+        }).json()["ok"]
+        selection = {"selected_root": str(target_root), "selection_source": "recommended"}
+        assert client.post("/api/storage/location/select", json=selection).json()["result"] == "restart_required"
+        assert client.post("/api/storage/location/restart", json=selection).json()["result"] == "restart_initiated"
+
+    assert (state_anchor / "state" / "storage_migration.json").is_file()
+    assert (state_anchor / "state" / "root_state.json").is_file()
+    result = launcher._resolve_storage_layout_for_launch()
+    assert result["migration_result"]["attempted"] is True, result
+    assert result["migration_result"]["completed"] is True, result
+    assert result["layout"]["selected_root"] == str(target_root)
+    assert result["layout"]["anchor_root"] == str(state_anchor)
+    assert result["layout"]["policy_anchor_root"] == str(source_root)
+    assert result["layout"]["cloudsave_root"] == str(cloudsave_root)
+    assert (target_root / "config" / marker.name).read_text(encoding="utf-8") == "{}"
+    assert json.loads(policy_path.read_text(encoding="utf-8"))["anchor_root"] == str(state_anchor)
+    assert json.loads(policy_path.read_text(encoding="utf-8"))["selected_root"] == str(target_root)
+    assert not (state_anchor / "state" / "storage_policy.json").exists()
+    assert not (source_root / "state" / "storage_migration.json").exists()
+
+    restarted = launcher._resolve_storage_layout_for_launch()
+    assert restarted["migration_result"]["attempted"] is False
+    assert restarted["layout"]["selected_root"] == str(target_root)
+    assert restarted["layout"]["policy_anchor_root"] == str(source_root)
+    reloaded_manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    assert reloaded_manager.cloudsave_manifest_path == cloudsave_manifest
+    assert json.loads(reloaded_manager.cloudsave_manifest_path.read_text(encoding="utf-8")) == {
+        "test_instance": "original",
+    }
+    assert not (source_root / "cloudsave").exists()
+    assert not (target_root / "cloudsave").exists()
+    with _build_client(reloaded_manager) as client:
+        bootstrap = client.get("/api/storage/location/bootstrap").json()
+        assert bootstrap["anchor_root"] == str(state_anchor)
+        assert bootstrap["cloudsave_root"] == str(cloudsave_root)
+        assert bootstrap["selection_required"] is False
+        assert client.get("/api/storage/location/status").json()["ready"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("error_code", ["migration_source_missing", "migration_publish_conflict"])
+@pytest.mark.parametrize("shutdown_failed", [False, True])
+@pytest.mark.parametrize("isolated", [False, True])
+def test_accept_paused_migration_keeps_target_and_transaction(
+    tmp_path, monkeypatch, storage_launch_environment, error_code, shutdown_failed, isolated,
+):
+    from launcher_core import runtime as launcher
+
+    tmp_path = tmp_path.resolve()
+    standard = tmp_path / "standard"
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    launcher._resolve_storage_layout_for_launch()
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    source = tmp_path / "source" / "N.E.K.O"
+    if error_code == "migration_publish_conflict":
+        source.mkdir(parents=True)
+    target = tmp_path / "target" / "N.E.K.O"
+    target.mkdir(parents=True)
+    checkpoint = create_pending_storage_migration(
+        manager,
+        source_root=source,
+        target_root=target,
+        selection_source="custom",
+    )
+    checkpoint.update(
+        status="rollback_required", error_code=error_code, backup_root=str(source),
+        retained_source_root=str(source), retained_source_mode="manual_retention",
+    )
+    save_storage_migration(manager, checkpoint)
+    original_state = {
+        **manager.load_root_state(), "last_migration_backup": str(source), "legacy_cleanup_pending": True,
+    }
+    manager.save_root_state(original_state)
+    transaction = target / ".smtx" / checkpoint["txid"][:12]
+    files = {
+        target / "config" / "characters.json": "published",
+        transaction / "stage" / "config" / "characters.json": "staged",
+        transaction / "backup" / "config" / "characters.json": "backup",
+    }
+    for path, contents in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents, encoding="utf-8")
+    previous_policy = load_storage_policy(manager)
+    shutdown_requests = []
+
+    def request_shutdown():
+        shutdown_requests.append(True)
+        if shutdown_failed:
+            raise RuntimeError("shutdown unavailable")
+
+    client = _build_client(manager, request_app_shutdown=request_shutdown)
+    bootstrap = client.get("/api/storage/location/bootstrap").json()
+    assert bootstrap["migration_pending"] is True
+    assert bootstrap["migration"]["can_accept_target"] is True
+
+    endpoint = "/api/storage/location/migration/accept-target"
+    headers = {"X-Neko-Storage-Action": "accept-target"}
+    assert client.post(endpoint, json={"txid": checkpoint["txid"], "confirmed": True}).status_code == 403
+    unconfirmed = client.post(endpoint, headers=headers, json={"txid": checkpoint["txid"]})
+    assert unconfirmed.status_code == 403
+    stale = client.post(endpoint, headers=headers, json={"txid": "0" * 32, "confirmed": True})
+    assert stale.status_code == 409
+    assert load_storage_policy(manager) == previous_policy
+    assert load_storage_migration(manager) == checkpoint
+
+    response = client.post(
+        endpoint,
+        headers=headers,
+        json={"txid": checkpoint["txid"], "confirmed": True},
+    )
+
+    assert shutdown_requests == [True]
+    if shutdown_failed:
+        assert response.status_code == 500
+        assert response.json()["error_code"] == "restart_schedule_failed"
+        assert load_storage_policy(manager) == previous_policy
+        assert load_storage_migration(manager) == checkpoint
+        assert manager.load_root_state() == original_state
+    else:
+        assert response.status_code == 200, response.json()
+        assert response.json()["result"] == "restart_initiated"
+        assert response.json()["retained_transaction_root"] == str(transaction)
+        assert load_storage_policy(manager)["selected_root"] == str(target.resolve())
+        completed = load_storage_migration(manager)
+        assert completed["status"] == "completed"
+        assert completed["copied_entries"] == {}
+        assert completed["backup_root"] == completed["retained_source_root"] == completed["retained_source_mode"] == ""
+        state = manager.load_root_state()
+        assert state["mode"] == ROOT_MODE_MAINTENANCE_READONLY
+        assert state["last_migration_backup"] == ""
+        assert state["legacy_cleanup_pending"] is False
+        assert client.get("/api/storage/location/bootstrap").json()["migration_pending"] is False
+        if isolated:
+            monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(tmp_path / "runtime"))
+            monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(source))
+            monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", bootstrap["anchor_root"])
+        restarted = launcher._resolve_storage_layout_for_launch()
+        assert restarted["layout"]["selected_root"] == str(target)
+        assert restarted["layout"]["anchor_root"] == bootstrap["anchor_root"]
+        if isolated:
+            assert os.environ["NEKO_RUNTIME_STATE_DIR"] == str(tmp_path / "runtime")
+        assert Path(launcher.get_config_manager("N.E.K.O", migrate=False).app_docs_dir) == target
+        client = _build_client(launcher.get_config_manager("N.E.K.O", migrate=False))
+        status = client.get("/api/storage/location/status").json()
+        assert status["ready"] is True
+        assert status["storage"]["legacy_cleanup_pending"] is False
+        notice = status["completion_notice"]
+        assert notice["accepted_existing_target"] is True
+        assert "暂存和备份" in notice["message"]
+        assert "清理" not in notice["message"]
+        assert notice["retained_root"] == str(transaction)
+        assert notice["retained_root_exists"] is True
+        assert notice["cleanup_available"] is False
+        cleanup = client.post("/api/storage/location/retained-source/cleanup", json={"retained_root": str(transaction)})
+        assert cleanup.status_code == 404
+        assert cleanup.json()["error_code"] == "retained_source_not_found"
+        assert client.get("/api/storage/location/status").json()["completion_notice"] == notice
+        if isolated:
+            # An old accepted checkpoint cannot take over a different explicit
+            # selection, nor resurrect its target after a later policy change.
+            other = tmp_path / "other" / "N.E.K.O"
+            other.mkdir(parents=True)
+            monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(other))
+            assert launcher._resolve_storage_layout_for_launch()["layout"]["selected_root"] == str(other)
+            save_storage_policy(manager, selected_root=other, selection_source="custom",
+                                anchor_root=Path(bootstrap["anchor_root"]))
+            monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(source))
+            assert launcher._resolve_storage_layout_for_launch()["layout"]["selected_root"] == str(source)
+    for path, contents in files.items():
+        assert path.read_text(encoding="utf-8") == contents
+    assert bootstrap["migration"]["transaction_root"] == str(transaction)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("interrupted_after", ["decision", "policy", "completion"])
+def test_accepted_target_resumes_missing_source_recovery(tmp_path, interrupted_after):
+    manager = _make_real_config_manager(tmp_path)
+    source = tmp_path.resolve() / "offline" / "N.E.K.O"
+    target = tmp_path.resolve() / "chosen" / "N.E.K.O"
+    target.mkdir(parents=True)
+    save_storage_policy(manager, selected_root=source, selection_source="custom")
+    manager = _make_real_config_manager(tmp_path)
+    state = manager.load_root_state()
+    assert state["mode"] == "deferred_init"
+    manager.save_root_state({**state, "last_migration_backup": str(source), "legacy_cleanup_pending": True})
+    checkpoint = create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source="custom", backup_root=source,
+    )
+    checkpoint.update(status="rollback_required", error_code="migration_source_missing", accepted_existing_target=True)
+    if interrupted_after != "decision":
+        save_storage_policy(manager, selected_root=target, selection_source="recovered")
+    if interrupted_after == "completion":
+        # Older builds completed the checkpoint before updating the root mode.
+        checkpoint.update(status="completed", error_code="")
+    save_storage_migration(manager, checkpoint)
+
+    run_pending_storage_migration(_make_real_config_manager(tmp_path))
+    restarted = _make_real_config_manager(tmp_path)
+    assert restarted.app_docs_dir == target
+    assert load_storage_migration(restarted)["status"] == "completed"
+    with _build_client(restarted) as client:
+        status = client.get("/api/storage/location/status").json()
+        selection = client.post("/api/storage/location/select", json={
+            "selected_root": str(target), "selection_source": "current",
+        })
+        assert selection.status_code == 200, selection.json()
+        assert status["ready"] is True, status["blocking_reason"]
+        assert status["storage"]["legacy_cleanup_pending"] is False
+    recovered = restarted.load_root_state()
+    assert recovered["mode"] == "normal"
+    assert recovered["current_root"] == recovered["last_known_good_root"] == str(target)
+    assert recovered["last_migration_backup"] == ""
+    assert recovered["legacy_cleanup_pending"] is False
+    assert run_pending_storage_migration(restarted)["attempted"] is False
+    assert restarted.load_root_state() == recovered
+    assert not source.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stored_flag", [True, False])
+def test_accepted_target_never_offers_legacy_cleanup_from_stale_metadata(tmp_path, stored_flag):
+    manager = _make_real_config_manager(tmp_path)
+    source = tmp_path / "old"
+    source.mkdir()
+    checkpoint = create_pending_storage_migration(
+        manager, source_root=source, target_root=manager.app_docs_dir, selection_source="custom", backup_root=source,
+    )
+    save_storage_migration(manager, {**checkpoint, "status": "completed", "accepted_existing_target": True})
+    if stored_flag:
+        manager.save_root_state({
+            **manager.load_root_state(), "last_migration_backup": str(source), "legacy_cleanup_pending": True,
+        })
+    with _build_client(manager) as client:
+        status = client.get("/api/storage/location/status").json()
+        assert status["storage"]["legacy_cleanup_pending"] is False
+        assert status["completion_notice"]["cleanup_available"] is False
+        assert client.get("/api/storage/location/diagnostics").json()["layout"]["retained_source_root"] == ""
+    assert manager.load_root_state()["legacy_cleanup_pending"] is stored_flag
+    storage_location_bootstrap_module.build_storage_location_bootstrap_payload(manager, persist_reconcile=True)
+    assert manager.load_root_state()["legacy_cleanup_pending"] is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("reason", ["new-policy", "missing-target", "another-fence", "other-instance"])
+def test_old_accepted_target_cannot_clear_unrelated_recovery(tmp_path, reason):
+    manager = _make_real_config_manager(tmp_path)
+    target = tmp_path / "chosen"
+    if reason != "missing-target":
+        target.mkdir()
+    checkpoint = create_pending_storage_migration(
+        manager, source_root=manager.app_docs_dir, target_root=target, selection_source="custom",
+    )
+    save_storage_migration(manager, {**checkpoint, "status": "completed", "accepted_existing_target": True})
+    selected = manager.app_docs_dir if reason == "new-policy" else target
+    policy = save_storage_policy(manager, selected_root=selected, selection_source="recovered")
+    if reason == "other-instance":
+        manager.app_docs_dir = tmp_path / "isolated"
+    mode = ROOT_MODE_MAINTENANCE_READONLY if reason == "another-fence" else "deferred_init"
+    before = {**manager.load_root_state(), "mode": mode}
+    manager.save_root_state(before)
+
+    run_pending_storage_migration(manager)
+    assert manager.load_root_state() == before
+    assert load_storage_policy(manager) == policy
+    assert target.exists() is (reason != "missing-target")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("inherited", ["source", "target"])
+def test_accepted_target_lost_before_isolated_restart_recovers_at_anchor(
+    tmp_path, monkeypatch, storage_launch_environment, inherited,
+):
+    from launcher_core import runtime as launcher
+
+    standard = tmp_path.resolve() / "standard"
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    launcher._resolve_storage_layout_for_launch()
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    anchor = Path(manager.anchor_root)
+    source = standard.parent / "source" / "N.E.K.O"
+    target = standard.parent / "target" / "N.E.K.O"
+    target.mkdir(parents=True)
+    checkpoint = create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source="custom",
+    )
+    checkpoint.update(status="rollback_required", error_code="migration_source_missing")
+    save_storage_migration(manager, checkpoint)
+    with _build_client(manager, request_app_shutdown=lambda: None) as client:
+        result = client.post(
+            "/api/storage/location/migration/accept-target",
+            headers={"X-Neko-Storage-Action": "accept-target"},
+            json={"txid": checkpoint["txid"], "confirmed": True},
+        )
+        assert result.json()["result"] == "restart_initiated"
+    target.rename(target.with_name("removed"))
+    monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(source if inherited == "source" else target))
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(anchor))
+    restarted = launcher._resolve_storage_layout_for_launch()
+    assert restarted["layout"]["selected_root"] == str(anchor)
+    recovered = launcher.get_config_manager("N.E.K.O", migrate=False)
+    assert recovered.recovery_committed_root_unavailable
+    assert recovered.committed_selected_root == target
+    assert not target.exists()
+
+
 @pytest.mark.unit
 def test_storage_location_target_content_probe_uses_public_runtime_helper(tmp_path):
     config_manager = _DummyConfigManager(tmp_path)
@@ -1142,6 +2051,37 @@ def test_storage_location_select_custom_parent_targets_app_subdirectory(tmp_path
     assert payload["target_root"] == str(expected_root.resolve())
     assert payload["blocking_error_code"] == ""
     assert payload["target_has_existing_content"] is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", ["preflight", "select", "restart"])
+def test_runtime_size_scan_is_off_the_request_loop(tmp_path, monkeypatch, route):
+    manager = _DummyConfigManager(tmp_path)
+    save_storage_policy(
+        manager, selected_root=manager.app_docs_dir,
+        selection_source="current", anchor_root=manager.anchor_root,
+    )
+    target_root = tmp_path / "different" / "N.E.K.O"
+    scans = []
+    estimate = storage_location_router_module._estimate_runtime_payload_bytes
+
+    def observe(root):
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        scans.append(loop)
+        return estimate(root)
+
+    monkeypatch.setattr(storage_location_router_module, "_estimate_runtime_payload_bytes", observe)
+    with _build_client(manager, request_app_shutdown=lambda: None) as client:
+        response = client.post(
+            f"/api/storage/location/{route}",
+            json={"selected_root": str(target_root), "selection_source": "recommended"},
+        )
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert scans == [None]
 
 
 @pytest.mark.unit
@@ -2285,7 +3225,7 @@ def test_storage_location_select_current_root_rolls_back_when_persist_write_fail
 def _route_anchor_root(config_manager):
     """Compute anchor_root the way the route does, so assertions target the path the endpoint really uses."""
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    return compute_anchor_root(config_manager, current_root=current_root)
+    return resolve_anchor_root(config_manager, current_root=current_root)
 
 
 @pytest.mark.unit
@@ -2848,7 +3788,49 @@ def test_storage_location_select_rolls_back_when_cancelled_after_writes_landed(t
 
 
 @pytest.mark.unit
-def test_storage_location_restart_rebinds_original_root_without_creating_migration_checkpoint(tmp_path, monkeypatch):
+def test_hobby_handoff_unreadable_checkpoint_is_not_discarded(tmp_path, monkeypatch):
+    from utils import storage_migration as migration
+
+    manager = _make_real_config_manager(tmp_path)
+    target = tmp_path / "other" / "N.E.K.O"
+    kept = target / "companion" / "hobbies.neko-kept-123456789abc"
+    save_storage_migration(manager, {
+        "status": "failed", "source_root": str(manager.app_docs_dir),
+        "target_root": str(target), "retained_hobby_paths": [str(kept)],
+    })
+    path = get_storage_migration_path(manager)
+    before = path.read_bytes()
+    read = migration.read_json
+
+    def busy(checkpoint, *args, **kwargs):
+        if checkpoint == path:
+            raise OSError("temporarily unavailable")
+        return read(checkpoint, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(migration, "read_json", busy)
+        with pytest.raises(OSError):
+            migration.delete_storage_migration(manager)
+    assert path.read_bytes() == before
+
+    def fail_sync(parent):
+        assert parent == Path(manager.root_state_path).parent
+        raise OSError("failed location sync")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(migration, "_fsync_directory", fail_sync)
+        with pytest.raises(OSError, match="location sync"):
+            migration.delete_storage_migration(manager)
+    assert path.read_bytes() == before
+    migration.delete_storage_migration(manager)
+    assert manager.load_raw_root_state()["last_hobby_handoff"]["retained_hobby_paths"] == [str(kept)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("checkpoint", ["absent", "with_copy", "sync_error", "broken", "non_object", "too_deep"])
+def test_storage_location_restart_rebinds_original_root_without_creating_migration_checkpoint(
+    tmp_path, monkeypatch, checkpoint,
+):
     config_manager = _make_real_config_manager(tmp_path)
     unavailable_selected_root = tmp_path / "offline-selected" / "N.E.K.O"
     from utils.storage_policy import save_storage_policy
@@ -2860,6 +3842,25 @@ def test_storage_location_restart_rebinds_original_root_without_creating_migrati
     )
     reloaded_manager = _make_real_config_manager(tmp_path)
     unavailable_selected_root.mkdir(parents=True, exist_ok=True)
+    migration_path = get_storage_migration_path(reloaded_manager)
+    if checkpoint in {"broken", "non_object", "too_deep"}:
+        original = {
+            "broken": b'{"broken"', "non_object": b'["old"]', "too_deep": b"[" * 12000 + b"]" * 12000,
+        }[checkpoint]
+        migration_path.parent.mkdir(parents=True, exist_ok=True)
+        migration_path.write_bytes(original)
+    if checkpoint in {"with_copy", "sync_error"}:
+        target = tmp_path / "other" / "N.E.K.O"
+        kept = target / "companion" / "hobbies.neko-kept-123456789abc"
+        kept.mkdir(parents=True)
+        save_storage_migration(reloaded_manager, {
+            "status": "failed", "source_root": str(unavailable_selected_root),
+            "target_root": str(target), "retained_hobby_paths": [str(kept)],
+        })
+        if checkpoint == "sync_error":
+            from utils import storage_migration as migration
+            original = migration_path.read_bytes()
+            monkeypatch.setattr(migration, "_fsync_directory", Mock(side_effect=OSError("sync failed")))
     shutdown_calls = {"count": 0}
     monkeypatch.setattr(
         storage_location_bootstrap_module,
@@ -2897,8 +3898,20 @@ def test_storage_location_restart_rebinds_original_root_without_creating_migrati
     assert restart_payload["result"] == "restart_initiated"
     assert restart_payload["restart_mode"] == "rebind_only"
     assert shutdown_calls["count"] == 1
-    assert not get_storage_migration_path(reloaded_manager).exists()
+    if checkpoint == "sync_error":
+        assert migration_path.read_bytes() == original
+    elif checkpoint in {"broken", "non_object", "too_deep"}:
+        assert migration_path.read_bytes() == original
+        assert not reloaded_manager.load_raw_root_state().get("last_hobby_handoff")
+    else:
+        assert not migration_path.exists()
     assert reloaded_manager.load_root_state()["last_migration_result"].startswith("restart_rebind:")
+    if checkpoint == "with_copy":
+        assert reloaded_manager.load_raw_root_state()["last_hobby_handoff"]["retained_hobby_paths"] == [str(kept)]
+        with _build_client(reloaded_manager) as api:
+            detail = api.get("/api/storage/location/status").json()["migration"]
+            assert detail["unverified_hobby_paths"] == [str(kept)]
+            assert not detail["retained_hobby_paths"]
 
 
 @pytest.mark.unit
@@ -3352,6 +4365,12 @@ def test_storage_location_cleanup_reports_when_other_files_keep_the_retained_roo
     target_root = tmp_path / "target-selected" / "N.E.K.O"
     (source_root / "config").mkdir(parents=True)
     (source_root / "config" / "characters.json").write_text("original", encoding="utf-8")
+    clips = source_root / "ambient_voice_cache"
+    clips.mkdir()
+    (clips / "sample.clip").write_bytes(b"audio")
+    other = source_root / "cache" / "other.bin"
+    other.parent.mkdir()
+    other.write_bytes(b"unrelated")
     create_pending_storage_migration(
         config_manager,
         source_root=source_root,
@@ -3359,6 +4378,7 @@ def test_storage_location_cleanup_reports_when_other_files_keep_the_retained_roo
         selection_source="recommended",
     )
     assert run_pending_storage_migration(config_manager)["completed"] is True
+    assert not (target_root / clips.name).exists()
     (source_root / "my-notes.txt").write_text("not runtime data", encoding="utf-8")
 
     reloaded_manager = _make_real_config_manager(tmp_path)
@@ -3372,6 +4392,8 @@ def test_storage_location_cleanup_reports_when_other_files_keep_the_retained_roo
     assert cleanup_response.json()["retained_root_kept"] is True
     assert not (source_root / "config").exists()
     assert (source_root / "my-notes.txt").read_text(encoding="utf-8") == "not runtime data"
+    assert not clips.exists()
+    assert other.read_bytes() == b"unrelated"
 
 
 @pytest.mark.unit
@@ -4149,7 +5171,10 @@ def test_storage_location_cleanup_records_its_result_when_the_request_is_cancell
     source_root, _target_root = _migrate_config_and_memory(tmp_path)
 
     async def _worker_finishes_then_request_is_cancelled(job):
-        await asyncio.to_thread(job)
+        result = await asyncio.to_thread(job)
+        # Cancel after the destructive job, not the preliminary state read.
+        if getattr(job, "func", None) is storage_location_router_module._build_completed_migration_notice:
+            return result
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(
@@ -4759,6 +5784,43 @@ def test_v1_catch_up_keeps_arrived_data_beside_a_retaken_name(tmp_path, monkeypa
 
 
 @pytest.mark.unit
+def test_v1_leftover_rescues_hobbies_without_enabling_catch_up(tmp_path, monkeypatch):
+    """An interrupted newer catch-up left the new root's own file in the trash."""
+    from utils import storage_migration as migration
+
+    source, target = _v1_migration_that_left_pngtuber_behind(tmp_path)
+    entry = "companion/hobbies"
+    (source / entry).mkdir(parents=True)
+    (source / entry / "old.sqlite3").write_bytes(b"retained")
+    (target / entry).mkdir(parents=True)
+    copy = migration._copy_and_verify_entry
+
+    def fill_scaffold(source_path, staged_path, **kwargs):
+        result = copy(source_path, staged_path, **kwargs)
+        if source_path == source / entry:
+            (target / entry / "new.sqlite3").write_bytes(b"arrived")
+        return result
+
+    # Simulate a writing release followed by the recovery-only release.
+    for name in ("MIGRATED_RUNTIME_ENTRY_NAMES", "_V1_CATCH_UP_ENTRIES"):
+        monkeypatch.setattr(migration, name, tuple(item for item in getattr(migration, name) if item != entry))
+    with monkeypatch.context() as writer:
+        for name in ("MIGRATED_RUNTIME_ENTRY_NAMES", "_V1_CATCH_UP_ENTRIES"):
+            writer.setattr(migration, name, (*getattr(migration, name), entry))
+        writer.setattr(migration, "_copy_and_verify_entry", fill_scaffold)
+        writer.setattr(migration, "_rescue_from_trash", lambda trashed, destination: False)
+        run_pending_storage_migration(_make_real_config_manager(tmp_path))
+
+    kept, = target.glob(".smtx/*/trash/companion/hobbies/new.sqlite3")
+    assert kept.read_bytes() == b"arrived"
+    run_pending_storage_migration(_make_real_config_manager(tmp_path))
+    assert (target / entry / "new.sqlite3").read_bytes() == b"arrived"
+    assert (source / entry / "old.sqlite3").read_bytes() == b"retained"
+    assert not (target / entry / "old.sqlite3").exists()
+    assert not kept.exists()
+
+
+@pytest.mark.unit
 def test_v1_catch_up_keeps_its_transaction_when_arrived_data_has_nowhere_else_to_go(tmp_path, monkeypatch):
     reloaded_manager, target_root = _scaffold_filled_during_copy_then_name_retaken(
         tmp_path, monkeypatch, fail_beside_too=True
@@ -5280,3 +6342,255 @@ def test_retained_cleanup_keeps_ledger_when_nonempty_wal_remains_or_appears(
         response.json()["remaining_entries"]
     )
     assert not list(source_root.glob(".neko-cleanup-*"))
+
+
+@pytest.mark.unit
+def test_storage_status_retries_busy_root_read_in_worker(tmp_path, monkeypatch):
+    manager = _make_real_config_manager(tmp_path)
+    manager.save_root_state({**manager.load_root_state(), "mode": "deferred_init"})
+    original_open = builtins.open
+    reads = []
+
+    def busy_once(path, *args, **kwargs):
+        if path in (manager.root_state_path, str(manager.root_state_path)):
+            reads.append(file_utils_module.running_on_event_loop())
+            if len(reads) == 1:
+                error = PermissionError("sharing violation")
+                error.winerror = 32
+                raise error
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", busy_once)
+    with _build_client(manager) as client:
+        result = client.get("/api/storage/location/status")
+    assert reads == [False, False]
+    assert result.json()["blocking_reason"] == "recovery_required"
+    assert result.json()["last_error_summary"] == ""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad_state", [b"null", b"{truncated", None], ids=["non-object", "corrupt", "denied"])
+def test_storage_bootstrap_blocks_unavailable_root_state_without_actions(tmp_path, monkeypatch, bad_state):
+    source_root, _ = _migrate_config_and_memory(tmp_path)
+    manager = _make_real_config_manager(tmp_path)
+    before = manager.root_state_path.read_bytes()
+    expected = "storage_state_invalid" if bad_state else "storage_state_unreadable"
+    original_open = builtins.open
+
+    def deny_state(path, *args, **kwargs):
+        if path in (manager.root_state_path, str(manager.root_state_path)):
+            raise PermissionError("private-state-path")
+        return original_open(path, *args, **kwargs)
+
+    if bad_state:
+        manager.root_state_path.write_bytes(bad_state)
+    else:
+        monkeypatch.setattr(builtins, "open", deny_state)
+    actions = []
+    base = "/api/storage/location"
+    with _build_client(
+        manager, request_app_shutdown=lambda: actions.append("shutdown"),
+        release_storage_startup_barrier=lambda **kwargs: actions.append("release"),
+    ) as client:
+        bootstrap = client.get(base + "/bootstrap")
+        assert bootstrap.status_code == 200
+        assert "private-state-path" not in bootstrap.text
+        payload = bootstrap.json()
+        assert payload["blocking_reason"] == "recovery_required"
+        assert payload["error_code"] == expected
+        assert payload["selection_required"] is False
+        assert payload["legacy_cleanup_pending"] is False
+        assert payload["last_known_good_root"] == ""
+        assert storage_location_bootstrap_module.is_storage_startup_blocked(manager)
+
+        status = client.get(base + "/status").json()
+        assert status["ready"] is False
+        assert status["error_code"] == expected
+        assert status["completion_notice"]["completed"] is False
+        assert client.get(base + "/diagnostics").json()["storage"]["last_error_summary"] == expected
+        assert client.get(base + "/retained-source").json()["completed"] is False
+
+        target = {"selected_root": str(tmp_path / "another" / "N.E.K.O"), "selection_source": "custom"}
+        current = {"selected_root": str(manager.app_docs_dir), "selection_source": "current"}
+        for endpoint, kwargs in (
+            ("/exit", {"headers": {"X-Neko-Storage-Action": "exit"}}),
+            ("/preflight", {"json": target}),
+            ("/select", {"json": current}),
+            ("/restart", {"json": target}),
+            ("/retained-source/cleanup", {"json": {"retained_root": str(source_root)}}),
+        ):
+            result = client.post(base + endpoint, **kwargs)
+            assert result.status_code == 409, (endpoint, result.text)
+            assert result.json()["error_code"] == expected
+        assert actions == []
+        assert (source_root / "config" / "characters.json").read_text() == "original"
+        assert manager.root_state_path.read_bytes() == (bad_state or before)
+
+        monkeypatch.setattr(builtins, "open", original_open)
+        manager.root_state_path.write_bytes(before)
+        recovered = client.get(base + "/status").json()
+        assert recovered["ready"] is True
+        assert recovered["completion_notice"]["completed"] is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("reason", ["selection_required", "migration_pending", "runtime_initializing"])
+@pytest.mark.parametrize("unreadable", [False, True], ids=["corrupt", "denied"])
+def test_limited_storage_exit_when_root_state_becomes_unavailable(tmp_path, monkeypatch, reason, unreadable):
+    from app import main_server
+
+    manager = _make_real_config_manager(tmp_path)
+    manager.save_root_state(manager.load_root_state())
+    if reason == "migration_pending":
+        create_pending_storage_migration(
+            manager, source_root=manager.app_docs_dir, target_root=tmp_path / "chosen", selection_source="custom",
+        )
+    elif reason == "runtime_initializing":
+        save_storage_policy(manager, selected_root=manager.app_docs_dir, selection_source="current")
+    barrier = storage_location_bootstrap_module.get_storage_startup_blocking_reason(manager)
+    assert (barrier or "runtime_initializing") == reason
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_enabled", True)
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_reason", reason)
+    monkeypatch.setattr(main_server, "_runtime_startup_init_completed", False)
+
+    shutdown = []
+    client = _build_client(manager, request_app_shutdown=lambda: shutdown.append(True))
+    client.app.middleware("http")(main_server.main_storage_limited_mode_guard)
+    with client:
+        if unreadable:
+            def deny_read():
+                raise PermissionError("root state unavailable")
+            monkeypatch.setattr(manager, "load_root_state_with_raw", deny_read)
+        else:
+            manager.root_state_path.write_bytes(b"{")
+        base = "/api/storage/location"
+        assert client.post(base + "/exit").status_code == 403
+        selection = client.post(base + "/select", json={
+            "selected_root": str(manager.app_docs_dir), "selection_source": "current",
+        })
+        assert selection.status_code == 409
+        assert not shutdown
+        result = client.post(base + "/exit", headers={"X-Neko-Storage-Action": "exit"})
+        if reason == "runtime_initializing":
+            assert result.status_code == 409
+            assert result.json()["error_code"] == selection.json()["error_code"]
+            assert not shutdown
+        else:
+            assert result.status_code == 200, result.json()
+            assert result.json()["result"] == "shutdown_initiated"
+            assert shutdown == [True]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("marker", ["storage_startup_blocked", "storage_recovery_pending"])
+def test_exit_with_live_storage_barrier_needs_no_disk_blocking_reason(tmp_path, monkeypatch, marker):
+    manager = _make_real_config_manager(tmp_path)
+    shutdown = []
+    client = _build_client(manager, request_app_shutdown=lambda: shutdown.append(True))
+
+    @client.app.middleware("http")
+    async def storage_barrier(request, call_next):
+        setattr(request.state, marker, True)
+        return await call_next(request)
+
+    monkeypatch.setattr(
+        storage_location_router_module, "build_storage_location_bootstrap_payload",
+        lambda *args, **kwargs: {"error_code": "storage_state_unreadable"},
+    )
+    with client:
+        result = client.post("/api/storage/location/exit", headers={"X-Neko-Storage-Action": "exit"})
+        assert result.status_code == 200, result.json()
+        assert shutdown == [True]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("unreadable", [False, True], ids=["repaired", "denied"])
+def test_failed_storage_release_stays_blocked_but_allows_confirmed_exit(tmp_path, monkeypatch, unreadable):
+    from app import main_server
+    from main_routers.system_router import status as system_status
+
+    # The user has repaired the file, but must still confirm the current root.
+    manager = _DummyConfigManager(tmp_path)
+    save_storage_policy(manager, selected_root=manager.app_docs_dir, selection_source="current")
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_enabled", True)
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_reason", "recovery_required")
+    monkeypatch.setattr(main_server, "_runtime_startup_init_completed", False)
+    monkeypatch.setattr(main_server, "_request_memory_server_continue_startup", AsyncMock())
+    monkeypatch.setattr(main_server, "_request_memory_server_block_startup", AsyncMock())
+    monkeypatch.setattr(
+        main_server, "_ensure_main_server_runtime_initialized", AsyncMock(side_effect=RuntimeError("init failed")),
+    )
+
+    shutdown = Mock()
+    client = _build_client(
+        manager, request_app_shutdown=shutdown,
+        release_storage_startup_barrier=main_server.release_storage_startup_barrier,
+    )
+    client.app.middleware("http")(main_server.main_storage_limited_mode_guard)
+    client.app.include_router(system_status.router)
+    with client:
+        base = "/api/storage/location"
+        result = client.post(base + "/select", json={
+            "selected_root": str(manager.app_docs_dir), "selection_source": "current",
+        })
+        assert result.status_code == 503
+        assert result.json()["error_code"] == "startup_release_failed"
+        blocked = client.get("/api/config/page_config")
+        assert blocked.status_code == 409
+        assert blocked.json()["blocking_reason"] == "runtime_initialization_failed"
+        assert not storage_location_bootstrap_module.is_storage_startup_blocked(manager)
+        if unreadable:
+            monkeypatch.setattr(manager, "load_root_state_with_raw", Mock(side_effect=PermissionError))
+
+        assert client.get("/api/system/status").json()["ready"] is False
+        assert client.get(base + "/status").json()["ready"] is False
+        assert client.post(base + "/exit").status_code == 403
+        shutdown.assert_not_called()
+        result = client.post(base + "/exit", headers={"X-Neko-Storage-Action": "exit"})
+        assert result.status_code == 200, result.json()
+        shutdown.assert_called_once_with()
+
+
+@pytest.mark.unit
+def test_readable_state_after_limited_boot_still_needs_runtime_release(tmp_path, monkeypatch):
+    from app import main_server
+    from main_routers.system_router import status as system_status
+
+    manager = _make_real_config_manager(tmp_path)
+    save_storage_policy(manager, selected_root=manager.app_docs_dir, selection_source="current")
+    manager.save_root_state(manager.load_root_state())
+    good_state = manager.root_state_path.read_bytes()
+    manager.root_state_path.write_bytes(b"{")
+    reason = storage_location_bootstrap_module.get_storage_startup_blocking_reason(manager)
+    assert reason == "recovery_required"
+
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_enabled", True)
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_reason", reason)
+    monkeypatch.setattr(main_server, "_runtime_startup_init_completed", False)
+
+    def release(**kwargs):
+        main_server._disable_main_storage_limited_mode()
+
+    shutdown = []
+    client = _build_client(
+        manager, request_app_shutdown=lambda: shutdown.append(True), release_storage_startup_barrier=release,
+    )
+    client.app.middleware("http")(main_server.main_storage_limited_mode_guard)
+    client.app.include_router(system_status.router)
+    with client:
+        assert client.get("/api/system/status").json()["status"] == "migration_required"
+        assert client.post("/api/storage/location/exit").status_code == 403
+        assert not shutdown
+        assert client.post("/api/storage/location/exit", headers={"X-Neko-Storage-Action": "exit"}).is_success
+        assert shutdown == [True]
+        manager.root_state_path.write_bytes(good_state)
+        assert client.get("/api/system/status").json()["ready"] is False
+        assert client.get("/api/storage/location/status").json()["ready"] is False
+        bootstrap = client.get("/api/storage/location/bootstrap").json()
+        assert bootstrap["recovery_required"] is True
+        assert not bootstrap.get("error_code")
+        result = client.post("/api/storage/location/select", json={
+            "selected_root": str(manager.app_docs_dir), "selection_source": "current",
+        })
+        assert result.json()["result"] == "continue_current_session"
+        assert client.get("/api/system/status").json()["ready"] is True

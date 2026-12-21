@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.env_overrides import override_environment
+
 from utils.cloudsave_autocloud import CloudSaveManager, STEAM_AUTO_CLOUD_SYNC_BACKEND
 from utils.cloudsave_runtime import (
     CLOUDSAVE_DISABLED_ENV,
@@ -264,10 +266,8 @@ def test_cloudsave_manager_status_requires_steam_launch_tracking_for_autocloud_r
         bootstrap_local_cloudsave_environment(cm)
 
         manager = CloudSaveManager(cm)
-        with patch("utils.cloudsave_autocloud.is_source_launch", return_value=False), patch.dict(
-            "os.environ",
-            {"SteamAppId": "", "SteamGameId": ""},
-            clear=False,
+        with patch("utils.cloudsave_autocloud.is_source_launch", return_value=False), override_environment(
+            {"SteamAppId": "", "SteamGameId": ""}
         ):
             status = manager.build_status(steamworks=_make_dummy_steamworks())
 
@@ -322,7 +322,7 @@ def test_cloudsave_manager_actions_skip_when_cloudsave_is_disabled():
         cm.root_state_path.mkdir(parents=True, exist_ok=True)
 
         manager = CloudSaveManager(cm)
-        with patch.dict("os.environ", {CLOUDSAVE_DISABLED_ENV: "local_state_unavailable"}, clear=False):
+        with override_environment({CLOUDSAVE_DISABLED_ENV: "local_state_unavailable"}):
             import_result = manager.import_if_needed(reason="startup")
             export_result = manager.export_snapshot(reason="shutdown")
             upload_result = manager.upload_existing_snapshot(reason="shutdown_upload")
@@ -369,7 +369,7 @@ def test_cloudsave_direct_mutations_do_not_touch_state_when_cloudsave_is_disable
                 snapshot[label] = repr(entries).encode("utf-8")
             return snapshot
 
-        with patch.dict("os.environ", {CLOUDSAVE_DISABLED_ENV: "local_state_unavailable"}, clear=False):
+        with override_environment({CLOUDSAVE_DISABLED_ENV: "local_state_unavailable"}):
             for operation_name, operation in (
                 ("export_local_cloudsave_snapshot", lambda: export_local_cloudsave_snapshot(cm)),
                 ("import_local_cloudsave_snapshot", lambda: import_local_cloudsave_snapshot(cm)),

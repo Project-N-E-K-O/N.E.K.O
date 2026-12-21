@@ -141,7 +141,7 @@ async def test_bad_review_quote_never_causes_actor_to_rewrite_legal_prose(tmp_pa
         assert len(generations) == 1, "a malformed audit is not a prose violation"
         return {"performance": role, "suggested_inputs": []}
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_key": "test"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen", "api_key": "test"}
 
     class Client:
         async def __aenter__(self): return self

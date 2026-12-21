@@ -21,10 +21,25 @@ from ._shared import (
     np,
     time,
 )
+from ._transport_contract import resolve_realtime_transport_adapter
 
 
 
 class _AudioMixin:
+    @property
+    def pending_tts_receipt(self) -> tuple[str, object] | None:
+        """Snapshot the notice before writing. A continuous turn can reuse its speech id."""
+        if getattr(self, "_is_openai_live", False) is True and self.ws is not None:
+            updates = self.ws.updates
+            if updates.tts_sid and updates.notice is not None and not updates.notice.done():
+                return updates.tts_sid, updates.notice
+        return None
+
+    def confirm_tts_audio(self, receipt: tuple[str, object]) -> None:
+        """Only the notice that owned this frame can accept its receipt."""
+        if getattr(self, "_is_openai_live", False) is True and self.ws is not None:
+            self.ws.updates.confirm_tts_audio(*receipt)
+
     def note_pcm16_ingress_activity(self, pcm16: bytes) -> bool:
         """Publish loud validated PCM16 activity for proactive arbitration.
 
@@ -254,9 +269,14 @@ class _AudioMixin:
         self._input_route_identity = None
         self._input_route_identity_captured = False
         self._reset_input_route_identity_stream()
-        if self._is_gemini:
-            logger.debug("Gemini mode: no WebSocket input_audio_buffer.clear event")
-            return
+        await resolve_realtime_transport_adapter(self).clear_audio_buffer(self)
+
+    def _clear_audio_buffer_gemini(self) -> None:
+        """No-op clear hook for Gemini Live, which exposes no buffer-clear wire event."""
+        logger.debug("Gemini mode: no WebSocket input_audio_buffer.clear event")
+
+    async def _clear_audio_buffer_websocket(self) -> None:
+        """Clear server-side input audio buffer and uplink resampler state on WebSocket."""
         await self.send_event({"type": "input_audio_buffer.clear"})
         # The server is discarding this buffer; drop the uplink resampler's
         # held tail too so it isn't prepended to the next utterance.

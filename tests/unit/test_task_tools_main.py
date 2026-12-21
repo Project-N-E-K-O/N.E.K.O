@@ -8,13 +8,14 @@ a model call is decided over there.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
 from queue import Queue
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from config import TOOL_SERVER_PORT
@@ -344,6 +345,20 @@ async def test_dispatching_is_one_request_and_returns_the_receipt(agent_process,
     # The log carries names and the outcome, never what was said.
     assert len(logged) == 1 and "kind=accepted" in logged[0] and "name=Lan" in logged[0]
     assert "闹钟" not in logged[0] and "七点" not in logged[0]
+
+
+@pytest.mark.asyncio
+async def test_dispatch_sends_the_users_words_for_pr_permission(agent_process):
+    process = agent_process(lambda request: httpx.Response(200, json={"kind": "accepted", "text": "Accepted."}))
+    manager = _manager(lang="zh")
+    manager._latest_user_utterance = "用 PR 交付 Demo 的登录修复"
+
+    await manager._handle_dispatch_task_call({"task": "修复 Demo 登录", "pr": True})
+
+    [request] = process.requests
+    assert request["body"]["text"] == "修复 Demo 登录"
+    assert request["body"]["user_text"] == "用 PR 交付 Demo 的登录修复"
+    assert "pr_delivery" not in request["body"]
 
 
 @pytest.mark.asyncio
@@ -732,7 +747,7 @@ def test_the_hold_is_read_only_from_what_the_host_itself_notes():
     import inspect
 
     # When she said something: right where a published chunk marks the turn as spoken.
-    send = inspect.getsource(TurnMixin.send_lanlan_response)
+    send = inspect.getsource(TurnMixin.send_character_response)
     assert "self._turn_has_spoken = True\n            self._note_she_said()" in send
     # No provider signal goes into it.
     hold = inspect.getsource(ToolCallingMixin._asked_external_this_input)
@@ -935,8 +950,10 @@ def test_the_turn_end_says_whether_she_acted_through_a_tool():
     acted = manager._queue_turn_end("req-1")
     quiet = manager._queue_turn_end("req-2")
 
-    assert acted == {"type": "system", "data": "turn end", "request_id": "req-1", "acted_through_tools": True}
-    assert quiet == {"type": "system", "data": "turn end", "request_id": "req-2"}
+    assert acted == {
+        "type": "system", "data": "turn end", "request_id": "req-1", "acted_through_tools": True, "user_turn_serial": 0,
+    }
+    assert quiet == {"type": "system", "data": "turn end", "request_id": "req-2", "user_turn_serial": 0}
     assert manager.sync_message_queue.get_nowait() is acted
 
 
@@ -1032,6 +1049,7 @@ def test_a_cooldown_turn_end_says_whether_she_acted_through_a_tool():
         "type": "system",
         "data": "turn end",
         "acted_through_tools": True,
+        "user_turn_serial": 0,
     }
 
 
@@ -1126,6 +1144,80 @@ def test_a_reply_cut_off_before_it_said_anything_leaves_nothing_for_the_next_tur
     assert manager.sync_message_queue.empty()
 
 
+def _turn_end_data(item: ast.AST) -> str | None:
+    # Both the connector-only dictionary and the shared WebSocket frame
+    # carry the connector command in the same "data" field.
+    if isinstance(item, ast.Dict):
+        fields = ((key.value, value) for key, value in zip(item.keys, item.values) if isinstance(key, ast.Constant))
+    elif (
+        isinstance(item, ast.Call)
+        and isinstance(item.func, ast.Attribute)
+        and item.func.attr == "frame"
+        and ast.unparse(item.func) == "WsEventType.SYSTEM.frame"
+    ):
+        fields = ((kw.arg, kw.value) for kw in item.keywords)
+    else:
+        return None
+    for key, value in fields:
+        if key == "data" and isinstance(value, ast.Constant) and isinstance(value.value, str):
+            if value.value.startswith("turn end"):
+                return value.value
+    return None
+
+
+def _queued_turn_end_checks(node: ast.AST) -> tuple[bool, bool] | None:
+    items = list(ast.walk(node))
+    kinds = {data for item in items if (data := _turn_end_data(item))}
+    if not kinds or not any(
+        isinstance(item, ast.Call)
+        and isinstance(item.func, ast.Attribute) and item.func.attr in {"put", "put_nowait"}
+        and isinstance(item.func.value, ast.Attribute) and item.func.value.attr == "sync_message_queue"
+        for item in items
+    ):
+        # A copy for the websocket alone ends no turn for the connector.
+        return None
+
+    def closes_tool_state(item: ast.AST) -> bool:
+        return (
+            isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute)
+            and item.func.attr == "_close_turn_tool_state"
+        )
+
+    # Plain turn ends may be checked by cross_server. Closing is not enough:
+    # the branch on its result must also carry the acted-through-tools mark.
+    carries = any(
+        isinstance(item, ast.If) and closes_tool_state(item.test)
+        and any(
+            isinstance(stmt.value, ast.Constant) and stmt.value.value is True
+            and isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
+            and target.slice.value == "acted_through_tools"
+            for stmt in item.body if isinstance(stmt, ast.Assign)
+            for target in stmt.targets
+        )
+        for item in items
+    )
+    return any(map(closes_tool_state, items)), "turn end" not in kinds or carries
+
+
+@pytest.mark.parametrize(("frame", "close", "expected"), [
+    ("{'type': 'system', 'data': 'turn end'}", "pass", (False, False)),
+    ("WsEventType.SYSTEM.frame(data='turn end')", "pass", (False, False)),
+    (
+        "WsEventType.SYSTEM.frame(data='turn end')",
+        "if self._close_turn_tool_state(): msg['acted_through_tools'] = True",
+        (True, True),
+    ),
+    ("WsEventType.SYSTEM.frame(data='turn end')", "self._close_turn_tool_state()", (True, False)),
+    ("WsEventType.SYSTEM.frame(data='turn end')", "if self._close_turn_tool_state(): pass", (True, False)),
+    ("WsEventType.SYSTEM.frame(data='turn end agent_callback')", "pass", (False, True)),
+    ("WsEventType.SYSTEM.frame(data='turn abandoned')", "pass", None),
+    ("other.frame(data='turn end')", "pass", None),
+])
+def test_turn_end_guard_detects_unclosed_or_unmarked_system_frames(frame, close, expected):
+    body = ast.parse(f"msg = {frame}\n{close}\nself.sync_message_queue.put(msg)")
+    assert _queued_turn_end_checks(body) == expected
+
+
 def test_every_turn_end_put_on_the_queue_closes_what_the_turn_noted():
     """No turn end may leave the tool state of its turn for the next one.
 
@@ -1133,12 +1225,11 @@ def test_every_turn_end_put_on_the_queue_closes_what_the_turn_noted():
     builds a ``turn end`` message also closes the turn's tool state (or is
     the one builder the others call).
     """
-    import ast
     from pathlib import Path
 
     # From this file, not from wherever the tests were started.
     sources = sorted((Path(__file__).resolve().parents[2] / "main_logic" / "core").glob("*.py"))
-    assert {"turn.py", "proactive.py", "streaming.py"} <= {path.name for path in sources}
+    assert {"turn.py", "proactive_stream.py", "streaming.py"} <= {path.name for path in sources}
     offenders: list[str] = []
     dropped: list[str] = []
     found: list[str] = []
@@ -1147,52 +1238,19 @@ def test_every_turn_end_put_on_the_queue_closes_what_the_turn_noted():
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            builds_turn_end = any(
-                isinstance(item, ast.Dict)
-                and any(
-                    isinstance(key, ast.Constant) and key.value == "data"
-                    and isinstance(value, ast.Constant) and isinstance(value.value, str)
-                    and value.value.startswith("turn end")
-                    for key, value in zip(item.keys, item.values)
-                )
-                for item in ast.walk(node)
-            )
-            puts_on_the_queue = any(
-                isinstance(item, ast.Attribute) and item.attr == "sync_message_queue" for item in ast.walk(node)
-            )
-            if not builds_turn_end or not puts_on_the_queue:
-                # A copy for the websocket alone ends no turn for the connector.
+            checks = _queued_turn_end_checks(node)
+            if checks is None:
                 continue
             found.append(f"{path.name}:{node.name}")
-            closes = any(
-                isinstance(item, ast.Attribute) and item.attr == "_close_turn_tool_state" for item in ast.walk(node)
-            )
+            closes, carries = checks
             if not closes:
                 offenders.append(f"{path.name}:{node.name}")
-            # A plain ``turn end`` is one cross_server may check the turn
-            # for, so it must also carry whether she acted: the close is
-            # called as the test of an ``if`` (that sets the mark).
-            plain = any(
-                isinstance(item, ast.Dict)
-                and any(
-                    isinstance(key, ast.Constant) and key.value == "data"
-                    and isinstance(value, ast.Constant) and value.value == "turn end"
-                    for key, value in zip(item.keys, item.values)
-                )
-                for item in ast.walk(node)
-            )
-            carries = any(
-                isinstance(item, ast.If)
-                and isinstance(item.test, ast.Call)
-                and isinstance(item.test.func, ast.Attribute)
-                and item.test.func.attr == "_close_turn_tool_state"
-                for item in ast.walk(node)
-            )
-            if plain and not carries:
+            if not carries:
                 dropped.append(f"{path.name}:{node.name}")
 
     # The search found what it is about; an empty one would pass for nothing.
-    assert "turn.py:_queue_turn_end" in found and "proactive.py:finish_proactive_delivery" in found
+    assert "turn.py:_queue_turn_end" in found and "proactive_stream.py:finish_proactive_delivery" in found
+    assert "turn.py:_queue_agent_callback_turn_end" in found
     assert "turn.py:emit_mirror_turn_end" in found and "streaming.py:_emit_cooldown_turn_end_if_needed" in found
     assert offenders == []
     assert dropped == []
@@ -1205,8 +1263,8 @@ def test_a_session_end_says_whether_she_acted_in_the_turn_it_cut_off():
     cut_off = manager._session_end_message()
     between_turns = manager._session_end_message()
 
-    assert cut_off == {"type": "system", "data": "session end", "acted_through_tools": True}
-    assert between_turns == {"type": "system", "data": "session end"}
+    assert cut_off == {"type": "system", "data": "session end", "acted_through_tools": True, "user_turn_serial": 0}
+    assert between_turns == {"type": "system", "data": "session end", "user_turn_serial": 0}
     assert manager._turn_acted_through_tools is False
 
 
@@ -1223,10 +1281,12 @@ async def test_the_barrier_kind_of_session_end_carries_it_too():
     completion = LifecycleMixin._queue_session_end_memory_barrier(manager, callback)
 
     queued = manager.sync_message_queue.get_nowait()
+    assert queued.pop("_next_recent_context").split(":")[-1].isdecimal()
     assert queued == {
         "type": "system",
         "data": "session end",
         "acted_through_tools": True,
+        "user_turn_serial": 0,
         "_after_memory_settlement": callback,
         "_memory_settlement_done": completion,
     }
@@ -1250,20 +1310,24 @@ def connector(monkeypatch):
     """The sync connector loop on a queue, with the memory server and the turn check stood in for."""
     started = []
 
-    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
+    ):
         return True, "", {}
 
     def start():
         triggers: list[str] = []
 
         async def turn_check(
-            lanlan_name,
+            character_name,
             trigger,
             messages,
             *,
             conversation_id=None,
             language=None,
             settings_write_generation=None,
+            user_turn_serial=None,
         ):
             triggers.append(trigger)
             return True
@@ -1273,7 +1337,7 @@ def connector(monkeypatch):
         queue: asyncio.Queue = asyncio.Queue()
         started.append(
             asyncio.create_task(
-                cross_server.run_sync_connector(queue, "Lan", config={"monitor": False, "bullet": False})
+                cross_server.run_sync_connector(queue, "Lan", config={"bullet": False})
             )
         )
         return queue, triggers
@@ -1416,19 +1480,24 @@ async def test_turn_check_uses_only_the_selected_user_message_ref(published, met
 
 
 @pytest.mark.asyncio
-async def test_dispatch_uses_the_emitting_reply_even_after_the_next_input(agent_process):
+@pytest.mark.parametrize("original", [None, "", "Fix the login", "Deliver the login fix in a PR"])
+async def test_dispatch_uses_the_emitting_reply_even_after_the_next_input(agent_process, original):
+    from main_logic.core._shared import _ReplyTurn
+
     process = agent_process(lambda request: httpx.Response(200, json={"kind": "accepted", "text": "OK"}))
     manager = _manager()
     manager._register_task_tools()
-    manager._latest_user_utterance = "a newer input"
-    arguments = {"task": "set a timer", "source_message_ref": "from the model"}
-    owner = SimpleNamespace(observation_input_id="a" * 32, speech_id="earlier")
+    manager._latest_user_utterance = "Use a PR for the newer task"
+    arguments = {"task": "fix the login", "pr": True, "source_message_ref": "from the model"}
+    owner = _ReplyTurn(speech_id="earlier", observation_input_id="a" * 32, user_input_text=original)
     await manager._on_tool_call(ToolCall(DISPATCH_TOOL_NAME, arguments, reply_owner=owner))
     await manager._on_tool_call(ToolCall(DISPATCH_TOOL_NAME, arguments))
     first, second = [request["body"] for request in process.requests]
     assert first["source_message_ref"] == "conversation_input:" + "a" * 32
-    assert first["conversation_id"] == "earlier" and first["user_text"] == ""
+    assert first["conversation_id"] == "earlier" and first["user_text"] == (original or "")
+
     assert "source_message_ref" not in second
+    assert second["user_text"] == "Use a PR for the newer task"
 
 
 @pytest.mark.asyncio
@@ -1445,7 +1514,7 @@ async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
     assert sent is True
     assert calls == [
         {
-            "lanlan_name": "Lan",
+            "character_name": "Lan",
             "user_text": "帮我订个闹钟",
             "reply_text": "好，我去订",
             "ack_timeout_s": 0.8,
@@ -1456,6 +1525,36 @@ async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
             "settings_write_generation": expected_gen,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_check_says_when_her_toolkit_is_not_the_builtin_one(published, monkeypatch):
+    from main_logic.self_settings import service as settings_service
+
+    calls, _ = published
+
+    class _Mgr:
+        def __init__(self, builtin):
+            self._builtin = builtin
+
+        def _toolkit_is_builtin(self):
+            return self._builtin
+
+    for builtin, expected in ((False, [False]), (True, [])):
+        calls.clear()
+        monkeypatch.setattr(settings_service, "resolve_session_manager", lambda _sm=None, b=builtin: {"Lan": _Mgr(b)})
+        assert await cross_server._publish_turn_check_with_fallback("Lan", "turn_end", _EXCHANGE) is True
+        assert [c["builtin_toolkit"] for c in calls if "builtin_toolkit" in c] == expected
+
+    # Unknown (no manager for her, or the lookup fails) counts as built-in: nothing is added.
+    def _boom(_sm=None):
+        raise RuntimeError("no registry")
+
+    for resolver in (lambda _sm=None: {}, _boom):
+        calls.clear()
+        monkeypatch.setattr(settings_service, "resolve_session_manager", resolver)
+        assert await cross_server._publish_turn_check_with_fallback("Lan", "turn_end", _EXCHANGE) is True
+        assert len(calls) == 1 and "builtin_toolkit" not in calls[0]
 
 
 @pytest.mark.asyncio
@@ -1480,7 +1579,7 @@ async def test_publish_analyze_reliably_cleans_up_ack_waiter_on_cancellation(mon
         bus._publish_analyze_reliably(
             event_id,
             {"event_type": "turn_check_request", "event_id": event_id},
-            lanlan_name="Lan",
+            character_name="Lan",
             label="turn_check_request",
             ack_timeout_s=5.0,
             retries=1,
@@ -1566,7 +1665,7 @@ async def test_only_text_that_was_published_counts_as_having_spoken(published):
         checks.append(1)
         return len(checks) == 1 or published
 
-    result = await TurnMixin.send_lanlan_response(manager, "好的", is_first_chunk=True, publish_if=still_ours)
+    result = await TurnMixin.send_character_response(manager, "好的", is_first_chunk=True, publish_if=still_ours)
 
     assert (result is None) is (not published)
     assert manager._turn_has_spoken is published
@@ -1663,7 +1762,10 @@ async def test_self_settings_tool_marks_acted_on_definitive_write_outcomes_only(
 
 @pytest.mark.asyncio
 async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight_supersession(monkeypatch):
-    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
+    ):
         return True, "", {}
 
     on_calls: list[str] = []
@@ -1673,19 +1775,20 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
     allow_finish = asyncio.Event()
 
     async def fake_on(
-        lanlan_name,
+        character_name,
         trigger,
         messages,
         *,
         conversation_id=None,
         language=None,
         settings_write_generation=None,
+        user_turn_serial=None,
     ):
         on_calls.append(trigger)
         return True
 
     async def fake_off(
-        lanlan_name,
+        character_name,
         *,
         user_text,
         reply_text,
@@ -1693,6 +1796,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         language=None,
         source_message_ref=None,
         initial_write_generation=None,
+        builtin_turn_serial=None,
     ):
         started = asyncio.Event()
         cancelled = asyncio.Event()
@@ -1721,7 +1825,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         cross_server.run_sync_connector(
             queue,
             "Lan",
-            config={"monitor": False, "bullet": False},
+            config={"bullet": False},
             agent_enabled_provider=lambda: False,
             conversation_id_provider=lambda: "conv-off-1",
         )
@@ -1796,10 +1900,121 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_on", [False, True], ids=["nekopower-off", "nekopower-on"])
+async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(monkeypatch, agent_on):
+    async def memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
+    ):
+        return True, "", {}
+
+    on_calls: list[dict] = []
+    off_calls: list[dict] = []
+    off_started: list[asyncio.Event] = []
+    off_cancelled: list[asyncio.Event] = []
+    allow_finish = asyncio.Event()
+
+    async def fake_on(character_name, trigger, messages, *, conversation_id=None, language=None,
+                      settings_write_generation=None, user_turn_serial=None):
+        on_calls.append({"trigger": trigger, "user_turn_serial": user_turn_serial})
+        return True
+
+    async def fake_off(character_name, *, user_text, reply_text, conversation_id=None, language=None,
+                       source_message_ref=None, initial_write_generation=None, builtin_turn_serial=None,
+                       settings_gate=True):
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        off_started.append(started)
+        off_cancelled.append(cancelled)
+        off_calls.append({"user_text": user_text, "builtin_turn_serial": builtin_turn_serial, "settings_gate": settings_gate})
+        started.set()
+        try:
+            await allow_finish.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", fake_on)
+    monkeypatch.setattr(cross_server, "_run_local_self_settings_turn_check", fake_off)
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue, "Lan", config={"bullet": False},
+            agent_enabled_provider=lambda: agent_on,
+            conversation_id_provider=lambda: "conv-b",
+        )
+    )
+
+    def turn_end(serial, called=False):
+        msg = {"type": "system", "data": "turn end", "user_turn_serial": serial}
+        if called:
+            msg["toolkit_called"] = True
+        return msg
+
+    try:
+        # She called the toolkit (it found nothing): no builtin follow-up for this turn.
+        for item in (_said("放一首晴天"), _replied("没找到这首歌"), turn_end(1, called=True)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        # She did not: the turn is checked with its serial.
+        for item in (_said("放一首晴天"), _replied("我放不了歌"), turn_end(2)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        if agent_on:
+            assert on_calls == [
+                {"trigger": "turn_end", "user_turn_serial": None},
+                {"trigger": "turn_end", "user_turn_serial": 2},
+            ]
+            assert off_calls == []
+            return
+        assert on_calls == []
+        assert [c["builtin_turn_serial"] for c in off_calls] == [2]
+        # Only the builtin gate let it in: a settings verdict will be left alone.
+        assert [c["settings_gate"] for c in off_calls] == [False]
+        allow_finish.set()
+        await asyncio.sleep(0.02)
+        allow_finish.clear()
+
+        # A settings check in flight is not cut short by a turn that only looks musical.
+        for item in (_said("帮我打开悬浮字幕"), _replied("好，这就开"), turn_end(3)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert len(off_started) == 2
+        await asyncio.wait_for(off_started[1].wait(), timeout=2.0)
+        for item in (_said("放一首晴天"), _replied("我放不了歌"), turn_end(4)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert not off_cancelled[1].is_set()
+        assert len(off_calls) == 2
+        allow_finish.set()
+        await asyncio.sleep(0.02)
+        allow_finish.clear()
+
+        # An earlier builtin-only check is superseded by the next one.
+        for item in (_said("放一首晴天"), _replied("我放不了歌"), turn_end(5)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(off_started[2].wait(), timeout=2.0)
+        for item in (_said("那放首稻香"), _replied("好的"), turn_end(6)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(off_cancelled[2].wait(), timeout=2.0)
+        assert [c["builtin_turn_serial"] for c in off_calls][-2:] == [5, 6]
+    finally:
+        allow_finish.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_r2_4_snapshot_settings_write_generation_before_original_output_finish(monkeypatch):
     from main_logic.self_settings import service as ss_service, turn_check as ss_turn_check
 
-    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
+    ):
         return True, "", {}
 
     on_captured: list[dict] = []
@@ -1809,26 +2024,27 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
     conv_seq = [1]
 
     async def fake_on(
-        lanlan_name,
+        character_name,
         trigger,
         messages,
         *,
         conversation_id=None,
         language=None,
         settings_write_generation=None,
+        user_turn_serial=None,
     ):
         on_captured.append(
             {
                 "trigger": trigger,
                 "conversation_id": conversation_id,
                 "settings_write_generation": settings_write_generation,
-                "current_gen": ss_service.get_settings_write_generation(lanlan_name),
+                "current_gen": ss_service.get_settings_write_generation(character_name),
             }
         )
         return True
 
     async def fake_off(
-        lanlan_name,
+        character_name,
         *,
         user_text,
         reply_text,
@@ -1836,12 +2052,13 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
         language=None,
         source_message_ref=None,
         initial_write_generation=None,
+        builtin_turn_serial=None,
     ):
         off_captured.append(
             {
                 "conversation_id": conversation_id,
                 "initial_write_generation": initial_write_generation,
-                "current_gen": ss_service.get_settings_write_generation(lanlan_name),
+                "current_gen": ss_service.get_settings_write_generation(character_name),
             }
         )
         off_done.set()
@@ -1864,7 +2081,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
         cross_server.run_sync_connector(
             queue,
             "Lan",
-            config={"monitor": False, "bullet": False},
+            config={"bullet": False},
             agent_enabled_provider=lambda: agent_enabled[0],
             conversation_id_provider=lambda: f"conv-r2-4-{conv_seq[0]}",
         )
@@ -1905,7 +2122,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
                 raise AssertionError("stale local turn check must abort before Stage 1 LLM")
 
         stale_out = await ss_turn_check.run_local_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             user_text="帮我打开悬浮字幕",
             reply_text="好的",
             lang="zh",
@@ -1938,7 +2155,10 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
 async def test_r3_3_local_turn_check_drain_wait_does_not_hang_on_uncancellable_cleanup(monkeypatch):
     import time
 
-    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
+    ):
         return True, "", {}
 
     started = asyncio.Event()
@@ -1962,7 +2182,7 @@ async def test_r3_3_local_turn_check_drain_wait_does_not_hang_on_uncancellable_c
         cross_server.run_sync_connector(
             queue,
             "Lan",
-            config={"monitor": False, "bullet": False},
+            config={"bullet": False},
             agent_enabled_provider=lambda: False,
             conversation_id_provider=lambda: "conv-r3-3",
         )

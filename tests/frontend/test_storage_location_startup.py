@@ -4,6 +4,20 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
+
+@pytest.mark.frontend
+def test_browser_policy_setup_keeps_default_candidates_for_other_managers(clean_user_data_dir):
+    from tests.real_root_isolation import isolated_app_data_root
+    from utils.config_manager import ConfigManager, get_config_manager
+    from utils.storage_policy import get_storage_policy_path
+
+    browser_manager = get_config_manager(migrate=False)
+    assert get_storage_policy_path(browser_manager) == clean_user_data_dir / "N.E.K.O" / "state" / "storage_policy.json"
+    assert get_storage_policy_path(browser_manager).is_file()
+    assert ConfigManager("N.E.K.O")._get_standard_data_directory_candidates() == [isolated_app_data_root()]
+
 
 def _arm_page_config_resolution_probe(page: Page) -> None:
     page.evaluate(
@@ -867,6 +881,127 @@ def test_storage_location_restart_confirmation_enters_maintenance_page_and_recov
 
 
 @pytest.mark.frontend
+def test_maintenance_read_retry_keeps_startup_blocked_across_network_errors(mock_page: Page):
+    page = mock_page
+    page.evaluate("""
+        () => {
+            window.systemReads = 0;
+            window.storageReads = 0;
+            window.fetch = async url => {
+                const reply = data => ({ok: true, json: async () => ({ok: true, ...data})});
+                if (url === '/api/system/status') {
+                    return reply(++window.systemReads === 1
+                        ? {ready: false, status: 'migration_required'}
+                        : {ready: true, status: 'ready'});
+                }
+                if (url === '/api/storage/location/bootstrap') return reply({migration_pending: true});
+                if (url !== '/api/storage/location/status') throw new Error(url);
+                if (++window.storageReads === 2) throw new Error('offline');
+                if (!window.restored) {
+                    return reply({ready: false, error_code: 'storage_state_unreadable', poll_interval_ms: 80});
+                }
+                return reply({ready: false, status: 'maintenance', migration_stage: 'copying'});
+            };
+        }
+    """)
+    add_migrated_domain_bundle(page, "app-storage-location")
+    page.evaluate("() => { window.appStorageLocation.init().then(() => {window.started = true;}); }")
+    page.wait_for_function("() => window.storageReads >= 3", timeout=5_000)
+    expect(page.locator(".storage-location-error-text")).to_be_visible()
+    assert page.evaluate("window.systemReads") == 1
+    assert not page.evaluate("window.started")
+    page.evaluate("window.restored = true")
+    expect(page.locator(".storage-location-progress")).to_be_visible()
+    expect(page.locator(".storage-location-error-text")).to_be_hidden()
+    assert not page.evaluate("window.started")
+
+
+@pytest.mark.frontend
+def test_maintenance_read_recovery_replaces_restart_preview_with_current_selection(mock_page: Page):
+    page = mock_page
+    page.evaluate("""
+        () => {
+            window.selections = [];
+            window.storageReads = 0;
+            window.completionReads = 0;
+            window.fetch = async (url, options) => {
+                const reply = data => ({ok: true, json: async () => ({ok: true, ...data})});
+                if (url === '/api/system/status') return reply({ready: false, status: 'migration_required'});
+                if (url === '/api/storage/location/bootstrap') {
+                    return reply({recovery_required: true, current_root: window.storageReads ? '/restored' : '/old'});
+                }
+                if (url === '/api/storage/location/select') {
+                    window.selections.push(JSON.parse(options.body).selected_root);
+                    return reply(window.selections.length === 1
+                        ? {result: 'restart_required', target_root: '/old'}
+                        : {result: 'continue_current_session'});
+                }
+                if (url === '/api/storage/location/restart') return reply({result: 'restart_initiated'});
+                if (url !== '/api/storage/location/status') throw new Error(url);
+                if (window.started) {
+                    // A separate completion probe starts after continue_current_session.
+                    // Keep it in flight so the 500 ms retry cannot race the assertions.
+                    window.completionReads++;
+                    return new Promise(() => {});
+                }
+                return reply({ready: false, blocking_reason: 'recovery_required', poll_interval_ms: 100,
+                    error_code: ++window.storageReads === 1 ? 'storage_state_unreadable' : ''});
+            };
+        }
+    """)
+    add_migrated_domain_bundle(page, "app-storage-location")
+    page.evaluate("() => { window.appStorageLocation.init().then(() => {window.started = true;}); }")
+    keep_current = page.get_by_role("button", name="保持当前路径")
+    keep_current.click(timeout=5_000)
+    page.get_by_role("button", name="确认并重启").click(timeout=5_000)
+    page.wait_for_function("() => window.storageReads >= 2", timeout=5_000)
+    expect(keep_current).to_be_visible()
+    expect(page.locator(".storage-location-preview-panel")).to_be_hidden()
+    assert not page.evaluate("window.started")
+    assert page.evaluate("window.storageReads") == 2
+    assert page.evaluate("window.completionReads") == 0
+    keep_current.click()
+    page.wait_for_function("() => window.started && window.completionReads > 0", timeout=5_000)
+    assert page.evaluate("window.selections") == ["/old", "/restored"]
+    assert page.evaluate("window.storageReads") == 2
+    assert page.evaluate("window.completionReads") == 1
+
+
+@pytest.mark.frontend
+def test_external_maintenance_does_not_revive_a_pending_completion_poll(mock_page: Page):
+    page = mock_page
+    page.evaluate("""
+        () => {
+            const schedule = window.setTimeout;
+            window.rescheduled = 0;
+            window.setTimeout = (fn, ms, ...args) => {
+                if (ms === 500) window.rescheduled++;
+                return schedule(fn, ms, ...args);
+            };
+            window.fetch = async url => {
+                const status = ready => ({ok: true, json: async () => ({ok: true, ready})});
+                if (url === '/api/system/status') return status(true);
+                // Leave maintenance's own status request pending.
+                if (window.releaseCompletion) return new Promise(() => {});
+                return new Promise(resolve => {
+                    window.releaseCompletion = () => resolve(status(false));
+                });
+            };
+        }
+    """)
+    add_migrated_domain_bundle(page, "app-storage-location")
+    page.wait_for_function("() => !!window.releaseCompletion")
+    page.evaluate("""
+        () => {
+            window.appStorageLocation.enterExternalMaintenanceMode({target_root: '/new/N.E.K.O'});
+            window.releaseCompletion();
+        }
+    """)
+    page.wait_for_function("() => document.body.classList.contains('storage-location-modal-open')")
+    assert page.evaluate("window.rescheduled") == 0
+
+
+@pytest.mark.frontend
 def test_storage_location_external_restart_notice_reuses_maintenance_overlay(
     mock_page: Page,
     running_server: str,
@@ -1334,6 +1469,14 @@ def test_storage_location_overlay_keeps_react_chat_window_closed_before_startup_
     assert _page_config_state(page) == "pending"
 
 
+def _use_returning_user_for_completion_notice(page: Page) -> None:
+    # The first-run persona chooser otherwise opens above the card after the tutorial gate.
+    page.route(
+        "**/api/characters/persona-onboarding-state",
+        lambda route: route.fulfill(json={"success": True, "state": {"status": "completed"}}),
+    )
+
+
 @pytest.mark.frontend
 def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_cleanup(
     mock_page: Page,
@@ -1341,6 +1484,7 @@ def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_
     tmp_path,
 ):
     page = mock_page
+    _use_returning_user_for_completion_notice(page)
     cleanup_requests = {"count": 0, "payload": ""}
 
     source_root = str((tmp_path / "source-root" / "N.E.K.O").resolve())
@@ -1518,55 +1662,90 @@ def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_
     expect(open_target_button.locator("xpath=..")).to_have_class(
         re.compile(r"\bstorage-location-completion-path-item\b")
     )
-    link_style = open_target_button.evaluate(
-        """
-        (element) => ({
-            borderTopWidth: getComputedStyle(element).borderTopWidth,
-            backgroundColor: getComputedStyle(element).backgroundColor,
-            underlineHeight: getComputedStyle(element, '::after').height,
-            underlineOpacity: getComputedStyle(element, '::after').opacity,
-        })
-        """
-    )
+
+    def completion_boxes():
+        # A locale change replaces the card. Resolve nodes and read their
+        # styles and geometry in one browser turn so none can detach mid-read.
+        return page.evaluate("""
+            () => {
+                const card = document.querySelector('.storage-location-completion-card');
+                const path = card?.querySelector('.storage-location-completion-path-item');
+                const link = path?.querySelector('.storage-location-completion-link');
+                const cleanup = card.querySelector('button.storage-location-btn--primary');
+                const defer = card.querySelector('button.storage-location-completion-later');
+                const linkStyle = getComputedStyle(link);
+                const underline = getComputedStyle(link, '::after');
+                const cleanupStyle = getComputedStyle(cleanup);
+                const deferStyle = getComputedStyle(defer);
+                const box = element => {
+                    if (!element || getComputedStyle(element).visibility !== 'visible') return null;
+                    const rect = element.getBoundingClientRect();
+                    return rect.width && rect.height ? rect.toJSON() : null;
+                };
+                return {
+                    card: box(card),
+                    path: box(link?.parentElement),
+                    link: box(link),
+                    cleanup: box(cleanup),
+                    defer: box(defer),
+                    linkStyle: {
+                        borderTopWidth: linkStyle.borderTopWidth,
+                        backgroundColor: linkStyle.backgroundColor,
+                        underlineHeight: underline.height,
+                        underlineOpacity: underline.opacity,
+                    },
+                    deferStyle: {
+                        borderTopWidth: deferStyle.borderTopWidth,
+                        backgroundColor: deferStyle.backgroundColor,
+                        backgroundImage: deferStyle.backgroundImage,
+                        isGhost: defer.classList.contains('nk-btn--ghost'),
+                        hasGhostExit: defer.hasAttribute('data-nk-ghost-exit'),
+                    },
+                    cleanupStyle: {
+                        borderTopWidth: cleanupStyle.borderTopWidth,
+                        backgroundImage: cleanupStyle.backgroundImage,
+                        isPrimary: cleanup.classList.contains('nk-btn--primary'),
+                    },
+                };
+            }
+        """)
+
+    boxes = completion_boxes()
+    cleanup_box = boxes["cleanup"]
+    defer_box = boxes["defer"]
+    assert cleanup_box is not None
+    assert defer_box is not None
+    assert cleanup_box["x"] < defer_box["x"]
+    assert abs(cleanup_box["y"] - defer_box["y"]) <= 1
+    link_style = boxes["linkStyle"]
+    defer_style = boxes["deferStyle"]
+    cleanup_style = boxes["cleanupStyle"]
     assert link_style == {
         "borderTopWidth": "0px",
         "backgroundColor": "rgba(0, 0, 0, 0)",
         "underlineHeight": "1px",
         "underlineOpacity": "0.28",
     }
-    cleanup_box = cleanup_button.bounding_box()
-    defer_box = defer_button.bounding_box()
-    assert cleanup_box is not None
-    assert defer_box is not None
-    assert cleanup_box["x"] < defer_box["x"]
-    assert abs(cleanup_box["y"] - defer_box["y"]) <= 1
-    defer_style = defer_button.evaluate(
-        """
-        (element) => ({
-            borderTopWidth: getComputedStyle(element).borderTopWidth,
-            color: getComputedStyle(element).color,
-            backgroundImage: getComputedStyle(element).backgroundImage,
-        })
-        """
-    )
-    cleanup_border_width = cleanup_button.evaluate(
-        "(element) => getComputedStyle(element).borderTopWidth"
-    )
-    assert cleanup_border_width == "0px"
+
+    assert cleanup_style["borderTopWidth"] == "0px"
+    assert cleanup_style["isPrimary"] is True
+    assert "linear-gradient" in cleanup_style["backgroundImage"]
     assert defer_style["borderTopWidth"] == "0px"
-    assert defer_style["color"] == "rgb(248, 251, 255)"
-    assert "linear-gradient" in defer_style["backgroundImage"]
-    assert "rgb(174, 181, 188)" in defer_style["backgroundImage"]
+    assert defer_style["isGhost"] is True
+    assert defer_style["hasGhostExit"] is True
+    assert defer_style["backgroundColor"] == "rgba(0, 0, 0, 0)"
+    assert defer_style["backgroundImage"] == "none"
     expect(completion_card.locator(".storage-location-actions button", has_text="关闭")).to_have_count(0)
 
     original_viewport = page.viewport_size
     assert original_viewport is not None
     page.set_viewport_size({"width": 390, "height": 800})
-    narrow_card_box = completion_card.bounding_box()
-    narrow_path_item_box = open_target_button.locator("xpath=..").bounding_box()
-    narrow_link_box = open_target_button.bounding_box()
-    narrow_cleanup_box = cleanup_button.bounding_box()
-    narrow_defer_box = defer_button.bounding_box()
+    narrow = completion_boxes()
+    narrow_card_box = narrow["card"]
+    narrow_path_item_box = narrow["path"]
+    narrow_link_box = narrow["link"]
+    narrow_cleanup_box = narrow["cleanup"]
+    narrow_defer_box = narrow["defer"]
     assert narrow_card_box is not None
     assert narrow_path_item_box is not None
     assert narrow_link_box is not None
@@ -1614,6 +1793,7 @@ def test_storage_location_completion_notice_close_is_remembered_and_defer_is_ses
     tmp_path,
 ):
     page = mock_page
+    _use_returning_user_for_completion_notice(page)
 
     source_root = str((tmp_path / "source-root" / "N.E.K.O").resolve())
     target_root = str((tmp_path / "target-root" / "N.E.K.O").resolve())

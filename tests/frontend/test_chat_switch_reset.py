@@ -12,7 +12,7 @@ def _open_chat_page(mock_page: Page, running_server: str) -> None:
         " && window.connectWebSocket"
         " && window.reactChatWindowHost"
         " && typeof window.appendMessage === 'function'"
-        " && typeof window.createGeminiBubble === 'function'"
+        " && typeof window.createAssistantBubble === 'function'"
         " && typeof window._tryFlushPendingHostMessages === 'function'"
         " && typeof window._resetReactChatSwitchState === 'function'"
         " && window.appState"
@@ -106,13 +106,13 @@ def test_chat_switch_clears_dom_react_and_pending_adapter_messages(
             if (chatContainer) {
                 chatContainer.innerHTML = '';
                 const oldBubble = document.createElement('div');
-                oldBubble.className = 'message gemini';
+                oldBubble.className = 'message assistant';
                 oldBubble.textContent = 'old dom bubble';
                 chatContainer.appendChild(oldBubble);
             }
 
             window.reactChatWindowHost = null;
-            const queuedRef = window.createGeminiBubble('queued stale message');
+            const queuedRef = window.createAssistantBubble('queued stale message');
             window.reactChatWindowHost = host;
             const queuedMessageId = queuedRef && queuedRef.dataset
                 ? queuedRef.dataset.reactChatMessageId || ''

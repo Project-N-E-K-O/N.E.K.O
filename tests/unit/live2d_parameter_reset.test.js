@@ -22,10 +22,11 @@ function prepareEditor(f) {
     vm.runInContext(`
         var live2dModel = testModel, draftParameters = {};
         var draftParameterIndexes = {}, parameterCatalog = [], parameterCatalogByIndex = new Map();
-        var resetAllBtn = testResetAllButton;
+        var resetAllBtn = testResetAllButton, isLoadingModel = false;
         function updateParameterUIValues() {}
         function showStatus() {}
         function t(_key, fallback) { return fallback; }
+        function translateEditor(_key, fallback) { return fallback; }
     ` + sourceBetween('function initializeParameterDraft()', '// 获取参数的范围和默认值')
         + sourceBetween('function getParameterRange(', '// 更新参数UI值')
         + sourceBetween('function resetParameterOverrides(', 'if (saveBtn) {')

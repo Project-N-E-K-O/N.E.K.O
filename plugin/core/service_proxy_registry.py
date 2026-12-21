@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 if TYPE_CHECKING:
     import concurrent.futures
 
-    import httpx
+    import httpx2 as httpx
 
 SERVICE_TOKEN_HEADER = "X-Neko-Plugin-Token"
 LISTEN_PERMISSION = "system.network:listen"
@@ -60,7 +60,6 @@ def _is_reserved_host_port(port: int) -> bool:
     from config import (
         MAIN_SERVER_PORT,
         MEMORY_SERVER_PORT,
-        MONITOR_SERVER_PORT,
         TOOL_SERVER_PORT,
         USER_PLUGIN_SERVER_PORT,
     )
@@ -69,7 +68,6 @@ def _is_reserved_host_port(port: int) -> bool:
     reserved: set[int] = {
         int(MAIN_SERVER_PORT),
         int(MEMORY_SERVER_PORT),
-        int(MONITOR_SERVER_PORT),
         int(TOOL_SERVER_PORT),
         int(USER_PLUGIN_SERVER_PORT),
     }
@@ -275,7 +273,7 @@ class PluginServiceRegistry:
 
     def get_http_client(self, grant: ServiceGrant) -> httpx.AsyncClient:
         """Return this grant's isolated loopback ``httpx.AsyncClient`` on the current event loop."""
-        import httpx
+        import httpx2 as httpx
 
         loop = asyncio.get_running_loop()
         stale_client: httpx.AsyncClient | None = None

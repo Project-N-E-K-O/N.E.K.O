@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import read_js_parts, read_path_or_parts
 
 from tests.yui_guide_director_parts import read_director_source
+from tests.support.shell_template import expand_init_domains
+from tests.support.websocket_source_harness import read_websocket_source
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,7 +18,6 @@ SCRIPTS_PATH = ROOT / "static" / "tutorial" / "icebreaker" / "icebreaker_scripts
 LOCALE_PATH = ROOT / "static" / "tutorial" / "icebreaker" / "locales" / "zh-CN.json"
 LOCALES_DIR = ROOT / "static" / "tutorial" / "icebreaker" / "locales"
 CHAT_HOST_PATH = ROOT / "static" / "app" / "app-react-chat-window"
-APP_WEBSOCKET_PATH = ROOT / "static" / "app" / "app-websocket.js"
 APP_PROACTIVE_PATH = ROOT / "static" / "app" / "app-proactive.js"
 SEVEN_DAY_STATE_PATH = ROOT / "static" / "tutorial" / "core" / "seven-day-state.js"
 UNIVERSAL_TUTORIAL_MANAGER_PATH = ROOT / "static" / "tutorial" / "core" / "universal-manager.js"
@@ -365,8 +366,7 @@ def test_icebreaker_runtime_wires_choice_prompt_and_project_tts():
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
     seven_day_state = SEVEN_DAY_STATE_PATH.read_text(encoding="utf-8")
     chat_host = read_js_parts(CHAT_HOST_PATH)
-    app_websocket = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
-    index_html = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
+    index_html = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
 
     assert "new_user_icebreaker" in runtime
     assert "var ICEBREAKER_API_BASE = '/api/icebreaker'" in runtime
@@ -403,7 +403,7 @@ def test_icebreaker_runtime_wires_choice_prompt_and_project_tts():
     assert "neko:icebreaker-free-text-submitted" in chat_host
     assert "resolveCurrentAssistantAvatarUrl" in chat_host
     assert "var baseAvatarUrl = message.baseAvatarUrl || message.avatarUrl" in chat_host
-    assert "avatarUrl: resolveCurrentAssistantAvatarUrl(message.role, baseAvatarUrl)" in chat_host
+    assert "resolveCurrentAssistantAvatarUrl(message.role, baseAvatarUrl)" in chat_host
     assert "refreshAssistantAvatarUrls" in chat_host
     assert "if (message.avatarUrl === avatarUrl && message.baseAvatarUrl === baseAvatarUrl) return message" in chat_host
     assert "baseAvatarUrl: baseAvatarUrl" in chat_host
@@ -453,7 +453,7 @@ def test_icebreaker_route_is_separate_from_game_route_active_state():
     game_router = "".join(q.read_text(encoding="utf-8") for q in sorted(GAME_ROUTER_DIR.glob("*.py")))
     icebreaker_router = ICEBREAKER_ROUTER_PATH.read_text(encoding="utf-8")
     window_open_guard = re.split(
-        r"mgr_for_ws\s*=\s*(?:_rt\.)?get_session_manager\(\)\.get\(lanlan_name\)",
+        r"mgr_for_ws\s*=\s*(?:_rt\.)?get_session_manager\(\)\.get\(character_name\)",
         game_router,
         maxsplit=1,
     )[1].split(
@@ -596,35 +596,35 @@ def test_icebreaker_assistant_messages_update_compact_caption_like_normal_chat()
     assert "setSubtitleEnabled(true" not in subtitle_block
     assert "setTranslateEnabled(true" not in subtitle_block
 
-    assert "function syncIcebreakerAssistantCompactCaption(message)" in interpage_runtime
-    assert "function finalizeIcebreakerAssistantSubtitleTranslation(message)" in interpage_runtime
-    assert "function waitForIcebreakerChatHostMounted(host)" in interpage_runtime
+    assert "function syncIcebreakerAssistantCompactCaption(message" in interpage_runtime
+    assert "function finalizeIcebreakerAssistantSubtitleTranslation(message" in interpage_runtime
+    assert "function waitForIcebreakerChatHostMounted(host" in interpage_runtime
     interpage_compact_block = interpage_runtime.split(
-        "function syncIcebreakerAssistantCompactCaption(message)", 1
-    )[1].split("function finalizeIcebreakerAssistantSubtitleTranslation(message)", 1)[0]
-    assert "if (!isStandaloneChatPage() || !message || message.role !== 'assistant') return;" in interpage_compact_block
+        "function syncIcebreakerAssistantCompactCaption(message", 1
+    )[1].split("function finalizeIcebreakerAssistantSubtitleTranslation(message", 1)[0]
+    assert "if (!rt.isStandaloneChatPage() || !message || message.role !== 'assistant') return;" in interpage_compact_block
     assert "window.dispatchEvent(new CustomEvent('neko-assistant-turn-start'" in interpage_compact_block
     assert "window.dispatchEvent(new CustomEvent('neko-compact-caption-update'" in interpage_compact_block
     assert "window.dispatchEvent(new CustomEvent('neko-assistant-speech-unavailable'" not in interpage_compact_block
     assert "window.dispatchEvent(new CustomEvent('neko-assistant-turn-end'" not in interpage_compact_block
     interpage_subtitle_block = interpage_runtime.split(
-        "function finalizeIcebreakerAssistantSubtitleTranslation(message)", 1
-    )[1].split("function waitForIcebreakerChatHostMounted(host)", 1)[0]
-    assert "if (!isStandaloneChatPage() || !message || message.role !== 'assistant') return;" in interpage_subtitle_block
+        "function finalizeIcebreakerAssistantSubtitleTranslation(message", 1
+    )[1].split("function waitForIcebreakerChatHostMounted(host", 1)[0]
+    assert "if (!rt.isStandaloneChatPage() || !message || message.role !== 'assistant') return;" in interpage_subtitle_block
     assert "window.subtitleBridge" in interpage_subtitle_block
     assert "bridge.beginTurn({ latch: false });" in interpage_subtitle_block
     assert "bridge.finalizeTurnWithTranslation(line)" in interpage_subtitle_block
     assert "setSubtitleEnabled(true" not in interpage_subtitle_block
     assert "setTranslateEnabled(true" not in interpage_subtitle_block
-    assert "appendResult = host.appendMessage(action.message);" in interpage_runtime
+    assert "appendResult = host.appendMessage!(action.message);" in interpage_runtime
     assert "appendResult = Promise.reject(error);" in interpage_runtime
-    assert "var appendPromise = Promise.resolve(appendResult).then(function (result) {" in interpage_runtime
+    assert "const appendPromise = Promise.resolve(appendResult).then(function (result) {" in interpage_runtime
     assert "appendStatus.succeeded !== true" in interpage_runtime
     assert "appendStatus.messageId !== String(handoffDetail.messageId || '')" in interpage_runtime
     assert "return waitForIcebreakerChatHostMounted(host).then(function () {" in interpage_runtime
     assert "syncIcebreakerAssistantCompactCaption(action.message);" in interpage_runtime
     assert "finalizeIcebreakerAssistantSubtitleTranslation(action.message);" in interpage_runtime
-    assert interpage_runtime.index("var appendPromise = Promise.resolve(appendResult).then(function (result) {") < interpage_runtime.index(
+    assert interpage_runtime.index("const appendPromise = Promise.resolve(appendResult).then(function (result) {") < interpage_runtime.index(
         "return waitForIcebreakerChatHostMounted(host).then(function () {"
     ) < interpage_runtime.index(
         "syncIcebreakerAssistantCompactCaption(action.message);"
@@ -708,7 +708,7 @@ def test_icebreaker_assistant_lines_show_fake_thinking_dots_before_text():
     assert "detail: { active: active === true, source: String(source || '') }" in loading_runtime
     assert "function waitMs(ms)" in loading_runtime
     assert "waitMs(durationMs)" in loading_runtime
-    assert "host.openWindow();" in loading_runtime
+    assert "host.openWindow({ source: 'tutorial' });" in loading_runtime
     assert "return waitForMounted(host).then(function () {" in loading_runtime
     assert "dispatchThinking(true, source);" in loading_runtime
     assert "dispatchThinking(false, source);" in loading_runtime
@@ -888,7 +888,7 @@ def test_icebreaker_handoff_waits_for_context_append_before_route_end():
         "function endIcebreakerRouteOnPageExit",
         1,
     )[0]
-    assert "loadIcebreakerRouteStateForRestore(resolveSessionLanlanName(session))" in completion_end
+    assert "loadIcebreakerRouteStateForRestore(resolveSessionCharacterName(session))" in completion_end
     assert "state && state.icebreaker_active !== true" in completion_end
     assert "if (!stillActive || !canRetry) return false;" in completion_end
     assert "ended || reconcileIcebreakerRouteEnd(session, reason, false)" in completion_end
@@ -1024,8 +1024,8 @@ def test_icebreaker_deferred_start_promise_cleanup_has_no_unreachable_rejection_
 def test_yui_guide_bridge_timestamp_helper_exists_for_cursor_relay():
     interpage = read_js_parts(APP_INTERPAGE_PATH)
 
-    assert "function getYuiGuideBridgeMessageTimestamp(message)" in interpage
-    assert "timestamp: getYuiGuideBridgeMessageTimestamp(message)" in interpage
+    assert "function getYuiGuideBridgeMessageTimestamp(message" in interpage
+    assert "timestamp: rt.getYuiGuideBridgeMessageTimestamp(message)" in interpage
     assert "getYuiGuideBridgeMessageTimestamp is not defined" not in interpage
 
 
@@ -1061,15 +1061,15 @@ def test_icebreaker_bootstrap_restores_only_an_incomplete_session_and_rebinds_it
     assert "restoreSessionPromise = Promise.resolve(startupBarrier)" in restore
     assert "return waitForStorageStartupDecisionForRestore();" in restore
     assert "return waitForPageConfigForRestore().then(function (configReady)" in restore
-    assert "!hasIncompleteStoredSession(configuredLanlanName)" in restore
-    assert "loadIcebreakerRouteStateForRestore(configuredLanlanName)" in restore
+    assert "!hasIncompleteStoredSession(configuredCharacterName)" in restore
+    assert "loadIcebreakerRouteStateForRestore(configuredCharacterName)" in restore
     assert "loadScriptsForRestore()" in restore
     assert "loadLocaleForRestore(currentLocale())" in restore
-    assert "Promise.resolve(configuredLanlanName)" in restore
+    assert "Promise.resolve(configuredCharacterName)" in restore
     assert "ICEBREAKER_API_BASE + '/route/state'" in runtime
-    assert "findRestorableDaySnapshot(routeResult.state, scripts, restoreLanlanName)" in restore
+    assert "findRestorableDaySnapshot(routeResult.state, scripts, restoreCharacterName)" in restore
     assert "if (!routeResult.loaded || !scripts || !localeData) return false;" in restore
-    assert "resolveLanlanName() !== configuredLanlanName" in restore
+    assert "resolveCharacterName() !== configuredCharacterName" in restore
     assert "icebreaker_restore_missing_locale" in restore
     assert "sessionId: makeIcebreakerSessionId(snapshot.day)" in restore
     assert "return startIcebreakerRouteForRestore(session).then(function (started)" in restore
@@ -1086,9 +1086,9 @@ def test_icebreaker_bootstrap_restores_only_an_incomplete_session_and_rebinds_it
         "function hasIncompleteStoredSession",
         1,
     )[0]
-    assert "if (!currentLanlanName) return null;" in snapshot_matcher
-    assert "if (entryLanlanName && entryLanlanName !== currentLanlanName) return;" in snapshot_matcher
-    assert "if (!entryLanlanName && !matchesActiveRoute) return;" in snapshot_matcher
+    assert "if (!currentCharacterName) return null;" in snapshot_matcher
+    assert "if (entryCharacterName && entryCharacterName !== currentCharacterName) return;" in snapshot_matcher
+    assert "if (!entryCharacterName && !matchesActiveRoute) return;" in snapshot_matcher
     assert "if (routeActive && !matchesActiveRoute) return;" in snapshot_matcher
     assert "Date.now() - updatedAt > MAX_INTERRUPTED_SESSION_AGE_MS" in snapshot_matcher
 
@@ -1112,7 +1112,7 @@ def test_icebreaker_restore_waits_are_bounded_without_timing_out_the_storage_cho
         1,
     )[0]
     assert "return startIcebreakerRoute(session).then(function (started)" in restore_start
-    assert "loadIcebreakerRouteStateForRestore(resolveSessionLanlanName(session))" in restore_start
+    assert "loadIcebreakerRouteStateForRestore(resolveSessionCharacterName(session))" in restore_start
     assert "String(state.session_id || '') === String(session.sessionId || '')" in restore_start
     assert "function loadScriptsForRestore()" in runtime
     assert "waitForRestoreRead(fetchJson(SCRIPT_URL), null, 'scripts')" in runtime
@@ -1151,7 +1151,7 @@ def test_icebreaker_restore_preserves_session_identity_and_waits_for_choice_writ
     )[0]
 
     assert "function conversationLanguagePayload(session)" in runtime
-    assert "getExplicitConversationLanguagePreference(resolveSessionLanlanName(session))" in runtime
+    assert "getExplicitConversationLanguagePreference(resolveSessionCharacterName(session))" in runtime
     assert "pendingNodeId: option.next" not in runtime
     assert "return Promise.resolve(choiceWritePromise).then(function (recorded)" in advance
     assert "if (recorded !== true || activeSession !== session) return false;" in advance
@@ -1257,11 +1257,11 @@ def test_icebreaker_uses_broadcast_channel_for_desktop_chat_window():
     assert "action: 'icebreaker_set_choice_prompt'" in runtime
     assert "action: 'icebreaker_clear_choice_prompt'" in runtime
     assert "action: 'icebreaker_galgame_handoff'" in runtime
-    assert "lanlan_name: resolveSessionLanlanName(activeSession)" in runtime
+    assert "lanlan_name: resolveSessionCharacterName(activeSession)" in runtime
 
     assert "handleIcebreakerBridgeData" in interpage
-    assert "function isIcebreakerBridgeForCurrentLanlan(data)" in interpage
-    assert "if (!isIcebreakerBridgeForCurrentLanlan(data)) return false;" in interpage
+    assert "function isIcebreakerBridgeForCurrentCharacter(data" in interpage
+    assert "if (!isIcebreakerBridgeForCurrentCharacter(data)) return false;" in interpage
     assert "case 'icebreaker_append_chat_message'" in interpage
     assert "case 'icebreaker_set_choice_prompt'" in interpage
     assert "case 'icebreaker_clear_choice_prompt'" in interpage
@@ -1274,17 +1274,17 @@ def test_icebreaker_uses_broadcast_channel_for_desktop_chat_window():
     assert "new CustomEvent('neko:icebreaker-galgame-handoff'" in interpage
     assert "action === 'icebreaker_reset_session_state'" in interpage
     assert "data.reason || 'icebreaker-session-reset'" in interpage
-    relay_part = (APP_INTERPAGE_PATH / "guide-message-relay.js").read_text(encoding="utf-8")
+    relay_part = read_path_or_parts(APP_INTERPAGE_PATH / "guide-message-relay.js")
     assert "case 'icebreaker_galgame_handoff':" in relay_part
     assert "case 'icebreaker_clear_choice_prompt_source':" in relay_part
     assert "case 'icebreaker_reset_session_state':" in relay_part
-    assert "I.handleIcebreakerBridgeData(event.data);" in relay_part
+    assert "rt.handleIcebreakerBridgeData(event.data);" in relay_part
     icebreaker_flush_block = interpage.split("function flushPendingIcebreakerBridgeActions()", 1)[1].split(
         "function appendIcebreakerChatMessage",
         1,
     )[0]
     assert "shouldOpenHost = true" in icebreaker_flush_block
-    assert "host.openWindow()" in icebreaker_flush_block
+    assert "host.openWindow({ source: 'tutorial' })" in icebreaker_flush_block
     assert "action.source === 'new_user_icebreaker'" in icebreaker_flush_block
     assert "_icebreakerBridgeAppendBarrier" in interpage
     assert "action.type === 'galgame_handoff'" in icebreaker_flush_block
@@ -1296,7 +1296,7 @@ def test_icebreaker_uses_broadcast_channel_for_desktop_chat_window():
     assert "postIcebreakerBridgeEvent('icebreaker_free_text_submitted'" in interpage
     assert "action: 'icebreaker_clear_choice_prompt_source'" in runtime
     assert "window.addEventListener('neko:new-user-icebreaker-reset'" in runtime
-    assert "nekoBroadcastChannel.postMessage(message)" in interpage
+    assert "rt.nekoBroadcastChannel.postMessage(message)" in interpage
     assert "postInterpageMessage(message)" not in interpage
 
 
@@ -1317,7 +1317,7 @@ def test_icebreaker_desktop_bridge_has_storage_fallback():
 def test_icebreaker_source_clear_bridge_cannot_clear_non_icebreaker_prompt():
     interpage = read_js_parts(APP_INTERPAGE_PATH)
 
-    source_clear_block = interpage.split("function clearIcebreakerChoicePromptSourceFromBroadcast(source, reason)", 1)[1].split(
+    source_clear_block = interpage.split("function clearIcebreakerChoicePromptSourceFromBroadcast(", 1)[1].split(
         "function getIcebreakerMessageText",
         1,
     )[0]
@@ -1349,30 +1349,39 @@ def test_yui_guide_chat_bridge_has_storage_queue_fallback():
     assert "action: 'yui_guide_update_chat_message'" in director
     assert "action: 'yui_guide_clear_chat_messages'" in director
 
-    assert "YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY" in interpage
-    assert "drainPendingYuiGuideChatBridgeQueue" in interpage
+    # WEB-PR-6 + 1B-B1c (C6): both app-interpage and tutorial bridge writers
+    # retired the dead localStorage queue and route messages exclusively via
+    # CrossWindowBus/channel/nativeRelay (keeping only stale-key removeItem cleanup).
+    bridge_bus_src = (ROOT / "static" / "tutorial" / "core" / "bridge-command-bus.js").read_text(encoding="utf-8")
+    foundation_src = (ROOT / "static" / "tutorial" / "yui-guide" / "director" / "foundation.js").read_text(encoding="utf-8")
+    assert "localStorage.setItem(storageKey" not in bridge_bus_src
+    assert "localStorage.setItem(YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY" not in foundation_src
+    assert "YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY" not in interpage
+    assert "neko_yui_guide_chat_bridge_queue_v1" not in interpage
+    assert "handleYuiGuideChatBridgeStorageEvent" not in interpage
+    assert "getCrossWindowBus" in interpage
     assert "bindStandaloneChatIdleActivityRelay();" in interpage
-    assert "drainPendingYuiGuideChatBridgeQueue();" in interpage
-    assert "handleYuiGuideChatBridgeStorageEvent" in interpage
-    assert "yuiGuideInterpageResources.addEventListener(window, 'storage', handleYuiGuideChatBridgeStorageEvent)" in interpage
     assert "clearYuiGuideChatMessages" in interpage
     assert "case 'yui_guide_clear_chat_messages':" in interpage
 
 
 def test_yui_guide_native_relay_uses_defined_chat_helpers():
     interpage = read_js_parts(ROOT / "static" / "app" / "app-interpage")
-    relay_block = interpage.split("function handleYuiGuideRelayedMessage(message)", 1)[1].split(
+    relay_block = interpage.split("function handleYuiGuideRelayedMessage(", 1)[1].split(
         "yuiGuideInterpageResources.addEventListener(window, 'neko:tutorial-overlay-relay'",
         1,
     )[0]
 
     assert "function ensureYuiGuideExternalChatExpanded()" in interpage
-    assert "applyYuiGuideChatInputLocked(message.locked === true, message.reason || '')" in relay_block
-    assert "applyYuiGuideAvatarToolMenuOpen(message.open === true, message.reason || '')" in relay_block
-    assert "applyYuiGuideCompactHistoryOpen(message.open === true, message.reason || '')" in relay_block
-    assert "applyYuiGuideCompactToolFanOpen(message.open === true, message.reason || '')" in relay_block
-    assert "applyYuiGuideCompactToolWheelRotate(message)" in relay_block
-    assert "applyYuiGuideCompactToolWheelIndex(message)" in relay_block
+    assert "rt.applyYuiGuideChatInputLocked(message.locked === true, message.reason || '')" in relay_block
+    assert "rt.applyYuiGuideAvatarToolMenuOpen(message.open === true, message.reason || '')" in relay_block
+    assert "rt.applyYuiGuideCompactHistoryOpen(message.open === true, message.reason || '')" in relay_block
+    assert "case 'yui_guide_set_compact_tool_drawer_open':" in relay_block
+    assert "case 'yui_guide_set_compact_tool_fan_open':" in relay_block
+    assert "rt.applyYuiGuideCompactToolDrawerOpen(message.open === true, message.reason || '')" in relay_block
+    assert "rt.applyYuiGuideCompactToolDrawerOpen = applyYuiGuideCompactToolDrawerOpen;" in interpage
+    assert "rt.applyYuiGuideCompactToolFanOpen(" not in relay_block
+    assert "CompactToolWheel" not in relay_block
     assert "setYuiGuideChatInputLocked(" not in relay_block
     assert "setYuiGuideAvatarToolMenuOpen(" not in relay_block
     assert "setYuiGuideCompactHistoryOpen(" not in relay_block
@@ -1521,7 +1530,11 @@ def test_icebreaker_start_dedupes_pending_tutorial_end_triggers():
 
 def test_home_tutorial_reset_also_resets_day1_icebreaker_state():
     reset_source = (ROOT / "static" / "tutorial" / "avatar" / "floating-guide-reset.js").read_text(encoding="utf-8")
-    memory_browser_source = (ROOT / "static" / "js" / "memory_browser.js").read_text(encoding="utf-8")
+    browser = ROOT / "static" / "js" / "memory_browser"
+    memory_browser_source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in [browser.with_suffix(".js"), *sorted(browser.glob("*.js"))]
+    )
     seven_day_state = SEVEN_DAY_STATE_PATH.read_text(encoding="utf-8")
 
     assert "neko.new_user_icebreaker.v1" in reset_source
@@ -1574,15 +1587,15 @@ def test_icebreaker_bridge_events_use_monotonic_timestamps_for_deduping():
 
 
 def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
-    app_websocket = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
-    app_proactive = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    app_websocket = read_websocket_source()
+    app_proactive = read_path_or_parts(APP_PROACTIVE_PATH)
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
 
     for source in (app_websocket, app_proactive):
         assert "NEW_USER_ICEBREAKER_STORAGE_KEY = 'neko.new_user_icebreaker.v1'" in source
         assert "NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS = 2 * 60 * 60 * 1000" in source
         assert "function isNewUserIcebreakerPeriodActive()" in source
-        assert "function isRecentNewUserIcebreakerEntry(entry)" in source
+        assert re.search(r"function isRecentNewUserIcebreakerEntry\(entry(?:: Payload|\?: IcebreakerDay)?\)", source)
         assert "Date.now() - latest <= NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS" in source
         assert "isRecentNewUserIcebreakerEntry(entry)" in source
         assert "days['7']" in source
@@ -1612,7 +1625,7 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
             assert "hasRuntimeState" not in active_body
             assert "return isNewUserIcebreakerActiveForGreeting();" in period_body
             entry_body = re.search(
-                r"function isNewUserIcebreakerEntryBlocking\(entry\) \{(?P<body>.*?)\n    \}",
+                r"function isNewUserIcebreakerEntryBlocking\(entry(?:: Payload)?\) \{(?P<body>.*?)\n    \}",
                 source,
                 flags=re.S,
             ).group("body")
@@ -1625,7 +1638,7 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
             assert "state.isPeriodActive()" in period_body
             assert "isNewUserIcebreakerEntryBlocking(entry)" in period_body
             entry_body = re.search(
-                r"function isNewUserIcebreakerEntryBlocking\(entry\) \{(?P<body>.*?)\n    \}",
+                r"function isNewUserIcebreakerEntryBlocking\(entry(?:: Payload|\?: IcebreakerDay)?\) \{(?P<body>.*?)\n    \}",
                 source,
                 flags=re.S,
             ).group("body")
@@ -1669,27 +1682,28 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
 
 
 def test_react_chat_assets_use_react_chat_cache_version():
-    index_html = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
-    chat_html = (ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
+    index_html = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    chat_html = expand_init_domains((ROOT / "templates" / "chat.html").read_text(encoding="utf-8"))
     pages_router = (ROOT / "main_routers" / "pages_router.py").read_text(encoding="utf-8")
 
     react_chat_assets = [
         "/static/react/neko-chat/neko-chat-window.css",
         "/static/react/neko-chat/neko-chat-window.iife.js",
-        "/static/app/app-react-chat-window/bootstrap-state-and-geometry.js",
-        "/static/app/app-react-chat-window/geometry-and-messages.js",
-        "/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js",
-        "/static/app/app-react-chat-window/minimize-and-idle-dock.js",
-        "/static/app/app-react-chat-window/resize-drag-and-api.js",
-        "/static/app/app-chat-adapter.js",
-        "/static/app/app-buttons.js",
     ]
 
     for asset in react_chat_assets:
         assert f'{asset}?v={{{{ react_chat_asset_version }}}}' in index_html
         assert f'{asset}?v={{{{ react_chat_asset_version }}}}' in chat_html
 
-    assert pages_router.count('_PROJECT_ROOT.glob("static/app/app-interpage/*.js")') == 1
+    for domain in ("chat-host-core", "chat-host-surface", "chat-host-features", "chat-host-api", "app-chat-adapter", "app-reply-tail", "app-buttons"):
+        domain_init = (
+            f'/static/dist/app-shell/init.js?v={{{{ static_asset_version }}}}" data-init-domain="{domain}"'
+        )
+        assert domain_init in index_html
+        assert domain_init in chat_html
+
+    assert '_PROJECT_ROOT.glob("static/app/app-interpage/*.js")' not in pages_router
+    assert pages_router.count("*_APP_SHELL_ASSET_VERSION_PATHS") == 2
 
 
 def test_icebreaker_uses_electron_bridge_for_isolated_full_chat_partition():
@@ -1719,11 +1733,11 @@ def test_icebreaker_electron_messages_wait_for_async_chat_identity():
 
     assert "_pendingIcebreakerIdentityMessages" in interpage
     assert "ICEBREAKER_IDENTITY_QUEUE_MAX = 80" in interpage
-    assert "function queueIcebreakerBridgeMessageUntilIdentity(data)" in interpage
+    assert "function queueIcebreakerBridgeMessageUntilIdentity(data" in interpage
     assert "flushPendingIcebreakerIdentityMessages" in interpage
-    assert "if (!getCurrentLanlanName())" in interpage
+    assert "if (!rt.getCurrentCharacterName())" in interpage
     assert "queueIcebreakerBridgeMessageUntilIdentity(data);" in interpage
-    assert "'neko:config-injected',\n        schedulePendingIcebreakerIdentityFlush" in interpage
+    assert "'neko:config-injected',\n            schedulePendingIcebreakerIdentityFlush" in interpage
     assert "window.pageConfigReady.then(schedulePendingIcebreakerIdentityFlush)" in interpage
 
 

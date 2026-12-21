@@ -333,6 +333,8 @@ export function getPluginHostedSurfaceSource(pluginId: string, params: {
   surface_id: string
   mode: string
   entry: string
+  /** The file actually served (e.g. a localized `ui/panel.zh-TW.tsx`), relative to the plugin root. */
+  source_path?: string
   source: string
   dependencies?: Array<{ path: string; source: string }>
   source_locale?: string

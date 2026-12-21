@@ -144,12 +144,6 @@ BANNED_MODULES: dict[str, str] = {
 # moves the cost back into startup — yet importing the module remains valid and necessary (the same file has other
 # lightweight names in use), so banning the whole module would fail main and only a symbol-level ban works.
 BANNED_SYMBOLS: dict[tuple[str, str], str] = {
-    # Compiling the 21 banned-topic templates takes 294–298 ms in practice. Module __getattr__ evaluates them lazily;
-    # they are warmed by the table in utils/module_warmup.py. Accessing this name at module scope moves the work before bind.
-    ("config.prompts.prompts_directives", "DIRECTIVE_PATTERNS"): (
-        "evaluated on first access via the module __getattr__; warmed in "
-        "utils/module_warmup.py"
-    ),
     # Loading o200k_base (200k BPE ranks) takes ~170 ms from warm disk cache and
     # several seconds if uncached. Module __getattr__ evaluates it lazily; it is
     # warmed off the startup path by utils/module_warmup.py.
@@ -266,8 +260,8 @@ def _module_alias_map(body: list[ast.stmt]) -> dict[str, str]:
     """Names bound at module scope -> the module path each one stands for.
 
     Needed because the expensive read can be spelled through an alias:
-    ``import config.prompts.prompts_directives as directives`` followed by
-    ``directives.DIRECTIVE_PATTERNS``. Only module-scope bindings count; a name
+    ``import utils.tokenize as tokenize`` followed by
+    ``tokenize.DEFAULT_ENCODER``. Only module-scope bindings count; a name
     rebound inside a function cannot put anything on the import chain.
     """
     aliases: dict[str, str] = {}
@@ -300,7 +294,7 @@ def _dotted_name(node: ast.AST) -> str | None:
 
 
 def _banned_symbol_read(dotted: str, aliases: dict[str, str]) -> tuple[str, str] | None:
-    """Resolve ``directives.DIRECTIVE_PATTERNS`` to a BANNED_SYMBOLS hit."""
+    """Resolve ``tokenize.DEFAULT_ENCODER`` to a BANNED_SYMBOLS hit."""
     parts = dotted.split(".")
     if len(parts) < 2:
         return None
@@ -386,7 +380,7 @@ def check_source(path: Path, source: str, tree: ast.Module) -> list[tuple[int, i
                                 True,
                             )
                         )
-        # Attribute form: `import ... as d` followed by module-scope `d.DIRECTIVE_PATTERNS`.
+        # Attribute form: `import ... as t` followed by module-scope `t.DEFAULT_ENCODER`.
         # Checking only from-imports would let this equivalent form bypass the gate, even though it triggers the same
         # __getattr__ and incurs the same cost (CodeRabbit). Only inspect Load contexts, not assignment targets.
         for node in _iter_eager_nodes(stmt):

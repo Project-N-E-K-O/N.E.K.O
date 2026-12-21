@@ -223,7 +223,7 @@ async def test_passive_recall_reads_reflections_once(tmp_path):
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         await mtc.amemory_turn_context(
-            lanlan_name="小天", text="周末又去吃海底捞了", fact_store=fact_store,
+            character_name="小天", text="周末又去吃海底捞了", fact_store=fact_store,
             reflection_engine=reflection_engine, persona_manager=persona_manager,
             config_manager=MagicMock(), budget_ms=1000, language="zh",
         )
@@ -460,7 +460,7 @@ async def test_a_newer_memory_request_supersedes_the_older_one(tmp_path):
 
     fact_store.aload_facts = AsyncMock(side_effect=slow_first)
     kwargs = dict(
-        lanlan_name="小天", fact_store=fact_store, reflection_engine=reflection_engine,
+        character_name="小天", fact_store=fact_store, reflection_engine=reflection_engine,
         persona_manager=persona_manager, config_manager=MagicMock(), language="zh",
     )
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())), \
@@ -482,7 +482,7 @@ async def test_a_newer_memory_request_supersedes_the_older_one(tmp_path):
 async def test_a_request_still_running_past_the_budget_reads_as_busy(tmp_path):
     fact_store, reflection_engine, persona_manager = _stores(tmp_path, facts=[_fact("f1", "海底捞")])
     kwargs = dict(
-        lanlan_name="小天", text="海底捞", fact_store=fact_store,
+        character_name="小天", text="海底捞", fact_store=fact_store,
         reflection_engine=reflection_engine, persona_manager=persona_manager,
         config_manager=MagicMock(), language="zh",
     )
@@ -514,7 +514,7 @@ async def test_a_cancelled_request_keeps_its_slot_until_its_thread_ends(tmp_path
 
     fact_store, reflection_engine, persona_manager = _stores(tmp_path, facts=[_fact("f1", "海底捞")])
     kwargs = dict(
-        lanlan_name="小天", text="海底捞", fact_store=fact_store,
+        character_name="小天", text="海底捞", fact_store=fact_store,
         reflection_engine=reflection_engine, persona_manager=persona_manager,
         config_manager=MagicMock(), language="zh",
     )
@@ -555,7 +555,7 @@ async def test_a_cancelled_embedding_keeps_the_slot_until_it_drains(tmp_path):
     # native thread exits; the slot must wait for that too.
     fact_store, reflection_engine, persona_manager = _stores(tmp_path, facts=[_fact("f1", "海底捞")])
     kwargs = dict(
-        lanlan_name="小天", text="海底捞", fact_store=fact_store,
+        character_name="小天", text="海底捞", fact_store=fact_store,
         reflection_engine=reflection_engine, persona_manager=persona_manager,
         config_manager=MagicMock(), language="zh",
     )
@@ -608,14 +608,14 @@ async def test_a_timed_out_knowledge_query_skips_the_other_material_type(tmp_pat
 
         scanned: list[tuple[str, ...]] = []
         release = threading.Event()
-        real = query_module.semantic_candidates
+        real = query_module.pack_semantic_matches
 
         def slow_scan(*args, **kwargs):
-            scanned.append(tuple(kwargs.get("allowed_pack_ids", ())))
+            scanned.append(tuple(kwargs.get("pack_ids", ())))
             release.wait(5)
             return real(*args, **kwargs)
 
-        patcher = patch.object(query_module, "semantic_candidates", slow_scan)
+        patcher = patch.object(query_module, "pack_semantic_matches", slow_scan)
         patcher.start()
         result = await service.turn_context(text="我想多了解一点神明", budget_ms=300)
         assert result["result"] == "timeout"
@@ -638,7 +638,7 @@ async def test_a_request_superseded_during_cosine_scoring_stops_there(tmp_path):
         tmp_path, facts=[_fact("f1", "用户最爱吃海底捞", vector=vector)],
     )
     kwargs = dict(
-        lanlan_name="小天", fact_store=fact_store, reflection_engine=reflection_engine,
+        character_name="小天", fact_store=fact_store, reflection_engine=reflection_engine,
         persona_manager=persona_manager, config_manager=MagicMock(), language="zh",
     )
     started, proceed = threading.Event(), threading.Event()
@@ -696,7 +696,7 @@ async def test_a_cancelled_pool_load_keeps_the_slot_until_it_ends(tmp_path):
 
     fact_store.aload_facts = AsyncMock(side_effect=load_facts)
     kwargs = dict(
-        lanlan_name="小天", text="海底捞", fact_store=fact_store,
+        character_name="小天", text="海底捞", fact_store=fact_store,
         reflection_engine=reflection_engine, persona_manager=persona_manager,
         config_manager=MagicMock(), language="zh",
     )
@@ -731,7 +731,7 @@ async def test_a_request_left_without_budget_after_waiting_does_not_start(tmp_pa
     loop.call_later(0.18, mtc._release, "小天", running)
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())):
         result = await mtc.amemory_turn_context(
-            lanlan_name="小天", text="海底捞", fact_store=fact_store,
+            character_name="小天", text="海底捞", fact_store=fact_store,
             reflection_engine=reflection_engine, persona_manager=persona_manager,
             config_manager=MagicMock(), budget_ms=300, language="zh",
         )

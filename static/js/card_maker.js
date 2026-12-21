@@ -105,8 +105,8 @@
     let selectedStickerId = null;
     let modelLayerSelected = false;  // 图层面板中模型是否被选中
 
-    // 当前激活的标签页: 'model-tab' | 'decor-tab'
-    let activeTab = 'model-tab';
+    // 当前工作台模式: 合并为一体化工作台后默认开启贴纸与构图双直操（保留变量名供既有契约兼容）
+    let activeTab = 'decor-tab';
 
     // 可用贴纸列表；带形态数组的条目会在列表和已放置贴纸上提供形态切换。
     const STICKER_LIBRARY_ITEMS = [
@@ -136,14 +136,8 @@
         ['fist-primary-icon.png', 'fist-secondary-icon.png']
     ].map(group => group.map(iconStickerPath));
 
-    const STICKER_VARIANT_ICON = [
-        '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">',
-        '<polyline points="17 1 21 5 17 9"/>',
-        '<path d="M3 11V9a4 4 0 0 1 4-4h14"/>',
-        '<polyline points="7 23 3 19 7 15"/>',
-        '<path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
-        '</svg>'
-    ].join('');
+    // 贴纸格上「切换形态」：登记表 swap（占位，插进页面后 NekoIcons.hydrate 填）
+    const STICKER_VARIANT_ICON = '<svg class="nk-icon nk-icon--sm" data-nk-icon="swap" aria-hidden="true"></svg>';
 
     // ====== DOM 缓存 ======
     const $ = (sel) => document.querySelector(sel);
@@ -155,6 +149,7 @@
     const offsetYVal    = $('#offset-y-val');
     const scaleVal      = $('#scale-val');
     const rotationVal   = $('#rotation-val');
+    const compositionSummaryPill = $('#composition-summary-pill');
     const placeholder   = $('#portrait-placeholder');
     const portraitCanvas = $('#card-portrait-canvas');
     const loadingOverlay = $('#model-loading-overlay');
@@ -216,6 +211,7 @@
             document.title = (window.t ? window.t('cardExport.exportTitle') : '导出角色卡') + ' - Project N.E.K.O.';
             if (titleEl) {
                 titleEl.textContent = window.t ? window.t('cardExport.exportTitle') : '导出角色卡';
+                titleEl.setAttribute('data-i18n', 'cardExport.exportTitle');
             }
             if (exportFullBtn) {
                 exportFullBtn.textContent = window.t ? window.t('cardExport.exportFull', '导出角色卡') : '导出角色卡';
@@ -268,27 +264,47 @@
             });
         }
 
+        // 使用 NekoUI.enhanceSlider 接管全部构图与贴纸滑块（嵌入模式未加载 neko-ui.js 时安全跳过）
+        if (window.NekoUI && typeof window.NekoUI.enhanceSlider === 'function') {
+            [
+                offsetXInput,
+                offsetYInput,
+                scaleInput,
+                rotationInput,
+                $('#sticker-rotation'),
+                $('#sticker-w'),
+                $('#sticker-h'),
+            ].forEach(el => {
+                if (el) window.NekoUI.enhanceSlider(el);
+            });
+        }
+
         // 构图滑块（实时预览由循环驱动，滑块仅更新参数）
         offsetXInput.addEventListener('input', () => {
             composition.offsetX = clamp(Number(offsetXInput.value), MODEL_OFFSET_X_MIN, MODEL_OFFSET_X_MAX);
             offsetXInput.value = composition.offsetX;
             offsetXVal.textContent = composition.offsetX;
+            syncCompositionSummary();
         });
         offsetYInput.addEventListener('input', () => {
             composition.offsetY = clamp(Number(offsetYInput.value), MODEL_OFFSET_Y_MIN, MODEL_OFFSET_Y_MAX);
             offsetYInput.value = composition.offsetY;
             offsetYVal.textContent = composition.offsetY;
+            syncCompositionSummary();
         });
         scaleInput.addEventListener('input', () => {
             composition.scale = clamp(Number(scaleInput.value), MODEL_SCALE_MIN, MODEL_SCALE_MAX);
             scaleInput.value = composition.scale;
             scaleVal.textContent = composition.scale + '%';
+            syncCompositionSummary();
             updatePreviewSourceScaleForZoom();
         });
         rotationInput.addEventListener('input', () => {
             composition.rotation = Number(rotationInput.value);
             rotationVal.textContent = composition.rotation + '°';
+            syncCompositionSummary();
         });
+        syncCompositionSummary();
 
         resetBtn.addEventListener('click', resetComposition);
         refreshBtn.addEventListener('click', () => refreshPreview());
@@ -306,23 +322,6 @@
             return handled ? { handled: true } : undefined;
         };
 
-        // 标签页切换
-        document.querySelectorAll('.panel-tab').forEach(tab => {
-            tab.addEventListener('click', () => {
-                document.querySelectorAll('.panel-tab').forEach(t => t.classList.remove('active'));
-                document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-                tab.classList.add('active');
-                const target = document.getElementById(tab.dataset.tab);
-                if (target) target.classList.add('active');
-                activeTab = tab.dataset.tab;
-                updateStickerInteractivity();
-                if (activeTab === 'model-tab') {
-                    selectSticker(null);
-                }
-                refreshLayerPanel();
-            });
-        });
-
         // 贴纸网格
         initStickerGrid();
 
@@ -337,7 +336,11 @@
         // 锁定比例按钮切换
         if (lockRatioBox) {
             lockRatioBox.addEventListener('click', () => {
-                lockRatioBox.classList.toggle('active');
+                const isActive = lockRatioBox.classList.toggle('active');
+                lockRatioBox.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+                // 锁上是 lock，松开换成 unlock（以前两态是同一把锁）
+                const lockIcon = lockRatioBox.querySelector('.lock-ratio-icon');
+                if (lockIcon && window.NekoIcons) window.NekoIcons.set(lockIcon, isActive ? 'lock' : 'unlock');
             });
         }
         const switchVariantBtn = $('#sticker-switch-variant-btn');
@@ -1569,7 +1572,14 @@
         previewEl.addEventListener('pointerdown', (e) => {
             if (!isModelLoaded) return;
             if (e.button !== 0) return;
-            if (activeTab !== 'model-tab' && !modelLayerSelected) return;
+            if (e.target && typeof e.target.closest === 'function' && e.target.closest('.sticker-placed, .sticker-rotate-handle')) {
+                return;
+            }
+            if (selectedStickerId != null) {
+                selectSticker(null);
+                refreshLayerPanel();
+                return;
+            }
             dragging = true;
             startX = e.clientX;
             startY = e.clientY;
@@ -1589,29 +1599,30 @@
             offsetYInput.value = composition.offsetY;
             offsetXVal.textContent = composition.offsetX;
             offsetYVal.textContent = composition.offsetY;
+            syncCompositionSummary();
         });
 
         const stopDrag = () => { dragging = false; };
         previewEl.addEventListener('pointerup', stopDrag);
         previewEl.addEventListener('pointercancel', stopDrag);
 
-        // 滚轮：模型 tab 缩放模型，装饰 tab 缩放选中贴纸或模型
+        // 滚轮：选中贴纸时缩放贴纸，否则直接缩放立绘构图
         previewEl.addEventListener('wheel', (e) => {
             e.preventDefault();
-            if (activeTab === 'model-tab' || modelLayerSelected) {
+            const selectedSticker = (!modelLayerSelected && activeTab === 'decor-tab') ? getSelectedSticker() : null;
+            if (selectedSticker) {
+                const factor = e.deltaY > 0 ? 0.95 : 1.05;
+                selectedSticker.w = clamp(Math.round(selectedSticker.w * factor), 1, 2000);
+                selectedSticker.h = clamp(Math.round(selectedSticker.h * factor), 1, 2000);
+                _syncStickerSizeUI(selectedSticker);
+                updateStickerElement(selectedSticker);
+            } else {
                 const delta = e.deltaY > 0 ? -5 : 5;
                 composition.scale = clamp(composition.scale + delta, MODEL_SCALE_MIN, MODEL_SCALE_MAX);
                 scaleInput.value = composition.scale;
                 scaleVal.textContent = composition.scale + '%';
+                syncCompositionSummary();
                 updatePreviewSourceScaleForZoom();
-            } else if (activeTab === 'decor-tab') {
-                const s = getSelectedSticker();
-                if (!s) return;
-                const factor = e.deltaY > 0 ? 0.95 : 1.05;
-                s.w = clamp(Math.round(s.w * factor), 1, 2000);
-                s.h = clamp(Math.round(s.h * factor), 1, 2000);
-                _syncStickerSizeUI(s);
-                updateStickerElement(s);
             }
         }, { passive: false });
 
@@ -1812,10 +1823,11 @@
      */
     async function renderFinalPortrait(options = {}) {
         const outputScale = Number.isFinite(options.outputScale) ? options.outputScale : CARD_OUTPUT_SCALE;
+        const renderComposition = options.composition ? { ...options.composition } : { ...composition };
         const previousSourceScale = activeModelSourceScale;
         const exportSourceScale = Math.max(
             outputScale,
-            getExportSourceScaleForZoom(options.composition || composition)
+            getExportSourceScaleForZoom(renderComposition)
         );
 
         if (activeModelSourceScale !== exportSourceScale) {
@@ -1845,8 +1857,18 @@
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
 
-        ctx.fillStyle = '#E8F4F8';
+        const previewEl = $('#card-preview');
+        const portraitAreaEl = $('#card-portrait-area');
+        const isVisibleBg = (color) => Boolean(color && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)');
+        const previewBg = previewEl && typeof getComputedStyle === 'function' ? getComputedStyle(previewEl).backgroundColor : '';
+        const areaBg = portraitAreaEl && typeof getComputedStyle === 'function' ? getComputedStyle(portraitAreaEl).backgroundColor : '';
+        // 导出底色与画布预览保持一致：按 DOM 叠放顺序先铺 #card-preview 再叠 #card-portrait-area，未取到样式时回退默认浅底。
+        ctx.fillStyle = isVisibleBg(previewBg) ? previewBg : '#E8F4F8';
         ctx.fillRect(0, 0, outW, outH);
+        if (isVisibleBg(areaBg)) {
+            ctx.fillStyle = areaBg;
+            ctx.fillRect(0, 0, outW, outH);
+        }
 
         // 绘制顺序：模型下方贴纸 → 模型 → 模型上方贴纸。
         // layerOrder 是面板从上到下的顺序，canvas 需要从下到上绘制才会与图层面板一致。
@@ -1865,7 +1887,7 @@
                 await drawStickerList(ctx, belowStickers, outW, outH);
             }
 
-            drawModelWithComposition(ctx, srcCanvas, outW, outH, options.composition);
+            drawModelWithComposition(ctx, srcCanvas, outW, outH, renderComposition);
 
             if (aboveStickers.length > 0) {
                 await drawStickerList(ctx, aboveStickers, outW, outH);
@@ -1907,7 +1929,9 @@
         // "导入自定义贴纸"按钮
         const importItem = document.createElement('div');
         importItem.className = 'sticker-item sticker-import-btn';
-        importItem.innerHTML = '<svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+        // 贴纸格里「导入自定义贴纸」那一格：登记表 plus（plus 只有细线，按小图标画，尺寸在 card_maker.css 里给）
+        importItem.innerHTML = '<svg class="nk-icon nk-icon--sm sticker-import-icon" data-nk-icon="plus" aria-hidden="true"></svg>';
+        if (window.NekoIcons) window.NekoIcons.hydrate(importItem);
         importItem.title = t('cardExport.importSticker', '导入自定义贴纸');
         importItem.addEventListener('click', () => importCustomSticker());
         grid.appendChild(importItem);
@@ -1964,6 +1988,7 @@
             switchBtn.type = 'button';
             switchBtn.className = 'sticker-variant-toggle-btn';
             switchBtn.innerHTML = STICKER_VARIANT_ICON;
+            if (window.NekoIcons) window.NekoIcons.hydrate(switchBtn);
             const label = t('cardExport.switchStickerVariant', '切换形态');
             switchBtn.title = label;
             switchBtn.setAttribute('aria-label', label);
@@ -2343,32 +2368,6 @@
         if (hv) hv.textContent = s.h + 'px';
     }
 
-    /** 根据当前活动标签页切换贴纸的可交互性 */
-    function updateStickerInteractivity() {
-        const enabled = (activeTab === 'decor-tab');
-        document.querySelectorAll('.sticker-placed').forEach(el => {
-            el.style.pointerEvents = (enabled && !modelLayerSelected) ? 'auto' : 'none';
-        });
-        // 模型模式显示拖拽光标，装饰模式显示默认光标
-        const preview = $('#card-preview');
-        if (preview) {
-            preview.style.cursor = (activeTab === 'model-tab') ? 'grab' : 'default';
-        }
-        // 非装饰模式隐藏旋转手柄
-        if (!enabled) {
-            updateRotateHandle(null);
-            updateStickerSelectionFrame(null);
-            modelLayerSelected = false;
-            const area = $('#card-portrait-area');
-            if (area) area.classList.remove('model-focused');
-        } else if (!modelLayerSelected) {
-            const s = getSelectedSticker();
-            updateStickerSelectionFrame(s);
-            updateRotateHandle(s);
-        }
-        updateStickerOverlayOrder();
-    }
-
     function isPointerInsideStickerSelectionBox(s, clientX, clientY) {
         const area = $('#card-portrait-area');
         if (!area || !s) return false;
@@ -2689,7 +2688,7 @@
         document.body?.classList.toggle('card-maker-loading', isLocked);
 
         const controls = document.querySelectorAll(
-            '#control-panel button, #control-panel input, #control-panel select, #control-panel textarea, ' +
+            '#control-panel button, #control-panel input, #control-panel select, #control-panel textarea, .card-stage-toolbar button, ' +
             '.page-title-bar button, [data-neko-window-control]'
         );
         controls.forEach(control => {
@@ -2721,6 +2720,17 @@
         updateCardMakerInteractivity(show);
     }
 
+    function syncCompositionSummary() {
+        if (!compositionSummaryPill) return;
+        const parts = [`${composition.scale}%`, `${composition.rotation}°`];
+        if (composition.offsetX !== 0 || composition.offsetY !== 0) {
+            const ox = composition.offsetX > 0 ? `+${composition.offsetX}` : `${composition.offsetX}`;
+            const oy = composition.offsetY > 0 ? `+${composition.offsetY}` : `${composition.offsetY}`;
+            parts.push(`${ox}, ${oy}`);
+        }
+        compositionSummaryPill.textContent = parts.join(' · ');
+    }
+
     function resetComposition() {
         composition.offsetX = 0;
         composition.offsetY = 0;
@@ -2734,6 +2744,7 @@
         offsetYVal.textContent = '0';
         scaleVal.textContent = '100%';
         rotationVal.textContent = '0°';
+        syncCompositionSummary();
     }
 
     function waitForCondition(condFn, timeoutMs, label) {
@@ -2869,7 +2880,8 @@
         item.className = 'layer-item is-model' + (modelLayerSelected ? ' selected' : '');
         item.dataset.layerIdx = orderIdx;
         item.draggable = true;
-        item.innerHTML = `<span class="layer-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="10" r="3"/><path d="M6 21v-1a6 6 0 0112 0v1"/></svg></span><span class="layer-item-name">${t('cardExport.modelLayer', '模型')}</span><span class="layer-drag-handle">⠿</span>`;
+        item.innerHTML = `<span class="layer-item-icon"><svg class="nk-icon nk-icon--sm" data-nk-icon="user" aria-hidden="true"></svg></span><span class="layer-item-name">${t('cardExport.modelLayer', '模型')}</span><span class="layer-drag-handle"><svg class="nk-icon nk-icon--sm" data-nk-icon="grip" aria-hidden="true"></svg></span>`;
+        if (window.NekoIcons) window.NekoIcons.hydrate(item);
 
         item.addEventListener('click', () => {
             selectModelLayer();
@@ -2897,7 +2909,8 @@
         const delBtn = document.createElement('span');
         delBtn.className = 'layer-delete-btn';
         delBtn.title = t('cardExport.removeSticker', '删除选中');
-        delBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+        delBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
+        if (window.NekoIcons) window.NekoIcons.hydrate(delBtn);
         delBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             removeStickerById(s.id);
@@ -2905,7 +2918,8 @@
 
         const handle = document.createElement('span');
         handle.className = 'layer-drag-handle';
-        handle.textContent = '⠿';
+        handle.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="grip" aria-hidden="true"></svg>';
+        if (window.NekoIcons) window.NekoIcons.hydrate(handle);
 
         item.appendChild(thumb);
         item.appendChild(name);

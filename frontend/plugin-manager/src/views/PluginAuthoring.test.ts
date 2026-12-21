@@ -5,7 +5,7 @@ import pythonPackagesZhCn from '@/i18n/python-packages/zh-CN'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, markRaw, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import PluginAuthoring from './PluginAuthoring.vue'
 import authoringEnUs from '@/i18n/authoring/en-US'
 import authoringZhCn from '@/i18n/authoring/zh-CN'
@@ -50,6 +50,7 @@ const api = vi.hoisted(() => ({
   buildPluginCli: vi.fn(),
   downloadPluginPackage: vi.fn(),
   fetchMarketPluginVersions: vi.fn(),
+  getRuntimeAdvisories: vi.fn(),
   push: vi.fn(),
   route: { query: {} as Record<string, string> },
 }))
@@ -86,6 +87,10 @@ vi.mock('@/api/projectPythonPackages', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/projectPythonPackages')>()),
   getProjectPythonPackages: api.getProjectPythonPackages,
   saveProjectPythonRequirements: api.saveProjectPythonRequirements,
+}))
+vi.mock('@/api/runtimeScheduler', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/runtimeScheduler')>()),
+  getRuntimeAdvisories: api.getRuntimeAdvisories,
 }))
 vi.mock('vue-router', () => ({
   onBeforeRouteLeave: vi.fn(),
@@ -420,15 +425,33 @@ beforeEach(() => {
   api.fetchMarketPluginVersions.mockResolvedValue(null)
   // A machine with every publishing tool, unless a test says otherwise.
   api.getPluginToolchain.mockResolvedValue(readyToolchain())
+  api.getRuntimeAdvisories.mockResolvedValue({
+    advisories: [],
+    summary: {
+      total: 0,
+      active: 0,
+      dismissed: 0,
+      user_active: 0,
+      developer_active: 0,
+      estimated_savings_mb: 0,
+    },
+  })
   market.authenticated = false
   market.listMarketSubmissions.mockResolvedValue({ items: [] })
   market.listMarketZones.mockResolvedValue([{ id: 'game', name: 'Game' }])
 })
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers()
   cleanup?.()
   cleanup = undefined
+  // The workbench reports results through ElMessage toasts, which live outside the
+  // app with a 3s auto-close timer. Clearing document.body only detaches them; close
+  // them while happy-dom is still up and wait until they are removed (which clears the
+  // timer), so the timer cannot run the leave transition after teardown and fail the
+  // run with an unhandled `requestAnimationFrame is not defined`.
+  ElMessage.closeAll()
+  await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -792,15 +815,15 @@ describe('authoring workbench backed by the server project list', () => {
     expect(api.startPluginProjectPublish).not.toHaveBeenCalled()
   })
 
-  it('reads a listed version from the Market after the server forgot the task', async () => {
+  it.each(['0.2.0', 'v0.2.0'])('reads a listed Market version %s after the server forgot the task', async version => {
     api.route.query = { project: 'p1' }
     api.listPluginProjects.mockResolvedValue([listed])
     api.getPluginProjectPublishStatus.mockResolvedValue(
       publishStatus({ remote: { release: { state: 'published', missing_assets: [], workflow: 'success' as const, ready: true } } })
     )
     api.fetchMarketPluginVersions.mockResolvedValue([
-      { id: 3, plugin_id: 7, version: 'v0.1.0' },
-      { id: 4, plugin_id: 7, version: 'v0.2.0' },
+      { id: 3, plugin_id: 7, version: '0.1.0' },
+      { id: 4, plugin_id: 7, version },
     ])
     approvedSubmission()
     const container = await mount()

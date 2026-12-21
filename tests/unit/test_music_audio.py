@@ -1,7 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from utils import music_audio as audio

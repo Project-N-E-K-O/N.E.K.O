@@ -31,8 +31,11 @@ where ``game_router`` registers its handlers at import time.
 from __future__ import annotations
 
 import asyncio
-from typing import Dict, Tuple
+from collections.abc import MutableMapping
+from typing import Tuple
 from weakref import WeakValueDictionary
+
+from utils.takeover_lease import get_takeover_lease_registry
 
 
 # Tuple key (not a `f"{lanlan}:{game_type}"` string):
@@ -51,11 +54,13 @@ from weakref import WeakValueDictionary
 # session_id intentionally does NOT enter the key — adding it would let two
 # pages of the same character + game co-exist and break that invariant.
 _RouteStateKey = Tuple[str, str]
-_game_route_states: Dict[_RouteStateKey, dict] = {}
+_game_route_states: MutableMapping[_RouteStateKey, dict] = (
+    get_takeover_lease_registry().make_game_states_view()
+)
 
 
-def _route_state_key(lanlan_name: str, game_type: str) -> _RouteStateKey:
-    return (str(lanlan_name or ""), str(game_type or ""))
+def _route_state_key(character_name: str, game_type: str) -> _RouteStateKey:
+    return (str(character_name or ""), str(game_type or ""))
 
 
 def game_route_identity_mismatch_reason(
@@ -92,7 +97,7 @@ def game_route_identity_mismatch_reason(
 # finalize, character-switch finalize) against in-flight chat work for the
 # same route slot. Same key domain as ``_game_route_states`` so the
 # supersede invariant stays self-consistent — there is exactly one lock
-# per ``(lanlan, game_type)`` slot in this process, regardless of
+# per ``(character, game_type)`` slot in this process, regardless of
 # session_id churn. We deliberately keep entries around even after the
 # state slot is popped: a fresh ``/route/start`` racing against the tail of
 # a sweep finalize must serialize against that same instance.  Weak values
@@ -110,7 +115,7 @@ _route_state_locks: WeakValueDictionary[_RouteStateKey, "asyncio.Lock"] = (
 # game types (start supersede, explicit end, and heartbeat expiry). Without
 # this outer lock, two concurrent
 # ``/route/start`` calls for the SAME ``lanlan_name`` but DIFFERENT
-# ``game_type`` acquire DIFFERENT per-(lanlan, game_type) locks, so each
+# ``game_type`` acquire DIFFERENT per-(character, game_type) locks, so each
 # scan misses the other's pending activation and both end up activating
 # in parallel, breaking the "one active game route per character"
 # supersede invariant.
@@ -127,8 +132,8 @@ _route_supersede_locks: WeakValueDictionary[str, "asyncio.Lock"] = (
 )
 
 
-def _get_route_lock(lanlan_name: str, game_type: str) -> "asyncio.Lock":
-    """Return (and lazily create) the ``asyncio.Lock`` for ``(lanlan, game_type)``.
+def _get_route_lock(character_name: str, game_type: str) -> "asyncio.Lock":
+    """Return (and lazily create) the ``asyncio.Lock`` for ``(character, game_type)``.
 
     The dict insert + read happen entirely synchronously without ``await``,
     so two coroutines racing into this helper on the same loop cannot both
@@ -137,14 +142,14 @@ def _get_route_lock(lanlan_name: str, game_type: str) -> "asyncio.Lock":
     is irrelevant here: in production the FastAPI app loop is the only
     consumer, and unit tests construct an isolated loop per test.
     """
-    key = _route_state_key(lanlan_name, game_type)
+    key = _route_state_key(character_name, game_type)
     lock = _route_state_locks.get(key)
     if lock is None:
         lock = _route_state_locks.setdefault(key, asyncio.Lock())
     return lock
 
 
-def _get_supersede_lock(lanlan_name: str) -> "asyncio.Lock":
+def _get_supersede_lock(character_name: str) -> "asyncio.Lock":
     """Return (and lazily create) the per-``lanlan_name`` supersede lock.
 
     OUTER in the lock-ordering rule documented on
@@ -153,49 +158,83 @@ def _get_supersede_lock(lanlan_name: str) -> "asyncio.Lock":
     ``await``, so a single Lock instance per lanlan_name wins regardless
     of how many coroutines race into this helper.
     """
-    key = str(lanlan_name or "")
+    key = str(character_name or "")
     lock = _route_supersede_locks.get(key)
     if lock is None:
         lock = _route_supersede_locks.setdefault(key, asyncio.Lock())
     return lock
 
 
+# Route cleanup and role-local readers use the same wall-clock grace window.
+_GAME_ROUTE_HEARTBEAT_TIMEOUT_SECONDS = 10.0
+_GAME_ROUTE_HIDDEN_HEARTBEAT_TIMEOUT_SECONDS = 60.0
+
+
+def _route_liveness_at(state: dict) -> float:
+    """Return the timestamp proving the game page heartbeat is still alive."""
+    for key in ("last_heartbeat_at", "created_at"):
+        try:
+            value = float(state.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    return 0.0
+
+
+def _route_heartbeat_expired(state: dict, now: float) -> bool:
+    return now - _route_liveness_at(state) > _route_heartbeat_timeout_seconds(state)
+
+
+def _route_heartbeat_timeout_seconds(state: dict) -> float:
+    """Use a longer grace window while the browser reports the game tab hidden."""
+    visibility = str(state.get("visibility_state") or "").strip().lower()
+    page_visible = state.get("page_visible")
+    hidden = page_visible is False or visibility in {"hidden", "prerender", "unloaded"}
+    key = "hidden_heartbeat_timeout_seconds" if hidden else "heartbeat_timeout_seconds"
+    fallback = _GAME_ROUTE_HIDDEN_HEARTBEAT_TIMEOUT_SECONDS if hidden else _GAME_ROUTE_HEARTBEAT_TIMEOUT_SECONDS
+    try:
+        return max(1.0, float(state.get(key, fallback) or fallback))
+    except (TypeError, ValueError):
+        return fallback
+
+
 def _get_active_game_route_state(
-    lanlan_name: str,
+    character_name: str,
     game_type: str | None = None,
 ) -> dict | None:
     if game_type:
-        state = _game_route_states.get(_route_state_key(lanlan_name, game_type))
+        state = _game_route_states.get(_route_state_key(character_name, game_type))
         return state if state and state.get("game_route_active") else None
-    target_lanlan = str(lanlan_name or "")
-    for (key_lanlan, _key_game), state in _game_route_states.items():
-        if key_lanlan == target_lanlan and state.get("game_route_active"):
+    target_lanlan = str(character_name or "")
+    for (key_character, _key_game), state in _game_route_states.items():
+        if key_character == target_lanlan and state.get("game_route_active"):
             return state
     return None
 
 
-def is_game_route_active(lanlan_name: str, game_type: str | None = None) -> bool:
+def is_game_route_active(character_name: str, game_type: str | None = None) -> bool:
     """True iff a game route for (lanlan_name, [game_type]) is currently active."""
-    return _get_active_game_route_state(lanlan_name, game_type) is not None
+    return _get_active_game_route_state(character_name, game_type) is not None
 
 
 def get_active_game_route_identity(
-    lanlan_name: str,
+    character_name: str,
 ) -> tuple[str, str] | None:
     """Return the concrete active ``(game_type, session_id)`` identity."""
 
-    identity = get_active_game_route_generation_identity(lanlan_name)
+    identity = get_active_game_route_generation_identity(character_name)
     return identity[:2] if identity is not None else None
 
 
 def get_active_game_route_generation_identity(
-    lanlan_name: str,
+    character_name: str,
 ) -> tuple[str, str, str] | None:
     """Return the active route identity including its optional SDK generation."""
 
-    target_lanlan = str(lanlan_name or "")
-    for (key_lanlan, key_game), state in _game_route_states.items():
-        if key_lanlan != target_lanlan or not state.get("game_route_active"):
+    target_lanlan = str(character_name or "")
+    for (key_character, key_game), state in _game_route_states.items():
+        if key_character != target_lanlan or not state.get("game_route_active"):
             continue
         session_id = str(state.get("session_id") or "").strip()
         if not session_id:

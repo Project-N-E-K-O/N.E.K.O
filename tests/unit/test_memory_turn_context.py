@@ -90,7 +90,7 @@ async def _run(tmp_path, text, *, service=None, budget_ms=1000, session_started_
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=service or _no_vectors())), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         return await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text=text,
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -239,7 +239,7 @@ async def test_recall_memory_finds_persona_entries_the_prompt_left_out(tmp_path)
     with patch("memory.hybrid_recall._cosine_rank", new=AsyncMock(return_value=[])), \
          patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
         result = await hybrid_recall(
-            lanlan_name="小天", query="布偶猫", fact_store=fact_store,
+            character_name="小天", query="布偶猫", fact_store=fact_store,
             reflection_engine=reflection_engine, config_manager=MagicMock(),
             persona_manager=persona_manager,
         )
@@ -257,7 +257,7 @@ async def test_recall_memory_answers_with_keywords_when_vectors_run_over_budget(
     with patch("memory.hybrid_recall._cosine_rank", new=slow_cosine), \
          patch("memory.hybrid_recall.HYBRID_RECALL_BM25_THRESHOLD", 0.0):
         result = await hybrid_recall(
-            lanlan_name="小天", query="海底捞", fact_store=fact_store,
+            character_name="小天", query="海底捞", fact_store=fact_store,
             reflection_engine=reflection_engine, config_manager=MagicMock(),
             budget_ms=200,
         )
@@ -385,3 +385,115 @@ async def test_with_vectors_a_rare_term_also_needs_the_meaning_to_agree(tmp_path
     assert result["retrieval_mode"] == "hybrid"
     assert "far" not in result["memory_ids"]
     assert result["memory_ids"][0] == "near"
+
+
+# ── the rare-term route's cosine bar is the small-talk median ──────
+
+FILLER = [0, 0, 0, 0, 0, 0, 1, 0]
+
+
+def _calibrate_with_spread():
+    """Probes that score 0.4 or 0.6 against the pool's filler memory.
+
+    Background: base (median) 0.4, high 0.6, spread 0.2. The memory bars are
+    then dual = 0.6 + 1.0 * 0.2 = 0.8 and meaning alone = 0.6 + 1.5 * 0.2 = 0.9,
+    both above the base the rare-term route uses.
+    """
+    scores = [0.4] * 40 + [0.6] * 24
+    probes = np.zeros((len(scores), 8), dtype=np.float32)
+    for row, score in enumerate(scores):
+        probes[row, 6] = score
+        probes[row, 7] = np.sqrt(1 - score * score)
+    mtc._probes.vectors[MODEL_ID] = probes
+
+
+def _at(cosine):
+    """A memory vector with this cosine to the query ``[1, 0, ...]``."""
+    return [cosine, np.sqrt(1 - cosine * cosine), 0, 0, 0, 0, 0, 0]
+
+
+QUERY = [1, 0, 0, 0, 0, 0, 0, 0]
+
+
+async def test_a_rare_term_with_a_cosine_above_the_background_median_brings_its_memory(tmp_path):
+    _calibrate_with_spread()
+    facts = [
+        # Shares one rare term ("游泳课"); 0.6 is below the dual bar (0.8).
+        _fact("swim", "用户报了游泳课", vector=_at(0.6)),
+        _fact("filler", "用户养了一盆绿萝", vector=FILLER),
+    ]
+    result = await _run(tmp_path, "游泳课好累", service=_vectors(QUERY), facts=facts)
+    assert result["retrieval_mode"] == "hybrid"
+    assert result["result"] == "matched"
+    assert result["memory_ids"] == ["swim"]
+
+
+async def test_a_rare_term_with_a_cosine_below_the_background_median_brings_nothing(tmp_path):
+    _calibrate_with_spread()
+    facts = [
+        # Above the 0.3 floor, below the 0.4 median.
+        _fact("swim", "用户报了游泳课", vector=_at(0.35)),
+        _fact("filler", "用户养了一盆绿萝", vector=FILLER),
+    ]
+    result = await _run(tmp_path, "游泳课好累", service=_vectors(QUERY), facts=facts)
+    assert result["retrieval_mode"] == "hybrid"
+    assert result["result"] == "miss"
+
+
+@pytest.mark.parametrize(("cosine", "expected"), [(0.6, []), (0.85, ["hotpot"])])
+async def test_without_a_rare_term_keywords_still_need_the_dual_bar(tmp_path, cosine, expected):
+    _calibrate_with_spread()
+    facts = [
+        # Shares only "火锅": two characters, not a rare term.
+        _fact("hotpot", "用户爱吃火锅", vector=_at(cosine)),
+        _fact("filler", "用户养了一盆绿萝", vector=FILLER),
+    ]
+    result = await _run(tmp_path, "火锅真好吃", service=_vectors(QUERY), facts=facts)
+    assert result["retrieval_mode"] == "hybrid"
+    assert result["memory_ids"] == expected
+
+
+@pytest.mark.parametrize(("cosine", "expected"), [(0.6, []), (0.85, []), (0.95, ["hike"])])
+async def test_without_shared_terms_meaning_alone_still_needs_its_own_bar(tmp_path, cosine, expected):
+    _calibrate_with_spread()
+    facts = [
+        _fact("hike", "用户周末常去爬山", vector=_at(cosine)),
+        _fact("filler", "用户养了一盆绿萝", vector=FILLER),
+    ]
+    result = await _run(tmp_path, "游泳课好累", service=_vectors(QUERY), facts=facts)
+    assert result["retrieval_mode"] == "hybrid"
+    assert result["memory_ids"] == expected
+
+
+async def test_without_a_calibration_a_rare_term_still_needs_a_second_one(tmp_path, monkeypatch):
+    # The probes are still being embedded: no background yet.
+    monkeypatch.setattr(mtc, "_ensure_probe_vectors", lambda service, model_id: None)
+    one = await _run(
+        tmp_path, "游泳课好累", service=_vectors(QUERY),
+        facts=[_fact("swim", "用户报了游泳课", vector=QUERY)],
+    )
+    assert one["retrieval_mode"] == "bm25"
+    assert one["result"] == "miss"
+    two = await _run(
+        tmp_path, "周末又去吃海底捞了", service=_vectors(QUERY),
+        facts=[_fact("hotpot", "用户最爱吃海底捞", vector=QUERY)],
+    )
+    assert two["retrieval_mode"] == "bm25"
+    assert two["memory_ids"] == ["hotpot"]
+
+
+async def test_a_memory_without_a_vector_still_needs_two_rare_terms(tmp_path):
+    _calibrate_with_spread()
+    filler = _fact("filler", "用户养了一盆绿萝", vector=FILLER)
+    one = await _run(
+        tmp_path, "游泳课好累", service=_vectors(QUERY),
+        facts=[_fact("swim", "用户报了游泳课"), filler],
+    )
+    assert one["retrieval_mode"] == "hybrid"
+    assert one["result"] == "miss"
+    two = await _run(
+        tmp_path, "周末又去吃海底捞了", service=_vectors(QUERY),
+        facts=[_fact("hotpot", "用户最爱吃海底捞"), filler],
+    )
+    assert two["retrieval_mode"] == "hybrid"
+    assert two["memory_ids"] == ["hotpot"]

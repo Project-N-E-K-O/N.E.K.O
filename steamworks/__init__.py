@@ -10,7 +10,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 __version__ = '2.0.0'
 __author__  = 'GP Garcia'
 
-import sys, os, time
+import sys, os, threading, time
 from ctypes import *
 from enum import Enum
 
@@ -56,6 +56,78 @@ def _linux_dlopen_mode(*, global_symbols: bool = False, lazy: bool = False) -> i
     else:
         mode |= getattr(os, "RTLD_NOW", 0)
     return mode
+
+
+# SteamAPI_Init waits on the Steam client without a timeout of its own. While
+# Windows boots, the client may be updating or still logging in and never
+# answer, which used to hang every caller (launcher prelaunch import, main
+# server startup, lazy reconnects) and with it the whole backend.
+STEAM_INIT_TIMEOUT_SECONDS = 8.0
+# Held by the worker for as long as the native call runs, possibly for good:
+# the SDK is process-global, so a second call must not start meanwhile.
+_native_init_guard = threading.Lock()
+
+
+def _run_native_init(call, *, timeout: float | None = None, wait_for_pending: bool = False) -> int:
+    """Run the native init on a daemon thread and stop waiting after ``timeout``.
+
+    A native call cannot be interrupted, so a timed-out one is left behind.
+    Until it returns, further attempts fail at once, because lazy reconnects may
+    run on an event loop; afterwards the next attempt succeeds normally. With
+    ``wait_for_pending``, the attempt spends its own timeout waiting for the
+    abandoned call first.
+    """
+    if timeout is None:
+        timeout = STEAM_INIT_TIMEOUT_SECONDS
+    deadline = time.monotonic() + timeout
+    guard = _native_init_guard
+    if not (guard.acquire(timeout=timeout) if wait_for_pending else guard.acquire(blocking=False)):
+        raise SteamConnectionException('A previous Steam initialization is still waiting for the Steam client')
+
+    outcome: dict = {}
+
+    def _worker() -> None:
+        try:
+            outcome['result'] = call()
+        except BaseException as exc:
+            outcome['error'] = exc
+        finally:
+            guard.release()
+
+    worker = threading.Thread(target=_worker, name='steam-native-init', daemon=True)
+    try:
+        worker.start()
+    except BaseException:
+        guard.release()
+        raise
+    worker.join(max(0.0, deadline - time.monotonic()))
+    if worker.is_alive():
+        raise SteamConnectionException(f'Steam client did not respond within {timeout:g}s')
+    if 'error' in outcome:
+        raise outcome['error']
+    return outcome['result']
+
+
+def _registered_steam_process_is_stale() -> bool:
+    """Whether the pid Steam left in the registry now belongs to an unrelated program.
+
+    A Windows shutdown can end Steam before it clears its pid, and the number may
+    be reused after the reboot. A wrong yes turns every Steam feature off, while a
+    wrong no only costs the init timeout, so any name with "steam" in it (renamed
+    or regional clients) and anything uncertain count as not stale.
+    """
+    if sys.platform != 'win32':
+        return False
+    try:
+        import winreg
+
+        import psutil
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam\ActiveProcess') as key:
+            pid = int(winreg.QueryValueEx(key, 'pid')[0])
+        return pid > 0 and 'steam' not in psutil.Process(pid).name().lower()
+    except Exception:
+        return False
 
 
 _LINUX_OPTIONAL_WRAPPER_METHODS = {
@@ -275,9 +347,11 @@ class STEAMWORKS(object):
         self.Input          = SteamInput(self)
 
 
-    def initialize(self) -> bool:
+    def initialize(self, *, wait_for_pending: bool = False) -> bool:
         """Initialize Steam API connection
 
+        :param wait_for_pending: wait (within the init timeout) for an earlier
+            attempt that is still running; never set this on an event loop
         :return: bool
         """
         if not self.loaded():
@@ -285,6 +359,9 @@ class STEAMWORKS(object):
 
         if not self.IsSteamRunning():
             raise SteamNotRunningException('Steam is not running')
+
+        if _registered_steam_process_is_stale():
+            raise SteamNotRunningException('Steam is not running (stale process id)')
 
         # Boot up the Steam API
         if sys.platform in ('linux', 'linux2') and self._steam_api_cdll is not None:
@@ -294,9 +371,9 @@ class STEAMWORKS(object):
                 "SteamAPI_Init",
             )
             init_safe.restype = c_bool
-            result = 0 if init_safe() else 3
+            result = 0 if _run_native_init(init_safe, wait_for_pending=wait_for_pending) else 3
         else:
-            result = self._cdll.SteamInit()
+            result = _run_native_init(self._cdll.SteamInit, wait_for_pending=wait_for_pending)
         if result == 2:
             raise SteamNotRunningException('Steam is not running')
 

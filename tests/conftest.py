@@ -197,6 +197,22 @@ from tests.xdist_crash_guard import (  # noqa: E402
 )
 
 
+@pytest.fixture(autouse=True)
+def _reset_memory_summary_alerts_state():
+    """Keep process-level memory summary alert state isolated across tests."""
+    def _reset():
+        mod = _sys.modules.get("utils.memory_summary_alerts")
+        if mod is not None:
+            mod._reset_for_tests()
+        cs = _sys.modules.get("main_logic.cross_server")
+        if cs is not None and hasattr(cs, "reset_split_process_summary_alert_state"):
+            cs.reset_split_process_summary_alert_state()
+
+    _reset()
+    yield
+    _reset()
+
+
 @pytest.fixture
 def real_root_resolution():
     """Restore ConfigManager's genuine directory resolution for this test.
@@ -291,18 +307,22 @@ def _ensure_playwright_browsers():
     import subprocess
 
     # ── 1. Probe: can we already launch chromium? ──────────────────────
-    try:
-        probe = subprocess.run(
-            [sys.executable, "-c",
-             ("from playwright.sync_api import sync_playwright;"
-              "p=sync_playwright().start(); b=p.chromium.launch(headless=True);"
-              "b.close(); p.stop()")],
-            capture_output=True, text=True, timeout=30,
-        )
-        if probe.returncode == 0:
-            return  # Already installed – nothing to do.
-    except Exception as exc:
-        logger.debug("Playwright probe failed, will attempt install: %s", exc)
+    def _launches() -> bool:
+        try:
+            probe = subprocess.run(
+                [sys.executable, "-c",
+                 ("from playwright.sync_api import sync_playwright;"
+                  "p=sync_playwright().start(); b=p.chromium.launch(headless=True);"
+                  "b.close(); p.stop()")],
+                capture_output=True, text=True, timeout=30,
+            )
+            return probe.returncode == 0
+        except Exception as exc:
+            logger.debug("Playwright probe failed: %s", exc)
+            return False
+
+    if _launches():
+        return  # Already installed – nothing to do.
 
     # ── 2. Attempt installation ────────────────────────────────────────
     logger.info("Playwright chromium not found, attempting install...")
@@ -316,6 +336,10 @@ def _ensure_playwright_browsers():
         [sys.executable, "-m", "playwright", "install", "chromium", "--with-deps"],
         [sys.executable, "-m", "playwright", "install", "chromium"],
     ]
+    if sys.platform == "win32":
+        # There --with-deps installs a Windows Server feature (Media Foundation),
+        # which takes minutes; only needed when the browser does not start without it.
+        install_commands.reverse()
 
     # Try each command twice: first with the default CDN, then with the
     # Google mirror.  We iterate (default-env, mirror-env) x (commands).
@@ -335,6 +359,9 @@ def _ensure_playwright_browsers():
                     timeout=300, env=run_env,
                 )
                 if result.returncode == 0:
+                    if sys.platform == "win32" and "--with-deps" not in cmd and not _launches():
+                        logger.info("Chromium installed but does not start; installing its system packages.")
+                        continue
                     logger.info("Playwright chromium installed successfully.")
                     return
                 else:
@@ -686,12 +713,6 @@ def clean_user_data_dir(tmp_path_factory):
     # app root unless a test explicitly mocks a blocked storage state.
     from utils.storage_policy import save_storage_policy
 
-    save_storage_policy(
-        None,
-        selected_root=cm.app_docs_dir,
-        anchor_root=cm.anchor_root,
-        selection_source="test",
-    )
     cm.save_root_state(cm.build_default_root_state())
     storage_migration_path = cm.local_state_dir / "storage_migration.json"
     if storage_migration_path.exists():
@@ -704,7 +725,9 @@ def clean_user_data_dir(tmp_path_factory):
     legacy_patcher.start()
     
     try:
-        yield tmp_path
+        with patch.object(cm, "_get_standard_data_directory_candidates", return_value=[tmp_path]):
+            save_storage_policy(cm, selected_root=cm.app_docs_dir, selection_source="test")
+            yield tmp_path
     finally:
         patcher.stop()
         legacy_patcher.stop()
@@ -757,7 +780,7 @@ def mock_memory_server():
     def get_memory(character: str):
         return PlainTextResponse(f"Mock memory context for {character}.")
 
-    import httpx
+    import httpx2 as httpx
 
     def _is_memory_server_ready(timeout_seconds: float = 1.0) -> bool:
         # HTTP readiness is better than raw TCP connect: it proves FastAPI is serving,

@@ -137,17 +137,25 @@ def _idle_seconds(session: Session, agent: Any, now: float) -> float:
 
     Since its last commission was over, or since the user recalled its
     task agent if that was later. For ever where the user dismissed
-    its task agent, or that works in another session by now
-    (``ledger.Agent``): it is given no work until the user recalls it.
+    its task agent, that works in another session by now
+    (``ledger.Agent``), or an ad-hoc member has passed its shorter idle
+    lifetime (``SESSION_ADHOC_MEMBER_LIFETIME_HOURS``): it is given no
+    work until the user recalls it.
     (Whose a session is is another matter: the sessions that did a
     thing that came up often enough become a project's all the same,
     shelved ones among them, and stay shelved there.)
     """
+    from nekopower.host.ledger import session_idle_lifetime
+
     if agent is None:
-        return max(0.0, now - session.last_active_at)
-    if agent.session_id != session.id or agent.dismissed_at is not None:
+        idle = max(0.0, now - session.last_active_at)
+    else:
+        if agent.session_id != session.id or agent.dismissed_at is not None:
+            return float("inf")
+        idle = max(0.0, now - max(session.last_active_at, agent.recalled_at or 0.0))
+    if session.kind == "line" and session.adhoc and idle >= session_idle_lifetime(session):
         return float("inf")
-    return max(0.0, now - max(session.last_active_at, agent.recalled_at or 0.0))
+    return idle
 
 
 class Families:

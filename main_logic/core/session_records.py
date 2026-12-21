@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 from dataclasses import dataclass, field
 from functools import wraps
+from weakref import ref
 
 
 _start_context = contextvars.ContextVar("session_start_operation", default=None)
@@ -27,6 +28,60 @@ class StartOperation:
     children: set = field(default_factory=set)
     pending_inputs: tuple = ()
     previous_session: object = None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SessionIdentity:
+    """A hot swap can replace a client without a new start, and a reconnect can reuse it."""
+
+    session: object | None
+    generation: int | None
+    connection_generation: int | None
+
+    @classmethod
+    def capture(cls, manager, session=None) -> SessionIdentity:
+        if session is None:
+            session = getattr(manager, "session", None)
+        return cls(
+            session,
+            getattr(manager, "_session_generation", None),
+            getattr(session, "_connection_generation", None),
+        )
+
+    def is_current(self, manager, *, pending: bool = False) -> bool:
+        return (
+            self.session is getattr(manager, "pending_session" if pending else "session", None)
+            and self.generation == getattr(manager, "_session_generation", None)
+            and self.connection_generation == getattr(self.session, "_connection_generation", None)
+        )
+
+
+@dataclass(slots=True, eq=False)
+class AttachmentRequest:
+    """Shared by pictures and their caption, including during startup replay."""
+
+    client: ref | None = None
+    generation: int | None = None
+    connection_generation: int | None = None
+    retired: bool = False
+    scheduled: bool = False
+
+    def bind(self, owner: SessionIdentity, *, scheduled=False) -> None:
+        # An uncaptioned upload must not keep a retired provider alive.
+        self.scheduled = scheduled
+        self.client = ref(owner.session)
+        self.generation = owner.generation
+        self.connection_generation = owner.connection_generation
+
+    def matches(self, manager) -> bool:
+        if self.retired:
+            return False
+        if self.client is None:
+            return True  # Queued for startup, no client has handled the photo yet.
+        session = self.client()
+        return session is not None and SessionIdentity(
+            session, self.generation, self.connection_generation,
+        ).is_current(manager)
 
 
 @dataclass(eq=False)

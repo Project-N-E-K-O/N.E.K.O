@@ -52,7 +52,7 @@ def filter_voices(voices, query):
 
 
 async def request_json(method, url, *, mutation=False, allow_not_found=False, **kwargs) -> dict[str, Any] | None:
-    import httpx
+    import httpx2 as httpx
 
     try:
         async with httpx.AsyncClient(timeout=60 if mutation else 20, follow_redirects=False) as client:

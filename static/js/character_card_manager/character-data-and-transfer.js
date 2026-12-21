@@ -169,7 +169,7 @@ function buildCharacterCardEntry(name, data, id) {
 
 function findCharacterCardIndexByName(name) {
     const cards = Array.isArray(window.characterCards) ? window.characterCards : [];
-    return cards.findIndex(card => String(card?.originalName || card?.name || '') === String(name));
+    return cards.findIndex(card => card?.originalName === name);
 }
 
 function getNextCharacterCardId() {
@@ -196,7 +196,7 @@ function buildLocalCatgirlRawData(catgirlName, submittedData, fieldOrder) {
     // 通用编辑接口会保留系统字段，但会用本次提交的普通字段整体替换旧普通字段。
     Object.keys(previousRawData).forEach(key => {
         if (allReservedFields.includes(key)) {
-            nextRawData[key] = previousRawData[key];
+            nextRawData[key] = key === '_reserved' ? { ...previousRawData[key] } : previousRawData[key];
         }
     });
     Object.entries(submittedData || {}).forEach(([key, value]) => {
@@ -264,6 +264,8 @@ function syncCharacterCardCache(catgirlName, rawData, options = {}) {
     }
     globalCharacterCards = window.characterCards || [];
 
+    // 保存设定后立即同步发布页的只读属性，不必等待模型扫描完成。
+    if (cardId === currentCharacterCardId) updateCardPreview();
     refreshCharacterCardSelectOptions();
     if (options.render !== false) {
         renderCharaCardsView();
@@ -368,8 +370,9 @@ function refreshExpandedCardAfterScan(loadSequence) {
     if (!currentCharacterCardId) return;
     const card = (window.characterCards || []).find(c => String(c.id) === String(currentCharacterCardId));
     if (card) {
-        // availableModels 在扫描完成后才落地，重跑 expand 让上传/预览按钮基于最新模型列表渲染
-        expandCharacterCardSection(card);
+        // 列表重新加载后同步只读属性和模型状态，保留用户已输入的发布描述。
+        updateCardPreview();
+        refreshCharacterCardModel(card.rawData || card);
     }
 }
 
@@ -421,8 +424,43 @@ function refreshCharacterCardSelectOptions() {
 function applyWorkshopCurrentCatgirlSnapshot(name, revision) {
     const incoming = Number.isSafeInteger(revision) && revision > 0 ? revision : 0;
     if (incoming < (window._workshopCurrentCatgirlRevision || 0)) return false;
-    window._workshopCurrentCatgirl = name || '';
+    const nextName = name || '';
+    window._workshopCurrentCatgirl = nextName;
     window._workshopCurrentCatgirlRevision = incoming;
+    const bySource = window._workshopSwitchRecoveryBySource;
+    if (bySource && typeof bySource === 'object') {
+        for (const sourceId of Object.keys(bySource)) {
+            const entry = bySource[sourceId];
+            if (!entry || entry.name === nextName) continue;
+            const entryRev = Number.isSafeInteger(entry.revision) && entry.revision > 0 ? entry.revision : 0;
+            if (entryRev === 0 || incoming >= entryRev) {
+                delete bySource[sourceId];
+            }
+        }
+        if (typeof _syncWorkshopRecoverySummary === 'function') {
+            _syncWorkshopRecoverySummary();
+        }
+    } else if (window._workshopSwitchRecoveryTarget && window._workshopSwitchRecoveryTarget !== nextName) {
+        const recRev = Number.isSafeInteger(window._workshopSwitchRecoveryRevision) && window._workshopSwitchRecoveryRevision > 0
+            ? window._workshopSwitchRecoveryRevision
+            : 0;
+        if (recRev === 0 || incoming >= recRev) {
+            window._workshopSwitchRecoveryTarget = '';
+            window._workshopSwitchRecoveryRevision = 0;
+        }
+    }
+    if (window._workshopPendingCrossWindowRetry) {
+        const pending = window._workshopPendingCrossWindowRetry;
+        const pendingRev = pending.revision || 0;
+        const supersededByOther = pending.name !== nextName && (pendingRev === 0 || incoming >= pendingRev);
+        const supersededByNewerRevision = pending.name === nextName && pendingRev > 0 && incoming > pendingRev;
+        if (supersededByOther || supersededByNewerRevision) {
+            if (pending.timeoutId) {
+                clearTimeout(pending.timeoutId);
+            }
+            window._workshopPendingCrossWindowRetry = null;
+        }
+    }
     return true;
 }
 
@@ -464,6 +502,9 @@ async function loadCharacterCards() {
 
     // 只处理猫娘数据，忽略其他角色类型（包括主人）
     const catgirls = characterData['猫娘'] || {};
+    if (loadSequence === characterCardLoadSequence && typeof _observeListedRoleNames === 'function') {
+        _observeListedRoleNames(catgirls);
+    }
     for (const [name, data] of Object.entries(catgirls)) {
         window.characterCards.push(buildCharacterCardEntry(name, data, idCounter++));
     }
@@ -722,19 +763,16 @@ function handleExternalCardFaceUpdated(data) {
 })();
 
 async function openModelManagerForCharacterForm(form, fallbackName) {
+    if (form?._cardPanelClosed || form?._creatingTemporary || form?.dataset?.submitting === 'true') return;
     let catgirlName = getProfileNameFromCharacterForm(form, fallbackName);
     if (!catgirlName) {
         await showProfileNameRequiredDialog();
         return;
     }
     const nameInput = form?.querySelector?.('[name="档案名"]');
-    const shouldCreateCharacter = form && form._isNew && (!form._autoCreated || form._autoCreatedName !== catgirlName);
+    const shouldCreateCharacter = form?._isNew && form._autoCreated?.name !== catgirlName;
     if (shouldCreateCharacter) {
-        if (form._autoCreated && form._autoCreatedName !== catgirlName) {
-            form._autoCreatedDetachedName = form._autoCreatedName;
-            form._autoCreated = false;
-            form._autoCreatedName = '';
-        }
+        form._autoCreated = null;
         if (!(await ensureValidCharacterProfileName(catgirlName, nameInput))) {
             return;
         }
@@ -742,21 +780,29 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
         return;
     }
 
+    if (form?._cardPanelClosed || form?._creatingTemporary || form?.dataset?.submitting === 'true') return;
     if (shouldCreateCharacter) {
+        form._creatingTemporary = true;
         try {
             const tmpResp = await fetch('/api/characters/catgirl', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'X-Neko-Temporary-Profile': '1' },
                 body: JSON.stringify({ '档案名': catgirlName })
             });
             if (tmpResp.ok) {
                 const tmpResult = await tmpResp.json().catch(() => ({}));
-                const createdName = tmpResult.character_name || catgirlName;
-                const nameInput = form.querySelector?.('[name="档案名"]');
-                if (nameInput) nameInput.value = createdName;
-                catgirlName = createdName;
-                form._autoCreated = true;
-                form._autoCreatedName = createdName;
+                const receipt = { name: tmpResult.character_name || catgirlName, uid: tmpResult.character_uid };
+                form._temporaryCatgirls ??= new Set();
+                form._temporaryCatgirls.add(receipt);
+                // 用户可能已取消或改名。迟到的回执只清理自己，不能重开模型窗口。
+                if (form._cardPanelClosed || form.isConnected === false || form.dataset?.submitting === 'true'
+                        || (nameInput && nameInput.value.trim() !== catgirlName)) {
+                    await rollbackAutoCreatedCatgirl(form, { only: receipt });
+                    return;
+                }
+                catgirlName = receipt.name;
+                if (nameInput) nameInput.value = catgirlName;
+                form._autoCreated = receipt;
             } else {
                 const errData = await tmpResp.json().catch(() => ({}));
                 showMessage((window.t ? window.t('character.tempSaveFailed', { error: errData.error || '' }) : '临时保存失败: ' + (errData.error || '')), 'error');
@@ -765,17 +811,19 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
         } catch (e) {
             showMessage((window.t ? window.t('character.tempSaveFailed', { error: e.message }) : '临时保存失败: ' + e.message), 'error');
             return;
+        } finally {
+            form._creatingTemporary = false;
         }
     }
 
+    const receipt = form?._autoCreated;
     const url = '/model_manager?lanlan_name=' + encodeURIComponent(catgirlName);
     if (!window._openSettingsWindows) window._openSettingsWindows = {};
     const existingWindow = window._openSettingsWindows[url];
     if (existingWindow && !existingWindow.closed) {
-        if (form && form._autoCreatedDetachedName) {
-            await rollbackAutoCreatedCatgirl(form, form._autoCreatedDetachedName);
-        }
-        if (form && form._autoCreated) form._autoCreatedDependentPopup = existingWindow;
+        // 命中同名旧窗口不代表它持有这次新建的 UID，不能把它的保存状态移交给新卡。
+        if (receipt && receipt.popup !== existingWindow) form._temporaryCatgirls.delete(receipt);
+        await rollbackAutoCreatedCatgirl(form, { except: receipt });
         if (typeof window.requestOpenedWindowRestoreIfMinimized === 'function') {
             window.requestOpenedWindowRestoreIfMinimized(existingWindow);
         }
@@ -793,32 +841,34 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
         : window.open(url, 'neko_model_manager_singleton', modelManagerFeatures);
     if (!popup) {
         if (typeof showAlert === 'function') await showAlert(window.t ? window.t('character.allowPopups') : '请允许弹窗！');
-        // 弹窗被拦截：回滚本次及此前重命名遗留的 detached 临时角色，避免用户直接刷新/关页时残留空记录
-        if (form && (form._autoCreated || form._autoCreatedDetachedName)) {
-            await rollbackAutoCreatedCatgirl(form);
-        }
+        await rollbackAutoCreatedCatgirl(form);
         return;
     }
     if (reusedModelManagerWindow) {
-        if (form && (form._autoCreated || form._autoCreatedDetachedName)) {
-            await rollbackAutoCreatedCatgirl(form);
-        }
+        await rollbackAutoCreatedCatgirl(form);
         return;
     }
 
     window._openSettingsWindows[url] = popup;
-    if (form && form._autoCreated) form._autoCreatedDependentPopup = popup;
-    const timer = setInterval(() => {
-        if (!popup.closed) {
-            if (form && popup._modelManagerHasSaved) form._autoCreatedDependentPopupSaved = true;
-            return;
+    // 只接受本次创建绑定的窗口和角色。面板先关闭时，回执也能在模型页重载前撤销延迟回滚。
+    const onCardSaved = event => {
+        if (event.detail?.source === popup && receipt.popup === popup && event.detail.name === receipt.name) {
+            form._temporaryCatgirls.delete(receipt);
         }
+    };
+    if (receipt) {
+        if (receipt.popup) observeTemporaryModelManager(form, receipt, receipt.popup);
+        receipt.popup = popup;
+        window.addEventListener('neko:model-manager-card-saved', onCardSaved);
+    }
+    const timer = setInterval(() => {
+        observeTemporaryModelManager(form, receipt, popup);
+        if (!popup.closed) return;
         clearInterval(timer);
+        if (receipt) window.removeEventListener('neko:model-manager-card-saved', onCardSaved);
         if (window._openSettingsWindows[url] === popup) delete window._openSettingsWindows[url];
-        if (form && popup._modelManagerHasSaved) form._autoCreatedDependentPopupSaved = true;
-        if (form && form._autoCreatedDependentPopup === popup) form._autoCreatedDependentPopup = null;
-        if (form && form._autoCreatedRollbackWhenDependentCloses && !form._autoCreatedDependentPopupSaved) {
-            rollbackAutoCreatedCatgirl(form).catch(e => console.warn('[角色面板] 延迟回滚临时角色失败:', e));
+        if (receipt?.rollbackWhenClosed && !receipt.popup) {
+            void rollbackAutoCreatedCatgirl(form, { only: receipt });
         }
         if (typeof loadCharacterCards === 'function') {
             loadCharacterCards().catch(e => console.warn('刷新角色列表失败:', e));
@@ -864,6 +914,7 @@ const CHARACTER_PROFILE_RESERVED_ROUTE_NAMES = new Set([
     'watch_together',
     'jukebox',
     'theme_studio',
+    'settings_window',
     'static',
     'user_live2d',
     'user_live2d_local',
@@ -1037,6 +1088,9 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
         authorRow.appendChild(authorLabel);
 
         if (origin === 'self' || origin === 'molili') {
+            const authorField = document.createElement('div');
+            authorField.className = 'card-meta-author-field';
+
             const authorInput = document.createElement('input');
             authorInput.type = 'text';
             authorInput.className = 'card-meta-author-input';
@@ -1044,11 +1098,15 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
             authorInput.maxLength = 64;
             authorInput.dataset.i18nPlaceholder = 'character.cardAuthorPlaceholder';
             authorInput.placeholder = window.t ? window.t('character.cardAuthorPlaceholder') : '请输入作者';
+            let savedAuthor = author || '';
             let saving = false;
+            let editSeq = 0;
+            let pendingRestoreOnSaveFinish = false;
             const saveAuthor = async () => {
                 if (saving) return;
                 const newVal = (authorInput.value || '').trim();
-                if (newVal === (author || '').trim()) return;
+                if (newVal === (savedAuthor || '').trim()) return;
+                const requestEditSeq = editSeq;
                 saving = true;
                 try {
                     const resp = await _charTransferMutationFetch('/api/characters/catgirl/' + encodeURIComponent(name) + '/card-meta', {
@@ -1059,19 +1117,66 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
                     });
                     if (!resp.ok) throw new Error('HTTP ' + resp.status);
                     const data = await resp.json();
+                    savedAuthor = newVal;
                     if (window._cardMetas) window._cardMetas[name] = data.meta || { ...m, author: newVal };
                     showMessage(window.t ? window.t('character.cardAuthorUpdated') : '作者已更新', 'success');
                 } catch (e) {
                     const errorMessage = e.message || String(e);
                     showMessage(window.t ? window.t('character.cardAuthorUpdateFailed', { error: errorMessage }) : '更新作者失败: ' + errorMessage, 'error');
-                    authorInput.value = author;
-                } finally { saving = false; }
+                    if (editSeq === requestEditSeq && (authorInput.value || '').trim() === newVal) {
+                        authorInput.value = savedAuthor;
+                    }
+                } finally {
+                    saving = false;
+                    if (pendingRestoreOnSaveFinish) {
+                        pendingRestoreOnSaveFinish = false;
+                        authorInput.value = savedAuthor;
+                    }
+                }
             };
+            authorInput.addEventListener('input', () => {
+                editSeq += 1;
+                pendingRestoreOnSaveFinish = false;
+            });
             authorInput.addEventListener('blur', saveAuthor);
             authorInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') { e.preventDefault(); authorInput.blur(); }
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    authorInput.blur();
+                } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    if (saving) {
+                        pendingRestoreOnSaveFinish = true;
+                    } else {
+                        authorInput.value = savedAuthor;
+                    }
+                    authorInput.blur();
+                }
             });
-            authorRow.appendChild(authorInput);
+
+            const authorEditBtn = document.createElement('button');
+            authorEditBtn.type = 'button';
+            authorEditBtn.className = 'card-meta-edit-btn';
+            authorEditBtn.tabIndex = -1;
+            const editAuthorLabel = window.t ? window.t('common.edit') : '编辑';
+            authorEditBtn.dataset.i18nAria = 'common.edit';
+            authorEditBtn.setAttribute('aria-label', editAuthorLabel);
+            authorEditBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="edit" aria-hidden="true"></svg>';
+            if (window.NekoIcons) window.NekoIcons.hydrate(authorEditBtn);
+            authorEditBtn.addEventListener('mousedown', (e) => {
+                e.preventDefault();
+            });
+            authorEditBtn.addEventListener('click', () => {
+                authorInput.focus();
+                const len = String(authorInput.value || '').length;
+                if (typeof authorInput.setSelectionRange === 'function') {
+                    try { authorInput.setSelectionRange(len, len); } catch (_) {}
+                }
+            });
+
+            authorField.appendChild(authorInput);
+            authorField.appendChild(authorEditBtn);
+            authorRow.appendChild(authorField);
         } else {
             const authorValue = document.createElement('span');
             authorValue.className = 'card-meta-value card-meta-readonly';
@@ -1270,10 +1375,9 @@ function _showImportTypeDialog() {
             ? document.activeElement : null;
         const overlay = document.createElement('div');
         overlay.className = 'ccm-modal-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:10002;display:flex;align-items:center;justify-content:center;animation:ccmFadeIn 0.18s ease';
 
         const dialog = document.createElement('div');
-        dialog.style.cssText = 'background:#fff;border-radius:14px;padding:22px 26px 18px;width:440px;max-width:92vw;box-shadow:0 14px 40px rgba(0,0,0,0.25);animation:ccmSlideUp 0.22s ease';
+        dialog.className = 'ccm-modal-dialog ccm-modal-dialog--choice';
         // 读屏器模态语义（CodeRabbit）
         dialog.setAttribute('role', 'dialog');
         dialog.setAttribute('aria-modal', 'true');
@@ -1290,7 +1394,7 @@ function _showImportTypeDialog() {
 
         const title = document.createElement('div');
         title.id = 'import-type-dialog-title';
-        title.style.cssText = 'font-size:16px;font-weight:700;color:#222;margin-bottom:14px';
+        title.className = 'ccm-modal-title';
         title.textContent = _moliliT('character.importTypeTitle', '选择导入类型');
         dialog.appendChild(title);
 
@@ -1309,14 +1413,12 @@ function _showImportTypeDialog() {
         ].forEach(option => {
             const item = document.createElement('button');
             item.type = 'button';
-            item.style.cssText = 'display:block;width:100%;text-align:left;background:#f6f9fc;border:1px solid #d8e2ec;border-radius:10px;padding:12px 16px;margin-bottom:10px;cursor:pointer;font:inherit;transition:border-color 0.15s ease, background 0.15s ease';
-            item.addEventListener('mouseenter', () => { item.style.borderColor = '#5bb0e6'; item.style.background = '#eef6fd'; });
-            item.addEventListener('mouseleave', () => { item.style.borderColor = '#d8e2ec'; item.style.background = '#f6f9fc'; });
+            item.className = 'ccm-choice-btn';
             const optionTitle = document.createElement('div');
-            optionTitle.style.cssText = 'font-size:14px;font-weight:600;color:#222';
+            optionTitle.className = 'ccm-choice-title';
             optionTitle.textContent = option.title;
             const optionDesc = document.createElement('div');
-            optionDesc.style.cssText = 'font-size:12px;color:#7a8794;margin-top:3px';
+            optionDesc.className = 'ccm-choice-desc';
             optionDesc.textContent = option.desc;
             item.appendChild(optionTitle);
             item.appendChild(optionDesc);
@@ -1403,10 +1505,16 @@ function _moliliReadRetryTargets() {
     }
 }
 
-function _moliliRememberRetryTarget(preview, characterName) {
+function _moliliTargetIdentity(card) {
+    const reserved = card?._reserved;
+    const uid = reserved?.character_uid;
+    return /^[0-9a-f]{32}$/.test(uid) ? uid : reserved?.character_id;
+}
+
+function _moliliRememberRetryTarget(preview, characterName, identity) {
     try {
         const targets = _moliliReadRetryTargets();
-        targets[_moliliRetryKey(preview)] = characterName;
+        targets[_moliliRetryKey(preview)] = { name: characterName, identity };
         window.sessionStorage.setItem(MOLILI_RETRY_TARGETS_KEY, JSON.stringify(targets));
     } catch (_) { /* 存不下只是重试时不预选 */ }
 }
@@ -1442,7 +1550,7 @@ function _moliliRefreshCardList() {
     }
 }
 
-// 记忆系统的角色名上限（记忆服务器 validate_lanlan_name 的 max_length=50）比
+// 记忆系统的角色名上限（记忆服务器 validate_character_name_param 的 max_length=50）比
 // 角色卡（60 单位）严：超长的名字能建卡，却导不了记忆、每次重试都失败。在
 // 建卡 / 改卡之前就拦下，不留下导了一半的角色。
 const MOLILI_MEMORY_NAME_MAX_LENGTH = 50;
@@ -1561,8 +1669,9 @@ async function handleMoliliArchiveImport(file) {
 
     try {
         let characterName = choice.name;
+        let targetIdentity = choice.identity;
         if (choice.masterOverwrite && hasMasterFields) {
-            const listResponse = await fetch('/api/characters?language=zh-CN');
+            const listResponse = await fetch('/api/characters');
             if (!listResponse.ok) {
                 throw new Error(`HTTP ${listResponse.status}`);
             }
@@ -1617,6 +1726,7 @@ async function handleMoliliArchiveImport(file) {
             }
             // 重名时后端自动加后缀（如 言叶(1)）：记忆必须导进实际建出的角色
             characterName = created.character_name || choice.name;
+            targetIdentity = created.character_uid;
             // 兜底复核服务端实际给的名字（名单可能在确认后又多了同名角色）：超长就
             // 停在这里，不去调必然失败的 commit
             if (Number(preview.candidate_count) > 0 && !_moliliNameFitsMemory(characterName)) {
@@ -1630,12 +1740,15 @@ async function handleMoliliArchiveImport(file) {
             // 会被整批删掉）。旧版整块"设定"若与本次解析全文一致（= 上次导入
             // 写入的），不传该字段（PUT 会删除它），避免与分节字段重复占
             // persona 预算；用户改过则原样保留。
-            const listResponse = await fetch('/api/characters?language=zh-CN');
+            const listResponse = await fetch('/api/characters');
             if (!listResponse.ok) {
                 throw new Error(`HTTP ${listResponse.status}`);
             }
             const list = await listResponse.json();
             const targetCard = (list && list['猫娘'] && list['猫娘'][characterName]) || {};
+            if (targetIdentity && _moliliTargetIdentity(targetCard) !== targetIdentity) {
+                throw new Error(_moliliT('character.moliliPickExisting', '请选择要导入的现有角色'));
+            }
             // 只回写可编辑字段，过滤口径与角色卡编辑器一致（isCharacterReservedFieldName）：
             // 保留字段由后端自行保留（PUT 不会删它们）；voice_id / model_type 一出现在
             // 请求体里就会被当成「要改音色/模型」去校验（音色暂不可用时整次导入 400）；
@@ -1655,10 +1768,16 @@ async function handleMoliliArchiveImport(file) {
             }
             const settingResponse = await fetch(`/api/characters/catgirl/${encodeURIComponent(characterName)}`, {
                 method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(targetIdentity ? { 'X-Neko-Import-Target': targetIdentity } : {}),
+                },
                 body: JSON.stringify(updates),
             });
             const saved = await settingResponse.json().catch(() => ({}));
+            if (saved.error_code === 'external_import_target_changed') {
+                throw new Error(_moliliT('character.moliliPickExisting', '请选择要导入的现有角色'));
+            }
             if (!settingResponse.ok || saved.success === false) {
                 throw new Error(saved.error || `HTTP ${settingResponse.status}`);
             }
@@ -1721,17 +1840,18 @@ async function handleMoliliArchiveImport(file) {
         // 进度面板：底部居中悬浮条（不阻塞页面交互），轮询后端真实计数
         //（persona 按组、逐日按批）刷新进度条与阶段文案。
         const progressPanel = document.createElement('div');
-        progressPanel.style.cssText = 'position:fixed;left:50%;top:96px;transform:translateX(-50%);z-index:10002;background:#fff;border:1px solid #d8e2ec;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,0.18);padding:12px 18px;width:440px;max-width:90vw';
+        progressPanel.className = 'ccm-progress-panel';
         const stageLine = document.createElement('div');
-        stageLine.style.cssText = 'font-size:13px;font-weight:600;color:#222;margin-bottom:8px';
+        stageLine.className = 'ccm-progress-stage';
         stageLine.textContent = _moliliT('character.moliliStageFusion', '融合人格中...');
         const barOuter = document.createElement('div');
-        barOuter.style.cssText = 'height:10px;border-radius:6px;background:#edf1f5;overflow:hidden';
+        barOuter.className = 'ccm-progress-track';
         const barInner = document.createElement('div');
-        barInner.style.cssText = 'height:100%;width:8%;border-radius:6px;background:linear-gradient(135deg,#40C5F1,#5dd4f7);transition:width 0.4s ease';
+        barInner.className = 'ccm-progress-fill';
+        barInner.style.width = '8%';
         barOuter.appendChild(barInner);
         const progressNote = document.createElement('div');
-        progressNote.style.cssText = 'font-size:12px;color:#888;margin-top:8px';
+        progressNote.className = 'ccm-progress-note';
         progressNote.textContent = _moliliT('character.moliliImporting',
             `正在为「${characterName}」导入记忆，可能需要几分钟，请勿关闭页面...`,
             { name: characterName });
@@ -1779,7 +1899,7 @@ async function handleMoliliArchiveImport(file) {
 
         // 记下本次的导入目标（新建或现有角色都记）：commit 超时/部分失败后重开
         // 同一份归档，默认导回这个角色；整次成功后才清掉。
-        _moliliRememberRetryTarget(preview, characterName);
+        _moliliRememberRetryTarget(preview, characterName, targetIdentity);
         let commit;
         try {
             const controller = new AbortController();
@@ -1791,6 +1911,7 @@ async function handleMoliliArchiveImport(file) {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         character_name: characterName,
+                        target_identity: targetIdentity,
                         archive_b64: archiveB64,
                         source_format: 'molili',
                         acknowledge_warnings: true,
@@ -1800,6 +1921,10 @@ async function handleMoliliArchiveImport(file) {
                 commit = await commitResponse.json().catch(() => ({}));
                 if (!commitResponse.ok || commit.status !== 'success') {
                     const outcome = commit.error_code;
+                    if (outcome === 'external_import_target_changed') {
+                        _moliliForgetRetryTarget(preview);
+                        throw new Error(_moliliT('character.moliliPickExisting', '请选择要导入的现有角色'));
+                    }
                     if (outcome === 'external_import_timeout') {
                         // 后端转发窗口到点：与前端 AbortController 超时同一种处理
                         const timeoutError = new Error(commit.error || 'timed out');
@@ -1878,14 +2003,14 @@ function _showMoliliImportDialog(preview, archiveB64) {
         const hasMemoryToImport = Number(preview.candidate_count) > 0;
         // 角色名单加载后填入，用于按后端重名规则推算新建角色的最终名字
         let knownCharacterNames = [];
+        const targetIdentities = new Map();
         let characterNamesState = 'loading';
 
         const overlay = document.createElement('div');
         overlay.className = 'ccm-modal-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:10002;display:flex;align-items:center;justify-content:center;animation:ccmFadeIn 0.18s ease';
 
         const dialog = document.createElement('div');
-        dialog.style.cssText = 'background:#fff;border-radius:14px;padding:22px 26px 18px;width:480px;max-width:92vw;max-height:86vh;overflow:auto;box-shadow:0 14px 40px rgba(0,0,0,0.25);animation:ccmSlideUp 0.22s ease';
+        dialog.className = 'ccm-modal-dialog ccm-modal-dialog--wide';
 
         const close = (value) => {
             if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
@@ -1898,12 +2023,12 @@ function _showMoliliImportDialog(preview, archiveB64) {
         document.addEventListener('keydown', escHandler);
 
         const title = document.createElement('div');
-        title.style.cssText = 'font-size:16px;font-weight:700;color:#222;margin-bottom:10px';
+        title.className = 'ccm-modal-title';
         title.textContent = _moliliT('character.moliliDialogTitle', '导入 Molili 角色');
         dialog.appendChild(title);
 
         const summary = document.createElement('div');
-        summary.style.cssText = 'font-size:13px;color:#555;line-height:1.7;margin-bottom:12px;white-space:pre-wrap;word-break:break-word';
+        summary.className = 'ccm-modal-desc';
         const summaryLines = [
             _moliliT('character.moliliDetected',
                 `检测到角色「${suggestedName}」· 记忆 ${counts.daily || 0} 条`,
@@ -1936,13 +2061,19 @@ function _showMoliliImportDialog(preview, archiveB64) {
                 `道具 ${ownedItemCount} 个不会迁移`,
                 { count: ownedItemCount }));
         }
-        if ((preview.warning_count || 0) > 0) {
-            summaryLines.push(_moliliT('character.moliliWarnings',
-                `⚠ 检测到 ${preview.warning_count} 条可疑指令模式，确认导入即代表知悉`,
-                { count: preview.warning_count }));
-        }
         summary.textContent = summaryLines.join('\n');
         dialog.appendChild(summary);
+        if ((preview.warning_count || 0) > 0) {
+            const warningLine = document.createElement('div');
+            warningLine.className = 'ccm-modal-desc ccm-modal-warning-line';
+            if (window.NekoIcons) warningLine.appendChild(window.NekoIcons.create('warning', { className: 'nk-icon--sm' }));
+            const warningText = document.createElement('span');
+            warningText.textContent = _moliliT('character.moliliWarnings',
+                `检测到 ${preview.warning_count} 条可疑指令模式，确认导入即代表知悉`,
+                { count: preview.warning_count });
+            warningLine.appendChild(warningText);
+            dialog.appendChild(warningLine);
+        }
 
         // ── 主人身份区：Molili 的身份字段（昵称等）与全局主人卡是两回事。
         // 用户可选把身份同步进全局「我的档案」（全局生效）；不勾则完全不迁移身份。
@@ -1952,26 +2083,26 @@ function _showMoliliImportDialog(preview, archiveB64) {
         let masterCurrentLine = null;
         if (hasMasterFields) {
             const section = document.createElement('div');
-            section.style.cssText = 'border:1px solid #e3e8ee;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px;color:#333';
+            section.className = 'ccm-modal-section';
 
             const sectionTitle = document.createElement('div');
-            sectionTitle.style.cssText = 'font-weight:700;margin-bottom:6px';
+            sectionTitle.className = 'ccm-modal-section-title';
             sectionTitle.textContent = _moliliT('character.moliliMasterTitle', '我的身份');
             section.appendChild(sectionTitle);
 
             const detectedFields = Object.entries(masterProfile).map(([k, v]) => `${k} ${v}`).join('，');
             const detected = document.createElement('div');
-            detected.style.cssText = 'color:#555;margin-bottom:4px;line-height:1.5';
+            detected.className = 'ccm-modal-section-line';
             detected.textContent = _moliliT('character.moliliMasterDetected', `Molili 中的你：${detectedFields}`, { fields: detectedFields });
             section.appendChild(detected);
 
             masterCurrentLine = document.createElement('div');
-            masterCurrentLine.style.cssText = 'color:#999;margin-bottom:8px;line-height:1.5';
+            masterCurrentLine.className = 'ccm-modal-section-muted';
             masterCurrentLine.textContent = _moliliT('character.moliliMasterCurrentLoading', '「我的档案」加载中...');
             section.appendChild(masterCurrentLine);
 
             const overwriteLabel = document.createElement('label');
-            overwriteLabel.style.cssText = 'display:flex;align-items:flex-start;gap:6px;cursor:pointer;line-height:1.5';
+            overwriteLabel.className = 'ccm-modal-check-row';
             const overwriteCheck = document.createElement('input');
             overwriteCheck.type = 'checkbox';
             overwriteCheck.addEventListener('change', () => { masterOverwrite = overwriteCheck.checked; });
@@ -1986,10 +2117,10 @@ function _showMoliliImportDialog(preview, archiveB64) {
 
         // 模式选择：新建（默认，预填识别名）或导入现有角色
         const modeWrap = document.createElement('div');
-        modeWrap.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-bottom:12px;font-size:13px;color:#333';
+        modeWrap.className = 'ccm-modal-mode-wrap';
 
         const createLabel = document.createElement('label');
-        createLabel.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer';
+        createLabel.className = 'ccm-modal-radio-row';
         const createRadio = document.createElement('input');
         createRadio.type = 'radio';
         createRadio.name = 'molili-target-mode';
@@ -2001,12 +2132,12 @@ function _showMoliliImportDialog(preview, archiveB64) {
         nameInput.type = 'text';
         nameInput.value = suggestedName;
         nameInput.maxLength = 50;
-        nameInput.style.cssText = 'flex:1;padding:7px 10px;border:1px solid #dde2e8;border-radius:8px;font-size:13px;outline:none';
+        nameInput.className = 'ccm-modal-input nk-field';
         nameInput.addEventListener('focus', () => { createRadio.checked = true; });
         createLabel.appendChild(nameInput);
 
         const existingLabel = document.createElement('label');
-        existingLabel.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer';
+        existingLabel.className = 'ccm-modal-radio-row';
         const existingRadio = document.createElement('input');
         existingRadio.type = 'radio';
         existingRadio.name = 'molili-target-mode';
@@ -2014,7 +2145,7 @@ function _showMoliliImportDialog(preview, archiveB64) {
         existingText.textContent = _moliliT('character.moliliImportExisting', '导入到现有角色：');
         existingLabel.append(existingRadio, existingText);
         const existingSelect = document.createElement('select');
-        existingSelect.style.cssText = 'flex:1;padding:7px 10px;border:1px solid #dde2e8;border-radius:8px;font-size:13px;background:#fff;outline:none';
+        existingSelect.className = 'ccm-modal-select control-select';
         existingSelect.disabled = true;
         existingSelect.appendChild(new Option(_moliliT('character.moliliLoadingCharacters', '加载中...'), ''));
         existingRadio.addEventListener('change', () => {
@@ -2039,15 +2170,18 @@ function _showMoliliImportDialog(preview, archiveB64) {
             knownCharacterNames = names;
             characterNamesState = 'loaded';
             existingSelect.innerHTML = '';
-            names.forEach(name => existingSelect.appendChild(new Option(name, name)));
+            names.forEach(name => {
+                targetIdentities.set(name, _moliliTargetIdentity(data['猫娘'][name]));
+                existingSelect.appendChild(new Option(name, name));
+            });
             if (!names.length) {
                 existingSelect.appendChild(new Option(_moliliT('character.moliliNoCharacters', '（暂无角色）'), ''));
             }
             // 上次用这份归档新建的角色还在 → 默认导回它（重试收尾），不再新建
             const retryTarget = _moliliReadRetryTargets()[_moliliRetryKey(preview)];
-            if (retryTarget && names.includes(retryTarget)) {
+            if (retryTarget?.identity && targetIdentities.get(retryTarget.name) === retryTarget.identity) {
                 existingRadio.checked = true;
-                existingSelect.value = retryTarget;
+                existingSelect.value = retryTarget.name;
                 nameInput.disabled = true;
                 existingSelect.disabled = false;
             }
@@ -2064,22 +2198,22 @@ function _showMoliliImportDialog(preview, archiveB64) {
         });
 
         const footer = document.createElement('div');
-        footer.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:6px';
+        footer.className = 'ccm-modal-footer';
         const mkBtn = (label, variant) => {
             const b = document.createElement('button');
             b.type = 'button';
             b.textContent = label;
-            const base = 'padding:8px 16px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;border:none;transition:filter 0.15s,transform 0.1s';
             if (variant === 'primary') {
-                b.style.cssText = base + ';background:linear-gradient(135deg,#40C5F1,#5dd4f7);color:#fff;box-shadow:0 2px 6px rgba(64,197,241,0.3)';
+                b.className = 'nk-btn nk-btn--primary';
+            } else if (variant === 'ghost') {
+                b.className = 'nk-btn nk-btn--ghost';
+                b.setAttribute('data-nk-ghost-exit', 'true');
             } else {
-                b.style.cssText = base + ';background:#f3f5f7;color:#333';
+                b.className = 'nk-btn nk-btn--secondary';
             }
-            b.onmouseenter = () => { b.style.filter = 'brightness(1.06)'; b.style.transform = 'translateY(-1px)'; };
-            b.onmouseleave = () => { b.style.filter = ''; b.style.transform = ''; };
             return b;
         };
-        const cancelBtn = mkBtn(_moliliT('character.moliliCancel', '取消'), 'secondary');
+        const cancelBtn = mkBtn(_moliliT('character.moliliCancel', '取消'), 'ghost');
         cancelBtn.onclick = () => close(null);
         const confirmBtn = mkBtn(_moliliT('character.moliliConfirm', '创建并导入'), 'primary');
         confirmBtn.onclick = () => {
@@ -2107,7 +2241,7 @@ function _showMoliliImportDialog(preview, archiveB64) {
                     return;
                 }
                 if (hasMemoryToImport && !_moliliNameFitsMemory(name)) return;
-                close({ mode: 'existing', name, masterOverwrite });
+                close({ mode: 'existing', name, identity: targetIdentities.get(name), masterOverwrite });
             }
         };
         footer.append(cancelBtn, confirmBtn);
@@ -2194,27 +2328,17 @@ function _createManagerModal({ title, message, variant = 'info', buttons = [], d
     return new Promise(resolve => {
         const overlay = document.createElement('div');
         overlay.className = 'ccm-modal-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:10002;display:flex;align-items:center;justify-content:center;animation:ccmFadeIn 0.18s ease';
 
         const dialog = document.createElement('div');
-        dialog.style.cssText = 'background:#fff;border-radius:14px;padding:22px 26px 18px;min-width:340px;max-width:90vw;box-shadow:0 14px 40px rgba(0,0,0,0.25);font-family:inherit;animation:ccmSlideUp 0.22s ease';
-
-        const accentColor = {
-            info: '#40C5F1',
-            success: '#58c38a',
-            warning: '#f0ad4e',
-            error: '#ff5a5a',
-            danger: '#ff5a5a',
-        }[variant] || '#40C5F1';
+        dialog.className = 'ccm-modal-dialog';
 
         if (title) {
             const t = document.createElement('div');
-            t.style.cssText = 'font-size:16px;font-weight:700;color:#222;margin-bottom:8px;display:flex;align-items:center;gap:8px';
-            if (icon) {
-                const i = document.createElement('i');
-                i.className = 'fa ' + icon;
-                i.style.cssText = 'color:' + accentColor + ';font-size:16px';
-                t.appendChild(i);
+            t.className = 'ccm-modal-title';
+            // 标题前的状态图标：登记表名字（以前写的是 Font Awesome 类名，但页面没加载 FA，一直是空的）
+            if (icon && window.NekoIcons) {
+                // 20px（样式库默认档），比标题字略大，不加 nk-icon--sm
+                t.appendChild(window.NekoIcons.create(icon, { className: 'ccm-modal-icon ccm-modal-icon--' + variant }));
             }
             const ts = document.createElement('span');
             ts.textContent = title;
@@ -2224,33 +2348,34 @@ function _createManagerModal({ title, message, variant = 'info', buttons = [], d
 
         if (message) {
             const d = document.createElement('div');
-            d.style.cssText = 'font-size:13px;color:#555;margin-bottom:18px;line-height:1.5;white-space:pre-wrap;word-break:break-word';
+            d.className = 'ccm-modal-desc';
             d.textContent = message;
             dialog.appendChild(d);
         }
 
         const footer = document.createElement('div');
-        footer.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap';
+        footer.className = 'ccm-modal-footer';
 
         const mkBtn = (label, btnVariant) => {
             const b = document.createElement('button');
             b.type = 'button';
             b.textContent = label;
-            const base = 'padding:8px 16px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;border:none;transition:filter 0.15s,transform 0.1s';
             if (btnVariant === 'primary') {
-                b.style.cssText = base + ';background:linear-gradient(135deg,#40C5F1,#5dd4f7);color:#fff;box-shadow:0 2px 6px rgba(64,197,241,0.3)';
+                b.className = 'nk-btn nk-btn--primary';
             } else if (btnVariant === 'danger') {
-                b.style.cssText = base + ';background:linear-gradient(135deg,#ff7a7a,#ff5a5a);color:#fff;box-shadow:0 2px 6px rgba(255,90,90,0.3)';
+                b.className = 'nk-btn nk-btn--danger';
+            } else if (btnVariant === 'ghost') {
+                b.className = 'nk-btn nk-btn--ghost';
+                b.setAttribute('data-nk-ghost-exit', 'true');
             } else {
-                b.style.cssText = base + ';background:#f3f5f7;color:#333';
+                b.className = 'nk-btn nk-btn--secondary';
             }
-            b.onmouseenter = () => { b.style.filter = 'brightness(1.06)'; b.style.transform = 'translateY(-1px)'; };
-            b.onmouseleave = () => { b.style.filter = ''; b.style.transform = ''; };
             return b;
         };
 
         const close = (value) => {
             if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+            document.removeEventListener('keydown', escHandler);
             resolve(value);
         };
 
@@ -2267,7 +2392,7 @@ function _createManagerModal({ title, message, variant = 'info', buttons = [], d
         }
         // ESC 关闭
         const escHandler = (e) => {
-            if (e.key === 'Escape') { document.removeEventListener('keydown', escHandler); close(null); }
+            if (e.key === 'Escape') close(null);
         };
         document.addEventListener('keydown', escHandler);
 
@@ -2284,14 +2409,14 @@ function showConfirmDialog(message, options = {}) {
     const okText = options.okText || (window.t ? window.t('common.confirm') : '确认');
     const cancelText = options.cancelText || (window.t ? window.t('common.cancel') : '取消');
     const variant = options.danger ? 'danger' : 'info';
-    const icon = options.danger ? 'fa-exclamation-triangle' : 'fa-question-circle';
+    const icon = options.danger ? 'warning' : 'help';
     return _createManagerModal({
         title,
         message,
         variant,
         icon,
         buttons: [
-            { label: cancelText, variant: 'secondary', value: false },
+            { label: cancelText, variant: 'ghost', value: false },
             { label: okText, variant: options.danger ? 'danger' : 'primary', value: true },
         ],
     }).then(v => v === true);
@@ -2300,10 +2425,10 @@ function showConfirmDialog(message, options = {}) {
 // 提示对话框（Promise<void>，仅 OK 按钮）
 function showAlertDialog(message, options = {}) {
     const typeMap = {
-        error:   { titleKey: 'common.error',   fallback: '错误', icon: 'fa-exclamation-circle', variant: 'error' },
-        warning: { titleKey: 'common.warning', fallback: '警告', icon: 'fa-exclamation-triangle', variant: 'warning' },
-        success: { titleKey: 'common.success', fallback: '成功', icon: 'fa-check-circle', variant: 'success' },
-        info:    { titleKey: 'common.alert',   fallback: '提示', icon: 'fa-info-circle', variant: 'info' },
+        error:   { titleKey: 'common.error',   fallback: '错误', icon: 'x-circle', variant: 'error' },
+        warning: { titleKey: 'common.warning', fallback: '警告', icon: 'warning', variant: 'warning' },
+        success: { titleKey: 'common.success', fallback: '成功', icon: 'check-circle', variant: 'success' },
+        info:    { titleKey: 'common.alert',   fallback: '提示', icon: 'info', variant: 'info' },
     };
     const t = typeMap[options.type || 'info'];
     const title = options.title || (window.t ? window.t(t.titleKey) : t.fallback);
@@ -2321,42 +2446,41 @@ function showAlertDialog(message, options = {}) {
 function showExportOptionsModal(catgirlName) {
     return new Promise(resolve => {
         const overlay = document.createElement('div');
-        overlay.className = 'export-options-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:10001;display:flex;align-items:center;justify-content:center';
+        overlay.className = 'export-options-overlay ccm-modal-overlay';
 
         const dialog = document.createElement('div');
-        dialog.style.cssText = 'background:#fff;border-radius:14px;padding:22px 26px 18px;min-width:360px;max-width:90vw;box-shadow:0 14px 40px rgba(0,0,0,0.25);font-family:inherit';
+        dialog.className = 'ccm-modal-dialog';
 
         const title = document.createElement('div');
-        title.style.cssText = 'font-size:16px;font-weight:700;color:#222;margin-bottom:8px';
+        title.className = 'ccm-modal-title';
         title.textContent = (window.t ? window.t('character.exportOptions') : '导出角色卡');
         dialog.appendChild(title);
 
         const desc = document.createElement('div');
-        desc.style.cssText = 'font-size:13px;color:#555;margin-bottom:18px;line-height:1.5';
+        desc.className = 'ccm-modal-desc';
         const descTpl = window.t ? window.t('character.exportOptionsDesc') : '请选择要导出的内容：';
         desc.textContent = descTpl + ' 「' + catgirlName + '」';
         dialog.appendChild(desc);
 
         const footer = document.createElement('div');
-        footer.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap';
+        footer.className = 'ccm-modal-footer';
 
         const mkBtn = (label, variant) => {
             const b = document.createElement('button');
             b.type = 'button';
             b.textContent = label;
-            const base = 'padding:8px 16px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;border:none;transition:filter 0.15s,transform 0.1s';
             if (variant === 'primary') {
-                b.style.cssText = base + ';background:linear-gradient(135deg,#40C5F1,#5dd4f7);color:#fff;box-shadow:0 2px 6px rgba(64,197,241,0.3)';
+                b.className = 'nk-btn nk-btn--primary';
+            } else if (variant === 'ghost') {
+                b.className = 'nk-btn nk-btn--ghost';
+                b.setAttribute('data-nk-ghost-exit', 'true');
             } else {
-                b.style.cssText = base + ';background:#f3f5f7;color:#333';
+                b.className = 'nk-btn nk-btn--secondary';
             }
-            b.onmouseenter = () => { b.style.filter = 'brightness(1.06)'; b.style.transform = 'translateY(-1px)'; };
-            b.onmouseleave = () => { b.style.filter = ''; b.style.transform = ''; };
             return b;
         };
 
-        const cancelBtn = mkBtn(window.t ? window.t('common.cancel') : '取消', 'secondary');
+        const cancelBtn = mkBtn(window.t ? window.t('common.cancel') : '取消', 'ghost');
         cancelBtn.onclick = () => { close(); resolve(null); };
         footer.appendChild(cancelBtn);
 

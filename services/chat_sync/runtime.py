@@ -15,6 +15,7 @@ from email.utils import parsedate_to_datetime
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -26,31 +27,48 @@ import threading
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import httpx
+import httpx2 as httpx
 
+from config.ws_events import WsEventType
 from services.chat_sync import host as _host
 from services.chat_sync.ledger import ChatDomain, ChatSyncLedger
 from services.chat_sync.protocol import validate_sync_domain
 from services.chat_sync.prototype import PrototypeChatSyncClient
-from services.chat_sync.scheduler import ChatSyncScheduler, now_ms
+from services.chat_sync.scheduler import ChatSyncScheduler, ORPHAN_RETIREMENT_INTERVAL_MS, now_ms
 from services.chat_sync.trace import get_trace, route_class
-from services.chat_sync.profile_sync import DesktopProfileAdapter, DesktopProfileSync
+from services.chat_sync.profile_sync import (
+    DesktopProfileAdapter,
+    DesktopProfileSync,
+    aload_authoritative_characters,
+)
 from utils import community_session as _community_session
+from utils.asyncio_executor import to_thread_through_cancellation
 
 
 SessionProvider = Callable[[], Awaitable[dict]]
 _HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
 _COMMUNITY_ORIGIN = "https://community.project-neko.cn"
-_BUILTIN_SERVICE_URL = "https://sync.nekotech.cn"
+_BUILTIN_SERVICE_URL = "https://sync.project-neko.cn"
+# This verified pair stays fixed even if a later release chooses another default.
+_OFFICIAL_DOMAIN_MOVE = ("https://sync.nekotech.cn", "https://sync.project-neko.cn")
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _LOCAL_CA_ENV = "NEKO_CHAT_SYNC_LOCAL_CA_FILE"
 _RECENT_FALLBACK_SECONDS = 30
+_RETIREMENT_RETRY_MS = 5 * 60_000
 # How long the sync panel says that the oldest evidence records were dropped.
 _EVIDENCE_TRIM_NOTICE_MS = 7 * 24 * 60 * 60 * 1000
 
 
 class AutomaticRoleInactive(Exception):
     """End an automatic pass without revoking consent or recording a failure."""
+
+
+class _ForgetFileError(Exception):
+    """Carry a long-term file cleanup OSError out of writer.locked() without quarantining the writer."""
+
+    def __init__(self, cause: OSError):
+        super().__init__(str(cause))
+        self.cause = cause
 
 
 class ChatSyncServiceError(ValueError):
@@ -119,6 +137,12 @@ def _service_url(value: object) -> str:
     except ValueError:
         raise ValueError("invalid_chat_sync_service_url") from None
     return value.rstrip("/")
+
+
+def long_term_storage_origin(service_url: str) -> str:
+    """Keep the original on-disk identity for snapshots and inboxes across the official domain move."""
+    old_url, new_url = _OFFICIAL_DOMAIN_MOVE
+    return old_url if service_url == new_url else service_url
 
 
 def _is_loopback_service(value: str) -> bool:
@@ -191,10 +215,58 @@ class DesktopSyncState:
                     request_id TEXT NOT NULL,
                     binding_id TEXT,
                     enabled INTEGER NOT NULL DEFAULT 0,
-                    generation INTEGER NOT NULL DEFAULT 1
+                    generation INTEGER NOT NULL DEFAULT 1,
+                    activation_state TEXT,
+                    local_deleted_at INTEGER,
+                    delete_cleanup_pending INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS sync_cloud_deletions (
+                    owner_id TEXT NOT NULL,
+                    character_uid TEXT NOT NULL,
+                    operation_id TEXT NOT NULL,
+                    cloud_deleted INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (owner_id, character_uid)
                 );
             """)
+            conn.execute("BEGIN IMMEDIATE")
+            binding_columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_bindings)")}
+            if "activation_state" not in binding_columns:
+                # Old preparations have no record of whether the binding POST was dispatched.
+                conn.execute("ALTER TABLE sync_bindings ADD COLUMN activation_state TEXT")
+                conn.execute("UPDATE sync_bindings SET activation_state='confirmed' WHERE binding_id IS NOT NULL")
+            if "local_deleted_at" not in binding_columns:
+                # Tombstone timestamp for bindings whose local character has been deleted.
+                conn.execute("ALTER TABLE sync_bindings ADD COLUMN local_deleted_at INTEGER")
+            if "delete_cleanup_pending" not in binding_columns:
+                # Guard reactivation until interrupted local-delete queue/memory cleanup finishes.
+                conn.execute("ALTER TABLE sync_bindings ADD COLUMN delete_cleanup_pending INTEGER NOT NULL DEFAULT 0")
+            # A legacy desktop can reactivate a cleaned role without knowing
+            # about the tombstone column. Only repair a confirmed active grant.
+            conn.execute(
+                "UPDATE sync_bindings SET local_deleted_at=NULL WHERE local_deleted_at IS NOT NULL "
+                "AND enabled=1 AND activation_state='confirmed' AND binding_id IS NOT NULL AND delete_cleanup_pending=0"
+            )
+            # Older desktop builds also check the activation UPDATE's row count.
+            # Keep their activation fenced if they open a partially cleaned database.
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS block_pending_delete_activation
+                BEFORE UPDATE OF enabled ON sync_bindings
+                WHEN OLD.delete_cleanup_pending != 0 AND NEW.enabled != 0
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+            # A legacy build may activate and then pause before this build
+            # reopens the database. Clear the tombstone at activation time.
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS clear_legacy_activation_tombstone
+                AFTER UPDATE OF enabled ON sync_bindings
+                WHEN NEW.enabled=1 AND NEW.activation_state='confirmed' AND NEW.binding_id IS NOT NULL
+                     AND NEW.local_deleted_at IS NOT NULL AND NEW.delete_cleanup_pending=0
+                BEGIN
+                    UPDATE sync_bindings SET local_deleted_at=NULL WHERE character_uid=NEW.character_uid;
+                END
+            """)
             conn.execute("INSERT OR IGNORE INTO sync_settings VALUES (1, ?, NULL)", (uuid4().hex,))
+            conn.execute("UPDATE sync_settings SET service_url=?2 WHERE service_url=?1", _OFFICIAL_DOMAIN_MOVE)
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
@@ -271,6 +343,14 @@ class DesktopSyncState:
                 conn.execute("UPDATE sync_new_roles SET request=? WHERE character_uid=?", (json.dumps(request), uid))
 
     @staticmethod
+    def same_binding(left, right) -> bool:
+        """Compare durable binding identity; ignore the in-flight POST activation marker."""
+        if left is None or right is None:
+            return left is right
+        return all(left.get(key) == right.get(key)
+                   for key in ("character_uid", "owner_id", "request_id", "binding_id", "enabled", "generation"))
+
+    @staticmethod
     def choice_matches_domain(request, binding):
         """Separate changed cloud authority from a retryable local generation fence."""
         pinned = request.get("historyBinding")
@@ -324,25 +404,47 @@ class DesktopSyncState:
                 raise ValueError("chat_sync_account_mismatch")
             if not prior:
                 conn.execute(
-                    "INSERT INTO sync_bindings(character_uid, owner_id, request_id) VALUES (?, ?, ?)",
+                    "INSERT INTO sync_bindings(character_uid, owner_id, request_id, activation_state) VALUES (?, ?, ?, 'unbound')",
                     (domain.character_uid, domain.owner_id, uuid4().hex),
                 )
             conn.commit()
         return self.binding(domain.character_uid)
 
-    def activate(self, prepared: dict, binding_id: str) -> dict:
+    def begin_binding_post(self, prepared, attempt):
+        """A definitive rejection can release only the first outstanding attempt."""
+        with closing(self._connect()) as conn, conn:
+            changed = conn.execute(
+                "UPDATE sync_bindings SET activation_state=CASE activation_state WHEN 'unbound' THEN ? "
+                "WHEN 'confirmed' THEN 'confirmed' END "
+                "WHERE character_uid=? AND owner_id=? AND request_id=? AND generation=?",
+                (attempt, prepared["character_uid"], prepared["owner_id"], prepared["request_id"], prepared["generation"]),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("chat_sync_binding_changed")
+
+    def reject_binding_post(self, prepared, attempt):
+        with closing(self._connect()) as conn, conn:
+            conn.execute("UPDATE sync_bindings SET activation_state='unbound' WHERE character_uid=? AND owner_id=? "
+                         "AND request_id=? AND activation_state=?",
+                         (prepared["character_uid"], prepared["owner_id"], prepared["request_id"], attempt))
+
+    def activate(self, prepared: dict, binding_id: str, *, save_consent: Callable[[], None] | None = None) -> dict:
         """Publish consent only if no pause or replacement won during binding."""
         if not isinstance(binding_id, str) or not _HEX_ID.fullmatch(binding_id):
             raise ValueError("invalid_chat_sync_binding")
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             result = conn.execute(
-                "UPDATE sync_bindings SET binding_id=?, enabled=1, generation=generation+1 "
-                "WHERE character_uid=? AND owner_id=? AND request_id=? AND generation=?",
+                "UPDATE sync_bindings SET binding_id=?, enabled=1, generation=generation+1, "
+                "activation_state='confirmed', local_deleted_at=NULL "
+                "WHERE character_uid=? AND owner_id=? AND request_id=? AND generation=? AND delete_cleanup_pending=0",
                 (binding_id, prepared["character_uid"], prepared["owner_id"], prepared["request_id"], prepared["generation"]),
             )
             if result.rowcount != 1:
                 raise ValueError("chat_sync_binding_changed")
+            # Save the first-read gate only for a current binding, before activation becomes visible.
+            if save_consent is not None:
+                save_consent()
             conn.commit()
         return self.binding(prepared["character_uid"])
 
@@ -356,6 +458,165 @@ class DesktopSyncState:
             conn.execute("DELETE FROM sync_new_roles WHERE character_uid=?", (character_uid,))
             conn.execute("INSERT OR REPLACE INTO sync_choices VALUES (?,0)", (character_uid,))
             conn.commit()
+
+    def disable_for_local_delete(
+        self, character_uid: str, *, expected_binding: dict | None = None,
+    ) -> dict | None:
+        """Pause a binding and drop choices/new-role intents before clearing outbound queues."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
+            if row is None:
+                return None
+            current = dict(row)
+            if expected_binding is not None and current != expected_binding:
+                return None
+            if current["enabled"]:
+                conn.execute(
+                    "UPDATE sync_bindings SET enabled=0, generation=generation+1, delete_cleanup_pending=1 "
+                    "WHERE character_uid=?",
+                    (character_uid,),
+                )
+            elif not current.get("delete_cleanup_pending"):
+                conn.execute(
+                    "UPDATE sync_bindings SET delete_cleanup_pending=1 WHERE character_uid=?",
+                    (character_uid,),
+                )
+            conn.execute("DELETE FROM sync_new_roles WHERE character_uid=?", (character_uid,))
+            conn.execute("DELETE FROM sync_choices WHERE character_uid=?", (character_uid,))
+            updated = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
+            conn.commit()
+            return dict(updated) if updated else None
+
+    def unbound_role_intents(self) -> list[str]:
+        with closing(self._connect()) as conn:
+            return [row[0] for row in conn.execute("""
+                SELECT character_uid FROM sync_choices UNION SELECT character_uid FROM sync_new_roles
+                EXCEPT SELECT character_uid FROM sync_bindings
+            """)]
+
+    def clear_role_intents(self, character_uid: str) -> bool:
+        """Drop saved choices and new-role requests for an unbound deleted role."""
+        with closing(self._connect()) as conn:
+            has_intent = (
+                conn.execute("SELECT 1 FROM sync_new_roles WHERE character_uid=?", (character_uid,)).fetchone()
+                is not None
+                or conn.execute("SELECT 1 FROM sync_choices WHERE character_uid=?", (character_uid,)).fetchone()
+                is not None
+            )
+            if not has_intent:
+                return False
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM sync_new_roles WHERE character_uid=?", (character_uid,))
+            conn.execute("DELETE FROM sync_choices WHERE character_uid=?", (character_uid,))
+            conn.commit()
+            return True
+
+    def mark_local_deleted(
+        self, character_uid: str, deleted_at: int, *, expected_binding: dict | None = None,
+    ) -> dict | None:
+        """Stamp local_deleted_at after outbound queues for this role have been cleared."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
+            if row is None:
+                return None
+            current = dict(row)
+            if expected_binding is not None and current != expected_binding:
+                return None
+            if current.get("local_deleted_at") is None or current["enabled"] or current.get("delete_cleanup_pending"):
+                conn.execute(
+                    "UPDATE sync_bindings SET enabled=0, generation=generation+1, "
+                    "local_deleted_at=COALESCE(local_deleted_at, ?), delete_cleanup_pending=0 "
+                    "WHERE character_uid=?",
+                    (int(deleted_at), character_uid),
+                )
+            conn.execute("DELETE FROM sync_new_roles WHERE character_uid=?", (character_uid,))
+            conn.execute("DELETE FROM sync_choices WHERE character_uid=?", (character_uid,))
+            updated = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
+            conn.commit()
+            return dict(updated) if updated else None
+
+    def clear_delete_cleanup_pending(
+        self, character_uid: str, *, expected_binding: dict | None = None,
+    ) -> dict | None:
+        """Clear delete_cleanup_pending after interrupted delete cleanup finishes before re-import."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
+            if row is None:
+                return None
+            current = dict(row)
+            if expected_binding is not None and current != expected_binding:
+                return None
+            if current.get("delete_cleanup_pending"):
+                new_generation = current["generation"] + 1
+                conn.execute(
+                    "UPDATE sync_bindings SET delete_cleanup_pending=0, generation=? WHERE character_uid=?",
+                    (new_generation, character_uid),
+                )
+                pending_row = conn.execute(
+                    "SELECT request FROM sync_new_roles WHERE character_uid=?",
+                    (character_uid,),
+                ).fetchone()
+                if pending_row is not None:
+                    request = json.loads(pending_row[0])
+                    if isinstance(request, dict) and request.get("resumeGeneration") == current["generation"]:
+                        request["resumeGeneration"] = new_generation
+                        conn.execute(
+                            "UPDATE sync_new_roles SET request=? WHERE character_uid=?",
+                            (json.dumps(request), character_uid),
+                        )
+            updated = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
+            conn.commit()
+            return dict(updated) if updated else None
+
+    def confirmed_cloud_deletions(self) -> list[dict]:
+        """Only unbound confirmations need a recovery path outside normal retirement."""
+        with closing(self._connect()) as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM sync_cloud_deletions WHERE cloud_deleted=1 "
+                "AND character_uid NOT IN (SELECT character_uid FROM sync_bindings)"
+            )]
+
+    def get_or_create_cloud_deletion(self, owner_id: str, character_uid: str) -> dict:
+        """Persist one stable operation ID per owner/character cloud deletion intent."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT owner_id, character_uid, operation_id, cloud_deleted "
+                "FROM sync_cloud_deletions WHERE owner_id=? AND character_uid=?",
+                (owner_id, character_uid),
+            ).fetchone()
+            if row is not None and isinstance(row["operation_id"], str) and _HEX_ID.fullmatch(row["operation_id"]):
+                result = dict(row)
+                conn.commit()
+                return result
+            operation_id = uuid4().hex
+            conn.execute(
+                "INSERT OR REPLACE INTO sync_cloud_deletions(owner_id, character_uid, operation_id, cloud_deleted) "
+                "VALUES (?, ?, ?, 0)",
+                (owner_id, character_uid, operation_id),
+            )
+            conn.commit()
+            return {"owner_id": owner_id, "character_uid": character_uid, "operation_id": operation_id, "cloud_deleted": 0}
+
+    def mark_cloud_deleted(self, owner_id: str, character_uid: str, operation_id: str) -> None:
+        """Record remote confirmation before finishing local cleanup."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE sync_cloud_deletions SET cloud_deleted=1 "
+                "WHERE owner_id=? AND character_uid=? AND operation_id=?",
+                (owner_id, character_uid, operation_id),
+            )
+
+    def cloud_deletion_confirmed(self, owner_id: str, uid: str, operation_id: str) -> bool:
+        """Require the exact confirmed operation again under the writer lock."""
+        with closing(self._connect()) as conn:
+            return conn.execute(
+                "SELECT 1 FROM sync_cloud_deletions WHERE owner_id=? AND character_uid=? "
+                "AND operation_id=? AND cloud_deleted=1", (owner_id, uid, operation_id),
+            ).fetchone() is not None
 
 
 class DesktopChatSyncRuntime:
@@ -434,6 +695,10 @@ class DesktopChatSyncRuntime:
         self._automatic_character_uid = None
         self._closing = False
         self._retirement_check_at = 0
+        self._retirement_identity_retry: tuple[str | None, int] | None = None
+        self._cloud_cleanup_login: tuple[str, str] | None = None
+        self._cloud_cleanup_retry_at: dict[tuple[str, str], int] = {}
+        self._orphan_migration_done = False
         # Injected HTTP tests stay offline unless they also supply a socket.
         self._notification_connect = notification_connect or (self._connect_notifications if http_client is None else None)
         self._notification_task: asyncio.Task | None = None
@@ -450,31 +715,59 @@ class DesktopChatSyncRuntime:
             raise WriterQuarantined()
         return settings
 
-    def prepare_writer_recovery(self):
-        """An explicit recovery action revokes all copied tasks before fresh binding."""
+    def _stage_writer_recovery(self) -> None:
         from services.chat_sync.recovery import stage_authority
 
-        def stage():
-            stage_authority(self)
-            if self._fixed_service_url:
-                with closing(store_connection(self.state.path)) as conn, conn:
-                    conn.execute("UPDATE sync_settings SET service_url=?", (self._fixed_service_url,))
+        stage_authority(self)
+        if self._fixed_service_url:
+            with closing(store_connection(self.state.path)) as conn, conn:
+                conn.execute("UPDATE sync_settings SET service_url=?", (self._fixed_service_url,))
+
+    def prepare_writer_recovery(self):
+        """An explicit recovery action revokes all copied tasks before fresh binding."""
         with self._commit_lock:
-            self.writer.recover(stage)
+            if self._closing:
+                raise ValueError("chat_sync_closing")
+            self.writer.recover(self._stage_writer_recovery)
         self.models.cleanup_cache(force=True)
+
+    def _ensure_writer_recovered(self) -> None:
+        """Check quarantine and recover at most once under _commit_lock and the writer lock."""
+        from services.chat_sync.recovery import import_outage
+        from services.chat_sync.writer import WriterQuarantined
+
+        recovered = False
+        with self._commit_lock, self.writer.locked():
+            if self._closing:
+                raise ValueError("chat_sync_closing")
+            try:
+                self.writer.check()
+                self._service_settings()
+            except WriterQuarantined:
+                self.writer.recover(self._stage_writer_recovery)
+                recovered = True
+            else:
+                import_outage(self)
+        if recovered:
+            self.models.cleanup_cache(force=True)
+
+    async def recover_writer_installation(self) -> dict:
+        """Renew installation writer authority without requiring or enabling any local role."""
+        if self._closing:
+            raise ValueError("chat_sync_closing")
+        async with self._lock:
+            if self._closing:
+                raise ValueError("chat_sync_closing")
+            await asyncio.to_thread(self._ensure_writer_recovered)
+        self.wake_scheduler()
+        return {"deletions": {"count": 0}}
 
     async def recover_writer_role(self, character_uid, local_name):
         """Verify current cloud fences before reusing any copied history candidate."""
-        from services.chat_sync.writer import WriterQuarantined
-        from services.chat_sync.recovery import (import_outage, pending_candidates, apply_cloud_deletions,
+        from services.chat_sync.recovery import (pending_candidates, apply_cloud_deletions,
                                                   apply_checked_candidates, finish_role)
         from services.chat_sync.profile_sync import read_character_directory
-        try:
-            await asyncio.to_thread(self.writer.check)
-            await asyncio.to_thread(self._service_settings)
-        except WriterQuarantined:
-            await asyncio.to_thread(self.prepare_writer_recovery)
-        await asyncio.to_thread(import_outage, self)
+        await asyncio.to_thread(self._ensure_writer_recovered)
         # A new device/request and explicit service-authenticated binding revoke
         # old flights. Re-enabling alone does not publish any staged body/delete.
         await self.enable(character_uid, local_name)
@@ -589,13 +882,18 @@ class DesktopChatSyncRuntime:
         """Check local consent/login before launching any remote activity."""
         if self._closing:
             return
+        if not self._orphan_migration_done and self.profiles.adapter is not None:
+            await self.migrate_orphan_bindings()
         bindings = await asyncio.to_thread(self.state.bindings)
         has_new_roles = await asyncio.to_thread(self.state.has_new_roles)
-        if not has_new_roles and not bindings:
+        needs_retirement = bool(bindings) or (
+            self.profiles.adapter is not None and bool(await asyncio.to_thread(self.state.confirmed_cloud_deletions))
+        )
+        if not has_new_roles and not needs_retirement:
             await self._stop_notifications()
             return
         presence = await self.session_presence_provider()
-        if presence and bindings and self.profiles.adapter is not None and self.scheduler.clock() >= self._retirement_check_at:
+        if presence and needs_retirement and self.profiles.adapter is not None and self.scheduler.clock() >= self._retirement_check_at:
             flight = self._flights.get("retirement")
             if flight is None or flight.done():
                 self._retirement_check_at = self.scheduler.clock() + 30_000
@@ -642,11 +940,38 @@ class DesktopChatSyncRuntime:
                 task = asyncio.create_task(self._automatic_profiles(bindings, presence))
                 self._flights["profile"] = task
                 self._track(task)
+        if getattr(self.profiles.adapter, 'config', None) is not None:
+            previous = self._flights.get("profile_sharing")
+            if previous is None or previous.done():
+                task = asyncio.create_task(self._poll_profile_sharing(bindings, presence))
+                self._flights["profile_sharing"] = task
+                self._track(task)
         previous = self._flights.get("model")
         if self.models.adapter is not None and (previous is None or previous.done()):
             task = asyncio.create_task(self._automatic_models(bindings, presence))
             self._flights["model"] = task
             self._track(task)
+
+    async def _poll_profile_sharing(self, bindings, presence):
+        """A contributing character can withdraw consent while another character is active."""
+        from services.chat_sync.profile_sharing import bound_profile_role, sync_profile_sharing
+        for binding in bindings:
+            if not binding["enabled"] or not binding["binding_id"]:
+                continue
+            uid = binding["character_uid"]
+            domain = ChatDomain(binding["owner_id"], uid).key()
+            channel = "profile_sharing"
+            if not await asyncio.to_thread(self.scheduler.claim, domain, channel, binding["generation"], presence):
+                continue
+            try:
+                config = self.profiles.adapter.config
+                # A role may reappear under a new name. Retry locally until its UID is present.
+                bound_profile_role(await config.aload_characters(), uid)
+                _, request, commit = await self._bound_transport(uid, expected_binding=binding)
+                await sync_profile_sharing(config, binding, request, commit)
+                await asyncio.to_thread(self.scheduler.success, domain, channel)
+            except (ValueError, OSError, sqlite3.Error) as error:
+                await asyncio.to_thread(self.scheduler.failure, domain, channel, binding["generation"], presence, error)
 
     async def _automatic_models(self, bindings, presence):
         current_uid = await self._current_character_uid()
@@ -763,6 +1088,11 @@ class DesktopChatSyncRuntime:
             await asyncio.to_thread(self._commit_bound, binding, self.scheduler.request_check,
                                     ChatDomain(binding["owner_id"], binding["character_uid"]).key(), "model",
                                     fingerprint=presence)
+        if channel == 'pull' and getattr(self.profiles.adapter, 'config', None) is not None and self.recent_character_name:
+            await asyncio.to_thread(self._commit_bound, binding, self.scheduler.request_check,
+                                    ChatDomain(binding['owner_id'], binding['character_uid']).key(), 'profile_sharing',
+                                    verified_login=(binding['generation'], presence) if login_verified else None,
+                                    fingerprint=presence)
         if channel == 'pull' and self.long_term_memory is not None:
             await asyncio.to_thread(self._commit_bound, binding, self.scheduler.request_check,
                                     ChatDomain(binding['owner_id'], binding['character_uid']).key(), 'long_term',
@@ -868,33 +1198,371 @@ class DesktopChatSyncRuntime:
                     operation = await asyncio.to_thread(self.profiles.store.next_operation, domain)
                     initial = await asyncio.to_thread(self.profiles.store.status, domain) if operation and operation["base_revision"] == 0 else None
                     initial_upload_only = bool(initial and initial["base_revision"] == initial["head_revision"] == 0)
-                    if not initial_upload_only:
-                        await self._require_automatic_character(binding["character_uid"])
-                    if operation is not None:
+                    inactive = not initial_upload_only and await self._current_character_uid() != binding["character_uid"]
+                    if operation is not None and not inactive:
                         epoch = await asyncio.to_thread(self.writer.epoch)
                         await self._hint_check(binding, presence, epoch, "profile", wake=False)
-                    await self.profiles.step(binding["character_uid"], presence=presence, initial_upload_only=initial_upload_only)
+                    await self.profiles.step(binding["character_uid"], presence=presence, initial_upload_only=initial_upload_only or inactive)
                 except (AutomaticRoleInactive, ValueError, OSError, sqlite3.Error):
                     # Approved pending bytes and both conflict versions survive.
                     continue
+
+    async def _local_character_uids(self) -> set[str] | None:
+        """Read durable local character UIDs authoritatively; return None on any read failure."""
+        config = getattr(self.profiles.adapter, "config", None)
+        if config is None:
+            return None
+        try:
+            data = await aload_authoritative_characters(config)
+        except Exception:
+            return None
+        from utils.config_manager.reserved_schema import get_character_uid
+        return {
+            uid for raw in data["猫娘"].values()
+            if isinstance(raw, dict) and (uid := get_character_uid(raw))
+        }
+
+    def _clear_local_delete_queues_locked(self, uid: str, domain: str, *, binding_id: str | None) -> None:
+        """Clear outbound queues and pending memory snapshots while holding commit_lock and writer lock."""
+        directory = self.state.path.parent
+        # Keep chat_deletions intact so unsent user-initiated message deletions survive
+        # local role deletion (re-import still delivers them; full purge clears them on
+        # explicit cloud deletion or 410 retirement).
+        with closing(store_connection(directory / "originals.sqlite3")) as conn, conn:
+            for table in ("chat_pending", "chat_batches"):
+                conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
+        with closing(store_connection(directory / "profiles.sqlite3")) as conn, conn:
+            conn.execute("DELETE FROM profile_outbox WHERE domain=?", (domain,))
+            conn.execute("DELETE FROM profile_imports WHERE domain=?", (domain,))
+            conn.execute("DELETE FROM pending_default_version WHERE binding=?", (binding_id,))
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_state'").fetchone():
+                conn.execute("DELETE FROM model_state WHERE domain=?", (domain,))
+        with closing(store_connection(directory / "sources.sqlite3")) as conn, conn:
+            conn.execute("DELETE FROM source_history_members WHERE task_id IN "
+                         "(SELECT task_id FROM source_history_tasks WHERE uid=?)", (uid,))
+            conn.execute("DELETE FROM source_history_tasks WHERE uid=?", (uid,))
+            # Legacy unsent deletion IDs have no owner yet. Keep only their
+            # erased markers for stage_authority; full retirement purges them.
+            conn.execute("DELETE FROM source_unbound WHERE uid=? AND NOT (deleted=1 AND deletion_pending=1)", (uid,))
+            conn.execute("UPDATE source_unbound SET original=NULL WHERE uid=? AND original IS NOT NULL", (uid,))
+        if self.recent_memory is not None:
+            with closing(self.state._connect()) as conn, conn:
+                for table in ("recent_memory_state", "recent_memory_preferences", "recent_memory_apply"):
+                    conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
+        if self.long_term_memory is not None:
+            try:
+                self.long_term_memory.adapter.forget(uid)
+            except OSError as exc:
+                raise _ForgetFileError(exc) from None
+
+    def finish_pending_delete_cleanup_locked(
+        self, uid: str, *, expected_binding: dict | None = None,
+    ) -> dict | None:
+        """Finish any interrupted local-delete cleanup before a same-UID re-import or re-enable can reactivate."""
+        current = self.state.binding(uid)
+        if expected_binding is not None and current != expected_binding:
+            raise ValueError("chat_sync_binding_changed")
+        if current is None or not current.get("delete_cleanup_pending"):
+            return current
+        domain = ChatDomain(current["owner_id"], uid).key()
+        self._clear_local_delete_queues_locked(uid, domain, binding_id=current["binding_id"])
+        updated = self.state.clear_delete_cleanup_pending(uid, expected_binding=current)
+        if updated is None or updated.get("delete_cleanup_pending"):
+            raise ValueError("chat_sync_binding_changed")
+        return updated
+
+    def _tombstone_local_deleted_binding(
+        self, uid: str, *, expected_binding: dict | None = None, skip_if_unfinished_import: bool = False,
+    ) -> dict | None:
+        """Disable binding, purge outbound queues, then stamp tombstone so crash recovery retries cleanly."""
+        if not uid:
+            return None
+        try:
+            with self._commit_lock, self.writer.locked():
+                if self._closing:
+                    return None
+                current = self.state.binding(uid)
+                if current is None:
+                    if expected_binding is None:
+                        self.state.clear_role_intents(uid)
+                    return None
+                if expected_binding is not None and current != expected_binding:
+                    return None
+                domain = ChatDomain(current["owner_id"], uid).key()
+                # Migration never sets pending over an unfinished import. Conversely,
+                # prepare_and_record_intent finishes pending cleanup before it can
+                # install a new import, under these same locks. Any import left
+                # beside a pending marker therefore predates an explicit delete.
+                if (skip_if_unfinished_import and not current["delete_cleanup_pending"]
+                        and self.profiles.store.unfinished_import(domain) is not None):
+                    return None
+                # Step 1: disable sync and mark delete_cleanup_pending so reactivation is
+                # blocked until outbound queues and memory snapshots are durably cleared.
+                disabled = self.state.disable_for_local_delete(uid, expected_binding=current)
+                if disabled is None:
+                    return None
+                # Step 2: clear outbound queues BEFORE stamping local_deleted_at so a crash
+                # between steps leaves local_deleted_at NULL and restarts re-run queue cleanup.
+                self._clear_local_delete_queues_locked(uid, domain, binding_id=current["binding_id"])
+                # Step 3: stamp tombstone and clear delete_cleanup_pending only after cleanup succeeds.
+                return self.state.mark_local_deleted(uid, self.scheduler.clock(), expected_binding=disabled)
+        except _ForgetFileError as exc:
+            raise exc.cause from None
+
+    async def on_character_deleted(self, uid: str) -> bool:
+        """Record a local character deletion tombstone without deleting the cloud copy."""
+        from services.chat_sync.writer import WriterQuarantined
+        if self._closing or not uid:
+            return False
+        try:
+            tombstoned = await asyncio.to_thread(self._tombstone_local_deleted_binding, uid)
+        except WriterQuarantined:
+            return False
+        except (OSError, sqlite3.Error):
+            self._orphan_migration_done = False
+            self.wake_scheduler()
+            raise
+        if tombstoned is not None:
+            self.wake_scheduler()
+            return True
+        return False
+
+    def _clear_missing_unbound_intents(self, local_uids: set[str]) -> None:
+        """Called under the character mutation lock with an authoritative roster."""
+        with self._commit_lock, self.writer.locked():
+            for uid in self.state.unbound_role_intents():
+                if uid not in local_uids and not self._closing:
+                    self.state.clear_role_intents(uid)
+
+    async def migrate_orphan_bindings(self) -> int:
+        """Tombstone historical bindings whose local character is gone and has no unfinished import."""
+        from services.chat_sync.writer import WriterQuarantined
+        from utils.character_memory import character_config_mutation_lock
+        if self._closing:
+            return 0
+        # Serialize authoritative config reads and tombstoning against concurrent
+        # local deletes (which may roll back) and cloud imports (which may finish).
+        async with character_config_mutation_lock:
+            local_uids = await self._local_character_uids()
+            if local_uids is None:
+                return 0
+            await asyncio.to_thread(self._clear_missing_unbound_intents, local_uids)
+            bindings = await asyncio.to_thread(self.state.bindings)
+            migrated = 0
+            for binding in bindings:
+                if self._closing:
+                    return migrated
+                uid = binding["character_uid"]
+                if uid in local_uids or (binding.get("local_deleted_at") is not None and not binding["delete_cleanup_pending"]):
+                    continue
+                try:
+                    updated = await asyncio.to_thread(
+                        self._tombstone_local_deleted_binding,
+                        uid,
+                        expected_binding=binding,
+                        skip_if_unfinished_import=True,
+                    )
+                except (WriterQuarantined, ValueError, OSError, sqlite3.Error):
+                    return migrated
+                if updated is not None:
+                    migrated += 1
+            self._orphan_migration_done = True
+            return migrated
+
+    async def _due_cloud_cleanups(self, local_uids: set[str] | None):
+        """Filter confirmed operations locally before making an identity request."""
+        now = self.scheduler.clock()
+        self._cloud_cleanup_retry_at = {
+            key: deadline for key, deadline in self._cloud_cleanup_retry_at.items() if deadline > now
+        }
+        if local_uids is None:
+            return None, []
+        confirmed = await asyncio.to_thread(self.state.confirmed_cloud_deletions)
+        if not confirmed:
+            return None, []
+        presence = await self.session_presence_provider()
+        if not presence:
+            return None, []
+        login = self._cloud_cleanup_login
+        due = []
+        for row in confirmed:
+            uid = row["character_uid"]
+            key = (presence, row["operation_id"])
+            if uid in local_uids or key in self._cloud_cleanup_retry_at:
+                continue
+            # A cached mismatch can only suppress a request, never authorize a purge.
+            if login and login[0] == presence and login[1] != row["owner_id"]:
+                continue
+            try:
+                domain = ChatDomain(row["owner_id"], uid).key()
+                if await asyncio.to_thread(self.profiles.store.unfinished_import, domain) is None:
+                    due.append(row)
+            except (ValueError, OSError, sqlite3.Error):
+                self._cloud_cleanup_retry_at[key] = now + _RETIREMENT_RETRY_MS
+        return presence, due
 
     async def reconcile_deleted_characters(self):
         """Accept only the pinned owner's explicit retirement, even for paused/noncurrent roles."""
         if self.profiles.adapter is None:
             return
-        for binding in await asyncio.to_thread(self.state.bindings):
+        from services.chat_sync.writer import WriterQuarantined
+        from utils.asyncio_executor import to_thread_through_cancellation
+        from utils.character_memory import character_config_mutation_lock
+        # Hold character_config_mutation_lock only for the local orphan decision and
+        # tombstoning phase; release it before any remote HTTP request or adapter.delete.
+        reconciled_bindings: list[tuple[dict, bool]] = []
+        async with character_config_mutation_lock:
+            local_uids = await self._local_character_uids()
+            if local_uids is not None:
+                await asyncio.to_thread(self._clear_missing_unbound_intents, local_uids)
+            for binding in await asyncio.to_thread(self.state.bindings):
+                uid = binding["character_uid"]
+                domain = ChatDomain(binding["owner_id"], uid).key()
+                orphan_tombstone = False
+                if local_uids is not None and uid not in local_uids:
+                    try:
+                        has_unfinished_import = (
+                            not binding["delete_cleanup_pending"]
+                            and await asyncio.to_thread(self.profiles.store.unfinished_import, domain) is not None
+                        )
+                    except WriterQuarantined:
+                        return
+                    except (ValueError, OSError, sqlite3.Error):
+                        # Cannot verify import state for this role: skip orphan tombstoning
+                        # without aborting independent 410 reconciliation for other roles.
+                        has_unfinished_import = True
+                        orphan_tombstone = binding.get("local_deleted_at") is not None
+                    if not has_unfinished_import:
+                        if binding.get("local_deleted_at") is None or binding["delete_cleanup_pending"]:
+                            try:
+                                updated = await asyncio.to_thread(
+                                    self._tombstone_local_deleted_binding,
+                                    uid,
+                                    expected_binding=binding,
+                                    skip_if_unfinished_import=True,
+                                )
+                            except WriterQuarantined:
+                                return
+                            except (ValueError, OSError, sqlite3.Error):
+                                # Do not let a local orphan queue cleanup failure block
+                                # independent remote 410 retirement reconciliation, and
+                                # still throttle this missing local role at the 6h cadence.
+                                refreshed = await asyncio.to_thread(self.state.binding, uid)
+                                if refreshed is None:
+                                    continue
+                                binding = refreshed
+                                orphan_tombstone = True
+                            else:
+                                if updated is None:
+                                    continue
+                                binding = updated
+                                orphan_tombstone = True
+                        else:
+                            orphan_tombstone = True
+                elif local_uids is None and binding.get("local_deleted_at") is not None:
+                    orphan_tombstone = True
+                reconciled_bindings.append((binding, orphan_tombstone))
+
+        resolved_identities: dict[str, tuple[str, str, str]] = {}
+
+        async def resolve_identity(presence):
+            cached = resolved_identities.get(presence) if presence else None
+            if cached is not None:
+                await self._same_session(cached[1])
+                return cached
+            token, fingerprint = await self._session()
+            owner = await self._identity(token)
+            await self._same_session(fingerprint)
+            if presence and fingerprint == presence:
+                resolved_identities[presence] = (token, fingerprint, owner)
+                self._cloud_cleanup_login = (presence, owner)
+            return token, fingerprint, owner
+
+        # A confirmed DELETE can outlive both the remote listing and the last
+        # local binding. Only finish the local purge; never replay DELETE here.
+        presence, confirmed = await self._due_cloud_cleanups(local_uids)
+        if confirmed:
+            try:
+                epoch = await asyncio.to_thread(self.writer.epoch)
+                _, fingerprint, owner = await resolve_identity(presence)
+            except (ValueError, OSError, sqlite3.Error):
+                retry_at = self.scheduler.clock() + _RETIREMENT_RETRY_MS
+                for intent in confirmed:
+                    self._cloud_cleanup_retry_at[presence, intent["operation_id"]] = retry_at
+                confirmed = []
+            for intent in confirmed:
+                if intent["owner_id"] != owner:
+                    continue
+                uid = intent["character_uid"]
+                try:
+                    async with self.profiles.lock, character_config_mutation_lock:
+                        roster = await self._local_character_uids()
+                        if roster is None:
+                            raise ValueError("chat_sync_unavailable")
+                        if uid in roster:
+                            continue
+                        await self._same_session(fingerprint)
+                        await to_thread_through_cancellation(
+                            self._purge_cloud_deleted_character, owner, uid,
+                            intent["operation_id"], fingerprint, epoch,
+                        )
+                except (ValueError, OSError, sqlite3.Error):
+                    self._cloud_cleanup_retry_at[fingerprint, intent["operation_id"]] = (
+                        self.scheduler.clock() + _RETIREMENT_RETRY_MS
+                    )
+
+        for binding, orphan_tombstone in reconciled_bindings:
             uid = binding["character_uid"]
             domain = ChatDomain(binding["owner_id"], uid).key()
             presence = await self.session_presence_provider()
+            previous_due_at = 0
+            confirmed_410 = False
             try:
                 epoch = await asyncio.to_thread(self.writer.epoch)
-                if not await asyncio.to_thread(self.scheduler.claim, domain, "retirement", binding["generation"], presence):
+                previous_due_at = (
+                    await asyncio.to_thread(self.scheduler.due_at, domain, "retirement")
+                    if orphan_tombstone else 0
+                )
+                if orphan_tombstone:
+                    retry = self._retirement_identity_retry
+                    if retry and retry[0] == presence and self.scheduler.clock() < retry[1]:
+                        continue
+                    if not await asyncio.to_thread(
+                        self.scheduler.ready, domain, "retirement", binding["generation"], presence, check_due=True,
+                    ):
+                        continue
+                elif not await asyncio.to_thread(
+                    self.scheduler.claim, domain, "retirement", binding["generation"], presence,
+                ):
                     continue
-                token, fingerprint = await self._session()
-                if await self._identity(token) != binding["owner_id"]:
-                    await asyncio.to_thread(self.scheduler.success, domain, "retirement")
+                try:
+                    token, fingerprint, session_owner = await resolve_identity(presence)
+                except (ValueError, OSError, sqlite3.Error):
+                    if not orphan_tombstone:
+                        raise
+                    # Back off only this login. No owner's polling interval has been claimed.
+                    self._retirement_identity_retry = (presence, self.scheduler.clock() + _RETIREMENT_RETRY_MS)
+                    continue
+                if session_owner != binding["owner_id"]:
+                    if orphan_tombstone:
+                        if presence and await self.session_presence_provider() != presence:
+                            raise ValueError("chat_sync_session_changed")
+                        await asyncio.to_thread(
+                            self.scheduler.block_mismatched_session,
+                            domain, "retirement", binding["generation"], presence,
+                            previous_due_at=previous_due_at,
+                        )
+                    else:
+                        await asyncio.to_thread(self.scheduler.success, domain, "retirement")
                     continue
                 await self._same_session(fingerprint)
+                if orphan_tombstone:
+                    claimed = await asyncio.to_thread(
+                        self.scheduler.claim, domain, "retirement", binding["generation"], presence,
+                        due_interval_ms=ORPHAN_RETIREMENT_INTERVAL_MS,
+                    )
+                    if not claimed:
+                        continue
                 try:
                     await self._request("GET", f"/prototype/chat-sync/characters/{uid}/profile?metadataOnly=true", token)
                     await asyncio.to_thread(self.scheduler.success, domain, "retirement")
@@ -902,26 +1570,42 @@ class DesktopChatSyncRuntime:
                 except ChatSyncServiceError as error:
                     if not error.character_deleted:
                         raise
-                await self._same_session(fingerprint)
-                paused = await asyncio.to_thread(self._pause_retired_character, binding, fingerprint, epoch)
-                if paused is None:
-                    await asyncio.to_thread(self.scheduler.success, domain, "retirement")
-                    continue
-
-                async def active():
+                confirmed_410 = True
+                # DELETE owns this lock until its receipt and local purge finish.
+                # Recheck the original binding after waiting: the foreground
+                # operation may already have removed it or installed a new one.
+                async with self.profiles.lock:
                     await self._same_session(fingerprint)
-                    await asyncio.to_thread(self.writer.require_epoch, epoch)
-                    if self._closing or await asyncio.to_thread(self.state.binding, uid) != paused:
-                        raise ValueError("chat_sync_binding_changed")
+                    paused = await to_thread_through_cancellation(self._pause_retired_character, binding, fingerprint, epoch)
+                    if paused is not None:
+                        async def active():
+                            await self._same_session(fingerprint)
+                            await asyncio.to_thread(self.writer.require_epoch, epoch)
+                            if self._closing or await asyncio.to_thread(self.state.binding, uid) != paused:
+                                raise ValueError("chat_sync_binding_changed")
 
-                if await self.profiles.adapter.delete(uid, active):
-                    await active()
-                    await asyncio.to_thread(self._purge_retired_character, paused, fingerprint, epoch)
+                        if await self.profiles.adapter.delete(uid, active):
+                            await active()
+                            await to_thread_through_cancellation(self._purge_retired_character, paused, fingerprint, epoch)
                 await asyncio.to_thread(self.scheduler.success, domain, "retirement")
             except (ValueError, OSError, sqlite3.Error) as error:
                 # The remote fence survives failures; an interrupted local purge retries.
+                error_code = str(error)
+                error_status = getattr(error, "status_code", None)
+                restore_due = (
+                    previous_due_at
+                    if orphan_tombstone and (
+                        confirmed_410
+                        or error_status in {401, 403}
+                        or error_code in {"chat_sync_login_required", "chat_sync_session_changed"}
+                    )
+                    else None
+                )
                 try:
-                    await asyncio.to_thread(self.scheduler.failure, domain, "retirement", binding["generation"], presence, error)
+                    await asyncio.to_thread(
+                        self.scheduler.failure, domain, "retirement", binding["generation"], presence, error,
+                        preserve_due=orphan_tombstone, restore_due_at=restore_due,
+                    )
                 except (ValueError, OSError, sqlite3.Error):
                     pass
                 continue
@@ -936,45 +1620,84 @@ class DesktopChatSyncRuntime:
             self.state.pause(uid)
             return self.state.binding(uid)
 
+    def _purge_domain_data(self, owner_id: str, uid: str, binding: dict | None) -> None:
+        """Delete domain-scoped sync copies while caller holds commit_lock and writer lock."""
+        domain = ChatDomain(owner_id, uid).key()
+        directory = self.state.path.parent
+        with closing(store_connection(directory / "sources.sqlite3")) as conn, conn:
+            conn.execute("DELETE FROM source_history_members WHERE task_id IN "
+                         "(SELECT task_id FROM source_history_tasks WHERE uid=?)", (uid,))
+            for table in ("source_originals", "source_unbound", "source_local_replies", "source_origin_streams",
+                          "source_history_tasks", "source_recovery_candidates", "source_recovery_roles",
+                          "source_recovery_delete_ids"):
+                conn.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
+        for filename, tables in (
+            ("originals.sqlite3", ("chat_pending", "chat_batches", "chat_originals", "chat_downloaded",
+                                  "chat_tombstones", "chat_deletions", "chat_origin_identities")),
+            ("profiles.sqlite3", ("profile_state", "profile_versions", "profile_outbox", "profile_imports", "model_state")),
+            ("scheduler.sqlite3", ("scheduler_tasks",)),
+        ):
+            with closing(store_connection(directory / filename)) as conn, conn:
+                if filename == "profiles.sqlite3" and binding:
+                    conn.execute("DELETE FROM pending_default_version WHERE binding=?", (binding["binding_id"],))
+                for table in tables:
+                    conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
+        outage = directory / "outage.sqlite3"
+        if outage.exists():
+            with closing(sqlite3.connect(outage, timeout=10)) as conn, conn:
+                for table in ("outage_originals", "outage_deletions"):
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                        conn.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
+        # Clear local long-term memory sync files BEFORE removing bindings/intents so an
+        # I/O failure leaves the binding intact for retry instead of stranding files,
+        # without quarantining the writer gate.
+        if self.long_term_memory is not None:
+            try:
+                self.long_term_memory.adapter.forget(uid)
+            except OSError as exc:
+                raise _ForgetFileError(exc) from None
+        with closing(self.state._connect()) as conn, conn:
+            if self.recent_memory is not None:
+                for table in ('recent_memory_state', 'recent_memory_preferences', 'recent_memory_apply'):
+                    conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
+            for table in ("sync_new_roles", "sync_choices"):
+                conn.execute(f"DELETE FROM {table} WHERE character_uid=?", (uid,))
+            if binding:
+                conn.execute("DELETE FROM sync_bindings WHERE character_uid=?", (uid,))
+            conn.execute("DELETE FROM sync_cloud_deletions WHERE owner_id=? AND character_uid=?", (owner_id, uid))
+
     def _purge_retired_character(self, binding, fingerprint, epoch):
         """Erase this role's sync copies before forgetting its retryable association."""
         uid = binding["character_uid"]
-        domain = ChatDomain(binding["owner_id"], uid).key()
-        directory = self.state.path.parent
-        with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
-            self.writer.require_epoch(epoch)
-            if self.state.binding(uid) != binding:
-                raise ValueError("chat_sync_binding_changed")
-            with closing(store_connection(directory / "sources.sqlite3")) as conn, conn:
-                conn.execute("DELETE FROM source_history_members WHERE task_id IN "
-                             "(SELECT task_id FROM source_history_tasks WHERE uid=?)", (uid,))
-                for table in ("source_originals", "source_unbound", "source_local_replies", "source_origin_streams",
-                              "source_history_tasks", "source_recovery_candidates", "source_recovery_roles",
-                              "source_recovery_delete_ids"):
-                    conn.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
-            for filename, tables in (
-                ("originals.sqlite3", ("chat_pending", "chat_batches", "chat_originals", "chat_downloaded",
-                                      "chat_tombstones", "chat_deletions", "chat_origin_identities")),
-                ("profiles.sqlite3", ("profile_state", "profile_versions", "profile_outbox", "profile_imports", "model_state")),
-                ("scheduler.sqlite3", ("scheduler_tasks",)),
-            ):
-                with closing(store_connection(directory / filename)) as conn, conn:
-                    for table in tables:
-                        conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
-            outage = directory / "outage.sqlite3"
-            if outage.exists():
-                with closing(sqlite3.connect(outage, timeout=10)) as conn, conn:
-                    for table in ("outage_originals", "outage_deletions"):
-                        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-                            conn.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
-            with closing(self.state._connect()) as conn, conn:
-                if self.recent_memory is not None:
-                    for table in ('recent_memory_state', 'recent_memory_preferences', 'recent_memory_apply'):
-                        conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
-                for table in ("sync_new_roles", "sync_choices", "sync_bindings"):
-                    conn.execute(f"DELETE FROM {table} WHERE character_uid=?", (uid,))
-            if self.long_term_memory is not None:
-                self.long_term_memory.adapter.forget(uid)
+        try:
+            with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
+                self.writer.require_epoch(epoch)
+                if self.state.binding(uid) != binding:
+                    raise ValueError("chat_sync_binding_changed")
+                self._purge_domain_data(binding["owner_id"], uid, binding)
+        except _ForgetFileError as exc:
+            raise exc.cause from None
+        self.models.cleanup_cache(force=True)
+
+    def _purge_cloud_deleted_character(self, owner_id: str, uid: str, operation_id: str, fingerprint: str, epoch):
+        """Erase sync copies and intent after an explicit unbound cloud deletion succeeds."""
+        domain = ChatDomain(owner_id, uid).key()
+        try:
+            with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
+                self.writer.require_epoch(epoch)
+                if self._closing or self.profiles.store.unfinished_import(domain) is not None:
+                    raise ValueError("chat_sync_delete_bound_forbidden")
+                if not self.state.cloud_deletion_confirmed(owner_id, uid, operation_id):
+                    raise ValueError("chat_sync_binding_changed")
+                current = self.state.binding(uid)
+                if current is not None:
+                    if current["owner_id"] != owner_id:
+                        raise ValueError("chat_sync_account_mismatch")
+                    if current.get("local_deleted_at") is None:
+                        raise ValueError("chat_sync_delete_bound_forbidden")
+                self._purge_domain_data(owner_id, uid, current)
+        except _ForgetFileError as exc:
+            raise exc.cause from None
         self.models.cleanup_cache(force=True)
 
     async def _automatic_channel(self, channel: str, presence: str) -> None:
@@ -1057,20 +1780,21 @@ class DesktopChatSyncRuntime:
                 self.http = httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False, verify=context)
             return self.http
 
-    async def _request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None) -> dict:
+    async def _request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None, on_unsent=None) -> dict:
         """Observe local preparation and the complete HTTP wait without payloads."""
         span = self.trace.span_id()
         with self.trace.scope(span_id=span, route=route_class(path)):
             self.trace.emit("http_begin")
             try:
-                payload = await self._perform_request(method, path, token, body=body, binding_id=binding_id, before_send=before_send)
+                payload = await self._perform_request(method, path, token, body=body, binding_id=binding_id,
+                                                      before_send=before_send, on_unsent=on_unsent)
             except BaseException as exc:
                 self.trace.emit("http_end", outcome="cancelled" if isinstance(exc, asyncio.CancelledError) else "error")
                 raise
             self.trace.emit("http_end", outcome="success")
             return payload
 
-    async def _perform_request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None) -> dict:
+    async def _perform_request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None, on_unsent=None) -> dict:
         """Send only to the pinned HTTPS service; redirects cannot forward tokens."""
         if self._closing:
             raise ValueError("chat_sync_closing")
@@ -1090,18 +1814,21 @@ class DesktopChatSyncRuntime:
         if binding_id is not None:
             headers["X-Neko-Chat-Binding"] = binding_id
         await asyncio.to_thread(self.writer.require_epoch, request_epoch)
+        possibly_sent = False
+        cancelled = False
+        response = None
         try:
+            stream = client.stream(method, settings["service_url"] + path, content=body,
+                                   headers=headers, follow_redirects=False)
             if before_send is not None:
                 await before_send()
             self.trace.emit("http_send")
-            async with client.stream(
-                method, settings["service_url"] + path, content=body, headers=headers,
-                follow_redirects=False,
-            ) as response:
+            possibly_sent = True
+            async with stream as response:
                 self.trace.emit("http_headers", status=response.status_code)
                 if response.status_code >= 300:
                     error = ChatSyncServiceError(response.status_code, _retry_after_ms(response.headers.get("Retry-After")))
-                    if response.status_code == 410 or (response.status_code == 409 and path.endswith(("/profile", "/model-binding"))):
+                    if response.status_code == 410 or (response.status_code == 409 and path.endswith(("/profile", "/model-binding", "/profile-sharing"))):
                         # Bound and discard error bodies; an unrelated 409 must
                         # never authorize replacing a retained profile version.
                         detail = bytearray()
@@ -1116,7 +1843,10 @@ class DesktopChatSyncRuntime:
                             error.character_deleted = response.status_code == 410 and parsed == {"detail": "character_deleted"}
                             error.media_resource_missing = response.status_code == 409 and parsed == {"detail": "media_resource_not_ready"}
                         except (ValueError, UnicodeError, RecursionError):
-                            pass
+                            parsed = None
+                        if (method == "PUT" and path.endswith("/profile-sharing") and response.status_code == 409
+                                and parsed == {"detail": "sharing_revision_conflict"}):
+                            raise ValueError("chat_sync_retry_later") from error
                     if response.status_code == 429:
                         # Identity/enable requests have no channel claim. Record
                         # origin pressure here so no other route can bypass it.
@@ -1130,10 +1860,23 @@ class DesktopChatSyncRuntime:
                 self.trace.emit("http_body_complete", status=response.status_code)
                 # Internal prototype response bound, not a final per-message cap.
                 payload = json.loads(raw)
-        except httpx.HTTPError:
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        except httpx.HTTPError as exc:
+            if response is None and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                possibly_sent = False
             raise ValueError("chat_sync_network_unavailable") from None
         except (TypeError, json.JSONDecodeError, UnicodeError, RecursionError):
             raise ValueError("invalid_chat_sync_response") from None
+        finally:
+            if not possibly_sent and on_unsent is not None:
+                try:
+                    await asyncio.shield(on_unsent())
+                except Exception:
+                    if not cancelled:
+                        raise
+                    logging.getLogger(__name__).warning('Chat sync unsent request cleanup failed during cancellation')
         if not isinstance(payload, dict):
             raise ValueError("invalid_chat_sync_response")
         await asyncio.to_thread(self.writer.require_epoch, request_epoch)
@@ -1262,56 +2005,71 @@ class DesktopChatSyncRuntime:
                  [row['id'] for row in self.recent_memory.adapter.read(name)['entries']]))
         self.state.queue_new_role(uid, request)
 
-    async def request_new_role_sync(self, character_uid, display_name, *, include_history=True):
-        """Persist card consent locally; login and network never block saving a card."""
+    async def _request_new_role_sync_locked(self, character_uid, display_name, *, include_history=True):
+        """Persist card consent while holding character_config_mutation_lock."""
+        from utils.asyncio_executor import to_thread_through_cancellation
         binding = await asyncio.to_thread(self.state.binding, character_uid)
         if self.profiles.adapter is None:
             raise ValueError("character_profile_unavailable")
         epoch = await asyncio.to_thread(self.writer.epoch)
         profile = await self.profiles.adapter.read(character_uid)
         def commit():
-            with self.writer.locked():
+            with self._commit_lock, self.writer.locked():
                 self.writer.require_epoch(epoch)
                 if self.state.binding(character_uid) != binding:
                     raise ValueError("chat_sync_binding_changed")
                 self._queue_sync_choice(character_uid, display_name, profile, binding, epoch,
                                         include_history=include_history)
                 self.state.save_choice(character_uid, True)
-        await asyncio.to_thread(commit)
+        await to_thread_through_cancellation(commit)
         self.wake_scheduler()
         return {"pending": True, "enabled": False}
 
+    async def request_new_role_sync(self, character_uid, display_name, *, include_history=True):
+        """Persist card consent locally; login and network never block saving a card."""
+        from utils.character_memory import character_config_mutation_lock
+        async with character_config_mutation_lock:
+            return await self._request_new_role_sync_locked(
+                character_uid, display_name, include_history=include_history,
+            )
+
     async def save_character_sync_choice(self, uid, name, enabled, *, include_history=True):
         """A card save is explicit consent; no login or cloud request blocks local saving."""
-        epoch = await asyncio.to_thread(self.writer.epoch)
-        binding = await asyncio.to_thread(self.state.binding, uid)
-        if enabled and (not binding or not binding["binding_id"] or not binding["enabled"]):
-            return await self.request_new_role_sync(uid, name, include_history=include_history)
-        candidate = await self.profiles.local(uid) if enabled and binding and binding["binding_id"] else None
-        def commit():
-            with self._commit_lock, self.writer.locked():
-                self.writer.require_epoch(epoch)
-                if self.state.binding(uid) != binding:
-                    raise ValueError("chat_sync_binding_changed")
-                if enabled and include_history:
-                    # Queue first: a crash/failure during profile approval must retain the combined consent.
-                    self._queue_sync_choice(uid, name, candidate["local"], binding, epoch, include_history=True)
-                if enabled and candidate and candidate["dirty"]:
-                    self.profiles.store.approve(candidate["domain"], candidate["local_hash"], candidate["head_revision"])
-                self.state.save_choice(uid, enabled)
-                if not enabled:
-                    if binding:
-                        self.state.pause(uid)
-                    self.state.finish_new_role(uid)
-                elif not include_history and (pending := self.state.new_role(uid)) and tuple(pending["epoch"]) == epoch:
-                    # Keep the original chat cutoff while explicitly approving the newer saved definition.
-                    pending.update(requestId=uuid4().hex, displayName=name)
-                    pending.pop("error", None)
-                    pending.pop("lastError", None)
-                    from services.chat_sync.profile_protocol import encode_character_profile
-                    pending["canonical"] = encode_character_profile(candidate["local"]).decode("utf-8")
-                    self.state.queue_new_role(uid, pending)
-        await asyncio.to_thread(commit)
+        from utils.asyncio_executor import to_thread_through_cancellation
+        from utils.character_memory import character_config_mutation_lock
+        async with character_config_mutation_lock:
+            epoch = await asyncio.to_thread(self.writer.epoch)
+            binding = await asyncio.to_thread(self.state.binding, uid)
+            if enabled and (not binding or not binding["binding_id"] or not binding["enabled"]):
+                return await self._request_new_role_sync_locked(uid, name, include_history=include_history)
+            if self.profiles.adapter is not None and hasattr(self.profiles.adapter, "has_local_character"):
+                if not await self.profiles.adapter.has_local_character(uid, allow_corrupt_siblings=True):
+                    raise ValueError("chat_sync_character_not_found")
+            candidate = await self.profiles.local(uid) if enabled and binding and binding["binding_id"] else None
+            def commit():
+                with self._commit_lock, self.writer.locked():
+                    self.writer.require_epoch(epoch)
+                    if self.state.binding(uid) != binding:
+                        raise ValueError("chat_sync_binding_changed")
+                    if enabled and include_history:
+                        # Queue first: a crash/failure during profile approval must retain the combined consent.
+                        self._queue_sync_choice(uid, name, candidate["local"], binding, epoch, include_history=True)
+                    if enabled and candidate and candidate["dirty"]:
+                        self.profiles.store.approve(candidate["domain"], candidate["local_hash"], candidate["head_revision"])
+                    self.state.save_choice(uid, enabled)
+                    if not enabled:
+                        if binding:
+                            self.state.pause(uid)
+                        self.state.finish_new_role(uid)
+                    elif not include_history and (pending := self.state.new_role(uid)) and tuple(pending["epoch"]) == epoch:
+                        # Keep the original chat cutoff while explicitly approving the newer saved definition.
+                        pending.update(requestId=uuid4().hex, displayName=name)
+                        pending.pop("error", None)
+                        pending.pop("lastError", None)
+                        from services.chat_sync.profile_protocol import encode_character_profile
+                        pending["canonical"] = encode_character_profile(candidate["local"]).decode("utf-8")
+                        self.state.queue_new_role(uid, pending)
+            await to_thread_through_cancellation(commit)
         self.wake_scheduler()
         return {"pending": enabled, "enabled": enabled}
 
@@ -1394,7 +2152,7 @@ class DesktopChatSyncRuntime:
                         raise ValueError("chat_sync_binding_inactive")
                     latest = self.state.new_role(uid)
                     if (not latest or latest["requestId"] != request["requestId"]
-                            or not self.state.choice_matches_binding(request, current)):
+                            or not self.state.choice_matches_binding(latest, current)):
                         raise ValueError("chat_sync_binding_changed")
                     if candidate["dirty"]:
                         self.profiles.store.approve(candidate["domain"], expected_hash, candidate["head_revision"],
@@ -1442,14 +2200,14 @@ class DesktopChatSyncRuntime:
                         latest = self.state.new_role(uid)
                         if latest and latest["requestId"] == request["requestId"]:
                             current = self.state.binding(uid)
-                            if code == "chat_sync_binding_changed" and self.state.choice_matches_domain(request, current):
+                            if code == "chat_sync_binding_changed" and self.state.choice_matches_domain(latest, current):
                                 # A pause revokes a retained pre-upgrade On; an enabled
                                 # same-domain generation race simply retries. Neither is
                                 # an account/identity change requiring another card save.
-                                if not self.state.choice_matches_binding(request, current):
+                                if not self.state.choice_matches_binding(latest, current):
                                     self.state.finish_new_role(uid)
                                 return
-                            self.state.queue_new_role(uid, {**request, "error": code})
+                            self.state.queue_new_role(uid, {**latest, "error": code})
                 await asyncio.to_thread(block)
             elif code in {"chat_sync_account_mismatch", "chat_sync_login_required", "chat_sync_session_changed",
                           "chat_sync_session_unavailable", "chat_sync_unavailable", "chat_sync_network_unavailable", "chat_sync_retry_later",
@@ -1469,7 +2227,47 @@ class DesktopChatSyncRuntime:
         finally:
             self.wake_scheduler()
 
-    async def enable(self, character_uid: str, display_name: str, *, expected_writer_epoch=None, before_send=None) -> dict:
+    async def _finish_pending_delete_cleanup_for_enable(
+        self, character_uid: str, owner: str, fingerprint: str, writer_epoch, expected_binding: dict,
+    ) -> dict:
+        """Complete an earlier interrupted local-delete cleanup before re-enabling a restored role."""
+        from utils.character_memory import character_config_mutation_lock
+
+        def finish() -> dict:
+            try:
+                with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
+                    self.writer.require_epoch(writer_epoch)
+                    if self._closing:
+                        raise ValueError("chat_sync_closing")
+                    current = self.state.binding(character_uid)
+                    if current is not None and current["owner_id"] != owner:
+                        raise ValueError("chat_sync_account_mismatch")
+                    if current != expected_binding:
+                        raise ValueError("chat_sync_binding_changed")
+                    updated = self.finish_pending_delete_cleanup_locked(
+                        character_uid, expected_binding=expected_binding,
+                    )
+                    if updated is None or updated.get("delete_cleanup_pending"):
+                        raise ValueError("chat_sync_binding_changed")
+                    return updated
+            except _ForgetFileError as exc:
+                raise exc.cause from None
+
+        if self.profiles.adapter is not None and hasattr(self.profiles.adapter, "has_local_character"):
+            async with character_config_mutation_lock:
+                try:
+                    has_local = await self.profiles.adapter.has_local_character(
+                        character_uid, allow_corrupt_siblings=True,
+                    )
+                except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                    raise ValueError("chat_sync_unavailable") from exc
+                if not has_local:
+                    raise ValueError("chat_sync_binding_changed")
+                await self._same_session(fingerprint)
+                return await to_thread_through_cancellation(finish)
+        return await to_thread_through_cancellation(finish)
+
+    async def enable(self, character_uid: str, display_name: str, *, expected_writer_epoch=None, before_send=None, install_import=None) -> dict:
         """Register the persisted desktop UID, then establish explicit consent."""
         if not isinstance(display_name, str) or not display_name:
             raise ValueError("invalid_chat_sync_display_name")
@@ -1484,7 +2282,16 @@ class DesktopChatSyncRuntime:
                 raise ValueError('chat_sync_account_mismatch')
             await self._same_session(fingerprint)
             await asyncio.to_thread(self.writer.require_epoch, writer_epoch)
-            prepared = await asyncio.to_thread(self.state.prepare_binding, ChatDomain(owner, character_uid))
+            if install_import is None and binding and binding.get("delete_cleanup_pending"):
+                if before_send is not None:
+                    await before_send()
+                prepared = await self._finish_pending_delete_cleanup_for_enable(
+                    character_uid, owner, fingerprint, writer_epoch, binding,
+                )
+            else:
+                prepared = await asyncio.to_thread(self.state.prepare_binding, ChatDomain(owner, character_uid))
+            if prepared.get("delete_cleanup_pending"):
+                raise ValueError("chat_sync_binding_changed")
             base = f"/prototype/chat-sync/characters/{character_uid}"
             registration = await self._request("PUT", base, token, body=_canonical({"displayName": display_name}), before_send=before_send)
             if (registration.keys() != {"ownerId", "characterSyncId", "displayName"}
@@ -1496,28 +2303,83 @@ class DesktopChatSyncRuntime:
                 raise ValueError("invalid_chat_sync_registration")
             await self._same_session(fingerprint)
             settings = await asyncio.to_thread(self._service_settings)
-            receipt = await self._request("POST", base + "/bindings", token, body=_canonical({
-                "deviceId": settings["device_id"], "requestId": prepared["request_id"],
-            }), before_send=before_send)
+            attempt = uuid4().hex
+            marker_write = None
+
+            async def before_binding_post():
+                nonlocal marker_write
+                if before_send is not None:
+                    await before_send()
+                marker_write = asyncio.create_task(asyncio.to_thread(self.state.begin_binding_post, prepared, attempt))
+                await asyncio.shield(marker_write)
+
+            async def release_unsent():
+                if marker_write is not None:
+                    # A cancelled await cannot stop the SQLite worker. Release only after its write.
+                    try:
+                        await marker_write
+                    finally:
+                        await asyncio.to_thread(self.state.reject_binding_post, prepared, attempt)
+
+            try:
+                receipt = await self._request("POST", base + "/bindings", token, body=_canonical({
+                    "deviceId": settings["device_id"], "requestId": prepared["request_id"],
+                }), before_send=before_binding_post, on_unsent=release_unsent)
+            except ChatSyncServiceError as exc:
+                # Timeouts, gateway failures and idempotency conflicts cannot disprove an earlier commit.
+                if exc.status_code in (400, 401, 403, 404, 405, 410, 413, 422, 429):
+                    await asyncio.to_thread(self.state.reject_binding_post, prepared, attempt)
+                raise
             await self._same_session(fingerprint)
             expected = {"ownerId": owner, "characterSyncId": character_uid, "deviceId": settings["device_id"], "bindingId": receipt.get("bindingId")}
-            if receipt != expected:
+            if receipt != expected or not isinstance(receipt.get("bindingId"), str) or not _HEX_ID.fullmatch(receipt["bindingId"]):
                 raise ValueError("invalid_chat_sync_binding")
             if before_send is not None:
                 await before_send()
-            binding = await asyncio.to_thread(self._activate, prepared, receipt.get("bindingId"), fingerprint, writer_epoch)
+            if install_import is not None:
+                # The verified grant permits a selector read before the imported card becomes visible.
+                await install_import(receipt["bindingId"])
+            read_version = getattr(self.profiles.adapter, "saved_default_version", None)
+            initial_version = None
+            if not prepared["binding_id"] and read_version is not None:
+                # Recovery rotates a previous grant. Only an outstanding edit may seed its replacement.
+                initial_version = await read_version(
+                    character_uid, pending_only=install_import is not None or prepared["generation"] != 1)
+            activate_args = (prepared, receipt["bindingId"], fingerprint, writer_epoch)
+            config = getattr(self.profiles.adapter, "config", None)
+            if config is None and initial_version is None:
+                binding = await asyncio.to_thread(self._activate, *activate_args)
+            else:
+                from utils.character_memory import character_config_mutation_lock
+                async with character_config_mutation_lock:
+                    save_consent = None
+                    if config is not None:
+                        from services.chat_sync.profile_sharing import stage_first_read
+                        characters = await config.aload_characters()
+                        changed = stage_first_read(
+                            characters, character_uid, owner, bool(binding and binding["enabled"]))
+                        if changed:
+                            save_consent = (lambda: config.save_characters(characters))
+                    binding = await to_thread_through_cancellation(
+                        self._activate, *activate_args, initial_version=initial_version, save_consent=save_consent)
             await self._recover_originals()
             self.wake_scheduler()
             return binding
 
-    def _activate(self, prepared: dict, binding_id: str, fingerprint: str, writer_epoch) -> dict:
+    def _activate(self, prepared: dict, binding_id: str, fingerprint: str, writer_epoch, *,
+                  initial_version=None, save_consent=None) -> dict:
         """Order consent changes with the same gate as local response commits."""
         with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
             self.writer.check()
             if self._closing:
                 raise ValueError("chat_sync_closing")
             self.writer.require_epoch(writer_epoch)
-            return self.state.activate(prepared, binding_id)
+            if initial_version is not None:
+                # Keep both commits under the installation writer. A retry can replace the pre-activation choice.
+                if not self.state.same_binding(self.state.binding(prepared["character_uid"]), prepared):
+                    raise ValueError("chat_sync_binding_changed")
+                self.profiles.store.queue_default_version(binding_id, initial_version)
+            return self.state.activate(prepared, binding_id, save_consent=save_consent)
 
     async def pause(self, character_uid: str) -> None:
         """Pause immediately without revoking the preserved account association."""
@@ -1638,7 +2500,7 @@ class DesktopChatSyncRuntime:
                 raise ValueError('chat_sync_character_not_found')
             epoch = await asyncio.to_thread(self.writer.epoch)
             settings = await asyncio.to_thread(self._service_settings)
-            grant = {**binding, 'service_url': settings['service_url']}
+            grant = {**binding, 'service_url': long_term_storage_origin(settings['service_url'])}
             domain = ChatDomain(binding['owner_id'], uid)
             local = await asyncio.to_thread(self.long_term_memory.adapter.read_local, grant, epoch)
             dirty = bool(local and local['pending'])
@@ -1678,7 +2540,7 @@ class DesktopChatSyncRuntime:
                         upload_pending = bool(local_after and local_after['pending'])
                         pending = (result['hasMore'] or upload_pending or bool(local_after and local_after['republish'])
                                    or self.long_term_memory.adapter.incoming_path(uid).is_file()
-                                   or self.long_term_memory.adapter.owed_path(uid).is_file())
+                                   or self.long_term_memory.adapter.capture_owed(grant, epoch))
                     except OSError as read_error:
                         # A failed read must not quarantine the writer gate.
                         return read_error
@@ -1709,7 +2571,7 @@ class DesktopChatSyncRuntime:
                 raise ValueError("chat_sync_writer_recovery_required")
         if self._closing:
             raise ValueError("chat_sync_closing")
-        if expected_binding is not None and binding != expected_binding:
+        if expected_binding is not None and not self.state.same_binding(binding, expected_binding):
             # A paused and explicitly re-enabled role owns a new generation.
             # An old claim must never borrow that later grant to resume itself.
             raise ValueError("chat_sync_binding_changed")
@@ -1827,8 +2689,10 @@ async def get_desktop_chat_sync_runtime(config_manager=None) -> DesktopChatSyncR
                         manager = _host.get_session_manager().get(name)
                         socket = getattr(manager, "websocket", None)
                         if socket is not None:
-                            await socket.send_json({"type": "chat_sync_history_changed", "characterSyncId": character_uid,
-                                                    **({"memoryEditedName": name} if runtime.recent_memory is not None else {})})
+                            hint = WsEventType.CHAT_SYNC_HISTORY_CHANGED.frame(characterSyncId=character_uid)
+                            if runtime.recent_memory is not None:
+                                hint["memoryEditedName"] = name
+                            await socket.send_json(hint)
                         return
 
             async def current_character_uid():
@@ -1899,6 +2763,29 @@ async def close_desktop_chat_sync_runtimes() -> None:
         await runtime.close()
 
 
+async def queue_default_prompt_version(config_manager, uid, version):
+    """Retain a bound choice locally and wake transport only while its grant is enabled."""
+    if not uid or not (Path(config_manager.app_docs_dir) / "chat_sync" / "state.sqlite3").exists():
+        return
+    runtime = await get_desktop_chat_sync_runtime(config_manager)
+    def queue():
+        # Serialize with both cleanup paths so a delayed edit cannot repopulate
+        # the old binding's queue. An ordinary pause still retains the choice.
+        with runtime._commit_lock, runtime.writer.locked():
+            binding = runtime.state.binding(uid)
+            if (not binding or not binding["binding_id"] or binding["delete_cleanup_pending"]
+                    or binding["local_deleted_at"] is not None):
+                return None
+            runtime.profiles.store.queue_default_version(binding["binding_id"], version)
+            return binding
+
+    binding = await asyncio.to_thread(queue)
+    if binding and binding["enabled"]:
+        domain = ChatDomain(binding["owner_id"], uid).key()
+        await asyncio.to_thread(runtime.scheduler.request_check, domain, "profile")
+        runtime.wake_scheduler()
+
+
 def wake_desktop_chat_sync_scheduler(config_manager) -> None:
     """A local character switch wakes an existing host without starting sync or doing I/O."""
     runtime = _runtimes.get(Path(config_manager.app_docs_dir) / 'chat_sync')
@@ -1925,3 +2812,16 @@ def schedule_desktop_chat_sync_start(config_manager=None) -> None:
                 print("[chat-sync] scheduler_start_unavailable")
         _scheduler_bootstrap = asyncio.create_task(bootstrap())
         _scheduler_bootstrap.add_done_callback(_finish_scheduler_bootstrap)
+
+
+async def notify_local_character_deleted(config_manager, uid: str) -> bool:
+    """Tombstone an existing binding after local deletion commits without touching cloud data."""
+    if not uid or not (Path(config_manager.app_docs_dir) / "chat_sync" / "state.sqlite3").exists():
+        return False
+    runtime = await get_desktop_chat_sync_runtime(config_manager)
+    return await runtime.on_character_deleted(uid)
+
+
+_host.install_local_character_deleted(
+    on_character_deleted=lambda config_manager, uid: notify_local_character_deleted(config_manager, uid),
+)

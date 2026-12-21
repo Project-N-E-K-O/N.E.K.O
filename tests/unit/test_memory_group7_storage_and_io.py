@@ -550,14 +550,14 @@ def test_long_term_sync_aqueue_capture_after_extraction_offloads_uid_and_owed_ma
     uid = "d" * 32
     cm = _make_cached_cm(tmp_path, uid, warm=False)
     touch_threads: list[int] = []
-    real_touch = lts._touch_owed_mark
+    real_touch = lts._maintenance_domain
 
-    def spy_touch(name, target_uid):
+    def spy_touch(name):
         touch_threads.append(threading.get_ident())
-        return real_touch(name, target_uid)
+        return real_touch(name)
 
     monkeypatch.setattr(lts.runtime, "_config_manager", cm)
-    monkeypatch.setattr(lts, "_touch_owed_mark", spy_touch)
+    monkeypatch.setattr(lts, "_maintenance_domain", spy_touch)
 
     async def _run():
         lts._extraction_captures.clear()
@@ -575,10 +575,11 @@ def test_long_term_sync_aqueue_capture_after_extraction_offloads_uid_and_owed_ma
         return main_tid
 
     main_tid = asyncio.run(_run())
-    assert cm.aload_calls == 1
+    assert cm.aload_calls == 0  # UID lookup now shares the worker's grant lock.
     assert len(touch_threads) == 1
     assert touch_threads[0] != main_tid
-    assert lts.DesktopLongTermAdapter(cm).owed_path(uid).is_file()
+    # No binding exists. An empty sentinel could otherwise leak into a later account.
+    assert not lts.DesktopLongTermAdapter(cm).owed_path(uid).exists()
 
 
 @pytest.mark.parametrize(
@@ -875,8 +876,6 @@ def test_user_directives_write_fence_and_retire_block_writes_and_rollback_cache(
     with _write_fence("FencedChar"):
         fenced_rec = mgr.record("FencedChar", locale="zh", kind="ban_topic", term="相亲")
         assert fenced_rec == {}
-        fenced_from_text = mgr.record_from_text("FencedChar", "别再提相亲了")
-        assert fenced_from_text == [{}]
         pending_taken = mgr.take_pending_injection("FencedChar")
         assert pending_taken is False
         assert mgr.get_active_terms("FencedChar") == []

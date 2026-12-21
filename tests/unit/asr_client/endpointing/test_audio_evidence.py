@@ -328,7 +328,7 @@ async def test_audio_evidence_prunes_oldest_runs_and_turns_within_byte_budget(
             raise AssertionError(
                 f"Timed out waiting for byte-budget pruning under {target}: "
                 f"runs={[d.name for d in current_runs]}, "
-                f"wavs={[p.name for d in current_runs[0].glob('turn-*.wav')] if current_runs else []}, "
+                f"wavs={[p.name for p in current_runs[0].glob('turn-*.wav')] if current_runs else []}, "
                 f"index={_parsed_index_files(current_runs[0]) if current_runs else []}, "
                 f"total_bytes={_total_bytes(target)}"
             )

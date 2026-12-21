@@ -11,6 +11,7 @@ from utils.llm_client import HumanMessage
 from .numeric_v2_prompt_mark import mark_theater_system_prompt, theater_system_message
 from . import numeric_v2_options
 from .numeric_v2_action_projection import (
+    normalize_player_departure_state,
     player_action_projection_for_prompt,
     project_player_action_result,
     reference_player_action_input,
@@ -1725,6 +1726,7 @@ def _parse_output(
     fact_evidence_refs: Mapping[str, Mapping[str, str]] | None = None,
     runtime_fact_evidence: str | None = None,
     public_destination_evidence: Sequence[Mapping[str, Any]] | None = None,
+    pending_handoffs: Mapping[str, Sequence[str]] | None = None,
 ) -> NumericV2EvaluationResult:
     # v2.2 rejects goal_evidence/goal_progress; legacy outputs explicitly request upgrade rather than silently adapting.
     from . import numeric_v2_evaluator as _ev
@@ -1750,6 +1752,8 @@ def _parse_output(
             "exit_comparison",
             "exit_matches",
             "departure_attempt_quote",
+            "player_departure_state",
+            "confirmed_player_handoffs",
             "transition_intent",
             "transition_reply_target",
             "interaction_intent",  # Legacy-response compatibility only; never read into Actor or influence closure.
@@ -1909,11 +1913,53 @@ def _parse_output(
                 and transition_reply_target in {"pending_transition", "unclear"}
             ):
                 public_destination_quote = _ev._entry_invitation_quote(engine, session, message)
-    departure_attempt_quote = payload.get("departure_attempt_quote")
-    departure_attempt_quote = (departure_attempt_quote.strip()
-        if isinstance(departure_attempt_quote, str) and departure_attempt_quote.strip()
-        and departure_attempt_quote.strip() in message else "")
-    departure_attempt_observed = transition_intent == "initiate" or bool(departure_attempt_quote)
+    raw_departure_quote = payload.get("departure_attempt_quote")
+    raw_departure_quote_str = raw_departure_quote.strip() if isinstance(raw_departure_quote, str) else ""
+    departure_attempt_quote = (
+        raw_departure_quote_str
+        if (raw_departure_quote_str and raw_departure_quote_str in message)
+        else ""
+    )
+    player_departure_state = normalize_player_departure_state(payload.get("player_departure_state"))
+    if not departure_attempt_quote:
+        player_departure_state = "none"
+    departure_attempt_observed = (
+        transition_intent == "initiate"
+        or bool(departure_attempt_quote)
+    )
+    allowed_handoff_keys = (
+        set(pending_handoffs)
+        if pending_handoffs is not None
+        else (set(engine.pending_player_handoffs(session)) if session is not None else set())
+    )
+    confirmed_player_handoffs: list[str] = []
+    raw_confirmed_handoffs = payload.get("confirmed_player_handoffs")
+    if allowed_handoff_keys and isinstance(raw_confirmed_handoffs, list):
+        seen_handoff_keys: set[str] = set()
+        for item in raw_confirmed_handoffs:
+            if not isinstance(item, Mapping) or set(item) != {"key", "quote"}:
+                _ev.trace_event("evaluator.player_handoff_confirm_rejected", reason="shape")
+                continue
+            key = item.get("key")
+            quote = item.get("quote")
+            if (
+                not isinstance(key, str)
+                or key not in allowed_handoff_keys
+                or key in seen_handoff_keys
+                or not isinstance(quote, str)
+                or not quote.strip()
+                or quote.strip() not in message
+            ):
+                _ev.trace_event(
+                    "evaluator.player_handoff_confirm_rejected",
+                    reason="ungrounded_or_invalid_key",
+                    key=key if isinstance(key, str) else "",
+                )
+                continue
+            seen_handoff_keys.add(key)
+            confirmed_player_handoffs.append(key)
+    elif raw_confirmed_handoffs not in (None, []):
+        _ev.trace_event("evaluator.player_handoff_confirm_rejected", reason="unexpected_or_shape")
     # Model claims of publication are insufficient; missing/invented originals allow ordinary responses but never proactive transitions.
     if transition_intent == "initiate" and not _ev._has_public_transition_quote(
         public_destination_quote, session, public_destination_evidence=public_destination_evidence,
@@ -2131,4 +2177,6 @@ def _parse_output(
         needs_offer_review=needs_offer_review,
         departure_attempt_observed=departure_attempt_observed,
         departure_attempt_quote=departure_attempt_quote,
+        player_departure_state=player_departure_state,
+        confirmed_player_handoffs=tuple(confirmed_player_handoffs),
     )

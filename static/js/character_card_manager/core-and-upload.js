@@ -225,17 +225,17 @@ function ensureReservedFieldsLoaded() {
     return _reservedFieldsReady || Promise.resolve();
 }
 
-function createVoiceConfigSwitchOpId(lanlanName) {
-    return 'voice-config-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '-' + (lanlanName || 'current');
+function createVoiceConfigSwitchOpId(characterName) {
+    return 'voice-config-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '-' + (characterName || 'current');
 }
 
-function notifyVoiceConfigSwitching(lanlanName, active, opId) {
+function notifyVoiceConfigSwitching(characterName, active, opId) {
     const payload = {
         action: 'voice_config_switching',
         type: 'voice_config_switching',
         active: !!active,
         op_id: opId || '',
-        lanlan_name: lanlanName || '',
+        lanlan_name: characterName || '',
         timestamp: Date.now()
     };
 
@@ -887,31 +887,35 @@ function switchTab(tabId, event) {
     const selectedTab = document.getElementById(tabId);
     if (!selectedTab) return;
 
-    // 已经是激活状态，直接同步按钮高亮即可
+    // 已经是激活状态，直接同步按钮高亮与 aria-selected 即可
     const tabButtons = document.querySelectorAll('.tab');
-    if (selectedTab.classList.contains('active') && !selectedTab.classList.contains('tab-leaving')) {
+    const syncTabButtonState = (activeEvent) => {
         tabButtons.forEach(btn => {
             const onclick = btn.getAttribute('onclick') || '';
-            btn.classList.toggle('active', onclick.includes(tabId));
+            const isActive = onclick.includes(tabId)
+                || Boolean(activeEvent && activeEvent.currentTarget === btn);
+            btn.classList.toggle('active', isActive);
+            btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
         });
+    };
+    if (selectedTab.classList.contains('active') && !selectedTab.classList.contains('tab-leaving')) {
+        syncTabButtonState(event);
         return;
     }
 
     _viewSwitching = true;
     const unlockTabLayout = lockWorkshopTabLayoutForSwitch();
 
-    // 同步按钮 active 状态（点击事件 / 编程调用都覆盖）
-    tabButtons.forEach(btn => {
-        const onclick = btn.getAttribute('onclick') || '';
-        btn.classList.toggle('active', onclick.includes(tabId));
-    });
-    if (event && event.currentTarget && event.currentTarget.classList) {
-        event.currentTarget.classList.add('active');
-    }
+    // 同步按钮 active 与 aria-selected 状态（点击事件 / 编程调用都覆盖）
+    syncTabButtonState(event);
     const sidebarButtons = document.querySelectorAll('.sidebar-tab-button');
     sidebarButtons.forEach(btn => {
         const onclick = btn.getAttribute('onclick') || '';
-        btn.classList.toggle('active', onclick.includes(tabId));
+        const isActive = onclick.includes(tabId);
+        btn.classList.toggle('active', isActive);
+        if (btn.getAttribute('role') === 'tab' || btn.hasAttribute('aria-selected')) {
+            btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        }
     });
 
     // 找到当前激活视图。切换时不叠放、不位移，避免两个面板短暂覆盖或抖动。
@@ -1129,12 +1133,15 @@ function updateCharacterCardTagScrollControls() {
 
     const { wrapper, leftButton, rightButton } = controls;
 
-    const hasOverflow = (wrapper.scrollWidth - wrapper.clientWidth) > 2;
-    const atStart = wrapper.scrollLeft <= 2;
-    const atEnd = (wrapper.scrollLeft + wrapper.clientWidth) >= (wrapper.scrollWidth - 2);
-
+    // 放不放得下按整行算：两颗钮露着的时候，把它们占掉的宽度加回来，不然窗口拉宽以后它们收不回去
+    const takenByButtons = wrapper.parentElement.clientWidth - wrapper.offsetWidth;
+    const hasOverflow = (wrapper.scrollWidth - wrapper.clientWidth - takenByButtons) > 2;
     leftButton.classList.toggle('is-hidden', !hasOverflow);
     rightButton.classList.toggle('is-hidden', !hasOverflow);
+
+    // 钮露出来或收起以后，这一条的宽度变了，到没到头按变完的算
+    const atStart = wrapper.scrollLeft <= 2;
+    const atEnd = (wrapper.scrollLeft + wrapper.clientWidth) >= (wrapper.scrollWidth - 2);
     leftButton.disabled = !hasOverflow || atStart;
     rightButton.disabled = !hasOverflow || atEnd;
 }
@@ -1147,8 +1154,8 @@ function createCharacterCardTagScrollButton(direction) {
 
     button.type = 'button';
     button.id = isLeft ? 'character-card-tags-scroll-left' : 'character-card-tags-scroll-right';
-    button.className = 'tag-scroll-button is-hidden';
-    button.textContent = isLeft ? '<' : '>';
+    button.className = 'nk-iconbtn tag-scroll-button is-hidden';
+    if (window.NekoIcons) button.appendChild(window.NekoIcons.create(isLeft ? 'chev-left' : 'chev-right', { className: 'nk-icon--xs' }));
     button.setAttribute('data-i18n-title', labelKey);
     button.setAttribute('data-i18n-aria', labelKey);
     button.setAttribute('title', window.t ? window.t(labelKey) : fallbackLabel);
@@ -1272,13 +1279,13 @@ function addTag(tagText, type = '', locked = false) {
         const lockedIcon = document.createElement('span');
         lockedIcon.className = 'tag-locked-icon';
         lockedIcon.title = lockedTitle;
-        lockedIcon.textContent = '🔒';
+        if (window.NekoIcons) lockedIcon.appendChild(window.NekoIcons.create('lock', { className: 'nk-icon--sm' }));
         tagElement.appendChild(lockedIcon);
         tagElement.setAttribute('data-locked', 'true');
     } else {
         const removeSpan = document.createElement('span');
         removeSpan.className = 'tag-remove';
-        removeSpan.textContent = '×';
+        if (window.NekoIcons) removeSpan.appendChild(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
         const cardType = type === 'character-card' ? 'character-card' : '';
         removeSpan.addEventListener('click', () => removeTag(removeSpan, cardType));
         tagElement.appendChild(removeSpan);
@@ -1311,124 +1318,6 @@ function removeTag(tagElement, type = '') {
 }
 
 // 消息显示功能 - 增强版
-// 自定义确认模态框
-function showConfirmModal(message, confirmCallback, cancelCallback = null) {
-    // 创建确认模态框容器
-    const modalOverlay = document.createElement('div');
-    modalOverlay.className = 'confirm-modal-overlay';
-
-    const modalContainer = document.createElement('div');
-    modalContainer.className = 'confirm-modal-container';
-
-    const modalContent = document.createElement('div');
-    modalContent.className = 'confirm-modal-content';
-
-    const modalMessage = document.createElement('div');
-    modalMessage.className = 'confirm-modal-message';
-    modalMessage.innerHTML = `<i class="fa fa-question-circle" style="margin-right: 8px;"></i>${escapeHtml(message)}`;
-
-    const modalActions = document.createElement('div');
-    modalActions.className = 'confirm-modal-actions';
-
-    // 取消按钮
-    const cancelButton = document.createElement('button');
-    cancelButton.className = 'btn btn-secondary';
-    cancelButton.textContent = window.t ? window.t('common.cancel') : '取消';
-    cancelButton.onclick = () => {
-        modalOverlay.remove();
-        if (cancelCallback) cancelCallback();
-    };
-
-    // 确认按钮
-    const confirmButton = document.createElement('button');
-    confirmButton.className = 'btn btn-danger';
-    confirmButton.textContent = window.t ? window.t('common.confirm') : '确认';
-    confirmButton.onclick = () => {
-        modalOverlay.remove();
-        if (confirmCallback) confirmCallback();
-    };
-
-    // 组装模态框
-    modalActions.appendChild(cancelButton);
-    modalActions.appendChild(confirmButton);
-    modalContent.appendChild(modalMessage);
-    modalContent.appendChild(modalActions);
-    modalContainer.appendChild(modalContent);
-    modalOverlay.appendChild(modalContainer);
-
-    // 添加到页面
-    document.body.appendChild(modalOverlay);
-
-    // 添加CSS样式
-    if (!document.getElementById('confirm-modal-styles')) {
-        const style = document.createElement('style');
-        style.id = 'confirm-modal-styles';
-        style.textContent = `
-            .confirm-modal-overlay {
-                position: fixed;
-                top: 0;
-                left: 0;
-                right: 0;
-                bottom: 0;
-                background-color: rgba(0, 0, 0, 0.5);
-                display: flex;
-                justify-content: center;
-                align-items: center;
-                z-index: 9999;
-                animation: fadeIn 0.3s ease;
-            }
-
-            .confirm-modal-container {
-                display: flex;
-                justify-content: center;
-                align-items: center;
-                width: 100%;
-                height: 100%;
-            }
-
-            .confirm-modal-content {
-                background-color: white;
-                border-radius: 8px;
-                padding: 24px;
-                box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
-                min-width: 400px;
-                max-width: 90%;
-                animation: slideUp 0.3s ease;
-                color: #333;
-            }
-
-            .confirm-modal-content.dark-theme {
-                background-color: white;
-                color: #333;
-            }
-
-            .confirm-modal-message {
-                font-size: 16px;
-                margin-bottom: 20px;
-                line-height: 1.5;
-                color: inherit;
-            }
-
-            .confirm-modal-actions {
-                display: flex;
-                justify-content: flex-end;
-                gap: 10px;
-            }
-
-            @keyframes fadeIn {
-                from { opacity: 0; }
-                to { opacity: 1; }
-            }
-
-            @keyframes slideUp {
-                from { transform: translateY(20px); opacity: 0; }
-                to { transform: translateY(0); opacity: 1; }
-            }
-        `;
-        document.head.appendChild(style);
-    }
-}
-
 function showMessage(message, type = 'info', duration = 3000) {
     // 只显示导入过程及导入失败；模型预览关闭等历史路径可能把正常取消误报为
     // error，因此不能在这里全局恢复所有旧错误 toast。
@@ -1469,60 +1358,36 @@ function showMessage(message, type = 'info', duration = 3000) {
 
     const isError = type === 'import-error';
     const cfg = isError
-        ? { icon: 'ccm-toast-error-icon', accent: '#ff5a5a' }
-        : { icon: 'ccm-toast-spinner', accent: '#40C5F1' };
+        ? { icon: 'ccm-toast-error-icon' }
+        : { icon: 'ccm-toast-spinner' };
 
     const card = document.createElement('div');
     card.className = 'ccm-toast-card ccm-toast-' + type;
     card.setAttribute('role', isError ? 'alert' : 'status');
     card.setAttribute('aria-live', isError ? 'assertive' : 'polite');
-    card.style.cssText = [
-        'background:#fff',
-        'border-radius:14px',
-        'padding:12px 18px',
-        'min-width:260px',
-        'max-width:min(560px, 90vw)',
-        'box-shadow:0 14px 40px rgba(0,0,0,0.18)',
-        'display:flex',
-        'align-items:flex-start',
-        'gap:10px',
-        'margin-bottom:10px',
-        'font-family:inherit',
-        'color:#333',
-        'font-size:13.5px',
-        'line-height:1.5',
-        'pointer-events:auto',
-        'border-left:4px solid ' + cfg.accent,
-        'opacity:0',
-        'transform:translateY(-8px)',
-        'transition:opacity 0.22s ease, transform 0.22s ease',
-    ].join(';');
 
-    const iconEl = document.createElement('span');
-    iconEl.className = cfg.icon;
-    iconEl.setAttribute('aria-hidden', 'true');
-    if (isError) {
-        iconEl.textContent = '!';
-        iconEl.style.cssText = 'width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;background:' + cfg.accent + ';color:#fff;border-radius:50%;font-weight:700;margin-top:2px;flex-shrink:0';
-    } else {
-        iconEl.style.cssText = 'width:16px;height:16px;border:2px solid ' + cfg.accent + ';border-right-color:transparent;border-radius:50%;margin-top:2px;flex-shrink:0';
+    // 出错是登记表 x-circle，进行中是登记表 spinner（样式表让它转）
+    const iconEl = window.NekoIcons
+        ? window.NekoIcons.create(isError ? 'x-circle' : 'spinner', { className: 'nk-icon--sm ccm-toast-icon ' + cfg.icon })
+        : document.createElement('span');
+    if (!window.NekoIcons) {
+        iconEl.className = 'ccm-toast-icon ' + cfg.icon;
+        iconEl.setAttribute('aria-hidden', 'true');
     }
     card.appendChild(iconEl);
 
     const body = document.createElement('div');
-    body.style.cssText = 'flex:1;min-width:0;word-break:break-word;white-space:pre-wrap';
+    body.className = 'ccm-toast-body';
     body.textContent = (typeof message === 'string') ? message : String(message);
     card.appendChild(body);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
-    closeBtn.textContent = '×';
-    closeBtn.style.cssText = 'background:transparent;border:none;color:#888;cursor:pointer;font-size:14px;padding:2px 4px;border-radius:4px;flex-shrink:0';
-    closeBtn.onmouseenter = () => { closeBtn.style.background = 'rgba(0,0,0,0.06)'; closeBtn.style.color = '#333'; };
-    closeBtn.onmouseleave = () => { closeBtn.style.background = 'transparent'; closeBtn.style.color = '#888'; };
+    closeBtn.className = 'ccm-toast-close';
+    closeBtn.setAttribute('aria-label', window.t ? window.t('common.close') : '关闭');
+    if (window.NekoIcons) closeBtn.appendChild(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
     const dismiss = () => {
-        card.style.opacity = '0';
-        card.style.transform = 'translateY(-8px)';
+        card.classList.remove('is-visible');
         setTimeout(() => { if (card.parentNode) card.parentNode.removeChild(card); }, 220);
     };
     card.dismiss = dismiss;
@@ -1531,8 +1396,7 @@ function showMessage(message, type = 'info', duration = 3000) {
 
     messageArea.appendChild(card);
     requestAnimationFrame(() => {
-        card.style.opacity = '1';
-        card.style.transform = 'translateY(0)';
+        card.classList.add('is-visible');
     });
 
     if (duration > 0) {
@@ -1566,50 +1430,14 @@ function LoadingManager() {
             if (loadingCount.value === 1) {
                 const loadingOverlay = document.createElement('div');
                 loadingOverlay.id = 'loading-overlay';
-                loadingOverlay.style.cssText = `
-                    position: fixed;
-                    top: 0;
-                    left: 0;
-                    width: 100%;
-                    height: 100%;
-                    background: rgba(255, 255, 255, 0.8);
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    z-index: 9999;
-                    backdrop-filter: blur(2px);
-                `;
+                loadingOverlay.className = 'ccm-loading-overlay';
 
                 const loadingSpinner = document.createElement('div');
-                loadingSpinner.style.cssText = `
-                    border: 4px solid #f3f3f3;
-                    border-top: 4px solid #3498db;
-                    border-radius: 50%;
-                    width: 40px;
-                    height: 40px;
-                    animation: spin 1s linear infinite;
-                    margin-bottom: 15px;
-                `;
+                loadingSpinner.className = 'ccm-loading-spinner';
 
                 const loadingText = document.createElement('div');
+                loadingText.className = 'ccm-loading-text';
                 loadingText.textContent = message;
-                loadingText.style.fontSize = '16px';
-                loadingText.style.color = '#333';
-
-                // 添加CSS动画
-                let style = document.getElementById('loading-overlay-style');
-                if (!style) {
-                    style = document.createElement('style');
-                    style.id = 'loading-overlay-style';
-                    style.textContent = `
-                        @keyframes spin {
-                            0% { transform: rotate(0deg); }
-                            100% { transform: rotate(360deg); }
-                        }
-                    `;
-                    document.head.appendChild(style);
-                }
 
                 loadingOverlay.appendChild(loadingSpinner);
                 loadingOverlay.appendChild(loadingText);

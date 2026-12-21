@@ -30,7 +30,7 @@ from urllib.parse import quote, urlparse, urlencode
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2 as httpx
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -83,11 +83,10 @@ from plugin.server.application.plugins.permission_service import (
     bind_entry_permission_source,
 )
 from plugin.server.application.plugins.installation_transactions import (
-    ReplacePluginError,
-    ReplacePluginResult,
+    InstallTransactionError,
+    InstallTransactionResult,
     is_manual_takeover_entry,
     manual_takeover_snapshot_sha256,
-    replace_plugin,
 )
 from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError
@@ -98,6 +97,13 @@ from plugin.settings import (
     NEKO_AUTH_URL,
 )
 
+from plugin.server.application.plugins.market_install.download import _DownloadRoute as _DownloadRoute
+from plugin.server.application.plugins.market_install.queue import MarketInstallQueue, MarketQueueError
+from plugin.server.application.plugins.market_install.source import (
+    MarketInstallRequest,
+    MarketManualTakeoverConfirmationResponse,
+    MarketOverrideConfirmationResponse,
+)
 from ._market_upgrade_preview import MarketUpgradePreview
 
 router = APIRouter(prefix="/market", tags=["market-bridge"])
@@ -156,23 +162,8 @@ _GITHUB_PROXY_PROBE_TIMEOUT = 8.0
 _GITHUB_PROXY_PROBE_CONCURRENCY = 3
 
 
-@dataclasses.dataclass(frozen=True)
-class _DownloadRoute:
-    """How one install fetches a GitHub release: ranked routes, one deadline."""
-
-    candidates: tuple[tuple[str, str], ...]
-    # A specified mirror that fails is retried once straight from GitHub.
-    direct_fallback: bool
-    deadline: float
-
-    def direct_only(self) -> "_DownloadRoute":
-        """The same deadline, fetched as one plain download from GitHub."""
-        return dataclasses.replace(self, candidates=(), direct_fallback=False)
-
-
 # Re-export extracted Market Bridge helpers on the facade module for caller and monkeypatch compatibility.
 from . import (
-    _market_bridge_install as _market_bridge_install_mod,
     _market_bridge_oauth as _market_bridge_oauth_mod,
     _market_bridge_proxy as _market_bridge_proxy_mod,
 )
@@ -345,88 +336,6 @@ class MarketStatusResponse(BaseModel):
     market_web_url: str = ""
 
 
-class MarketInstallRequest(BaseModel):
-    """Market-triggered install requests.
-
-    v2, design section 3.4.1, adds mode/channel/published_at to existing fields,
-    distinguishing install/upgrade/reinstall and passing Market's known publication
-    evidence into lock entries.
-    """
-    package_url: str = Field(..., description="插件包下载 URL")
-    canonical_package_url: str | None = Field(
-        default=None,
-        description="Market 提供的原始插件包 URL；镜像传输时用于保留安装来源记录",
-    )
-    package_sha256: str = Field(
-        ...,
-        description="包文件 SHA256。Market 一键安装必须提供合法 64 位 hex，客户端会强制校验。",
-    )
-    payload_hash: str | None = Field(None, description="可选的 payload hash 二次校验")
-    plugin_id: str | None = Field(None, description="Market 侧的插件标识")
-    version: str | None = Field(None, description="版本号")
-    # v2 passes stable/beta channels to clients so lock entries retain complete evidence.
-    channel: str | None = Field(
-        default=None,
-        description="Market 上 latest_version.channel；None 时按 'stable' 处理",
-    )
-    published_at: str | None = Field(
-        default=None,
-        description="Market 上 latest_version.created_at；None 时由客户端兜底为当前时间",
-    )
-    # v2 selects install/upgrade/reinstall; older clients omitting mode default to install.
-    mode: Literal["install", "upgrade", "reinstall", "override_builtin"] = Field(
-        default="install",
-        description=(
-            "install=全新安装；upgrade=覆盖旧版本；reinstall=同版本重装；"
-            "override_builtin=以 Market 版本覆盖同 ID 的内置插件"
-        ),
-    )
-    # v2 Option C validates plugin identity: pass Market slugs through,
-    # compare with unpacked plugin.toml [plugin].id; warn on install mismatches,
-    # reject/roll back upgrade/reinstall mismatches.
-    expected_plugin_toml_id: str | None = Field(
-        default=None,
-        description=(
-            "Market 上的 plugin.slug；客户端 unpack 后会和包内 plugin.toml "
-            "的 id 字段比对。install 不一致只 warn；upgrade/reinstall "
-            "不一致会拒绝并回滚"
-        ),
-    )
-    # Keep Market installs aligned with imported packages: an existing plugin
-    # directory is a conflict, never a request to create ``plugin_1``.  Accept
-    # the legacy value so cached Market clients remain compatible, then
-    # normalise it to the non-renaming behaviour.
-    on_conflict: str = Field(default="fail", pattern=r"^(fail|rename)$")
-    require_confirm: bool = Field(default=True, description="是否需要用户确认")
-    confirmation_token: str | None = Field(
-        default=None,
-        description="override_builtin 预检返回、与当前覆盖计划绑定的确认令牌",
-    )
-    verified_builtin_manifest_sha256: str | None = Field(
-        default=None,
-        exclude=True,
-        repr=False,
-        description="服务端内部传递的已确认 builtin manifest 指纹",
-    )
-    verified_manual_snapshot_sha256: str | None = Field(
-        default=None,
-        exclude=True,
-        repr=False,
-        description="服务端内部传递的已确认 manual ownership/content 指纹",
-    )
-
-    @field_validator("package_sha256", mode="before")
-    @classmethod
-    def _validate_package_sha256(cls, value: object) -> str:
-        return _normalize_required_sha256(str(value) if value is not None else None)
-
-    @field_validator("on_conflict")
-    @classmethod
-    def _normalize_on_conflict(cls, value: str) -> str:
-        del cls
-        return "fail" if value == "rename" else value
-
-
 class MarketInstallResponse(BaseModel):
     task_id: str
     status: str  # "pending" | "downloading" | "installing" | "completed" | "failed"
@@ -435,22 +344,6 @@ class MarketInstallResponse(BaseModel):
 
 class MarketUpgradePreviewRequest(MarketInstallRequest):
     expected_current_version: str
-
-
-class MarketOverrideConfirmationResponse(BaseModel):
-    plugin_id: str
-    current_version: str
-    target_version: str
-    confirmation_token: str
-    builtin_manifest_sha256: str = Field(default="", exclude=True, repr=False)
-
-
-class MarketManualTakeoverConfirmationResponse(BaseModel):
-    plugin_id: str
-    current_version: str
-    target_version: str
-    confirmation_token: str
-    manual_snapshot_sha256: str = Field(default="", exclude=True, repr=False)
 
 
 class MarketTaskStatus(BaseModel):
@@ -606,7 +499,6 @@ _market_bridge_proxy_mod.MarketOverrideConfirmationResponse = MarketOverrideConf
 _market_bridge_oauth_mod.MarketOAuthAccountSummaryResponse = MarketOAuthAccountSummaryResponse
 _market_bridge_oauth_mod.MarketOAuthState = MarketOAuthState
 _market_bridge_oauth_mod.MarketOAuthStatusResponse = MarketOAuthStatusResponse
-_market_bridge_install_mod.MarketInstallRequest = MarketInstallRequest
 
 
 @router.get("/catalog/api/v1/plugins")
@@ -1093,143 +985,28 @@ async def market_upgrade_preview(
     return await _queue_market_install(payload, expected_current_version=payload.expected_current_version)
 
 
+def _install_queue() -> MarketInstallQueue:
+    return MarketInstallQueue(
+        tasks=_tasks,
+        workers=_task_workers,
+        execute=_execute_install,
+        get_source_manager=get_install_source_manager,
+        confirm_builtin=_build_market_override_confirmation,
+        confirm_manual=_build_market_manual_takeover_confirmation,
+        release_error=_market_release_request_error,
+        set_stage=_set_task_stage,
+        ttl_seconds=_TASK_TTL_SECONDS,
+        max_entries=_TASK_MAX_ENTRIES,
+    )
+
+
 async def _queue_market_install(
     payload: MarketInstallRequest, *, expected_current_version: str | None = None,
 ) -> MarketInstallResponse:
-    request_error = _market_release_request_error(payload)
-    if request_error is not None:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "market_release_mismatch", "message": request_error},
-        )
-    # ``exclude=True`` affects serialization only; Pydantic still accepts these
-    # fields from request bodies. Strip all caller-provided server evidence and
-    # add back only values verified during this request.
-    task_payload = payload.model_copy(
-        update={
-            "verified_builtin_manifest_sha256": None,
-            "verified_manual_snapshot_sha256": None,
-        }
-    )
-
-    if payload.mode == "override_builtin":
-        supplied_token = (payload.confirmation_token or "").strip()
-        if not supplied_token:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "override_confirmation_required",
-                    "message": "confirm the current builtin override plan before install",
-                },
-            )
-        rebuilt = await _build_market_override_confirmation(payload)
-        if not secrets.compare_digest(
-            supplied_token,
-            rebuilt.confirmation_token,
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "override_confirmation_changed",
-                    "message": "builtin or Market package changed after confirmation",
-                },
-            )
-        task_payload = task_payload.model_copy(
-            update={
-                "verified_builtin_manifest_sha256": rebuilt.builtin_manifest_sha256,
-            }
-        )
-
-    # Replacement requires one exact active user candidate. A manual
-    # candidate is accepted only with confirmation bound to its current
-    # ownership and replaceable content snapshot.
-    preview_fingerprint = None
-    if payload.mode in ("upgrade", "reinstall"):
-        mgr = get_install_source_manager()
-        expected_plugin_id = payload.expected_plugin_toml_id or payload.plugin_id or ""
-        entry = _find_active_user_entry(mgr, expected_plugin_id) if mgr is not None else None
-        if entry is None:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": "plugin_not_installed_for_upgrade",
-                    "message": (
-                        f"plugin {expected_plugin_id!r} has no active market lock "
-                        "entry; cannot upgrade / reinstall"
-                    ),
-                },
-            )
-        if is_manual_takeover_entry(entry):
-            supplied_token = (payload.confirmation_token or "").strip()
-            if expected_current_version is not None or not supplied_token:
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "code": "manual_takeover_confirmation_required",
-                        "message": "confirm ownership transfer before replacing the manual plugin",
-                    },
-                )
-            rebuilt = await _build_market_manual_takeover_confirmation(payload)
-            if not secrets.compare_digest(
-                supplied_token,
-                rebuilt.confirmation_token,
-            ):
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "code": "manual_takeover_plan_changed",
-                        "message": "manual plugin or Market package changed after confirmation",
-                    },
-                )
-            task_payload = task_payload.model_copy(
-                update={
-                    "verified_manual_snapshot_sha256": rebuilt.manual_snapshot_sha256,
-                }
-            )
-        elif getattr(entry, "channel", "market") != "market":
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "plugin_replacement_source_unsupported",
-                    "message": "only Market or confirmed manual plugins can be replaced",
-                },
-            )
-        if expected_current_version is not None:
-            recorded_version = getattr(entry.source_detail, "version", "")
-            if recorded_version != expected_current_version or not recorded_version.strip():
-                raise HTTPException(
-                    status_code=409,
-                    detail={"code": "plugin_upgrade_plan_changed", "message": "The installed version changed"},
-                )
-            preview_fingerprint = _market_entry_fingerprint(entry)
-
-    _cleanup_tasks()
-    task_id = secrets.token_urlsafe(16)
-    _tasks[task_id] = {
-        "task_id": task_id,
-        "status": "pending",
-        "stage": "pending",
-        "progress": 0.0,
-        "message": "任务已创建",
-        "downloaded_bytes": 0,
-        "total_bytes": None,
-        "result": None,
-        "error": None,
-        "error_code": None,
-        "created_at": time.time(),
-        "completed_at": None,
-        "rollback": None,
-        "cancel_requested": False,
-    }
-    if preview_fingerprint is not None:
-        _tasks[task_id]["_upgrade_base_fingerprint"] = preview_fingerprint
-
-    # Run installation asynchronously.
-    _task_workers[task_id] = asyncio.create_task(
-        _execute_install(task_id, task_payload),
-        name=f"market-install-{task_id}",
-    )
-
+    try:
+        task_id = await _install_queue().enqueue(payload, expected_current_version=expected_current_version)
+    except MarketQueueError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return MarketInstallResponse(
         task_id=task_id,
         status="pending",
@@ -1245,13 +1022,10 @@ async def market_task_status(
 ):
     """Query install-task progress."""
     _verify_request_token(token, authorization)
-    _cleanup_tasks()
-
-    task = _tasks.get(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="任务不存在")
-
-    return MarketTaskStatus(**task)
+    try:
+        return MarketTaskStatus(**_install_queue().status(task_id))
+    except MarketQueueError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.post("/tasks/{task_id}/confirm-upgrade", response_model=MarketTaskStatus)
@@ -1262,26 +1036,10 @@ async def confirm_market_upgrade(
 ) -> MarketTaskStatus:
     """Approve the exact archive and installed snapshot held by the task."""
     _verify_request_token(token, authorization)
-    _cleanup_tasks()
-    task = _tasks.get(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="Upgrade task not found")
-    confirmation = task.get("_upgrade_decision")
-    if task.get("status") != "awaiting_confirmation" or confirmation is None or task.get("cancel_requested"):
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "plugin_upgrade_plan_changed", "message": "The upgrade preview is no longer pending"},
-        )
-    if asyncio.get_running_loop().time() >= task["_upgrade_deadline"]:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "plugin_upgrade_preview_expired", "message": "The upgrade preview expired"},
-        )
-    _set_task_stage(
-        task, status="verifying", stage="verify", progress=0.7, message="Checking the confirmed upgrade",
-    )
-    confirmation.set()
-    return MarketTaskStatus(**task)
+    try:
+        return MarketTaskStatus(**_install_queue().confirm(task_id))
+    except MarketQueueError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.post("/tasks/{task_id}/cancel", response_model=MarketTaskStatus)
@@ -1298,21 +1056,10 @@ async def cancel_market_install_task(
     cancelling is rejected so no half-written plugin is left behind.
     """
     _verify_request_token(token, authorization)
-    _cleanup_tasks()
-
-    task = _tasks.get(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="任务不存在")
-    if task.get("status") in {"completed", "failed", "canceled"}:
-        raise HTTPException(status_code=409, detail="安装任务已结束")
-    if task.get("stage") in {"install", "replace", "rollback", "completed"}:
-        raise HTTPException(status_code=409, detail="安装已进入写入阶段，无法安全取消")
-
-    task["cancel_requested"] = True
-    task["message"] = "正在取消安装..."
-    if confirmation := task.get("_upgrade_decision"):
-        confirmation.set()
-    return MarketTaskStatus(**task)
+    try:
+        return MarketTaskStatus(**_install_queue().cancel(task_id))
+    except MarketQueueError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.get("/installed", response_model=MarketInstalledResponse)
@@ -1352,41 +1099,79 @@ async def market_installed(
             str,
             dict[str, list[tuple[Path, str, LockEntry | None]]],
         ] = {}
+        from plugin.server.application.plugins.code_catalog import (
+            PluginCodeCatalog,
+            is_symlink_or_reparse_point,
+        )
+        from plugin.server.infrastructure.host_state_store import HostStateStore
+
         path_policy = PluginCliPathPolicy.from_settings()
+        host_store = getattr(mgr, "host_state_store", None) if mgr is not None else None
+        catalog = PluginCodeCatalog(
+            user_exec_root=path_policy.user_plugins_root,
+            builtin_root=path_policy.builtin_plugins_root,
+            host_state_store=host_store if isinstance(host_store, HostStateStore) else None,
+        )
+        seen_plugin_dirs: set[Path] = set()
+
+        def _record_discovered_dir(root_kind: str, plugin_dir: Path) -> None:
+            resolved_dir = plugin_dir.resolve(strict=False)
+            if resolved_dir in seen_plugin_dirs:
+                return
+            manifest = resolved_dir / "plugin.toml"
+            if (
+                not manifest.is_file()
+                or is_symlink_or_reparse_point(plugin_dir)
+                or is_symlink_or_reparse_point(manifest)
+            ):
+                return
+            seen_plugin_dirs.add(resolved_dir)
+            manifest_plugin_id, version = _read_plugin_toml_metadata(manifest)
+            plugin_id = manifest_plugin_id or resolved_dir.name
+            entry: LockEntry | None = None
+            if mgr is not None:
+                try:
+                    root_id, directory_name = classify_plugin_path(
+                        resolved_dir,
+                        builtin_root=mgr.builtin_root,
+                        user_root=mgr.user_root,
+                    )
+                    entry = entries_by_dir.get((root_id, directory_name))
+                except (InstallSourceError, ValueError):
+                    entry = None
+            if entry is None:
+                pid_entry = entries_by_pid.get(plugin_id)
+                if (
+                    pid_entry is not None
+                    and Path(pid_entry.directory_name).name == resolved_dir.name
+                    and (
+                        pid_entry.directory_name == resolved_dir.name
+                        or (
+                            root_kind == "user"
+                            and (path_policy.user_plugins_root / pid_entry.directory_name).resolve(strict=False)
+                            == resolved_dir
+                        )
+                    )
+                ):
+                    entry = pid_entry
+
+            discovered.setdefault(plugin_id, {}).setdefault(root_kind, []).append(
+                (resolved_dir, version, entry)
+            )
+
         for root in _plugin_config_roots():
             if not root.is_dir():
                 continue
             root_kind = "builtin" if root.resolve() == path_policy.builtin_plugins_root.resolve() else "user"
-            for manifest in sorted(root.glob("*/plugin.toml")):
-                if not manifest.is_file():
-                    continue
-                plugin_dir = manifest.parent
-                if plugin_dir.name.startswith("."):
-                    continue
-                manifest_plugin_id, version = _read_plugin_toml_metadata(manifest)
-                plugin_id = manifest_plugin_id or plugin_dir.name
-                entry: LockEntry | None = None
-                if mgr is not None:
-                    try:
-                        root_id, directory_name = classify_plugin_path(
-                            plugin_dir,
-                            builtin_root=mgr.builtin_root,
-                            user_root=mgr.user_root,
-                        )
-                        entry = entries_by_dir.get((root_id, directory_name))
-                    except (InstallSourceError, ValueError):
-                        entry = None
-                if entry is None:
-                    pid_entry = entries_by_pid.get(plugin_id)
-                    if (
-                        pid_entry is not None
-                        and pid_entry.directory_name == plugin_dir.name
-                    ):
-                        entry = pid_entry
-
-                discovered.setdefault(plugin_id, {}).setdefault(root_kind, []).append(
-                    (plugin_dir, version, entry)
-                )
+            if root_kind == "user":
+                for item in catalog.list_active_user_plugin_dirs():
+                    _record_discovered_dir("user", item.path)
+            else:
+                for manifest in sorted(root.glob("*/plugin.toml")):
+                    plugin_dir = manifest.parent
+                    if plugin_dir.name.startswith("."):
+                        continue
+                    _record_discovered_dir("builtin", plugin_dir)
 
         installed_by_pid: dict[str, MarketInstalledPlugin] = {}
         for plugin_id, sources in discovered.items():

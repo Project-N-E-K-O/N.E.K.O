@@ -55,6 +55,12 @@ TTS_SOFT_FLUSH_SENTINEL = "__soft_flush__"
 # workers whose callable carries ``supports_preconnect = True``; an unaware worker reads it as a speech id.
 TTS_PRECONNECT_SENTINEL = "__preconnect__"
 
+# Interrupt-ack sentinel: worker -> core confirmation that the worker has
+# dequeued ``("__interrupt__", gen)`` and muted/cancelled in-flight synthesis
+# for generation ``gen`` (a positive int). Legacy callers passing ``None`` get
+# no ack for backward compatibility.
+TTS_INTERRUPT_ACK_SENTINEL = "__interrupt_ack__"
+
 
 class AudioDoneEmitter:
     """One-shot per-speech "audio stream closed" signal for the frontend.
@@ -114,6 +120,29 @@ class AudioDoneEmitter:
         except Exception:
             # Missing it is an acceptable fallback (the frontend has a give-up timer); do not interrupt the finalization path.
             logger.debug("audio_done 哨兵投递失败 speech_id=%s", speech_id)
+
+
+def emit_interrupt_ack(response_queue, interrupt_gen) -> bool:
+    """Emit ``("__interrupt_ack__", interrupt_gen)`` for a positive integer generation.
+
+    This ack confirms worker-side output silence on ``response_queue`` (the
+    worker has muted/cancelled the interrupted synthesis and will not enqueue
+    further audio from that round); downstream WebSocket drain and frontend
+    playback cancellation remain owned by core/frontend.
+
+    Backward compatibility: legacy callers and minimal test doubles pass
+    ``None`` in ``("__interrupt__", None)``; ``None``, booleans, non-integers,
+    and non-positive integers are ignored silently. Queue failures are logged
+    and swallowed so a full or closed queue never disrupts a worker's main loop.
+    """
+    if isinstance(interrupt_gen, bool) or not isinstance(interrupt_gen, int) or interrupt_gen <= 0:
+        return False
+    try:
+        response_queue.put((TTS_INTERRUPT_ACK_SENTINEL, interrupt_gen))
+        return True
+    except Exception as exc:
+        logger.debug("interrupt_ack 哨兵投递失败 gen=%d (%s)", interrupt_gen, type(exc).__name__)
+        return False
 
 # Stable diagnostic code for user-configured endpoints. Never attach the raw
 # exception because SDK/network errors may echo API keys, signed queries, or text.
@@ -479,7 +508,7 @@ async def _non_bistream_tts_main_loop(
       sentence N-1 to finish.
     - **In-order delivery**: the drain coroutine forwards audio chunks in
       increasing seq_id order.
-    - **Interrupt safety**: on ``__interrupt__`` / speech_id switch,
+    - **Interrupt safety**: on ``__interrupt__`` or a switch mid-utterance,
       ``_generation_id`` is incremented immediately; every in-flight task detects
       the stale generation, drops its data and exits, so no leftover audio leaks
       into response_queue.
@@ -525,6 +554,14 @@ async def _non_bistream_tts_main_loop(
     _tasks: dict[int, asyncio.Task] = {}                # seq_id → synth task
     _sentence_enqueued_at: dict[int, float] = {}        # seq_id → enqueue monotonic time
     _slot_sentences: dict[int, tuple[str, str]] = {}    # seq_id → (speech_id, sentence)
+    _terminal_slots: dict[int, str] = {}                # seq_id → speech ending here
+    # Wakes the drain loop when a slot is allocated for the sequence it is waiting on.
+    _slot_ready = asyncio.Event()
+    # Direct writers must wait until the drain has published the preceding boundary.
+    _drain_advanced = asyncio.Event()
+    # Set while no slot is outstanding; ``_drain_remaining`` waits on it instead of polling.
+    _all_drained = asyncio.Event()
+    _all_drained.set()
     _sem = asyncio.Semaphore(max_concurrent)
     _drain_seq: int = 0                                 # Sequence number currently being drained
     _drain_task: asyncio.Task | None = None
@@ -548,15 +585,22 @@ async def _non_bistream_tts_main_loop(
         _slot_buffers[seq] = []
         _slot_done[seq] = asyncio.Event()
         _slot_new_data[seq] = asyncio.Event()
+        _all_drained.clear()
+        _slot_ready.set()
         return seq
 
     def _free_slot(seq: int) -> None:
+        nonlocal _drain_seq
         _slot_buffers.pop(seq, None)
         _slot_done.pop(seq, None)
         _slot_new_data.pop(seq, None)
         _tasks.pop(seq, None)
         _sentence_enqueued_at.pop(seq, None)
         _slot_sentences.pop(seq, None)
+        _drain_seq = seq + 1
+        _drain_advanced.set()
+        if not _slot_buffers:
+            _all_drained.set()
 
     def _slot_put(seq: int, gen_id: int, item) -> None:
         """Write one chunk into the given slot's buffer (called back by the proxy)."""
@@ -576,6 +620,10 @@ async def _non_bistream_tts_main_loop(
             return
 
         async with _sem:
+            # Serial mode has only one waiter, and no await between the check and clear.
+            while proxy is None and gen_id == _generation_id and seq > _drain_seq:
+                _drain_advanced.clear()
+                await _drain_advanced.wait()
             if gen_id != _generation_id:
                 return
             task = asyncio.current_task()
@@ -625,16 +673,30 @@ async def _non_bistream_tts_main_loop(
 
     async def _drain_loop(gen_id: int) -> None:
         """Forward audio from slot buffers to the real response_queue in seq_id order."""
-        nonlocal _drain_seq
+        try:
+            await _drain_slots(gen_id)
+        finally:
+            # A drain that ends (normally, cancelled or crashed) must not leave
+            # ``_drain_remaining`` waiting for a delivery that can no longer happen.
+            if gen_id == _generation_id:
+                _all_drained.set()
+
+    async def _drain_slots(gen_id: int) -> None:
         while gen_id == _generation_id:
+            # Clear before looking, so an allocation made after the look re-arms the wait.
+            _slot_ready.clear()
             seq = _drain_seq
+            if seq in _terminal_slots:
+                audio_done.emit(_terminal_slots.pop(seq))
+                _free_slot(seq)
+                continue
             buf = _slot_buffers.get(seq)
             done_evt = _slot_done.get(seq)
             new_data_evt = _slot_new_data.get(seq)
 
             if buf is None or done_evt is None or new_data_evt is None:
-                # Slot for the current sequence has not been allocated yet; yield control
-                await asyncio.sleep(0.01)
+                # Slot for the current sequence has not been allocated yet; sleep until one is
+                await _slot_ready.wait()
                 continue
 
             cursor = 0
@@ -670,17 +732,14 @@ async def _non_bistream_tts_main_loop(
                         sid, sentence = _slot_sentences.get(seq, ("", ""))
                         real_queue.put(("__tts_sentence_done__", sid, sentence))
                     _free_slot(seq)
-                    _drain_seq = seq + 1
                     break
 
-                # Wait for new data or completion signal
+                # Wait for new data or completion signal. Every producer sets this event
+                # (chunk written, synthesis finished or cancelled), so no timeout is needed.
                 new_data_evt.clear()
                 if cursor < len(buf) or done_evt.is_set():
                     continue
-                try:
-                    await asyncio.wait_for(new_data_evt.wait(), timeout=0.1)
-                except asyncio.TimeoutError:
-                    pass
+                await new_data_evt.wait()
 
     def _ensure_drain() -> None:
         nonlocal _drain_task
@@ -696,23 +755,18 @@ async def _non_bistream_tts_main_loop(
         _tasks[seq] = task
         _ensure_drain()
 
-    async def _drain_remaining() -> bool:
-        """Wait until all submitted sentences are synthesized and delivered.
+    async def _drain_remaining() -> None:
+        """Bound synthesis and ordered delivery together on worker shutdown."""
+        try:
+            async with asyncio.timeout(2.0):
+                await _all_drained.wait()
+        except TimeoutError:
+            pass
+        # A failed drain also wakes the waiter, without freeing its pending slots.
+        if _slot_buffers:
+            logger.warning("%s 关闭时仍有待合成或投递的音频", label)
 
-        Returns True only when every slot actually drained. A False return means
-        the 2s ceiling expired with audio still pending, so the caller must not
-        claim the audio stream is closed.
-        """
-        tasks = list(_tasks.values())
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        for _ in range(200):  # Wait at most 2 seconds
-            if not _slot_buffers:
-                return True
-            await asyncio.sleep(0.01)
-        return not _slot_buffers
-
-    async def _cancel_all() -> None:
+    async def _cancel_all(*, on_muted=None) -> None:
         nonlocal _drain_task, _next_seq, _drain_seq, _generation_id
         _generation_id += 1  # Immediately invalidate all in-flight synth and drain tasks
         audio_done.reset()  # New turn / interruption: reset the audio_done deduplication marker
@@ -720,31 +774,44 @@ async def _non_bistream_tts_main_loop(
         for task in list(_tasks.values()):
             if not task.done():
                 task.cancel()
-        for task in list(_tasks.values()):
-            if not task.done():
-                try:
-                    await task
-                except (asyncio.CancelledError, Exception):
-                    pass
 
         if _drain_task and not _drain_task.done():
             _drain_task.cancel()
             try:
                 await _drain_task
             except (asyncio.CancelledError, Exception):
+                # Drain task was explicitly cancelled during interrupt/teardown.
                 pass
         _drain_task = None
+
+        if proxy is not None and on_muted is not None:
+            # In-flight tasks stay registered in proxy._task_map under the old gen_id,
+            # so any proxy.put() during cancellation teardown is dropped by _slot_put,
+            # and _drain_task has already exited. Notify waiter before slow task cleanup.
+            on_muted()
+
+        for task in list(_tasks.values()):
+            if not task.done():
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    # Synthesis tasks were explicitly cancelled; teardown errors are ignored.
+                    pass
 
         _slot_buffers.clear()
         _slot_done.clear()
         _slot_new_data.clear()
+        _all_drained.set()
         _tasks.clear()
         _sentence_enqueued_at.clear()
         _slot_sentences.clear()
+        _terminal_slots.clear()
         _next_seq = 0
         _drain_seq = 0
         if proxy is not None:
             proxy._clear()
+        if proxy is None and on_muted is not None:
+            on_muted()
 
     # ── Main loop ──
     loop = asyncio.get_running_loop()
@@ -756,20 +823,35 @@ async def _non_bistream_tts_main_loop(
             break
 
         if sid == TTS_SHUTDOWN_SENTINEL:
+            if current_speech_id is None:
+                await _drain_remaining()
             break
 
         if sid == "__interrupt__":
             audio_done.begin_interrupt()
+            ack_emitted = False
+
+            def _emit_ack_once() -> None:
+                nonlocal ack_emitted
+                if not ack_emitted:
+                    ack_emitted = True
+                    # Emit directly to real_queue to bypass _AudioQueueProxy.
+                    emit_interrupt_ack(real_queue, tts_text)
+
             try:
-                await _cancel_all()
+                await _cancel_all(on_muted=_emit_ack_once)
             finally:
                 audio_done.end_interrupt()
             sentence_buf.clear()
             current_speech_id = None
+            _emit_ack_once()
             continue
 
         if current_speech_id != sid and sid is not None:
-            await _cancel_all()
+            # Only a switch without an end marker replaces unfinished speech.
+            # A queued utterance shares the ordered drain with its predecessor.
+            if current_speech_id is not None:
+                await _cancel_all()
             current_speech_id = sid
             sentence_buf.clear()
 
@@ -777,17 +859,11 @@ async def _non_bistream_tts_main_loop(
             remaining = sentence_buf.flush()
             if remaining and current_speech_id is not None:
                 _enqueue_sentence(remaining, current_speech_id)
-            # Capture this turn's sid first: _drain_remaining yields control, so do not rely on the loop variable during it.
-            finished_speech_id = current_speech_id
-            drained = await _drain_remaining()
-            if drained:
-                audio_done.emit(finished_speech_id)
-            else:
-                # If draining hits the 2-second hard limit, audio may not be fully produced yet; sending audio_done now would be premature.
-                # Prefer a missed event (the frontend give-up timer is a fallback) over letting the frontend finalize early.
-                logger.warning(
-                    "%s 抽干超时，跳过 audio_done speech_id=%s", label, finished_speech_id
-                )
+            if current_speech_id is not None:
+                # A marker has no synthesis task. It can only be delivered
+                # after every prior audio slot, and is discarded on interrupt.
+                _terminal_slots[_alloc_slot()] = current_speech_id
+                _ensure_drain()
             current_speech_id = None
             continue
 

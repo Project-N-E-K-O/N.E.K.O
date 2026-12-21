@@ -47,7 +47,7 @@
         data-yui-guide-id="market-install-details"
         @click="store.toggleDetails()"
       >
-        <el-icon><component :is="store.detailsExpanded ? ArrowUp : ArrowDown" /></el-icon>
+        <el-icon class="install-progress__chev" :class="{ 'is-open': store.detailsExpanded }"><ChevDownIcon /></el-icon>
         <span>{{ store.detailsExpanded ? t('market.installDetailsHide') : t('market.installDetails') }}</span>
       </button>
 
@@ -61,10 +61,10 @@
           :data-state="step.state"
         >
           <span class="install-step__marker" aria-hidden="true">
-            <el-icon v-if="step.state === 'done'"><Check /></el-icon>
-            <el-icon v-else-if="step.state === 'failed'"><CloseBold /></el-icon>
-            <el-icon v-else-if="step.state === 'active'" class="is-spinning"><Loading /></el-icon>
-            <el-icon v-else-if="step.state === 'stopped'"><Remove /></el-icon>
+            <el-icon v-if="step.state === 'done'"><CheckIcon /></el-icon>
+            <el-icon v-else-if="step.state === 'failed'"><XCircleIcon /></el-icon>
+            <el-icon v-else-if="step.state === 'active'" class="is-spinning"><SpinnerIcon /></el-icon>
+            <el-icon v-else-if="step.state === 'stopped'"><MinusIcon /></el-icon>
           </span>
           <span class="install-step__label">{{ t(step.labelKey) }}</span>
           <span v-if="step.id === 'download' && store.transferText" class="install-step__hint">
@@ -79,6 +79,7 @@
 
     <div v-if="props.showCancel && !store.done" class="install-progress__actions">
       <el-button
+        text
         size="small"
         :loading="store.cancelling"
         :disabled="store.task?.cancel_requested"
@@ -130,11 +131,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowDown, ArrowUp, Check, CloseBold, Loading, Remove } from '@element-plus/icons-vue'
-
+import { iconCheck, iconChevDown, iconMinus, iconSpinner, iconXCircle } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { GITHUB_PROXY_SOURCES } from '@/composables/useGithubMirrorSource'
 import { useMarketInstallTaskStore } from '@/stores/marketInstallTask'
 import { normalizePluginInstallErrorCode, pluginPackageSizeDetails } from '@/utils/pluginInstallError'
+const CheckIcon = nekoElIcon(iconCheck)
+const ChevDownIcon = nekoElIcon(iconChevDown)
+const MinusIcon = nekoElIcon(iconMinus)
+const SpinnerIcon = nekoElIcon(iconSpinner)
+const XCircleIcon = nekoElIcon(iconXCircle)
 
 interface Props {
   /** Tighter layout for the update float window: no bar label, thin bar. */
@@ -227,8 +233,10 @@ const rollbackIncomplete = computed(() => {
 }
 
 .install-progress__diagnostics {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   overflow-wrap: anywhere;
 }
 
@@ -237,8 +245,10 @@ const rollbackIncomplete = computed(() => {
 }
 
 .install-progress__versions {
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
   font-variant-numeric: tabular-nums;
 }
 
@@ -246,25 +256,26 @@ const rollbackIncomplete = computed(() => {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  gap: var(--nk-s-3);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
   font-variant-numeric: tabular-nums;
 }
 
 .install-progress__transfer {
+  font-family: var(--nk-font-num);
   text-align: right;
 }
 
 .install-progress__status {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--nk-fs-sm);
   line-height: 1.5;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
 }
 
 .install-progress__status--error {
-  color: var(--el-color-danger);
+  color: var(--nk-danger);
 }
 
 .install-progress__actions {
@@ -282,21 +293,21 @@ const rollbackIncomplete = computed(() => {
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
-  margin-left: -6px;
+  gap: var(--nk-s-1);
+  padding: 2px 8px;
+  margin-left: -8px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--nk-r-row);
   background: transparent;
-  color: var(--el-color-primary);
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--nk-primary-ink);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.2s ease;
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
 }
 
 .install-progress__details:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 8%, transparent);
+  background: var(--nk-primary-soft);
 }
 
 .install-progress__steps {
@@ -305,16 +316,16 @@ const rollbackIncomplete = computed(() => {
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--nk-s-1);
 }
 
 .install-step {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
+  gap: var(--nk-s-2);
+  font-size: var(--nk-fs-xs);
   line-height: 1.5;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .install-step__marker {
@@ -324,30 +335,30 @@ const rollbackIncomplete = computed(() => {
   justify-content: center;
   width: 14px;
   height: 14px;
-  font-size: 12px;
+  font-size: var(--nk-fs-xs);
 }
 
 .install-step--done {
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink);
 }
 
 .install-step--done .install-step__marker {
-  color: var(--el-color-success);
+  color: var(--nk-ok);
 }
 
 .install-step--active {
-  color: var(--el-color-primary);
-  font-weight: 600;
+  color: var(--nk-primary-ink);
+  font-weight: 500;
 }
 
 .install-step--failed {
-  color: var(--el-color-danger);
-  font-weight: 600;
+  color: var(--nk-danger);
+  font-weight: 500;
 }
 
 .install-step--stopped {
-  color: var(--el-color-warning);
-  font-weight: 600;
+  color: var(--nk-warn);
+  font-weight: 500;
 }
 
 .install-step__label {
@@ -357,8 +368,18 @@ const rollbackIncomplete = computed(() => {
 
 .install-step__hint {
   flex: none;
+  font-family: var(--nk-font-num);
   font-variant-numeric: tabular-nums;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
+}
+
+/* one chev-down for both: turned over while the details are open */
+.install-progress__chev {
+  transition: transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.install-progress__chev.is-open {
+  transform: rotate(180deg);
 }
 
 .is-spinning {
@@ -373,6 +394,14 @@ const rollbackIncomplete = computed(() => {
 @media (prefers-reduced-motion: reduce) {
   .is-spinning {
     animation: none;
+  }
+
+  .install-progress__chev {
+    transition: none;
+  }
+
+  .install-progress__details {
+    transition: none;
   }
 }
 </style>

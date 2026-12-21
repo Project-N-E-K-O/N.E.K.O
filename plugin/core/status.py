@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import os
 import threading
+import weakref
 from typing import Any, Dict, Optional
 
 from plugin.logging_config import logger
@@ -13,6 +15,54 @@ from plugin.settings import (
     STATUS_CONSUMER_SLEEP_INTERVAL,
 )
 from plugin.utils.time_utils import now_iso
+
+_ACTIVE_STATUS_MANAGERS_LOCK = threading.Lock()
+# Keyed by ``id`` because the manager is a (non-hashable) dataclass. Storing
+# explicit ``weakref.ref`` entries in a plain dict guarantees every mutation
+# happens strictly under ``_ACTIVE_STATUS_MANAGERS_LOCK`` (no hidden GC callback
+# mutating the dict during iteration).
+_ACTIVE_STATUS_MANAGERS: "dict[int, weakref.ref[PluginStatusManager]]" = {}
+
+
+def _reset_active_status_managers_after_fork() -> None:
+    """Reinitialize module-level status manager registry state in a forked child."""
+    global _ACTIVE_STATUS_MANAGERS_LOCK, _ACTIVE_STATUS_MANAGERS
+    # Reinitialize lock and map without acquiring a potentially held parent lock.
+    _ACTIVE_STATUS_MANAGERS_LOCK = threading.Lock()
+    _ACTIVE_STATUS_MANAGERS = {}
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_active_status_managers_after_fork)
+
+
+def _register_active_status_manager(manager: "PluginStatusManager") -> None:
+    with _ACTIVE_STATUS_MANAGERS_LOCK:
+        _ACTIVE_STATUS_MANAGERS[id(manager)] = weakref.ref(manager)
+
+
+def _unregister_active_status_manager(manager: "PluginStatusManager") -> None:
+    with _ACTIVE_STATUS_MANAGERS_LOCK:
+        ref = _ACTIVE_STATUS_MANAGERS.get(id(manager))
+        if ref is not None and (ref() is manager or ref() is None):
+            _ACTIVE_STATUS_MANAGERS.pop(id(manager), None)
+
+
+def notify_plugin_status_available() -> None:
+    """Wake every running status consumer; safe to call from any thread or loop."""
+    with _ACTIVE_STATUS_MANAGERS_LOCK:
+        managers = []
+        dead_ids = []
+        for manager_id, ref in _ACTIVE_STATUS_MANAGERS.items():
+            manager = ref()
+            if manager is None:
+                dead_ids.append(manager_id)
+            else:
+                managers.append(manager)
+        for manager_id in dead_ids:
+            _ACTIVE_STATUS_MANAGERS.pop(manager_id, None)
+    for manager in managers:
+        manager.notify_status_available()
 
 
 @dataclass
@@ -31,7 +81,16 @@ class PluginStatusManager:
     # Status-consumer task resources.
     _status_consumer_task: Optional[asyncio.Task] = field(default=None, init=False)
     _shutdown_event: Optional[asyncio.Event] = field(default=None, init=False)
+    _wake_target: Optional[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = field(
+        default=None, init=False
+    )
     _plugin_hosts_getter: Optional[callable] = field(default=None, init=False)
+
+    @property
+    def _status_event(self) -> Optional[asyncio.Event]:
+        """Current consumer wake event, or ``None`` when no consumer is bound."""
+        target = self._wake_target
+        return target[1] if target is not None else None
     
     def __post_init__(self):
         """Initialize async resources lazily, creating Event on the correct event loop."""
@@ -42,6 +101,36 @@ class PluginStatusManager:
         """Ensure shutdown_event exists (lazy initialization)."""
         if self._shutdown_event is None:
             self._shutdown_event = asyncio.Event()
+
+    def _ensure_status_event(self) -> asyncio.Event:
+        target = self._wake_target
+        if target is None:
+            event = asyncio.Event()
+            self._wake_target = (asyncio.get_running_loop(), event)
+            return event
+        return target[1]
+
+    def notify_status_available(self) -> None:
+        """Wake the status consumer; callable from any thread."""
+        target = self._wake_target
+        if target is None:
+            return
+        loop, event = target
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            # Called from a plain thread: hand over through the owner loop below.
+            running = None
+        if running is loop:
+            event.set()
+            return
+        if loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            # The loop closed between the check and the call; nothing is left to wake.
+            pass
 
     def apply_status_update(self, plugin_id: str, status: Dict[str, Any], source: str) -> None:
         """Internal helper to apply plugin status consistently."""
@@ -123,12 +212,18 @@ class PluginStatusManager:
         Args:
             plugin_hosts_getter: Callback returning plugin_hosts dictionary
         """
+        self._plugin_hosts_getter = plugin_hosts_getter
+        if self._status_consumer_task is not None and not self._status_consumer_task.done():
+            # A running consumer keeps waiting on the events it already holds; replacing
+            # them would leave it asleep on an event nobody signals any more. Wake it so
+            # it inspects the updated getter right away.
+            self.notify_status_available()
+            return
         # Recreate each startup; reusing a set event would exit tasks immediately.
         self._shutdown_event = asyncio.Event()
-        self._plugin_hosts_getter = plugin_hosts_getter
-        if self._status_consumer_task is None or self._status_consumer_task.done():
-            self._status_consumer_task = asyncio.create_task(self._consume_status())
-            self.logger.debug("Started status consumer task")
+        self._wake_target = (asyncio.get_running_loop(), asyncio.Event())
+        self._status_consumer_task = asyncio.create_task(self._consume_status())
+        self.logger.debug("Started status consumer task")
 
     async def shutdown_status_consumer(self, timeout: float = STATUS_CONSUMER_SHUTDOWN_TIMEOUT) -> None:
         """
@@ -142,6 +237,7 @@ class PluginStatusManager:
         if self._status_consumer_task and not self._status_consumer_task.done():
             self._ensure_shutdown_event()
             self._shutdown_event.set()
+            self.notify_status_available()
             try:
                 await asyncio.wait_for(self._status_consumer_task, timeout=timeout)
             except asyncio.TimeoutError:
@@ -154,24 +250,56 @@ class PluginStatusManager:
         
         self.logger.debug("Status consumer shutdown complete")
     
+    async def _wait_status_event(self, status_event: asyncio.Event, timeout: float | None) -> None:
+        if timeout is None:
+            await status_event.wait()
+            return
+        try:
+            async with asyncio.timeout(timeout):
+                await status_event.wait()
+        except TimeoutError:
+            # Timed fallback expired for a host that does not push wake signals.
+            pass
+
     async def _consume_status(self) -> None:
         """
         Background status-consumer task.
         
-        Consume status-update messages from all plugin status queues.
+        Consume status-update messages from all plugin status queues. The task sleeps
+        until a plugin communication manager reports a status frame (or shutdown).
         """
         self._ensure_shutdown_event()
+        status_event = self._ensure_status_event()
+        _register_active_status_manager(self)
+        try:
+            await self._consume_status_loop(status_event)
+        finally:
+            _unregister_active_status_manager(self)
+            target = self._wake_target
+            if target is not None and target[1] is status_event:
+                self._wake_target = None
+
+    async def _consume_status_loop(self, status_event: asyncio.Event) -> None:
         while not self._shutdown_event.is_set():
             try:
+                # Clear before looking: a frame arriving after this point sets the event
+                # again, so the wait below cannot miss it.
+                status_event.clear()
                 if not self._plugin_hosts_getter:
-                    await asyncio.sleep(1)
+                    await self._wait_status_event(status_event, 1.0)
                     continue
                 
                 plugin_hosts = self._plugin_hosts_getter()
                 if not plugin_hosts:
-                    await asyncio.sleep(1)
+                    # Registering via production paths wakes immediately via
+                    # notify_plugin_status_available(); keep a 1s fallback so custom
+                    # getters that populate hosts later still recover promptly.
+                    await self._wait_status_event(status_event, 1.0)
                     continue
                 
+                has_more = False
+                saw_comm_manager = False
+                all_push_capable = True
                 # Iterate all plugins, consuming status messages.
                 for plugin_id, host in plugin_hosts.items():
                     try:
@@ -179,9 +307,14 @@ class PluginStatusManager:
                         comm_manager = getattr(host, "comm_manager", None)
                         if not comm_manager:
                             continue
+                        saw_comm_manager = True
+                        if getattr(comm_manager, "_notifies_status_manager", False) is not True:
+                            all_push_capable = False
                         
                         # Retrieve status messages in batches.
                         messages = comm_manager.get_status_messages(max_count=STATUS_MESSAGE_DEFAULT_MAX_COUNT)
+                        if isinstance(messages, list) and len(messages) >= STATUS_MESSAGE_DEFAULT_MAX_COUNT:
+                            has_more = True
                         for msg in messages:
                             if msg.get("type") == "STATUS_UPDATE":
                                 # Call status-update method directly.
@@ -195,8 +328,20 @@ class PluginStatusManager:
                     except Exception as e:
                         self.logger.exception(f"Error consuming status for plugin {plugin_id}: {e}")
                 
-                # Brief sleep avoids excessive CPU use.
-                await asyncio.sleep(STATUS_CONSUMER_SLEEP_INTERVAL)
+                if self._shutdown_event.is_set():
+                    break
+                if has_more:
+                    # A full batch means more is probably queued: keep draining.
+                    await asyncio.sleep(0)
+                elif not saw_comm_manager:
+                    # Registered hosts may not have attached comm_manager yet; keep a 1s
+                    # timed fallback so later attachment without a wake signal still recovers.
+                    await self._wait_status_event(status_event, 1.0)
+                elif all_push_capable:
+                    await self._wait_status_event(status_event, None)
+                else:
+                    # A host that cannot signal new frames still needs the timed look.
+                    await self._wait_status_event(status_event, STATUS_CONSUMER_SLEEP_INTERVAL)
                 
             except (OSError, RuntimeError) as e:
                 # System-level error.

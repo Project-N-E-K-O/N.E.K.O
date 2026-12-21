@@ -1,5 +1,6 @@
-from pathlib import Path
+import os
 import re
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -8,10 +9,6 @@ from playwright.sync_api import Page, expect
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STANDALONE_SCRIPT = (REPO_ROOT / "static" / "jukebox" / "jukebox-standalone.js").read_text(encoding="utf-8")
 JUKEBOX_TEMPLATE = (REPO_ROOT / "templates" / "jukebox.html").read_text(encoding="utf-8")
-PRELOAD_JUKEBOX_PATH = REPO_ROOT / "N.E.K.O.-PC" / "src" / "preload-jukebox.js"
-if not PRELOAD_JUKEBOX_PATH.exists():
-    pytest.skip("preload-jukebox not available, skipping tests", allow_module_level=True)
-PRELOAD_JUKEBOX = PRELOAD_JUKEBOX_PATH.read_text(encoding="utf-8")
 HARNESS_HTML = """
 <!DOCTYPE html>
 <html>
@@ -83,6 +80,22 @@ def test_jukebox_hide_keeps_reusable_window_alive():
     assert hide_body.rfind("window.close()") > hide_body.rfind("window.Jukebox.hide()")
 
 
+def _jukebox_preload() -> str:
+    pc_override = os.environ.get("NEKO_PC_ROOT")
+    pc = Path(pc_override).resolve() if pc_override else REPO_ROOT.parent / "N.E.K.O.-PC"
+    if not pc_override and not pc.is_dir():
+        pc = REPO_ROOT / "N.E.K.O.-PC"  # Older nested checkout.
+        if not pc.is_dir():
+            pytest.skip("Companion desktop checkout is unavailable")
+
+    # A missing entry in a migrated checkout must not fall back to a stale flat file.
+    entries = pc / "src/preload/entries"
+    preload = entries / "jukebox.js" if entries.is_dir() else pc / "src/preload-jukebox.js"
+    if not preload.is_file():
+        pytest.fail(f"Missing Jukebox preload in desktop checkout: {preload}")
+    return preload.read_text(encoding="utf-8")
+
+
 def test_jukebox_header_buttons_are_outside_native_drag_region():
     assert ".jukebox-container" in JUKEBOX_TEMPLATE
     assert "-webkit-app-region: no-drag !important;" in JUKEBOX_TEMPLATE
@@ -92,12 +105,19 @@ def test_jukebox_header_buttons_are_outside_native_drag_region():
     assert re.search(r"\.jukebox-header-left,\s*\n\s*\.jukebox-header-drag-fill\s*\{[\s\S]*?-webkit-app-region:\s*drag\s*!important", JUKEBOX_TEMPLATE)
     assert ".jukebox-header-buttons *" in JUKEBOX_TEMPLATE
 
-    assert "['.jukebox-container']" not in PRELOAD_JUKEBOX
     assert "setAppRegion(container, 'no-drag')" in STANDALONE_SCRIPT
     assert "useRendererNativeDrag ? 'no-drag' : 'drag'" in STANDALONE_SCRIPT
     assert ".neko-jukebox-bridge-drag .jukebox-header" in JUKEBOX_TEMPLATE
     assert ".jukebox-header-left, .jukebox-header-drag-fill" in STANDALONE_SCRIPT
     assert "setAppRegion(el, 'no-drag')" in STANDALONE_SCRIPT
+
+    preload = _jukebox_preload()
+    drag = re.search(r"setupNativeDrag\(\s*\[([^\]]*)\]\s*,\s*\[([^\]]*)\]", preload)
+    assert drag is not None
+    assert ".jukebox-header-left" in drag[1]
+    assert ".jukebox-container" not in drag[1]
+    assert ".jukebox-header-buttons" not in drag[1]
+    assert ".jukebox-header-buttons button" in drag[2]
 
 
 def test_jukebox_standalone_template_disables_open_close_transform_transition():

@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
+import { createApp, defineComponent, h, inject, nextTick, provide, reactive, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import MarketPanel from './MarketPanel.vue'
 import { fetchBridge } from '@/api/marketBridge'
-import { fetchMarketCatalog } from '@/api/market'
+import { fetchMarketCatalog, isMarketAvailable } from '@/api/market'
+import { marketView } from '@/components/plugin/console/marketView'
 
 const pluginState = reactive({
   registryRevision: 0,
@@ -18,8 +19,20 @@ vi.mock('@/stores/pluginUpdates', () => ({
 }))
 const userPref = reactive({ channel: 'stable' as 'stable' | 'beta' })
 vi.mock('@/stores/userPreference', () => ({ useUserPreferenceStore: () => userPref }))
+const installTask = vi.hoisted(() => ({
+  running: false, owner: null, done: false, reservation: null, task: null, context: null,
+  percent: 0, cancelling: false, overtime: false, stageLabelKey: 'market.installStage.pending',
+  track: vi.fn(async () => ({ ok: false, aborted: true })),
+  stored: vi.fn(() => null as unknown),
+  reserve: vi.fn(() => true),
+  release: vi.fn(),
+  stillKnown: vi.fn(async (_taskId: string) => true),
+  events: [] as string[],
+}))
 vi.mock('@/stores/marketInstallTask', () => ({
-  useMarketInstallTaskStore: () => ({ running: false, owner: null, done: false }),
+  useMarketInstallTaskStore: () => installTask,
+  storedMarketTask: () => installTask.stored(),
+  storedTaskStillKnown: (taskId: string) => installTask.stillKnown(taskId),
 }))
 vi.mock('@/api/marketBridge', () => ({
   fetchBridge: vi.fn(),
@@ -40,7 +53,12 @@ vi.mock('@/composables/useGithubMirrorSource', () => ({
   useGithubMirrorSource: () => ({ ensureDownloadPreferences: vi.fn() }),
 }))
 vi.mock('@/i18n', () => ({ messageKeyReady: vi.fn(async (key: string) => key) }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    t: (key: string, values?: { count?: unknown }) => (values && typeof values === 'object' && 'count' in values ? `${key}:${values.count}` : key),
+    te: () => false,
+  }),
+}))
 const workbench = vi.hoisted(() => ({ filterText: null as unknown as { value: string } }))
 vi.mock('@/composables/useMarketWorkbench', async () => {
   const { ref, computed } = await import('vue')
@@ -60,47 +78,25 @@ vi.mock('@/composables/useMarketWorkbench', async () => {
     },
   }
 })
-vi.mock('@/components/common/GridSection.vue', async () => {
+vi.mock('@/components/plugin/console/MarketTile.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
     default: defineComponent({
-      props: ['items', 'count'],
-      setup:
-        (props, { slots }) =>
-        () =>
-          h(
-            'div',
-            { 'data-testid': 'market-section', 'data-count': props.count },
-            props.items.map((item: unknown) => slots.item?.({ item }))
-          ),
-    }),
-  }
-})
-vi.mock('@/components/plugin/MarketPluginCard.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      props: ['installed', 'action'],
+      props: ['action'],
       setup: (props) => () =>
-        h('span', { 'data-testid': 'market-action' }, `${props.installed}:${props.action.kind}`),
+        h('span', { 'data-testid': 'market-action' }, `${props.action.installed}:${props.action.kind}`),
     }),
   }
 })
-vi.mock('@/components/common/EmptyState.vue', async () => {
+vi.mock('@/components/console/ConsoleEmpty.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
     default: defineComponent({
-      props: ['description'],
-      setup: (props) => () =>
-        h('div', { 'data-testid': 'market-empty', 'data-description': props.description }),
+      props: ['text'],
+      setup: (props) => () => h('div', { class: 'market-empty', 'data-description': props.text }),
     }),
   }
 })
-vi.mock('@/components/common/WorkbenchFilterBar.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/common/WorkbenchGroupFilter.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/common/WorkbenchLayoutSwitcher.vue', () => ({
-  default: { render: () => null },
-}))
 
 const installed = {
   plugin_id: 'demo',
@@ -135,19 +131,43 @@ function mount() {
   app.use(pinia)
   app.config.warnHandler = () => {}
   app.component('ElDialog', { render: () => null })
+  // The categories and the sort, as plain controls.
+  app.component('ElRadioGroup', defineComponent({
+    props: { modelValue: String },
+    emits: ['update:modelValue'],
+    setup: (props, { slots, emit }) => {
+      provide('pick', (value: string) => emit('update:modelValue', value))
+      return () => h('div', { 'data-testid': 'categories', 'data-value': props.modelValue }, slots.default?.())
+    },
+  }))
+  app.component('ElRadioButton', defineComponent({
+    props: { value: String },
+    setup: (props, { slots }) => {
+      const pick = inject<(value: string) => void>('pick')
+      return () => h('button', { 'data-category': props.value, onClick: () => pick?.(props.value!) }, slots.default?.())
+    },
+  }))
+  app.component('ElSelect', defineComponent({
+    props: { modelValue: String },
+    emits: ['update:modelValue', 'change'],
+    setup: (props, { emit }) => () => h('select', {
+      'data-testid': 'sort', value: props.modelValue,
+      onChange: (event: Event) => { const value = (event.target as HTMLSelectElement).value; emit('update:modelValue', value); emit('change', value) },
+    }, ['created_at', 'download_count', 'rating_average', 'name'].map((value) => h('option', { value }, value))),
+  }))
   app.mount(root)
   cleanup = () => {
     app.unmount()
     root.remove()
   }
   return {
+    root,
     active,
     action: () => root.querySelector('[data-testid="market-action"]')?.textContent,
     cardCount: () => root.querySelectorAll('[data-testid="market-action"]').length,
-    sectionCount: () =>
-      root.querySelector('[data-testid="market-section"]')?.getAttribute('data-count'),
+    sectionCount: () => root.querySelector('[data-testid="market-count"]')?.textContent?.split(':')[1],
     emptyDescription: () =>
-      root.querySelector('[data-testid="market-empty"]')?.getAttribute('data-description'),
+      root.querySelector('.market-empty')?.getAttribute('data-description'),
   }
 }
 beforeEach(() => {
@@ -165,7 +185,7 @@ afterEach(() => {
   cleanup = () => {}
 })
 
-describe('market installed state across a retained drawer', () => {
+describe('market installed state across a page that is kept', () => {
   it('revalidates an invalidated installed projection when the populated drawer reopens', async () => {
     const ui = mount()
     await flush()
@@ -265,6 +285,168 @@ describe('market pagination', () => {
     userPref.channel = 'beta'
     await flush()
     expect(ui.cardCount()).toBe(0)
-    expect(ui.emptyDescription()).toBe('market.loadFailed')
+    expect(ui.emptyDescription()).toBe('market.empty.loadFailed')
   })
 })
+
+describe('the market head', () => {
+  it('is not changed by a page that left before it heard whether the market is set up', async () => {
+    let answerFirst = (_available: boolean) => {}
+    vi.mocked(isMarketAvailable).mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve }))
+    mount()
+    await flush()
+    cleanup()
+    mount()
+    await flush()
+    expect(marketView.available).toBe(true)
+    answerFirst(false)
+    await flush()
+    expect(marketView.available).toBe(true)
+    expect(installTask.reserve).toHaveBeenCalledTimes(0)
+  })
+})
+
+describe('an install that was running when the window was reloaded', () => {
+  it('is picked up again on its card once the market is read, holding the install slot until its outcome is told', async () => {
+    const context = { pluginId: '1', name: 'Demo', mode: 'install', channel: 'stable', fromVersion: null, toVersion: '2.0.0' }
+    installTask.stored.mockReturnValueOnce({ taskId: 'kept', context })
+    const order: string[] = []
+    installTask.reserve.mockImplementationOnce(() => { order.push('reserve'); return true })
+    installTask.track.mockImplementationOnce(async () => { order.push('track'); return { ok: false, aborted: true } })
+    installTask.release.mockImplementationOnce(() => { order.push('release') })
+    mount()
+    await flush()
+    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel')
+    expect(order).toEqual(['reserve', 'track', 'release'])
+  })
+
+  it('is not picked up by a page that left while the catalog was still being read', async () => {
+    installTask.stored.mockReturnValue({ taskId: 'kept', context: { pluginId: '1', name: 'Demo', mode: 'install' } })
+    try {
+      let answer!: (value: unknown) => void
+      vi.mocked(fetchMarketCatalog).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }) as never)
+      mount()
+      await flush()
+      expect(installTask.reserve).not.toHaveBeenCalled()
+      cleanup()
+      answer([])
+      await flush()
+      expect(installTask.reserve).not.toHaveBeenCalled()
+      expect(installTask.track).not.toHaveBeenCalled()
+    } finally {
+      installTask.stored.mockReturnValue(null)
+    }
+  })
+
+  it('kept over an hour ago, is asked about first: picked up while the server still has it, left alone once it is gone', async () => {
+    const context = { pluginId: '1', name: 'Demo', mode: 'install' }
+    installTask.stored.mockReturnValue({ taskId: 'old', context, old: true })
+    try {
+      installTask.stillKnown.mockResolvedValueOnce(false)
+      mount()
+      await flush()
+      expect(installTask.stillKnown).toHaveBeenCalledWith('old')
+      expect(installTask.reserve).not.toHaveBeenCalled()
+      expect(installTask.track).not.toHaveBeenCalled()
+      cleanup()
+
+      // The page left while the server was asked: the answer comes to nothing.
+      let answer!: (known: boolean) => void
+      installTask.stillKnown.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+      mount()
+      await flush()
+      cleanup()
+      answer(true)
+      await flush()
+      expect(installTask.reserve).not.toHaveBeenCalled()
+
+      installTask.stillKnown.mockResolvedValueOnce(true)
+      mount()
+      await flush()
+      expect(installTask.track).toHaveBeenCalledWith('old', context, 'panel')
+    } finally {
+      installTask.stored.mockReturnValue(null)
+    }
+  })
+
+  it('a recent one is picked up without asking first', async () => {
+    const context = { pluginId: '1', name: 'Demo', mode: 'install' }
+    installTask.stored.mockReturnValueOnce({ taskId: 'kept', context })
+    mount()
+    await flush()
+    expect(installTask.stillKnown).not.toHaveBeenCalled()
+    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel')
+  })
+
+  it('is left for later when another install holds the slot', async () => {
+    installTask.stored.mockReturnValueOnce({ taskId: 'kept', context: { pluginId: '1', name: 'Demo', mode: 'install' } })
+    installTask.reserve.mockReturnValueOnce(false)
+    mount()
+    await flush()
+    expect(installTask.track).not.toHaveBeenCalled()
+  })
+
+  it('is left alone when nothing was kept', async () => {
+    mount()
+    await flush()
+    expect(installTask.track).not.toHaveBeenCalled()
+  })
+})
+
+describe('market categories', () => {
+  it('keeps the chosen category while a new sort loads, and drops it only when the new catalog lacks it', async () => {
+    const catalog = (zones: string[]) => zones.map((zone, i) => ({ id: String(i), slug: `p-${i}`, name: `p-${i}`, zone, version: '1.0.0', has_release: true }))
+    vi.mocked(fetchMarketCatalog).mockResolvedValue(catalog(['tool', 'game', 'tool']) as never)
+    const ui = mount()
+    await flush()
+    ;(ui.root.querySelector('[data-category="zone:tool"]') as HTMLButtonElement).click()
+    await flush()
+    expect(ui.cardCount()).toBe(2)
+
+    let resolve!: (value: unknown) => void
+    vi.mocked(fetchMarketCatalog).mockReturnValueOnce(new Promise((r) => { resolve = r }) as never)
+    const sort = ui.root.querySelector('[data-testid="market-sort"]') as HTMLSelectElement
+    sort.value = 'name'
+    sort.dispatchEvent(new Event('change'))
+    await flush()
+    // The list is emptied while the new order loads: the category stays chosen.
+    expect(ui.root.querySelector('[data-testid="market-categories"]')?.getAttribute('data-value')).toBe('zone:tool')
+    resolve(catalog(['tool', 'game']))
+    await flush()
+    expect(ui.root.querySelector('[data-testid="market-categories"]')?.getAttribute('data-value')).toBe('zone:tool')
+    expect(ui.cardCount()).toBe(1)
+
+    vi.mocked(fetchMarketCatalog).mockResolvedValueOnce(catalog(['game']) as never)
+    sort.value = 'download_count'
+    sort.dispatchEvent(new Event('change'))
+    await flush()
+    expect(ui.root.querySelector('[data-testid="market-categories"]')?.getAttribute('data-value')).toBe('all')
+  })
+
+  it('keeps the chosen category when a read fails, and drops it when the catalog read is empty', async () => {
+    const catalog = (zones: string[]) => zones.map((zone, i) => ({ id: String(i), slug: `p-${i}`, name: `p-${i}`, zone, version: '1.0.0', has_release: true }))
+    vi.mocked(fetchMarketCatalog).mockResolvedValue(catalog(['tool', 'game']) as never)
+    const ui = mount()
+    await flush()
+    ;(ui.root.querySelector('[data-category="zone:tool"]') as HTMLButtonElement).click()
+    await flush()
+    const chosen = () => ui.root.querySelector('[data-testid="market-categories"]')?.getAttribute('data-value')
+    const sort = ui.root.querySelector('[data-testid="market-sort"]') as HTMLSelectElement
+
+    // A failed read empties the list too; the choice waits for the retry.
+    vi.mocked(fetchMarketCatalog).mockResolvedValueOnce(null as never)
+    sort.value = 'name'
+    sort.dispatchEvent(new Event('change'))
+    await flush()
+    expect(ui.root.querySelector('[data-testid="market-load-failed"]')).not.toBeNull()
+    expect(chosen()).toBe('zone:tool')
+
+    // A catalog that was read and has nothing (a channel without plugins): no category to keep.
+    vi.mocked(fetchMarketCatalog).mockResolvedValueOnce([] as never)
+    sort.value = 'download_count'
+    sort.dispatchEvent(new Event('change'))
+    await flush()
+    expect(chosen()).toBe('all')
+  })
+})
+

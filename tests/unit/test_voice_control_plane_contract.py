@@ -18,8 +18,8 @@ the DISPLAY plane -- "the newest window", not "the window holding the
 microphone". Three separate review rounds on #2345 were spent rediscovering
 the same missing invariant: a notification that stops or changes the
 microphone has to reach the voice-lease holder, and there is no broadcast to
-fall back on (``sync_message_queue`` feeds monitor viewers on a different
-port; no app window connects there).
+fall back on (``sync_message_queue`` feeds ``cross_server`` for memory ingest
+and turn checks; no app window connects there).
 
 Comments cannot enforce that, so this makes it a test failure:
 
@@ -115,10 +115,14 @@ def _core_modules() -> list[Path]:
 
 
 def _payload_types_in(node: ast.AST) -> set[str]:
-    """Every ``{"type": "<literal>"}`` built anywhere inside ``node``."""
+    """Include both legacy literal envelopes and shared event constructors."""
 
     found: set[str] = set()
     for sub in ast.walk(node):
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "frame":
+            member = sub.func.value
+            if isinstance(member, ast.Attribute) and isinstance(member.value, ast.Name) and member.value.id == "WsEventType":
+                found.add(member.attr.lower())
         if not isinstance(sub, ast.Dict):
             continue
         for key, value in zip(sub.keys, sub.values):
@@ -130,6 +134,15 @@ def _payload_types_in(node: ast.AST) -> set[str]:
             ):
                 found.add(value.value)
     return found
+
+
+def test_unrouted_shared_teardown_is_still_visible():
+    node = ast.parse(
+        "async def notify(self):\n"
+        "    await self.websocket.send_json(WsEventType.SESSION_STARTED.frame(input_mode='text'))\n"
+    )
+    assert _payload_types_in(node) & MIC_TEARDOWN_PAYLOAD_TYPES == {"session_started"}
+    assert not _routes_to_voice_owner(node)
 
 
 def _routes_to_voice_owner(node: ast.AST, *, names: set[str] | None = None) -> bool:
@@ -312,8 +325,8 @@ def test_every_mic_teardown_notification_routes_to_the_lease_holder():
         "manager.websocket (the display plane, reassigned to every new "
         "socket). Route it with "
         f"{VOICE_OWNER_SENDER} -- there is no broadcast fallback; "
-        "sync_message_queue feeds monitor viewers on MONITOR_SERVER_PORT and "
-        "no app window connects there. Offenders:\n  "
+        "sync_message_queue feeds cross_server (memory ingest and turn checks) "
+        "and no app window connects there. Offenders:\n  "
         + "\n  ".join(offenders)
     )
 

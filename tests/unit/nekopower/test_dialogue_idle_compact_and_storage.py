@@ -237,6 +237,14 @@ async def test_dialogue_idle_compact_runs_without_commission_and_respects_active
         task_agent_model=fake_model,
         decision_llm=FakeDecisionLLM(),
     )
+    cache_lookups: list[str] = []
+
+    async def _cache_known(model: Any) -> bool:
+        cache_lookups.append(model.model)
+        return True
+
+    # Prompt caching seen for the model: the summing-up session is told so, as a task agent's is.
+    monkeypatch.setattr(host.task_agents, "model_cache_supported", _cache_known)
     try:
         # Open a pure dialogue session with ZERO Commission rows in ledger.db!
         sess = await host.ledger.create_session(
@@ -279,6 +287,8 @@ async def test_dialogue_idle_compact_runs_without_commission_and_respects_active
         assert compacted_ids == [sess.id]
         assert started_specs and getattr(started_specs[0], "prompt_profile", None) == "dialogue"
         assert getattr(started_specs[0], "idle_compaction", False) is True
+        assert started_specs[0].cache_supported is True
+        assert cache_lookups == [started_specs[0].model.model]
         assert sess.id in closed_ids
         after = await host.ledger.get_session(sess.id)
         assert after is not None and after.status == "closed"

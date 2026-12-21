@@ -124,7 +124,7 @@ async function run() {
 }
 app.whenReady().then(run).then(()=>{for(const win of [...windows,...popups])if(!win.isDestroyed())win.destroy();app.exit(0);}).catch(async error=>{
     const renderers=[];
-    for(const win of windows)try{renderers.push(await win.webContents.executeJavaScript("({prompt:window.__appReactChatWindowParts.state.choicePrompt,choices:document.querySelector('.mini-game-invite')?.outerHTML})"));}catch{}
+    for(const win of windows)try{renderers.push(await win.webContents.executeJavaScript("({prompt:window.invitePrompt?.(),choices:document.querySelector('.mini-game-invite')?.outerHTML})"));}catch{}
     for(const [i,win] of windows.entries())try{fs.writeFileSync(path.join(output,'failure-'+i+'.png'),(await win.webContents.capturePage()).toPNG());}catch{}
     fs.writeFileSync(path.join(output,'result.json'),JSON.stringify({ok:false,stage,error:String(error.stack),errors,renderers},null,2));
     for(const win of [...windows,...popups])if(!win.isDestroyed())win.destroy();app.exit(1);

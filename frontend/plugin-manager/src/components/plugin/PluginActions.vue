@@ -3,41 +3,37 @@
     <el-button
       v-if="uiAction"
       type="primary"
-      plain
-      :icon="Monitor"
+      :plain="!openUiPrimary"
+      :icon="ExternalIcon"
       @click="handleOpenUi"
       :disabled="uiDisabled"
     >
       {{ uiActionLabel }}
     </el-button>
-    <el-button-group>
-      <el-button
-        v-if="status !== 'running'"
-        type="success"
-        :icon="VideoPlay"
-        @click="handleStart"
-        :loading="busy"
-      >
-        {{ t('plugins.start') }}
-      </el-button>
-      <el-button
-        v-if="status === 'running'"
-        type="warning"
-        :icon="VideoPause"
-        @click="handleStop"
-        :loading="busy"
-      >
-        {{ t('plugins.stop') }}
-      </el-button>
-      <el-button
-        type="primary"
-        :icon="Refresh"
-        @click="handleReload"
-        :loading="busy"
-      >
-        {{ t('plugins.reload') }}
-      </el-button>
-    </el-button-group>
+    <el-button
+      v-if="status !== 'running'"
+      type="primary"
+      :icon="MediaPlayIcon"
+      @click="handleStart"
+      :loading="busy"
+    >
+      {{ t('plugins.start') }}
+    </el-button>
+    <el-button
+      v-if="status === 'running'"
+      :icon="MediaStopIcon"
+      @click="handleStop"
+      :loading="busy"
+    >
+      {{ t('plugins.stop') }}
+    </el-button>
+    <el-button
+      :icon="RefreshAllIcon"
+      @click="handleReload"
+      :loading="busy"
+    >
+      {{ t('plugins.reload') }}
+    </el-button>
   </div>
 </template>
 
@@ -45,7 +41,8 @@
 import { ref, computed, inject } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { VideoPlay, VideoPause, Refresh, Monitor } from '@element-plus/icons-vue'
+import { iconExternal, iconMediaPlay, iconMediaStop, iconRefreshAll } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePluginStore } from '@/stores/plugin'
 import { usePluginStartGate } from '@/composables/usePluginStartGate'
@@ -54,6 +51,10 @@ import { resolveLocalizedText } from '@/utils/i18nLabel'
 import { isSafeAppRoute, isSafeSameTabUrl, openExternalUrl } from '@/utils/openExternal'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
 import { PLUGIN_DETAIL_REFRESH_HOSTED_PANELS_KEY } from '@/views/pluginDetailHostedPanelRefresh'
+const ExternalIcon = nekoElIcon(iconExternal)
+const MediaPlayIcon = nekoElIcon(iconMediaPlay)
+const MediaStopIcon = nekoElIcon(iconMediaStop)
+const RefreshAllIcon = nekoElIcon(iconRefreshAll)
 
 interface Props {
   pluginId: string
@@ -85,6 +86,7 @@ const uiDisabled = computed(() => {
   if (uiAction.value.requires_running && status.value !== 'running') return true
   return false
 })
+const openUiPrimary = computed(() => status.value === 'running' && !uiDisabled.value)
 // label 可能是 string 或 locale-keyed dict（与 backend list_action contract
 // 对齐，见 utils/i18nLabel.ts）。直接 `{{ uiAction.label }}` 在 dict 时会
 // 渲染成 "[object Object]"，必须先按当前 locale 解析。
@@ -220,6 +222,10 @@ async function handleReload() {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
+}
+
+.plugin-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>

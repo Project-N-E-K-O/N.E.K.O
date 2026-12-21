@@ -9,11 +9,14 @@ import pytest
 from utils.storage_layout import (
     NEKO_STORAGE_ANCHOR_ROOT_ENV,
     NEKO_STORAGE_CLOUDSAVE_ROOT_ENV,
+    NEKO_STORAGE_RUNTIME_LAYOUT_ENV,
     NEKO_STORAGE_SELECTED_ROOT_ENV,
+    clear_storage_layout_env,
     export_storage_layout_to_env,
+    get_runtime_anchor_override,
     resolve_storage_layout,
 )
-from utils.storage_policy import save_storage_policy
+from utils.storage_policy import get_storage_policy_path, save_storage_policy
 from utils.file_utils import atomic_write_json
 
 
@@ -63,6 +66,7 @@ def test_export_storage_layout_to_env_clears_empty_values(tmp_path):
     environ = {
         NEKO_STORAGE_SELECTED_ROOT_ENV: "stale-selected",
         NEKO_STORAGE_ANCHOR_ROOT_ENV: "stale-anchor",
+        NEKO_STORAGE_RUNTIME_LAYOUT_ENV: "stale-runtime-layout",
         NEKO_STORAGE_CLOUDSAVE_ROOT_ENV: "stale-cloudsave",
     }
 
@@ -77,7 +81,71 @@ def test_export_storage_layout_to_env_clears_empty_values(tmp_path):
 
     assert environ[NEKO_STORAGE_SELECTED_ROOT_ENV] == str(tmp_path / "selected")
     assert NEKO_STORAGE_ANCHOR_ROOT_ENV not in environ
+    assert NEKO_STORAGE_RUNTIME_LAYOUT_ENV not in environ
     assert NEKO_STORAGE_CLOUDSAVE_ROOT_ENV not in environ
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("read_error", [PermissionError, FileNotFoundError], ids=["unreadable", "missing"])
+def test_child_keeps_its_state_anchor_when_policy_cannot_be_read(tmp_path, monkeypatch, read_error):
+    from utils.storage import policy
+
+    parent = _make_config_manager(tmp_path)
+    policy_anchor = parent.anchor_root
+    state_anchor = tmp_path / "instance-state"
+    selected_root = tmp_path / "selected" / "N.E.K.O"
+    selected_root.mkdir(parents=True)
+    save_storage_policy(parent, selected_root=selected_root, anchor_root=state_anchor, selection_source="custom")
+    parent = _make_config_manager(tmp_path)
+    assert parent.anchor_root == state_anchor
+    policy_path = get_storage_policy_path(parent)
+    layout = resolve_storage_layout(parent)
+
+    original_read_json = policy.read_json
+
+    def fail_policy_read(path, *args, **kwargs):
+        if Path(path) == policy_path:
+            raise read_error("simulated failure to read the startup policy")
+        return original_read_json(path, *args, **kwargs)
+
+    monkeypatch.setattr(policy, "read_json", fail_policy_read)
+    child_env = export_storage_layout_to_env(layout, environ={})
+    assert child_env[NEKO_STORAGE_ANCHOR_ROOT_ENV] == str(policy_anchor)
+    assert NEKO_STORAGE_RUNTIME_LAYOUT_ENV in child_env
+    for key, value in child_env.items():
+        monkeypatch.setenv(key, value)
+    child = _make_config_manager(tmp_path)
+    assert child.app_docs_dir == selected_root
+    assert child.anchor_root == state_anchor
+    assert get_storage_policy_path(child) == policy_path
+    child.save_root_state(child.build_default_root_state())
+    assert child.root_state_path == state_anchor / "state" / "root_state.json"
+    assert child.root_state_path.is_file()
+    assert not (policy_anchor / "state" / "root_state.json").exists()
+
+    assert resolve_storage_layout(child) == {**layout, "source": "runtime_default"}
+    assert clear_storage_layout_env(environ=child_env) == {}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("override_key", [NEKO_STORAGE_ANCHOR_ROOT_ENV, NEKO_STORAGE_SELECTED_ROOT_ENV])
+def test_storage_override_ignores_a_handoff_for_a_different_layout(tmp_path, monkeypatch, override_key):
+    policy_anchor = tmp_path / "policy"
+    instance_anchor = tmp_path / "instance"
+    child_env = export_storage_layout_to_env(
+        {
+            "selected_root": tmp_path / "selected",
+            "policy_anchor_root": policy_anchor,
+            "anchor_root": instance_anchor,
+        },
+        environ={},
+    )
+    for key, value in child_env.items():
+        monkeypatch.setenv(key, value)
+    assert get_runtime_anchor_override() == str(instance_anchor)
+
+    monkeypatch.setenv(override_key, str(tmp_path / "replacement"))
+    assert get_runtime_anchor_override() == os.environ[NEKO_STORAGE_ANCHOR_ROOT_ENV]
 
 
 @pytest.mark.unit

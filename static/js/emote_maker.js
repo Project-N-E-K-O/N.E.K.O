@@ -14,7 +14,6 @@
     const GIF_EXPORT_COLORS = 128;
     const GIF_EXPORT_MAX_BYTES = 1000000;
     const GIF_EXPORT_MAX_FRAMES = 120;
-    const ICON_ROOT = '/static/icons/';
     const PREVIEW_ZOOM_MIN = 0.75;
     const PREVIEW_ZOOM_MAX = 4;
 
@@ -107,6 +106,7 @@
     const future = [];
     let historyBusy = false;
     let toastTimer = null;
+    let stickerSaveInFlight = false;
     let spineRenderer = null;
     let spineRendererGeneration = 0;
     let captureEditorView = null;
@@ -261,7 +261,7 @@
         'emoteMaker.wardrobeProviderResponse': '生图服务返回的结果无法解析，请重试或更换模型。',
         'emoteMaker.wardrobeDownloadFailed': '已收到生成结果，但下载贴图失败，请稍后重试。',
         'emoteMaker.wardrobeLocalConnectionLost': '与本地服务的连接中断，请确认服务正在运行后重试。',
-        'emoteMaker.templateLibraryEmpty': "目前只有这一个模板，再导入的会并排显示在这里。",
+        'emoteMaker.templateLibraryEmpty': "还没有模板，导入后会显示在这里。",
         'emoteMaker.templateInUse': "使用中",
         'emoteMaker.removeTemplate': "移除",
         'emoteMaker.templateSwitched': "已切换模板",
@@ -818,10 +818,10 @@
             const actions = document.createElement('div');
             actions.className = 'emote-confirm-actions';
             const cancel = document.createElement('button');
-            cancel.className = 'emote-confirm-cancel';
+            cancel.className = 'nk-btn nk-btn--ghost nk-btn--sm emote-confirm-cancel';
             cancel.textContent = t('emoteMaker.confirmCancel');
             const ok = document.createElement('button');
-            ok.className = 'emote-confirm-ok';
+            ok.className = 'nk-btn nk-btn--primary nk-btn--sm emote-confirm-ok';
             ok.textContent = t('common.confirm');
             ok.disabled = true;
             const finish = (value) => { document.removeEventListener('keydown', onKey, true); dialog.remove(); resolve(value); };
@@ -1043,12 +1043,16 @@
         const open = document.createElement('button');
         open.type = 'button';
         open.className = 'template-lib-open';
+        const thumb = document.createElement('span');
+        thumb.className = 'template-lib-thumb';
+        thumb.setAttribute('aria-hidden', 'true');
+        thumb.append(uiIcon('star'));
         const label = document.createElement('span');
         label.className = 'asset-card-label';
         // 显示名的裁决在库里（用户改的名 > 来源名 > 模板自报名 > 包名），别在这再写一条链
         label.textContent = templateLibraryModule.entryLabel(entry)
             || t('emoteMaker.templateSceneList');
-        open.append(label);
+        open.append(thumb, label);
         // 单击=装回模板，双击=改名：不延迟的话，双击的头一下已经把模板切过去了。
         // 240ms 的延迟对一次重导入级的操作无感。当前使用中的那条点了没去处，就地挡住。
         // 处理器放在**卡片层**而不是内层按钮上：卡片有 padding，点边缘时 target 是
@@ -1083,7 +1087,7 @@
         removeButton.dataset.templateKey = entry.key;
         removeButton.disabled = packBusy || removing;
         removeButton.setAttribute('aria-label', `${t('emoteMaker.removeTemplate')} · ${label.textContent}`);
-        removeButton.textContent = '×';
+        removeButton.append(uiIcon('x', 'nk-icon--sm'));
         removeButton.addEventListener('click', (event) => {
             event.stopPropagation();
             removeTemplate(entry.key);
@@ -1115,10 +1119,8 @@
             license.setAttribute('aria-label', license.title);
             license.setAttribute('aria-haspopup', 'dialog');
             license.setAttribute('aria-controls', 'builtin-template-license');
-            const icon = document.createElement('span');
-            icon.setAttribute('aria-hidden', 'true');
-            icon.textContent = '!';
-            license.append(icon);
+            // 「看授权说明」：登记表 info（意思是说明，不是警告）
+            license.append(uiIcon('info', 'nk-icon--sm'));
             license.addEventListener('click', (event) => {
                 event.stopPropagation();
                 clearTimeout(openTimer);
@@ -1248,6 +1250,89 @@
 
 
 
+    // 登记表（static/avatar/avatar-ui-icons.js）里的小图标；登记表没加载时退成一个空 span，不至于报错
+    function uiIcon(name, className) {
+        if (window.NekoIcons) return window.NekoIcons.create(name, { className: className || '' });
+        const span = document.createElement('span');
+        if (className) span.className = className;
+        span.setAttribute('aria-hidden', 'true');
+        return span;
+    }
+
+    // 部件分类图：只在这一页用，不进登记表（eye、star 和登记表里的界面图标撞意思），
+    // 但画法照登记表的规格：24 格、线宽 1.5、圆头圆角、墨迹外框中心对着格心 (12,12)、落在 2.5～21.5 里
+    const PART_SLOT_ICON_PATHS = Object.freeze({
+        bangs: '<path d="M4 13.75c0-4.4 3.6-7 8-7s8 2.6 8 7"/><path d="M8 9.25c-.5 3.5-1.5 6-3 8"/><path d="M12 7.25c0 4-.5 6.8-1.2 9.5"/><path d="M16 9.25c.5 3.5 1.5 6 3 8"/>',
+        hair: '<path d="M5 17.5c-1-2-1.5-4.5-1-7.5C4.8 6 8 4 12 4s7.2 2 8 6c.5 3 0 5.5-1 7.5"/><path d="M8 10.5c1.2 1.8 2.6 2.5 4 2.5s2.8-.7 4-2.5"/><path d="M6.5 20c1.2-1 2-2.6 2-4.5"/><path d="M17.5 20c-1.2-1-2-2.6-2-4.5"/>',
+        eyebrow: '<path d="M3.5 13.5c1.8-2.4 4.2-3 6.5-1.8"/><path d="M20.5 13.5c-1.8-2.4-4.2-3-6.5-1.8"/>',
+        eye: '<path d="M3 12s3.6-5.3 9-5.3S21 12 21 12s-3.6 5.3-9 5.3S3 12 3 12z"/><circle cx="12" cy="12" r="2.6"/>',
+        mouth: '<path d="M4.5 10.6c1.5 3 4.2 3.8 6 1.5a1.8 1.8 0 0 1 3 0c1.8 2.3 4.5 1.5 6-1.5"/>',
+        blush: '<ellipse cx="12" cy="12" rx="7.5" ry="4.5"/><path d="M8.5 13.5l1.5-3"/><path d="M11.5 13.5l1.5-3"/><path d="M14.5 13.5l1.5-3"/>',
+        expression: '<circle cx="12" cy="12" r="8.5"/><circle cx="9" cy="10.4" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="10.4" r="1" fill="currentColor" stroke="none"/><path d="M8.8 14.5c1 1.4 2.1 2 3.2 2s2.2-.6 3.2-2"/>',
+        earring: '<circle cx="12" cy="6.5" r="2.5"/><path d="M12 9v3"/><path d="M12 12l3 4.2-3 4.3-3-4.3L12 12z"/>',
+        ear: '<path d="M4.5 17.5L5.5 7l5 4.2c1-.2 2-.2 3 0L18.5 7l1 10.5"/><path d="M7.5 14l.5-3.2 2.4 2"/><path d="M16.5 14l-.5-3.2-2.4 2"/>',
+        glasses: '<circle cx="7.5" cy="12" r="3.8"/><circle cx="16.5" cy="12" r="3.8"/><path d="M11.3 11.7h1.4"/><path d="M3.7 11.5l-.9-.8"/><path d="M20.3 11.5l.9-.8"/>',
+        headwear: '<path d="M4 15.5L5.5 7l4.2 4L12 5.5l2.3 5.5 4.2-4 1.5 8.5H4z"/><path d="M5 18.5h14"/>',
+        ribbon: '<circle cx="12" cy="12" r="2"/><path d="M10.2 11L4.5 7.5v9l5.7-3.5"/><path d="M13.8 11l5.7-3.5v9l-5.7-3.5"/>',
+        outfit: '<path d="M8.5 4.5L5 6.5l-2 4 3 1.5v7.5h12V12l3-1.5-2-4-3.5-2a3.5 3.5 0 0 1-7 0z"/>',
+        hand: '<circle cx="7.2" cy="9.5" r="1.6"/><circle cx="12" cy="7.5" r="1.6"/><circle cx="16.8" cy="9.5" r="1.6"/><path d="M7.5 15.8c0-2.1 2-3.8 4.5-3.8s4.5 1.7 4.5 3.8c0 1.6-1.3 2.7-2.8 2.7-.8 0-1.2-.3-1.7-.3s-.9.3-1.7.3c-1.5 0-2.8-1.1-2.8-2.7z"/>',
+        prop: '<path d="M4.5 19.5L13 11"/><path d="M15.5 4.5l1.2 3 3 1.2-3 1.2-1.2 3-1.2-3-3-1.2 3-1.2 1.2-3z"/>',
+        wing: '<path d="M20 5c-5.5 0-10.5 3-13.5 8.5-.8 1.5-1.5 3.2-2 5.5 2.5-.5 4.5-1.5 6.2-3 3.2-2.8 5.8-5.5 9.3-11z"/><path d="M8.5 15.5l4-1"/><path d="M11.5 12l4-.8"/>',
+        effect: '<path d="M10.1 4l1.4 3.6 3.6 1.4-3.6 1.4-1.4 3.6-1.4-3.6-3.6-1.4 3.6-1.4 1.4-3.6z"/><path d="M17.6 13.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2z"/><path d="M5.6 16l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6.6-1.4z"/>',
+        star: '<path d="M12 3.5l2.2 6.3L20.5 12l-6.3 2.2L12 20.5l-2.2-6.3L3.5 12l6.3-2.2L12 3.5z"/>',
+    });
+
+    const PART_SLOT_ICON_RULES = Object.freeze([
+        ['earring', /(?<![a-z])(?:earrings?|piercings?)(?![a-z])|耳饰|耳环|耳坠|ピアス|イヤリング|귀걸|серьг|pendiente|arete|brinco/i],
+        ['headwear', /(?<![a-z])(?:headwear|hairpins?|hairclips?|headbands?|hats?|caps?|crowns?|tiaras?|hoods?)(?![a-z])|头饰|发卡|发夹|发饰|帽子?|皇冠|王冠|カチューシャ|髪飾|帽子|머리띠|머리핀|모자|голов|ободок|шляп|заколк|sombrero|diadema|chapéu|tiara/i],
+        ['bangs', /(?<![a-z])(?:bangs?|fringes?|forelocks?)(?![a-z])|刘海|前发|前髪|앞머리|чёлк|челк|flequillo|franja/i],
+        ['hair', /(?<![a-z])(?:hair|ahoge|twintails?|ponytails?|braids?)(?![a-z])|发型|头发|呆毛|马尾|发丝|髪|ヘア|머리|волос|причёск|прическ|pelo|cabello|cabelo/i],
+        ['glasses', /(?<![a-z])(?:glasses|eyewear|goggles?|monocles?|spectacles?)(?![a-z])|眼镜|墨镜|护目镜|メガネ|眼鏡|안경|очки|gafas|lentes|óculos/i],
+        ['eyebrow', /(?<![a-z])(?:eyebrows?|brows?)(?![a-z])|眉|まゆ|눈썹|бров|ceja|sobrancelha/i],
+        ['eye', /(?<![a-z])(?:eyes?|pupils?|iris|lashes?)(?![a-z])|眼|瞳|目|눈|глаз|зрач|ojo|olho/i],
+        ['mouth', /(?<![a-z])(?:mouths?|lips?|fangs?|tongues?)(?![a-z])|嘴|口|唇|입|рот|губ|boca/i],
+        ['blush', /(?<![a-z])(?:blush|cheeks?|rouge)(?![a-z])|腮红|脸红|脸颊|チーク|頬|볼터치|румян|щек|rubor|mejilla|bochecha/i],
+        ['ear', /(?<![a-z])(?:ears?|nekomimi|kemono)(?![a-z])|猫耳|兽耳|兔耳|狐耳|耳|みみ|耳|귀|уш|ухо|oreja|orelha/i],
+        ['ribbon', /(?<![a-z])(?:ribbons?|bows?|ties?|scarf|scarves|collars?|necks?|chokers?)(?![a-z])|领结|蝴蝶结|丝带|围巾|颈饰|领带|项圈|リボン|ネクタイ|マフラー|리본|스카프|목걸|бант|галстук|шарф|lazo|corbata|bufanda|laço|gravata/i],
+        ['outfit', /(?<![a-z])(?:outfits?|clothes?|clothing|dress(?:es)?|coats?|jackets?|tops?|shirts?|skirts?|uniforms?|costumes?|sleeves?|bod(?:y|ies))(?![a-z])|服装|衣服|上衣|裙|外套|制服|套装|衣|服|衣装|의상|옷|одежд|костюм|плать|ropa|vestido|roupa/i],
+        ['prop', /(?<![a-z])(?:props?|items?|held|hold|wands?|staffs?|toys?|weapons?|bags?|umbrellas?|cups?|books?)(?![a-z])|手持|道具|物品|挂件|随身|持ち物|アイテム|小物|소품|아이템|предмет|аксессуар|objeto|acessório/i],
+        ['hand', /(?<![a-z])(?:hands?|gestures?|fingers?|paws?|arms?|gloves?)(?![a-z])|手势|手部|猫爪|手|爪|ハンド|手|손|рук|жест|лап|mano|gesto|mão/i],
+        ['wing', /(?<![a-z])(?:wings?|tails?|feathers?|halos?)(?![a-z])|翼|翅|尾巴?|羽|羽根|尻尾|날개|꼬리|крыл|хвост|ala|cola|asa|cauda/i],
+        ['effect', /(?<![a-z])(?:effects?|fx|vfx|bg|backgrounds?|back|auras?|sparkles?|particles?|frames?|filters?)(?![a-z])|特效|背景|粒子|光效|氛围|边框|エフェクト|背景|효과|배경|эффект|фон|efecto|fondo|efeito|fundo/i],
+        ['expression', /(?<![a-z])(?:expressions?|faces?|moods?|emotions?|smiles?)(?![a-z])|表情|脸|颜|顔|표정|얼굴|лиц|эмоц|выражен|expresión|rostro|cara|expressão/i],
+    ]);
+
+    function resolvePartSlotIconKey(partId, label) {
+        const hay = `${String(partId || '')} ${String(label || '')}`.replace(/([a-z])([A-Z])/g, '$1 $2');
+        for (const [key, pattern] of PART_SLOT_ICON_RULES) {
+            if (pattern.test(hay)) return key;
+        }
+        return 'star';
+    }
+
+    function createPartSlotIcon(partId, label) {
+        const key = resolvePartSlotIconKey(partId, label);
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'part-slot-icon');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('width', '15');
+        svg.setAttribute('height', '15');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '1.5');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.dataset.partIcon = key;
+        svg.innerHTML = PART_SLOT_ICON_PATHS[key] || PART_SLOT_ICON_PATHS.star;
+        return svg;
+    }
+
+    window.NekoEmotePartIcons = Object.freeze({
+        resolveKey: resolvePartSlotIconKey,
+        create: createPartSlotIcon,
+    });
+
     function normalizeTemplateToken(value) {
         return String(value || '')
             .replace(/\[[^\]]*\]/g, '')
@@ -1278,9 +1363,10 @@
                 : (selected?.value ? [selected.value] : []);
             const row = document.createElement('label');
             row.className = 'template-compat-row';
-            row.title = getCatalogLabel(group) || groupId;
+            const labelText = getCatalogLabel(group) || groupId;
+            row.title = labelText;
             const name = document.createElement('span');
-            name.textContent = getCatalogLabel(group) || groupId;
+            name.append(createPartSlotIcon(groupId, labelText), document.createTextNode(labelText));
             const select = document.createElement('select');
             select.dataset.templateSkinGroup = groupId;
             select.disabled = !values.length || !hasSpineRenderer();
@@ -1293,9 +1379,15 @@
                     select.appendChild(option);
                 });
             }
+            const defaultSelected = (templatePackage?.character?.skins || []).find(
+                (item) => normalizeTemplateToken(item.group) === normalizeTemplateToken(groupId),
+            );
+            const defaultValue = defaultSelected?.value || '';
+            row.classList.toggle('is-customized', Boolean(selected?.value) && selected.value !== defaultValue);
             select.addEventListener('change', () => {
                 const value = select.value;
                 if (!value) return;
+                row.classList.toggle('is-customized', value !== defaultValue);
                 const next = selections.filter((item) => normalizeTemplateToken(item.group) !== normalizeTemplateToken(groupId));
                 next.push({ group: groupId, value });
                 recordChange('templateSkins', next);
@@ -1337,9 +1429,10 @@
             const style = styles.find((item) => item.name === part.id);
             const row = document.createElement('label');
             row.className = 'template-compat-row';
+            const labelText = getCatalogLabel(part);
             const title = document.createElement('span');
-            title.textContent = getCatalogLabel(part);
-            const searchTerms = [title.textContent, part.id];
+            title.append(createPartSlotIcon(part.id, labelText), document.createTextNode(labelText));
+            const searchTerms = [labelText, part.id];
             const select = document.createElement('select');
             select.dataset.templateAttachmentSlot = part.id;
             select.disabled = !hasSpineRenderer();
@@ -1356,7 +1449,9 @@
             }
             const value = style?.attachmentMode === 'replace' ? `attachment:${style.attachment}` : style?.attachmentMode;
             select.value = [...select.options].some((option) => option.value === value) ? value : 'auto';
+            row.classList.toggle('is-customized', select.value !== 'auto');
             select.addEventListener('change', () => {
+                row.classList.toggle('is-customized', select.value !== 'auto');
                 const next = getTemplateSlotStyles();
                 const target = next.find((item) => item.name === part.id);
                 if (!target) return;
@@ -1427,7 +1522,7 @@
             const remove = document.createElement('button');
             remove.type = 'button';
             remove.className = 'wardrobe-crop-remove';
-            remove.textContent = '×';
+            remove.append(uiIcon('x'));
             remove.dataset.i18nAria = remove.dataset.i18nTitle = 'emoteMaker.wardrobeCropDelete';
             remove.title = t(remove.dataset.i18nTitle);
             remove.setAttribute('aria-label', remove.title);
@@ -2857,6 +2952,8 @@
         if (!host) return;
         activePageTips.get(key)?.hide();
         const tip = $('#emote-page-tip-template').content.firstElementChild.cloneNode(true);
+        // <template> 里的占位图标不会被登记表自动填，克隆出来以后自己填
+        window.NekoIcons?.hydrate(tip);
         const controller = bindTimedTip(tip, {
             duration: 10000,
             returnFocus,
@@ -3500,8 +3597,6 @@
         applyNativeVisualState();
     }
 
-    const PLAY_ICON_URL = `${ICON_ROOT}motion_play_icon.png`;
-
     /** 清单内容签名：由 pack 模块给（纯函数，可在 Node 里单测） */
     function listsSignature(items, kind) {
         const packModule = window.NekoEmotePngtuberPack;
@@ -3776,8 +3871,9 @@
                 : t('emoteMaker.groupNameDefault');
         }
         menu.hidden = false;
-        menu.style.left = `${Math.max(8, event.clientX)}px`;
-        menu.style.top = `${Math.max(8, event.clientY)}px`;
+        // 贴着窗口右边、底边点的也整个留在窗口里
+        menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - menu.offsetWidth - 8))}px`;
+        menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - menu.offsetHeight - 8))}px`;
     }
 
     function hideGroupContextMenu() {
@@ -3898,7 +3994,7 @@
                 add.type = 'button';
                 add.id = 'add-scene-to-group-btn';
                 add.className = 'group-add-btn';
-                add.textContent = '+';
+                add.append(uiIcon('plus', 'nk-icon--sm'));
                 add.setAttribute('aria-label', t('emoteMaker.addToGroup'));
                 empty.appendChild(add);
             }
@@ -3946,7 +4042,7 @@
                 const remove = document.createElement('button');
                 remove.type = 'button';
                 remove.className = 'group-member-remove';
-                remove.textContent = '×';
+                remove.append(uiIcon('x', 'nk-icon--sm'));
                 remove.setAttribute('aria-label', `${t('emoteMaker.groupRemoveMember')} · ${info.name}`);
                 remove.addEventListener('click', () => removeGroupMember(group, item));
                 row.append(remove);
@@ -4662,10 +4758,8 @@
             button.type = 'button';
             button.className = 'animation-card' + (animation.id === state.animationId ? ' is-selected' : '');
             button.dataset.animationId = animation.id;
-            const icon = document.createElement('span');
-            // 以前每卡一个 <img src=同一张图>：几百个元素、几百份解码调度，只为同一个播放符
-            icon.className = 'animation-card-icon';
-            icon.setAttribute('aria-hidden', 'true');
+            // 播放符：登记表 media-play（以前每卡一个 <img src=同一张图>，几百份解码调度只为同一个符号）
+            const icon = uiIcon('media-play', 'animation-card-icon');
             const label = document.createElement('span');
             label.textContent = animation.nameKey ? t(animation.nameKey) : animation.name;
             const duration = document.createElement('small');
@@ -4680,7 +4774,7 @@
                 kind: 'animation',
                 animationId: animation.id,
                 label: animation.nameKey ? t(animation.nameKey) : animation.name,
-                thumbUrl: PLAY_ICON_URL,
+                icon: 'media-play',
             });
             button.addEventListener('click', (event) => {
                 if (Date.now() < suppressClickUntil) return;
@@ -5075,6 +5169,7 @@
         let left = anchor.left;
         let top = anchor.top;
         if (scope === 'changed') {
+            editor.style.maxHeight = `${Math.max(0, window.innerHeight - 2 * gap)}px`;
             const leftOfSwatch = anchor.left - editor.offsetWidth - gap;
             left = leftOfSwatch >= gap ? leftOfSwatch : anchor.right + gap;
         } else {
@@ -5505,23 +5600,31 @@
 
         if (templatePackage) {
             const scene = getImportedScenes().find((item) => item.id === state.selectedSceneId);
+            const rootStyle = getComputedStyle(document.documentElement);
+            const primaryColor = rootStyle.getPropertyValue('--nk-primary').trim() || '#24aaf4';
+            const primarySoft = rootStyle.getPropertyValue('--nk-primary-soft').trim() || 'rgba(36, 170, 244, 0.08)';
+            const inkColor = rootStyle.getPropertyValue('--nk-primary-ink').trim() || '#1b6fa8';
+            const mutedColor = rootStyle.getPropertyValue('--nk-ink-2').trim() || '#6d8eae';
+            const fontFamily = rootStyle.getPropertyValue('--nk-font').trim() || 'sans-serif';
             context.save();
-            context.fillStyle = 'rgba(36, 170, 244, 0.06)';
+            context.fillStyle = primarySoft;
             context.fillRect(86, 86, CANVAS_SIZE - 172, CANVAS_SIZE - 172);
-            context.strokeStyle = 'rgba(36, 170, 244, 0.42)';
+            context.strokeStyle = primaryColor;
+            context.globalAlpha = 0.48;
             context.setLineDash([14, 12]);
             context.lineWidth = 4;
             context.strokeRect(86, 86, CANVAS_SIZE - 172, CANVAS_SIZE - 172);
             context.setLineDash([]);
-            context.fillStyle = '#1b6fa8';
+            context.globalAlpha = 1;
+            context.fillStyle = inkColor;
             context.textAlign = 'center';
             context.textBaseline = 'middle';
-            context.font = '700 34px "Microsoft YaHei", sans-serif';
+            context.font = `500 34px ${fontFamily}`;
             context.fillText(currentTemplateLabel() || t('emoteMaker.title'), CANVAS_SIZE / 2, 402);
-            context.font = '600 24px "Microsoft YaHei", sans-serif';
-            context.fillStyle = '#6d8eae';
+            context.font = `500 24px ${fontFamily}`;
+            context.fillStyle = mutedColor;
             context.fillText(scene?.name || t('emoteMaker.templateSceneList'), CANVAS_SIZE / 2, 470);
-            context.font = '500 20px "Microsoft YaHei", sans-serif';
+            context.font = `400 20px ${fontFamily}`;
             context.fillText(t('emoteMaker.templateNoRuntime'), CANVAS_SIZE / 2, 548);
             context.restore();
         }
@@ -5678,6 +5781,12 @@
             label.className = 'pack-drag-label';
             label.textContent = String(payload.label || '');
             ghost.appendChild(label);
+        }
+        // 动作没有缩略图，拖影里放登记表的图标（payload.icon）；图标是真的 svg，颜色跟着主题走
+        const ghostThumb = payload.icon ? ghost.querySelector('.pack-drag-thumb') : null;
+        if (ghostThumb) {
+            ghostThumb.replaceChildren(uiIcon(payload.icon));
+            ghostThumb.classList.remove('is-blank');
         }
         document.body.appendChild(ghost);
         document.body.classList.add('is-pack-dragging');
@@ -6792,8 +6901,9 @@
     // 后端没有这套接口时一切照旧：存副本失败提示一句，重开退回"请重新定位"。
     const TEMPLATE_LIBRARY_API = '/api/emote-maker/library';
     const builtinTemplates = new Map();
-    // Acknowledgement lasts only for this editor page, including restored templates.
-    let builtinLicenseAcknowledged = false;
+    const BUILTIN_LICENSE_KEY = 'neko-emote-maker-builtin-license';
+    const builtinLicenseVersion = $('#builtin-license-revision')?.dateTime;
+    let builtinLicenseAcknowledged = hasAcknowledgedBuiltinLicense();
     let builtinLicensePrompt = null;
     let builtinLicenseStartupPending = false;
     const pendingTemplateWrites = new Map();
@@ -6805,6 +6915,15 @@
 
     function isBuiltinTemplate(key, pkg) {
         return String(key || '').startsWith('builtin:') || builtinTemplates.has(key) || pkg?.source?.builtIn === true;
+    }
+
+    function hasAcknowledgedBuiltinLicense() {
+        if (!builtinLicenseVersion) return false;
+        try {
+            return localStorage.getItem(BUILTIN_LICENSE_KEY) === builtinLicenseVersion;
+        } catch (_) {
+            return false;
+        }
     }
 
     function showPendingBuiltinTemplateLicense() {
@@ -6832,6 +6951,9 @@
         builtinLicensePrompt = new Promise((resolve) => {
             const accept = () => {
                 builtinLicenseAcknowledged = true;
+                try {
+                    if (builtinLicenseVersion) localStorage.setItem(BUILTIN_LICENSE_KEY, builtinLicenseVersion);
+                } catch (_) { /* 存储不可用时，本页内的确认仍然有效。 */ }
                 dialog.close();
             };
             acknowledge.addEventListener('click', accept);
@@ -7292,7 +7414,7 @@
         right: Object.freeze([220, 560]),
         dock: Object.freeze([180, 620]),
     });
-    const layout = { left: 300, right: 360, dock: 0 };
+    const layout = { left: 244, right: 288, dock: 0 };
 
     // 静态像素上限在窄窗口下会把面板拖出屏幕外（实测 1120px 窗口把两侧拖到
     // 520/560 会让网格溢出 52px、右栏出界 36px，而且手柄自己也跑出可视区，
@@ -8023,7 +8145,9 @@
         renderAnimations();
         applyZoom();
         const exportButton = $('#export-png-btn');
-        if (exportButton) exportButton.disabled = !hasSpineRenderer();
+        if (exportButton) exportButton.disabled = !hasSpineRenderer() || stickerSaveInFlight;
+        const saveStickerButton = $('#save-sticker-btn');
+        if (saveStickerButton) saveStickerButton.disabled = !hasSpineRenderer() || stickerSaveInFlight;
         const exportLabel = exportButton?.querySelector('span');
         if (exportLabel) {
             // 出什么格式由上面的「格式」下拉说了算，按钮只管说"导哪一张"：现在是两颗
@@ -8509,9 +8633,7 @@
         }
     }
 
-    async function downloadPngNow() {
-        // 同步快照：nativeCompositeCanvas 把 WebGL 画布的当下像素拷进新的 2D canvas，
-        // 因此编码期间动画继续跑也不会改变导出的那一帧。
+    async function captureCurrentPngBlob() {
         const highlighted = hasSpineRenderer() && colorPartHighlight();
         const draft = colorDraft;
         if (draft) {
@@ -8523,17 +8645,103 @@
         colorDraft = draft;
         if (draft) applyNativeCharacterState({ render: true });
         else if (highlighted) spineRenderer.render();
-        if (!outputCanvas) return;
+        if (!outputCanvas || !hasSpineRenderer()) return null;
+        return canvasToPngBlob(downscaleForPng(outputCanvas));
+    }
+
+    async function downloadPngNow() {
+        // 同步快照：nativeCompositeCanvas 把 WebGL 画布的当下像素拷进新的 2D canvas，
+        // 因此编码期间动画继续跑也不会改变导出的那一帧。
         if (!hasSpineRenderer()) {
             showToast(t('emoteMaker.noTemplates'));
             return;
         }
-        const blob = await canvasToPngBlob(downscaleForPng(outputCanvas));
+        const blob = await captureCurrentPngBlob();
         if (!blob || !blob.size) {
             showToast(t('emoteMaker.exportPngFailed'));
             return;
         }
         fallbackDownload(blob, exportFilename('png'), 'emoteMaker.exportSuccess', 'emoteMaker.exportPngFailed');
+    }
+
+    function notifyChatStickersUpdated() {
+        try {
+            if (typeof BroadcastChannel !== 'undefined') {
+                const ch = new BroadcastChannel('neko-user-stickers-sync');
+                ch.postMessage({ type: 'updated', ts: Date.now() });
+                ch.close();
+            }
+        } catch (_) { /* ignore */ }
+        try {
+            window.localStorage?.setItem('neko.userStickers.updatedAt', String(Date.now()));
+        } catch (_) { /* ignore */ }
+    }
+
+    async function saveCurrentToMyStickers() {
+        if (stickerSaveInFlight) return;
+        if (!hasSpineRenderer()) {
+            showToast(t('emoteMaker.noTemplates'));
+            return;
+        }
+        stickerSaveInFlight = true;
+        const saveBtn = $('#save-sticker-btn');
+        const exportBtn = $('#export-png-btn');
+        if (saveBtn) saveBtn.disabled = true;
+        if (exportBtn) exportBtn.disabled = true;
+        showToast(t('emoteMaker.saveToStickersProgress'));
+        try {
+            let blob = null;
+            let filename = exportFilename('png');
+            if (state.exportFormat === 'gif') {
+                const encoder = window.NekoEmoteGifEncoder;
+                if (!encoder || typeof encoder.toBlob !== 'function' || typeof Blob !== 'function') {
+                    showToast(t('emoteMaker.exportGifUnavailable'));
+                    return;
+                }
+                const frames = await captureGifFrames();
+                const encodedResult = encodeGifWithinBudget(
+                    frames,
+                    encoder,
+                    state.exportTransparent !== false,
+                );
+                if (!encodedResult?.encoded) throw new Error('GIF encode empty');
+                const encoded = encodedResult.encoded;
+                blob = encoded instanceof Blob ? encoded : new Blob([encoded], { type: 'image/gif' });
+                filename = exportFilename('gif');
+            } else {
+                blob = await queueStageCapture(Symbol(), STAGE_CAPTURE_INTERACTIVE + 10, 'export', captureCurrentPngBlob);
+            }
+            if (!blob || !blob.size) throw new Error('Empty sticker blob');
+            const form = new FormData();
+            form.append('file', blob, filename);
+            form.append('auto_describe', 'true');
+            const lang = (window.i18next && window.i18next.language) || document.documentElement.lang || 'zh-CN';
+            form.append('language', String(lang));
+            const res = await fetch('/api/stickers', {
+                method: 'POST',
+                credentials: 'same-origin',
+                body: form,
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok || !data || data.ok !== true || !data.item || typeof data.item !== 'object') {
+                if (data && (data.error_code === 'sticker_limit_reached' || data.error_code === 'too_many_stickers')) {
+                    showToast(t('emoteMaker.saveToStickersLimitReached'));
+                } else {
+                    showToast(t('emoteMaker.saveToStickersFailed'));
+                }
+                return;
+            }
+            notifyChatStickersUpdated();
+            const label = data?.item?.label || '';
+            showToast(label
+                ? interpolate(t('emoteMaker.saveToStickersSuccessNamed'), { label })
+                : t('emoteMaker.saveToStickersSuccess'));
+        } catch (_) {
+            showToast(t('emoteMaker.saveToStickersFailed'));
+        } finally {
+            stickerSaveInFlight = false;
+            renderAll();
+        }
     }
 
     async function downloadGif() {
@@ -8627,7 +8835,7 @@
         }
         // 烘一批的时候把单张导出按住：并发跑两次只会互相抢同一个渲染上下文。
         // 「批量导出」那颗不在此列 —— 跑起来时它就是停止按钮，按住就停不下来了。
-        ['#pack-export-btn', '#pack-import-btn', '#export-png-btn'].forEach((selector) => {
+        ['#pack-export-btn', '#pack-import-btn', '#export-png-btn', '#save-sticker-btn'].forEach((selector) => {
             const button = $(selector);
             if (button) button.disabled = packBusy || Boolean(exportEditingLock);
         });
@@ -9167,6 +9375,9 @@
             }
             void downloadPng();
         });
+        $('#save-sticker-btn')?.addEventListener('click', () => {
+            void saveCurrentToMyStickers();
+        });
         $('#open-state-stage-btn')?.addEventListener('click', () => { openStateStage(); });
         document.querySelectorAll('[data-pack-mode]').forEach((button) => {
             button.addEventListener('click', () => {
@@ -9280,7 +9491,16 @@
             }
         });
         window.addEventListener('localechange', renderAll);
+        const onThemeVisualChange = () => {
+            if (templatePackage && !hasSpineRenderer()) {
+                void renderCanvas();
+            }
+        };
+        window.addEventListener('neko-theme-changed', onThemeVisualChange);
+        window.addEventListener('neko-palette-changed', onThemeVisualChange);
         window.addEventListener('pagehide', () => {
+            window.removeEventListener('neko-theme-changed', onThemeVisualChange);
+            window.removeEventListener('neko-palette-changed', onThemeVisualChange);
             persistTemplateSession();
             spineRendererGeneration += 1;
             disposeSpineRenderer();
@@ -9294,6 +9514,12 @@
         canvas.height = CANVAS_SIZE;
         history.length = 0;
         future.length = 0;
+        if (window.NekoUI && typeof window.NekoUI.enhanceSlider === 'function') {
+            ['#animation-progress', '#animation-speed', '#adjust-x', '#adjust-y', '#adjust-rotation', '#adjust-scale'].forEach((selector) => {
+                const input = $(selector);
+                if (input) window.NekoUI.enhanceSlider(input);
+            });
+        }
         loadExportSettings();
         loadLayout();
         loadTemplateSession();

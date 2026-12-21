@@ -210,15 +210,39 @@ class PluginRouter:
                 continue
             if not self._ingress.take(request):
                 continue
-            async def send_response(response, *, operation=request.get("type")):
-                await self._send_response(response, bounded=operation in _BOUNDED_REPLY_OPERATIONS)
-            if not self._dispatcher.submit(dict(request), send_response):
-                self._reply_busy(request)
+            dispatch_request = dict(request)
+            bound_sender = dispatch_request.pop("_rpc_reply_sender", None)
+            if not callable(bound_sender):
+                bound_sender = None
+
+            async def send_response(
+                response,
+                *,
+                operation=dispatch_request.get("type"),
+                reply_sender=bound_sender,
+            ):
+                bounded = operation in _BOUNDED_REPLY_OPERATIONS
+                if reply_sender is not None:
+                    await self._send_response(
+                        response,
+                        bounded=bounded,
+                        reply_sender=reply_sender,
+                    )
+                else:
+                    await self._send_response(response, bounded=bounded)
+
+            if not self._dispatcher.submit(dispatch_request, send_response):
+                self._reply_busy(dispatch_request, reply_sender=bound_sender)
 
     def _dispatch_control(self, request: dict) -> None:
         self._dispatcher.submit(request, self._send_response)
 
-    def _reply_busy(self, request: Mapping[str, object]) -> None:
+    def _reply_busy(
+        self,
+        request: Mapping[str, object],
+        *,
+        reply_sender: object = None,
+    ) -> None:
         # Overload replies must not hold the shared receive loop: a blocked
         # downlink would otherwise delay every plugin's requests and cancels.
         request_id = request.get("request_id")
@@ -229,7 +253,7 @@ class PluginRouter:
                 len(self._busy_replies),
             )
             return
-        task = asyncio.create_task(self._send_busy(request))
+        task = asyncio.create_task(self._send_busy(request, reply_sender=reply_sender))
         self._busy_replies.add(task)
         task.add_done_callback(self._busy_replies.discard)
         # The reply keeps its request's queue share, so one plugin's pending
@@ -238,18 +262,27 @@ class PluginRouter:
         if ingress is not None and ingress.retain(request):
             task.add_done_callback(lambda _task: ingress.release(request))
 
-    async def _send_busy(self, request: Mapping[str, object]) -> None:
+    async def _send_busy(
+        self,
+        request: Mapping[str, object],
+        *,
+        reply_sender: object = None,
+    ) -> None:
         try:
+            reply = rpc_reply(
+                request,
+                error={
+                    "code": "BUSY",
+                    "message": "Plugin RPC dispatcher is busy",
+                },
+            )
+            send_coro = (
+                self._send_response(reply, reply_sender=reply_sender)
+                if reply_sender is not None
+                else self._send_response(reply)
+            )
             await asyncio.wait_for(
-                self._send_response(
-                    rpc_reply(
-                        request,
-                        error={
-                            "code": "BUSY",
-                            "message": "Plugin RPC dispatcher is busy",
-                        },
-                    )
-                ),
+                send_coro,
                 timeout=_BUSY_REPLY_TIMEOUT_SECONDS,
             )
         except asyncio.CancelledError:
@@ -261,9 +294,15 @@ class PluginRouter:
                 exc,
             )
 
-    async def _send_response(self, response: dict[str, object], *, bounded: bool = False) -> None:
+    async def _send_response(
+        self,
+        response: dict[str, object],
+        *,
+        bounded: bool = False,
+        reply_sender: object = None,
+    ) -> None:
         plugin_id = str(response["to_plugin"])
-        sender = state.get_downlink_sender(plugin_id)
+        sender = reply_sender if callable(reply_sender) else state.get_downlink_sender(plugin_id)
         if not callable(sender):
             raise RpcClosedError(f"Plugin {plugin_id} downlink is unavailable")
         if bounded and response.get("error") is None:

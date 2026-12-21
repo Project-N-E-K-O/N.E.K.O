@@ -159,7 +159,7 @@ async def test_a_building_import_yields_to_a_pending_removal_of_its_pack(tmp_pat
         building = asyncio.Event()
         loop = asyncio.get_running_loop()
 
-        def slow_replace(pack, *, pack_sha256, disabled_keys=(), should_cancel=None, commit_gate=None):
+        def slow_replace(pack, *, should_cancel=None, **options):
             import time
 
             loop.call_soon_threadsafe(building.set)
@@ -168,7 +168,7 @@ async def test_a_building_import_yields_to_a_pending_removal_of_its_pack(tmp_pat
                 if should_cancel is not None and should_cancel():
                     raise InterruptedError("cancelled")
                 time.sleep(0.02)
-            return real_replace(pack, pack_sha256=pack_sha256, disabled_keys=disabled_keys)
+            return real_replace(pack, should_cancel=should_cancel, **options)
 
         monkeypatch.setattr(service._store, "replace_pack", slow_replace)
         updated = _pack()
@@ -259,7 +259,7 @@ async def test_an_import_that_yielded_to_a_failed_removal_goes_ahead(tmp_path, m
         loop = asyncio.get_running_loop()
         calls = {"replace": 0, "save": 0}
 
-        def slow_first_replace(pack, *, pack_sha256, disabled_keys=(), should_cancel=None, commit_gate=None):
+        def slow_first_replace(pack, *, should_cancel=None, **options):
             import time
 
             calls["replace"] += 1
@@ -270,10 +270,7 @@ async def test_an_import_that_yielded_to_a_failed_removal_goes_ahead(tmp_path, m
                     if should_cancel is not None and should_cancel():
                         raise InterruptedError("cancelled")
                     time.sleep(0.02)
-            return real_replace(
-                pack, pack_sha256=pack_sha256, disabled_keys=disabled_keys,
-                should_cancel=should_cancel, commit_gate=commit_gate,
-            )
+            return real_replace(pack, should_cancel=should_cancel, **options)
 
         real_save = service_module.save_registry
 

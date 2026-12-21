@@ -60,6 +60,12 @@ _STORE_VERSION = 1
 TASK_STATUSES: tuple[str, ...] = ("pending", "in_progress", "completed")
 TASK_UPDATE_STATUSES: tuple[str, ...] = ("pending", "in_progress", "completed", "deleted")
 
+# The metadata key of an entry the host keeps on a leader's team board for one member of
+# its team (``nekopower/host/team_board.py``): that member's commission id. The host
+# completes such an entry when the member's commission is done, so nobody is reminded
+# to keep it current.
+TEAM_MEMBER_KEY = "team_member"
+
 # Process-wide per-path mutex so multiple threads inside one process serialize
 # before acquiring the OS advisory file lock (especially important with msvcrt
 # on Windows, where overlapping locks on the same process can raise EDEADLK).
@@ -364,8 +370,12 @@ class TaskDagState:
             if self.tasks[tid].status != "completed"
         ]
 
-    def has_open_tasks(self) -> bool:
-        return any(item.status != "completed" for item in self.tasks.values())
+    def has_open_tasks(self, *, skip_host_kept: bool = False) -> bool:
+        """Whether any task is not completed; with ``skip_host_kept``, leaving out those the host keeps (``TEAM_MEMBER_KEY``)."""
+        return any(
+            item.status != "completed" and not (skip_host_kept and TEAM_MEMBER_KEY in item.metadata)
+            for item in self.tasks.values()
+        )
 
     def active_doing(self) -> str | None:
         """Return the active display phrase for the first ``in_progress`` task, if any."""
@@ -986,9 +996,9 @@ class TaskDagStore:
         with self._mem_lock:
             return self._state.open_tasks()
 
-    def has_open_tasks(self) -> bool:
+    def has_open_tasks(self, *, skip_host_kept: bool = False) -> bool:
         with self._mem_lock:
-            return self._state.has_open_tasks()
+            return self._state.has_open_tasks(skip_host_kept=skip_host_kept)
 
     def open_summary(self, *, max_tokens: int | None = None) -> list[str]:
         with self._mem_lock:
@@ -1012,13 +1022,20 @@ class TaskDagStore:
         metadata: Mapping[str, Any] | None = None,
         actor: str | None = None,
         expected_clear_epoch: int | None = None,
+        status: str = "pending",
     ) -> TaskItem:
-        """Create a task with monotonic ID, bidirectional links, and cycle detection. Blocking."""
+        """Create a task with monotonic ID, bidirectional links, and cycle detection. Blocking.
+
+        ``status`` is for the host, which puts a part a member is already at on the board
+        in one write (``nekopower/host/team_board.py``); the tool always creates pending.
+        """
         from config.nekopower_settings import TASK_DAG_MAX_TASKS
 
         clean_subject = subject.strip()
         if not clean_subject:
             raise ToolError("subject must be a non-empty string")
+        if status not in TASK_STATUSES:
+            raise ToolError(f"status must be one of: {', '.join(TASK_STATUSES)}")
         clean_desc = str(description or "")
         clean_active = str(active_form or "").strip()
         clean_owner = str(owner or "").strip()
@@ -1079,7 +1096,7 @@ class TaskDagStore:
                 subject=clean_subject,
                 description=clean_desc,
                 active_form=clean_active,
-                status="pending",
+                status=status,
                 owner=clean_owner,
                 blocks=list(block_ids),
                 blocked_by=list(blocked_by_ids),
