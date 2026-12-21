@@ -198,6 +198,7 @@ class Terminal:
     # Keep the departure role across same-page replacement and early expiry.
     # Only a controller's disconnect affects the next greeting.
     left_as_reader: bool = False
+    expiry_recovery: asyncio.Task | None = None
     # Carried only by a real queue transfer, never inferred from a page ID.
     queue_origin: tuple[uuid.UUID, str] | None = None
     # Closed here because its frames could not get through (queue full, send
@@ -751,7 +752,7 @@ def _expire(terminal: Terminal, manager: Any) -> None:
     if held_control and manager is not None and roster.readers():
         # Recover this vacancy, not a grant to a page that may leave before
         # the replacement manager is ready. No reconnect timer for an eviction.
-        _spawn(_recover_vacancy(roster, roster.handover_gen))
+        terminal.expiry_recovery = _spawn(_recover_vacancy(roster, roster.handover_gen))
 
 
 def _current_request(roster: _Roster, manager: Any, terminal: Terminal) -> bool:

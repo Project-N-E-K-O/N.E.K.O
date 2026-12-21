@@ -2804,7 +2804,7 @@ async def _init_character_resources(
         if mgr is not None:
             mgr._window_registry_uid = registry_uid
             if not window.matches(getattr(mgr, "websocket", None), k, mgr):
-                mgr.websocket = None
+                window.detach_display(mgr, session_retiring=not window.same_character(mgr, registry_uid))
             terminal_control.expire_mismatched_windows(k, mgr)
         has_active_session = mgr is not None and mgr.is_active
         has_starting_session = mgr is not None and mgr.is_starting and not mgr.is_active

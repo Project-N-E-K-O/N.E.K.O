@@ -9,7 +9,7 @@ import pytest
 from main_routers import terminal_control, websocket_router
 from main_routers.config_router import page_config
 from tests.unit.test_terminal_control import (
-    _LiveSocket, _Manager, _approved_and_switching, _close, _connect, _hand_over, _install, _settle, _until,
+    _LiveSocket, _Manager, _approved_and_switching, _close, _connect, _hand_over, _install, _request, _settle, _until,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -86,6 +86,116 @@ async def test_same_name_replacement_retires_active_call_and_lets_new_uid_reopen
         assert not page.closed
     finally:
         await _close((page, connection))
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate", "profile", "page", "voice", "session", "generation", "manager"])
+async def test_expired_fixed_text_retires_only_its_bound_session(active_slot, monkeypatch, change):
+    runtime, slot, owner = active_slot
+    owner.asettings_voice_over_default = AsyncMock(return_value="")
+    owner.cleanup = AsyncMock()
+    owner._session_generation = 1
+    sessions = websocket_router.get_session_manager()
+    session = owner.session = object()
+    fixed = _fixed()
+    closing = asyncio.Event()
+    resume = asyncio.Event()
+    close = fixed.close
+
+    async def hold_close(code):
+        closing.set()
+        await resume.wait()
+        await close(code=code)
+
+    fixed.close = hold_close
+    task = _connect(fixed)
+    try:
+        await _until(lambda: owner.websocket is fixed)
+        profiles = {"Lan": {}}
+        if change == "duplicate":
+            profiles = {"Lan": owner.character_basic_config["Lan"], "Other": owner.character_basic_config["Lan"]}
+        monkeypatch.setattr(runtime, "character_basic_config", profiles)
+        if change == "profile":
+            from main_logic.role_runtime import window
+            with pytest.raises(asyncio.CancelledError):
+                await window.refresh_profiles(owner, profiles, fixed)
+        else:
+            await runtime._init_character_resources("Lan", False)
+        await asyncio.wait_for(closing.wait(), 2)
+        assert slot.session_manager is owner and owner.websocket is None
+        if change == "page":
+            owner.websocket = _LiveSocket("new", "new")
+        elif change == "voice":
+            owner._voice_lease_connection_id = "other"
+        elif change == "session":
+            owner.session = object()
+        elif change == "generation":
+            owner._session_generation += 1
+        elif change == "manager":
+            replacement = sessions["Lan"] = _manager(uid=SECOND)
+            replacement.session = session
+        resume.set()
+        await asyncio.wait_for(task, 2)
+        assert fixed.close_code == 4409
+        if change in {"missing", "duplicate", "profile"}:
+            owner.cleanup.assert_awaited_once_with(expected_websocket=fixed, expected_session=session)
+        else:
+            owner.cleanup.assert_not_awaited()
+        if change == "manager":
+            assert replacement.cleanup_calls == 0
+    finally:
+        resume.set()
+        await _close((fixed, task))
+
+
+@pytest.mark.parametrize("withdraw", [False, True])
+async def test_expired_fixed_text_waits_for_reader_decision(active_slot, monkeypatch, withdraw):
+    runtime, _, owner = active_slot
+    session = owner.session = object()
+    owner.cleanup = AsyncMock(wraps=owner.cleanup)
+    reading, resume = asyncio.Event(), asyncio.Event()
+
+    async def wait_for_settings(_):
+        reading.set()
+        await resume.wait()
+        return ""
+
+    owner.asettings_voice_over_default = wait_for_settings
+    fixed, reader = _fixed(), _LiveSocket("reader", "ordinary")
+    pairs = [(fixed, _connect(fixed))]
+    refresh = None
+    try:
+        await _until(lambda: owner.websocket is fixed)
+        pairs.append((reader, _connect(reader)))
+        await _until(lambda: reader.control("role"))
+        _request(reader)
+        roster = terminal_control._rosters["Lan"]
+        await _until(lambda: roster.waiting and roster.waiting[0].websocket is reader)
+
+        monkeypatch.setattr(runtime, "character_basic_config", {"Lan": {}})
+        refresh = asyncio.create_task(runtime._init_character_resources("Lan", False))
+        await asyncio.wait_for(reading.wait(), 2)
+        await asyncio.wait_for(pairs[0][1], 2)
+        await _until(lambda: roster.switching is not None)
+        assert owner.websocket_lock.locked() and fixed.close_code == 4409
+        owner.cleanup.assert_not_awaited()
+        if withdraw:
+            await _close(pairs.pop())
+        resume.set()
+        await asyncio.wait_for(refresh, 2)
+        await _until(lambda: roster.switching is None)
+        if withdraw:
+            await _until(lambda: owner.cleanup.await_count)
+            owner.cleanup.assert_awaited_once_with(expected_websocket=fixed, expected_session=session)
+        else:
+            await _until(lambda: owner.websocket is reader)
+            await _settle()
+            assert owner.session is session
+            owner.cleanup.assert_not_awaited()
+    finally:
+        resume.set()
+        if refresh is not None:
+            await asyncio.gather(refresh, return_exceptions=True)
+        await _close(*pairs)
 
 
 async def test_other_role_refresh_during_voice_read_cannot_mix_snapshots(active_slot):

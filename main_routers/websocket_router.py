@@ -39,7 +39,6 @@ import asyncio
 import time
 import weakref
 from contextlib import nullcontext
-from dataclasses import dataclass
 
 from config.prompts._gender import set_prompt_character
 from config.ws_events import WsEventType
@@ -820,55 +819,6 @@ def _voice_owner_ref(manager):
     except TypeError:
         # Lightweight hosts without a weakref slot still support the lease API.
         return lambda: manager
-
-
-@dataclass(frozen=True, slots=True)
-class _PageBinding:
-    """What a fixed page owned on the rebuilt manager before its recorder yielded."""
-
-    session: object
-    start: object
-    generation: int
-    idle: bool = False
-    before_bind: bool = False
-
-    @classmethod
-    def capture(cls, manager, websocket):
-        if (getattr(manager, "websocket", None) is not websocket
-                or getattr(manager, "_voice_lease_connection_id", None)):
-            return None
-        session = getattr(manager, "session", None)
-        start = getattr(manager, "_start_operation", None)
-        generation = getattr(manager, "_session_generation", 0)
-        text = getattr(manager, "input_mode", None) == "text"
-        if start is not None and not start.finished.is_set():
-            # Handoff reserves the next generation. The manager can still
-            # show its default audio mode even after that generation advances.
-            if (not start.valid or start.manager is not manager or start.websocket is not websocket
-                    or start.input_mode != "text" or start.generation not in (generation, generation + 1)):
-                return None
-            if session is None:
-                return cls(None, start, generation, before_bind=not text or start.generation != generation)
-        elif session is None:
-            if getattr(manager, "is_active", False) or getattr(manager, "_starting_session_count", 0):
-                return None
-            return cls(None, start, generation, idle=True)
-        return cls(session, start, generation) if text else None
-
-    def matches(self, manager, websocket):
-        current = self.capture(manager, websocket)
-        if (current is None or current.start is not self.start or current.generation != self.generation
-                or current.idle != self.idle):
-            return False
-        if current.session is self.session:
-            return True
-        # Only the original startup's registered client may fill an empty slot.
-        start = self.start
-        if self.session is not None or start is None or not start.valid or start.generation != self.generation:
-            return False
-        lookup = getattr(manager, "_connection_record", None)
-        record = lookup(current.session) if callable(lookup) else None
-        return record is not None and record.operation is start and not record.retired and not record.closed
 
 
 @router.websocket("/ws/{lanlan_name}")
@@ -2474,7 +2424,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             # A previous manager may still own the microphone while this page
             # already has a text session on the replacement. Capture it before
             # releasing the old lease can yield to another start or reconnect.
-            binding = _PageBinding.capture(routed, websocket) if detached and is_current else None
+            binding = window.PageBinding.capture(routed, websocket) if detached and is_current else None
             registered_voice = _voice_connection_sockets.get(lanlan_name)
             # Current-socket disconnect while a DIFFERENT still-open socket
             # owns the manager voice connection (closing the chat window while
@@ -2553,7 +2503,15 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     and (recorder.websocket is None or recorder.websocket is websocket)):
                 await recorder.cleanup(expected_websocket=websocket, expected_session=live)
 
-        if is_current and routed is not None:
+        if is_current and pinned and session_manager.detached_text is not None and voice_handover is None:
+            # Vacancy recovery may still be waiting for the settings lock.
+            # Do not block the departing endpoint or retire a reader's session.
+            recovery = _terminal.expiry_recovery
+            if recovery is not None and not recovery.done():
+                recovery.add_done_callback(lambda _: _fire_task(session_manager.retire_detached_text(get_session_id())))
+            else:
+                await session_manager.retire_detached_text(get_session_id())
+        elif is_current and routed is not None:
             if voice_handover is not None:
                 # Deferred teardown: keep the session/ASR alive for the
                 # recorder and repoint the manager websocket at it so

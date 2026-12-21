@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from collections.abc import Mapping
 from contextlib import suppress
+from dataclasses import dataclass
 
 from utils.config_manager.reserved_schema import get_character_uid
 
@@ -61,6 +63,69 @@ def same_character(manager, uid: str | None) -> bool:
     return uid is None or not isinstance(original, str) or original == uid
 
 
+@dataclass(frozen=True, slots=True)
+class PageBinding:
+    """The display and text session owned by a page before an asynchronous handoff."""
+
+    session: object
+    start: object
+    generation: int
+    idle: bool = False
+    before_bind: bool = False
+
+    @classmethod
+    def capture(cls, manager, websocket, *, detached=False):
+        display = getattr(manager, "websocket", None)
+        if display is not websocket and not (detached and display is None):
+            return None
+        if getattr(manager, "_voice_lease_connection_id", None):
+            return None
+        session = getattr(manager, "session", None)
+        start = getattr(manager, "_start_operation", None)
+        generation = getattr(manager, "_session_generation", 0)
+        text = getattr(manager, "input_mode", None) == "text"
+        if start is not None and not start.finished.is_set():
+            # Handoff reserves the next generation. The manager can still
+            # show its default audio mode even after that generation advances.
+            if (not start.valid or start.manager is not manager or start.websocket is not websocket
+                    or start.input_mode != "text" or start.generation not in (generation, generation + 1)):
+                return None
+            if session is None:
+                return cls(None, start, generation, before_bind=not text or start.generation != generation)
+        elif session is None:
+            if getattr(manager, "is_active", False) or getattr(manager, "_starting_session_count", 0):
+                return None
+            return cls(None, start, generation, idle=True)
+        return cls(session, start, generation) if text else None
+
+    def matches(self, manager, websocket, *, detached=False):
+        current = self.capture(manager, websocket, detached=detached)
+        if (current is None or current.start is not self.start or current.generation != self.generation
+                or current.idle != self.idle):
+            return False
+        if current.session is self.session:
+            return True
+        # Only the original startup's registered client may fill an empty slot.
+        start = self.start
+        if self.session is not None or start is None or not start.valid or start.generation != self.generation:
+            return False
+        lookup = getattr(manager, "_connection_record", None)
+        record = lookup(current.session) if callable(lookup) else None
+        return record is not None and record.operation is start and not record.retired and not record.closed
+
+
+def detach_display(manager, *, session_retiring: bool) -> None:
+    """Snapshot the departing display before a UID refresh hides its manager."""
+    socket = manager.websocket
+    registered = getattr(socket, "_neko_fixed_sessions", None)
+    view = registered() if isinstance(registered, weakref.ReferenceType) else None
+    if not session_retiring and view is not None and view.sessions.get(view.name) is manager:
+        binding = PageBinding.capture(manager, socket)
+        if binding is not None and binding.session is not None:
+            view.detached_text = manager, binding
+    manager.websocket = None
+
+
 async def refresh_profiles(manager, profiles, socket, *, prewarming_session=None, prewarming_uid=None) -> None:
     """Validate a newly read snapshot before using any prompt or voice from it."""
     name = getattr(manager, "lanlan_name", None)
@@ -75,7 +140,7 @@ async def refresh_profiles(manager, profiles, socket, *, prewarming_session=None
 
     # Do not detach a newer controller if the initiating socket was superseded.
     if manager.websocket is socket and pinned is not None:
-        manager.websocket = None
+        detach_display(manager, session_retiring=prewarming_session is not None)
         manager._window_registry_uid = uid
         if prewarming_session is not None:
             # FixedSessions now hides this manager from disconnect cleanup.
@@ -109,6 +174,16 @@ class FixedSessions(Mapping):
         self.sessions = sessions
         self.name = name
         self.socket = socket
+        self.detached_text = None
+        socket._neko_fixed_sessions = weakref.ref(self)
+
+    async def retire_detached_text(self, session_ids):
+        """A lost UID denies routing, but the page can still retire its original session."""
+        manager, binding = self.detached_text
+        self.detached_text = None
+        if (session_ids.get(self.name) is None and self.sessions.get(self.name) is manager
+                and binding.matches(manager, self.socket, detached=True)):
+            await manager.cleanup(expected_websocket=self.socket, expected_session=binding.session)
 
     def __getitem__(self, name):
         manager = self.sessions.get(name)
