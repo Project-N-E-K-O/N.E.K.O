@@ -9,6 +9,7 @@
 const messages = {
   title: 'Agency',
   shell: {
+    home: 'Back to the home page',
     sessions: 'Familiars',
     resize: 'Width of the list',
     find: 'Find a familiar',

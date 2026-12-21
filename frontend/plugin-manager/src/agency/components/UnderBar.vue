@@ -5,10 +5,10 @@
       <div class="card" data-testid="kind-card">
         <strong class="card__name">{{ kind.full ?? t('kind.house') }}</strong>
         <p v-if="row.model" class="card__model">{{ row.model }}</p>
-        <ul><li v-for="line in can" :key="line.words" :class="{ 'is-heed': line.heed }"><NekoIcon :icon="line.icon" :size="15" /><span>{{ line.words }}</span></li></ul>
+        <ul v-if="can.length"><li v-for="line in can" :key="line.words" :class="{ 'is-heed': line.heed }"><NekoIcon :icon="line.icon" :size="15" /><span>{{ line.words }}</span></li></ul>
       </div>
     </el-popover>
-    <span class="plain plain--said" :title="permission.about" data-testid="under-permission"><NekoIcon :icon="iconShield" :size="15" /><span>{{ permission.words }}</span></span>
+    <span v-if="permission" class="plain plain--said" :title="permission.about" data-testid="under-permission"><NekoIcon :icon="iconShield" :size="15" /><span>{{ permission.words }}</span></span>
     <span v-if="row.workdir" class="plain plain--said plain--path" :title="row.workdir" data-testid="under-directory"><NekoIcon :icon="iconFolder" :size="15" /><span class="is-code plain__path">{{ row.workdir }}</span></span>
   </div>
 </template>
@@ -22,14 +22,16 @@ import { kindColor, kindOf } from '../kinds'
 import { useWords } from '../words'
 
 /** Under the input, in small words: which kind of familiar it is, what it asks before doing, where it works. */
-const props = defineProps<{ row: SessionRow; abilities: KindAbilities }>()
+const props = defineProps<{ row: SessionRow; abilities: KindAbilities | null }>()
 const { t } = useWords()
 const kind = computed(() => kindOf(props.row.runtime))
 const kindName = computed(() => kind.value.short ?? t('kind.house'))
-const permission = computed(() => ({ words: t(`kind.asks.${props.abilities.asks_before}.short`), about: t(`kind.asks.${props.abilities.asks_before}.long`) }))
+/** Nothing is said of a kind of which it is not known. */
+const permission = computed(() => (props.abilities ? { words: t(`kind.asks.${props.abilities.asks_before}.short`), about: t(`kind.asks.${props.abilities.asks_before}.long`) } : null))
 /** What it can do, in plain words; what the user should know before trusting it stands out. */
 const can = computed(() => {
   const able = props.abilities
+  if (!able) return []
   return [
     { icon: iconShield, words: t(`kind.asks.${able.asks_before}.long`), heed: able.asks_before !== 'every_tool' },
     { icon: iconChat, words: t(able.steer_mid_turn ? 'kind.hears.now' : 'kind.hears.later'), heed: false },

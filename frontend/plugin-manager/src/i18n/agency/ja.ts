@@ -3,6 +3,7 @@ import type { AgencyMessages } from './en-US'
 const messages: AgencyMessages = {
   title: '事務所',
   shell: {
+    home: 'トップへ戻る',
     sessions: '使い魔',
     resize: '一覧の幅を変える',
     find: '使い魔をさがす',

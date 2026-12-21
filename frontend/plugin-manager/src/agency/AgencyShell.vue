@@ -1,6 +1,6 @@
 <template>
   <div class="agency" :class="{ 'agency--strip': strip, 'is-dragging': dragging }" :style="{ '--rail-w': `${strip ? STRIP : width}px` }">
-    <SessionRail ref="rail" :current="current" :strip="strip" @open="open" @summon="summon" @console="toConsole()" />
+    <SessionRail ref="rail" :current="current" :strip="strip" @home="router.push({ name: 'Agency' })" @open="open" @summon="summon" @console="toConsole()" />
     <!-- The edge between the two can be moved; nothing is drawn there. -->
     <div
       v-if="!strip" class="agency__edge" role="separator" aria-orientation="vertical" tabindex="0" :aria-label="t('shell.resize')"

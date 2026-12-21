@@ -11,7 +11,7 @@ import type { BriefEntry, SessionList, SessionRow } from './journal/types'
 import { useAgencyStore } from './store'
 
 vi.mock('./journal/client', () => ({
-  getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [] })), getOutline: vi.fn(), getJournal: vi.fn(),
+  getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(),
   markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
 }))
 vi.mock('@/api/console', () => ({ tellCommission: vi.fn(async () => ({})), redirectCommission: vi.fn(async () => ({})), askEphemeralCommission: vi.fn(async () => ({})) }))
@@ -104,8 +104,11 @@ describe('the list', () => {
     await store.start()
     pushed.open()
     expect(store.failure).not.toBeNull()
-    vi.mocked(getKinds).mockClear()
+    vi.mocked(getKinds).mockClear().mockResolvedValue({ default: 'builtin', runtimes: [{ name: 'dsh', capabilities: { redirect: false } }] } as never)
+    expect(store.abilitiesOf('dsh')).toBeNull()
+    expect(store.abilitiesOf('builtin')).toMatchObject({ redirect: true })
     await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.abilitiesOf('dsh')).toEqual({ redirect: false })
     expect(store.failure).toBeNull()
     expect(store.sessions).toHaveLength(2)
     expect(getKinds).toHaveBeenCalledTimes(1)

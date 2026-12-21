@@ -26,7 +26,7 @@ function draftsKept(): Record<string, string> {
 }
 /** A connection that comes back within this long was never missed. */
 const PATIENCE_MS = 2500
-/** What the built-in runtime can do: taken for a kind until its own is known. */
+/** What the built-in runtime can do, until the host says so itself. */
 const HOUSE: KindAbilities = {
   owns_transcript: false, per_session_model: true, native_tools: false, counts_requests: true, redirect: true, ephemeral_ask: true,
   steer_mid_turn: true, host_compacts: true, images: true, resume: true, usage: 'full', asks_before: 'every_tool', model_route: 'host',
@@ -68,7 +68,8 @@ export const useAgencyStore = defineStore('agency', () => {
   const archived = ref<SessionRow[]>([])
   const shelfFailure = shallowRef<unknown>(null)
   const rowOf = (id: string) => rows.get(id) ?? archived.value.find((row) => row.id === id) ?? null
-  const abilitiesOf = (kind: string) => abilities.get(kind) ?? HOUSE
+  /** Null: not known. Then nothing is offered that it may not be able to do, and nothing is said of it. */
+  const abilitiesOf = (kind: string) => abilities.get(kind) ?? (kind === 'builtin' ? HOUSE : null)
 
   function release(id: string) {
     const timer = holding.get(id)
@@ -128,11 +129,12 @@ export const useAgencyStore = defineStore('agency', () => {
       shelfFailure.value = reason
     }
   }
-  async function loadKinds() {
+  async function loadKinds(): Promise<boolean> {
     try {
       for (const kind of (await getKinds()).runtimes) abilities.set(kind.name, kind.capabilities)
+      return true
     } catch {
-      // A service from before there was a list of kinds: each is taken for what the built-in one can do.
+      return false
     }
   }
 
@@ -149,8 +151,8 @@ export const useAgencyStore = defineStore('agency', () => {
    * It may run beside what is pushed, and beside itself: each row and each entry says how new it is.
    */
   async function catchUp() {
-    const [list, entries] = await Promise.all([loadSessions(), journal.value?.load() ?? true, abilities.size ? null : loadKinds()])
-    if (started) poll(lost || !list || !entries)
+    const [list, entries, kinds] = await Promise.all([loadSessions(), journal.value?.load() ?? true, abilities.size ? true : loadKinds()])
+    if (started) poll(lost || !list || !entries || !kinds)
   }
   function poll(on: boolean) {
     if (!on) {
@@ -203,11 +205,11 @@ export const useAgencyStore = defineStore('agency', () => {
     if (started) return
     started = true
     // The list first: the connection goes on from where it ends, and the journal is read after that. Nothing falls between.
-    const [list] = await Promise.all([loadSessions(), loadKinds()])
+    const [list, kinds] = await Promise.all([loadSessions(), loadKinds()])
     if (!started || line) return
     connect()
     const entries = await (journal.value?.load() ?? true)
-    if (started) poll(lost || !list || !entries)
+    if (started) poll(lost || !list || !entries || !kinds)
   }
   function stop() {
     started = false

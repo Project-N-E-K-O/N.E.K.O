@@ -285,8 +285,34 @@ test('made narrow, the list shows everybody, whatever it was asked to leave out 
   await page.locator('.rail__field input').fill('')
   await page.getByTestId('agency-archived').click()
   await expect(page.locator(`.rail [data-session="${mock.state.archived[0]!.id}"]`)).toBeVisible()
+  // Those put away stay where they are looked at, and there is a way back, however narrow it is.
   await page.setViewportSize({ width: 1000, height: 720 })
+  await expect(heads).toHaveCount(mock.state.archived.length)
+  await page.getByTestId('agency-archived').click()
   await expect(heads).toHaveCount(all)
+  await page.getByTestId('agency-archived').click()
+  await page.locator(`.rail [data-session="${mock.state.archived[0]!.id}"]`).click()
+  await expect(page.getByTestId('archived-note')).toBeVisible()
+})
+
+test('from any conversation there is a way back to the colony', async ({ page }) => {
+  for (const width of [1440, 1000]) {
+    await page.setViewportSize({ width, height: 800 })
+    await open(page)
+    await page.getByTestId('agency-home').click()
+    await expect(page).toHaveURL(/\/agency$/)
+    await expect(page.locator('.home')).toBeVisible()
+  }
+})
+
+test('of a kind of which it is not known what it can do, nothing is offered and nothing is said, until it is', async ({ page }) => {
+  mock.set('working')
+  await page.route('**/console/runtimes', (route) => route.abort())
+  await open(page)
+  await expect(page.getByTestId('under-kind')).toBeVisible()
+  await expect(page.getByTestId('under-permission')).toHaveCount(0)
+  await page.unroute('**/console/runtimes')
+  await expect(page.getByTestId('under-permission')).toContainText('改东西前先问', { timeout: 8_000 })
 })
 
 test('narrow, the rest of a large group is a press away as well', async ({ page }) => {

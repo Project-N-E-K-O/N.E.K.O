@@ -3,6 +3,7 @@ import type { AgencyMessages } from './en-US'
 const messages: AgencyMessages = {
   title: 'Agencia',
   shell: {
+    home: 'Volver al inicio',
     sessions: 'Familiares',
     resize: 'Ancho de la lista',
     find: 'Buscar un familiar',

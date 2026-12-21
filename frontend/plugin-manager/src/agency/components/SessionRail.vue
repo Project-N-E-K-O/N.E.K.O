@@ -1,12 +1,12 @@
 <template>
   <aside class="rail nk-glass--sky" :class="{ 'rail--strip': strip }" :aria-label="t('shell.sessions')">
     <header class="rail__brand">
-      <template v-if="!strip">
+      <!-- The way back to the colony, from any conversation. -->
+      <button type="button" class="rail__home" :aria-label="t('shell.home')" :title="t('shell.home')" :aria-current="current ? undefined : 'page'" data-testid="agency-home" @click="emit('home')">
         <i class="nk-star nk-star--mark rail__star" aria-hidden="true" />
-        <span class="rail__name">{{ tt('power.name') }}</span><span class="rail__page">{{ t('title') }}</span>
-      </template>
+        <template v-if="!strip"><span class="rail__name">{{ tt('power.name') }}</span><span class="rail__page">{{ t('title') }}</span></template>
+      </button>
       <button v-if="!strip" type="button" class="nk-winbtn rail__find" :aria-label="t('shell.find')" :title="t('shell.find')" :aria-expanded="finding" data-testid="agency-find" @click="toggleFind"><NekoIcon :icon="iconSearch" :size="16" /></button>
-      <i v-else class="nk-star nk-star--mark rail__star" aria-hidden="true" />
     </header>
     <FoldBox v-if="!strip" :open="finding">
       <div class="rail__field"><NekoIcon :icon="iconSearch" :size="15" /><input ref="field" v-model="find" type="search" :placeholder="t('shell.findPlaceholder')" :aria-label="t('shell.find')" @keydown.esc.stop="toggleFind"></div>
@@ -37,7 +37,7 @@
 
     <footer class="rail__foot">
       <button type="button" class="rail__link" :aria-label="strip ? t('shell.console') : undefined" :title="strip ? t('shell.console') : undefined" data-testid="agency-console" @click="emit('console')"><NekoIcon :icon="iconPanel" :size="16" /><span v-if="!strip">{{ t('shell.console') }}</span></button>
-      <button v-if="!strip" type="button" class="rail__link" :aria-pressed="shelf" data-testid="agency-archived" @click="toggleShelf"><NekoIcon :icon="shelf ? iconChevLeft : iconBox" :size="16" /><span>{{ t(shelf ? 'shell.backToAll' : 'shell.archived') }}</span></button>
+      <button type="button" class="rail__link" :aria-label="strip ? shelfWords : undefined" :title="strip ? shelfWords : undefined" :aria-pressed="shelf" data-testid="agency-archived" @click="toggleShelf"><NekoIcon :icon="shelf ? iconChevLeft : iconBox" :size="16" /><span v-if="!strip">{{ shelfWords }}</span></button>
     </footer>
   </aside>
 </template>
@@ -58,7 +58,7 @@ import { useWords } from '../words'
 
 /** The familiars, down the left side: those that wait for the user on top, then project by project. */
 const props = defineProps<{ current: string | null; strip: boolean }>()
-const emit = defineEmits<{ open: [session: string]; summon: []; console: [] }>()
+const emit = defineEmits<{ open: [session: string]; home: []; summon: []; console: [] }>()
 const { t, n } = useWords()
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
@@ -80,19 +80,19 @@ const moreWords = (group: SessionGroup) => (opened.has(group.key) ? t('groups.fe
 const toggleAll = (key: string) => { if (!opened.delete(key)) opened.add(key) }
 /** Those that were put away, in the place of the others: read when they are asked for. */
 const shelf = ref(false)
+const shelfWords = computed(() => t(shelf.value ? 'shell.backToAll' : 'shell.archived'))
 function toggleShelf() {
   shelf.value = !shelf.value
   if (shelf.value) void store.loadArchived()
 }
 const shelved = computed<SessionGroup[]>(() => {
-  const words = find.value.trim().toLocaleLowerCase()
+  const words = props.strip ? '' : find.value.trim().toLocaleLowerCase()
   const rows = store.archived.filter((row) => !words || row.name.toLocaleLowerCase().includes(words) || (row.project ?? '').toLocaleLowerCase().includes(words))
   return [{ key: 'archived', kind: 'archived', name: '', rows, hidden: 0, total: rows.length }]
 })
-// A strip of heads has no way out of any of these: it shows everybody, and they are as they were once there is room again.
-const away = computed(() => shelf.value && !props.strip)
-const unread = computed(() => (away.value ? store.shelfFailure : store.failure))
-const groups = computed<SessionGroup[]>(() => away.value ? shelved.value : groupSessions(store.sessions, {
+const unread = computed(() => (shelf.value ? store.shelfFailure : store.failure))
+// A strip of heads has no way out of what was looked for or folded: it goes by neither, and both are as they were once there is room again.
+const groups = computed<SessionGroup[]>(() => shelf.value ? shelved.value : groupSessions(store.sessions, {
   held: store.held, open: opened, folded: props.strip ? undefined : folded, current: store.journal?.session ?? null, find: props.strip ? '' : find.value,
 }))
 const rows = computed(() => groups.value.reduce((sum, group) => sum + group.total, 0))
@@ -124,6 +124,11 @@ defineExpose({ openFind: () => { if (!finding.value) toggleFind(); else field.va
   --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2); --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky);
 }
 .rail__brand { display: flex; flex: none; align-items: center; gap: 10px; height: 56px; padding: 0 14px 0 24px; -webkit-app-region: drag; user-select: none; }
+.rail__home {
+  display: inline-flex; align-items: center; gap: 10px; min-width: 0; height: 34px; margin-left: -8px; padding: 0 8px; border: 0; border-radius: var(--nk-r-row);
+  background: none; cursor: pointer; -webkit-app-region: no-drag; transition: background var(--nk-t-fast) var(--nk-ease);
+}
+.rail__home:hover { background: color-mix(in srgb, var(--nk-card) 60%, transparent); }
 .rail__star { width: 15px; height: 15px; }
 .rail__name { color: var(--nk-ink); font: var(--nk-fw-title-strong) var(--nk-fs-lg)/1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .26em); white-space: nowrap; }
 .rail__page { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-label); line-height: 1.4; letter-spacing: calc(var(--nk-ls) * .3em); }
@@ -160,7 +165,8 @@ button.rail__head:hover { color: var(--nk-hover-ink); }
 .rail--strip .rail__plus { width: 40px; height: 40px; background: var(--nk-card); }
 .rail--strip .rail__list { padding-inline: 6px; }
 .rail--strip .rail__more { display: block; width: 40px; margin-inline: auto; padding: 0; text-align: center; }
-.rail--strip .rail__foot { justify-content: center; padding-inline: 0; }
+.rail--strip .rail__home { margin: 0; padding: 0 12px; }
+.rail--strip .rail__foot { flex-direction: column; align-items: center; padding-inline: 0; }
 .rail__gap { display: block; width: 24px; height: 1px; margin: 4px auto; background: var(--nk-line); }
 .rail__item--head:first-child .rail__gap { visibility: hidden; }
 

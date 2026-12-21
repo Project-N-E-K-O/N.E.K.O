@@ -3,6 +3,7 @@ import type { AgencyMessages } from './en-US'
 const messages: AgencyMessages = {
   title: '사무소',
   shell: {
+    home: '첫 화면으로',
     sessions: '사역마',
     resize: '목록 너비 조절',
     find: '사역마 찾기',

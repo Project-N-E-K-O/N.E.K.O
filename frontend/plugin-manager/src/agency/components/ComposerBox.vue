@@ -30,7 +30,7 @@ import { useWords } from '../words'
  * do. At work it is a word in passing; it can be told to change course, or asked something beside
  * the work, where its kind can do that. What it cannot do is not offered.
  */
-const props = defineProps<{ name: string; busy: boolean; abilities: KindAbilities; stopping: boolean }>()
+const props = defineProps<{ name: string; busy: boolean; abilities: KindAbilities | null; stopping: boolean }>()
 const text = defineModel<string>({ required: true })
 const emit = defineEmits<{ send: [text: string, how: Say | 'start']; stop: []; typed: [] }>()
 const { t } = useWords()
@@ -40,10 +40,10 @@ const inside = ref(false)
 const way = ref<Say>('tell')
 const placeholder = computed(() => t(`composer.placeholder.${props.busy ? way.value : 'start'}`, { name: props.name }))
 const ways = computed(() => [
-  // One that hears nothing while it is at work gets it once it is done: said so.
-  { id: 'tell', name: t(props.abilities.steer_mid_turn ? 'composer.tell' : 'composer.queue'), about: t(props.abilities.steer_mid_turn ? 'composer.tellAbout' : 'composer.queueAbout') },
-  ...(props.abilities.redirect ? [{ id: 'redirect', name: t('composer.redirect'), about: t('composer.redirectAbout') }] : []),
-  ...(props.abilities.ephemeral_ask ? [{ id: 'aside', name: t('composer.aside'), about: t('composer.asideAbout') }] : []),
+  // One that hears nothing while it is at work gets it once it is done: said so. Nothing more is offered where it is not known what it can do.
+  { id: 'tell', name: t(props.abilities?.steer_mid_turn ? 'composer.tell' : 'composer.queue'), about: t(props.abilities?.steer_mid_turn ? 'composer.tellAbout' : 'composer.queueAbout') },
+  ...(props.abilities?.redirect ? [{ id: 'redirect', name: t('composer.redirect'), about: t('composer.redirectAbout') }] : []),
+  ...(props.abilities?.ephemeral_ask ? [{ id: 'aside', name: t('composer.aside'), about: t('composer.asideAbout') }] : []),
 ])
 const wayWord = computed(() => (ways.value.find((each) => each.id === way.value) ?? ways.value[0]!).name)
 watch(() => [props.busy, ways.value.map((each) => each.id).join()] as const, () => {
