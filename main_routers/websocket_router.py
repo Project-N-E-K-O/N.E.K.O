@@ -1297,7 +1297,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             # Security: lanlan_name may disappear after rename/deletion.
             if lanlan_name not in session_manager:
                 logger.info(f"角色 {lanlan_name} 已被重命名或删除，关闭旧连接")
-                await websocket.close(code=window.CHANGED if pinned else 1000)
+                if pinned:
+                    raise window.RoleChanged(lanlan_name)
+                await websocket.close(code=1000)
                 break
             if _terminals.is_readonly(_terminal):
                 # Read-only terminal (another terminal controls input): default
@@ -2266,7 +2268,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 await session_manager[lanlan_name].send_status(json.dumps({"code": "UNKNOWN_ACTION", "details": {"action": action}}))
 
     except window.RoleChanged:
-        await websocket.close(code=window.CHANGED)
+        # A reload may already have closed this page while a route was awaiting.
+        await _terminals._close_quietly(websocket, code=window.CHANGED)
+        _ws_disconnect_reason = "normal_break"
     except WebSocketDisconnect:
         logger.info(f"WebSocket disconnected: {websocket.client}")
         _ws_disconnect_reason = "client_disconnect"

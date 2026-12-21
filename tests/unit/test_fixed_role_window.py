@@ -266,6 +266,66 @@ async def test_fixed_reader_must_match_final_manager_after_wait_for_control(host
         await _close((controller, first), (reader, second))
 
 
+@pytest.mark.parametrize("outcome", ["buffered", "already_closed", "peer_gone", "cancel", "normal"])
+async def test_role_change_close_finishes_cleanup(host, monkeypatch, outcome, caplog):
+    from starlette.websockets import WebSocket
+
+    sessions, ids = host
+    previous = websocket_router._ws_active_count.get("Lan", 0)
+    replacement = _manager(uid=SECOND)
+    closing = asyncio.Event()
+    closes = []
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "websocket.connect"})
+    incoming.put_nowait({
+        "type": "websocket.receive", "text": '{"action":"stream_data","input_type":"text","data":"test"}',
+    })
+    incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
+
+    async def send(message):
+        if message["type"] == "websocket.close":
+            closes.append(message["code"])
+            closing.set()
+            if outcome == "peer_gone":
+                raise OSError("transport disconnected")
+            if outcome == "cancel":
+                await asyncio.Event().wait()
+
+    async def reload_role():
+        sessions["Lan"] = replacement
+        terminal_control.expire_mismatched_windows("Lan", replacement)
+        await asyncio.wait_for(closing.wait(), 2)
+
+    async def receive():
+        message = await incoming.get()
+        if outcome == "buffered" and message["type"] == "websocket.receive":
+            await reload_role()
+        return message
+
+    async def route(*_):
+        if outcome == "already_closed":
+            # A reload closes the fixed page while the route is still deciding.
+            await reload_role()
+        else:
+            sessions["Lan"] = replacement
+        return websocket_router.RouteClaim.UNCLAIMED
+
+    monkeypatch.setattr(websocket_router, "route_external_stream_message", route)
+    socket = WebSocket({"type": "websocket", "query_string": f"character_uid={FIRST}".encode()}, receive, send)
+    task = _connect(socket)
+    if outcome == "cancel":
+        await asyncio.wait_for(closing.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await asyncio.wait_for(task, 3)
+    assert "WebSocket handler error" not in caplog.text
+    assert closes == [4409]
+    assert "Lan" not in ids and websocket_router._ws_active_count["Lan"] == previous
+    assert not replacement.calls and not replacement.statuses and not replacement.cleanup_calls
+
+
 async def test_replaced_fixed_socket_cannot_end_or_clean_up_the_other_character(host):
     sessions, _ = host
     manager = sessions["Lan"]
