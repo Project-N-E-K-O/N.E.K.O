@@ -1409,7 +1409,7 @@ class AsrRuntimeMixin:
         resource_optimization_override=...,
         provider_preference_override=...,
         connect_budget_seconds: float | None = None,
-    ) -> None:
+    ) -> bool | None:
         return await AsrPipelineCoordinator.for_manager(self)._start_independent_asr_if_enabled(
             input_mode,
             preserve_hot_swap_audio=preserve_hot_swap_audio,
@@ -1428,7 +1428,7 @@ class AsrRuntimeMixin:
         handshake_override=...,
         resource_optimization_override=...,
         provider_preference_override=...,
-    ) -> None:
+    ) -> bool | None:
         return await AsrPipelineCoordinator.for_manager(self)._rerun_route_for_deduped_start(
             input_mode,
             lease_connection_id=lease_connection_id,

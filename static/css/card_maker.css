@@ -190,7 +190,10 @@ html.card-maker-embed #model-viewport #pngtuber-container {
   top: var(--nk-s-4);
   left: var(--nk-s-4);
   z-index: var(--nk-z-dock);
-  width: 184px;
+  /* 平时 184px；图层名长的语言跟着名字放宽，编号不能被省略号吃掉 */
+  width: max-content;
+  min-width: 184px;
+  max-width: 240px;
   /* 下面是「重置构图」那一条，给它留位置；舞台矮到连标题、一行图层和底下的按钮都放不下时，先保住这些 */
   max-height: min(340px, max(calc(100% - 100px), min(132px, calc(100% - 32px))));
   padding: 0;
@@ -695,6 +698,22 @@ html.card-maker-embed #model-viewport #pngtuber-container {
 
 .export-actions > .nk-btn--primary {
   width: 100%;
+}
+
+/* 卡面存下来了但附带信息没写进去：说明放在按钮上方，可以折行，按钮上只留短文字 */
+.card-save-status {
+  max-height: 96px;   /* 原因里可能有很长的路径：在里面滚，不把保存按钮顶出面板 */
+  margin: 0 0 var(--nk-s-2);
+  overflow-y: auto;
+  color: var(--nk-warn);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  overflow-wrap: anywhere;
+}
+
+/* 没话说时不占间距；不用 display: none，读屏才会念出后来写进去的说明 */
+.card-save-status:empty {
+  position: absolute;
 }
 
 /* ---------- 贴纸网格（去外框化，柔和触感瓷砖自适应铺满创作卡） ---------- */
