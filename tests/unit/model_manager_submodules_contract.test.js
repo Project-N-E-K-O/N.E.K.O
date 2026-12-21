@@ -520,6 +520,31 @@ test('mmd delete modal takes every visible string from the locale pack and leave
     for (const text of [...confirms, ...statuses]) assert.doesNotMatch(text, han);
 });
 
+test('upload progress keeps its locale key until the next message replaces it', () => {
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'page-controller.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('    const setUploadStatusMessage = (');
+    const end = source.indexOf('\n    };\n', start);
+    assert.ok(start > 0 && end > start);
+    const uploadStatus = createFakeElement('div');
+    uploadStatus.replaceChildren = () => { uploadStatus.children.length = 0; };
+    const setMessage = vm.runInNewContext(`${source.slice(start, end)}\n    }; setUploadStatusMessage`, {
+        uploadStatus, window: {}, document: createFakeDocument(),
+    });
+
+    setMessage('正在上传模型...', null, 'live2d.uploadingModel');
+    assert.equal(uploadStatus.children[0].getAttribute('data-i18n'), 'live2d.uploadingModel');
+    setMessage('✗ locked', 'x-circle');
+    assert.equal(uploadStatus.children.length, 1);
+    assert.equal(uploadStatus.children[0].textContent, 'locked');
+    assert.equal(uploadStatus.children[0].getAttribute('data-i18n'), null);
+
+    // 四条「进行中」提示都带键，没有哪条还在直接写文字
+    for (const key of ['live2d.uploadingModel', 'live2d.pngtuberUploading', 'live2d.uploadingVRMModel', 'live2d.vrmUpload.detectingOrientation']) {
+        assert.ok(source.includes(`null, '${key}');`), key);
+    }
+    assert.doesNotMatch(source, /uploadStatus\.textContent = t\(/);
+});
+
 test('vrm-expression-controls populates expressions and toggles play/stop state with live getters', () => {
     const win = loadSubmodulesInVm();
     const select = createFakeElement('select', { id: 'vrm-expression-select' });

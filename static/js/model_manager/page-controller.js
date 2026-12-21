@@ -172,7 +172,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     // 上传状态行里的成功、失败、警告：图标（登记表 check-circle / x-circle / warning）和字分两段，
     // 不再往文字里拼 ✓ ✗ ⚠（兜底文案里带的这几个符号在这里去掉）
-    const setUploadStatusMessage = (text, icon) => {
+    // 「正在上传」会一直留到传完，要传 i18nKey：键留在文字上，中途切语言才会重译，换下一条或清空时随这段字一起没了
+    const setUploadStatusMessage = (text, icon, i18nKey) => {
         if (!uploadStatus) return;
         const message = String(text == null ? '' : text).replace(/^\s*[✓✗⚠]\uFE0F?\s*/, '');
         uploadStatus.replaceChildren();
@@ -181,6 +182,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         const textSpan = document.createElement('span');
         textSpan.textContent = message;
+        if (i18nKey) textSpan.setAttribute('data-i18n', i18nKey);
         uploadStatus.append(textSpan);
     };
     const modelTypeSelect = document.getElementById('model-type-select');
@@ -7478,7 +7480,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const files = Array.from(e.target.files);
         if (files.length === 0) return;
 
-        uploadStatus.textContent = t('live2d.uploadingModel', '正在上传模型...');
+        setUploadStatusMessage(t('live2d.uploadingModel', '正在上传模型...'), null, 'live2d.uploadingModel');
         setUploadStatusTone('info');
         uploadBtn.disabled = true;
 
@@ -7559,7 +7561,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const selection = userModelSelectionGeneration, display = modelDisplaySwitchGeneration;
         const uploadCurrent = () => currentModelType === 'pngtuber' && selection === userModelSelectionGeneration && display === modelDisplaySwitchGeneration;
 
-        uploadStatus.textContent = t('live2d.pngtuberUploading', '正在上传PNGTuber模型...');
+        setUploadStatusMessage(t('live2d.pngtuberUploading', '正在上传PNGTuber模型...'), null, 'live2d.pngtuberUploading');
         if (uploadStatus.dataset) uploadStatus.dataset.tone = 'info';
         uploadBtn.disabled = true;
 
@@ -7679,7 +7681,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
-        uploadStatus.textContent = t('live2d.uploadingVRMModel', '正在上传VRM模型...');
+        setUploadStatusMessage(t('live2d.uploadingVRMModel', '正在上传VRM模型...'), null, 'live2d.uploadingVRMModel');
         setUploadStatusTone('info');
         uploadBtn.disabled = true;
 
@@ -7722,7 +7724,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 if (result.model_path && window.VRMOrientationDetector && window.vrmManager) {
                     try {
-                        uploadStatus.textContent = t('live2d.vrmUpload.detectingOrientation', '正在检测并修正模型朝向...');
+                        setUploadStatusMessage(t('live2d.vrmUpload.detectingOrientation', '正在检测并修正模型朝向...'), null, 'live2d.vrmUpload.detectingOrientation');
 
                         // 转换模型路径为URL格式
                         // result.model_path 可能是本地路径（如 C:/Users/.../file.vrm）
