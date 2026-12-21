@@ -40,7 +40,8 @@ async def test_enable_uses_one_notice_not_a_second_connection(case):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["repeat", "different_args", "same_socket", "withdraw", "next_turn", "stop",
                                   "second_failure", "normal_write", "mismatch_then_match", "taken",
-                                  "taken_before_error", "expired_with_reply"])
+                                  "taken_before_error", "expired_with_reply", "interrupted",
+                                  "interrupted_temp", "interrupted_screen", "interrupted_in_queue"])
 async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, case):
     first, second = Socket(), Socket()
     client, api = setup(monkeypatch, first, second)
@@ -48,7 +49,9 @@ async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, cas
     async def save(call):
         if case == "taken_before_error":
             await client.cancel_for_audio_takeover()
-        return ToolResult("one", "save", {"saved": True}, expires_with_reply=case == "expired_with_reply")
+        return ToolResult("one", "save", {"saved": True},
+                          expires_with_reply=case in ("expired_with_reply", "interrupted_temp", "interrupted_in_queue"),
+                          screen_evidence=case == "interrupted_screen")
 
     client.on_tool_call = AsyncMock(side_effect=save)
     attempts = []
@@ -76,6 +79,8 @@ async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, cas
         first.push("function_call", **call)
         await until(lambda: attempts and not client._tool_tasks)
         socket = first
+        if case in ("interrupted", "interrupted_temp", "interrupted_screen"):
+            first.push("output.interrupted")
         if case != "same_socket":
             first.push("interaction.requires_reconnection")
             first.items.put_nowait(None)
@@ -89,6 +94,13 @@ async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, cas
             client.ws.interrupt()
         elif case == "different_args":
             call["arguments"] = {"note": "red"}
+        elif case == "interrupted_in_queue":
+            async with client.ws.send_lock:
+                client.ws._function_call(SimpleNamespace(**call))
+                assert client._tool_tasks
+                before = client.ws._reply_epoch
+                second.push("output.interrupted")
+                await until(lambda: client.ws._reply_epoch != before)
         elif case == "mismatch_then_match":
             for change in ({"arguments": {"note": "red"}}, {"name": "wrong"}):
                 client.ws._function_call(SimpleNamespace(**(call | change)))
@@ -99,7 +111,8 @@ async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, cas
         for _ in range(2):
             client.ws._function_call(SimpleNamespace(**call))
             await asyncio.gather(*tuple(client._tool_tasks), return_exceptions=True)
-        replay = case in ("repeat", "second_failure", "mismatch_then_match", "taken", "taken_before_error")
+        replay = case in ("repeat", "second_failure", "mismatch_then_match", "taken", "taken_before_error",
+                          "interrupted")
         assert len(attempts) == (2 if replay else 1)
         assert attempts[0] == attempts[-1]
         api.create.assert_awaited_once()
@@ -266,7 +279,8 @@ async def test_duplex_card_at_next_text_request(monkeypatch, case):
 
 
 @pytest.mark.asyncio
-async def test_duplex_real_manager_admits_plugin_only_after_click(monkeypatch):
+@pytest.mark.parametrize("retire", ["none", "stop", "turn", "close"])
+async def test_duplex_real_manager_admits_plugin_only_after_click(monkeypatch, retire):
     from tests.unit.test_core_reply_and_tool_dispatch import _host
 
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
@@ -281,7 +295,16 @@ async def test_duplex_real_manager_admits_plugin_only_after_click(monkeypatch):
     host._push_focus_thinking = AsyncMock()
     host._fire_task = asyncio.create_task
     host.tool_registry = registry = ToolRegistry()
-    handler = AsyncMock(return_value="saved")
+    started, release = asyncio.Event(), asyncio.Event()
+    writes = []
+
+    async def save(args):
+        started.set()
+        await release.wait()
+        writes.append(args)
+        return "saved"
+
+    handler = AsyncMock(side_effect=save)
     item = candidate(handler=handler)
     registry.register(item)
     runtime.get_runtime(host)
@@ -303,11 +326,28 @@ async def test_duplex_real_manager_admits_plugin_only_after_click(monkeypatch):
         card = host.websocket.send_json.await_args.args[0]
         await client.stream_audio(b"\x00\x11" * 1600)
         assert socket.sent and not any(e["event_type"] == "function_result" for e in socket.sent)
-        answer = await action_confirm.answer(
+        answer = asyncio.create_task(action_confirm.answer(
             card["task_id"], {"question_id": card["question_id"], "choice": "yes"},
             {"Lan": host}, action_scope="scope",
-        )
-        assert answer == "applied"
+        ))
+        await asyncio.wait_for(started.wait(), 2)
+        if retire == "stop":
+            conn.interrupt()
+        elif retire == "turn":
+            client.note_user_turn_started()
+        elif retire == "close":
+            await client.close()
+        if retire != "none":
+            await until(lambda: not client._tool_tasks)
+        release.set()
+        outcome = await asyncio.wait_for(answer, 2)
+        if retire != "none":
+            assert not writes
+            assert outcome == "unknown"
+            assert not any(e["event_type"] == "function_result" for e in socket.sent)
+            return
+        assert outcome == "applied"
+        assert writes == [{"title": "blue"}]
         conn._function_call(request)
         await until(lambda: not client._tool_tasks)
         handler.assert_awaited_once_with({"title": "blue"})
@@ -359,3 +399,32 @@ async def test_late_card_retry_never_overrides_a_later_delivered_summary():
     assert "old" in coord.pending_commits
     await coord.flush_pending_commits()
     assert coord.duplex_cards["one"]["summary"] == "new"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consume", [False, True])
+async def test_untracked_old_delivery_cannot_reintroduce_a_superseded_summary(consume):
+    from tests.unit.test_proactive_sm_integration import _make_mgr
+    from main_logic.core.task_outcome import _MAX_TRACKED_CALLBACKS
+
+    manager = _make_mgr()
+    manager.commit_task_outcome = AsyncMock(return_value=True)
+    coord = manager.task_outcome_coordinator
+
+    def track(task, key):
+        cb = {"_callback_delivery_id": key, "_task_outcome_block": {"type": "task_outcome"},
+              "task_id": task, "_duplex_card_role": ("Lan", "uid"), "summary": key}
+        coord.track_callback(cb)
+        return cb
+
+    old = track("one", "old")
+    for i in range(_MAX_TRACKED_CALLBACKS):
+        track(str(i), f"filler-{i}")
+    assert "old" not in coord.tracked_callbacks and "old" not in coord.pending_commits
+    new = track("one", "new")
+    await coord.commit_callback(new, mode="standalone")
+    assert coord.duplex_cards["one"]["summary"] == "new"
+    if consume:
+        coord.duplex_cards.clear()
+    await coord.commit_callback(old, mode="standalone")
+    assert coord.duplex_cards.get("one", {}).get("summary") == (None if consume else "new")

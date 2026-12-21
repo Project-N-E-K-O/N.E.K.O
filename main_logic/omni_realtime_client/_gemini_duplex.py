@@ -35,7 +35,7 @@ class _UnsentReceipt:
     name: str
     arguments: str
     payload: str
-    temporary: bool
+    reply_epoch: int | None
 
 
 def _client(api_key):
@@ -133,6 +133,7 @@ class DuplexConnection:
         self.calls = set()
         # Failed writes only. Retain no handler, images, or full ToolResult.
         self._unsent = {}
+        self._reply_epoch = 0
         self.tools_paused = False
         self.tools = {
             tool.name: tool for tool in client._tool_definitions
@@ -313,7 +314,7 @@ class DuplexConnection:
         self.calls.add(call_id)
         owner = self.client._capture_tool_task_owner(self)
         self.client._create_tool_task(
-            self._answer_tool(owner, call_id, name, getattr(event, "arguments", None)),
+            self._answer_tool(owner, call_id, name, getattr(event, "arguments", None), self._reply_epoch),
             call_ids=(call_id,),
         )
 
@@ -323,17 +324,29 @@ class DuplexConnection:
             for t in self.client._tool_definitions
         )
 
+    def _interrupt_reply(self):
+        # A provider interruption does not necessarily start a new user
+        # turn. Keep ordinary same-turn outcomes, retire reply-only data.
+        self._reply_epoch += 1
+        self._unsent = {key: item for key, item in self._unsent.items() if item.reply_epoch is None}
+
+    def _reply_expired(self, epoch):
+        return epoch is not None and (self.dialogue.muted or epoch != self._reply_epoch)
+
     async def _resend_receipt(self, pending: _UnsentReceipt):
         async with self.send_lock:
             if (not await self._writable() or pending.interaction != self.id or self.tools_paused
-                    or (self.dialogue.muted and pending.temporary) or not self._registered(pending.name)
+                    or self._reply_expired(pending.reply_epoch) or not self._registered(pending.name)
                     or not self.client._tool_task_owner_is_current(pending.owner)):
                 return
             await self.socket.send(json.loads(pending.payload))
             if self.current() and not self.dialogue.muted and self.client._tool_task_owner_is_current(pending.owner):
                 self.client._note_live_result_sent()
 
-    async def _answer_tool(self, owner, call_id, name, args):
+    async def _answer_tool(self, owner, call_id, name, args, reply_epoch=None):
+        if reply_epoch is None:
+            reply_epoch = self._reply_epoch
+
         def valid():
             return (self.current() and not self._receive_ended.is_set()
                     and self.client._tool_task_owner_is_current(owner))
@@ -370,11 +383,15 @@ class DuplexConnection:
         async with self.send_lock:
             if not await self._writable() or not valid():
                 return
+            temporary_epoch = None
             if self.tools_paused:
                 failed, result = True, {"error": "tools paused after stop", "stop": True, "retry": False}
             elif reply is not None and not never_ran:
-                expired = self.dialogue.muted and (reply.expires_with_reply or reply.screen_evidence)
-                failed, result = _tool_receipt(reply, withhold=expired or not self._registered(name))
+                if reply.expires_with_reply or reply.screen_evidence:
+                    temporary_epoch = reply_epoch
+                failed, result = _tool_receipt(
+                    reply, withhold=self._reply_expired(temporary_epoch) or not self._registered(name),
+                )
             receipt = {
                 "event_type": "function_result", "call_id": call_id,
                 "name": name, "is_error": failed, "result": result,
@@ -383,7 +400,7 @@ class DuplexConnection:
                 await self.socket.send(receipt)
             except Exception:
                 if (reply is not None and not never_ran and valid() and not self.tools_paused
-                        and self._registered(name)):
+                        and not self._reply_expired(temporary_epoch) and self._registered(name)):
                     # Freeze exactly the wire payload while still holding the
                     # old leg. Never replay across interactions or new turns.
                     with suppress(TypeError, ValueError, RecursionError):
@@ -394,7 +411,7 @@ class DuplexConnection:
                                 self._unsent.pop(next(iter(self._unsent)))
                             self._unsent[call_id] = _UnsentReceipt(
                                 self._leg_ending, self.id, owner, name, original, encoded,
-                                reply.expires_with_reply or reply.screen_evidence,
+                                temporary_epoch,
                             )
                 raise
             if valid() and not self.dialogue.muted:
@@ -511,6 +528,7 @@ class DuplexConnection:
                 if kind == "output.audio.append":
                     self._buffer(event.data)
                 elif kind == "output.interrupted":
+                    self._interrupt_reply()
                     self._clear_playback()
                     self.streams = {key: source for key, source in self.streams.items() if source == "user"}
                     had_audio = self.dialogue.has_audio
@@ -566,6 +584,7 @@ class DuplexConnection:
         self.gap_bytes = self.queued_bytes = 0
 
     def interrupt(self, *, pause_tools=True):
+        self._interrupt_reply()
         if pause_tools:
             self._unsent.clear()
             self.tools_paused = True

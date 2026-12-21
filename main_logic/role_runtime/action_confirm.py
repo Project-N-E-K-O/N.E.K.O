@@ -78,7 +78,9 @@ class _Question:
         self.current = current
         self.deadline = asyncio.get_running_loop().time() + CARD_SECONDS
         self.closed = asyncio.Event()
-        self.answering = None
+        # Only a tool with an existing background owner needs a rendezvous.
+        self.approval: asyncio.Future[bool] | None = None
+        self.outcome: asyncio.Future[str] | None = None
         self.delivered = False
 
     def same_target(self) -> bool:
@@ -176,18 +178,35 @@ def offer(
 async def offer_and_wait(owner, question, callback, *, current, controller) -> None:
     """Wait only in a background tool job, never on the voice receive loop.
 
-    The caller owns its execution receipt. Closing the card does not imply
-    consent: only answer() can invoke callback, including after a slow close.
+    The caller owns both execution and its receipt. Closing the card does
+    not imply consent: only answer() can release the original task to run.
     """
     if not offer(owner, question, callback, current=current, controller=controller, tool_arguments=True):
         return
     card = owner.component("action_confirmation").pending
+    outcome = card.outcome = asyncio.get_running_loop().create_future()
     try:
         await card.closed.wait()
-        if card.answering is not None:
-            await card.answering.wait()
+        if card.approval is None or not await card.approval:
+            return
+        # Run inside the original realtime tool task. A stop, new input or
+        # disconnect cancels its await all the way into a cooperative handler.
+        if outcome.get_loop().time() >= card.deadline or not card.same_target():
+            outcome.set_result("not_taken")
+            return
+        outcome.set_result(await _execute(card))
     finally:
         card.close()
+        if not outcome.done():
+            outcome.set_result("unknown")
+
+
+async def _execute(card: _Question) -> str:
+    try:
+        return "applied" if await card.callback() is True else "not_taken"
+    except Exception:
+        # An exception can follow a write. Never claim success or retry.
+        return "unknown"
 
 
 def _pending(card: _Question) -> bool:
@@ -232,18 +251,21 @@ async def answer(task_id: str, payload: dict, managers, *, action_scope: str) ->
         return "not_taken"
     if choice == "no":
         return "declined"
-    # Install this before yielding to a waiter woken by close().
-    card.answering = asyncio.Event()
+    # Install the approval before yielding to the owner woken by close().
+    if card.outcome is not None:
+        card.approval = asyncio.get_running_loop().create_future()
     try:
         await card.job
         # The close frame may have taken the rest of the confirmation window.
         if (card.job.get_loop().time() >= card.deadline
                 or managers.get(card.name) is not card.manager or not card.same_target()):
             return "not_taken"
-        try:
-            return "applied" if await card.callback() is True else "not_taken"
-        except Exception:
-            # An exception can follow a write. Never claim success or retry.
-            return "unknown"
+        if card.approval is None:
+            return await _execute(card)
+        if card.approval.done() or card.outcome is None or card.outcome.done():
+            return "not_taken"
+        card.approval.set_result(True)
+        return await asyncio.shield(card.outcome)
     finally:
-        card.answering.set()
+        if card.approval is not None and not card.approval.done():
+            card.approval.set_result(False)

@@ -171,6 +171,8 @@ class TaskOutcomeCoordinator:
         # Compact, confirmed card notices only, never the callback or its media.
         self.duplex_cards: dict[str, dict] = {}
         self._card_sequence = 0
+        self._committed_order: dict[str, int] = {}
+        self._order_floor = 0
         self.tracked_callbacks: dict[str, dict[str, Any]] = {}
         self.pending_commits: dict[str, dict[str, Any]] = {}
         self.flushing_pending: bool = False
@@ -330,6 +332,8 @@ class TaskOutcomeCoordinator:
         """Increment conversation generation so delayed commits from cleared turns become no-ops."""
         new_gen = self.get_generation() + 1
         self.duplex_cards.clear()
+        self._committed_order.clear()
+        self._order_floor = 0
         self.generation = new_gen
         return new_gen
 
@@ -341,8 +345,9 @@ class TaskOutcomeCoordinator:
             return
         delivery_id = str(cb.get("_callback_delivery_id") or "").strip()
         # Tracking alone is not delivery. Keep a stable order across retries.
-        if self.tracked_callbacks.get(delivery_id) is not cb:
+        if cb.get("_card_order_id") != delivery_id:
             self._card_sequence += 1
+            cb["_card_order_id"] = delivery_id
             cb["_card_order"] = self._card_sequence
         cb.setdefault("_task_outcome_generation", self.get_generation())
         self.tracked_callbacks[delivery_id] = cb
@@ -353,20 +358,21 @@ class TaskOutcomeCoordinator:
     def _remember_duplex_card(self, cb):
         from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY, DELIVERY_RETRACTED_KEY
 
-        if cb.get("_duplex_card_replaced") or cb.get("_task_outcome_superseded") or cb.get(DELIVERY_RETRACTED_KEY):
+        if cb.get("_task_outcome_superseded") or cb.get(DELIVERY_RETRACTED_KEY):
             return
         key = str(cb.get("task_id") or cb["_callback_delivery_id"])
-        order = cb.get("_card_order", 0)
-        # A newer *committed* card retires older summary candidates. Mark
-        # in-flight and reconnect entries too, so a late delivery cannot
-        # restore an old status even after the new summary has been read.
-        if cb.get("task_id"):
-            from itertools import chain
-
-            for previous in chain(self.tracked_callbacks.values(), (e.get("cb") for e in self.pending_commits.values())):
-                if (previous and previous.get("_card_order", 0) < order
-                        and self.is_same_commission_card_replacement(previous, cb)):
-                    previous["_duplex_card_replaced"] = True
+        order = cb.get("_card_order")
+        if cb.get("task_id") and isinstance(order, int):
+            # The oldest write can finish after both tracking and the newer
+            # summary have been consumed. Keep just the successful sequence
+            # per task. If even that history rolls off, skip uncertain late
+            # summaries rather than reintroducing an older outcome.
+            if order <= max(self._order_floor, self._committed_order.get(key, 0)):
+                return
+            self._committed_order[key] = order
+            if len(self._committed_order) > _MAX_TRACKED_CALLBACKS:
+                oldest = min(self._committed_order, key=self._committed_order.get)
+                self._order_floor = self._committed_order.pop(oldest)
         self.duplex_cards.pop(key, None)
         role = cb.get("_duplex_card_role")
         summary = cb.get("summary")
