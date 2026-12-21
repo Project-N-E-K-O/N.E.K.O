@@ -1671,7 +1671,6 @@ async def _start_numeric_session(request: Request):
                         and await asyncio.to_thread(
                             archive_store.has_valid_public_archive,
                             session_id=existing.session.session_id,
-                            story_id=legacy_story_id,
                         )
                     ):
                         # The one archive slot for this id holds a readable copy of another

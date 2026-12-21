@@ -10429,3 +10429,267 @@ def test_a_published_copy_with_a_leftover_staged_file_is_not_reported_as_pending
     assert store._read(store._session_path(session_id))["receipt_id"] == receipt_id
     assert store.has_staged_public_archive(receipt_id) is True
     assert store.has_pending_public_archive(receipt) is False
+
+
+def test_session_id_is_claimed_ignores_a_corrupt_receipt_of_another_performance(tmp_path):
+    """A single damaged record must not claim every Session id for the whole theater."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    store.root.mkdir(parents=True, exist_ok=True)
+    (store.root / ("theater_end_" + "c" * 40 + ".json")).write_bytes(b"{corrupt")
+    (store.root / ("staged-theater_end_" + "e" * 40 + ".json")).write_bytes(b"{corrupt")
+
+    assert store.session_id_is_claimed("brand_new_next_to_corrupt_records") is False
+
+    # A readable record that names the id still claims it.
+    receipt_id = "theater_end_" + "d" * 40
+    store._write(store._receipt_path(receipt_id), {
+        "receipt_id": receipt_id,
+        "session_id": "brand_new_next_to_corrupt_records",
+        "revision": 1,
+        "status": "written",
+    })
+
+    assert store.session_id_is_claimed("brand_new_next_to_corrupt_records") is True
+
+
+def test_has_pending_public_archive_keeps_a_copy_whose_confirmation_is_missing(tmp_path):
+    """Body coverage is not confirmation: a same-version copy without it is still pending."""
+
+    session_id = "pending_without_confirmation"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_pending_without_confirmation",
+    )
+    first = store.create_or_get(session(1))
+    store.update(first, status="written")
+    second = store.create_or_get(session(2))
+    store.stage_public_archive(receipt=second, title="本场", session=session(2), ending=None)
+    second = store.update(second, status="written")
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 2,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [],
+    })
+
+    # The version-only rule reads this as published and the retry would never persist revision 2.
+    assert store.has_valid_public_archive(session_id=session_id, story_id=story_id, revision=2) is True
+    assert store.has_pending_public_archive(second) is True
+
+    result = store.commit_staged_public_archive(second)
+
+    assert result.status == "complete"
+    published = store._read(store._public_archive_path(session_id))
+    assert published["confirmed_revision"] == 2
+    assert published["revision"] == 2
+    assert store.has_pending_public_archive(store.load(str(second["receipt_id"]))) is False
+
+
+def test_a_non_pointed_commit_does_not_call_a_copy_without_confirmation_redundant(tmp_path):
+    """An older retry must not report itself superseded by a copy that never confirmed it."""
+
+    session_id = "non_pointed_without_confirmation"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_non_pointed_without_confirmation",
+    )
+    receipt = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=receipt, title="本场", session=session(1), ending=None)
+    receipt = store.update(receipt, status="written")
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 1,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [],
+    })
+    store._write(store._session_path(session_id), {
+        "receipt_id": "theater_end_" + "f" * 40,
+        "archived_through_revision": 1,
+    })
+
+    result = store.commit_staged_public_archive(receipt)
+
+    assert result.status == "not_pointed"
+    assert store.has_staged_public_archive(str(receipt["receipt_id"])) is True
+
+
+def test_commit_refuses_a_copy_of_another_story_or_an_older_performance(tmp_path):
+    """The single slot is keyed by Session id: another story or performance owns its own copy."""
+
+    story_slot = _boundary_store(tmp_path / "story", "commit_foreign_story_slot", "character_foreign_story")
+    store, session, binding, story_id, opening_performed_at = story_slot
+    receipt = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=receipt, title="本场", session=session(1), ending=None)
+    receipt = store.update(receipt, status="written")
+    store._write(store._public_archive_path("commit_foreign_story_slot"), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_owned_elsewhere",
+        "session_id": "commit_foreign_story_slot",
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 5,
+        "confirmed_revision": 5,
+        "pinned": True,
+        "created_at": "2025-01-01T00:00:00+00:00",
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [],
+    })
+
+    result = store.commit_staged_public_archive(receipt)
+
+    assert result.status == "not_pointed"
+    published = store._read(store._public_archive_path("commit_foreign_story_slot"))
+    assert published["story_id"] == "story_owned_elsewhere"
+    assert published["revision"] == 5
+    assert published["pinned"] is True
+    assert published["created_at"] == "2025-01-01T00:00:00+00:00"
+    assert store.has_staged_public_archive(str(receipt["receipt_id"])) is True
+
+    older = _boundary_store(tmp_path / "older", "commit_older_performance_slot", "character_older_performance")
+    other_store, other_session, other_binding, other_story_id, other_opening = older
+    other_store._write(other_store._public_archive_path("commit_older_performance_slot"), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": other_story_id,
+        "session_id": "commit_older_performance_slot",
+        "character_id": other_binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 1,
+        "confirmed_revision": 1,
+        "pinned": True,
+        "created_at": "2025-01-01T00:00:00+00:00",
+        "opening": {"performed_at": "2026-12-19T00:00:00+00:00"},
+        "turns": [],
+    })
+    other_receipt = other_store.create_or_get(other_session(2))
+    other_store.stage_public_archive(
+        receipt=other_receipt, title="本场", session=other_session(2), ending=None,
+    )
+    other_receipt = other_store.update(other_receipt, status="written")
+
+    result = other_store.commit_staged_public_archive(other_receipt)
+
+    assert result.status == "not_pointed"
+    published = other_store._read(other_store._public_archive_path("commit_older_performance_slot"))
+    assert published["revision"] == 1
+    assert published["opening"]["performed_at"] == "2026-12-19T00:00:00+00:00"
+    assert published["pinned"] is True
+    assert other_store.has_staged_public_archive(str(other_receipt["receipt_id"])) is True
+    assert other_opening != "2026-12-19T00:00:00+00:00"
+
+
+def test_receipt_adoption_refuses_a_pointer_to_another_performance(tmp_path):
+    """A surviving pointer must not hand another story, character or performance this receipt."""
+
+    session_id = "pointer_owner_check"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_pointer_owner",
+    )
+    receipt = store.create_or_get(session(1))
+    store.update(receipt, status="written")
+    pointer_before = store._read(store._session_path(session_id))
+
+    def variant(*, story=None, character=None, opening=None, revision=1):
+        return SimpleNamespace(
+            story_package_id=story or story_id,
+            session_id=session_id,
+            revision=revision,
+            catgirl_binding={"character_id": character or binding["character_id"], "catgirl_name": "小禾"},
+            opening_performed_at=opening or opening_performed_at,
+            forgotten_through_revision=-1,
+            opening_performance={"performance": "本场开场。"},
+            performance_history=session(revision).performance_history,
+        )
+
+    for candidate in (
+        variant(story="story_owned_elsewhere"),
+        variant(character="character_someone_else"),
+        variant(opening="2026-12-19T00:00:00+00:00", revision=2),
+    ):
+        with pytest.raises(NumericV2ArchiveError) as error:
+            store.create_or_get(candidate)
+        assert str(error.value) == "numeric_end_receipt_identity_conflict"
+
+    assert store.load(str(receipt["receipt_id"]))["status"] == "written"
+    assert store._read(store._session_path(session_id)) == pointer_before
+
+
+def test_a_superseded_commit_persists_the_confirmation_it_alone_records(tmp_path):
+    """Dropping an older staged copy must first make its confirmation durable."""
+
+    session_id = "superseded_confirmation"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_superseded_confirmation",
+    )
+    first = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=first, title="本场", session=session(1), ending=None)
+    first = store.update(first, status="written")
+    assert store.commit_staged_public_archive(first).status == "complete"
+    second = store.create_or_get(session(2))
+    store.stage_public_archive(receipt=second, title="本场", session=session(2), ending=None)
+    second = store.update(second, status="written")
+    # Another build published the whole Session as revision 3 but memory only confirmed revision 1.
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 3,
+        "confirmed_revision": 1,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [{"revision": 3, "text": "本场第3幕"}],
+    })
+
+    result = store.commit_staged_public_archive(second)
+
+    assert result.status == "superseded"
+    published = store._read(store._public_archive_path(session_id))
+    # The newer body stays, and revision 2 is now the durable confirmation boundary.
+    assert published["revision"] == 3
+    assert published["turns"] == [{"revision": 3, "text": "本场第3幕"}]
+    assert published["confirmed_revision"] == 2
+    assert store.has_staged_public_archive(str(second["receipt_id"])) is False
+
+
+def test_restart_conflicts_when_the_cold_archive_belongs_to_another_story(tmp_path, monkeypatch):
+    """A slot held by another story's readable copy must block the backfill that would overwrite it."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "legacy_foreign_story_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        receipt = store.load(ended.json()["end_receipt_id"])
+        store.update(receipt, status="written")
+        store._write(store._public_archive_path(scope["session_id"]), {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": "story_owned_elsewhere",
+            "session_id": scope["session_id"],
+            "character_id": "character_" + "9" * 32,
+            "catgirl_name": "小葵",
+            "revision": 2,
+            "confirmed_revision": 2,
+            "turns": [],
+        })
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"],
+            "session_id": "legacy_foreign_story_target",
+            "replace_existing": True,
+        })
+
+        assert restarted.status_code == 409, restarted.text
+        assert restarted.json()["reason"] == "numeric_public_archive_conflict"
+        assert store._read(store._public_archive_path(scope["session_id"]))["story_id"] == "story_owned_elsewhere"
+        assert store._session_path(scope["session_id"]).is_file() is True
+        assert store.load(ended.json()["end_receipt_id"])["status"] == "written"
