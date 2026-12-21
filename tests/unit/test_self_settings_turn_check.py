@@ -6031,7 +6031,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
 
             # 1a: turn end -> renew session must NOT cancel the running local check.
             queue.put_nowait({"type": "user", "data": {"data": "帮我打开悬浮字幕", "input_type": "transcript"}})
-            queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的我这就帮你打开悬浮字幕", "isNewMessage": True}})
+            queue.put_nowait({"type": "json", "data": {"type": "assistant_response", "text": "好的我这就帮你打开悬浮字幕", "isNewMessage": True}})
             queue.put_nowait({"type": "system", "data": "turn end"})
             await asyncio.wait_for(started_events[0].wait(), timeout=5.0)
 
@@ -6046,7 +6046,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
 
             # 1b: turn end -> session end must NOT cancel the running local check.
             queue.put_nowait({"type": "user", "data": {"data": "帮我关闭悬浮字幕", "input_type": "transcript"}})
-            queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的我这就帮你关闭悬浮字幕", "isNewMessage": True}})
+            queue.put_nowait({"type": "json", "data": {"type": "assistant_response", "text": "好的我这就帮你关闭悬浮字幕", "isNewMessage": True}})
             queue.put_nowait({"type": "system", "data": "turn end"})
             await asyncio.wait_for(started_events[1].wait(), timeout=5.0)
 
@@ -6060,7 +6060,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
 
             # 1c: session end hitting cut_off_mid_turn (no preceding turn end) starts local check.
             queue.put_nowait({"type": "user", "data": {"data": "帮我把主动搭话间隔改成 30 秒", "input_type": "transcript"}})
-            queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的我这就改成 30 秒", "isNewMessage": True}})
+            queue.put_nowait({"type": "json", "data": {"type": "assistant_response", "text": "好的我这就改成 30 秒", "isNewMessage": True}})
             settle_2 = loop.create_future()
             queue.put_nowait({"type": "system", "data": "session end", "_memory_settlement_done": settle_2})
             await asyncio.wait_for(started_events[2].wait(), timeout=5.0)

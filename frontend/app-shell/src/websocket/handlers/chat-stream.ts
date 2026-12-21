@@ -11,10 +11,8 @@ export function createChatStreamHandlers(services: WebSocketServices) {
     } = services.assistant;
 
     return {
-        // 线上类型名仍叫 gemini_response，是历史名：它承载所有厂商的助手回复流，与
-        // Google Gemini 无关。分发器把 assistant_response 也路由到这里（见
-        // message-dispatcher.ts 的 dispatchMessage）；第二步后端改发 assistant_response。
-        gemini_response(response) {
+        // 所有厂商的助手回复流都走这个类型。
+        assistant_response(response) {
             // 串门期间普通会话可能已关闭，但邀请询问、自家猫娘台词、回家仪式语
             // 和复盘语都通过正式助手消息链路送达。仅按完整的服务端 mirror 身份
             // 放行这些串门回复；suppression 锁不解除，其他迟到回复仍会被丢弃。
@@ -99,12 +97,10 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                     && S.assistantTurnAwaitingBubble
                     && (getRenderableAssistantChunkText(response.text)
                         || hasStructuredResponseBlocks)) {
-                // 来源标签 gemini_response_first_chunk / gemini_response_visible_bubble
-                // 这次值不变：桌面壳 forge-dropper 按字符串精确匹配这两个值决定能否掉落。
-                // 第二步（下一个桌面版本发出、壳两种都认之后）改成
-                // assistant_response_first_chunk / assistant_response_visible_bubble。
+                // 桌面壳 forge-dropper 按字符串精确匹配 assistant_response_first_chunk /
+                // assistant_response_visible_bubble 这两个来源标签，决定能否掉落。
                 ensureAssistantTurnStarted(
-                    'gemini_response_first_chunk',
+                    'assistant_response_first_chunk',
                     response.turn_id,
                     assistantResponseMeta,
                     response.request_id
@@ -148,9 +144,8 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                 }
             }
             if (!S.assistantTurnId && S.assistantTurnAwaitingBubble && createdVisibleBubble) {
-                // 值暂不改，原因同上面的 gemini_response_first_chunk。
                 ensureAssistantTurnStarted(
-                    'gemini_response_visible_bubble',
+                    'assistant_response_visible_bubble',
                     response.turn_id,
                     assistantResponseMeta,
                     response.request_id
@@ -241,7 +236,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
             //   RESPONSE_LENGTH_TRUNCATED  — reroll exhausted but text was salvaged
             //                                by truncating to the last sentence-end;
             //                                the truncated text arrives via the
-            //                                normal gemini_response stream, so we
+            //                                normal assistant_response stream, so we
             //                                must NOT rollback the input here.
             var _isResponseTooLong = false;
             var _isLengthTruncated = false;
@@ -258,7 +253,7 @@ export function createChatStreamHandlers(services: WebSocketServices) {
             }
 
             if (_isResponseTooLong) {
-                // Suppress toast — backend sends cute text via gemini_response
+                // Suppress toast — backend sends cute text via assistant_response
                 // Only rollback user input here
                 if (window.reactChatWindowHost && typeof window.reactChatWindowHost.rollbackLastDraft === 'function') {
                     window.reactChatWindowHost.rollbackLastDraft(response.request_id);

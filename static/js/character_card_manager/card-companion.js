@@ -1675,6 +1675,7 @@ function _cardAssistApplyToForm(form, generated, selectedKeys, originalName, isN
             }
         });
         fr.appendChild(textareaEl);
+        if (typeof _panelAttachGenderChoice === 'function') _panelAttachGenderChoice(textareaEl);
         wrapper.appendChild(fr);
 
         if (typeof _panelCreateFieldEditButton === 'function') {

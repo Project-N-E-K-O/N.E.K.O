@@ -1014,7 +1014,7 @@ def _said(text: str) -> dict:
 
 
 def _replied(text: str) -> dict:
-    return {"type": "json", "data": {"type": "gemini_response", "text": text, "isNewMessage": True}}
+    return {"type": "json", "data": {"type": "assistant_response", "text": text, "isNewMessage": True}}
 
 
 @pytest.fixture

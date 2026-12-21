@@ -703,7 +703,8 @@ def test_character_card_manager_compact_gallery_and_redesigned_panel(page: Page)
             const voiceRegRect = runtimeCard?.querySelector('.voice-register-action')?.getBoundingClientRect() || null;
             const styleSelectRect = runtimeCard?.querySelector('[data-testid="character-personality-select"]')?.getBoundingClientRect() || null;
             const actionBarRect = actionBar ? actionBar.getBoundingClientRect() : null;
-            const pairedRightTaRect = dossierCard?.querySelector('.setting-field-row.is-paired-right textarea')?.getBoundingClientRect() || null;
+            // The right-hand short field here is the gender row: its two buttons sit after the textarea.
+            const pairedRightTaRect = dossierCard?.querySelector('.setting-field-row.is-paired-right > .field-row')?.getBoundingClientRect() || null;
             const fullWidthTaRect = dossierCard?.querySelector('.setting-field-row:not(.is-paired-half) textarea')?.getBoundingClientRect() || null;
             const card1RightAligned = Boolean(
                 actionBarRect && pairedRightTaRect && fullWidthTaRect && styleSelectRect && voiceRegRect
