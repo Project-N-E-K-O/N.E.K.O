@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from config import get_character_nickname
+from config import get_character_gender, get_character_nickname
 from utils.tokenize import truncate_to_tokens
 
 
@@ -22,6 +22,10 @@ THEATER_BEHAVIOR_PERSONA_FIELDS = frozenset({
     "行为特征", "行为特点", "爱好", "不喜欢", "雷点",
 })
 THEATER_PERSONA_FIELDS = THEATER_STYLE_PERSONA_FIELDS | THEATER_BEHAVIOR_PERSONA_FIELDS
+# The actor's rule is to use the gender set on the card. It is projected as one line
+# under this label, whatever the card calls the field, and never taken from memory:
+# a remembered one may be older than the card.
+THEATER_GENDER_FIELD = "性别"
 
 
 class CharacterProfileReadError(RuntimeError):
@@ -215,6 +219,10 @@ def _load_character_profile(
     card_fields: set[str] = set()
     card = catgirls[name]
     if isinstance(card, dict):
+        # On one line: a line of its own inside the value would read as another card field.
+        gender = " ".join(get_character_gender(card).split())
+        if gender:
+            lines.append(f"{THEATER_GENDER_FIELD}: {gender}")
         for field, value in card.items():
             if field not in THEATER_PERSONA_FIELDS:
                 continue
