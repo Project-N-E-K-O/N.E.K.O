@@ -351,6 +351,11 @@ class MainAsk:
             if askable:
                 return self._candidates(askable, words, lang, "ambiguous_name")
             session, reason = looked[0]
+            if reason == "other_main":
+                # Another character's main conversation: what it is called and its id are not
+                # told back; she hears what she asked for, refused.
+                shown = " ".join(target.split())
+                return MainAskAnswer(REFUSED, words["other_main"].format(name=shown), "other_main")
             return self._refusal(session, str(reason), words)
         pool = await self._pool(bindings, shown_as, asker)
         if not pool:

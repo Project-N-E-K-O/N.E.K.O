@@ -979,9 +979,12 @@ async def test_another_characters_main_conversation_is_refused_as_such(host, mon
     _b2, theirs, _c2 = await host.ledger.bind_channel_session("Mio", "main", "main", title="main:main")
 
     own = await host.main_ask.ask(mine.id, "?", lang="zh", lanlan_name="Lan")
-    other = await host.main_ask.ask(theirs.id, "?", lang="zh", lanlan_name="Lan")
+    other = await host.main_ask.ask(theirs.id[:8], "?", lang="zh", lanlan_name="Lan")
 
     assert own.reason == "self"
     assert other.reason == "other_main"
-    assert other.text == ASK_TOOL_RESULTS["zh"]["other_main"].format(name=theirs.name)
+    # What it is called and its whole id stay with the other character.
+    assert other.text == ASK_TOOL_RESULTS["zh"]["other_main"].format(name=theirs.id[:8])
+    assert not other.session_id
+    assert theirs.id not in other.text and (theirs.name or theirs.id) not in other.text
     assert copy.calls == []
