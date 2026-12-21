@@ -425,6 +425,8 @@ class SessionOwnershipMixin:
 
     def _finish_start_operation(self, operation, token):
         operation.finished.set()
+        # A failed start can finish before constructing any voice client.
+        operation.voice_target_ready.set()
         operation.previous_session = None
         if self._start_operation is operation:
             end_manager_session_start(self, reset_count=True)
@@ -715,6 +717,9 @@ class SessionOwnershipMixin:
         finally:
             if registered_here:
                 record.callbacks.discard(task)
+
+    def cancel_waiting_replacement(self, operation: StartOperation) -> None:
+        SessionShutdownCoordinator.for_manager(self).cancel_waiting_replacement(operation)
 
     def request_end_session(
         self, by_server=False, *, expected_session=None, reset_starting_count=True,
