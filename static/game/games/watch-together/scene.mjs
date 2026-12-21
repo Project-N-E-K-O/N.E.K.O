@@ -111,8 +111,14 @@ export async function run(game, character, ui = {}) {
   let playbackStart = null;
   let mountingController = null;
   let runtimeStarting = null;
-  function startRuntime() {
-    if(game.runtime.state==='running')return Promise.resolve({ok:true});
+  async function startRuntime(current) {
+    // A late character reply also updates the host's heartbeat target. Resolve an
+    // unbound launch before claiming the route, without waiting for the avatar.
+    if(!requestedCharacter) {
+      await characterReady;
+      if(game.disposed || !current())return null;
+    }
+    if(game.runtime.state==='running')return {ok:true};
     if(['ended','inactive'].includes(game.runtime.state))game.runtime.reset({newSession:true});
     if(!runtimeStarting)runtimeStarting=game.runtime.start({lanlan_name:character}).finally(()=>{runtimeStarting=null;});
     return runtimeStarting;
@@ -130,10 +136,10 @@ export async function run(game, character, ui = {}) {
       // The finished video's intermission speaks before anything else plays.
       if(intermission){await intermission;if(!current())return true;}
       if(game.runtime.state!=='running') {
-        const response=await startRuntime();
+        const response=await startRuntime(current);
+        if(!current() || game.disposed)return true;
         if(!response.ok || response.data?.ok===false)throw Error(response.data?.reason || 'Scene start failed');
       }
-      if(!current())return true;
       if(media && !$('video').ended){
         if($('video').paused)await play();
         else prefetchNext();
@@ -433,7 +439,7 @@ export async function run(game, character, ui = {}) {
     $('play').disabled = true;
     try {
       if (!media) {
-        const response = await startRuntime();
+        const response = await startRuntime(()=>!stale());
         if(stale())return;
         if (!response.ok || response.data?.ok === false) throw Error(response.data?.reason || 'Scene start failed');
         watchStarting = game.media.request('watch',{action:'start',job:selected.id,version:selected.version,automatic:automatic.enabled,report_superseded:true})
@@ -714,16 +720,20 @@ export async function run(game, character, ui = {}) {
   const pendingLaunchIntent = consumeVerifiedLaunchIntent(bootSearch, requestedCharacter);
   const bootJob = bootSearch.get('job');
   const bootVersion = bootSearch.get('version');
-  try {
-    const info = await game.media.request('character',{name:character});
+  const characterReady = game.media.request('character',{name:character}).then(info=>{
     character = info.lanlan_name || character;
+    return info;
+  }).catch(error=>{status(error.message);return null;});
+  const info = await characterReady;
+  if(game.disposed)return;
+  if(info) {
     const type = info.model_type === 'live2d' ? 'live2d' : 'vrm';
     const path = type==='live2d'?info.live2d_path:info.vrm_path;
     if(path) {
       try { avatar = await game.avatar.mount({slot:'companion',model:{type,path},viewport:{mode:'container'},resize:{mode:'container'}}); }
       catch(error) { $('avatar').textContent = error.message; }
     }
-  } catch(error) { status(error.message); }
+  }
   let loadedFromQuery = false;
   try {
     const data = await firstPage;

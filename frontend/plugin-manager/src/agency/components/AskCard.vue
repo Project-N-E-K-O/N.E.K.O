@@ -24,7 +24,7 @@
       <dl v-if="settingChange?.diffs.length" class="ask__changes" data-testid="ask-changes">
         <div v-for="(diff, index) in settingChange.diffs" :key="`${diff.field}:${index}`">
           <dt>{{ settingFieldLabel(diff.field, tt, te) }}</dt>
-          <dd><del>{{ formatSettingValue(diff.before, tt, te, { inherited: diff.before_inherited, field: diff.field }) }}</del><NekoIcon :icon="iconArrowRight" class="ask__to" /><ins>{{ formatSettingValue(diff.after, tt, te, { field: diff.field }) }}</ins></dd>
+          <dd><del>{{ formatSettingValue(diff.before, tt, te, { inherited: diff.before_inherited, field: diff.field, gender: settingChange.target_gender }) }}</del><NekoIcon :icon="iconArrowRight" class="ask__to" /><ins>{{ formatSettingValue(diff.after, tt, te, { field: diff.field, gender: settingChange.target_gender }) }}</ins></dd>
         </div>
       </dl>
       <dl v-if="factsLeft.length" class="ask__facts">

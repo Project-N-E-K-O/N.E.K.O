@@ -32,6 +32,7 @@ import json
 import math
 from typing import Any, Awaitable, Callable
 
+from config.prompts._gender import gendered
 from config.prompts.prompts_self_settings import (
     SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT,
     SELF_SETTINGS_EXTRACTOR_USER_TEMPLATE,
@@ -257,7 +258,7 @@ async def _call_extractor_llm(
         async with llm:
             resp = await asyncio.wait_for(
                 llm.ainvoke([
-                    SystemMessage(content=SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT),
+                    SystemMessage(content=gendered(SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT)),
                     HumanMessage(content=user_prompt),
                 ]),
                 timeout=SELF_SETTINGS_EXTRACTOR_TIMEOUT_SECONDS,

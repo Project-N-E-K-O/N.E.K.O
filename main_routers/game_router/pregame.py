@@ -21,6 +21,7 @@ import json  # noqa: F401
 from typing import Any  # noqa: F401
 from urllib.parse import quote  # noqa: F401
 
+from config.prompts._gender import prompt_character
 from config.prompts.prompts_badminton import (  # noqa: F401
     get_badminton_pregame_context_formatter_labels,
     get_badminton_pregame_context_prompt,
@@ -138,21 +139,22 @@ async def _build_soccer_pregame_context(
     neko_invite_text: str,
     prompt_locale: str | None = None,
 ) -> tuple[dict, str, str]:
-    return await _pregame._build_soccer_pregame_context(
-        game_type=game_type,
-        session_id=session_id,
-        character_name=character_name,
-        neko_initiated=neko_initiated,
-        neko_invite_text=neko_invite_text,
-        prompt_locale=prompt_locale,
-        log=logger,
-        character_info_fn=_get_character_info,
-        debug_material_fn=_log_game_debug_material,
-        recent_history_fn=_fetch_recent_history_for_pregame,
-        soccer_context_fn=_run_soccer_pregame_context_ai,
-        attempts_exhausted=StructuredOutputAttemptsExhausted,
-        run_structured_fn=run_isolated_structured_output,
-    )
+    with prompt_character(character_name):
+        return await _pregame._build_soccer_pregame_context(
+            game_type=game_type,
+            session_id=session_id,
+            character_name=character_name,
+            neko_initiated=neko_initiated,
+            neko_invite_text=neko_invite_text,
+            prompt_locale=prompt_locale,
+            log=logger,
+            character_info_fn=_get_character_info,
+            debug_material_fn=_log_game_debug_material,
+            recent_history_fn=_fetch_recent_history_for_pregame,
+            soccer_context_fn=_run_soccer_pregame_context_ai,
+            attempts_exhausted=StructuredOutputAttemptsExhausted,
+            run_structured_fn=run_isolated_structured_output,
+        )
 
 
 async def _build_badminton_pregame_context(
@@ -165,18 +167,19 @@ async def _build_badminton_pregame_context(
     mode: str = "spectator",
     prompt_locale: str | None = None,
 ) -> tuple[dict, str, str]:
-    return await _pregame._build_badminton_pregame_context(
-        game_type=game_type,
-        session_id=session_id,
-        character_name=character_name,
-        neko_initiated=neko_initiated,
-        neko_invite_text=neko_invite_text,
-        mode=mode,
-        prompt_locale=prompt_locale,
-        log=logger,
-        character_info_fn=_get_character_info,
-        debug_material_fn=_log_game_debug_material,
-        recent_history_fn=_fetch_recent_history_for_pregame,
-        pregame_context_fn=_run_pregame_context_ai,
-        badminton_prompt_fn=get_badminton_pregame_context_prompt,
-    )
+    with prompt_character(character_name):
+        return await _pregame._build_badminton_pregame_context(
+            game_type=game_type,
+            session_id=session_id,
+            character_name=character_name,
+            neko_initiated=neko_initiated,
+            neko_invite_text=neko_invite_text,
+            mode=mode,
+            prompt_locale=prompt_locale,
+            log=logger,
+            character_info_fn=_get_character_info,
+            debug_material_fn=_log_game_debug_material,
+            recent_history_fn=_fetch_recent_history_for_pregame,
+            pregame_context_fn=_run_pregame_context_ai,
+            badminton_prompt_fn=get_badminton_pregame_context_prompt,
+        )

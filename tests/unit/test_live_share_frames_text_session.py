@@ -421,16 +421,46 @@ def test_superseded_recorder_stop_notice_does_not_close_its_socket():
     assert 'if action == "screen_share_stopped":' in router_source
 
 
-def test_router_stamps_screen_consent_before_dispatching_the_frame():
-    """The consent epoch is read at arrival, before the validation task starts."""
-    from pathlib import Path
+@pytest.mark.asyncio
+async def test_router_stamps_screen_consent_before_dispatching_the_frame(monkeypatch):
+    """A frame keeps the epoch it arrived under even if routing suspends."""
+    from main_routers import websocket_router
+    from tests.unit.test_websocket_binary_audio import _EventWebSocket, _ProtocolManager, _install_protocol_endpoint
 
-    router_source = (
-        Path(__file__).resolve().parents[2] / "main_routers" / "websocket_router.py"
-    ).read_text(encoding="utf-8")
-    stamp = router_source.index('"_visual_input_consent_epoch": getattr(')
-    dispatch = router_source.index("_fire_task(stream_mgr.stream_data(message))")
-    ingress = router_source.index("message = _stamp_user_input_ingress(message)")
-    # Stamped with the ingress time, before the frame's validation task.
-    assert ingress < stamp < dispatch
-    assert stamp - ingress < 1000
+    manager = _ProtocolManager()
+    manager._screen_consent_revocation_epoch = 7
+    changed = asyncio.Event()
+    routed = []
+    validation = []
+
+    def change_epoch():
+        manager._screen_consent_revocation_epoch = 8
+        changed.set()
+
+    class FrameSocket(_EventWebSocket):
+        async def receive(self):
+            event = await super().receive()
+            if event["type"] == "websocket.receive":
+                # Change the epoch on the first yield after the frame arrives.
+                asyncio.get_running_loop().call_soon(change_epoch)
+            return event
+
+    async def route(_name, message):
+        routed.append(dict(message))
+        await changed.wait()
+        return websocket_router.RouteClaim.UNCLAIMED
+
+    socket = FrameSocket([{"action": "stream_data", **_frame(live=True)}])
+    _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
+    monkeypatch.setattr(websocket_router, "route_external_stream_message", route)
+    manager._track_independent_visual_validation_task = lambda task, *, captured_at: validation.append((task, captured_at))
+
+    await websocket_router.websocket_endpoint(socket, "Lan")
+    (task, captured_at), = validation
+    await task
+    (frame,) = [payload for name, payload in manager.calls if name == "stream_data"]
+    assert manager._screen_consent_revocation_epoch == 8
+    assert len(routed) == 1 and isinstance(captured_at, float)
+    for observed in (routed[0], frame):
+        assert observed["_visual_input_ingress_time"] == captured_at
+        assert observed["_visual_input_consent_epoch"] == 7

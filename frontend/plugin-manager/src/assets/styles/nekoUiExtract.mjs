@@ -226,6 +226,8 @@ const PRUNED_MAIN_WINDOW_TOKEN_RES = [
   /--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1|track-wide|type-title(?:-track)?|lit-stroke|z-dock|z-toast|fs-3xl|ink-inverse|nudge-(?:fx|star-fx)|t-nudge):\s*[^;\n]+;/g,
   // The chat window's ball of yarn and what hangs from it.
   /--nk-(?:t-)?(?:hang|yarn)(?:-[a-z-]+)?:\s*[^;\n]+;/g,
+  // Its night look, the chart of stars.
+  /--nk-chart(?:-[a-z-]+)?:\s*[^;\n]+;/g,
   /^@property --nk-nudge-wash[^\n]*$/gm,
   /^@keyframes nk-sheen\s*\{[^\n]*$/gm,
   /@keyframes nk-(?:edge-ignite|nudge-[a-z]+)\s*\{[\s\S]*?\n\}/g,

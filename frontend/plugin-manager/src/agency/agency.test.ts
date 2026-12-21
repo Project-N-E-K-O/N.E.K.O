@@ -176,6 +176,21 @@ describe('a question in the place of the input', () => {
     await nextTick()
     expect([...host.querySelectorAll<HTMLElement>('[data-answer]')].map((each) => each.dataset.answer)).toEqual(['stop'])
   })
+  it('names a preset the way the character it is for has it', () => {
+    const change = (target_gender: string): BoardAsk => ({
+      id: 'q-preset', kind: 'permission', category: 'self_persona', options: ['once', 'deny'],
+      detail: { setting_change: { setting_key: 'character.persona_preset', risk: 'persona', target_gender, diffs: [{ field: 'character.persona_preset', before: 'elegant_butler', after: 'frail_younger_sister' }] } },
+    })
+    const said = (target_gender: string) => {
+      const { host } = card(change(target_gender))
+      const text = get(host, 'ask-changes')!.querySelector('ins')!.textContent
+      unmount!()
+      return text
+    }
+    expect(said('male')).toBe(i18n.global.t('power.settings.presets.frail_younger_sister_male'))
+    expect(said('female')).toBe(i18n.global.t('power.settings.presets.frail_younger_sister'))
+    expect(said('male')).not.toBe(said('female'))
+  })
   it('puts several questions one at a time, and sends all answers at the last', async () => {
     const { host } = card({
       id: 'q2', kind: 'questions', questions: [

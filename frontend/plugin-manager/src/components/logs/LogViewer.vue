@@ -11,7 +11,8 @@
         <el-select
           v-model="levelFilter"
           size="small"
-          class="log-control log-control--level"
+          class="log-control log-control--level select-fit"
+          :style="levelFit"
           data-yui-guide-id="log-filter-level"
           :placeholder="$t('logs.allLevels')"
           clearable
@@ -189,6 +190,7 @@ import { getPluginLogDirectory, getPluginLogExportUrl } from '@/api/logs'
 import { openLocalPath } from '@/utils/openExternal'
 import { API_BASE_URL, PANEL_FILL_HEIGHT } from '@/utils/constants'
 import { useEnterKey } from '@/utils/enterKey'
+import { selectFit } from '@/utils/selectFit'
 import type { LogEntry } from '@/types/api'
 const DownloadIcon = nekoElIcon(iconDownload)
 const FolderIcon = nekoElIcon(iconFolder)
@@ -269,6 +271,7 @@ const isLocalBackend = computed(() => {
 const canOpenDirectory = computed(() => hasDesktopBridge.value && isLocalBackend.value)
 
 const levels = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
+const levelFit = computed(() => selectFit([t('logs.allLevels'), ...levels.map((level) => t(`logLevel.${level}`))]))
 const autoScroll = ref(true)
 const logContainerRef = ref<HTMLElement | null>(null)
 let followingTail = true
@@ -436,8 +439,11 @@ onMounted(async () => {
   min-width: 0;
 }
 
+/* In one line whatever the words are: with no room for both, the utilities go to a line of their own
+   instead of the search button dropping out of this one. */
 .log-toolbar__filters {
-  flex: 1 1 300px;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
 }
 
 .log-toolbar__actions {
@@ -450,7 +456,7 @@ onMounted(async () => {
 }
 
 .log-control--level {
-  width: 118px;
+  min-width: 118px;
   flex-shrink: 0;
 }
 
@@ -846,6 +852,7 @@ onMounted(async () => {
 
   .log-toolbar__filters {
     flex: 1 1 100%;
+    flex-wrap: wrap;
   }
 
   .log-toolbar__actions {

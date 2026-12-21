@@ -32,6 +32,7 @@ from fastapi.responses import JSONResponse
 from main_logic.self_settings import cards
 from main_logic.self_settings.ledger import get_default_ledger
 from main_logic.self_settings.service import (
+    add_preset_change_genders,
     configure_host,
     mutation_warning_flags,
     persona_backup_cleanup_pending,
@@ -241,6 +242,7 @@ async def list_self_settings_changes(
     for change in changes:
         if persona_backup_cleanup_pending(change):
             change["recovery_backup_cleanup_pending"] = True
+    await add_preset_change_genders(changes)
     return {"success": True, "changes": changes}
 
 

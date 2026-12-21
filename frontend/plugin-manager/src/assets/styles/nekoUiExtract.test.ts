@@ -51,6 +51,8 @@ describe('extractNekoUiCore', () => {
     expect(core).toContain('.nk-quietlink--sm')
     // The chat window's yarn ball is no part of the console, wherever its variables stand.
     expect(core).not.toMatch(/--nk-(?:t-)?(?:hang|yarn)/)
+    // Nor is its night look, the chart of stars.
+    expect(core).not.toContain('--nk-chart')
     for (const only of ['--nk-cat-1:', '.nk-fam', '.nk-ktag', '.nk-diff', '.nk-guide', '--nk-font-voice-round']) expect(core).not.toContain(only)
   })
 

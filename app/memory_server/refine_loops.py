@@ -38,6 +38,7 @@ from ._shared import logger
 from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 from .rows import _extract_visible_timed_messages_from_rows
 from .task_registry import CharacterTaskKind
+from config.prompts._gender import prompt_character
 from utils.language_utils import language_context
 
 from .locale_state import (
@@ -414,7 +415,7 @@ async def _run_reflection_refine_with_subject_locales(character: str) -> None:
                     f"prompt locale 解析失败，使用角色 locale: {locale_error}"
                 )
         if selected_locale:
-            with language_context(selected_locale):
+            with language_context(selected_locale), prompt_character(character):
                 attempts = await _run_reflection_refine_for_character(
                     character,
                     subject=subject,
@@ -1140,7 +1141,7 @@ async def _run_scoped_introspection_for_subject(character: str, subject) -> None
         await _ascoped_introspection_fingerprints(character) or {}
     ).get(_scoped_introspection_state_key(subject), (None, frozenset()))
     try:
-        with language_context(selected_locale) if selected_locale else nullcontext():
+        with language_context(selected_locale) if selected_locale else nullcontext(), prompt_character(character):
             result = await arun_introspection(
                 character,
                 persona_manager=pm,

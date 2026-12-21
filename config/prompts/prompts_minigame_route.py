@@ -22,7 +22,7 @@ chat-memory archive summary, realtime context bridge, and label dictionaries
 used by those builders.
 """
 
-from config.prompts.prompts_minigame_common import _localized_template, _normalize_prompt_lang
+from config.prompts.prompts_minigame_common import _localized_template
 
 
 GAME_CONTEXT_SIGNAL_GROUP_KEYS = (
@@ -35,8 +35,7 @@ GAME_CONTEXT_SIGNAL_GROUP_KEYS = (
 
 
 def _labels(templates: dict[str, dict[str, str]], lang: str | None) -> dict[str, str]:
-    prompt_lang = _normalize_prompt_lang(lang)
-    return templates.get(prompt_lang) or templates["en"]
+    return _localized_template(templates, lang)
 
 
 _GAME_CONTEXT_ORGANIZER_SYSTEM_PROMPT_ZH = """\
@@ -289,7 +288,7 @@ Reglas:
 - important_records: elige 0-3 diálogos activos valiosos para el jugador, la relación, emociones/preferencias del jugador, promesas o chats posteriores.
 - important_game_events: elige 0-3 eventos de sesión significativos para el personaje, como un giro clave del resultado, aflojar/ponerse serio, o un cambio de emoción/dificultad.
 - state_carryback: 0-1 frase sobre el estado de NEKO que debería continuar naturalmente después de la partida; déjalo vacío sin evidencia fiable.
-- postgame_tone: una frase breve para el tono postpartida, por ejemplo normal, orgullosa, enfurruñada, algo menos decaída; déjalo vacío sin evidencia fiable.
+- postgame_tone: una frase breve para el tono postpartida, por ejemplo normal, ⟦orgullosa, enfurruñada, algo menos decaída|orgulloso, enfurruñado, algo menos decaído⟧; déjalo vacío sin evidencia fiable.
 - memory_summary: 0-1 frase para chats posteriores; no inventes reparación de la relación.
 - No escribas estadísticas jugada por jugada, no digas cuántos eventos se registraron y no conviertas registros en citas literales del jugador.
 - Solo el contenido que empieza con el marcador literal "Jugador:" en el material es habla del jugador. "texto del evento" dentro de líneas "Evento de juego" no es una cita del jugador.
@@ -305,8 +304,8 @@ O formato de saída deve ser:
 Regras:
 - important_records: escolha 0-3 diálogos ativos valiosos para o jogador, a relação, emoções/preferências do jogador, promessas ou chats posteriores.
 - important_game_events: escolha 0-3 eventos da sessão significativos para o personagem, como uma virada importante no resultado, aliviar/ficar sério ou mudança de emoção/dificuldade.
-- state_carryback: 0-1 frase sobre o estado da NEKO que deve continuar naturalmente após o jogo; deixe vazio sem evidência confiável.
-- postgame_tone: uma frase curta para o tom pós-jogo, como normal, orgulhosa, emburrada, um pouco menos abatida; deixe vazio sem evidência confiável.
+- state_carryback: 0-1 frase sobre o estado ⟦da|do⟧ NEKO que deve continuar naturalmente após o jogo; deixe vazio sem evidência confiável.
+- postgame_tone: uma frase curta para o tom pós-jogo, como normal, ⟦orgulhosa, emburrada, um pouco menos abatida|orgulhoso, emburrado, um pouco menos abatido⟧; deixe vazio sem evidência confiável.
 - memory_summary: 0-1 frase para chats posteriores; não invente reparação de relação.
 - Não escreva estatísticas lance a lance, não diga quantos eventos foram registrados e não transforme registros em falas literais do jogador.
 - Apenas conteúdo que começa com o marcador literal "Jogador:" no material é fala do jogador. "texto do evento" dentro de linhas "Evento de jogo" não é citação do jogador.
@@ -335,7 +334,7 @@ GAME_ARCHIVE_HIGHLIGHT_SOURCE_LABELS = {
         "score": "最终/最近结果: {score_text}",
         "score_explanation": "结果说明: 上面的最终/最近结果是游戏模块给出的官方结果，来源优先级为 finalScore / last_state.score；当数据是分差结构时固定顺序是玩家在前、当前角色在后；筛选重点时不要改成相反视角。",
         "verbal_concession_explanation": "口头让步说明: 局内如果出现“算你赢”“让你赢回来”“口头认输”等，只能记录为口头让步、安抚或玩笑；不能改写官方结果或真实胜负。",
-        "role_explanation": "角色说明: 只有“玩家：...”行是玩家亲口说的话；“游戏事件”行里的“事件原文”是游戏模块/猫娘气泡或事件标签，不要归因给玩家。",
+        "role_explanation": "角色说明: 只有“玩家：...”行是玩家亲口说的话；“游戏事件”行里的“事件原文”是游戏模块/⟦猫娘|猫猫⟧气泡或事件标签，不要归因给玩家。",
         "pregame_context": "开局上下文: {context}",
         "degraded": "局内上下文整理状态: 已降级为纯游戏模式；不要输出关系摘要、信号解释或不可验证的状态延续。",
         "rolling_summary": "局内滚动摘要: {summary}",
@@ -350,7 +349,7 @@ GAME_ARCHIVE_HIGHLIGHT_SOURCE_LABELS = {
         "score": "最終/最近結果: {score_text}",
         "score_explanation": "結果說明: 上面的最終/最近結果是遊戲模組給出的官方結果，來源優先順序為 finalScore / last_state.score；當資料是分差結構時固定順序是玩家在前、目前的角色在後；篩選重點時不要改成相反的視角。",
         "verbal_concession_explanation": "口頭讓步說明: 局內如果出現「算你贏」「讓你贏回來」「口頭認輸」等，只能記成口頭讓步、安撫或玩笑；不能改寫官方結果或真正的勝負。",
-        "role_explanation": "角色說明: 只有「玩家：...」那幾行是玩家親口說的話；「遊戲事件」行裡的「事件原文」是遊戲模組／貓娘氣泡或事件標籤，不要算到玩家頭上。",
+        "role_explanation": "角色說明: 只有「玩家：...」那幾行是玩家親口說的話；「遊戲事件」行裡的「事件原文」是遊戲模組／⟦貓娘|貓貓⟧氣泡或事件標籤，不要算到玩家頭上。",
         "pregame_context": "開局上下文: {context}",
         "degraded": "局內上下文整理狀態: 已降級為純遊戲模式；不要輸出關係摘要、訊號解釋或無法驗證的狀態延續。",
         "rolling_summary": "局內滾動摘要: {summary}",
@@ -592,7 +591,7 @@ GAME_ARCHIVE_MEMORY_SUMMARY_LABELS = {
         "degraded_no_tail": "降级模式不回放倒数实时片段，避免把未经整理的局内台词或口头让步写成 ordinary recent history。",
         "degraded_followup": "后续聊天只需要自然记得一起玩过这局游戏模块和官方结果，不要根据本局材料生成新的关系总结。",
         "important_records": "重要互动：",
-        "important_game_events": "猫娘记住的本局事件：",
+        "important_game_events": "⟦猫娘|猫猫⟧记住的本局事件：",
         "state_carryback": "赛后状态延续：{value}",
         "postgame_tone": "赛后语气：{value}",
         "memory_summary": "后续记忆摘要：{value}",
@@ -605,7 +604,7 @@ GAME_ARCHIVE_MEMORY_SUMMARY_LABELS = {
         "degraded_no_tail": "降級模式不回放倒數的即時片段，避免把還沒整理過的局內台詞或口頭讓步寫成 ordinary recent history。",
         "degraded_followup": "後續聊天只要自然記得一起玩過這局遊戲模組和官方結果就好，不要根據這一局的材料生成新的關係總結。",
         "important_records": "重要互動：",
-        "important_game_events": "貓娘記住的本局事件：",
+        "important_game_events": "⟦貓娘|貓貓⟧記住的本局事件：",
         "state_carryback": "賽後狀態延續：{value}",
         "postgame_tone": "賽後語氣：{value}",
         "memory_summary": "後續記憶摘要：{value}",
@@ -719,7 +718,7 @@ GAME_ARCHIVE_FALLBACK_HIGHLIGHT_LABELS = {
         "assistant_only": "당신은 이 게임에서 마지막으로 \"{last_assistant}\"라고 말했습니다.",
     },
     "ru": {
-        "user_and_assistant": "Игрок в конце сказал: «{last_user}», а ты ответила: «{last_assistant}».",
+        "user_and_assistant": "Игрок в конце сказал: «{last_user}», а ты ⟦ответила|ответил⟧: «{last_assistant}».",
         "user_only": "Последняя реплика игрока в этой игре: «{last_user}».",
         "assistant_only": "Твоя последняя реплика в этой игре: «{last_assistant}».",
     },
@@ -872,7 +871,7 @@ GAME_POSTGAME_CONTEXT_LABELS = {
         "signals": "Список сигналов сессии:",
         "unorganized_window": "Последнее raw-окно, не включенное в rolling summary:",
         "last_user": "Последнее, что сказал игрок: {text}",
-        "last_assistant": "Последнее, что ты только что сказал: {text}",
+        "last_assistant": "Последнее, что ты только что ⟦сказала|сказал⟧: {text}",
         "reply_rule": "Правило продолжения: сначала отвечай на последнее настроение и последнюю фразу игрока; можно естественно упомянуть только что завершенную игру, но не зачитывай записи механически.",
     },
     "es": {
@@ -1001,10 +1000,10 @@ GAME_POSTGAME_REALTIME_NUDGE_LABELS = {
         "no_ingame": "Не говори инструкций или действий, уместных только во время игры; не пересказывай логи.",
         "summary": "Послематчевое summary: {summary}",
         "score": "Финальный/последний результат: {score_text}",
-        "score_rule": "Официальный результат следует finalScore / last_state.score. Если ты устно сказала, что игрок выиграл, это было утешение или шутка, не реальное изменение результата.",
+        "score_rule": "Официальный результат следует finalScore / last_state.score. Если ты устно ⟦сказала|сказал⟧, что игрок выиграл, это было утешение или шутка, не реальное изменение результата.",
         "degraded": "Организация контекста сессии понижена до чистого игрового режима; отвечай коротко и естественно только по официальному результату, последним raw-строкам и текущему тону, без summaries отношений.",
         "last_user": "Последнее, что сказал игрок: {text}",
-        "last_assistant": "Последнее, что ты только что сказал: {text}",
+        "last_assistant": "Последнее, что ты только что ⟦сказала|сказал⟧: {text}",
         "state_carryback": "Продолжение состояния после игры: {value}",
         "postgame_tone": "Тон после игры: {value}",
         "request": "Скажи своим голосом одну послематчевую короткую фразу до {max_chars} символов, в первую очередь учитывая эмоции игрока.",
@@ -1201,13 +1200,13 @@ GAME_RECENT_HISTORY_MESSAGE_LABELS = {
         "player_line": "玩家：{text}",
         "game_event_text": "游戏事件 {kind}：事件原文「{text}」",
         "game_event": "游戏事件 {kind}",
-        "previous_character_output": "历史猫娘输出：{text}",
+        "previous_character_output": "历史⟦猫娘|猫猫⟧输出：{text}",
     },
     "zh-TW": {
         "player_line": "玩家：{text}",
         "game_event_text": "遊戲事件 {kind}：事件原文「{text}」",
         "game_event": "遊戲事件 {kind}",
-        "previous_character_output": "歷史貓娘輸出：{text}",
+        "previous_character_output": "歷史⟦貓娘|貓貓⟧輸出：{text}",
     },
     "en": {
         "player_line": "Player: {text}",
@@ -1243,7 +1242,7 @@ GAME_RECENT_HISTORY_MESSAGE_LABELS = {
         "player_line": "Jogador: {text}",
         "game_event_text": "Evento de jogo {kind}: texto original do evento \"{text}\"",
         "game_event": "Evento de jogo {kind}",
-        "previous_character_output": "Saída anterior da personagem: {text}",
+        "previous_character_output": "Saída anterior ⟦da|do⟧ personagem: {text}",
     },
 }
 
@@ -1254,17 +1253,17 @@ GAME_DIALOG_MEMORY_LINE_LABELS = {
         "player_fallback": "玩家发来了一条游戏期间输入",
         "assistant_line": "{source}：{line}{suffix}",
         "assistant_empty": "游戏 LLM 返回为空",
-        "game_event_text_and_reply": "游戏事件 {kind}（{label}）：事件原文「{text}」；猫娘回应「{line}」",
-        "game_event_reply": "游戏事件 {kind}（{label}）：猫娘回应「{line}」",
+        "game_event_text_and_reply": "游戏事件 {kind}（{label}）：事件原文「{text}」；⟦猫娘|猫猫⟧回应「{line}」",
+        "game_event_reply": "游戏事件 {kind}（{label}）：⟦猫娘|猫猫⟧回应「{line}」",
         "game_event_text": "游戏事件 {kind}（{label}）：事件原文「{text}」",
         "game_event": "游戏事件 {kind}（{label}）",
         "event_default": "游戏事件",
-        "event_goal_scored": "猫娘进球",
-        "event_goal_conceded": "玩家进球 / 猫娘丢球",
-        "event_own_goal_by_ai": "猫娘乌龙",
+        "event_goal_scored": "⟦猫娘|猫猫⟧进球",
+        "event_goal_conceded": "玩家进球 / ⟦猫娘|猫猫⟧丢球",
+        "event_own_goal_by_ai": "⟦猫娘|猫猫⟧乌龙",
         "event_own_goal_by_player": "玩家乌龙",
-        "event_steal": "猫娘抢到球",
-        "event_stolen": "猫娘被抢断",
+        "event_steal": "⟦猫娘|猫猫⟧抢到球",
+        "event_stolen": "⟦猫娘|猫猫⟧被抢断",
         "event_mailbox_batch": "累积上下文",
     },
     "zh-TW": {
@@ -1272,17 +1271,17 @@ GAME_DIALOG_MEMORY_LINE_LABELS = {
         "player_fallback": "玩家傳來了一條遊戲期間的輸入",
         "assistant_line": "{source}：{line}{suffix}",
         "assistant_empty": "遊戲 LLM 回傳為空",
-        "game_event_text_and_reply": "遊戲事件 {kind}（{label}）：事件原文「{text}」；貓娘回應「{line}」",
-        "game_event_reply": "遊戲事件 {kind}（{label}）：貓娘回應「{line}」",
+        "game_event_text_and_reply": "遊戲事件 {kind}（{label}）：事件原文「{text}」；⟦貓娘|貓貓⟧回應「{line}」",
+        "game_event_reply": "遊戲事件 {kind}（{label}）：⟦貓娘|貓貓⟧回應「{line}」",
         "game_event_text": "遊戲事件 {kind}（{label}）：事件原文「{text}」",
         "game_event": "遊戲事件 {kind}（{label}）",
         "event_default": "遊戲事件",
-        "event_goal_scored": "貓娘進球",
-        "event_goal_conceded": "玩家進球 / 貓娘失球",
-        "event_own_goal_by_ai": "貓娘踢進烏龍球",
+        "event_goal_scored": "⟦貓娘|貓貓⟧進球",
+        "event_goal_conceded": "玩家進球 / ⟦貓娘|貓貓⟧失球",
+        "event_own_goal_by_ai": "⟦貓娘|貓貓⟧踢進烏龍球",
         "event_own_goal_by_player": "玩家踢進烏龍球",
-        "event_steal": "貓娘抄到球",
-        "event_stolen": "貓娘的球被抄走",
+        "event_steal": "⟦貓娘|貓貓⟧抄到球",
+        "event_stolen": "⟦貓娘|貓貓⟧的球被抄走",
         "event_mailbox_batch": "累積上下文",
     },
     "en": {
@@ -1380,17 +1379,17 @@ GAME_DIALOG_MEMORY_LINE_LABELS = {
         "player_fallback": "O jogador enviou uma entrada durante o jogo.",
         "assistant_line": "{source}: {line}{suffix}",
         "assistant_empty": "O LLM do jogo retornou uma resposta vazia.",
-        "game_event_text_and_reply": "Evento de jogo {kind} ({label}): texto do evento \"{text}\"; resposta da personagem \"{line}\"",
-        "game_event_reply": "Evento de jogo {kind} ({label}): resposta da personagem \"{line}\"",
+        "game_event_text_and_reply": "Evento de jogo {kind} ({label}): texto do evento \"{text}\"; resposta ⟦da|do⟧ personagem \"{line}\"",
+        "game_event_reply": "Evento de jogo {kind} ({label}): resposta ⟦da|do⟧ personagem \"{line}\"",
         "game_event_text": "Evento de jogo {kind} ({label}): texto do evento \"{text}\"",
         "game_event": "Evento de jogo {kind} ({label})",
         "event_default": "Evento de jogo",
-        "event_goal_scored": "A personagem marcou",
-        "event_goal_conceded": "O jogador marcou / a personagem sofreu ponto",
-        "event_own_goal_by_ai": "Gol contra da personagem",
+        "event_goal_scored": "⟦A|O⟧ personagem marcou",
+        "event_goal_conceded": "O jogador marcou / ⟦a|o⟧ personagem sofreu ponto",
+        "event_own_goal_by_ai": "Gol contra ⟦da|do⟧ personagem",
         "event_own_goal_by_player": "Gol contra do jogador",
-        "event_steal": "A personagem roubou a bola",
-        "event_stolen": "A personagem perdeu a bola",
+        "event_steal": "⟦A|O⟧ personagem roubou a bola",
+        "event_stolen": "⟦A|O⟧ personagem perdeu a bola",
         "event_mailbox_batch": "Contexto acumulado",
     },
 }

@@ -84,9 +84,9 @@
             <li v-for="(diff, index) in settingChange.diffs" :key="`${diff.field}:${index}`" class="diff-row" :data-diff-field="diff.field">
               <span class="diff-field">{{ settingFieldLabel(diff.field, t, te) }}</span>
               <span class="diff-values">
-                <span class="diff-before" data-testid="ask-setting-diff-before">{{ formatSettingValue(diff.before, t, te, { inherited: diff.before_inherited, field: diff.field }) }}</span>
+                <span class="diff-before" data-testid="ask-setting-diff-before">{{ formatSettingValue(diff.before, t, te, { inherited: diff.before_inherited, field: diff.field, gender: settingChange.target_gender }) }}</span>
                 <NekoIcon :icon="iconArrowRight" class="diff-arrow" />
-                <span class="diff-after" data-testid="ask-setting-diff-after">{{ formatSettingValue(diff.after, t, te, { field: diff.field }) }}</span>
+                <span class="diff-after" data-testid="ask-setting-diff-after">{{ formatSettingValue(diff.after, t, te, { field: diff.field, gender: settingChange.target_gender }) }}</span>
               </span>
             </li>
           </ul>
@@ -141,10 +141,12 @@
         <el-button :disabled="held" data-confirm="no" @click="confirm(false)">{{ t('power.ask.confirm.no') }}</el-button>
       </div>
       <div class="say">
-        <el-input
-          v-model="reply" :disabled="planBlocked" :placeholder="t(shape === 'words' ? 'power.space.familiars.answerPlaceholder' : 'power.ask.addPlaceholder')"
-          data-testid="familiar-reply" @keydown="enterKey.down" @keyup.enter="enterKey.up(send)"
-        />
+        <div class="typed" :data-fit="replyHint">
+          <el-input
+            v-model="reply" :disabled="planBlocked" :placeholder="replyHint"
+            data-testid="familiar-reply" @keydown="enterKey.down" @keyup.enter="enterKey.up(send)"
+          />
+        </div>
         <el-button type="primary" :loading="busy === 'answer'" :disabled="!ready || held || planBlocked" data-testid="familiar-answer" @click="send">
           {{ t('power.space.familiars.answer') }}
         </el-button>
@@ -154,7 +156,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { iconArrowRight } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
@@ -200,6 +202,7 @@ function settingViaText(via: string): string {
   const key = `power.settings.via.${via}`
   return te(key) ? t(key) : via
 }
+const replyHint = computed(() => t(shape.value === 'words' ? 'power.space.familiars.answerPlaceholder' : 'power.ask.addPlaceholder'))
 // The Enter that picks a word being composed (Chinese, Japanese) is let go of like any other, and is no
 // Enter to send by: whether it was that one is known as it is pressed, not as it is let go of.
 const enterKey = useEnterKey()
@@ -275,7 +278,11 @@ defineExpose({ clear })
 .option.on { border-color: var(--nk-primary); background: var(--nk-primary-soft); }
 .option .label { font-weight: 500; color: var(--nk-primary-ink); overflow-wrap: anywhere; }
 .option .about { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); overflow-wrap: anywhere; }
-.say { display: flex; gap: 8px; margin-top: 8px; }
+/* What is typed keeps room for the whole hint (`data-fit`, unseen): in a card too narrow for it and the button
+   beside each other, the button goes under it. */
+.say { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.typed { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+.typed::after { content: attr(data-fit); display: block; height: 0; padding-inline: 14px; overflow: hidden; visibility: hidden; white-space: nowrap; font-size: var(--el-font-size-base); letter-spacing: var(--nk-type-hint-track); }
 .setting-change { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-2); }
 .setting-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
 .setting-key { font-weight: 500; font-size: var(--nk-fs-sm); }
