@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from uuid import uuid4
 
 from main_logic.tool_calling import ToolCall
@@ -45,7 +46,22 @@ def _project(name, value):
 def bind_live_lookup(host, session):
     from main_logic.omni_realtime_client._live_dialogue import LiveResult
 
-    async def lookup(route, text, current):
+    def put_out_bubble(call_id):
+        # Only the "…" this lookup lit and still waits under alone.
+        if getattr(host, "_tool_wait_bubble", False) is True and host._tool_wait_bubble_call == call_id:
+            host._drop_tool_wait_bubble()
+
+    async def answer(route, text, current):
+        call_id = uuid4().hex
+        result = None
+        try:
+            result = await lookup(route, text, current, call_id)
+        finally:
+            if result is None:
+                put_out_bubble(call_id)
+        return result and replace(result, unsent=lambda: put_out_bubble(call_id))
+
+    async def lookup(route, text, current, call_id):
         spec = _READS.get(route)
         if not spec or not text.strip() or len(text) > 500 or not current():
             return None
@@ -76,7 +92,7 @@ def bind_live_lookup(host, session):
         if not valid() or session.on_tool_call is None:
             return None
         call = ToolCall(
-            name=name, arguments={field: text}, call_id=uuid4().hex,
+            name=name, arguments={field: text}, call_id=call_id,
             may_run=lambda candidate: candidate == name and current() and valid(),
         )
         result = await session._execute_tool_call(call)
@@ -85,4 +101,4 @@ def bind_live_lookup(host, session):
         content = await asyncio.to_thread(_project, name, result.output)
         return LiveResult(content, announce=True, valid=valid) if content and valid() else None
 
-    return lookup
+    return answer

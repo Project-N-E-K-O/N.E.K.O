@@ -39,6 +39,8 @@ class LiveResult:
     content: str = field(repr=False)
     announce: bool = False
     valid: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    # Called when the lookup ends and this result never reached the socket.
+    unsent: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)

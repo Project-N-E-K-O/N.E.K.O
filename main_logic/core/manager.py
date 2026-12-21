@@ -360,6 +360,7 @@ class LLMSessionManager(
         self._turn_acted_through_tools = False
         self._turn_has_spoken = False
         self._tool_wait_bubble = False
+        self._tool_wait_bubble_call = None
         # The speech id of the latest turn she started herself (proactive
         # chat, greetings, avatar interactions, agent callbacks). The toolkit
         # refuses calls belonging to it (TurnMixin._carry_reply_turn keeps it

@@ -138,26 +138,33 @@ class LiveJudgment:
             result = await lookup(route, self.text, self.current)
             if not isinstance(result, LiveResult):
                 return
-            async with self.read_lock:
-                if not self._same_input() or (result.valid and not result.valid()):
-                    return
-                # A request's deadline limits delivery to that ID. The result
-                # belongs to the admitted input and can satisfy a later request.
-                self._tool_result = result
-                self._last_fact = self._waiting_lookup = None
-                requested = self._latest_request
-            if requested is not None:
-                request, deadline = requested
-                if (
-                    await self.read(request, deadline=deadline)
-                    or self._latest_request is not requested
-                    or asyncio.get_running_loop().time() < deadline
-                ):
-                    return
-                # The newest ID ran out before anything was written. Answer as
-                # if nothing was requested, while the lookup window is open.
-                self.request = self._latest_request = None
-            await self.read(deadline=window.when())
+            try:
+                await self._send_tool_result(result, window.when())
+            finally:
+                if result.unsent is not None and (self._tool_result is not result or self._last_fact is None):
+                    result.unsent()
+
+    async def _send_tool_result(self, result, window_end):
+        async with self.read_lock:
+            if not self._same_input() or (result.valid and not result.valid()):
+                return
+            # A request's deadline limits delivery to that ID. The result
+            # belongs to the admitted input and can satisfy a later request.
+            self._tool_result = result
+            self._last_fact = self._waiting_lookup = None
+            requested = self._latest_request
+        if requested is not None:
+            request, deadline = requested
+            if (
+                await self.read(request, deadline=deadline)
+                or self._latest_request is not requested
+                or asyncio.get_running_loop().time() < deadline
+            ):
+                return
+            # The newest ID ran out before anything was written. Answer as
+            # if nothing was requested, while the lookup window is open.
+            self.request = self._latest_request = None
+        await self.read(deadline=window_end)
 
     async def _submit(self, content, *, fact_write=None, deadline=None, valid=None, **kwargs):
         def current():

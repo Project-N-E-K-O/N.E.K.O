@@ -354,6 +354,82 @@ async def test_knowledge_hits_reach_live_within_its_update_limit(monkeypatch, li
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("other", [None, "before", "during", "next_turn"])
+@pytest.mark.parametrize("case", ["sent", "oversize", "error", "timeout", "unsent"])
+async def test_waiting_bubble_goes_out_with_a_lookup_that_sent_nothing(monkeypatch, case, other):
+    """Only the lookup's own bubble; one shared with or taken by another tool stays."""
+    from main_logic.core.focus import FocusMixin
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.core.turn import TurnMixin
+    from main_logic.tool_calling import ToolCall
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def recall(_):
+        entered.set()
+        await finish.wait()
+        if case == "error":
+            raise RuntimeError("failed")
+        return "x" * 6000 if case == "oversize" else "blue"
+
+    host, client, sock = await _ready(monkeypatch, "memory", "recall_memory", recall)
+    live = client.ws
+    host.tool_registry.register(ToolDefinition("other", "test", handler=AsyncMock(return_value="ok")))
+    host.current_speech_id = "speech"
+    host._turn_has_spoken = host._tool_wait_bubble = host._focus_thinking_active = False
+    host._turn_provisional_acts = set()
+    host._turn_toolkit_outcomes = []
+    host._focus_thinking_lock = None
+    host.websocket = host.websocket_lock = None
+    host._tool_dispatch = None
+    host._is_screen_toolkit_call = ToolCallingMixin._is_screen_toolkit_call
+    host._defers_acted_mark = lambda name: False
+    fired = []
+    host._fire_task = lambda coro: fired.append(asyncio.ensure_future(coro))
+    host._push_focus_thinking = FocusMixin._push_focus_thinking.__get__(host)
+    host._drop_tool_wait_bubble = TurnMixin._drop_tool_wait_bubble.__get__(host)
+
+    async def dispatch(call):
+        return await ToolCallingMixin._on_tool_call(host, call, invoking_session=client)
+
+    client.on_tool_call = dispatch
+    another = ToolCall(name="other", arguments={}, call_id="other")
+    window = asyncio.timeout
+    if case == "timeout":
+        from main_logic.omni_realtime_client import _live_judgment
+
+        monkeypatch.setattr(_live_judgment.asyncio, "timeout", lambda _: window(0.2))
+    try:
+        if other == "before":
+            await dispatch(another)
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(entered.wait(), 1)
+        assert host._focus_thinking_active is True
+        if other == "during":
+            await dispatch(another)
+        elif other == "next_turn":
+            # The turn ends and a later one waits for a tool of its own.
+            host._drop_tool_wait_bubble()
+            await asyncio.gather(*fired)
+            await dispatch(another)
+        if case == "unsent":
+            live.dialogue.interrupt()
+        if case != "timeout":
+            finish.set()
+        await asyncio.gather(*live.pending, return_exceptions=True)
+        await asyncio.gather(*fired)
+        assert len(sock.sent) == 1 + (case == "sent")
+        lit = case == "sent" or other is not None
+        assert host._focus_thinking_active is lit
+        assert host._tool_wait_bubble is lit
+    finally:
+        finish.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_an_oversize_result_is_logged_without_its_content(monkeypatch):
     from main_logic import live_lookup
 
