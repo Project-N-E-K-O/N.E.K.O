@@ -1,7 +1,7 @@
 # 喵能力事务所与多种使魔：总览
 
 > 状态：第一期已定、可以开工（2026-12-21）。定了什么、还有什么没定，见第 8 节。
-> 这份是总览，细节在同目录的 01 到 05。喵能力本身的设计见 [`../nekopower-rewrite.md`](../nekopower-rewrite.md)，界面规范见 [`../ui-overhaul/00-design-language.md`](../ui-overhaul/00-design-language.md)。
+> 这份是总览，细节在同目录的 01 到 07。喵能力本身的设计见 [喵能力总设计稿](/design/nekopower-rewrite)，界面规范见 [界面设计语言总纲](/design/ui-overhaul/00-design-language)。
 
 ## 1. 要做什么
 
