@@ -15,4 +15,4 @@
 | [06 跨种类的联动](06-cross-kind-delegation.md) | 不同种类的使魔之间怎么派活：同伴怎么登记、结果怎么回来、上限、权限、改动怎么隔离 |
 | [07 多账号](07-accounts.md) | 同一种使魔登记几个账号：一个账号一份配置目录、登录在它自己的程序里、手动选、不碰凭据 |
 
-相关：喵能力本身的设计在 [`../nekopower-rewrite.md`](../nekopower-rewrite.md)，界面规范在 [`../ui-overhaul/00-design-language.md`](../ui-overhaul/00-design-language.md)。
+相关：喵能力本身的设计在 [喵能力总设计稿](/design/nekopower-rewrite)，界面规范在 [界面设计语言总纲](/design/ui-overhaul/00-design-language)。
