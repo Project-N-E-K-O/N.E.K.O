@@ -98,7 +98,9 @@ class DuplexConnection:
         self.id = None
         self.socket = None
         self.closing = False
-        self.send_lock = asyncio.Lock()
+        self.send_lock = asyncio.Condition()
+        self._draining = False
+        self._reattaching = None
         self.last_frame = 0.0
         self.last_route = None
         self.gap_bytes = 0
@@ -149,17 +151,48 @@ class DuplexConnection:
             raise
         self.stack, self.socket, self.events = leg, socket, events
 
+    async def _next_event(self):
+        # The SDK can still have events in the same frame as the notice.
+        # Consume them, and subsequent frames, through the normal close.
+        while self.current():
+            event = await anext(self.events, None)
+            if event is not None:
+                if event.event_type == "interaction.requires_reconnection":
+                    self._draining = True
+                    continue
+                return event
+            if not self._draining or not self.current():
+                return None
+            await self._reconnect()
+        return None
+
     async def _reconnect(self):
-        # Reattach the same interaction only on the server's explicit request.
-        # No replay of microphone frames, history, tools or side effects.
-        async with asyncio.timeout(12), self.send_lock:
-            if self.current():
+        # Only the pending SDK read waits for the handshake. Playback and
+        # admission continue. Never overlap two sockets or replay a write.
+        self._reattaching = asyncio.current_task()
+        try:
+            async with asyncio.timeout(12):
+                async with self.send_lock:
+                    if not self.current():
+                        return
+                    self.socket = None
                 await self.stack.aclose()
-                await self._attach()
+                if self.current():
+                    await self._attach()
+        finally:
+            async with self.send_lock:
+                self._draining = False
+                self._reattaching = None
+                self.send_lock.notify_all()
+
+    async def _writable(self):
+        # Called with send_lock held. Waiting on the condition releases it.
+        await self.send_lock.wait_for(lambda: self._reattaching is None or not self.current())
+        return self.current() and self.socket is not None
 
     async def upload(self, pcm, *, sequence=0, route=None, silence=False):
         async with self.send_lock:
-            if not self.current():
+            if not await self._writable():
                 return False
             if silence and time.monotonic() - self.last_frame < _GAP:
                 return False
@@ -191,7 +224,14 @@ class DuplexConnection:
     async def _silence(self):
         while self.current():
             await asyncio.sleep(_GAP)
-            await self.upload(_ZERO, silence=True)
+            try:
+                await self.upload(_ZERO, silence=True)
+            except RuntimeError:
+                # The SDK can report a clean maintenance close to the
+                # padding writer before receive() finishes. Let the reader
+                # drain and reattach. Never retry user audio or tool results.
+                if not self._draining:
+                    raise
 
     def _transcript(self, kind, event):
         key = getattr(event, "transcript_id", None)
@@ -269,7 +309,7 @@ class DuplexConnection:
             call = ToolCall(name=name, arguments=args, call_id=call_id, may_run=allowed, never_ran=never_ran)
             reply = await self.client._execute_tool_call(call)
         async with self.send_lock:
-            if not valid():
+            if not await self._writable() or not valid():
                 return
             if self.tools_paused:
                 failed, result = True, {"error": "tools paused after stop", "stop": True, "retry": False}
@@ -344,7 +384,7 @@ class DuplexConnection:
         try:
             while self.current():
                 if pending is None:
-                    pending = asyncio.create_task(anext(self.events, None))
+                    pending = asyncio.create_task(self._next_event())
                 delay = await self._pump()
                 if not self.current():
                     break
@@ -353,9 +393,11 @@ class DuplexConnection:
                     await asyncio.wait(waiting, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
                     if not pending.done():
                         continue
+                if not self.current():
+                    break
                 event = pending.result()
                 pending = None
-                if not self.current() or event is None:
+                if event is None:
                     break
                 kind = event.event_type
                 if kind == "output.audio.append":
@@ -373,8 +415,6 @@ class DuplexConnection:
                         await self.dialogue.flush_captions()
                 elif kind == "function_call":
                     self._function_call(event)
-                elif kind == "interaction.requires_reconnection":
-                    await self._reconnect()
                 elif kind in ("interaction.completed", "interaction.cancelled", "interaction.canceled", "error"):
                     break
         finally:
@@ -426,6 +466,10 @@ class DuplexConnection:
         self.closing = True
         self._clear_playback()
         self.dialogue.close_observation("unknown")
+        transition = self._reattaching
+        if transition is not None and transition is not asyncio.current_task():
+            transition.cancel()
+            await asyncio.gather(transition, return_exceptions=True)
         try:
             async with asyncio.timeout(3), self.send_lock:
                 if self.socket is not None:

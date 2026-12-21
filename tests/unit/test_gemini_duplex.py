@@ -166,6 +166,7 @@ async def test_same_interaction_reconnect_and_local_interrupt(monkeypatch):
     reader = asyncio.create_task(client.handle_messages())
     try:
         first.push("interaction.requires_reconnection")
+        first.items.put_nowait(None)
         await until(lambda: client.ws.socket is second)
         assert first.released and not first.cancelled
         api.create.assert_awaited_once()
@@ -207,6 +208,7 @@ async def test_duplex_first_result_after_same_interaction_reattach(monkeypatch):
         await asyncio.wait_for(saved.wait(), 3)
         await client.cancel_for_audio_takeover()
         first.push("interaction.requires_reconnection")
+        first.items.put_nowait(None)
         await until(lambda: client.ws.socket is second)
         release.set()
         await until(lambda: any(e["event_type"] == "function_result" for e in second.sent))
@@ -249,6 +251,7 @@ async def test_same_call_after_reconnect_is_not_executed_again(monkeypatch):
         first.push("function_call", call_id="one", name="timer", arguments={})
         await until(lambda: any(e["event_type"] == "function_result" for e in first.sent))
         first.push("interaction.requires_reconnection")
+        first.items.put_nowait(None)
         await until(lambda: client.ws.socket is second)
         second.push("function_call", call_id="one", name="timer", arguments={})
         second.push("function_call", call_id="missing", name="other", arguments={})
@@ -1234,4 +1237,141 @@ async def test_duplex_retires_pending_admission(monkeypatch, next_event):
         release.set()
         loop.cancel()
         await asyncio.gather(loop, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_drains_old_events_before_reattach(monkeypatch):
+    first, second = Socket(), Socket()
+    client, api = setup(monkeypatch, first, second)
+    client.set_tools([ToolDefinition("timer", "time")])
+    client.on_tool_call = AsyncMock(return_value=ToolResult("tail", "timer", {"minutes": 3}))
+    await client.connect("test")
+    conn = client.ws
+    conn.dialogue.transcript({"delta": "timer", "start_ms": 0, "end_ms": 0}, user=True)
+    await conn.dialogue.commit_input()
+    loop = asyncio.create_task(conn._events())
+    try:
+        first.push("interaction.requires_reconnection")
+        first.push("output.audio.append", data="AQI=")
+        first.push("function_call", name="timer", call_id="tail", arguments={})
+        await until(lambda: first.sent or first.released)
+        assert not first.released
+        assert first.sent[0]["call_id"] == "tail"
+        client.on_audio_delta.assert_awaited_once_with(b"\x01\x02")
+        assert await conn.upload(b"\x01\x00" * 160)
+        assert first.sent[-1]["event_type"] == "input.audio.append"
+        first.items.put_nowait(None)
+        await until(lambda: conn.socket is second)
+        assert first.released
+        second.push("function_call", name="timer", call_id="tail", arguments={})
+        second.push("output.audio.append", data="AgE=")
+        await until(lambda: client.on_audio_delta.await_count == 2)
+        api.create.assert_awaited_once()
+        client.on_tool_call.assert_awaited_once()
+        assert not second.sent
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_plays_buffered_audio_during_slow_reattach(monkeypatch):
+    first, second = Socket(), Socket()
+    second.items.get_nowait()  # Hold the connection acknowledgment.
+    client, api = setup(monkeypatch, first, second)
+    await client.connect("test")
+    conn = client.ws
+    loop = asyncio.create_task(conn._events())
+    try:
+        first.push("output.audio.append", data=base64.b64encode(b"\x01\x00" * 24000))
+        first.push("interaction.requires_reconnection")
+        first.items.put_nowait(None)
+        await until(lambda: api.connect.call_count == 2)
+        assert first.released
+        await until(lambda: client.on_audio_delta.await_count >= 4)
+        assert not conn.send_lock.locked()
+        upload = asyncio.create_task(conn.upload(b"\x02\x00" * 160))
+        await asyncio.sleep(0)
+        assert not upload.done() and not second.sent
+        second.push("interaction.connected")
+        assert await asyncio.wait_for(upload, 1)
+        assert len(second.sent) == 1 and second.sent[0]["event_type"] == "input.audio.append"
+        assert not first.sent
+        api.create.assert_awaited_once()
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["interaction.completed", "interaction.canceled", "error"])
+async def test_duplex_terminal_event_after_notice_does_not_reconnect(monkeypatch, terminal):
+    first = Socket()
+    client, api = setup(monkeypatch, first)
+    await client.connect("test")
+    try:
+        first.push("interaction.requires_reconnection")
+        first.push(terminal)
+        await asyncio.wait_for(client.ws._events(), 1)
+        assert api.connect.call_count == 1
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_close_during_reattach_releases_waiters(monkeypatch):
+    first, second = Socket(), Socket()
+    second.items.get_nowait()
+    client, api = setup(monkeypatch, first, second)
+    await client.connect("test")
+    conn = client.ws
+    loop = asyncio.create_task(conn._events())
+    try:
+        first.push("interaction.requires_reconnection")
+        first.items.put_nowait(None)
+        await until(lambda: api.connect.call_count == 2)
+        upload = asyncio.create_task(conn.upload(b"\x01\x02" * 160))
+        await asyncio.sleep(0)
+        assert not upload.done()
+        await asyncio.wait_for(client.close(), 1)
+        await asyncio.wait_for(loop, 1)
+        assert not await asyncio.wait_for(upload, 1)
+        assert first.released and second.released
+        assert not second.sent
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_padding_racing_normal_close_does_not_abort_reattach(monkeypatch):
+    first, second = Socket(), Socket()
+    client, _ = setup(monkeypatch, first, second)
+    await client.connect("test")
+    conn = client.ws
+
+    async def race_close(event):
+        # The SDK ends receive() and raises RuntimeError when a send is
+        # the first operation to observe the server's clean close.
+        assert event["event_type"] == "input.audio.append"
+        first.items.put_nowait(None)
+        raise RuntimeError("terminal")
+
+    first.send = AsyncMock(side_effect=race_close)
+    first.push("interaction.requires_reconnection")
+    reader = asyncio.create_task(conn._events())
+    padding = asyncio.create_task(conn._silence())
+    try:
+        await until(lambda: conn.socket is second or padding.done())
+        assert not padding.done()
+        first.send.assert_awaited_once()
+        assert conn.socket is second
+    finally:
+        reader.cancel()
+        padding.cancel()
+        await asyncio.gather(reader, padding, return_exceptions=True)
         await client.close()
