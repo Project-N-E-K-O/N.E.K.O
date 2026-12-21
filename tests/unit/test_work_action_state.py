@@ -144,7 +144,7 @@ async def test_role_snapshot_uses_main_ws_on_open_and_reconnect(monkeypatch):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     manager = _Manager()
     manager.lanlan_name = "Lan"
-    manager.lanlan_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
     _install(monkeypatch, manager)
     owner = runtime.get_runtime(manager)
     try:

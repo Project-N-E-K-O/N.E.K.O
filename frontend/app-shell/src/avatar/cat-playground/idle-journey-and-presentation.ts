@@ -47,7 +47,7 @@ import {
     _normalizeNekoIdleReturnTier,
 } from './interaction/assets-and-sound';
 
-export function _getNekoIdleCurrentLanlanName() {
+export function _getNekoIdleCurrentCharacterName() {
     return (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
 }
 
@@ -807,7 +807,7 @@ export function _dispatchNekoIdleDesktopChatPairMoveBounds(screenRect?: any, opt
         action: 'idle_chat_pair_move_bounds',
         source: source,
         reason: reason,
-        lanlan_name: _getNekoIdleCurrentLanlanName(),
+        lanlan_name: _getNekoIdleCurrentCharacterName(),
         screenRect: {
             left: normalized.left,
             top: normalized.top,

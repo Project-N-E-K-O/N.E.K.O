@@ -90,20 +90,20 @@ async def test_saved_package_refreshes_main_without_disrupting_other_roles(appli
         shared_state.init_shared_state(role_state=harness.module.role_state,
                                        config_manager=config, steamworks=None, templates=None,
                                        init_one_catgirl=harness.module.init_one_catgirl)
-        before = harness.module.lanlan_basic_config
+        before = harness.module.character_basic_config
         other = copy.deepcopy(config.load_characters()['猫娘'][OTHER])
         package, _ = bundle_path(tmp_path, kind)
         row = install(owner, package)['result']
         # Installing a package alone does not apply it to any runtime role.
-        assert harness.module.lanlan_basic_config is before
+        assert harness.module.character_basic_config is before
         assert get_reserved(before[NAME], 'avatar', 'asset_source') == 'builtin'
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://test') as client:
             response = await client.put('/api/characters/catgirl/l2d/' + NAME, json=binding(row))
         assert response.status_code == 200, response.text
         assert response.json()['applied_runtime'] is True
-        assert harness.facade.lanlan_basic_config is harness.module.lanlan_basic_config
-        assert harness.module.lanlan_basic_config is not before
-        avatar = get_reserved(harness.module.lanlan_basic_config[NAME], 'avatar')
+        assert harness.facade.character_basic_config is harness.module.character_basic_config
+        assert harness.module.character_basic_config is not before
+        avatar = get_reserved(harness.module.character_basic_config[NAME], 'avatar')
         saved = config.load_characters()['猫娘']
         assert avatar == get_reserved(saved[NAME], 'avatar')
         assert avatar['asset_source'] == 'local_imported'
@@ -121,7 +121,7 @@ async def test_saved_package_refreshes_main_without_disrupting_other_roles(appli
             assert role.session_manager._user_language_explicit is True
             if name == NAME and state == 'idle':
                 assert role.session_manager is not original.manager
-                assert get_reserved(role.session_manager.lanlan_basic_config[NAME], 'avatar') == avatar
+                assert get_reserved(role.session_manager.character_basic_config[NAME], 'avatar') == avatar
             else:
                 assert role.session_manager is original.manager
                 assert role.session_manager.session is original.session
@@ -137,7 +137,7 @@ async def test_staged_binding_waits_for_explicit_runtime_apply(application, owne
         shared_state.init_shared_state(role_state=harness.module.role_state, steamworks=None,
                                        templates=None, config_manager=config,
                                        init_one_catgirl=harness.module.init_one_catgirl)
-        before = harness.module.lanlan_basic_config
+        before = harness.module.character_basic_config
         package, _ = bundle_path(tmp_path, kind)
         row = install(owner, package)['result']
         payload = binding(row)
@@ -146,12 +146,12 @@ async def test_staged_binding_waits_for_explicit_runtime_apply(application, owne
                                         json={**payload, 'apply_runtime': False})
             assert response.status_code == 200, response.text
             assert response.json()['applied_runtime'] is False
-            assert harness.module.lanlan_basic_config is before
+            assert harness.module.character_basic_config is before
             assert get_reserved(config.load_characters()['猫娘'][NAME], 'avatar', 'asset_source') == 'local_imported'
             response = await client.put('/api/characters/catgirl/l2d/' + NAME, json=payload)
         assert response.status_code == 200, response.text
-        assert harness.module.lanlan_basic_config is not before
-        assert get_reserved(harness.module.lanlan_basic_config[NAME], 'avatar', 'asset_source') == 'local_imported'
+        assert harness.module.character_basic_config is not before
+        assert get_reserved(harness.module.character_basic_config[NAME], 'avatar', 'asset_source') == 'local_imported'
 
 
 @pytest.mark.asyncio
@@ -163,7 +163,7 @@ async def test_unavailable_installation_cannot_change_main_or_saved_binding(appl
         shared_state.init_shared_state(role_state=harness.module.role_state, steamworks=None,
                                        templates=None, config_manager=config,
                                        init_one_catgirl=harness.module.init_one_catgirl)
-        before = harness.module.lanlan_basic_config
+        before = harness.module.character_basic_config
         saved = config.load_characters()
         package, _ = bundle_path(tmp_path, kind)
         if fault == 'pending':
@@ -179,7 +179,7 @@ async def test_unavailable_installation_cannot_change_main_or_saved_binding(appl
             response = await client.put('/api/characters/catgirl/l2d/' + NAME, json=binding(row))
         assert response.status_code == 409, response.text
         assert response.json()['error_code'].startswith('model_workshop_')
-        assert harness.module.lanlan_basic_config is before
+        assert harness.module.character_basic_config is before
         assert config.load_characters() == saved
 
 
@@ -234,7 +234,7 @@ async def test_unreadable_local_registry_keeps_unrelated_live2d_binding_sources(
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://test') as client:
             response = await client.put('/api/characters/catgirl/l2d/' + NAME, json=payload)
         assert response.status_code == 200, response.text
-        avatar = get_reserved(harness.module.lanlan_basic_config[NAME], 'avatar')
+        avatar = get_reserved(harness.module.character_basic_config[NAME], 'avatar')
         assert avatar['asset_source'] == source
         assert avatar.get('asset_source_id', '') == ('123' if source == 'steam_workshop' else '')
 
@@ -251,7 +251,7 @@ async def test_encoded_local_prefix_escape_cannot_bypass_pending_binding(applica
         shared_state.init_shared_state(role_state=harness.module.role_state, steamworks=None,
                                        templates=None, config_manager=config,
                                        init_one_catgirl=harness.module.init_one_catgirl)
-        before = harness.module.lanlan_basic_config
+        before = harness.module.character_basic_config
         saved = config.load_characters()
         package, _ = bundle_path(tmp_path, kind)
         fail_registration(owner, monkeypatch)
@@ -273,7 +273,7 @@ async def test_encoded_local_prefix_escape_cannot_bypass_pending_binding(applica
         assert response.status_code == 409, response.text
         assert response.json()['error_code'].startswith('model_workshop_')
         assert config.load_characters() == saved
-        assert harness.module.lanlan_basic_config is before
+        assert harness.module.character_basic_config is before
 
 
 @pytest.mark.asyncio

@@ -203,6 +203,8 @@ def translate_push_message(
     # ---- common ----
     source: str = "",
     metadata: dict[str, Any] | None = None,
+    # ``target_lanlan`` is a legacy name for the target character name. Plugins pass
+    # it by keyword, so it is an external contract and stays.
     target_lanlan: str | None = None,
     priority: int = 0,
     coalesce_key: str | None = None,

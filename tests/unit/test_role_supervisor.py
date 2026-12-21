@@ -477,7 +477,7 @@ async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode, me
         settings.configure_reasoner_factory(factory)
     session = SimpleNamespace(model="synthetic", llm=SimpleNamespace(ainvoke=AsyncMock(side_effect=invoke)))
     manager = SimpleNamespace(
-        lanlan_name="A", lanlan_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}},
+        lanlan_name="A", character_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}},
         session=session,
     )
     owner = runtime.get_runtime(manager)

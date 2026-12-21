@@ -496,6 +496,13 @@ async def _refresh_catgirl_context_after_profile_change(
         "reload_notified": False,
         "session_restarted": False,
     }
+    # As in _refresh_session_and_track_runtime_sync: the live session counts as behind
+    # the saved card (its gender decides the preset wording) until the manager is known
+    # to be new, so any failure or cancellation below leaves it that way.
+    from . import persona as _persona_module
+
+    _persona_module._mark_persona_runtime_unsynced(name)
+    mark = _persona_module._PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name)
 
     try:
         await _clear_character_recent_history(config_manager, name)
@@ -545,7 +552,12 @@ async def _refresh_catgirl_context_after_profile_change(
             reset_circuit()
 
     init_one_catgirl = get_init_one_catgirl()
+    manager_before_init = session_manager.get(name) if session_manager else None
     await init_one_catgirl(name, is_new=is_new)
+    manager_after_init = session_manager.get(name) if session_manager else None
+    if manager_after_init is None or manager_after_init is not manager_before_init:
+        # A newer save may have marked the character meanwhile; that mark is not ours to clear.
+        _persona_module._clear_persona_runtime_unsynced(name, mark)
     return result
 
 
@@ -2358,19 +2370,19 @@ async def set_current_catgirl(request: Request):
     # Notify all session_managers concurrently: send_text calls are independent and failures clear only that manager's ws;
     # sequential delivery lets one slow/stuck websocket delay later notifications.
     snapshot = list(session_manager.items())
-    for lanlan_name, mgr in snapshot:
-        logger.info(f"检查 {lanlan_name} 的WebSocket: websocket存在={mgr.websocket is not None}")
+    for character_name, mgr in snapshot:
+        logger.info(f"检查 {character_name} 的WebSocket: websocket存在={mgr.websocket is not None}")
 
-    async def _notify_one(lanlan_name, mgr):
+    async def _notify_one(character_name, mgr):
         ws = mgr.websocket
         if not ws:
             return False
         try:
             await ws.send_text(message)
-            logger.info(f"✅ 已通过WebSocket通知 {lanlan_name} 的连接：猫娘已从 {old_catgirl} 切换到 {catgirl_name}")
+            logger.info(f"✅ 已通过WebSocket通知 {character_name} 的连接：猫娘已从 {old_catgirl} 切换到 {catgirl_name}")
             return True
         except Exception as e:
-            logger.warning(f"❌ 通知 {lanlan_name} 的连接失败: {e}")
+            logger.warning(f"❌ 通知 {character_name} 的连接失败: {e}")
             # Failed sends may indicate disconnection; clear the websocket reference.
             if mgr.websocket == ws:
                 mgr.websocket = None

@@ -73,7 +73,7 @@ if TYPE_CHECKING:
 _IN_HANDLER: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plugin_in_handler", default=None)
 
 _CURRENT_RUN_ID: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plugin_current_run_id", default=None)
-_CURRENT_LANLAN: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plugin_current_lanlan", default=None)
+_CURRENT_CHARACTER: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plugin_current_character", default=None)
 _DOWNLINK_PUMP_ACTIVE: contextvars.ContextVar[bool] = contextvars.ContextVar("plugin_downlink_pump_active", default=False)
 
 
@@ -876,17 +876,17 @@ class PluginContext:
             _CURRENT_RUN_ID.reset(token)
 
     @contextlib.contextmanager
-    def _lanlan_scope(self, lanlan_name: Optional[str]):
-        token = _CURRENT_LANLAN.set(lanlan_name if isinstance(lanlan_name, str) and lanlan_name else None)
+    def _character_scope(self, lanlan_name: Optional[str]):
+        token = _CURRENT_CHARACTER.set(lanlan_name if isinstance(lanlan_name, str) and lanlan_name else None)
         try:
             yield
         finally:
-            _CURRENT_LANLAN.reset(token)
+            _CURRENT_CHARACTER.reset(token)
 
     @property
     def current_lanlan(self) -> Optional[str]:
         """Recipient of this invocation, never the last caller on another task."""
-        return _CURRENT_LANLAN.get()
+        return _CURRENT_CHARACTER.get()
 
     @property
     def call_chain(self) -> "CallChainView":

@@ -178,4 +178,4 @@ async def test_screen_history_is_not_duplicated_or_concatenated_on_chat_request(
     emitted = "".join(call.args[0] for call in client.on_text_delta.call_args_list)
     assert emitted == "".join(replies[:len(payloads)]), "local output must not append old screen comments"
     assert not mgr.pending_agent_callbacks and not mgr.pending_extra_replies
-    assert mgr.send_lanlan_response.await_count == 8
+    assert mgr.send_character_response.await_count == 8

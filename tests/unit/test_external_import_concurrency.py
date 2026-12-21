@@ -82,7 +82,7 @@ def wire(monkeypatch, tmp_path):
         monkeypatch.setattr(routes_mod.runtime, "fact_store", fact_store or _FakeFactStore(), raising=False)
         monkeypatch.setattr(routes_mod.runtime, "_config_manager", manager, raising=False)
         monkeypatch.setattr(routes_mod, "assert_cloudsave_writable", lambda *a, **k: None)
-        monkeypatch.setattr(routes_mod, "validate_lanlan_name", lambda n: n)
+        monkeypatch.setattr(routes_mod, "validate_character_name_param", lambda n: n)
         monkeypatch.setattr(
             routes_mod.locale_state,
             "allocate_character_prompt_locale_order",
@@ -490,10 +490,10 @@ class _DailyConcurrencyHarness(FactStore):
         self._extract = extract
         self.persisted: list[list[dict]] = []
 
-    async def aload_facts(self, lanlan_name):
+    async def aload_facts(self, character_name):
         return []
 
-    async def aload_facts_full(self, lanlan_name, *, include_cold_stubs=False):
+    async def aload_facts_full(self, character_name, *, include_cold_stubs=False):
         # Isolate real disk state: _acollect_day_fp_sources now reads active and archive sources.
         return []
 
@@ -501,16 +501,16 @@ class _DailyConcurrencyHarness(FactStore):
     def _load_external_import_state(self, name):
         return {}
 
-    async def _arecord_unpersisted_day_fp(self, lanlan_name, fingerprint):
+    async def _arecord_unpersisted_day_fp(self, character_name, fingerprint):
         return None
 
-    async def _aclear_day_fps(self, lanlan_name, fingerprints):
+    async def _aclear_day_fps(self, character_name, fingerprints):
         # Isolate cleanup for successful/persist-failed days too: real _clear_day_fps_locked calls
         # ensure_character_dir before its exists early return, creating phantom
         # character directories in real memory_dir.
         return None
 
-    async def _allm_extract_facts(self, lanlan_name, messages, *, before_attempt=None, **_kwargs):
+    async def _allm_extract_facts(self, character_name, messages, *, before_attempt=None, **_kwargs):
         # Faithful to the real path: the courtesy interval runs before every actual request
         if before_attempt is not None:
             await before_attempt()
@@ -518,7 +518,7 @@ class _DailyConcurrencyHarness(FactStore):
         return await self._extract(text)
 
     async def _apersist_new_facts(
-        self, lanlan_name, extracted, *,
+        self, character_name, extracted, *,
         default_source="user_observation", semantic_dedup=True,
     ):
         self.persisted.append([dict(f) for f in extracted])

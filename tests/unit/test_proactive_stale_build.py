@@ -84,7 +84,7 @@ async def _run_draft(monkeypatch, mgr, current, build, rewrite):
     result = await generation._run_phase2_generation(
         dispatch=ProactiveDispatch("A", current), round_is_current=current, mgr=mgr, proactive_sid="s",
         model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None),
-        screenshot_b64=None, lanlan_name="Yui",
+        screenshot_b64=None, character_name="Yui",
         proactive_lang="en", master_name="Local", system_prompt="test", dynamic_context="",
         focus_thinking=False, expects_source_tag=True, active_channels=[],
         selected_music_link=None, selected_meme_link=None, music_content=None, meme_content=None,

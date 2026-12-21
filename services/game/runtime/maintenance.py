@@ -81,10 +81,10 @@ async def sweep_expired_sessions(
         # under the character OUTER lock and the per-slot INNER lock, in
         # that order. This prevents an old cross-game sweep from clearing
         # shared takeover state after a replacement route activates.
-        sweep_lanlan = str(state.get("lanlan_name") or "")
+        sweep_character = str(state.get("lanlan_name") or "")
         sweep_game_type = str(state.get("game_type") or "")
-        sweep_supersede_lock = routes.supersede_lock(sweep_lanlan)
-        sweep_lock = routes.route_lock(sweep_lanlan, sweep_game_type)
+        sweep_supersede_lock = routes.supersede_lock(sweep_character)
+        sweep_lock = routes.route_lock(sweep_character, sweep_game_type)
         try:
             async with sweep_supersede_lock:
                 async with sweep_lock:
@@ -120,8 +120,8 @@ async def sweep_expired_sessions(
     # heartbeat-timeout fallback for every route.
     for key in expired:
         try:
-            lanlan_name, game_type, session_id = parse_key_fn(key)
-            if await close_session_fn(game_type, session_id, lanlan_name):
+            character_name, game_type, session_id = parse_key_fn(key)
+            if await close_session_fn(game_type, session_id, character_name):
                 log.info("🎮 清理过期游戏 session: %s", key)
         except Exception as e:
             log.warning("🎮 清理过期游戏 session 失败: key=%s err=%s", key, type(e).__name__)
@@ -191,8 +191,8 @@ async def _drop_expired_route_states(
             continue
         try:
             if state.get(_TAKEOVER_TOKEN_KEY) is not None:
-                lanlan_name = str(state.get("lanlan_name") or "")
-                mgr = session_manager_fn().get(lanlan_name) if lanlan_name else None
+                character_name = str(state.get("lanlan_name") or "")
+                mgr = session_manager_fn().get(character_name) if character_name else None
                 handoff = release_takeover_fn(state, mgr)
                 log.warning(
                     "🎮 过期游戏路由仍持有 takeover 令牌，清理前释放: key=%s handoff=%s",

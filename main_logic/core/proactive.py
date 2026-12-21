@@ -2120,7 +2120,7 @@ class ProactiveMixin:
             _select_callbacks_within_token_budget,
             active_callbacks,
             AGENT_CALLBACK_TOTAL_MAX_TOKENS,
-            lanlan_name=getattr(self, "lanlan_name", "") or "",
+            character_name=getattr(self, "lanlan_name", "") or "",
             master_name=getattr(self, "master_name", "") or "",
         )
         for callback in callbacks_snapshot:
@@ -2298,7 +2298,7 @@ class ProactiveMixin:
             rendered = _build_callback_instruction(
                 active_callbacks,
                 lang=_lang,
-                lanlan_name=getattr(self, "lanlan_name", "") or "",
+                character_name=getattr(self, "lanlan_name", "") or "",
                 master_name=getattr(self, "master_name", "") or "",
                 passive=False,
                 spoken=ProactiveMixin._is_spoken_callback_delivery(self),

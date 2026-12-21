@@ -129,7 +129,7 @@ async def _push_game_window_state_change(
     mgr,
     *,
     action: str,
-    lanlan_name: str,
+    character_name: str,
     game_type: str,
     session_id: str = "",
     route_instance_id: str = "",
@@ -149,11 +149,11 @@ async def _push_game_window_state_change(
     IPC (the pet main window receives WS → the forwarder relays it to chat.html),
     the same bus as mini_game_invite_resolved; no new IPC channel needed.
     """
-    if not mgr or not lanlan_name:
+    if not mgr or not character_name:
         return
     payload: dict[str, Any] = WsEventType.GAME_WINDOW_STATE_CHANGE.frame(
         action=action,
-        lanlan_name=lanlan_name,
+        lanlan_name=character_name,
         game_type=game_type,
     )
     if session_id:
@@ -176,7 +176,7 @@ async def _push_game_window_state_change(
             "game_window_state_change WS push failed (action=%s, game=%s, lanlan=%s): %s",
             action,
             game_type,
-            lanlan_name,
+            character_name,
             exc,
         )
 
@@ -187,7 +187,7 @@ _GAME_ROUTE_SPEECH_CANCEL_PUSH_TIMEOUT_SECONDS = 2.0
 async def _push_game_speech_cancel(
     mgr,
     *,
-    lanlan_name: str,
+    character_name: str,
     game_type: str,
     session_id: str,
     route_instance_id: str,
@@ -195,10 +195,10 @@ async def _push_game_speech_cancel(
 ) -> None:
     """Cancel browser-buffered audio owned by one exact SDK speech request."""
     correlation_id = str(speech_correlation_id or "").strip()[:128]
-    if not mgr or not lanlan_name or not correlation_id:
+    if not mgr or not character_name or not correlation_id:
         return
     payload: dict[str, Any] = WsEventType.GAME_ROUTE_SPEECH_CANCEL.frame(
-        lanlan_name=lanlan_name,
+        lanlan_name=character_name,
         game_type=game_type,
         session_id=session_id,
         sdk_speech_correlation_id=correlation_id,
@@ -221,7 +221,7 @@ async def _push_game_speech_cancel(
             "game_route_speech_cancel WS push failed (game=%s, session=%s, lanlan=%s): %s",
             game_type,
             session_id,
-            lanlan_name,
+            character_name,
             exc,
         )
 
@@ -246,23 +246,23 @@ def _detect_before_game_external_state(mgr: Any) -> tuple[str, bool]:
 def _find_game_route_state_for_session(
     game_type: str,
     session_id: str,
-    lanlan_name: str | None = None,
+    character_name: str | None = None,
 ) -> dict | None:
     return _lifecycle._find_game_route_state_for_session(
-        game_type, session_id, lanlan_name, route_states=_game_route_states
+        game_type, session_id, character_name, route_states=_game_route_states
     )
 
 
 def _build_route_state(
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     last_full_dialogue_count: int | None = None,
 ) -> dict:
     return _lifecycle._build_route_state(
         game_type,
         session_id,
-        lanlan_name,
+        character_name,
         last_full_dialogue_count,
         detect_external_fn=_detect_before_game_external_state,
         session_manager_fn=get_session_manager,
@@ -272,7 +272,7 @@ def _build_route_state(
 def _activate_game_route(
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     last_full_dialogue_count: int | None = None,
     *,
     allow_same_kind_supersede: bool = True,
@@ -280,7 +280,7 @@ def _activate_game_route(
     return _lifecycle._activate_game_route(
         game_type,
         session_id,
-        lanlan_name,
+        character_name,
         last_full_dialogue_count,
         allow_same_kind_supersede=allow_same_kind_supersede,
         log=logger,

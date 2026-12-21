@@ -321,7 +321,7 @@ class UserActivityTracker:
 
     def __init__(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         collector: SystemSignalCollector | None = None,
     ) -> None:
@@ -336,7 +336,7 @@ class UserActivityTracker:
             Optional collector injection — defaults to the process
             singleton. Kept overridable so tests can pass a fake.
         """
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self._sm = ActivityStateMachine()
         self._collector = collector or get_system_signal_collector()
         self._collector_started = False
@@ -1508,7 +1508,7 @@ class UserActivityTracker:
         try:
             from main_logic.topic.pipeline import get_topic_hook_pool
             await get_topic_hook_pool().process_ready_topics(
-                lanlan_name=self.lanlan_name,
+                character_name=self.lanlan_name,
                 lang=lang,
                 now=now,
             )

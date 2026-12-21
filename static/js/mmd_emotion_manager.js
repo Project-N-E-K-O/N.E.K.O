@@ -439,6 +439,26 @@
         });
     }
 
+    if (inlineFrame) {
+        const refreshMorphs = async () => {
+            const id = currentSelectionId;
+            if (!currentModelInfo || !inlineFrame.isConnected) return;
+            const morphs = await getMorphsFromParentWindow();
+            if (!morphs?.length || id !== currentSelectionId || !inlineFrame.isConnected) return;
+            const checked = Array.from(document.querySelectorAll('.emotion-morph-select input:checked'),
+                input => [input.closest('.emotion-morph-select').dataset.emotion, input.value]);
+            availableMorphs = morphs;
+            populateSelects([...currentSavedMorphs, ...checked.map(([,value]) => value)]);
+            for (const input of document.querySelectorAll('.emotion-morph-select input')) {
+                input.checked = checked.some(([emotion,value]) =>
+                    input.value === value && input.closest('.emotion-morph-select').dataset.emotion === emotion);
+            }
+            populatePreviewButtons();
+        };
+        window.parent.addEventListener('wardrobe:3d-ready', refreshMorphs);
+        window.addEventListener('pagehide', () => window.parent.removeEventListener('wardrobe:3d-ready', refreshMorphs), {once:true});
+    }
+
     // 切换模型选择下拉框
     function toggleModelDropdown(event) {
         const wasActive = modelSingleselect.classList.contains('active');

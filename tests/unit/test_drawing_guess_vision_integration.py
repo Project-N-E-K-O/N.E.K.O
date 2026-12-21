@@ -49,7 +49,7 @@ def shared_service(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "utils.game_vision", SimpleNamespace(analyze_game_vision=analyze))
     monkeypatch.setattr(game_router, "_get_character_info", lambda name: {
-        "lanlan_name": name, "master_name": "player", "lanlan_prompt": "A warm companion.",
+        "lanlan_name": name, "master_name": "player", "character_prompt": "A warm companion.",
     })
     return calls
 
@@ -59,7 +59,7 @@ def shared_service(monkeypatch):
 async def test_existing_canvas_and_game_prompts_use_one_shared_request(shared_service, review):
     session = {"session_id": "vision-integration", "round_id": "round-1", "ai_word_id": "banana",
                "user_word_id": "apple", "ai_guess_attempts": 1, "game_chat_history": []}
-    request = dict(session=session, locale="en", lanlan_name="YUI", image_data_url=canvas_image())
+    request = dict(session=session, locale="en", character_name="YUI", image_data_url=canvas_image())
     result = await (game._review_ai_drawing(**request) if review else
                     game._generate_vision_guess(**request, user_hint="yellow"))
     assert len(shared_service) == 1, "game bypassed the shared image channel"
@@ -90,7 +90,7 @@ async def test_cancel_from_shared_channel_is_not_swallowed(monkeypatch, shared_s
 
     sys.modules["utils.game_vision"].analyze_game_vision = cancel
     request = dict(session={"session_id": "cancel", "round_id": "r"}, locale="en",
-                   lanlan_name="YUI", image_data_url=canvas_image())
+                   character_name="YUI", image_data_url=canvas_image())
     with pytest.raises(asyncio.CancelledError):
         await (game._review_ai_drawing(**request) if review else
                game._generate_vision_guess(**request, user_hint=""))
@@ -104,7 +104,7 @@ async def test_stale_shared_channel_does_not_become_a_game_result(monkeypatch, s
 
     sys.modules["utils.game_vision"].analyze_game_vision = stale
     request = dict(session={"session_id": "stale", "round_id": "r"}, locale="en",
-                   lanlan_name="YUI", image_data_url=canvas_image())
+                   character_name="YUI", image_data_url=canvas_image())
     with pytest.raises(asyncio.CancelledError):
         await (game._review_ai_drawing(**request) if review else
                game._generate_vision_guess(**request, user_hint=""))
@@ -127,7 +127,7 @@ async def test_guess_snapshot_keeps_original_round_fence(monkeypatch, shared_ser
     sys.modules["utils.game_vision"].analyze_game_vision = retire
     monkeypatch.setattr(game, "_generate_text_context_guess", forbid_fallback)
     with pytest.raises(asyncio.CancelledError):
-        await game._run_drawing_guess_vision_turn(session=session, locale="en", lanlan_name="YUI",
+        await game._run_drawing_guess_vision_turn(session=session, locale="en", character_name="YUI",
                                                  image_data_url=canvas_image(), user_hint="")
     assert "ai_score" not in session and "ai_guess_attempts" not in session
 
@@ -171,7 +171,7 @@ async def test_real_service_cancellation_keeps_slot_until_provider_settles(monke
     monkeypatch.setattr(service, "get_config_manager", lambda: SimpleNamespace(aget_model_api_config=config))
     monkeypatch.setattr(service, "create_chat_llm_async", create)
     assert not service._active_analyses
-    request = dict(session=session, locale="en", lanlan_name="YUI", image_data_url=canvas_image())
+    request = dict(session=session, locale="en", character_name="YUI", image_data_url=canvas_image())
     task = asyncio.create_task(game._review_ai_drawing(**request) if review else
                                game._generate_vision_guess(**request, user_hint=""))
     try:
@@ -225,7 +225,7 @@ async def test_shared_service_is_the_only_image_normalization_layer(monkeypatch,
     monkeypatch.setattr(service, "_invoke", invoke)
     monkeypatch.setattr(Image.Image, "save", observe_encoding)
     request = dict(session={"session_id": "single-image-pass", "ai_word_id": "banana"},
-                   locale="en", lanlan_name="YUI", image_data_url=original)
+                   locale="en", character_name="YUI", image_data_url=original)
     result = await (game._review_ai_drawing(**request) if review else
                     game._generate_vision_guess(**request, user_hint=""))
 
@@ -265,7 +265,7 @@ async def test_shared_image_validation_rejects_original_input_before_model(monke
     monkeypatch.setattr(game_router, "_get_character_info", lambda name: {"lanlan_name": name})
     monkeypatch.setattr(service, "_invoke", forbid_model)
     request = dict(session={"session_id": "invalid-original", "ai_word_id": "banana"},
-                   locale="en", lanlan_name="YUI", image_data_url=original)
+                   locale="en", character_name="YUI", image_data_url=original)
     result = await (game._review_ai_drawing(**request) if review else
                     game._generate_vision_guess(**request, user_hint=""))
 

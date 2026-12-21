@@ -386,11 +386,11 @@ async function finishModelBootstrap(expected) {
 async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = false } = {}) {
     try {
         // Query and path-form previews share one parser.
-        const lanlanNameFromUrl = window.nekoWindowRole.pinnedName || explicitPageCharacterName();
+        const characterNameFromUrl = window.nekoWindowRole.pinnedName || explicitPageCharacterName();
 
         // Only model/bootstrap reads opt into waiting for lifecycle settlement.
         const params = new URLSearchParams();
-        if (lanlanNameFromUrl) params.set('lanlan_name', lanlanNameFromUrl);
+        if (characterNameFromUrl) params.set('lanlan_name', characterNameFromUrl);
         if (modelBoot || pageNeedsModelSnapshotSettlement()) params.set('model_boot', '1');
         const query = params.toString();
         const apiUrl = '/api/config/page_config' + (query ? '?' + query : '');
@@ -408,7 +408,7 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
             // Explicit named previews are intentionally outside current-character
             // ordering when the backend returns revision 0. This is true both for
             // the initial pinned bootstrap and later reloadPageConfig() reads.
-            const explicitPreview = !!lanlanNameFromUrl && switchRevision === 0;
+            const explicitPreview = !!characterNameFromUrl && switchRevision === 0;
             const priorHighWater = latestPageSwitchRevision();
             if (!explicitPreview && switchRevision < priorHighWater) {
                 if (modelBoot) modelBoot.retryable = true;
@@ -427,7 +427,7 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 if (modelBoot) modelBoot.retryable = true;
                 return false;
             }
-            const name = lanlanNameFromUrl || data.lanlan_name || "";
+            const name = characterNameFromUrl || data.lanlan_name || "";
             // Decide takeover against ordering evidence that existed before this
             // read. The first authoritative HTTP bootstrap must not turn itself
             // into a live switch merely by publishing its own revision early.
@@ -439,7 +439,7 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
             const state = window.appState;
             const currentName = window.lanlan_config?.lanlan_name;
             // The active attempt can still be awaiting the roles response.
-            const originalModelAttempt = coldStart && !modelBoot && !expected && !lanlanNameFromUrl
+            const originalModelAttempt = coldStart && !modelBoot && !expected && !characterNameFromUrl
                 && switchRevision > 0 && switchRevision === priorHighWater
                 && (!currentName || name === currentName)
                 && snapshotHasLocalModel && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)

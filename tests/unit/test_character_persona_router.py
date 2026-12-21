@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import importlib
 import json
 from pathlib import Path
@@ -1563,6 +1565,87 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", [
+    "manager_rebuilt", "manager_kept", "history_not_cleared", "init_failed", "init_cancelled", "kept_then_rebuilt",
+])
+async def test_reselecting_the_preset_after_the_gender_changed(outcome):
+    """Nothing to redo when the edit reached the live session; a full refresh when it did not."""
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        with patch("utils.config_manager._config_manager", config_manager):
+            router_module, init_one_catgirl, name, recent_path = await _setup_persona_recent_case(config_manager)
+            request = {"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}
+            await router_module.update_character_persona_selection(name, _DummyRequest(request))
+            characters = config_manager.load_characters()
+            card = characters["猫娘"][name]
+            for key in ("性别", "性別", "Gender", "성별", "Пол", "Género", "Gênero"):
+                card.pop(key, None)
+            card["性别"] = "男"
+            config_manager.save_characters(characters)
+            crud_module = router_module._crud_module
+            # A manager whose session is starting is kept, on the wording it started with.
+            managers = {name: SimpleNamespace(is_active=False, websocket=None)}
+
+            inits = 0
+
+            async def init(character_name, *, is_new):
+                nonlocal inits
+                inits += 1
+                if outcome == "init_failed":
+                    raise RuntimeError("init failed")
+                if outcome == "init_cancelled":
+                    raise asyncio.CancelledError
+                if outcome != "manager_kept" and not (outcome == "kept_then_rebuilt" and inits == 1):
+                    managers[character_name] = SimpleNamespace(is_active=False, websocket=None)
+
+            clear = AsyncMock(side_effect=OSError("locked") if outcome == "history_not_cleared" else None)
+            with patch.object(crud_module, "_clear_character_recent_history", clear), \
+                    patch.object(crud_module, "get_session_manager", lambda: managers), \
+                    patch.object(crud_module, "get_init_one_catgirl", lambda: init):
+                for _ in range(2 if outcome == "kept_then_rebuilt" else 1):
+                    with contextlib.suppress(RuntimeError, asyncio.CancelledError):
+                        await crud_module._refresh_catgirl_context_after_profile_change(config_manager, name, characters)
+            reached_session = outcome in ("manager_rebuilt", "kept_then_rebuilt")
+
+            refreshed = []
+            for _ in range(2):
+                _seed_recent(recent_path)
+                init_one_catgirl.reset_mock()
+                result = await router_module.update_character_persona_selection(name, _DummyRequest(request))
+                assert result["selection"]["profile"]["性格原型"] == "病弱弟弟"
+                refreshed.append((init_one_catgirl.await_count, json.loads(recent_path.read_text(encoding="utf-8")) == []))
+            assert refreshed == [(0, False) if reached_session else (1, True), (0, False)]
+            stored = config_manager.load_characters()["猫娘"][name]["_reserved"]["persona_override"]
+            assert stored["profile"]["性格原型"] == "病弱弟弟"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_an_older_refresh_does_not_hide_that_a_newer_one_failed():
+    crud_module, _cards, _notify, router_module = _reload_persona_modules()
+    managers = {"Ren": object()}
+    replaced, release = asyncio.Event(), asyncio.Event()
+
+    async def init(name, *, is_new):
+        managers[name] = object()
+        replaced.set()
+        await release.wait()
+
+    clear = AsyncMock(side_effect=[None, OSError("locked")])
+    with patch.object(crud_module, "_clear_character_recent_history", clear), \
+            patch.object(crud_module, "get_session_manager", lambda: managers), \
+            patch.object(crud_module, "get_init_one_catgirl", lambda: init):
+        older = asyncio.create_task(crud_module._refresh_catgirl_context_after_profile_change(None, "Ren", {}))
+        await replaced.wait()
+        newer = await crud_module._refresh_catgirl_context_after_profile_change(None, "Ren", {})
+        release.set()
+        await older
+    assert newer["context_refreshed"] is False
+    assert "Ren" in router_module._PERSONA_RUNTIME_UNSYNCED
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stored_source", ["chat_sync", "self_settings"])
 async def test_reselecting_same_preset_over_synced_override_still_clears_recent(stored_source):
     with TemporaryDirectory() as td:
@@ -1846,7 +1929,7 @@ async def test_same_preset_reselect_takes_full_path_while_self_settings_change_i
 
             # A pending row for another character does not block the shortcut.
             await test_ledger.begin_change(
-                lanlan_name="someone_else", setting_key="persona_preset", target_scope="character:someone_else",
+                character_name="someone_else", setting_key="persona_preset", target_scope="character:someone_else",
                 risk="high", via="test", old_value=None, new_value="frail_younger_sister",
                 pending_recent_clear=True,
             )
@@ -1858,7 +1941,7 @@ async def test_same_preset_reselect_takes_full_path_while_self_settings_change_i
 
             # A revert for this character still owes a recent clear: take the full path.
             await test_ledger.begin_change(
-                lanlan_name=name, setting_key="persona_preset", target_scope=f"character:{name}",
+                character_name=name, setting_key="persona_preset", target_scope=f"character:{name}",
                 risk="high", via="test", old_value="empathetic_older_sister", new_value="frail_younger_sister",
                 pending_recent_clear=True,
             )
@@ -2824,7 +2907,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             await router_module.clear_character_persona_selection(name)
             chars = config_manager.load_characters()
             card = chars["猫娘"][name]
-            from config.prompts.prompts_chara import get_lanlan_prompt
+            from config.prompts.prompts_chara import get_character_prompt
             from utils.config_manager.persona_payload import _resolve_effective_character_prompt
 
             authored = "你是古书店老板 Clara，从不使用猫娘口癖。"
@@ -2841,7 +2924,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
                 saved = config_manager.load_characters()["猫娘"][name]
                 assert saved["背景"] == "Clara runs an antique bookshop."
                 resolved = _resolve_effective_character_prompt(saved)
-                assert resolved == (get_lanlan_prompt(version="v2") + "\n\n" + authored if version == "v2" else authored)
+                assert resolved == (get_character_prompt(version="v2") + "\n\n" + authored if version == "v2" else authored)
 
             # 6) Card-level v1 survives switching to another v1-capable preset and clearing back to default;
             # unknown/unavailable synced preset rejects version toggle cleanly.

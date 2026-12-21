@@ -59,6 +59,7 @@ function installController(parent, manager, models, options, calls) {
             loadVRMExpressions = () => deps.calls.push({ expressions: vrmManager.currentModel?.url }),
             markModelChangedForCardFacePrompt = () => {};
         const isSuppressedModelManagerChangeEvent = () => false;
+        ${code.slice(code.indexOf('    function reportWardrobePreview('), code.indexOf('    function findPNGTuberOptionByConfig('))}
         ${pathHelpers}
         ${code.slice(selectionStart, selectionEnd)}
         ${code.slice(resetStart, resetEnd)}

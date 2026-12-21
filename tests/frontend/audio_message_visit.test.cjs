@@ -78,7 +78,7 @@ test('during a visit the transcript goes out as a visit line, not ordinary chat 
   const { api, calls } = glueHarness();
   assert.equal(await api.sendAudioMessagePayload(payload), true);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.visit)),
-    [{ text: '你好', requestId: '1764-abc', expectedLanlanName: 'Neko' }]);
+    [{ text: '你好', requestId: '1764-abc', expectedCharacterName: 'Neko' }]);
   assert.equal(calls.sent.length, 0);
 });
 
@@ -178,6 +178,65 @@ test('a queued voice transcript is not sent once realtime voice is busy', () => 
   assert.match(head, /if \(options\.rerouteToVisit === true && isRealtimeVoiceBusy\(\)\) \{\s*return false;/);
 });
 
+test('an attachment and its caption use one socket after the display-name wait', async () => {
+  const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(');
+  const end = buttonsSource.indexOf('        avatarInteractionTextContinuationState.deferredSendHandler', start);
+  assert.ok(start > 0 && end > start);
+  const source = buttonsSource.slice(start, end);
+  for (const change of ['reconnect', 'character', 'visit', 'theater', 'closed', 'react', 'sticker']) {
+    const frames = [];
+    const socket = id => ({ readyState: 1, send(raw) { frames.push([id, JSON.parse(raw)]); } });
+    const S = { isTextSessionActive: true, socket: socket('original') };
+    let visiting = false;
+    let theater = false;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    let nameWaits = 0;
+    const window = {
+      lanlan_config: { lanlan_name: 'Lan' },
+      appChat: { async ensureUserDisplayName() { nameWaits++; await gate; } },
+      nekoVisitChat: { isActive: () => visiting, submitAudioTranscript() {} },
+      appendMessage() {}, resetProactiveChatBackoff() {}, dispatchEvent() {}, showStatusToast() {},
+    };
+    const send = vm.runInNewContext(source + '\nsendTextPayloadInternal', {
+      S, window, WebSocket: { OPEN: 1 }, CustomEvent: class {}, textInputBox: null,
+      mod: { normalizeImageDataUrlForPendingList: async url => url },
+      normalizeExternalImageDataUrls: urls => urls || [],
+      isHomeTutorialInteractionLocked: () => false, isRealtimeVoiceBusy: () => false,
+      visitOwnsComposerForAudioMessage: () => visiting,
+      isOrdinaryChatBlockedByTheater: () => theater, isTheaterOwningChat: () => theater,
+      markFirstUserInputForAchievement() {}, rememberSentTextSubmission() {},
+      isAssistantSpeakingForSticker: () => false, requestChatAutoCollapseAfterAcceptedEnter() {},
+    });
+    const sticker = change === 'sticker';
+    const sent = send(sticker ? '' : 'caption', {
+      source: change === 'react' || sticker ? 'react-chat-window' : 'avatar-drop',
+      requestId: 'pair', ignoreComposerAttachments: true,
+      ...(sticker ? { stickerItems: [{ id: 'ok' }] } : { extraImageDataUrls: ['data:image/png;base64,AA=='] }),
+    });
+    await settle();
+    if (change === 'react' || sticker) {
+      assert.equal(nameWaits, 0);
+      assert.equal(await sent, true);
+      assert.deepEqual(frames.map(([, frame]) => frame.input_type),
+        sticker ? ['text'] : ['avatar_drop_image', 'text']);
+      continue;
+    }
+    assert.equal(nameWaits, 1);
+    assert.deepEqual(frames, [], 'no orphan image while the name lookup is pending');
+    if (change === 'reconnect') S.socket = socket('replacement');
+    if (change === 'character') window.lanlan_config.lanlan_name = 'Other';
+    if (change === 'visit') visiting = true;
+    if (change === 'theater') theater = true;
+    if (change === 'closed') S.socket.readyState = 3;
+    release();
+    assert.equal(await sent, change === 'reconnect', change);
+    assert.deepEqual(frames.map(([id, frame]) => [id, frame.input_type, frame.request_id]),
+      change === 'reconnect' ? [['replacement', 'avatar_drop_image', 'pair'], ['replacement', 'text', 'pair']] : [],
+      change);
+  }
+});
+
 test('the ordinary send path checks for a visit before the bubble and right before sending', () => {
   const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(');
   const body = buttonsSource.slice(start, buttonsSource.indexOf('\n        function ', start + 10));
@@ -199,10 +258,10 @@ test('the ordinary send path checks for a visit before the bubble and right befo
   // Visit lines are not React-window sends, so they still wait for the user
   // name after the first character check: the check runs again after that wait.
   const nameWait = body.indexOf('await window.appChat.ensureUserDisplayName();');
-  const textSend = body.indexOf('S.socket.send(JSON.stringify(textMessage));');
+  const textSend = body.indexOf('sendSocket.send(JSON.stringify(textMessage));');
   const recheck = body.slice(nameWait, textSend);
   assert.ok(nameWait > send && textSend > nameWait);
-  assert.match(recheck, /window\.lanlan_config\.lanlan_name === options\.expectedLanlanName\)\)\s*\{\s*updateReactOptimisticMessageStatus\('failed'\);\s*return false;/);
+  assert.match(recheck, /window\.lanlan_config\.lanlan_name === options\.expectedCharacterName\)\)\s*\{\s*updateReactOptimisticMessageStatus\('failed'\);\s*return false;/);
   // The deferred queue settles awaiting callers with the send result itself.
   const flush = buttonsSource.slice(buttonsSource.indexOf('    function flushDeferredTextSubmissions() {'));
   assert.match(flush.slice(0, flush.indexOf('\n    }\n')), /settleDeferredSubmission\(submission, sent\)/);
@@ -491,12 +550,12 @@ test('visit: the visit ending while waiting counts as sent (the line may have ar
 test('visit: a recording made for another character is not sent into this visit', async () => {
   const h = visitHarness();
   h.state('started');
-  assert.equal(await h.chat.submitAudioTranscript({ text: '你好', requestId: 'rec-1', expectedLanlanName: '别人' }), 'refused');
+  assert.equal(await h.chat.submitAudioTranscript({ text: '你好', requestId: 'rec-1', expectedCharacterName: '别人' }), 'refused');
   assert.equal(h.sendCalls.length, 0);
   // The matching character is forwarded so the send path re-checks it after any wait.
-  h.track(h.chat.submitAudioTranscript({ text: '你好', requestId: 'rec-2', expectedLanlanName: '咪咪' }));
+  h.track(h.chat.submitAudioTranscript({ text: '你好', requestId: 'rec-2', expectedCharacterName: '咪咪' }));
   await settle();
-  assert.equal(h.sendCalls[0].options.expectedLanlanName, '咪咪');
+  assert.equal(h.sendCalls[0].options.expectedCharacterName, '咪咪');
   assert.equal(h.sendCalls[0].options.visitLine, true);
 });
 

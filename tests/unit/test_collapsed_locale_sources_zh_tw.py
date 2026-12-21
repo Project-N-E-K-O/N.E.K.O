@@ -119,7 +119,7 @@ CALLBACKS = [
 
 def _rendered(lang: str) -> str:
     return _build_callback_instruction(
-        CALLBACKS, lang=lang, lanlan_name="N", master_name="M"
+        CALLBACKS, lang=lang, character_name="N", master_name="M"
     )
 
 
@@ -299,7 +299,7 @@ def test_context_summary_ready_and_pending_extra_replies_preserve_traditional(sp
     rendered = _render_pending_extra_replies_by_origin(
         CALLBACKS,
         lang=spelling,
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Player",
     )
     assert "後台任務彙報" in rendered or "外掛" in rendered

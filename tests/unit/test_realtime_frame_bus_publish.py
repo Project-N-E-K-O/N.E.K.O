@@ -35,8 +35,8 @@ class _FrameRecorder:
         self.calls = []
         self.raises = None
 
-    async def __call__(self, lanlan_name, **kwargs):
-        self.calls.append(dict(kwargs, lanlan_name=lanlan_name))
+    async def __call__(self, character_name, **kwargs):
+        self.calls.append(dict(kwargs, lanlan_name=character_name))
         if self.raises is not None:
             raise self.raises
         return True
@@ -501,7 +501,7 @@ async def test_the_constructor_carries_the_character_name():
         api_key="k",
         model="qwen-omni-turbo",
         turn_detection_mode=TurnDetectionMode.SERVER_VAD,
-        lanlan_name="neko-a",
+        character_name="neko-a",
     )
     assert named.lanlan_name == "neko-a"
 

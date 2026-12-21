@@ -112,13 +112,13 @@ Playback boundary は proactive arbitration に重要です。Upstream generatio
 
 ### Text、audio、recovery
 
-#### `gemini_response`（`assistant_response` へ改名中）
+#### `assistant_response`
 
-名称は歴史的で、Google Gemini に限らず全 provider の streamed assistant text を運びます。改名は 2 段階です。第 1 段階（現在）：サーバーは引き続き `gemini_response` を送り、Web クライアントとデスクトップシェルは同じハンドラーで `gemini_response` と `assistant_response` の両方を受け付けます。第 2 段階（次のデスクトップ版リリース後）：サーバーは `assistant_response` を送り、ターン開始の source ラベル `gemini_response_first_chunk` / `gemini_response_visible_bubble` は `assistant_response_first_chunk` / `assistant_response_visible_bubble` になります。クライアントは両方の名前を受け付けてください。
+全 provider の streamed assistant text を運びます。
 
 ```json
 {
-  "type": "gemini_response",
+  "type": "assistant_response",
   "text": "こんにちは",
   "isNewMessage": true,
   "turn_id": "server-turn-id",

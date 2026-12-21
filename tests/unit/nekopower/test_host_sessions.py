@@ -232,7 +232,7 @@ async def test_a_commission_waiting_for_the_user_keeps_its_session_and_the_next_
     await wait_until(
         lambda: host.task_agents._sessions[first.commission_id].run_ended, what="the asking run ending"
     )
-    await host.task_agents._runtime.close(first.commission_id)
+    await host.task_agents._builtin_runtime.close(first.commission_id)
     await _released(host, first.commission_id)
     assert host.task_agents._held_by == {first.commission_id: first.commission_id}
     assert (await host.ledger.get(second.commission_id)).status == "queued"
@@ -267,7 +267,7 @@ async def test_stopping_a_commission_that_waits_without_a_place_lets_the_next_on
     )
     # The runtime closes the idle session, as one with nothing to do does: the commission
     # goes on waiting, and holding its session, with no place in a runtime.
-    await host.task_agents._runtime.close(first.commission_id)
+    await host.task_agents._builtin_runtime.close(first.commission_id)
     await _released(host, first.commission_id)
     assert host.task_agents._held_by == {first.commission_id: first.commission_id}
     assert (await host.ledger.get(second.commission_id)).status == "queued"
@@ -372,7 +372,7 @@ async def test_stopping_a_commission_that_waits_for_a_place_to_be_answered_at_le
         lambda: host.task_agents._sessions[first.commission_id].run_ended, what="the asking run ending"
     )
     # The runtime closes the idle session; the one place goes to something else.
-    await host.task_agents._runtime.close(first.commission_id)
+    await host.task_agents._builtin_runtime.close(first.commission_id)
     await _released(host, first.commission_id)
     other = await _dispatch(host, "sort the photos")
     await wait_status(host, other.commission_id, "working")
@@ -414,7 +414,7 @@ async def test_a_commission_stopped_while_it_is_being_queued_again_lets_its_sess
     await wait_until(
         lambda: host.task_agents._sessions[first.commission_id].run_ended, what="the asking run ending"
     )
-    await host.task_agents._runtime.close(first.commission_id)
+    await host.task_agents._builtin_runtime.close(first.commission_id)
     await _released(host, first.commission_id)
     other = await _dispatch(host, "sort the photos")
     await wait_status(host, other.commission_id, "working")
@@ -2230,7 +2230,7 @@ async def test_the_files_of_a_session_whose_commission_waits_for_an_answer_witho
     await wait_until(
         lambda: host.task_agents._sessions[receipt.commission_id].run_ended, what="the asking run ending"
     )
-    await host.task_agents._runtime.close(receipt.commission_id)
+    await host.task_agents._builtin_runtime.close(receipt.commission_id)
     await _released(host, receipt.commission_id)
 
     # Nothing of it is in a runtime or waits for a place: that it holds the session is all
@@ -2379,7 +2379,7 @@ def test_apply_role_placeholders_expands_ui_notice_leaves() -> None:
             }
         ],
     }
-    expanded = _apply_role_placeholders_to_ui_notice(raw, lanlan_name="Lan", master_name="Alice")
+    expanded = _apply_role_placeholders_to_ui_notice(raw, character_name="Lan", master_name="Alice")
     assert expanded["prefix_text"] == "Done for Alice by Lan."
     part = expanded["parts"][0]
     assert part["key"] == "agent.hudNotice.treeLanded.pendingKept"

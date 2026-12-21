@@ -380,7 +380,7 @@ from .runtime import (  # noqa: F401
     _public_route_state,
     _game_route_stale_session_response,
     _game_route_closed_session_response,
-    _resolve_lanlan_name,
+    _resolve_character_name,
     _parse_control_instructions,
     _strip_ssml_like_tags,
     _check_badminton_chat_rate,
@@ -428,7 +428,7 @@ from utils.external_route_registry import (  # noqa: E402
 )
 
 
-def _game_route_instance(lanlan_name: str) -> str | None:
+def _game_route_instance(character_name: str) -> str | None:
     """Opaque id of the active game route activation.
 
     Read from the same state ``is_game_route_active`` sees, so an active route
@@ -439,7 +439,7 @@ def _game_route_instance(lanlan_name: str) -> str | None:
     session is a new owner. The fallback below only serves states built by
     hand (tests); production states always carry the activation id.
     """
-    state = _get_active_game_route_state(lanlan_name)
+    state = _get_active_game_route_state(character_name)
     if state is None:
         return None
     activation_id = state.get("_route_activation_id")

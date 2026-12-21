@@ -1986,7 +1986,7 @@ def test_scoped_promotion_holds_reflection_lock_through_persona_write():
 
     source = inspect.getsource(PromotionMergeMixin._apromote_with_merge)
     assert source.count("_subject_forget_is_active(") >= 3
-    assert "async with self._get_alock(lanlan_name):" in source
+    assert "async with self._get_alock(character_name):" in source
     assert "result = await self._persona_manager.aadd_fact(" in source
     assert "merge_outcome = await self._persona_manager.amerge_into(" in source
 

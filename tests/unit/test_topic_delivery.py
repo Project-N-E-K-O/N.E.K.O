@@ -140,7 +140,7 @@ async def test_trigger_topic_hook_once_enqueues_existing_manager_callback(monkey
     register_topic_session_manager_getter(lambda name: mgr)
 
     delivered = await trigger_topic_hook_once(
-        lanlan_name="妮可",
+        character_name="妮可",
         material={
             "hook_id": "topic_car",
             "interest": "用户把买车当成新阶段",
@@ -176,7 +176,7 @@ async def test_trigger_topic_hook_once_waits_for_confirmed_delivery(monkeypatch)
     register_topic_session_manager_getter(lambda name: mgr)
 
     delivered = await trigger_topic_hook_once(
-        lanlan_name="妮可",
+        character_name="妮可",
         material={
             "hook_id": "topic_car",
             "interest": "用户把买车当成新阶段",
@@ -213,7 +213,7 @@ async def test_trigger_topic_hook_once_reresolves_live_language(monkeypatch):
     register_topic_session_manager_getter(lambda name: mgr)
 
     delivered = await trigger_topic_hook_once(
-        lanlan_name="妮可",
+        character_name="妮可",
         # captured locale is stale zh-CN; the live tracker says zh-TW
         material={"hook_id": "topic_music", "interest": "最近想聽城市流行"},
         lang="zh-CN",
@@ -239,7 +239,7 @@ async def test_trigger_topic_hook_once_skips_when_activity_gate_closed(monkeypat
     register_topic_session_manager_getter(lambda name: mgr)
 
     delivered = await trigger_topic_hook_once(
-        lanlan_name="妮可",
+        character_name="妮可",
         material={"hook_id": "topic_car", "interest": "用户把买车当成新阶段"},
         lang="zh-CN",
     )
@@ -268,7 +268,7 @@ async def test_trigger_topic_hook_once_skips_when_proactive_chat_disabled(monkey
     register_topic_session_manager_getter(lambda name: mgr)
 
     delivered = await trigger_topic_hook_once(
-        lanlan_name="妮可",
+        character_name="妮可",
         material={"hook_id": "topic_car", "interest": "用户把买车当成新阶段"},
         lang="zh-CN",
     )
@@ -416,7 +416,7 @@ async def test_trigger_topic_hook_once_retracts_submitted_callback_when_cancelle
 
     task = asyncio.create_task(
         trigger_topic_hook_once(
-            lanlan_name="妮可",
+            character_name="妮可",
             material={"hook_id": "topic_car", "interest": "买车"},
             lang="zh-CN",
         )
@@ -458,7 +458,7 @@ async def test_trigger_topic_hook_once_treats_cancelled_after_ack_as_delivered(m
 
     current_task = asyncio.current_task()
     delivered = await trigger_topic_hook_once(
-        lanlan_name="妮可",
+        character_name="妮可",
         material={"hook_id": "topic_car", "interest": "买车"},
         lang="zh-CN",
     )
@@ -478,7 +478,7 @@ async def test_trigger_topic_hook_once_returns_false_when_manager_defers(monkeyp
     register_topic_session_manager_getter(lambda name: mgr)
 
     delivered = await trigger_topic_hook_once(
-        lanlan_name="妮可",
+        character_name="妮可",
         material={"hook_id": "topic_car", "interest": "买车"},
         lang="zh-CN",
     )
@@ -509,7 +509,7 @@ async def test_trigger_topic_hook_once_removes_callback_when_delivery_defers(mon
     register_topic_session_manager_getter(lambda name: mgr)
 
     delivered = await trigger_topic_hook_once(
-        lanlan_name="妮可",
+        character_name="妮可",
         material={"hook_id": "topic_car", "interest": "买车"},
         lang="zh-CN",
     )
@@ -526,7 +526,7 @@ async def test_trigger_topic_hook_once_returns_false_without_manager(monkeypatch
     register_topic_session_manager_getter(lambda name: None)
 
     delivered = await trigger_topic_hook_once(
-        lanlan_name="妮可",
+        character_name="妮可",
         material={"hook_id": "topic_car", "interest": "买车"},
         lang="zh-CN",
     )
@@ -540,7 +540,7 @@ async def test_trigger_topic_hook_once_does_not_import_main_server(monkeypatch):
     clear_topic_session_manager_getter()
 
     delivered = await trigger_topic_hook_once(
-        lanlan_name="妮可",
+        character_name="妮可",
         material={"hook_id": "topic_car", "interest": "买车"},
         lang="zh-CN",
     )

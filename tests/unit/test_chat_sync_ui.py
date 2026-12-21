@@ -921,7 +921,7 @@ def test_late_candidate_role_change_preserves_the_new_role_model_in_chromium(pre
         page.set_content('<canvas id="live2d-canvas"></canvas>')
         page.evaluate(r"""oldType => {
             window.normalizedReloadOptions={preservePreviousUntilLoaded:true};
-            window.currentLanlanName='Neko';
+            window.currentCharacterName='Neko';
             window.currentSwitchAttempt=1;
             window.appState={isSwitchingCatgirl:false,_switchAttemptCounter:1};
             window.lanlan_config={lanlan_name:'Neko',model_type:'live2d',live3d_sub_type:'',pngtuber:{}};

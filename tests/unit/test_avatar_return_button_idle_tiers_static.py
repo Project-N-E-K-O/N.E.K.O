@@ -4522,7 +4522,7 @@ def test_live2d_renderer_ignores_and_recovers_return_ball_viewport_size():
 
     assert "const LIVE2D_RETURN_BALL_VIEWPORT_MAX_SIZE = 200;" in core_source
     assert "function isLive2DReturnBallViewportSize(width, height)" in core_source
-    assert "if (!window.__LANLAN_IS_ELECTRON_PET__) return false;" in core_source
+    assert "if (!window.__NEKO_IS_ELECTRON_PET__) return false;" in core_source
     assert "recoverRendererFromReturnBallViewport(reason = 'manual')" in core_source
 
     resize_block = _source_slice_between(

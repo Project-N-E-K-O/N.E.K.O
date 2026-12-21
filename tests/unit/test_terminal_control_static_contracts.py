@@ -84,7 +84,7 @@ def test_device_and_session_frames_are_not_copied_and_display_frames_are() -> No
               "capture_bridge_request", "request_screenshot", "auto_close_mic", "terminal_control"):
         assert t in handled, t
         assert not terminal_control._is_mirrored_type(t), t
-    for t in ("gemini_response", "chat_blocks", "user_transcript", "plugin_view", "agent_task_update",
+    for t in ("assistant_response", "chat_blocks", "user_transcript", "plugin_view", "agent_task_update",
               "catgirl_switched", "reload_page", "mini_game_invite_options"):
         assert t in handled, t
         assert terminal_control._is_mirrored_type(t), t

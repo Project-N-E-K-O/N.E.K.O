@@ -102,6 +102,7 @@ These documents preserve design intent and implementation context. They are grou
 
 - [Plugin call chains and capability checks](./plugin-call-chain) — Chinese-only, with an English summary. Host-maintained call chains between plugins, chain-wide capability checks against the user's plugin permissions, and an audit trail. P0 and P1 landed with #3780 (observe only); P2–P4 are not implemented and the host still refuses no calls.
 - [NekoPower rewrite](./nekopower-rewrite) — Chinese-only. Approved direction plus per-PR landing notes (partly implemented). Replaces the agent module: a resident task brain that routes what the main dialogue dispatches (plugins first, task agent sessions for multi-step work), a built-in Python runtime with optional dsh, one capability gateway, and a per-project work memory. Section 19 summarizes what landed by 2026-12-03.
+- [NekoPower agency and more kinds of familiars](./nekopower-agency/00-overview) — Chinese-only. A full agentic front end for task agents (the “agency”) and other vendors' agents as runtimes or child task agents, in eight pull requests. The runtime registry (part 1) has landed; the rest is a plan.
 - [Prosody loss after custom ASR takes over](./custom-asr-prosody-followup) — Chinese-only proposal, not implemented. Custom ASR itself landed (#4200, #4216); none of the four directions for keeping tone and emotion information is implemented.
 
 New records should state whether they are a current contract, implemented record, proposal, historical snapshot, or deprecated document near the beginning.

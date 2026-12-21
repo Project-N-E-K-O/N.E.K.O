@@ -1513,8 +1513,8 @@ def _make_eviction_stub_mgr(name: str):
     from main_logic.tool_calling import ToolRegistry
 
     class _StubMgr:
-        def __init__(self, lanlan_name: str):
-            self.lanlan_name = lanlan_name
+        def __init__(self, character_name: str):
+            self.lanlan_name = character_name
             self.tool_registry = ToolRegistry()
             self.fire_task_count = 0
 

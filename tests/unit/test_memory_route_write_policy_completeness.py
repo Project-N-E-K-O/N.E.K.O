@@ -711,21 +711,21 @@ async def test_get_settings_exempt_get_skips_optional_suppression_write_when_cha
     async def _fake_aload_characters():
         return {"猫娘": {name: {}}}
 
-    async def _fake_empty_list(_lanlan_name: str):
+    async def _fake_empty_list(_character_name: str):
         return []
 
-    async def _fake_render_markdown(_lanlan_name: str, _pending, _confirmed):
-        return f"# Persona for {_lanlan_name}"
+    async def _fake_render_markdown(_character_name: str, _pending, _confirmed):
+        return f"# Persona for {_character_name}"
 
     load_calls: list[str] = []
     save_calls: list[str] = []
 
-    async def _recording_load_reflections(lanlan_name: str):
-        load_calls.append(lanlan_name)
+    async def _recording_load_reflections(character_name: str):
+        load_calls.append(character_name)
         return []
 
-    async def _recording_save_reflections(lanlan_name: str, active):
-        save_calls.append(lanlan_name)
+    async def _recording_save_reflections(character_name: str, active):
+        save_calls.append(character_name)
 
     fake_persona_manager = SimpleNamespace(
         arender_persona_markdown=_fake_render_markdown,

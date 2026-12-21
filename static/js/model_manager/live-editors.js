@@ -1,12 +1,11 @@
 // The model stays mounted while the side panel switches editors.
-window.createLiveEditors = function (panel, chinese, framePreview) {
-    const t = (zh, en) => chinese ? zh : en;
+window.createLiveEditors = function (panel, tr, framePreview) {
     const root = panel.querySelector('#live-editor');
     const body = root.querySelector('.le-body');
     const zoom = root.querySelector('.le-zoom');
     function closeup(enabled) {
         panel.toggleAttribute('data-closeup',enabled);
-        zoom.textContent = enabled ? t('全身','Full') : t('面部特写','Close-up');
+        zoom.textContent = enabled ? tr('full') : tr('closeup');
         framePreview();
     }
     zoom.onclick = () => closeup(!panel.hasAttribute('data-closeup'));
@@ -42,7 +41,7 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
         const data = await RequestHelper.fetchJson(url, payload ? {
             method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
         } : {});
-        if (!data?.success) throw new Error(data?.error || t('请求失败','Request failed'));
+        if (!data?.success) throw new Error(data?.error || tr('failed'));
         return data;
     }
     async function open(kind) {
@@ -51,17 +50,17 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
         const face = kind === 'face';
         panel.dataset.editor = kind;
         zoom.hidden = !face;
-        zoom.textContent = t('面部特写','Close-up');
+        zoom.textContent = tr('closeup');
         root.querySelector('small').hidden = face;
         root.hidden = save.hidden = false;
-        root.querySelector('strong').textContent = face ? t('捏脸','Face') : t('情感映射','Emotions');
+        root.querySelector('strong').textContent = face ? tr('face') : tr('mapping');
         root.querySelector('.le-meta span').textContent = s.name || '—';
-        reset.textContent = face ? t('↺　重置全部','↺ Reset all') : t('↺　撤销修改','↺ Revert');
-        save.textContent = face ? t('保存参数','Save face') : t('保存映射','Save mapping');
+        reset.textContent = face ? '↺ ' + tr('resetAll') : '↺ ' + tr('revert');
+        save.textContent = face ? tr('saveFace') : tr('saveMapping');
         save.disabled = reset.disabled = true;
         body.inert = false;
-        note(t('加载中…','Loading…'));
-        if (!s.model) return note(t('请先加载 Live2D 模型','Load a model first'));
+        note(tr('loading'));
+        if (!s.model) return note(tr('choose'));
         s.key = kind + ':' + s.path;
         try {
             await pending.get(s.key)?.catch(() => {});
@@ -74,14 +73,15 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
             save.onclick = async () => {
                 if (!current(s) || save.disabled) return;
                 save.disabled = reset.disabled = body.inert = true;
-                note(t('正在保存…','Saving…'));
+                note(tr('saving'));
                 try {
+                    const cachedDraft = drafts.get(s.key);
                     const task = s.persist();
                     pending.set(s.key,task);
                     const message = await task;
-                    if (drafts.get(s.key) === s.draft) drafts.delete(s.key);
+                    if (drafts.get(s.key) === cachedDraft) drafts.delete(s.key);
                     if (current(s)) s.draft = {};
-                    if (current(s)) note(message || t('已保存','Saved'));
+                    if (current(s)) note(message || tr('saved'));
                 } catch (err) {
                     if (current(s)) {
                         note(err.message);
@@ -99,10 +99,10 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
     function changed(s) {
         drafts.set(s.key, s.draft);
         save.disabled = false;
-        note(t('未保存','Unsaved'));
+        note(tr('unsaved'));
     }
     const names = ['happy','sad','angry','neutral','surprised','Idle'];
-    const zh = ['开心','悲伤','生气','平静','惊讶','待机'];
+    const moodLabel = index => tr(names[index].toLowerCase());
     const faces = ['M8 14q4 6 8 0','M8 17q4-5 8 0','M9 16q3-3 6 0','M9 15h6','M10 15a2 2 0 1 0 4 0a2 2 0 1 0-4 0','M10 15q2 2 4 0'];
     function files(config, key, mood) {
         const list = config[key]?.[mood] ?? config[mood]?.[key.slice(0,-1)];
@@ -111,7 +111,7 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
     async function emotions(s) {
         const data = await request(s.mappingUrl);
         if (!current(s)) return;
-        if (!data.config) throw new Error(t('无法读取映射','Missing mapping'));
+        if (!data.config) throw new Error(tr('missing'));
         let base = data.config;
         s.draft = structuredClone(drafts.get(s.key) || {});
         let index = 0;
@@ -127,6 +127,10 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
                 const file = s[key].find(f => selected(key).includes(spelling(f)) || selected(key).includes(f));
                 const value = file || '_no_' + type + '_';
                 if (![...select.options].some(o => o.value === value)) continue;
+                if (type === 'motion') {
+                    window.previewWardrobeMotion(value);
+                    continue;
+                }
                 select.value = value;
                 select.dispatchEvent(new Event('change',{bubbles:true}));
                 if (file && type === 'expression') document.getElementById('play-expression-btn').click();
@@ -135,7 +139,7 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
         function render() {
             const grid = node('div','le-moods');
             names.forEach((name,i) => {
-                const btn = button(t(zh[i],name), () => { index = i; render(); });
+                const btn = button(moodLabel(i), () => { index = i; render(); });
                 btn.setAttribute('aria-pressed',String(index === i));
                 const icon = document.createElementNS('http://www.w3.org/2000/svg','svg');
                 icon.setAttribute('viewBox','0 0 24 24');
@@ -144,21 +148,21 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
                 btn.prepend(icon);
                 grid.append(btn);
             });
-            body.replaceChildren(node('div','',t('选择情感','Emotion')),grid);
-            const play = button(t('▷　预览'+zh[index]+'效果','▷ Preview'),preview,'le-play');
+            body.replaceChildren(node('div','',tr('mood')),grid);
+            const play = button('▷ ' + tr('preview') + ' · ' + moodLabel(index),preview,'le-play');
             function syncPlay() {
                 play.disabled = !['motions','expressions'].some(k => s[k].some(f => selected(k).includes(spelling(f)) || selected(k).includes(f)));
             }
             for (const key of ['motions','expressions']) {
-                const label = key==='motions' ? t('动作','Motion') : t('表情','Expression');
+                const label = key==='motions' ? tr('motion') : tr('expression');
                 const group = node('details','le-select');
                 const heading = node('summary','');
                 const choices = node('div','le-choices');
                 const values = new Set(selected(key));
                 const options = [...new Set([...s[key].map(spelling),...values])];
                 function update() {
-                    heading.textContent = !options.length ? t('此模型暂无'+label,'No '+label) :
-                        values.size ? [...values].map(title).join('、') : t('选择'+label,'Select '+label);
+                    heading.textContent = !options.length ? tr('none') :
+                        values.size ? [...values].map(title).join('、') : tr('select');
                     syncPlay();
                 }
                 update();
@@ -183,7 +187,7 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
                     choices.append(line);
                 }
                 group.append(heading,choices);
-                body.append(node('div','',t('绑定','')+label),group);
+                body.append(node('div','',label),group);
             }
             body.append(play);
         }
@@ -196,7 +200,7 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
         };
         s.persist = async () => {
             const {config} = await request(s.mappingUrl);
-            if (!config) throw new Error(t('无法读取映射','Missing mapping'));
+            if (!config) throw new Error(tr('missing'));
             for (const [key, changes] of Object.entries(s.draft)) {
                 config[key] ||= {};
                 for (const [name, list] of Object.entries(changes)) {
@@ -210,7 +214,7 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
             if (current(s)) await s.reloadMapping();
         };
         render();
-        note(drafts.has(s.key) ? t('未保存','Unsaved') : '');
+        note(drafts.has(s.key) ? tr('unsaved') : '');
     }
     async function parameters(s) {
         const manager = window.live2dManager;
@@ -223,7 +227,7 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
         const catalog = manager._buildModelParameterCatalog(core);
         const saved = manager._normalizeModelParameters(core, manager.effectiveModelParameters || {});
         const groups = [[],[],[],[]];
-        const tabs = [t('眼睛','Eyes'),t('眉毛','Brows'),t('嘴巴','Mouth'),t('更多','More')];
+        const tabs = [tr('eyes'),tr('brows'),tr('mouth'),tr('more')];
         s.draft = {...drafts.get(s.key)};
         const overrides = new Map();
         for (const p of catalog) {
@@ -250,7 +254,7 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
         const rank = p => order.includes(p.id) ? order.indexOf(p.id) : order.length;
         groups[0].sort((a,b) => rank(a)-rank(b));
         let active = groups.findIndex(group => group.length);
-        if (active < 0) throw new Error(t('无可用参数','No parameters'));
+        if (active < 0) throw new Error(tr('none'));
         const tabBar = node('div','le-tabs');
         const list = node('div','le-list');
         function render() {
@@ -266,7 +270,7 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
             for (const p of groups[active]) {
                 const row = node('div','le-row');
                 const line = node('div','le-line');
-                const label = node('span','',p.name + (p.blink ? t(' · 仅预览',' · preview') : ''));
+                const label = node('span','',p.name + (p.blink ? ' · ' + tr('previewOnly') : ''));
                 label.title = p.key;
                 const number = node('input','le-value');
                 const slider = node('input','le-range');
@@ -302,7 +306,7 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
         }
         body.replaceChildren(tabBar,list);
         render();
-        note(drafts.has(s.key) ? t('未保存','Unsaved') : '');
+        note(drafts.has(s.key) ? tr('unsaved') : '');
         reset.onclick = () => {
             overrides.clear();
             s.draft = {};
@@ -322,17 +326,22 @@ window.createLiveEditors = function (panel, chinese, framePreview) {
                 else values[key] = val;
             }
             for (const p of groups.flat()) if (p.blink) delete values[p.key];
-            const ok = await manager.saveUserPreferences(s.path,{x:s.model.x,y:s.model.y},
-                {x:s.model.scale.x,y:s.model.scale.y},values,undefined,undefined,'replace');
-            if (!ok) throw new Error(t('参数保存失败','Could not save parameters'));
+            // Never commit a transient wardrobe drag when saving face parameters.
+            const prefs = await manager.loadUserPreferences();
+            const stored = prefs.find(item => item.model_path === s.path);
+            const layout = stored?.position && stored.scale ? stored : s.layout;
+            if (!layout) throw new Error(tr('saveFailed'));
+            const ok = await manager.saveUserPreferences(s.path, layout.position,
+                layout.scale, values, layout.display, layout.viewport, 'replace');
+            if (!ok) throw new Error(tr('saveFailed'));
             const mirror = !s.workshop && await request('/api/live2d/save_model_parameters/'+id,{parameters:values}).catch(() => null);
             if (window.getWardrobeLiveModel()?.model === s.model) {
                 manager._applyEffectiveModelParameters(s.model,{},values,null,'replace');
                 for (const key of Object.keys(saved)) delete saved[key];
                 Object.assign(saved,values);
             }
-            sendMessageToMainPage('reload_model_parameters',{lanlan_name:window._modelManagerLanlanName || '',model_name:s.name,model_path:s.path});
-            if (!s.workshop && !mirror) return t('偏好已保存，模型目录同步失败','Saved preferences only');
+            sendMessageToMainPage('reload_model_parameters',{lanlan_name:window._modelManagerCharacterName || '',model_name:s.name,model_path:s.path});
+            if (!s.workshop && !mirror) return tr('syncFailed');
         };
     }
     window.addEventListener('wardrobe:model-ready', () => {

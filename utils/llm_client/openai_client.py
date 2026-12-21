@@ -615,10 +615,10 @@ class ChatOpenAI:
         # below will then fire its WARNING the same as before.
         active = _active_character.get()
         if active is not None:
-            master, lanlan = active
-            if master or lanlan:
+            master, character = active
+            if master or character:
                 p["messages"] = _substitute_character_placeholders(
-                    p["messages"], master, lanlan
+                    p["messages"], master, character
                 )
 
         slop_lang = _dialog_slop_lang.get()

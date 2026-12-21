@@ -69,10 +69,10 @@ def _interrupt_role(manager) -> None:
     interrupt(manager)
 
 
-async def _submit_drawing_text(lanlan_name, session_id, text, **kwargs):
+async def _submit_drawing_text(character_name, session_id, text, **kwargs):
     from .drawing_guess import handle_external_drawing_guess_transcript
 
-    return await handle_external_drawing_guess_transcript(lanlan_name, session_id, text, **kwargs)
+    return await handle_external_drawing_guess_transcript(character_name, session_id, text, **kwargs)
 
 
 async def _try_routed_text(owner, state, message) -> bool:
@@ -84,7 +84,7 @@ async def _try_routed_text(owner, state, message) -> bool:
 async def _finalize_superseded_route_if_current(
     old_state: dict,
     *,
-    lanlan_name: str,
+    character_name: str,
     old_game_type: str,
     old_session_id: str,
     new_game_type: str,
@@ -94,7 +94,7 @@ async def _finalize_superseded_route_if_current(
 
     return await _termination._finalize_superseded_route_if_current(
         old_state,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         old_game_type=old_game_type,
         old_session_id=old_session_id,
         new_game_type=new_game_type,
@@ -107,11 +107,11 @@ async def _finalize_superseded_route_if_current(
     )
 
 
-def _route_slot_owned_by_external(lanlan_name: str, mgr) -> bool:
+def _route_slot_owned_by_external(character_name: str, mgr) -> bool:
     from . import runtime as _rt
 
     return _termination._route_slot_owned_by_external(
-        lanlan_name, mgr, route_states=_rt._game_route_states, is_slot_taken_fn=_rt.is_route_slot_taken
+        character_name, mgr, route_states=_rt._game_route_states, is_slot_taken_fn=_rt.is_route_slot_taken
     )
 
 
@@ -198,7 +198,7 @@ async def _mirror_game_assistant_text(
 
 
 async def _route_external_transcript_to_game(
-    lanlan_name: str,
+    character_name: str,
     state: dict,
     text: str,
     *,
@@ -210,7 +210,7 @@ async def _route_external_transcript_to_game(
     from . import runtime as _rt
 
     return await _external._route_external_transcript_to_game(
-        lanlan_name,
+        character_name,
         state,
         text,
         source=source,
@@ -238,7 +238,7 @@ async def _route_external_transcript_to_game(
 
 
 async def route_external_voice_transcript(
-    lanlan_name: str,
+    character_name: str,
     transcript: str,
     *,
     request_id: str | None = None,
@@ -250,7 +250,7 @@ async def route_external_voice_transcript(
     from . import runtime as _rt
 
     return await _external.route_external_voice_transcript(
-        lanlan_name,
+        character_name,
         transcript,
         request_id=request_id,
         game_type=game_type,
@@ -262,24 +262,24 @@ async def route_external_voice_transcript(
     )
 
 
-def is_game_route_locked(lanlan_name: str) -> bool:
+def is_game_route_locked(character_name: str) -> bool:
     from . import runtime as _rt
 
     return _termination.is_game_route_locked(
-        lanlan_name, active_state_fn=_rt._get_active_game_route_state, route_states=_rt._game_route_states
+        character_name, active_state_fn=_rt._get_active_game_route_state, route_states=_rt._game_route_states
     )
 
 
-async def finalize_game_routes_for_character(old_lanlan_name: str) -> int:
+async def finalize_game_routes_for_character(old_character_name: str) -> int:
     from . import runtime as _rt
 
     return await _termination.finalize_game_routes_for_character(
-        old_lanlan_name, routes=_route_transitions(), log=_rt.logger
+        old_character_name, routes=_route_transitions(), log=_rt.logger
     )
 
 
 async def route_external_stream_message(
-    lanlan_name: str,
+    character_name: str,
     message: dict,
     *,
     expected_state: dict | None = None,
@@ -287,7 +287,7 @@ async def route_external_stream_message(
     from . import runtime as _rt
 
     return await _external.route_external_stream_message(
-        lanlan_name,
+        character_name,
         message,
         expected_state=expected_state,
         active_state_fn=_rt._get_active_game_route_state,
@@ -322,7 +322,7 @@ async def _complete_game_end_from_payload(
         data,
         default_reason=default_reason,
         routes=_route_transitions(),
-        resolve_name_fn=_rt._resolve_lanlan_name,
+        resolve_name_fn=_rt._resolve_character_name,
         is_badminton_fn=_rt._is_badminton_game_type,
         debug_event_fn=_rt._append_game_session_debug_log,
         update_memory_fn=_rt._update_game_memory_enabled_from_payload,
@@ -335,10 +335,10 @@ async def _complete_game_end_from_payload(
     )
 
 
-async def _load_game_character_prompt_locale(lanlan_name: str) -> tuple[str, bool]:
+async def _load_game_character_prompt_locale(character_name: str) -> tuple[str, bool]:
     from . import runtime as _rt
 
-    return await _external._load_game_character_prompt_locale(lanlan_name, log=_rt.logger)
+    return await _external._load_game_character_prompt_locale(character_name, log=_rt.logger)
 
 
 async def cleanup_expired_sessions():

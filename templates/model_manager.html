@@ -27,7 +27,7 @@
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/model-profiler.css?v={{ static_asset_version | default('0') }}">
     {# A running server may have indexed its versioned assets before the salon bundle existed. #}
-    {% set salon_revision = 'salon-36' %}
+    {% set salon_revision = 'salon-37' %}
     <link rel="stylesheet" href="/static/css/wardrobe.css?v={{ static_asset_version | default('0') }}-{{ salon_revision }}">
     <script defer src="/static/js/model_manager/live-editors.js?v={{ salon_revision }}"></script>
     <script defer src="/static/js/model_manager/wardrobe.js?v={{ static_asset_version | default('0') }}-{{ salon_revision }}"></script>
@@ -857,7 +857,7 @@
     <script src="/static/js/model_manager/idle-material-fade.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/idle-rotation.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/live2d-selection.js?v={{ static_asset_version | default('0') }}"></script>
-    <script src="/static/js/model_manager/page-controller.js?v={{ static_asset_version | default('0') }}-{{ salon_revision }}"></script>
+    <script src="/static/js/model_manager/page-controller.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/background-model-drag.js?v={{ static_asset_version | default('0') }}-{{ salon_revision }}"></script>
     <script src="/static/js/model_manager/window-lifecycle.js?v={{ static_asset_version | default('0') }}"></script>
 

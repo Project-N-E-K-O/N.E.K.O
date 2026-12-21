@@ -330,11 +330,11 @@ test('the text send carries the recording character and reports a switch during 
   vm.runInContext(`${glue}\nthis.api = { sendAudioMessagePayload };`, ctx);
   const error = await rejection(ctx.api.sendAudioMessagePayload(payload));
   assert.equal(error.message, 'stale_target');
-  assert.equal(send[0].options.expectedLanlanName, 'Neko');
+  assert.equal(send[0].options.expectedCharacterName, 'Neko');
 });
 
 test('the shared text send re-checks the character right before sending', () => {
-  const guard = source.indexOf("if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName");
+  const guard = source.indexOf("if (typeof options.expectedCharacterName === 'string' && options.expectedCharacterName");
   const sendStart = source.indexOf('            // Send message\n            if (S.socket && S.socket.readyState === WebSocket.OPEN)');
   const sessionStart = source.indexOf('await mod._textSessionStartPromise;');
   assert.ok(guard > 0 && sendStart > 0 && sessionStart > 0);
@@ -392,10 +392,10 @@ test('a queued voice transcript for a switched character is dropped, not retried
   // Mirrors sendTextPayloadInternal's guard: refuses while the character differs.
   const queue = deferredQueueHarness(async (text, options) => {
     attempts += 1;
-    return queue.window.lanlan_config.lanlan_name === options.expectedLanlanName;
+    return queue.window.lanlan_config.lanlan_name === options.expectedCharacterName;
   });
   const settled = [];
-  queue.queueDeferredTextSubmission('给旧角色的话', { expectedLanlanName: 'Neko' }, (sent) => settled.push(sent));
+  queue.queueDeferredTextSubmission('给旧角色的话', { expectedCharacterName: 'Neko' }, (sent) => settled.push(sent));
   queue.window.lanlan_config.lanlan_name = 'Other'; // switched while the avatar interaction ran
   queue.flushDeferredTextSubmissions();
   await settleQueue();
@@ -409,7 +409,7 @@ test('a queued voice transcript reports its real send result to the caller', asy
   const sent = [];
   const queue = deferredQueueHarness(async (text) => { sent.push(text); return true; });
   const settled = [];
-  queue.queueDeferredTextSubmission('你好', { expectedLanlanName: 'Neko' }, (ok) => settled.push(ok));
+  queue.queueDeferredTextSubmission('你好', { expectedCharacterName: 'Neko' }, (ok) => settled.push(ok));
   queue.flushDeferredTextSubmissions();
   await settleQueue();
   assert.deepEqual(sent, ['你好']);
@@ -420,7 +420,7 @@ test('a queued voice transcript that fails is handed back instead of re-queued',
   let attempts = 0;
   const queue = deferredQueueHarness(async () => { attempts += 1; return false; });
   const settled = [];
-  queue.queueDeferredTextSubmission('稍后再发', { expectedLanlanName: 'Neko' }, (ok) => settled.push(ok));
+  queue.queueDeferredTextSubmission('稍后再发', { expectedCharacterName: 'Neko' }, (ok) => settled.push(ok));
   queue.flushDeferredTextSubmissions();
   await settleQueue();
   assert.equal(attempts, 1);
@@ -510,7 +510,7 @@ test('a queued voice transcript is dropped when a theater started meanwhile; que
   const sent = [];
   const queue = deferredQueueHarness(async (text) => { sent.push(text); return true; });
   const settled = [];
-  queue.queueDeferredTextSubmission('语音', { expectedLanlanName: 'Neko', audioMessage: true }, (ok) => settled.push(ok));
+  queue.queueDeferredTextSubmission('语音', { expectedCharacterName: 'Neko', audioMessage: true }, (ok) => settled.push(ok));
   queue.queueDeferredTextSubmission('打字', { source: 'react-chat-window' });
   queue.window.nekoTheaterRuntime = { isActive: () => true };
   queue.flushDeferredTextSubmissions();
@@ -536,7 +536,7 @@ test('a queued voice transcript whose visit started meanwhile is handed to the s
   });
   const settled = [];
   queue.queueDeferredTextSubmission('语音', {
-    expectedLanlanName: 'Neko', audioMessage: true, rerouteToVisit: true,
+    expectedCharacterName: 'Neko', audioMessage: true, rerouteToVisit: true,
   }, (result) => settled.push(result));
   queue.window.nekoVisitChat = { isActive: () => true, submitAudioTranscript() {} };
   queue.flushDeferredTextSubmissions();
@@ -549,7 +549,7 @@ test('voice messages are refused at the send entry only while a theater owns the
   const entry = source.indexOf('        async function sendTextPayload(');
   const body = source.slice(entry, source.indexOf('var theaterRuntime = window.nekoTheaterRuntime;', entry));
   assert.match(body, /if \(options\.audioMessage === true && isTheaterOwningChat\(\)\)\s+return false;/);
-  const helper = source.slice(source.indexOf('    function isTheaterOwningChat() {'), source.indexOf('    // 带 expectedLanlanName 的提交'));
+  const helper = source.slice(source.indexOf('    function isTheaterOwningChat() {'), source.indexOf('    // 带 expectedCharacterName 的提交'));
   const sandbox = { window: {} };
   vm.runInNewContext(`${helper}
 this.check = isTheaterOwningChat;`, sandbox);

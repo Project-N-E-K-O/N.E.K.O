@@ -742,7 +742,7 @@ async def test_greeting_yields_to_role_and_keeps_unspoken_intent(
     manager.emotion_pattern = core_module.re.compile("<(.*?)>")
     manager._active_text_request_id = None
     manager.sync_message_queue = MagicMock()
-    manager.lanlan_basic_config = {"Test": {"_reserved": {"character_uid": "a" * 32}}}
+    manager.character_basic_config = {"Test": {"_reserved": {"character_uid": "a" * 32}}}
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setattr(composition, "install", lambda owner: owner.attach("work", WorkDesk(owner)))
     desk = runtime.get_runtime(manager).component("work")
@@ -807,7 +807,7 @@ async def test_greeting_only_teaches_the_next_request_what_was_published(
         on_published(0.0)
         return True
 
-    manager.send_lanlan_response = publish
+    manager.send_character_response = publish
     client.on_text_delta = manager.handle_text_data
 
     async def silence():

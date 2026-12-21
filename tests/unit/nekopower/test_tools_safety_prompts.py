@@ -834,8 +834,8 @@ def test_batch4_prompts_and_tool_schemas_invariants() -> None:
 async def test_round1_security_desktop_fs_schema_and_image_regressions(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
+    from nekopower.host.runtimes import RUNTIME_BUILTIN, Runtimes
     from nekopower.host.task_agents.callbacks import CallbacksMixin
-    from nekopower.host.task_agents.types import RUNTIME_BUILTIN
     from nekopower.runtime.tools.base import FileStateTracker, SpillStore, coerce_arguments
     from nekopower.runtime.tools.fs import edit_file, read_file, write_file
     from nekopower.runtime.tools.gateway import connect_gateway
@@ -863,7 +863,7 @@ async def test_round1_security_desktop_fs_schema_and_image_regressions(tmp_path:
         def __init__(self) -> None:
             self._permissions = gate
             self._space = None
-            self._runtimes = SimpleNamespace(installed_driver=None)
+            self._runtimes = Runtimes(on_event=print, callbacks=dict, builtin_factory=lambda *_: None)
             self._sessions: dict[str, Any] = {"c-risk": SimpleNamespace(runtime_name=RUNTIME_BUILTIN)}
 
         def _at_work_in(self, sid: str) -> str:

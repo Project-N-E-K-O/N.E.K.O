@@ -1553,7 +1553,7 @@ function _moliliRefreshCardList() {
     }
 }
 
-// 记忆系统的角色名上限（记忆服务器 validate_lanlan_name 的 max_length=50）比
+// 记忆系统的角色名上限（记忆服务器 validate_character_name_param 的 max_length=50）比
 // 角色卡（60 单位）严：超长的名字能建卡，却导不了记忆、每次重试都失败。在
 // 建卡 / 改卡之前就拦下，不留下导了一半的角色。
 const MOLILI_MEMORY_NAME_MAX_LENGTH = 50;

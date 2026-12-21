@@ -1014,7 +1014,7 @@ def _said(text: str) -> dict:
 
 
 def _replied(text: str) -> dict:
-    return {"type": "json", "data": {"type": "gemini_response", "text": text, "isNewMessage": True}}
+    return {"type": "json", "data": {"type": "assistant_response", "text": text, "isNewMessage": True}}
 
 
 @pytest.fixture
@@ -1032,7 +1032,7 @@ def connector(monkeypatch):
         triggers: list[str] = []
 
         async def turn_check(
-            lanlan_name,
+            character_name,
             trigger,
             messages,
             *,
@@ -1226,7 +1226,7 @@ async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
     assert sent is True
     assert calls == [
         {
-            "lanlan_name": "Lan",
+            "character_name": "Lan",
             "user_text": "帮我订个闹钟",
             "reply_text": "好，我去订",
             "ack_timeout_s": 0.8,
@@ -1291,7 +1291,7 @@ async def test_publish_analyze_reliably_cleans_up_ack_waiter_on_cancellation(mon
         bus._publish_analyze_reliably(
             event_id,
             {"event_type": "turn_check_request", "event_id": event_id},
-            lanlan_name="Lan",
+            character_name="Lan",
             label="turn_check_request",
             ack_timeout_s=5.0,
             retries=1,
@@ -1377,7 +1377,7 @@ async def test_only_text_that_was_published_counts_as_having_spoken(published):
         checks.append(1)
         return len(checks) == 1 or published
 
-    result = await TurnMixin.send_lanlan_response(manager, "好的", is_first_chunk=True, publish_if=still_ours)
+    result = await TurnMixin.send_character_response(manager, "好的", is_first_chunk=True, publish_if=still_ours)
 
     assert (result is None) is (not published)
     assert manager._turn_has_spoken is published
@@ -1485,7 +1485,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
     allow_finish = asyncio.Event()
 
     async def fake_on(
-        lanlan_name,
+        character_name,
         trigger,
         messages,
         *,
@@ -1498,7 +1498,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         return True
 
     async def fake_off(
-        lanlan_name,
+        character_name,
         *,
         user_text,
         reply_text,
@@ -1624,12 +1624,12 @@ async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(m
     off_cancelled: list[asyncio.Event] = []
     allow_finish = asyncio.Event()
 
-    async def fake_on(lanlan_name, trigger, messages, *, conversation_id=None, language=None,
+    async def fake_on(character_name, trigger, messages, *, conversation_id=None, language=None,
                       settings_write_generation=None, user_turn_serial=None):
         on_calls.append({"trigger": trigger, "user_turn_serial": user_turn_serial})
         return True
 
-    async def fake_off(lanlan_name, *, user_text, reply_text, conversation_id=None, language=None,
+    async def fake_off(character_name, *, user_text, reply_text, conversation_id=None, language=None,
                        source_message_ref=None, initial_write_generation=None, builtin_turn_serial=None,
                        settings_gate=True):
         started, cancelled = asyncio.Event(), asyncio.Event()
@@ -1734,7 +1734,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
     conv_seq = [1]
 
     async def fake_on(
-        lanlan_name,
+        character_name,
         trigger,
         messages,
         *,
@@ -1748,13 +1748,13 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
                 "trigger": trigger,
                 "conversation_id": conversation_id,
                 "settings_write_generation": settings_write_generation,
-                "current_gen": ss_service.get_settings_write_generation(lanlan_name),
+                "current_gen": ss_service.get_settings_write_generation(character_name),
             }
         )
         return True
 
     async def fake_off(
-        lanlan_name,
+        character_name,
         *,
         user_text,
         reply_text,
@@ -1768,7 +1768,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
             {
                 "conversation_id": conversation_id,
                 "initial_write_generation": initial_write_generation,
-                "current_gen": ss_service.get_settings_write_generation(lanlan_name),
+                "current_gen": ss_service.get_settings_write_generation(character_name),
             }
         )
         off_done.set()
@@ -1832,7 +1832,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
                 raise AssertionError("stale local turn check must abort before Stage 1 LLM")
 
         stale_out = await ss_turn_check.run_local_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             user_text="帮我打开悬浮字幕",
             reply_text="好的",
             lang="zh",

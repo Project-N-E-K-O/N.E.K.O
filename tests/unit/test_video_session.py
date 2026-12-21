@@ -500,7 +500,7 @@ def test_custom_model_name_containing_free_is_not_lanlan_provider():
 
 @pytest.mark.unit
 def test_legacy_free_model_fallback_requires_known_lanlan_route():
-    lanlan_client = OmniRealtimeClient(
+    character_client = OmniRealtimeClient(
         base_url="wss://www.lanlan.tech/api/v1/realtime",
         api_key="test-key",
         model="free-model",
@@ -513,8 +513,8 @@ def test_legacy_free_model_fallback_requires_known_lanlan_route():
         turn_detection_mode=TurnDetectionMode.SERVER_VAD,
     )
 
-    assert lanlan_client._is_free_provider is True
-    assert lanlan_client._supports_native_image is True
+    assert character_client._is_free_provider is True
+    assert character_client._supports_native_image is True
     assert custom_client._is_free_provider is False
     assert custom_client._supports_native_image is False
 

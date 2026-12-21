@@ -1780,7 +1780,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         return truncateBadgeLine(question.line || question.question || question.plan_summary || '', 60);
     }
 
-    function readActiveLanlanFilter() {
+    function readActiveCharacterFilter() {
         return (window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string')
             ? window.lanlan_config.lanlan_name.trim()
             : '';
@@ -1834,7 +1834,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     function computeBallBadgeState(nowMs?: any) {
         var now = typeof nowMs === 'number' ? nowMs : Date.now();
-        var curLanlan = readActiveLanlanFilter();
+        var curCharacter = readActiveCharacterFilter();
         var tasks = Array.isArray(ballTrackedTasks) ? ballTrackedTasks : [];
         var waitingCount = 0;
         var failedUnreadCount = 0;
@@ -1845,7 +1845,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
         tasks.forEach(function (task) {
             if (!task || typeof task !== 'object' || !task.id) return;
-            if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
+            if (curCharacter && task.lanlan_name && task.lanlan_name !== curCharacter) return;
             var status = String(task.status || '');
             var params = task.params && typeof task.params === 'object' ? task.params : {};
             var taskTitle = truncateBadgeLine(params.description || params.instruction || task.title || '', 40);
@@ -2076,7 +2076,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     function markBallBadgeSeenInternal(seenTerminalKeys?: any) {
         var mutated = false;
-        var curLanlan = readActiveLanlanFilter();
+        var curCharacter = readActiveCharacterFilter();
         var allowedKeys: any = null;
         if (Array.isArray(seenTerminalKeys)) {
             allowedKeys = Object.create(null);
@@ -2086,7 +2086,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         }
         (Array.isArray(ballTrackedTasks) ? ballTrackedTasks : []).forEach(function (task) {
             if (!task || typeof task !== 'object' || !task.id) return;
-            if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
+            if (curCharacter && task.lanlan_name && task.lanlan_name !== curCharacter) return;
             var seenKey = terminalSeenKeyOf(task);
             if (!seenKey) return;
             if (allowedKeys && !allowedKeys[seenKey]) return;
@@ -2349,7 +2349,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 try { sameWindowApi.prepareExpand(); } catch (_) {}
             }
         }
-        if (usesPageBall() && !window.__LANLAN_IS_ELECTRON_PET__
+        if (usesPageBall() && !window.__NEKO_IS_ELECTRON_PET__
             && typeof I.pinMinimizedYarnGhost === 'function') {
             var pinnedBall = I.pinMinimizedYarnGhost();
             if (pinnedBall) {
@@ -2449,7 +2449,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         // 网页上从小球回到条：小球先钉在原地，条从这颗球开始放线（球被拖开过的话先滚回来）；
         // 条画好第一帧后回调 handleCompactUnfoldPainted 拿掉它。桌面端小球是壳的另一个窗口，不走这里。
         I.compactUnfoldFrom = null;
-        var pageMinimizedBall = usesPageBall() && !window.__LANLAN_IS_ELECTRON_PET__;
+        var pageMinimizedBall = usesPageBall() && !window.__NEKO_IS_ELECTRON_PET__;
         if (previousMinimized && normalized === 'compact') {
             prepareCompactExpandFromBall();
         }

@@ -428,6 +428,9 @@
 
                 // Mapping APIs share one identity per exact stem, including built-in/user copies.
                 const mappingNames = new Set();
+                const requested = inlineFrame?.dataset.path;
+                const matches = model => model.path === requested || model.url === requested;
+                if (requested) data.models.sort((a,b) => Number(matches(b)) - Number(matches(a)));
                 data.models.forEach(model => {
                     if (mappingNames.has(model.name)) return;
                     mappingNames.add(model.name);

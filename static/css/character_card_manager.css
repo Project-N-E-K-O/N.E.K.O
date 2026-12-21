@@ -2626,6 +2626,27 @@ body.nk-standalone-page.character-card-manager-page {
   cursor: text;
 }
 
+/* 性别栏：字的右边放「女 / 男」两段，再往右是行尾那两颗图标的位置 */
+.catgirl-panel-wrapper .panel-profile-fields-list .setting-field-row > .field-row:has(> .setting-field-gender) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-end: 60px;
+}
+
+.catgirl-panel-wrapper .panel-profile-fields-list .setting-field-row > .field-row:has(> .setting-field-gender) textarea {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline-end: 8px;
+}
+
+.setting-field-gender { flex: 0 0 auto; }
+
+:root .setting-field-gender.nk-seg > button {
+  height: 24px;
+  padding: 0 10px;
+}
+
 /* 行尾编辑铅笔钮：与删除钮并排停靠在右内边距安全区内，悬停主亮、聚焦自动隐退 */
 .catgirl-panel-wrapper .panel-profile-fields-list .setting-field-edit-btn {
   grid-column: auto;

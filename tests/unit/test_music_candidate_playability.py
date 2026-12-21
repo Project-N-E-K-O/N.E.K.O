@@ -443,7 +443,7 @@ async def test_music_delivery_failure_and_takeover_do_not_publish_a_music_result
     mgr.feed_tts_chunk = feed
     mgr.finish_proactive_delivery = AsyncMock(return_value=mode != 'commit_rejected')
     result = await delivery._commit_proactive_delivery(
-        mgr=mgr, proactive_sid='s', lanlan_name='test', response_text='Would you like to listen?',
+        mgr=mgr, proactive_sid='s', character_name='test', response_text='Would you like to listen?',
         source_tag='CHAT', active_channels=['music'], selected_web_link=None,
         selected_music_link=None, selected_meme_link=None,
         music_content={'raw_data': {'success': True, 'data': [track(1)]}}, is_music_used=False,
@@ -523,7 +523,7 @@ async def test_song_identity_survives_url_change_and_history_reload(tmp_path, mo
     monkeypatch.setattr(delivery, '_get_internal_http_client', lambda: SimpleNamespace(post=feedback))
     committed = delivery.CommittedDelivery('test-turn', 'music', [link], 'MUSIC', link, True, '', None)
     await delivery._record_committed_delivery(
-        mgr=SimpleNamespace(), delivery=committed, lanlan_name='music-test', response_text='caption',
+        mgr=SimpleNamespace(), delivery=committed, character_name='music-test', response_text='caption',
         source_tag='MUSIC', active_channels=['music'], has_unfinished_thread=False,
         surfaced_reflection_ids=[17], selected_web_link=None, selected_web_topic_key=None,
         web_parsed=None, selected_music_link=link,
@@ -590,7 +590,7 @@ async def test_proactive_bad_primary_audio_continues_to_working_provider(provide
             return httpx.Response(403)
         return httpx.Response(206, headers={'content-type': 'audio/mpeg'}, content=b'ID3' + b'\0' * 300)
     monkeypatch.setattr(audio.httpx, 'AsyncClient', lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
-    result = await music_recommendation._fetch_music_with_fallback('pop', lanlan_name='fallback-review')
+    result = await music_recommendation._fetch_music_with_fallback('pop', character_name='fallback-review')
     assert result and result['data'] == [good]
     providers['netease'].search.assert_awaited_once()
     providers['qqmusic'].search.assert_awaited_once()
@@ -643,11 +643,11 @@ async def test_proactive_queue_deferral_retains_metadata_and_recovers_without_re
     providers['netease'].search.return_value = [row]
     probe = AsyncMock(return_value=None)
     monkeypatch.setattr(audio, 'probe_audio_url', probe)
-    assert await music_recommendation._fetch_music_with_fallback('pop', lanlan_name='queued') is None
+    assert await music_recommendation._fetch_music_with_fallback('pop', character_name='queued') is None
     assert next(iter(pool._pools.values()))[1]['data'] == [row]
     assert not music_requests._recent_music_queries
     probe.return_value = True
-    result = await music_recommendation._fetch_music_with_fallback('pop', lanlan_name='queued')
+    result = await music_recommendation._fetch_music_with_fallback('pop', character_name='queued')
     assert result['data'] == [row]
     providers['netease'].search.assert_awaited_once()
 
@@ -806,18 +806,18 @@ async def test_cached_authorization_denials_yield_to_fallback_but_outages_retain
             return httpx.Response(403)
         return httpx.Response(206, headers={'content-type': 'audio/mpeg'}, content=b'ID3' + b'\0' * 300)
     monkeypatch.setattr(audio.httpx, 'AsyncClient', lambda **kwargs: real_client(transport=httpx.MockTransport(audio_response), **kwargs))
-    initial = await music_recommendation._fetch_music_with_fallback('pop', lanlan_name='renewal-result')
+    initial = await music_recommendation._fetch_music_with_fallback('pop', character_name='renewal-result')
     assert initial and initial['data'][0]['_audio_url'] == old_url
     clock[0] += 301
-    result = await music_recommendation._fetch_music_with_fallback('pop', lanlan_name='renewal-result')
+    result = await music_recommendation._fetch_music_with_fallback('pop', character_name='renewal-result')
     if renewal == 'outage':
         assert result is None
         assert next(iter(pool._pools.values()))[1]['data'] == initial['data']
-        assert await music_recommendation._fetch_music_with_fallback('pop', lanlan_name='renewal-result') is None
+        assert await music_recommendation._fetch_music_with_fallback('pop', character_name='renewal-result') is None
         assert len(authorization_calls) == 2 and len(searches) == 1
         providers['qqmusic'].search.assert_not_awaited()
         clock[0] += pool.FAILURE_TTL_SECONDS + 1
-        recovered = await music_recommendation._fetch_music_with_fallback('pop', lanlan_name='renewal-result')
+        recovered = await music_recommendation._fetch_music_with_fallback('pop', character_name='renewal-result')
         assert recovered and recovered['data'][0]['_audio_url'] == new_url
         assert len(searches) == 1
     else:

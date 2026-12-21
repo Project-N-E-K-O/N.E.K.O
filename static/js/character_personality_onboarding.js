@@ -228,6 +228,7 @@
             this.openReason = 'onboarding';
             this.currentLanguage = '';
             this.localeRefreshRunId = 0;
+            this.openRunId = 0;
             this.typewriterRunId = 0;
             this.typewriterTimer = null;
             this.homeTutorialCompletedInSession = false;
@@ -306,11 +307,18 @@
             if (this.isHomeTutorialInteractionLocked()) {
                 this._tutorialFlowAborted = false;
             }
+            const runId = ++this.openRunId;
             await this.waitForTutorialFlowToSettle();
+            const name = String(characterName || '').trim() || await this.fetchCurrentCharacterName();
+            const language = await resolveCurrentLanguage(name);
+            const presets = await this.fetchPresets(language, true, name);
+            // 打开途中又点了一次（可能是另一张卡）：只认后点的那次。确认时按 currentCharacterName 写回，
+            // 所以先点的晚到时什么都不能改
+            if (runId !== this.openRunId) return;
             this.openReason = 'settings';
-            this.currentCharacterName = String(characterName || '').trim() || await this.fetchCurrentCharacterName();
-            this.currentLanguage = await resolveCurrentLanguage(this.currentCharacterName);
-            this.presets = await this.fetchPresets(this.currentLanguage, true);
+            this.currentCharacterName = name;
+            this.currentLanguage = language;
+            this.presets = presets;
             this.morePresetsExpanded = false;
             this.ensureOverlay();
             this.renderStageOne();
@@ -524,9 +532,12 @@
             return String(payload.current_catgirl || '').trim();
         }
 
-        async fetchPresets(language, includeLegacy = false) {
+        async fetchPresets(language, includeLegacy = false, characterName = this.currentCharacterName) {
             const requestLanguage = String(language || '').trim();
             const query = new URLSearchParams();
+            if (characterName) {
+                query.set('character', characterName);
+            }
             if (requestLanguage) {
                 query.set('language', requestLanguage);
             }
@@ -536,7 +547,10 @@
             const queryString = query.toString();
             const url = '/api/characters/persona-presets' + (queryString ? `?${queryString}` : '');
             const payload = await requestJson(url);
-            return Array.isArray(payload.presets) ? payload.presets : [];
+            // 性别跟着这一批预设走：晚到的旧响应连同它的性别一起作废
+            return Array.isArray(payload.presets)
+                ? payload.presets.map(preset => ({ ...preset, gender: payload.gender }))
+                : [];
         }
 
         async refreshForLocaleChange() {
@@ -877,6 +891,11 @@
             this.scheduleNextTypeCharacter(target, text, 1, runId);
         }
 
+        /** 预设自己的文案。男卡读带 _male 的那条，没有单独写的就是原来那条（i18next 的 context） */
+        translatePreset(preset, key, fallback) {
+            return translate(key, fallback, preset?.gender === 'male' ? { context: 'male' } : undefined);
+        }
+
         getPresetHighlights(preset) {
             const highlightMap = {
                 natural_chat: ['自然口语', '嘴快灵动', '不当管家婆'],
@@ -891,7 +910,8 @@
             };
             const presetId = preset && preset.preset_id;
             const fallbacks = highlightMap[presetId] || [];
-            return fallbacks.map((fallback, index) => translate(
+            return fallbacks.map((fallback, index) => this.translatePreset(
+                preset,
                 `memory.characterSelection.${presetId}.tag${index + 1}`,
                 fallback
             ));
@@ -906,19 +926,19 @@
         getPresetName(preset) {
             const baseKey = this.getPresetTranslationBase(preset);
             const fallback = preset?.display_name || preset?.profile?.['性格原型'] || preset?.preset_id || '';
-            return baseKey ? translate(`${baseKey}.name`, fallback) : fallback;
+            return baseKey ? this.translatePreset(preset, `${baseKey}.name`, fallback) : fallback;
         }
 
         getPresetSummary(preset) {
             const fallback = preset?.summary_fallback || '';
             const key = preset?.summary_key || `${this.getPresetTranslationBase(preset)}.desc`;
-            return key ? translate(key, fallback) : fallback;
+            return key ? this.translatePreset(preset, key, fallback) : fallback;
         }
 
         getPresetPreviewLine(preset) {
             const baseKey = this.getPresetTranslationBase(preset);
             const fallback = preset?.preview_line || preset?.profile?.['一句话台词'] || '';
-            return baseKey ? translate(`${baseKey}.previewLine`, fallback) : fallback;
+            return baseKey ? this.translatePreset(preset, `${baseKey}.previewLine`, fallback) : fallback;
         }
 
         getPresetDetailItems(preset, keySuffix, fallback) {
@@ -927,7 +947,7 @@
 
         getPresetProfileValue(preset, keySuffix, fallback) {
             const baseKey = this.getPresetTranslationBase(preset);
-            return baseKey ? translate(`${baseKey}.${keySuffix}`, fallback) : fallback;
+            return baseKey ? this.translatePreset(preset, `${baseKey}.${keySuffix}`, fallback) : fallback;
         }
 
         buildPreviewCopy(preset) {

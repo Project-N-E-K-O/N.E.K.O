@@ -31,7 +31,7 @@ async def desk(monkeypatch, tmp_path):
     manager = _make_callback_media_manager(session)
     profile = {}
     assign_new_character_uid(profile)
-    manager.lanlan_basic_config = {manager.lanlan_name: profile}
+    manager.character_basic_config = {manager.lanlan_name: profile}
     manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
     manager.user_language = "zh-CN"
     manager.websocket = SimpleNamespace(send_json=AsyncMock(), _neko_action_scope="controller")

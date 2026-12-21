@@ -207,9 +207,9 @@
 
     function getPreferredCharacterName() {
         const params = new URLSearchParams(window.location.search);
-        const lanlanNameFromQuery = params.get('lanlan_name');
-        if (lanlanNameFromQuery) {
-            return lanlanNameFromQuery;
+        const characterNameFromQuery = params.get('lanlan_name');
+        if (characterNameFromQuery) {
+            return characterNameFromQuery;
         }
 
         const hiddenInput = document.getElementById('lanlan_name');

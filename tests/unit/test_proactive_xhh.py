@@ -1089,7 +1089,7 @@ async def test_community_mode_fetches_only_neko_community_cards():
         mode, result = await proactive_sources._fetch_source(
             "community",
             command=ProactiveChatCommand(),
-            lanlan_name="test",
+            character_name="test",
             log=MagicMock(),
         )
 

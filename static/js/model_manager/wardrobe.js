@@ -5,9 +5,10 @@
     const rail = document.querySelector('.holo-rail');
     let touchHost;
     const controls = document.querySelector('#sidebar-controls');
-    const chinese = document.documentElement.lang.startsWith('zh') || !document.documentElement.lang;
-    const liveEditor = window.createLiveEditors(panel, chinese, framePreview);
-    const labels = ['Model', 'Pose', 'Mood', 'Face', 'Stats'];
+    const tr = (key, values) => window.i18next?.isInitialized
+        ? window.i18next.t('wardrobe.' + key, values) : '';
+    const liveEditor = window.createLiveEditors(panel, tr, framePreview);
+    const labels = ['model','pose','mood','face','stats'];
     const status = document.querySelector('#status');
     new MutationObserver(() => {
         status.getAnimations().forEach(animation => {
@@ -23,7 +24,7 @@
     const face = rail.querySelector('[data-target="#parameter-editor-btn"]');
     const lightIcon = face.querySelector('svg:last-of-type');
     const faceIcon = face.querySelector("svg");
-    if (!chinese) panel.querySelector('.salon-light').textContent = 'Lighting ↗';
+
 
     function syncFormats() {
         for (const button of formats) {
@@ -53,17 +54,7 @@
     const pngContainer = document.querySelector('#pngtuber-container');
     const placement = panel.querySelector('.png-placement');
     const isPNG = () => panel.classList.contains('mode-pngtuber');
-    if (!chinese) {
-        pngRail.querySelectorAll('span').forEach((el,i) => el.textContent = ['Model','Preview','Position'][i]);
-        placement.querySelector('.salon-heading span').textContent = 'Size and position';
-        placement.querySelector('[data-reset-png]').textContent = 'Reset';
-        placement.querySelector('p').textContent = 'Drag to move, scroll to resize. Save to apply.';
-        placement.querySelectorAll('[data-placement]').forEach((row,i) => {
-            const label = ['Size','Horizontal','Vertical'][i];
-            row.querySelector('span').textContent = label;
-            row.querySelectorAll('button').forEach(btn => btn.setAttribute('aria-label', label + ' ' + btn.textContent));
-        });
-    }
+
     let pngReady = false;
     function pngManager() {
         const manager = window.pngtuberManager;
@@ -244,8 +235,8 @@
         addMode = mode;
         intent.hidden = false;
         intent.querySelector('strong').textContent = mode === 'skin'
-            ? (chinese ? '添加皮肤 · ' : 'Add skin · ') + activeGroup.name
-            : mode === 'manage' ? (is3D() ? '3D ' : '') + (chinese ? '模型管理' : 'Models') : (chinese ? '添加角色' : 'Add character');
+            ? (tr('addSkin') + ' · ') + activeGroup.name
+            : mode === 'manage' ? (is3D() ? '3D ' : '') + (tr('models')) : (tr('addRole'));
         if (!expand) return;
         const prefix = is3D() ? 'vrm' : 'live2d';
         const trigger = document.getElementById(prefix + '-model-select-btn');
@@ -264,6 +255,7 @@
         }
     }, true);
     window.addEventListener('wardrobe:model-chosen', ({detail:{option, change}}) => {
+        if (touchHost) view('looks');
         commitChoice(option, choices.get(change));
     });
     window.addEventListener('wardrobe:preview-loaded', ({detail:{option, manual}}) => {
@@ -404,8 +396,8 @@
             skinOptions = [];
             const empty = document.createElement('span');
             empty.className = 'skin-empty';
-            empty.textContent = all.length ? (chinese ? '等待模型预览' : 'Waiting for preview') :
-                (chinese ? '请选择或导入模型' : 'Select or import a model');
+            empty.textContent = all.length ? (tr('loading')) :
+                (tr('choose'));
             forms.replaceChildren(empty);
             pages.hidden = true;
             return;
@@ -420,7 +412,7 @@
             if (!options.length) {
                 const empty = document.createElement('span');
                 empty.className = 'skin-empty';
-                empty.textContent = chinese ? '请在模型管理中选择模型' : 'Select a model in Models';
+                empty.textContent = tr('choose');
                 forms.append(empty);
             }
         }
@@ -487,7 +479,7 @@
             if (target) loadGroups();
             view('looks');
             if (live) requestAnimationFrame(framePreview);
-            face.querySelector('span').textContent = is3D() ? (chinese ? '打光' : 'Light') : (chinese ? '捏脸' : 'Face');
+            face.querySelector('span').textContent = is3D() ? (tr('light')) : (tr('face'));
             lightIcon.style.display = is3D() ? '' : 'none';
             faceIcon.style.display = is3D() ? 'none' : '';
         }
@@ -501,9 +493,9 @@
         const choice = currentChoice();
         const bound = !!choice && choice.group.card === target;
         bindingButton.disabled = !choice || selector().disabled;
-        bindingButton.textContent = !choice ? (chinese ? '等待预览' : 'Loading') :
-            bound ? (chinese ? '已绑定 · ' : 'Linked · ') + target : (chinese ? '未绑定 · 关联角色卡' : 'Link AI card');
-        bindingButton.title = bound ? (chinese ? '保存到角色卡 · ' : 'Save to · ') + target : bindingButton.textContent;
+        bindingButton.textContent = !choice ? (tr('loading')) :
+            bound ? (tr('linked') + ' · ') + target : (tr('unlinked'));
+        bindingButton.title = bound ? (tr('saveTo') + ' · ') + target : bindingButton.textContent;
         name.title = name.textContent;
         panel.querySelector('.salon-folder').disabled = !activeGroup || document.querySelector('#upload-btn').disabled;
         panel.querySelector('.salon-delete').disabled = document.querySelector('#delete-model-btn').disabled;
@@ -555,20 +547,7 @@
     window.addEventListener('wardrobe:model-ready', framePreview);
     new ResizeObserver(framePreview).observe(canvas);
     const center = panel.querySelector('.holo-center');
-    if (!chinese) {
-        center.title = 'Center view';
-        center.querySelector('span').textContent = 'Center';
-        panel.querySelector('.salon-heading span').textContent = 'Skins';
-        panel.querySelector('.salon-heading [data-view]').textContent = 'Models';
-        panel.querySelector('.salon-characters .salon-heading span').textContent = 'Characters';
-        panel.querySelector('.salon-manage').textContent = 'AI cards';
-        addRole.textContent = '+ Add';
-        addSkin.textContent = '+ Skin';
-        intent.querySelector('button').textContent = '‹ Back';
-        forms.setAttribute('aria-label', 'Skins');
-        pages.firstElementChild.setAttribute('aria-label', 'Previous skins');
-        pages.lastElementChild.setAttribute('aria-label', 'Next skins');
-    }
+
     // Crop only the preview camera. Model position, scale and rotation belong to the desktop.
     function frame3D() {
         framedCamera?.clearViewOffset();
@@ -623,8 +602,8 @@
         const target = document.getElementById('touch-anim-btn');
         const touch = panel.classList.contains('mode-live2d');
         touchShortcut.disabled = touch && (!target || target.disabled);
-        touchShortcut.querySelector('span').textContent = touch ? (chinese ? '触摸' : 'Touch') : (chinese ? '预设' : 'Pose');
-        touchShortcut.title = touch ? (chinese ? '触摸动画配置' : 'Touch animation settings') : (chinese ? '动作预览' : 'Motion preview');
+        touchShortcut.querySelector('span').textContent = touch ? (tr('touch')) : (tr('pose'));
+        touchShortcut.title = touch ? (tr('touch')) : (tr('preview'));
     }
     new MutationObserver(syncTouchShortcut).observe(panel.querySelector('#touch_set'),
         {childList:true, subtree:true, attributes:true, attributeFilter:['disabled']});
@@ -642,7 +621,7 @@
         if (mode !== 'mood' || moodFrame) return;
         moodFrame = document.createElement('iframe');
         moodFrame.id = 'salon-3d-emotion';
-        moodFrame.title = type.toUpperCase() + (chinese ? ' 情感映射' : ' Emotion mapping');
+        moodFrame.title = type.toUpperCase() + (' ' + tr('mapping'));
         Object.assign(moodFrame.dataset, {path, type, model:selected?.textContent.trim() || ''});
         moodFrame.src = '/' + type + '_emotion_manager';
         controls.after(moodFrame);
@@ -692,13 +671,7 @@
         });
     }
     const tools = document.querySelector('.salon-tools');
-    if (!chinese) {
-        tools.setAttribute('aria-label', 'Appearance');
-        for (const button of tools.querySelectorAll('button')) {
-            button.title = button.dataset.view === 'looks' ? 'Skins' : 'Model manager';
-            button.setAttribute('aria-label', button.title);
-        }
-    }
+
     document.querySelectorAll('[data-view]').forEach(button => {
         button.onclick = () => {
             if (button.dataset.view === 'settings' && family() !== 'live2d') beginAdd('manage', false);
@@ -722,7 +695,7 @@
     });
     view('looks');
     Array.from(rail.children).forEach((button, index) => {
-        if (!chinese && button !== face && button !== touchShortcut) button.querySelector('span').textContent = labels[index];
+
         const target = document.querySelector(button.dataset.target);
         button.onclick = () => {
             if (index === 0) view('looks');
@@ -740,30 +713,15 @@
     let switching = false;
     async function selectCharacter(name) {
         if (switching || window.wardrobeSaving?.()) return;
-        const options = catalog();
-        const local = readGroups(name).find(group => group.card === name);
-        const preferred = savedOptions(options, name)[0] ||
-            options.find(o => modelKey(o) === local?.last) || options.find(o => local?.keys.includes(modelKey(o)));
-        const type = family();
         switching = true;
         panel.inert = true;
         try {
+            if (!await window.previewWardrobeCharacter(name)) return;
             view('looks');
-            await window.previewWardrobeCharacter(name);
             await characters();
         } finally {
             panel.inert = false;
             switching = false;
-        }
-        if (target !== name || !preferred) return;
-        if (type !== family()) {
-            panel.querySelector('[data-model-type-tab="' + type + '"]')?.click();
-        } else {
-            const option = catalog().find(o => modelKey(o) === modelKey(preferred));
-            if (option && !option.selected && !selector().disabled) {
-                selector().selectedIndex = option.index;
-                selector().dispatchEvent(new Event('change', {bubbles:true}));
-            }
         }
     }
 
@@ -815,20 +773,17 @@
             '<button class="nk-btn nk-btn--primary nk-btn--sm"></button></footer>';
         const select = dialog.querySelector('select');
         const [create, cancel, link] = dialog.querySelectorAll('button');
-        dialog.querySelector('h2').textContent = chinese ? '关联角色卡' : 'Link AI card';
+        dialog.querySelector('h2').textContent = tr('link');
         const model = choice.group.card ? selector().selectedOptions[0].text : choice.group.name;
-        dialog.querySelector('p').textContent = chinese
-            ? '将「' + model + '」' + (!choice.group.card && choice.group.keys.length > 1 ? '及其皮肤' : '') +
-                '关联到所选角色卡。关联保存在本机，点击「保存设置」后才会更新角色外形。'
-            : 'Link “' + model + '” locally. Save settings to apply the appearance to the selected card.';
-        const prompt = chinese ? '选择已有角色卡' : 'Choose an AI card';
+        dialog.querySelector('p').textContent = tr('linkHint', {model});
+        const prompt = tr('chooseCard');
         select.setAttribute('aria-label', prompt);
         select.add(new Option(prompt, ''));
         for (const name of Object.keys(roster)) select.add(new Option(name, name));
         select.value = preferred || choice.group.card || '';
-        create.textContent = chinese ? '＋ 新建角色卡' : '+ New card';
-        cancel.textContent = chinese ? '取消' : 'Cancel';
-        link.textContent = chinese ? '确认关联' : 'Link';
+        create.textContent = '＋ ' + tr('newCard');
+        cancel.textContent = tr('cancel');
+        link.textContent = tr('confirm');
         select.onchange = () => { link.disabled = !select.value; };
         select.onchange();
         let closing = false;
@@ -854,7 +809,8 @@
         dialog.showModal();
     }
     bindingButton.onclick = () => showBinding();
-    window.wardrobeCanSave = type => {
+    window.wardrobeCanSave = async type => {
+        if (!target && !await refreshBindings()) return null;
         const choice = currentChoice();
         if (switching || type !== family() || !choice || selector().disabled ||
             (new URLSearchParams(location.search).get('lanlan_name') || target) !== target) {
@@ -870,13 +826,13 @@
         const dialog = document.createElement('dialog');
         dialog.id = 'wardrobe-cards';
         dialog.classList.add('nk-surface-enter');
-        const title = chinese ? '角色卡管理' : 'Character cards';
+        const title = tr('cards');
         dialog.setAttribute('aria-label', title);
         const header = document.createElement('header');
         const back = document.createElement('button');
         back.type = 'button';
         back.className = 'nk-btn nk-btn--ghost wardrobe-back';
-        back.title = chinese ? '返回外形' : 'Back to appearance';
+        back.title = tr('back');
         back.setAttribute('aria-label', back.title);
         const label = document.createElement('h2');
         label.textContent = title;
@@ -888,7 +844,8 @@
         const previous = new Set(Object.keys(roster));
         let selected = '';
         frame.addEventListener('wardrobe-selection', event => {
-            selected = event.detail;
+            const { name, renamedFrom } = event.detail;
+            if (!renamedFrom || (selected || target) === renamedFrom) selected = name;
         });
         header.append(label, back);
         const shell = document.createElement('div');
@@ -906,7 +863,7 @@
             }
             const editing = doc.querySelector('.catgirl-panel-overlay, dialog[open], #master-profile-backdrop:not([aria-hidden="true"])');
             if (!editing) return true;
-            label.textContent = chinese ? '请先关闭正在编辑的面板' : 'Close the editor first';
+            label.textContent = tr('closeEditor');
             frame.focus();
             return false;
         }
@@ -949,12 +906,7 @@
 
     const list = panel.querySelector('.salon-list');
     const updateArrows = carousel(list, list.previousElementSibling, list.nextElementSibling);
-    if (!chinese) {
-        for (const arrow of [list.previousElementSibling, list.nextElementSibling]) {
-            arrow.title = arrow === list.previousElementSibling ? 'Previous characters' : 'Next characters';
-            arrow.setAttribute('aria-label', arrow.title);
-        }
-    }
+
 
     function chooseGroup(group, options) {
         const picker = selector();
@@ -1020,7 +972,7 @@
             slot.type = 'button';
             slot.className = 'salon-slot';
             slot.textContent = '＋';
-            slot.setAttribute('aria-label', chinese ? '添加角色' : 'Add character');
+            slot.setAttribute('aria-label', tr('addRole'));
             slot.onclick = addRole.onclick;
             entries.push(slot);
         }
@@ -1093,5 +1045,63 @@
         reveal(list, list.querySelector('[aria-pressed=true]'));
         updateArrows();
     }
-    characters().catch(error => console.warn('Character portraits unavailable', error));
+    async function refreshBindings() {
+        try {
+            await characters();
+            return !!target;
+        } catch (error) {
+            console.warn('Character portraits unavailable', error);
+            window.showToast?.(tr('retry'), 'error');
+            return false;
+        }
+    }
+    function translateWardrobe() {
+        panel.querySelector('.salon-light').textContent = tr('light') + ' ↗';
+        panel.querySelector('.salon-folder').title = tr('importSkin');
+        panel.querySelector('.salon-delete').title = tr('deleteModel');
+        manage.title = tr('cards');
+        panel.querySelector('.le-back').setAttribute('aria-label', tr('back'));
+        Array.from(rail.children).forEach((button,index) => {
+            if (button !== face && button !== touchShortcut) button.querySelector('span').textContent = tr(labels[index]);
+        });
+        pngRail.querySelectorAll('span').forEach((el,i) => el.textContent = tr(['model','preview','position'][i]));
+        placement.querySelector('.salon-heading span').textContent = tr('sizePosition');
+        placement.querySelector('[data-reset-png]').textContent = tr('reset');
+        placement.querySelector('p').textContent = tr('moveHint');
+        placement.querySelectorAll('[data-placement]').forEach((row,i) => {
+            const label = tr(['size','horizontal','vertical'][i]);
+            row.querySelector('span').textContent = label;
+            row.querySelectorAll('button').forEach(btn => btn.setAttribute('aria-label', label + ' ' + btn.textContent));
+        });
+        center.title = tr('center');
+        center.querySelector('span').textContent = tr('center');
+        panel.querySelector('.salon-heading span').textContent = tr('skins');
+        panel.querySelector('.salon-heading [data-view]').textContent = tr('models');
+        panel.querySelector('.salon-characters .salon-heading span').textContent = tr('characters');
+        panel.querySelector('.salon-manage').textContent = tr('cards') + ' ↗';
+        addRole.textContent = '＋ ' + tr('addRole');
+        addSkin.textContent = '＋ ' + tr('addSkin');
+        intent.querySelector('button').textContent = '‹ ' + tr('back');
+        forms.setAttribute('aria-label', tr('skins'));
+        pages.firstElementChild.setAttribute('aria-label', tr('previous'));
+        pages.lastElementChild.setAttribute('aria-label', tr('next'));
+        tools.setAttribute('aria-label', tr('appearance'));
+        for (const button of tools.querySelectorAll('button')) {
+            button.title = button.dataset.view === 'looks' ? tr('skins') : tr('models');
+            button.setAttribute('aria-label', button.title);
+        }
+        for (const arrow of [list.previousElementSibling, list.nextElementSibling]) {
+            arrow.title = arrow === list.previousElementSibling ? tr('previous') : tr('next');
+            arrow.setAttribute('aria-label', arrow.title);
+        }
+        syncTouchShortcut();
+        stripSignature = '';
+        sync();
+        if (panel.dataset.editor) liveEditor.open(panel.dataset.editor);
+    }
+    window.addEventListener('localechange', translateWardrobe);
+    if (window.i18next?.isInitialized) translateWardrobe();
+    window.refreshWardrobeBindings = refreshBindings;
+    if (window.previewWardrobeCharacter) refreshBindings();
+    else window.addEventListener('wardrobe:controller-ready', refreshBindings, {once:true});
 })();

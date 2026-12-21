@@ -38,7 +38,7 @@ from ._shared import FRONTEND_START_SESSION_TIMEOUT_SECONDS, logger
 class SessionStartGuardHost(Protocol):
     """Explicit host dependencies required by :class:`SessionStartGuardCoordinator`."""
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         """Return the character name for diagnostics."""
 
     def get_websocket(self) -> Any:
@@ -233,7 +233,7 @@ class ManagerSessionStartGuardHost:
                     return bound
         return None
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         """Return the manager's character name."""
         return str(getattr(self._manager, "lanlan_name", "") or "")
 

@@ -54,7 +54,7 @@ class MusicRecommendationSelection:
     topic_key: str = ""
 
 
-def _log_music_content(lanlan_name: str, music_content: dict) -> None:
+def _log_music_content(character_name: str, music_content: dict) -> None:
     """Log the result of a music recommendation fetch."""
     if music_content.get("success"):
         tracks = music_content.get("data", [])
@@ -63,14 +63,14 @@ def _log_music_content(lanlan_name: str, music_content: dict) -> None:
             for track in tracks[:5]
         ]
         if titles:
-            logger.debug("[%s] 成功获取音乐推荐:", lanlan_name)
+            logger.debug("[%s] 成功获取音乐推荐:", character_name)
             for title in titles:
                 logger.debug("  - %s", title)
         return
 
     logger.warning(
         "[%s] 音乐获取失败: %s",
-        lanlan_name,
+        character_name,
         music_content.get("error", "未知错误"),
     )
 
@@ -145,7 +145,7 @@ def _select_music_recommendation(
     lang: str,
     source_hash: Callable[[str, str], str],
     should_skip_source: Callable[[str], bool],
-    lanlan_name: str = "",
+    character_name: str = "",
 ) -> MusicRecommendationSelection:
     """Filter used songs by identity and legacy URL, keeping prompt/link data aligned."""
     if not music_content or not music_content.get("formatted_content"):
@@ -155,7 +155,7 @@ def _select_music_recommendation(
     if not tracks:
         logger.debug(
             "[%s] 音乐 formatted_content 非空但无曲目数据，跳过音乐通道",
-            lanlan_name,
+            character_name,
         )
         return MusicRecommendationSelection()
 
@@ -182,7 +182,7 @@ def _select_music_recommendation(
             (key and skip_source(key))
             or (legacy_key and legacy_key != key and skip_source(legacy_key))
         ):
-            logger.debug("[%s] 音乐候选去重命中，跳过: %s", lanlan_name, name)
+            logger.debug("[%s] 音乐候选去重命中，跳过: %s", character_name, name)
             continue
         if identity:
             seen_identities.add(identity)
@@ -191,7 +191,7 @@ def _select_music_recommendation(
         eligible_tracks.append(candidate)
 
     if not eligible_tracks:
-        logger.debug("[%s] 所有音乐候选均被衰减 skip，清空音乐通道", lanlan_name)
+        logger.debug("[%s] 所有音乐候选均被衰减 skip，清空音乐通道", character_name)
         return MusicRecommendationSelection()
 
     selected_content = music_content
@@ -273,7 +273,7 @@ def _build_music_dynamic_context(
 async def _fetch_music_with_fallback(
     keyword: str,
     *,
-    lanlan_name: str = "",
+    character_name: str = "",
 ) -> dict | None:
     """Resolve a music directive, preserving strict source and song requests."""
     request = _parse_music_request(keyword)
@@ -286,10 +286,10 @@ async def _fetch_music_with_fallback(
                 allow_keyword_fallback=True,
             )
 
-        result = await fetch_candidates(lanlan_name, request, refill)
+        result = await fetch_candidates(character_name, request, refill)
         return {**result, '_strict_song_request': False} if result else None
-    if was_music_request_recent(lanlan_name, request):
-        logger.info("[%s] 跳过近期已搜索的音乐请求: %r", lanlan_name, keyword)
+    if was_music_request_recent(character_name, request):
+        logger.info("[%s] 跳过近期已搜索的音乐请求: %r", character_name, keyword)
         return None
 
     from .music_pool import _owner
@@ -308,22 +308,22 @@ async def _fetch_music_with_fallback(
     if result:
         result = {**result, "_strict_song_request": bool(request.song_name)}
     if result and result.get("success") and result.get("data"):
-        mark_music_request_query(lanlan_name, request)
+        mark_music_request_query(character_name, request)
     if result is None:
-        logger.warning("[%s] 音乐请求 %r 未命中", lanlan_name, keyword)
+        logger.warning("[%s] 音乐请求 %r 未命中", character_name, keyword)
     return result
 
 
-def _record_music_played_through(lanlan_name: str) -> int:
+def _record_music_played_through(character_name: str) -> int:
     """Apply completed-playback feedback to music-channel decay history."""
     # Same as the frontend resetSkipCounter() on 'ended': a finished song
     # breaks the consecutive card-skip streak.
-    reset_music_card_skips(lanlan_name)
-    cleared = _clear_channel_from_proactive_history(lanlan_name, "music")
+    reset_music_card_skips(character_name)
+    cleared = _clear_channel_from_proactive_history(character_name, "music")
     if cleared:
         logger.info(
             "[%s] 音乐完整播放，重置 music 通道权重衰减（清空 %s 条）",
-            lanlan_name,
+            character_name,
             cleared,
         )
     return cleared

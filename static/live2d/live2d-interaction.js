@@ -1943,6 +1943,9 @@ Live2DManager.prototype._checkSnapRequired = async function (model, options = {}
         }
 
         // 验证目标位置
+        // Bounds are in screen pixels, but the snap tween moves in parent coordinates.
+        targetX = model.x + (targetX - model.x) / (model.parent?.worldTransform?.a || 1);
+        targetY = model.y + (targetY - model.y) / (model.parent?.worldTransform?.d || 1);
         if (!Number.isFinite(targetX) || !Number.isFinite(targetY)) {
             console.warn('计算的吸附目标位置无效');
             return null;

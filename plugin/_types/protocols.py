@@ -468,7 +468,7 @@ class PluginContextProtocol(Protocol):
         """Query memory data with automatic execution-environment detection.
         
         Args:
-            lanlan_name: Lanlan name.
+            lanlan_name: Character name.
             query: Query string.
             timeout: Timeout in seconds.
         

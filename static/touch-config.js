@@ -219,7 +219,16 @@ function syncTouchSetDataToManager(touchSetData) {
     return touchSetData
 }
 
+// DOM bindings belong to the model and character that opened the form.
+let touchFormOwner = null
+function touchFormIsCurrent(owner = touchFormOwner) {
+    if (!owner) return true
+    const character = new URLSearchParams(window.location.search).get('lanlan_name') || window.lanlan_config?.lanlan_name
+    return owner === touchFormOwner && owner.model === window.live2dManager?.modelName && owner.character === character
+}
+
 function syncCurrentTouchSetConfigToManager() {
+    if (!touchFormIsCurrent()) return null
     return syncTouchSetDataToManager(collectAllTouchSetData())
 }
 
@@ -327,31 +336,31 @@ async function InitializationTouchSet(characterJson, options = {}) {
 
     if (!characterJson){
         // // 获取角色名称
-        // const lanlanName = await getLanlanName();
+        // const characterName = await getCharacterName();
 
         // 解析优先级：显式指定（角色切换钩子传入新角色名）> 本页面当前角色
         // （lanlan_config 会随原地切角色更新；URL 在切角色后是旧值）> URL >
         // page_config。模型管理页没有 lanlan_config，按其 URL/服务端当前角色
         // 解析，行为不变。
         const urlParams = new URLSearchParams(window.location.search);
-        let lanlanName = String(options.lanlanName || '').trim()
+        let characterName = String(options.lanlanName || '').trim()
             || String(window.lanlan_config?.lanlan_name || '').trim()
             || urlParams.get('lanlan_name') || '';
         // 如果 URL 中没有，从 API 获取（使用 RequestHelper）
-        if (!lanlanName) {
+        if (!characterName) {
             try {
                 const data = await fetch('/api/config/page_config');
 
                 if (data.ok) {
                     const jsonData = await data.json();
-                    lanlanName = jsonData.lanlan_name || '';
+                    characterName = jsonData.lanlan_name || '';
                 }
             } catch (error) {
                 console.error('获取 lanlan_name 失败:', error);
             }
         }
 
-        if (!lanlanName) {
+        if (!characterName) {
             // 角色名解析失败（如 page_config 瞬时故障）：未提交任何数据。
             // 返回 false 让调用方（待刷新标记）保留重试机会。
             return false;
@@ -364,10 +373,10 @@ async function InitializationTouchSet(characterJson, options = {}) {
             return false;
         }
         const charactersJson = await response.json();
-        characterJson = charactersJson?.猫娘?.[lanlanName]
+        characterJson = charactersJson?.猫娘?.[characterName]
         if (!characterJson) {
             // 角色不存在/数据缺失：同样视为未提交，避免 undefined 解引用。
-            console.warn('[TouchSet] 未找到角色的触摸配置数据:', lanlanName)
+            console.warn('[TouchSet] 未找到角色的触摸配置数据:', characterName)
             return false;
         }
     }else{
@@ -431,10 +440,12 @@ async function InitializationTouchSet(characterJson, options = {}) {
 const TOUCH_SET_SAVE_TIMEOUT_MS = 10000
 
 async function saveTouchSetToServer(snapshot) {
+    const owner = touchFormOwner
+    if (!touchFormIsCurrent(owner)) return false
     const modelName = window.live2dManager?.modelName;
-    const lanlanName = new URLSearchParams(window.location.search).get('lanlan_name') || window.lanlan_config?.lanlan_name;
+    const characterName = new URLSearchParams(window.location.search).get('lanlan_name') || window.lanlan_config?.lanlan_name;
     
-    if (!modelName || !lanlanName) {
+    if (!modelName || !characterName) {
         console.error('[TouchSet] 无法保存：缺少模型名称或角色名称');
         return false;
     }
@@ -447,7 +458,7 @@ async function saveTouchSetToServer(snapshot) {
         : null
 
     try {
-        const response = await fetch(`/api/characters/catgirl/${encodeURIComponent(lanlanName)}/touch_set`, {
+        const response = await fetch(`/api/characters/catgirl/${encodeURIComponent(characterName)}/touch_set`, {
             method: 'PATCH',
             headers: {
                 'Content-Type': 'application/json'
@@ -462,7 +473,7 @@ async function saveTouchSetToServer(snapshot) {
         const result = await response.json();
 
         if (result.success) {
-            if (window.live2dManager?.modelName === modelName) {
+            if (window.live2dManager?.modelName === modelName && touchFormIsCurrent(owner)) {
                 touchConfigDirty = false;
                 syncTouchSetDataToManager(touchSetData);
             }
@@ -538,6 +549,10 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions, inlineHost){
     }
     
     const nowmodle = window.live2dManager?.modelName || '';
+    const owner = touchFormOwner = {
+        model: nowmodle,
+        character: new URLSearchParams(window.location.search).get('lanlan_name') || window.lanlan_config?.lanlan_name
+    }
     const hasLoadedSnapshot = Boolean(nowmodle) && hasLoadedTouchSetForModel(window.live2dManager, nowmodle);
     touchConfigDirty = false;
     const TouchSet = getCurrentModelTouchSet();
@@ -547,6 +562,7 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions, inlineHost){
         document.querySelectorAll('.custom-multiselect.active').forEach(closeMultiSelect);
     };
     const onClose = function(){
+        if (owner !== touchFormOwner) return cleanupMultiselect()
         const hadPendingAutoSave = Boolean(autoSaveTimeout);
         if (autoSaveTimeout) {
             clearTimeout(autoSaveTimeout)
@@ -2227,6 +2243,8 @@ let isSaving = false
 let touchConfigDirty = false
 
 function triggerAutoSave() {
+    const owner = touchFormOwner
+    if (!touchFormIsCurrent(owner)) return
     touchConfigDirty = true
     syncCurrentTouchSetConfigToManager()
 
@@ -2235,6 +2253,7 @@ function triggerAutoSave() {
     }
     
     autoSaveTimeout = setTimeout(async () => {
+        if (!touchFormIsCurrent(owner)) return
         autoSaveTimeout = null
         if (isSaving) {
             triggerAutoSave()
@@ -2503,11 +2522,11 @@ async function refreshTouchSetForLoadedModel(options = {}) {
             // 重试绑定发起时的角色：1.5s 后若已再次切换角色，这条旧角色的
             // 重试必须作废——否则它会以更新的世代号把旧角色的配置提交到
             // 新角色的模型上。
-            const retryLanlanName = String(options.lanlanName || window.lanlan_config?.lanlan_name || '')
+            const retryCharacterName = String(options.lanlanName || window.lanlan_config?.lanlan_name || '')
             setTimeout(() => {
                 const currentName = String(window.lanlan_config?.lanlan_name || '')
-                if (retryLanlanName && currentName && retryLanlanName !== currentName) {
-                    console.log('[TouchSet] 已切换角色，丢弃过期角色的触摸配置重试:', retryLanlanName)
+                if (retryCharacterName && currentName && retryCharacterName !== currentName) {
+                    console.log('[TouchSet] 已切换角色，丢弃过期角色的触摸配置重试:', retryCharacterName)
                     return
                 }
                 refreshTouchSetForLoadedModel(Object.assign({}, options, { isRetry: true }))

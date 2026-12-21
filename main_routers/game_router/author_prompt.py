@@ -37,7 +37,7 @@ from .char_info import _get_character_info
 
 async def _run_author_managed_game_chat(
     game_type: str,
-    lanlan_name: str,
+    character_name: str,
     prompt: Dict[str, Any],
     *,
     prompt_locale: str | None = None,
@@ -45,7 +45,7 @@ async def _run_author_managed_game_chat(
     """Delegate bounded author-managed chat execution with late-bound character info."""
     return await _svc._run_author_managed_game_chat(
         game_type,
-        lanlan_name,
+        character_name,
         prompt,
         prompt_locale=prompt_locale,
         character_info_getter=_get_character_info,

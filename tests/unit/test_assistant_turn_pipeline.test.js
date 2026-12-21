@@ -2277,7 +2277,7 @@ test('zero-polling waitForAssistantTurnEnd resolves immediately on all 4 in-flig
     windowObj._lastSubmittedRequestId = 'req-char-switch';
     let res2a = null;
     const p2a = harness.waitForAssistantTurnEnd(15000).then((r) => { res2a = r; });
-    harness.triggerSendGuards('req-char-switch', { expectedLanlanName: 'OtherCatgirl' }, false, false);
+    harness.triggerSendGuards('req-char-switch', { expectedCharacterName: 'OtherCatgirl' }, false, false);
     await flush();
     assert.equal(res2a, 'not_in_flight_event', 'forgetRefusedSubmission must resolve immediately');
     await p2a;
@@ -3233,9 +3233,9 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
     assert.equal(postCloseSnap.captionRevokedByGameClose, true);
     assert.equal(postCloseSnap.compactCaption, null);
 
-    // 3b) Real WebSocket gemini_response entry path (CodeRabbit rev=6388212735 Nitpick):
+    // 3b) Real WebSocket assistant_response entry path (CodeRabbit rev=6388212735 Nitpick):
     //     closing game A and then feeding renderable frames with game A mirror metadata
-    //     through the real app-websocket.js gemini_response handler (which triggers
+    //     through the real app-websocket.js assistant_response handler (which triggers
     //     ensureAssistantTurnStarted -> neko-assistant-turn-start) MUST NOT clear
     //     _revokedGameCaptionTurnIds or write back host caption.
     const wsStartFnAnchor = '    function ensureAssistantTurnStarted(source, serverTurnId, responseMeta, requestId) {';
@@ -3245,7 +3245,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
     assert.ok(wsStartFnStart >= 0 && wsStartFnEnd > wsStartFnStart, 'failed to slice ensureAssistantTurnStarted');
     const wsStartFnSlice = APP_WEBSOCKET_SOURCE.slice(wsStartFnStart, wsStartFnEnd);
 
-    const wsAssistantResponseSlice = handlerBody(APP_WEBSOCKET_SOURCE, 'gemini_response');
+    const wsAssistantResponseSlice = handlerBody(APP_WEBSOCKET_SOURCE, 'assistant_response');
 
     const turnStartEvents = [];
     h.window.addEventListener('neko-assistant-turn-start', (ev) => {
@@ -3295,7 +3295,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
     // Same revoked turn_id via real WS handler (isNewMessage=true -> fires neko-assistant-turn-start)
     // Uses actual badminton mirror source 'game-llm-result' + mirror.session_id (without game_route)
     wsRunner.handleAssistantResponseFrame({
-        type: 'gemini_response',
+        type: 'assistant_response',
         isNewMessage: true,
         turn_id: 'turn-game-late-frame',
         text: '关闭后通过真实 WS 入口到达的同轮游戏帧。',
@@ -3303,7 +3303,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
     });
     // Brand-new turn_id for the same closed game A via game_route.session_id shape
     wsRunner.handleAssistantResponseFrame({
-        type: 'gemini_response',
+        type: 'assistant_response',
         isNewMessage: true,
         turn_id: 'turn-game-late-frame-2',
         text: '关闭后通过真实 WS 入口到达的另一轮已关游戏帧。',
@@ -3316,7 +3316,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
 
     // 4) Subsequent normal new turn via the SAME real WS entry clears revocation and writes host caption normally
     wsRunner.handleAssistantResponseFrame({
-        type: 'gemini_response',
+        type: 'assistant_response',
         isNewMessage: true,
         turn_id: 'turn-normal-after-late-frame',
         text: '正常新轮次字幕。',
