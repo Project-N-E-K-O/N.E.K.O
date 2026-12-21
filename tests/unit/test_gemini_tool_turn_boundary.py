@@ -92,6 +92,61 @@ async def test_gemini_retires_pending_batch_before_callbacks_and_accepts_next(ge
     assert not session.client_contents
 
 
+@pytest.mark.parametrize("boundary", ["interrupted", "mixed", "sos", "activity", "close"])
+async def test_gemini_notification_abandons_delivery_not_user_work(gemini, monkeypatch, boundary):
+    from main_logic.omni_realtime_client import _responses
+
+    monkeypatch.setattr(_responses, "_GEMINI_PROACTIVE_TOOL_SETTLE_SECONDS", 0)
+    client, session, receive = gemini
+    started, release = asyncio.Event(), asyncio.Event()
+    completed, cancelled = [], []
+
+    async def lookup(call):
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.append(call.call_id)  # Return anyway to exercise the collector fence.
+        else:
+            completed.append(call.call_id)
+        return ToolResult(call_id=call.call_id, name=call.name, output=call.call_id)
+
+    client.on_tool_call = lookup
+    try:
+        await receive(call="user")
+        await asyncio.wait_for(started.wait(), timeout=2)
+        await client.inject_text_and_request_response("Notification")
+        [[reply]] = session.tool_responses
+        assert reply.id == "user" and reply.response["abandoned"] is True
+        assert session.client_contents == [True]
+
+        if boundary == "mixed":
+            # The original collector may already be gone. A live call in the
+            # same scope must still be cancelled by the provider interruption.
+            await asyncio.wait_for(asyncio.gather(*client._tool_batch_by_collector_task()), timeout=2)
+            started.clear()
+            await receive(call="current")
+            await asyncio.wait_for(started.wait(), timeout=2)
+        if boundary == "close":
+            await client.close()
+        else:
+            await receive(
+                interrupted=True, sos=boundary == "sos",
+                activity="ACTIVITY_START" if boundary == "activity" else None,
+            )
+    finally:
+        release.set()
+        await _wait_for_tool_tasks(client)
+
+    if boundary in ("sos", "activity", "close"):
+        assert cancelled == ["user"] and not completed
+    else:
+        assert completed == ["user"]
+        assert cancelled == (["current"] if boundary == "mixed" else [])
+    assert session.tool_responses == [[reply]]
+    assert not client._tool_batch_entries_by_task()
+
+
 @pytest.mark.parametrize("boundary", ["local", "expired", "sos", "activity", "tool_only"])
 async def test_gemini_old_terminal_does_not_retire_successor_tool(gemini, boundary):
     from google.genai import types

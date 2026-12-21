@@ -976,6 +976,26 @@ class _GeminiMixin:
         ambiguous = previous or overlap or getattr(self, "_gemini_cancelled_terminal_pending", False)
         return interrupted and not ambiguous
 
+    def _retire_interrupted_gemini_tools(self) -> None:
+        # A notification can interrupt generation without user speech. Its
+        # abandoned handler may still be running after the collector exited.
+        entries = self._tool_batch_entries_by_task()
+        abandoned = {
+            task for task, entry in entries.items()
+            if entry.abandoned and not task.done() and self._tool_task_owner_is_current(entry.owner)
+        }
+        if not abandoned:
+            self.note_user_turn_started()
+            return
+
+        # Retire live calls and their collectors together, even if a handler
+        # ignores cancellation. Call IDs can be absent or reused.
+        retired = self._retired_tool_task_registry()
+        for task in (entries.keys() | self._tool_batch_by_collector_task().keys()) - retired - abandoned:
+            if not task.done():
+                task.cancel()
+                retired.add(task)
+
     async def _process_gemini_response(
         self,
         response,
@@ -1108,9 +1128,10 @@ class _GeminiMixin:
             if (
                 (vad_signal_type is not None and str(getattr(vad_signal_type, 'value', vad_signal_type)).endswith("_SOS"))
                 or getattr(activity_type, 'value', activity_type) == "ACTIVITY_START"
-                or retire_tools
             ):
                 self.note_user_turn_started()
+            elif retire_tools:
+                self._retire_interrupted_gemini_tools()
 
             if server_content:
                 proactive_owner = getattr(self, "_gemini_proactive_outcome_owner", None)
