@@ -68,10 +68,10 @@ function createMockCrossWindowBus() {
         if (idx !== -1) cur.splice(idx, 1);
       };
     },
-    emitIncoming(topic: string, payload: unknown) {
+    emitIncoming(topic: string, payload: unknown, metadata: object = {}) {
       const list = subscribers.get(topic) ?? [];
       for (const handler of list.slice()) {
-        handler({ topic, payload, source: 'peer' });
+        handler({ topic, payload, source: 'peer', ...metadata });
       }
     },
     getTransportMode() {
@@ -1090,10 +1090,12 @@ describe('interpage app-shell domain contract', () => {
     const { localStorage } = env.win as unknown as Window;
     const key = 'yuiGuidePcOverlayRunId';
     const requestId = 'watch-home';
+    const listeners = env.getWinListenerCount('storage');
     send('tutorial_lifecycle_started', 'current', !relay);
     send('prepare_compact_chat', 'current', relay, { requestId, ownerHeartbeat: true });
     await settle();
     expect(ready()).toMatchObject([{ requestId, ready: true, ownerHeartbeat: true }]);
+    expect(env.getWinListenerCount('storage')).toBe(listeners);
     send('compact_chat_heartbeat', 'current', relay, { requestId, sequence: 1 });
     env.advanceTimersByTime(15000);
     await settle();
@@ -1128,6 +1130,135 @@ describe('interpage app-shell domain contract', () => {
     expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:lost-ready' });
     expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
     expect(ready().at(-1)).toMatchObject({ requestId: 'lost-ready', ready: false });
+  });
+
+  it.each([false, true])('requires the preparing desktop window to end a legacy lease (relay first=%s)', async relayFirst => {
+    const { env, host, commands, send, dispatch, prepare } = desktopTutorial();
+    const { localStorage, location } = env.win as unknown as Window;
+    const tutorialRunId = 'legacy';
+    const requestId = 'prep-legacy';
+    const key = 'yuiGuidePcOverlayRunId';
+    const owner = { senderRole: 'pet', senderId: 7, msgId: 10 };
+    const start = { action: 'yui_guide_prepare_compact_chat', tutorialRunId, requestId, timestamp: 100001 };
+    const unlock = { action: 'yui_guide_set_compact_chat_fixed_layout', tutorialRunId, fixed: false };
+    const post = (payload: object, sender: object) => env.bus.emitIncoming('interpage', payload, sender);
+    if (relayFirst) prepare(tutorialRunId, true);
+    post(start, owner);
+    await settle();
+
+    // Another home or a retry can delete this key. Even the right value and
+    // path cannot identify the document that acquired the lease.
+    for (const path of ['/', '/index.html', '/' + encodeURIComponent('旧角色')]) {
+      localStorage.setItem(key, tutorialRunId);
+      localStorage.removeItem(key);
+      dispatch({ type: 'storage', storageArea: localStorage, url: location.origin + path,
+        key, oldValue: tutorialRunId, newValue: null });
+    }
+    post({ ...start, requestId: 'unrelated' }, { ...owner, senderId: 9, msgId: 11 });
+    post(unlock, { ...owner, senderId: 9, msgId: 12 });
+    post(unlock, { ...owner, senderRole: 'chat', msgId: 13 });
+    post(unlock, { ...owner, msgId: 9 });
+    post({ ...unlock, tutorialRunId: 'previous' }, { ...owner, msgId: 14 });
+    post({ ...unlock, fixed: true }, { ...owner, msgId: 15 });
+    send('set_compact_chat_fixed_layout', tutorialRunId, true, { fixed: false });
+    for (let i = 0; i < 3; i++) {
+      env.advanceTimersByTime(15000);
+      await settle();
+      expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-legacy' });
+    }
+
+    // The original URL can still name a previous character. Only the
+    // owner's teardown reaches us, without its restore and lifecycle end.
+    env.win.appState = { lanlan_name: '新角色' };
+    localStorage.setItem(key, tutorialRunId); // A delayed relay wrote the same run back.
+    post(unlock, { ...owner, msgId: 16 });
+    await settle();
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:prep-legacy' });
+    expect(host.getShellState().ownerLease?.leaseId).toBe('game:round1');
+
+    send('tutorial_lifecycle_started', 'next');
+    prepare('next');
+    await settle();
+    post(unlock, { ...owner, msgId: 17 });
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:prep-next' });
+  });
+
+  function legacyChat() {
+    const page = desktopTutorial();
+    const { localStorage } = page.env.win as unknown as Window;
+    const key = 'yuiGuidePcOverlayRunId';
+    const post = (senderId: number, msgId: number, payload: object) =>
+      page.env.bus.emitIncoming('interpage', payload, { senderRole: 'pet', senderId, msgId });
+    const start = (sender: number, seq: number, requestId: string, tutorialRunId = 'legacy', timestamp = seq) =>
+      post(sender, seq, { action: 'yui_guide_prepare_compact_chat', tutorialRunId, requestId, timestamp });
+    const unlock = (sender: number, seq: number) => post(sender, seq, {
+      action: 'yui_guide_set_compact_chat_fixed_layout', tutorialRunId: 'legacy', fixed: false, timestamp: seq,
+    });
+    localStorage.setItem(key, 'legacy');
+    return { ...page, start, unlock, key, localStorage };
+  }
+
+  it.each(['other run', 'duplicate timestamp'])('keeps the accepted sender while waiting for the host: %s', async scenario => {
+    const { env, host, start, unlock, commands, ready, localStorage, key } = legacyChat();
+    delete env.win.reactChatWindowHost;
+    start(7, 10, 'original');
+    env.advanceTimersByTime(100);
+    if (scenario === 'other run') start(8, 11, 'rejected', 'other');
+    else start(8, 11, 'rejected', 'legacy', 10);
+    env.win.reactChatWindowHost = host;
+    env.advanceTimersByTime(50);
+    await settle();
+    expect(ready()).toMatchObject([{ requestId: 'original', ready: true }]);
+    unlock(8, 12);
+    expect(commands.some(cmd => cmd.kind === 'release-lease')).toBe(false);
+    unlock(7, 13);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:original' });
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('binds a replacement request on the first bus delivery while the previous lease is active', async () => {
+    const { start, unlock, env, commands, ready } = legacyChat();
+    start(7, 10, 'first');
+    await settle();
+    start(8, 11, 'second');
+    await settle();
+    expect(ready().at(-1)).toMatchObject({ requestId: 'second', ready: true });
+    unlock(7, 12);
+    env.advanceTimersByTime(15000);
+    await settle();
+    expect(commands.at(-1)).toMatchObject({ kind: 'renew-lease', leaseId: 'tutorial:second' });
+    unlock(8, 13);
+    await settle();
+    expect(commands.filter(cmd => cmd.kind === 'release-lease')).toMatchObject([
+      { leaseId: 'tutorial:first' }, { leaseId: 'tutorial:second' },
+    ]);
+  });
+
+  it.each(['cold host', 'opening'])('honors a verified exit before ready: %s', async phase => {
+    const { env, host, native, commands, ready, start, unlock, localStorage, key } = legacyChat();
+    let finish!: (value: { ready: boolean }) => void;
+    if (phase === 'cold host') delete env.win.reactChatWindowHost;
+    else native.prepareExpandedForTutorial.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    start(7, 10, 'pending');
+    env.advanceTimersByTime(100);
+    await settle();
+    unlock(7, 11);
+    await settle();
+    expect(localStorage.getItem(key)).toBeNull();
+    if (phase === 'cold host') env.win.reactChatWindowHost = host;
+    else {
+      expect(commands.at(-1)).toMatchObject({ kind: 'release-lease', leaseId: 'tutorial:pending' });
+      finish({ ready: true });
+    }
+    env.advanceTimersByTime(30000);
+    await settle();
+    expect(ready().some(message => message.ready === true)).toBe(false);
+    expect(commands.some(cmd => cmd.kind === 'renew-lease')).toBe(false);
+    if (phase === 'cold host') expect(commands).toHaveLength(0);
   });
 
   it.each([false, true])('accepts an unscoped end for a legacy guide without a run ID (native=%s)', async relay => {

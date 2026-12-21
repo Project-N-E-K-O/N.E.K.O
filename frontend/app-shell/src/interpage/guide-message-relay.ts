@@ -369,6 +369,9 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                         message.lifecycleSequence
                     )
                 ) {
+                    if (message.action === 'yui_guide_prepare_compact_chat') {
+                        observeLegacyGuide(message, event.envelope);
+                    }
                     console.log('[BroadcastChannel] 跳过重复消息:', message.action);
                     return;
                 }
@@ -669,14 +672,16 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                         break;
                     }
                     case 'yui_guide_set_compact_chat_fixed_layout': {
-                        if (!isStandaloneChatPage() || !document.body) break;
+                        if (!isStandaloneChatPage()) break;
                         applyYuiGuideCompactChatFixedLayout(event.data.fixed === true);
+                        observeLegacyGuide(message, event.envelope);
                         break;
                     }
                     case 'yui_guide_prepare_compact_chat': {
                         if (!isStandaloneChatPage()) break;
                         // 固定教程布局前先完成原生毛球到胶囊的展开，并把启动前形态回传给主页。
                         prepareYuiGuideCompactChatSurface(event.data);
+                        observeLegacyGuide(message, event.envelope);
                         break;
                     }
                     case 'yui_guide_restore_compact_chat': {
@@ -1793,10 +1798,19 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         heartbeat(message: Record<string, any>): void;
     }) | null = null;
     rt.noteYuiGuideHeartbeat = message => activeGuide?.heartbeat(message);
+    // Only an accepted legacy preparation gets a slot. The native copy
+    // may arrive first; only the matching IPC copy can supply its sender.
+    let legacyOwner: {
+        requestId: string; runId: string; senderId?: number; sequence: number;
+    } | undefined;
+
     let yuiRelease: Promise<boolean> | undefined;
-    rt.releaseYuiGuideCompactChatLease = () => activeGuide?.kind === 'yui'
-        ? activeGuide.release() : yuiRelease ?? Promise.resolve(true);
+    rt.releaseYuiGuideCompactChatLease = () => {
+        legacyOwner = undefined;
+        return activeGuide?.kind === 'yui' ? activeGuide.release() : yuiRelease ?? Promise.resolve(true);
+    };
     rt.cancelDesktopGuideChat = () => {
+        legacyOwner = undefined;
         activeGuide?.invalidate();
         rt.yuiGuideCompactChatPrepareRequestId = '';
     };
@@ -1806,6 +1820,24 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         if (!runId || signal.aborted || !host?.getShellState?.()?.authoritativeSnapshotActive) return resolve(null);
         void prepareDesktopGuideChat(host, runId, 'click', resolve, signal);
     });
+
+    function observeLegacyGuide(message: Record<string, any>, envelope?: Record<string, any>) {
+        const owner = legacyOwner;
+        if (!owner || owner.runId !== message.tutorialRunId || owner.requestId !== rt.yuiGuideCompactChatPrepareRequestId
+            || envelope?.senderRole !== 'pet' || !Number.isSafeInteger(envelope.senderId)
+            || !Number.isSafeInteger(envelope.msgId) || !rt.isElectronCrossWindowBusActive()) return;
+        if (message.action === 'yui_guide_prepare_compact_chat') {
+            if (owner.senderId !== undefined || message.requestId !== owner.requestId || message.ownerHeartbeat === true) return;
+            owner.senderId = envelope.senderId;
+            owner.sequence = envelope.msgId;
+        } else if (owner.senderId === envelope.senderId && envelope.msgId > owner.sequence
+            && typeof message.fixed === 'boolean') {
+            owner.sequence = envelope.msgId;
+            // Old homes unlock the layout before restore/end. Closing here also
+            // cancels cold-host retries and prevents a late open from posting ready.
+            if (!message.fixed) rt.clearYuiGuidePcOverlayBridgeState('home-layout-released', owner.runId);
+        }
+    }
 
     async function prepareDesktopGuideChat(
         host: NonNullable<Window['reactChatWindowHost']>,
@@ -1878,6 +1910,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             activeGuide = null;
             cancelChange?.();
             resources.clearTimeout(timer);
+            if (kind === 'yui' && legacyOwner?.requestId === requestId) legacyOwner = undefined;
             signal?.removeEventListener('abort', release);
             releasing = confirmRelease();
             if (kind === 'yui') yuiRelease = releasing;
@@ -2067,6 +2100,10 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             rt.releaseYuiGuideCompactChatLease();
             yuiRelease = undefined;
             rt.yuiGuideCompactChatPrepareRequestId = requestId;
+            if (!activeGuide && message?.tutorialRunId && message.ownerHeartbeat !== true
+                && rt.isElectronCrossWindowBusActive()) {
+                legacyOwner = { requestId, runId: message.tutorialRunId, sequence: 0 };
+            }
             // host 尚未安装时无法读取折叠态；先清空旧请求快照，准备成功后再记录真实状态。
             rt.yuiGuideCompactChatPrepareWasCollapsed = false;
         }
@@ -2095,6 +2132,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 }, YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_DELAY_MS);
                 return true;
             }
+            legacyOwner = undefined;
             rt.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
                 requestId: requestId,
                 ready: false,

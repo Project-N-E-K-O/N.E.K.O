@@ -18,7 +18,7 @@ const html = `<!doctype html><html><head>
 <script src="/bundle/neko-chat-window.iife.js"></script>
 <script>
 window.appState={};window.appChat={};
-window._realisticGeminiQueue=[];window._realisticGeminiVersion=1;
+window._assistantReplyQueue=[];window._assistantReplyVersion=1;
 window.fixture={messages:[],mode:'full',reports:[],seq:0};
 fixture.render=function(){
   NekoChatWindow.mountChatWindow(document.getElementById('root'),{
@@ -113,10 +113,10 @@ async function main() {
           if (mode === 'compact' && viewport.width === 1280) await page.evaluate(() => fixture.openHistory());
           await page.evaluate(({ segmented }) => {
             fixture.start();
-            window.createGeminiBubble('First sentence.', { turnId: 'turn-A' });
+            window.createAssistantBubble('First sentence.', { turnId: 'turn-A' });
             if (segmented) {
               window._lastBubbleTime = Date.now();
-              window._realisticGeminiQueue.push({ text: 'Final sentence.', turnId: 'turn-A' });
+              window._assistantReplyQueue.push({ text: 'Final sentence.', turnId: 'turn-A' });
             } else {
               const m = fixture.messages[0];
               reactChatWindowHost.updateMessage(m.id, { blocks: [{ type: 'text', text: 'First sentence. Final sentence.' }] });
@@ -168,14 +168,14 @@ async function main() {
       await page.evaluate(({ mode, dataUrl }) => {
         fixture.mode = mode; fixture.gif = dataUrl; fixture.render();
         fixture.start();
-        window.createGeminiBubble('Original final sentence.', { turnId: 'turn-A' });
+        window.createAssistantBubble('Original final sentence.', { turnId: 'turn-A' });
         fixture.end();
         reactChatWindowHost.appendMessage({
           id: 'next-user', role: 'user', author: 'You', time: '12:00',
           blocks: [{ type: 'text', text: 'Next question' }], status: 'sent',
         });
         fixture.start('turn-B', 'request-B');
-        window.createGeminiBubble('Next answer.', { turnId: 'turn-B' });
+        window.createAssistantBubble('Next answer.', { turnId: 'turn-B' });
         fixture.emit('neko-compact-caption-update', { turnId: 'turn-B', segmentId: 'B', text: 'Next answer.' });
         fixture.image(); fixture.image(); // Duplicate packet must not append twice.
         if (mode === 'compact') fixture.openHistory();
@@ -195,14 +195,14 @@ async function main() {
         fixture.seq = 1791676800000;
         fixture.gif = dataUrl;
         fixture.start();
-        window.createGeminiBubble('Original final sentence.', { turnId: 'turn-A' });
+        window.createAssistantBubble('Original final sentence.', { turnId: 'turn-A' });
         fixture.end();
         reactChatWindowHost.appendMessage({
           id: 'next-user', role: 'user', author: 'You', time: '12:00',
           blocks: [{ type: 'text', text: 'Next question' }], status: 'sent',
         });
         fixture.start('turn-B', 'request-B');
-        window.createGeminiBubble('Next answer.', { turnId: 'turn-B' });
+        window.createAssistantBubble('Next answer.', { turnId: 'turn-B' });
         for (let index = 0; index < 20; index++) {
           fixture.image(true, 'many-' + index);
           fixture.image(true, 'many-' + index);
@@ -224,9 +224,9 @@ async function main() {
     await page.waitForFunction(() => window.__nekoReplyTailPresentationVersion === 1);
     await page.evaluate(dataUrl => {
       fixture.gif = dataUrl; fixture.start();
-      window.createGeminiBubble('First sentence.', { turnId: 'turn-A' });
+      window.createAssistantBubble('First sentence.', { turnId: 'turn-A' });
       fixture.image(false);
-      window.createGeminiBubble('Final sentence.', { turnId: 'turn-A' });
+      window.createAssistantBubble('Final sentence.', { turnId: 'turn-A' });
     }, dataUrl);
     await page.locator('img[src^="data:image/gif"]').first().waitFor({ state: 'visible' });
     assert.deepEqual(await page.evaluate(() => fixture.messages.map(m => m.role)), ['assistant', 'system', 'assistant']);

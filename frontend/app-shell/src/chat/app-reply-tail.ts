@@ -17,7 +17,7 @@ interface PendingTail {
 type ReplyMessage = Pick<ChatMessage, 'role' | 'turnId'> & TailPlacement;
 interface ReplyTailHost {
     reactChatWindowHost?: { getState(): { messages?: ReplyMessage[] } };
-    _realisticGeminiQueue?: QueueItem[];
+    _assistantReplyQueue?: QueueItem[];
     appendReactChatBlocks(payload: ReplyTailPayload, options: TailPlacement): boolean;
     nekoReplyTail?: {
         version: 1;
@@ -120,7 +120,7 @@ export function init(): void {
             var tail = entry.payload.reply_tail;
             const state = requests.get(String(tail.request_id));
             if (!state || !state.ended) return;
-            var queue = hostWindow._realisticGeminiQueue || [];
+            var queue = hostWindow._assistantReplyQueue || [];
             if (queue.some(function (item) { return item && typeof item === 'object' && state.turns.has(String(item.turnId)); })) return;
             var anchors = messages.filter(function (message) {
                 return message.role === 'assistant' && state.turns.has(String(message.turnId));

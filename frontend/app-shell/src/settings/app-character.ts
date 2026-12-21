@@ -1941,8 +1941,7 @@ export function init(): void {
             } else if (turnPipeline && typeof turnPipeline.reset === 'function') {
                 turnPipeline.reset('character-switch');
             }
-            window._realisticGeminiTimestamp = null;
-            window.realisticGeminiCurrentTurnId = null;
+            window.assistantReplyCurrentTurnId = null;
             // 重置语音模式用户转录合并追踪
             S.lastVoiceUserMessage = null;
             S.lastVoiceUserMessageTime = 0;
@@ -3447,8 +3446,7 @@ export function init(): void {
             window.AssistantTurnPipeline.reset('character-switch');
         }
 
-        window._realisticGeminiTimestamp = null;
-        window.realisticGeminiCurrentTurnId = null;
+        window.assistantReplyCurrentTurnId = null;
 
         console.info('[cloudsave] 角色 ' + character_name + ' 数据已从云端重新加载，聊天 UI 已刷新');
     });

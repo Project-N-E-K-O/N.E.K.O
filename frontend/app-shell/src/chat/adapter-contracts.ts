@@ -240,27 +240,38 @@ export type SwitchSnapshot = Pick<TurnState,
 };
 
 export interface LegacyTurnFields {
-    _realisticGeminiQueue: QueueItem[];
-    _realisticGeminiVersion: number;
+    _assistantReplyQueue: QueueItem[];
+    _assistantReplyVersion: number;
     _realisticProcessingOwner: string | null;
     _isProcessingRealisticQueue: boolean;
-    _realisticGeminiBuffer: string;
-    _geminiTurnFullText: string;
-    _geminiTurnEndSealed: boolean;
-    currentGeminiMessage: TrackedBubble | null;
-    currentTurnGeminiBubbles: TrackedBubble[];
-    currentTurnGeminiAttachments: Node[];
+    _assistantReplyBuffer: string;
+    _assistantTurnFullText: string;
+    _assistantTurnEndSealed: boolean;
+    currentAssistantMessage: TrackedBubble | null;
+    currentTurnAssistantBubbles: TrackedBubble[];
+    currentTurnAssistantAttachments: Node[];
     _pendingMusicCommand: string;
     _turnIsStructured: boolean;
-    _structuredGeminiStreaming: boolean;
-    _geminiTurnSpokenText: string;
-    _geminiTurnSpokenSplit: boolean;
+    _structuredAssistantStreaming: boolean;
+    _assistantTurnSpokenText: string;
+    _assistantTurnSpokenSplit: boolean;
     _nekoAssistantTurnId: string | null;
     _lastBubbleTime: number;
-    _geminiTurnSpokenAwaitingBubble: boolean;
+    _assistantTurnSpokenAwaitingBubble: boolean;
     _nekoCompactCaptionSegmentTurnId: string;
     _nekoCompactCaptionSegmentSeq: number;
     _nekoCompactCaptionSegmentId: string;
+}
+
+/**
+ * 旧版桌面壳（lanlan_frd）直接读写的三个旧全局名。它们只是别名：读写都转到
+ * 新名（`_assistantReplyQueue` / `_assistantReplyVersion` / `createAssistantBubble`），
+ * 不另存状态。旧版桌面壳在读，下一个桌面版本发出后删。
+ */
+export interface DesktopShellLegacyAliases {
+    _realisticGeminiQueue: QueueItem[];
+    _realisticGeminiVersion: number;
+    createGeminiBubble: ChatCommands['createAssistantBubble'];
 }
 
 export type TurnEvent =
@@ -385,7 +396,7 @@ export interface GameWindowDetail {
 
 interface ChatCommands {
     appendMessage(text: string, sender: string, isNewMessage?: boolean, options?: AppendOptions): boolean;
-    createGeminiBubble(text: string, options?: BubbleOptions): TrackedBubble;
+    createAssistantBubble(text: string, options?: BubbleOptions): TrackedBubble;
     processRealisticQueue(version?: number): Promise<void>;
     renderVisitLine(spec: VisitLine): boolean;
     openPowerDetail(ref: PowerDetailRef): void;
@@ -452,7 +463,7 @@ export interface AppChat extends ChatCommands {
     commitReactTaskOutcome: AssistantTurnPipeline['commitTaskOutcome'];
     handleTaskOutcomeStage: AssistantTurnPipeline['stageTaskOutcome'];
     handleTaskOutcomeCommit: AssistantTurnPipeline['commitTaskOutcome'];
-    getGeminiTurnSpokenText: AssistantTurnPipeline['getSpokenText'];
+    getAssistantTurnSpokenText: AssistantTurnPipeline['getSpokenText'];
     setReactMessageStatus: AssistantTurnPipeline['setMessageStatus'];
 }
 
@@ -470,12 +481,12 @@ interface MasterNames {
     master_nickname?: string;
 }
 
-export interface AdapterWindow extends MasterNames, Partial<LegacyTurnFields>,
+export interface AdapterWindow extends MasterNames, Partial<LegacyTurnFields>, Partial<DesktopShellLegacyAliases>,
     Pick<Window, 'location' | 'addEventListener' | 'dispatchEvent'>,
     Partial<Pick<AppChat, 'getCurrentTimeString' | 'checkAndUnlockFirstDialogueAchievement' |
-        'appendMessage' | 'createGeminiBubble' | 'processRealisticQueue' | 'setReactMessageStatus' |
+        'appendMessage' | 'createAssistantBubble' | 'processRealisticQueue' | 'setReactMessageStatus' |
         'appendReactTopicHint' | 'appendReactChatBlocks' | 'removeReactTopicHint' |
-        'stageReactTaskOutcome' | 'commitReactTaskOutcome' | 'getGeminiTurnSpokenText'>> {
+        'stageReactTaskOutcome' | 'commitReactTaskOutcome' | 'getAssistantTurnSpokenText'>> {
     appState?: Partial<AssistantSession> & {
         assistantTurnCompletedId?: string;
         assistantTurnSettledId?: string;
