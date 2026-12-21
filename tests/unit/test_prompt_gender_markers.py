@@ -156,24 +156,33 @@ def _assigned_names(node: ast.AST) -> set[str]:
     return {target.id for target in targets if isinstance(target, ast.Name)}
 
 
-def marked_names(tree: ast.Module) -> set[str]:
-    """The tables that hold marked text, written in place or taken from another such table."""
+def _marked_names(tree: ast.Module) -> set[str]:
+    """Module-level names that hold a span, directly or by being built from another such name."""
+    assignments = [
+        node for node in tree.body
+        # A value built through a resolver is plain text already.
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None and not _calls(node.value) & RESOLVERS
+    ]
     names: set[str] = set()
     while True:
         more = {
-            name for node in tree.body
-            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
-            # A value built through a resolver is plain text already.
-            and not _calls(node.value) & RESOLVERS
-            and (
-                any(_marked(text) for _, text in _strings(node.value))
-                or any(isinstance(item, ast.Name) and item.id in names for item in ast.walk(node.value))
-            )
-            for name in _assigned_names(node)
+            target.id for node in assignments
+            if any(_marked(text) for _, text in _strings(node.value))
+            or any(isinstance(item, ast.Name) and item.id in names for item in ast.walk(node.value))
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            if isinstance(target, ast.Name)
         }
         if more <= names:
             return names
         names |= more
+
+
+@pytest.mark.parametrize(("source", "names"), [
+    ("A = '⟦she|he⟧'\nB = {'en': A}\nC = 'x' + A\nD = B", {"A", "B", "C", "D"}),
+    ("A = '⟦she|he⟧'\nB = gendered(A)\nC = 'x'", {"A"}),
+])
+def test_a_table_built_from_marked_text_counts_as_marked(source, names):
+    assert _marked_names(ast.parse(source)) == names
 
 
 def _resolving_functions() -> set[str]:
@@ -261,7 +270,7 @@ def unresolved_reads(
 
 def test_marked_text_is_read_through_a_resolver():
     resolvers = _resolving_functions()
-    own = {path: marked_names(_tree(path)) for path in SOURCES}
+    own = {path: _marked_names(_tree(path)) for path in SOURCES}
     names = set().union(*own.values())
     mentions = re.compile("|".join(map(re.escape, sorted(names))))
     assert {"BLOCK_A_V2", "PERSONA_V2_BODIES", "_PRESETS", "_PERSONA_L10N"} <= names
@@ -292,7 +301,7 @@ def test_marked_text_is_read_through_a_resolver():
 ])
 def test_unresolved_reads_are_reported(source, ok):
     tree = ast.parse('TABLE = {"en": "⟦she|he⟧"}\n' + source)
-    own = marked_names(tree)
+    own = _marked_names(tree)
     assert (unresolved_reads(tree, "x.py", own, RESOLVERS, own) == []) is ok
 
 
