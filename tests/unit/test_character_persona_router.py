@@ -1563,8 +1563,8 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reached_session", [True, False])
-async def test_reselecting_the_preset_after_the_gender_changed(reached_session):
+@pytest.mark.parametrize("outcome", ["manager_rebuilt", "manager_kept", "history_not_cleared"])
+async def test_reselecting_the_preset_after_the_gender_changed(outcome):
     """Nothing to redo when the edit reached the live session; a full refresh when it did not."""
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
@@ -1579,10 +1579,19 @@ async def test_reselecting_the_preset_after_the_gender_changed(reached_session):
             card["性别"] = "男"
             config_manager.save_characters(characters)
             crud_module = router_module._crud_module
-            clear = AsyncMock(side_effect=None if reached_session else OSError("locked"))
-            with patch.object(crud_module, "_clear_character_recent_history", clear):
-                edit = await crud_module._refresh_catgirl_context_after_profile_change(config_manager, name, characters)
-            assert edit["context_refreshed"] is reached_session
+            # A manager whose session is starting is kept, on the wording it started with.
+            managers = {name: SimpleNamespace(is_active=False, websocket=None)}
+
+            async def init(character_name, *, is_new):
+                if outcome != "manager_kept":
+                    managers[character_name] = SimpleNamespace(is_active=False, websocket=None)
+
+            clear = AsyncMock(side_effect=OSError("locked") if outcome == "history_not_cleared" else None)
+            with patch.object(crud_module, "_clear_character_recent_history", clear), \
+                    patch.object(crud_module, "get_session_manager", lambda: managers), \
+                    patch.object(crud_module, "get_init_one_catgirl", lambda: init):
+                await crud_module._refresh_catgirl_context_after_profile_change(config_manager, name, characters)
+            reached_session = outcome == "manager_rebuilt"
 
             refreshed = []
             for _ in range(2):

@@ -543,13 +543,17 @@ async def _refresh_catgirl_context_after_profile_change(
             result["session_restarted"] = True
         except Exception as exc:
             logger.error("角色设定更新后结束 session 失败: name=%s err=%s", name, exc)
-            _chat_sync_host.mark_persona_runtime_unsynced(name)
         reset_circuit = getattr(mgr, "reset_session_start_circuit", None)
         if callable(reset_circuit):
             reset_circuit()
 
     init_one_catgirl = get_init_one_catgirl()
+    manager_before_init = session_manager.get(name) if session_manager else None
     await init_one_catgirl(name, is_new=is_new)
+    if manager_before_init is not None and session_manager.get(name) is manager_before_init:
+        # Kept because its session is still starting or could not be ended: it goes on with
+        # the wording it had. Same test as _refresh_character_session_after_persona_change.
+        _chat_sync_host.mark_persona_runtime_unsynced(name)
     return result
 
 
