@@ -2149,9 +2149,7 @@ async function resolveLive2DPeekDragPoint(crop, pointer, releasing) {
     const oldWindow = { x: pointer.x + crop.offset.x, y: pointer.y + crop.offset.y };
     let reference = crop.last;
     try {
-        // 高频移动复用尚未返回的采样。松手单独采样，不能等旧的移动回包。
-        if (releasing || !crop.pending) crop.pending = window.electronScreen?.getCursorPoint?.();
-        const cursor = await crop.pending;
+        const cursor = await window.electronScreen?.getCursorPoint?.();
         if (Number.isFinite(cursor?.screenX) && Number.isFinite(cursor?.screenY)) {
             const sample = { x: cursor.screenX - crop.origin.x, y: cursor.screenY - crop.origin.y };
             // 事件与系统光标可能有 1 CSS px 的取整差。若松手点与上次位置重合，优先保留它。
@@ -2160,7 +2158,6 @@ async function resolveLive2DPeekDragPoint(crop, pointer, releasing) {
             if (!releasing || (!matchesEvent(crop.last) && matchesEvent(sample))) reference = sample;
         }
     } catch (_) { /* 主进程不可用时按上一个有效位置判断。 */ }
-    finally { crop.pending = null; }
     const distance = point => Math.hypot(point.x - reference.x, point.y - reference.y);
     return distance(oldWindow) < distance(pointer) ? oldWindow : pointer;
 }
@@ -2468,11 +2465,24 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             Math.abs(window.screenY - crop.origin.y) <= 1;
         if (pointer && (!cropped || restored)) {
             const local = cropped ? getLive2DNiriPetPointerCoordinates(event).local : pointer;
-            point = await resolveLive2DPeekDragPoint(crop, local, releasing);
-            const current = releasing ? pendingPeekRelease === crop : peekDragCrop === crop && this._isDraggingModel;
-            if (!current || crop.sequence !== sequence ||
-                    this.currentModel !== model || model.destroyed || !this._isModelReadyForInteraction ||
-                    isLive2DHostModelDragActive()) return null;
+            const isCurrent = () => crop.sequence === sequence &&
+                (releasing ? pendingPeekRelease === crop : peekDragCrop === crop && this._isDraggingModel) &&
+                this.currentModel === model && !model.destroyed && this._isModelReadyForInteraction &&
+                !isLive2DHostModelDragActive();
+            // 移动只保留排队中的最新事件。旧请求返回后重新采样，不能用旧光标判断新事件。
+            // 松手不排队，立即独立采样。
+            if (!releasing && crop.pending) {
+                await crop.pending;
+                if (!isCurrent()) return null;
+            }
+            const { x: scaleX, y: scaleY } = model.scale;
+            const request = resolveLive2DPeekDragPoint(crop, local, releasing);
+            if (!releasing) crop.pending = request;
+            point = await request;
+            if (!releasing) crop.pending = null;
+            if (!isCurrent()) return null;
+            // 松手后缩放会自行吸附并保存，不能按新缩放重新放置旧抓取点。
+            if (releasing && (model.scale.x !== scaleX || model.scale.y !== scaleY)) return null;
             if (isCurtainBlockingDrag()) {
                 if (!releasing) galDragBlocked = true;
                 return null;

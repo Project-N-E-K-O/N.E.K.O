@@ -672,6 +672,49 @@ test('native resize can precede crop removal and synthetic moves do not end coor
     assert.deepEqual(settlements, [[1587, 439, 1608, 460]]);
 });
 
+test('a queued peek move samples the cursor again before choosing the release window', async () => {
+    const { window, model, send, settlements } = startPowerSavePeekDrag({ offsetX: 0, offsetY: 280 });
+    let finish;
+    let reads = 0;
+    window.electronScreen = { getCursorPoint: () => {
+        if (++reads === 1) return new Promise(resolve => { finish = resolve; });
+        return Promise.resolve({ screenX: 142, screenY: 401 });
+    } };
+    send('pointermove', 141, 344);
+    send('pointermove', 141, 385);
+    send('pointermove', 141, 400);
+    assert.equal(reads, 1);
+    finish({ screenX: 142, screenY: 625 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([model.x, model.y], [121, 380]);
+    assert.equal(reads, 2);
+    send('pointerup', 141, 400);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(settlements, [[121, 380, 142, 401]]);
+});
+
+test('wheel zoom takes ownership of position while a peek release is awaiting the cursor', async () => {
+    const { window, model, send, settlements } = startPowerSavePeekDrag();
+    const manager = window.live2dManager;
+    let finish;
+    let snapChecks = 0;
+    window.electronScreen = { getCursorPoint: () => new Promise(resolve => { finish = resolve; }) };
+    model.scale.set = value => { model.scale.x = model.scale.y = value; };
+    model.toGlobal = p => ({ x: model.x + p.x * model.scale.x, y: model.y + p.y * model.scale.y });
+    model.hitTest = () => ['body'];
+    manager.pixi_app = { view: { addEventListener() {} } };
+    manager._debouncedSnapCheck = () => { snapChecks++; };
+    manager.setupWheelZoom(model);
+    send('pointerup', 140, 344);
+    manager.pixi_app.view.lastWheelListener({ clientX: 1607, clientY: 457, deltaY: -100, preventDefault() {} });
+    assert.equal(model.scale.x, 1.08);
+    assert.equal(snapChecks, 1);
+    finish({ screenX: 1608, screenY: 458 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([model.x, model.y], [1587, 437]);
+    assert.deepEqual(settlements, []);
+});
+
 test('peek drag coalesces cursor reads and ignores an outstanding sample after cancellation', async () => {
     const { window, model, send, settlements } = startPowerSavePeekDrag();
     const pending = [];
@@ -683,6 +726,7 @@ test('peek drag coalesces cursor reads and ignores an outstanding sample after c
     send('pointercancel', 132, 349);
     pending[0]({ screenX: 1600, screenY: 463 });
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(pending.length, 1);
     assert.deepEqual([model.x, model.y], [1587, 437]);
     assert.deepEqual(settlements, []);
 });
