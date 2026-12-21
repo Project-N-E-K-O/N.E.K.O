@@ -1693,6 +1693,8 @@ export function init(): void {
         var targetAccepted = state.completionNotice && state.completionNotice.accepted_existing_target === true;
         var copiesOnly = state.completionNotice && state.completionNotice.copiesOnly;
         if (!state.completionNotice || (!copiesOnly && (state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists)))) {
+            // The old directory it was about is gone or no longer offered.
+            state.cleanupProblem = null;
             if (state.completionView) {
                 state.completionView.card.hidden = true;
             }

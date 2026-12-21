@@ -128,13 +128,19 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .avatar-tool-create-pane-tabs {
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* 平时两列等宽，哪边的字比半排长，那一列就跟着字变宽 */
+  grid-template-columns: minmax(min-content, 1fr) minmax(min-content, 1fr);
   width: 100%;
   box-sizing: border-box;
 }
 
-/* 不写 min-width: 0：平时两列等宽，哪边的字比半排长，那一列就跟着字变宽，字不伸出胶囊 */
-.avatar-tool-create-pane-tabs > button {
+/* 两边加起来都放不下时，字在按钮里折行，不伸出胶囊 */
+:root .avatar-tool-create-pane-tabs > button {
+  height: auto;
+  min-height: 30px;
+  padding-block: 4px;
+  line-height: 1.2;
+  white-space: normal;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1148,6 +1154,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .avatar-tool-image-detail-heading-actions {
   display: inline-flex;
   flex: 1 0 auto;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   justify-content: space-between;
   gap: var(--nk-s-2);

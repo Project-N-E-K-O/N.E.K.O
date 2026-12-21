@@ -429,6 +429,10 @@
 :root footer.composer-panel.chat-surface-mode-full .composer-galgame-slot.is-open {
   max-height: 260px;
   overflow: hidden auto;
+}
+/* 浏览器不认滚动进度时，动画会停在最后一帧，第一条的上沿一直是淡的：那就不渐隐，照常画滚动条 */
+@supports (animation-timeline: scroll()) {
+:root footer.composer-panel.chat-surface-mode-full .composer-galgame-slot.is-open {
   scrollbar-width: none;
   /* 不画滚动条，靠渐隐提示：上下还有没露出来的，那一边渐隐；能全部放下时没有滚动进度，两个长度都是 0，不渐隐 */
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--fc-choice-above), #000 calc(100% - var(--fc-choice-below)), transparent);
@@ -436,6 +440,7 @@
   /* 它只跟着滚动位置变、自己不动，所以「减弱动态效果」时也要留着（那一条是 animation: none !important） */
   animation: fc-choice-more linear both !important;
   animation-timeline: scroll(self block) !important;
+}
 }
 :root footer.composer-panel.chat-surface-mode-full .composer-galgame-options {
   counter-reset: fc-option;

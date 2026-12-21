@@ -4382,6 +4382,7 @@ export function init(): void {
                 Object.assign(titleWrap.style, { display: 'flex', flex: '1 1 min-content', alignItems: 'center', gap: '6px', minWidth: '0', minHeight: '30px', color: 'var(--nk-primary-ink, #4f8cff)', fontSize: '13px', fontWeight: '600' });
                 var titleEl = document.createElement('span');
                 titleEl.textContent = title;
+                titleEl.title = title;
                 // 右边的关闭钮对着标题的中线（样式库的 .nk-capbox）；盒子裁矮了，只横着裁
                 titleEl.className = 'nk-capbox';
                 // keep-all：中日韩的标题也只在空格处折，不然窄窗口里会竖成一个字一行。
