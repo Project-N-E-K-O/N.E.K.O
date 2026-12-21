@@ -86,7 +86,7 @@ defineExpose({
    breaks between its words before it takes the room of the entry's name. */
 .run-list {
   display: grid;
-  grid-template-columns: minmax(min-content, max-content) minmax(88px, 1fr) auto;
+  grid-template-columns: minmax(min-content, max-content) minmax(80px, 1fr) auto;
   align-content: start;
   min-width: 0;
 }
@@ -230,7 +230,12 @@ defineExpose({
   white-space: nowrap;
 }
 
+/* A phone's width: no room to promise the entry its 80px. */
 @container run-workbench (max-width: 380px) {
+  .run-list {
+    grid-template-columns: minmax(min-content, 0.77fr) minmax(0, 2fr) auto;
+  }
+
   .run-list__columns,
   .run-list__rows,
   .run-row {
@@ -243,13 +248,6 @@ defineExpose({
 
   .run-row {
     padding-inline: var(--nk-s-2);
-  }
-}
-
-/* A phone's width: no room to promise the entry its 88px. */
-@container run-workbench (max-width: 270px) {
-  .run-list {
-    grid-template-columns: minmax(min-content, 0.77fr) minmax(0, 2fr) auto;
   }
 
   .run-row > .run-status {
