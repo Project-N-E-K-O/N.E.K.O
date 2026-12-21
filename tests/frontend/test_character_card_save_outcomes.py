@@ -54,7 +54,7 @@ def _open_temporary_card(page, *, saves=(), rollback=200, uid=UID, delay_creatio
     page.locator('#catgirl-panel-wrapper form [name="档案名"]').fill("A")
     page.evaluate("""async delay => {
         const form = window.testForm = document.querySelector('#catgirl-panel-wrapper form');
-        window.openOrFocusWindow = () => ({closed: true, _modelManagerHasSaved: false, _modelManagerLanlanName: 'A'});
+        window.openOrFocusWindow = () => ({closed: true, _modelManagerHasSaved: false, _modelManagerCharacterName: 'A'});
         if (delay) {
             const send = window.fetch;
             window.fetch = async (url, options) => {

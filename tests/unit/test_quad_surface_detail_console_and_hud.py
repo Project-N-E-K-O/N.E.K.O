@@ -940,8 +940,8 @@ async def test_doing_only_hud_update_skips_redundant_ledger_reads(monkeypatch: p
         flag_calls += 1
         return {"has_plan": True, "has_diff": False, "has_artifacts": False}
 
-    async def _fake_emit(event: str, lanlan: Any, **kwargs: Any) -> None:
-        emitted.append({"event": event, "lanlan": lanlan, **kwargs})
+    async def _fake_emit(event: str, character: Any, **kwargs: Any) -> None:
+        emitted.append({"event": event, "lanlan": character, **kwargs})
 
     monkeypatch.setattr(mount, "_familiar_of", _fake_familiar)
     monkeypatch.setattr(mount, "_archive_flags_of", _fake_flags)

@@ -33,14 +33,14 @@ async def backfill_startup_character_uids(config_manager, iter_managers):
             continue
         if getattr(manager, "_role_runtime", None) is not None:
             continue
-        previous = getattr(manager, "lanlan_basic_config", None)
+        previous = getattr(manager, "character_basic_config", None)
         row = previous.get(name) if isinstance(previous, dict) else None
         if getattr(manager, "lanlan_name", None) != name or not isinstance(row, dict) or get_character_uid(row):
             continue
         # Retain live settings and never mutate an older shared config snapshot.
         refreshed = deepcopy(row)
         set_reserved(refreshed, "character_uid", uid)
-        manager.lanlan_basic_config = {**previous, name: refreshed}
+        manager.character_basic_config = {**previous, name: refreshed}
         get_runtime(manager)
 
 

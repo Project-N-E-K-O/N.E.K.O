@@ -22,7 +22,8 @@ Method-only mixin: every instance attribute is assigned in
 import asyncio
 import json
 import time
-from .session_records import INPUT_DISPATCH_DEFERRED, SessionIdentity
+from .reply_turn import ReplyTurnCoordinator, TextSubmissionSuperseded
+from .session_records import AttachmentRequest, INPUT_DISPATCH_DEFERRED, SessionIdentity
 from websockets import exceptions as web_exceptions
 from config.ws_events import WsEventType
 from utils.screenshot_utils import overlay_avatar_annotation
@@ -49,6 +50,9 @@ from ._shared import (
     _MAX_CLIENT_STICKER_ITEMS,
     _MAX_QUEUED_STICKER_ITEMS,
     _INTERNAL_STICKER_BATCH_TOKEN,
+    _RESERVED_TEXT_ORDER,
+    _TEXT_SOURCE_SOCKET,
+    _MAX_UNCAPTIONED_REQUESTS,
     _IMAGE_INPUT_TYPES,
     _LIVE_VISION_STREAM_INPUT_TYPES,
     _LIVE_VISION_RECENT_SECONDS,
@@ -88,17 +92,14 @@ class StreamingMixin:
     @staticmethod
     def _extract_sticker_items(message: dict, *, max_items: int | None = None) -> list[dict]:
         """Extract bounded sticker descriptors from a sticker ``stream_data`` frame."""
-        if max_items is None:
-            is_internal = (
-                message.get("_internal_sticker_batch")
-                is _INTERNAL_STICKER_BATCH_TOKEN
-            )
-            max_items = (
-                _MAX_QUEUED_STICKER_ITEMS
-                if is_internal
-                else _MAX_CLIENT_STICKER_ITEMS
-            )
         raw_items = message.get("sticker_items")
+        # Only our own replay contains already-normalized items from several
+        # submissions. Never accept an attachment owner from a wire descriptor.
+        if message.get("_internal_sticker_batch") is _INTERNAL_STICKER_BATCH_TOKEN:
+            limit = _MAX_QUEUED_STICKER_ITEMS if max_items is None else max_items
+            return raw_items[:limit]
+        if max_items is None:
+            max_items = _MAX_CLIENT_STICKER_ITEMS
         out: list[dict] = []
         if isinstance(raw_items, list):
             for entry in raw_items[:max_items]:
@@ -115,7 +116,23 @@ class StreamingMixin:
             fallback_desc = str(message.get("data") or "").strip()
             if fallback_label or fallback_desc:
                 out.append({"id": "", "label": fallback_label, "description": fallback_desc})
+        owner = message.get("_attachment_request_id", message.get("request_id"))
+        if owner:
+            for item in out:
+                item["_attachment_request_id"] = str(owner)
         return out
+
+    @staticmethod
+    def _sticker_owners(items: list[dict]) -> set[str]:
+        return {owner for item in items if (owner := item.get("_attachment_request_id"))}
+
+    def _limit_sticker_batch(self, items: list[dict]) -> None:
+        """Keep photos with retained stickers, even for a partially clipped request."""
+        if len(items) > _MAX_QUEUED_STICKER_ITEMS:
+            clipped = items[_MAX_QUEUED_STICKER_ITEMS:]
+            del items[_MAX_QUEUED_STICKER_ITEMS:]
+            for owner in self._sticker_owners(clipped) - self._sticker_owners(items):
+                self.discard_text_attachments(owner)
 
     def _is_speaking_for_sticker(
         self,
@@ -176,22 +193,24 @@ class StreamingMixin:
         """Drop any queued non-interrupting stickers on session end or reset."""
         pending = getattr(self, "_pending_sticker_items", None)
         if isinstance(pending, list):
+            for owner in self._sticker_owners(pending):
+                self.discard_text_attachments(owner)
             pending.clear()
         self._pending_sticker_meta = None
         self._pending_sticker_flush_scheduled = False
         self._pending_sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0) + 1
 
-    def _enqueue_deferred_stickers(self, message: dict) -> int:
+    def _enqueue_deferred_stickers(self, message: dict, *, items: list[dict] | None = None) -> int:
         """Merge a sticker batch into the non-interrupting queue while she speaks."""
         pending = getattr(self, "_pending_sticker_items", None)
         if not isinstance(pending, list):
             pending = []
             self._pending_sticker_items = pending
-        incoming = self._extract_sticker_items(message)
-        if incoming:
-            room = max(0, _MAX_QUEUED_STICKER_ITEMS - len(pending))
-            if room > 0:
-                pending.extend(incoming[:room])
+        previous = len(pending)
+        pending.extend(items if items is not None else self._extract_sticker_items(message))
+        self._limit_sticker_batch(pending)
+        if len(pending) == previous:
+            return previous
         self._pending_sticker_meta = {
             "source": str(message.get("source") or "").strip(),
             "request_id": message.get("request_id"),
@@ -221,8 +240,8 @@ class StreamingMixin:
             pending = []
             self._pending_sticker_items = pending
         if items:
-            merged = list(items) + list(pending)
-            pending[:] = merged[:_MAX_QUEUED_STICKER_ITEMS]
+            pending[:0] = items
+            self._limit_sticker_batch(pending)
         if getattr(self, "_pending_sticker_meta", None) is None:
             self._pending_sticker_meta = {
                 "source": str(message.get("source") or "").strip(),
@@ -235,6 +254,7 @@ class StreamingMixin:
         """Resolve sticker items to ``(prompt_text, memory_text, count)`` off-loop."""
         if not items:
             return "", "", 0
+        items = [{k: v for k, v in item.items() if k in ("id", "label", "description")} for item in items]
         language = getattr(self, "user_language", None)
         cm = getattr(self, "_config_manager", None)
         if cm is not None and getattr(cm, "user_stickers_dir", None) is not None:
@@ -275,23 +295,29 @@ class StreamingMixin:
         ):
             return
         self._pending_sticker_flush_scheduled = True
+        epoch = getattr(self, "_pending_sticker_epoch", 0)
         fire = getattr(self, "_fire_task", None)
         if callable(fire):
-            fire(self._flush_deferred_stickers())
+            fire(self._flush_deferred_stickers(epoch))
         else:
             bg = getattr(self, "_bg_tasks", None)
             if not isinstance(bg, set):
                 bg = set()
                 self._bg_tasks = bg
-            task = asyncio.create_task(self._flush_deferred_stickers())
+            task = asyncio.create_task(self._flush_deferred_stickers(epoch))
             bg.add(task)
             task.add_done_callback(bg.discard)
 
-    async def _flush_deferred_stickers(self) -> None:
+    async def _flush_deferred_stickers(self, epoch: int | None = None) -> None:
         """Flush all stickers queued during the previous reply as one merged turn."""
+        if epoch is None:
+            epoch = getattr(self, "_pending_sticker_epoch", 0)
+        merged_message = {}
         try:
             # Yield once so finalize/audio_done bookkeeping settles cleanly before starting.
             await asyncio.sleep(0)
+            if epoch != getattr(self, "_pending_sticker_epoch", 0):
+                return
             if not getattr(self, "is_active", False) or not isinstance(
                 getattr(self, "session", None), OmniOfflineClient
             ):
@@ -301,13 +327,14 @@ class StreamingMixin:
             from utils.external_route_registry import get_active_external_route
             from utils.theater_activity import is_theater_active
 
-            lanlan = getattr(self, "lanlan_name", "")
-            if lanlan and (is_theater_active(lanlan) or get_active_external_route(lanlan) is not None):
+            character = getattr(self, "lanlan_name", "")
+            if character and (is_theater_active(character) or get_active_external_route(character) is not None):
                 self._clear_pending_stickers()
                 return
             pending = getattr(self, "_pending_sticker_items", None)
             if not pending:
                 return
+            self._pending_sticker_flush_scheduled = True
             batch = list(pending)
             meta = dict(getattr(self, "_pending_sticker_meta", None) or {})
             pending.clear()
@@ -322,7 +349,7 @@ class StreamingMixin:
                 "data": "",
                 **{k: v for k, v in meta.items() if v is not None and v != ""},
             }
-            logger.debug("[%s] Flushing %d deferred stickers as one merged turn", lanlan, len(batch))
+            logger.debug("[%s] Flushing %d deferred stickers as one merged turn", character, len(batch))
             await self._process_stream_input(merged_message)
         except asyncio.CancelledError:
             raise
@@ -333,11 +360,14 @@ class StreamingMixin:
                 type(exc).__name__,
             )
         finally:
-            self._pending_sticker_flush_scheduled = False
-            # If new stickers arrived while this flush was running and the offline
-            # session is still active & idle again, re-arm one more flush.
+            same_queue = epoch == getattr(self, "_pending_sticker_epoch", 0)
+            if same_queue:
+                self._pending_sticker_flush_scheduled = False
+            # A failed batch waits for the next input or idle signal. Retrying
+            # it in this finally block would spin on a persistent resolver error.
             if (
-                getattr(self, "_pending_sticker_items", None)
+                same_queue and not merged_message.get("_stickers_restored")
+                and getattr(self, "_pending_sticker_items", None)
                 and getattr(self, "is_active", False)
                 and isinstance(getattr(self, "session", None), OmniOfflineClient)
                 and not self._is_speaking_for_sticker()
@@ -579,7 +609,10 @@ class StreamingMixin:
                     unprocessed = pending_messages[next_unprocessed:]
                     if unprocessed:
                         async with self.input_cache_lock:
-                            self.pending_input_data[0:0] = unprocessed
+                            self.pending_input_data[0:0] = [
+                                item for item in unprocessed
+                                if item.get("input_type") not in _IMAGE_INPUT_TYPES or "data" in item
+                            ]
                     self._pending_input_flush_batch = ()
         finally:
             async with self.input_cache_lock:
@@ -594,6 +627,14 @@ class StreamingMixin:
         return (
             isinstance(self.session, OmniOfflineClient)
             and getattr(self, "_asr_route_mode", "blocked") != "independent"
+        )
+
+    def should_order_visual_attachment(self, message: dict) -> bool:
+        """Identify manual attachments that must finish before their caption."""
+        return (
+            message.get("input_type") in _LIVE_VISION_STREAM_INPUT_TYPES
+            and not _is_live_share_frame(message)
+            and self._live_share_frame_targets_text_session()
         )
 
     def _is_stale_live_share_frame(self, message: dict) -> bool:
@@ -662,6 +703,81 @@ class StreamingMixin:
         """Deliberately checked at each stream boundary; callers may enter below stream_data."""
         return input_type in _LIVE_VISION_STREAM_INPUT_TYPES and self.is_goodbye_silent()
 
+    def pair_visual_input(self, message: dict, *, waiting=None, websocket=None) -> AttachmentRequest | None:
+        """Share a receipt between photos and their caption before scheduling either."""
+        key = message.get("_attachment_request_id", message.get("request_id"))
+        if not key or AttachmentRequest in message:
+            return None
+        if waiting is None:
+            # Direct Core callers have no socket receive loop to pair their frames.
+            waiting = self.__dict__.setdefault("_awaiting_caption", {})
+        kind = message.get("input_type")
+        if kind == "text":
+            # A text can wait for an image_only upload without owning a photo.
+            # Its notice still belongs to the socket that submitted the text.
+            request = waiting.pop(key, None)
+            if websocket is not None or request is not None:
+                message.setdefault(_TEXT_SOURCE_SOCKET, websocket if websocket is not None else self.websocket)
+            if request is not None:
+                message[AttachmentRequest] = request
+        elif (
+            kind in _IMAGE_INPUT_TYPES and message.get("input_kind") != "image_only"
+            and not _is_live_share_frame(message)
+        ):
+            request = message[AttachmentRequest] = waiting.setdefault(key, AttachmentRequest())
+            if (
+                request.client is None and getattr(self, "session_ready", False)
+                and self.should_order_visual_attachment(message)
+            ):
+                # Manual screenshots may be superseded before their task even starts.
+                request.bind(SessionIdentity.capture(self), scheduled=True)
+            if len(waiting) > _MAX_UNCAPTIONED_REQUESTS:
+                oldest = next(iter(waiting))
+                waiting.pop(oldest).retired = True
+                self.discard_text_attachments(oldest)
+        return message.get(AttachmentRequest)
+
+    async def _abandon_photo_caption(
+        self, message, *, session=None, context_job=None, reply_turn=None,
+    ):
+        key = message.get("_attachment_request_id", message.get("request_id"))
+        request = message.get(AttachmentRequest)
+        if request is not None:
+            request.retired = True
+            if request.client is not None:
+                session = request.client()
+        if key and session is not None:
+            self._discard_request_staged_images(key, target_session=session)
+        await ReplyTurnCoordinator.for_manager(self).abandon_superseded_input(
+            message.get("request_id"), source_socket=message.get(_TEXT_SOURCE_SOCKET),
+            context_job=context_job, reply_turn=reply_turn,
+        )
+
+    async def stream_after_attachments(
+        self, message: dict, pending, session, *, source_socket=None,
+    ):
+        """Keep caption order while waiting for the client's outstanding photos."""
+        caption = message.get("input_type") == "text"
+        if caption and source_socket is not None:
+            message = {**message, _TEXT_SOURCE_SOCKET: source_socket}
+        if self.session is session and pending:
+            if caption:
+                coordinator = ReplyTurnCoordinator.for_manager(self)
+                order = None
+                if not self._is_sticker_stream_message(message):
+                    order = coordinator.next_text_input()
+                    message = {**message, _RESERVED_TEXT_ORDER: order}
+                if not await coordinator.wait_for_photos(session, order, pending):
+                    await self._abandon_photo_caption(message, session=session)
+                    return
+            else:
+                # Preserve upload order without propagating cancellation.
+                await asyncio.wait(pending)
+        if self.session is session:
+            await self.stream_data(message)
+        elif caption:
+            await self._abandon_photo_caption(message, session=session)
+
     async def stream_data(self, message: dict):  # Send media data to Core API.
         input_type = message.get("input_type")
         if self._should_drop_live_vision_stream(input_type):
@@ -702,15 +818,32 @@ class StreamingMixin:
                     else time.monotonic()
                 ),
             }
+        self.pair_visual_input(message)
+        request = message.get(AttachmentRequest)
+        if request is not None and not request.matches(self):
+            if input_type == "text":
+                await self._abandon_photo_caption(message)
+            return
+        if request is not None and request.scheduled and input_type in _IMAGE_INPUT_TYPES:
+            # The upload task reached Core. A buffered frame can still move
+            # with startup, so bind permanently only when validation begins.
+            request.client = None
+            request.scheduled = False
         # Slash mini-game shortcuts (/一起看, /足球, etc.) need no LLM session; handle before session-readiness
         # checks, automatic creation, and realtime→offline handoff. Otherwise creation failure
         # disables commands, and typing /一起看 in a voice session would first tear it down.
-        if (
-            input_type == "text"
-            and not self._is_sticker_stream_message(message)
-            and await self._maybe_handle_mini_game_magic_command(message)
-        ):
-            return
+        text_order = None
+        if input_type == "text" and not self._is_sticker_stream_message(message):
+            # Reserve live order before the first await. A buffered batch
+            # instead owns the dispatch order until its FIFO replay completes.
+            message.pop("_text_input_order", None)
+            text_order = message.get(_RESERVED_TEXT_ORDER)
+            if text_order is None:
+                text_order = ReplyTurnCoordinator.for_manager(self).next_text_input()
+                message[_RESERVED_TEXT_ORDER] = text_order
+            if await self._maybe_handle_mini_game_magic_command(message):
+                return
+            message.pop(_RESERVED_TEXT_ORDER, None)
         # Check whether session is ready.
         async with self.input_cache_lock:
             if (
@@ -786,12 +919,16 @@ class StreamingMixin:
                     logger.warning("⚠️ Session启动失败，放弃本次数据流")
                     return
         
-        # Session ready: process directly.
+        # Only the private live copy carries a reservation into dispatch.
+        if text_order is not None:
+            message["_text_input_order"] = text_order
         await self._process_stream_input(message)
 
     async def _ensure_offline_session_for_text_input(
         self,
         input_type: str,
+        *,
+        request: AttachmentRequest | None = None,
     ) -> bool:
         """Move text/attachment input onto its offline-session contract."""
         if isinstance(self.session, OmniOfflineClient):
@@ -816,20 +953,26 @@ class StreamingMixin:
             # Timeout must not bypass the gate and rebuild independently, exactly the concurrency this gate prevents. Succeed only if the other
             # task already replaced the session with offline (doing the work for us).
             if isinstance(self.session, OmniOfflineClient):
-                return True
+                return request is None or request.matches(self)
             logger.error(
                 "💥 %s 等待 offline handoff 闸超时，放弃本次数据流",
                 input_type,
             )
             return False
         try:
-            return await self._rebuild_offline_session_for_text_input(input_type)
+            # A queued photo must not take over a different live connection
+            # or inherit an unrelated offline client that won the gate.
+            if request is not None and not request.matches(self):
+                return False
+            return await self._rebuild_offline_session_for_text_input(input_type, request=request)
         finally:
             lock.release()
 
     async def _rebuild_offline_session_for_text_input(
         self,
         input_type: str,
+        *,
+        request: AttachmentRequest | None = None,
     ) -> bool:
         """The handoff body itself; runs holding ``_multimodal_handoff_lock``."""
         # Reread after acquiring the gate: an earlier handoff may already have switched to offline;
@@ -852,6 +995,8 @@ class StreamingMixin:
         # this, concurrent microphone work can recreate an audio session before
         # the attachment/text handoff starts its offline replacement.
         async with self.input_cache_lock:
+            if request is not None and not request.matches(self):
+                return False
             set_manager_session_ready(self, False)
         begin_manager_session_start(self, "text")
         try:
@@ -874,6 +1019,12 @@ class StreamingMixin:
                 )
         finally:
             end_manager_session_start(self, reset_count=False)
+        # A newer start or promotion during end_session owns the slot.
+        if request is not None and (
+            request.retired or request.generation != getattr(self, "_session_generation", None)
+            or (self.session is not None and not request.matches(self))
+        ):
+            return False
         # Do not await between releasing the guard and entering start_session;
         # its synchronous prologue reacquires the startup ownership.
         try:
@@ -893,6 +1044,21 @@ class StreamingMixin:
         ):
             logger.error("💥 文本模式Session重建失败，放弃本次数据流")
             return False
+        if request is not None:
+            # Bind only to the client created by this handoff. The controller
+            # socket may have changed without replacing the conversation.
+            if request.retired:
+                return False
+            operation = getattr(self, "_start_operation", None)
+            if operation is not None:
+                record = self._connection_record(self.session)
+                if (
+                    operation.task is not asyncio.current_task() or not operation.valid
+                    or operation.generation != self._session_generation
+                    or record is None or record.retired or record.closed or record.operation is not operation
+                ):
+                    return False
+            request.bind(SessionIdentity.capture(self))
         return True
 
     async def _process_stream_input(self, message: dict, *, on_dispatch_attempted=None):
@@ -932,6 +1098,21 @@ class StreamingMixin:
         """Internal method: the actual stream_data processing logic"""
         data = message.get("data")
         input_type = message.get("input_type")
+        # The cache lock or an entire startup replay may have intervened.
+        request = message.get(AttachmentRequest)
+        if request is not None and not request.matches(self):
+            if input_type == "text":
+                if callable(on_dispatch_attempted):
+                    on_dispatch_attempted()
+                await self._abandon_photo_caption(message)
+            return
+        if input_type == "text":
+            coordinator = ReplyTurnCoordinator.for_manager(self)
+            if not self._is_sticker_stream_message(message):
+                # Internal callers can enter here without passing through stream_data.
+                text_order = message.get("_text_input_order") or coordinator.next_text_input()
+        if input_type in _IMAGE_INPUT_TYPES and "data" not in message:
+            return  # This buffered attachment was retired after the batch detached.
         if input_type == "audio" and any(
             not retirement.handoff_safe.is_set()
             for retirement in getattr(self, "_session_retirements", ())
@@ -1018,10 +1199,24 @@ class StreamingMixin:
                 return
         
         defer_pending_flush = False
+        # The pending-input flush restores a cancelled item until dispatch.
+        replay_on_cancel = callable(on_dispatch_attempted)
+        attachment_id = message.get("_attachment_request_id", message.get("request_id"))
+        # Track the pictures still owed to this turn until dispatch or requeue.
+        attachment_ids = set() if input_type == "text" else None
+        # The input cache owns its frame. Only the separate sticker queue
+        # needs rollback while the frame is being prepared.
+        borrowed_stickers = None
         stream_owner = SessionIdentity.capture(self) if input_type in _TEXT_SESSION_INPUT_TYPES else None
+        if request is not None and input_type in _IMAGE_INPUT_TYPES and (
+            stream_owner is not None or self.should_order_visual_attachment(message)
+        ):
+            request.bind(stream_owner or SessionIdentity.capture(self))
         try:
             validated_one_shot_image_b64 = None
             is_sticker_msg = self._is_sticker_stream_message(message)
+            if input_type == "text" and not is_sticker_msg and attachment_id:
+                attachment_ids.add(str(attachment_id))
             if input_type == "text" and is_sticker_msg and data is None:
                 data = ""
             if input_type == "text" and not isinstance(data, str):
@@ -1037,7 +1232,7 @@ class StreamingMixin:
                 )
                 return
             if input_type in {"avatar_drop_image", "user_image"}:
-                if self._should_drop_magic_command_image(message.get("request_id")):
+                if self._should_drop_magic_command_image(attachment_id):
                     return
                 # Validate one-shot attachments before the destructive realtime
                 # -> offline handoff. A malformed/oversized attachment must not
@@ -1051,6 +1246,12 @@ class StreamingMixin:
                     raise
                 except Exception as e:
                     logger.error(f"💥 Stream: Error processing image data: {e}")
+                    return
+                # Validation precedes this input's own intentional offline handoff.
+                # An unrelated promotion during validation must not inherit the photo.
+                if (not stream_owner.is_current(self) or "data" not in message
+                        or (request is not None and request.retired)
+                        or self._should_drop_magic_command_image(attachment_id)):
                     return
                 if not validated_one_shot_image_b64:
                     logger.error("💥 Stream: 图像数据验证失败")
@@ -1076,17 +1277,75 @@ class StreamingMixin:
                 defer_pending_flush = True
 
             if input_type in _TEXT_SESSION_INPUT_TYPES:
-                if not await self._ensure_offline_session_for_text_input(input_type):
+                if request is not None and request.client is not None and not isinstance(self.session, OmniOfflineClient):
+                    # Either a valid photo or the caption of a rejected photo
+                    # can initiate the move from voice to text.
+                    ready = await self._ensure_offline_session_for_text_input(input_type, request=request)
+                    if not request.matches(self):
+                        if input_type == "text":
+                            if callable(on_dispatch_attempted):
+                                on_dispatch_attempted()
+                            await self._abandon_photo_caption(message)
+                        return
+                else:
+                    ready = await self._ensure_offline_session_for_text_input(input_type)
+                if not ready:
                     return
+                stream_owner = SessionIdentity.capture(self)
 
             if input_type == 'text':
                 # Text mode: send text directly.
                 if isinstance(data, str):
-                    no_interrupt = is_sticker_msg
                     memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
                     combined_items: list[dict] = []
-                    had_queued_stickers = False
                     sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0)
+
+                    def requeue_stickers(items, meta):
+                        nonlocal borrowed_stickers
+                        borrowed_stickers = None
+                        count = self._requeue_deferred_stickers_front(items, meta, expected_epoch=sticker_epoch)
+                        if count:
+                            attachment_ids.difference_update(self._sticker_owners(items))
+                        return count
+
+                    def restore_borrowed_stickers(*, failed=False):
+                        nonlocal borrowed_stickers
+                        if not borrowed_stickers:
+                            return
+                        if message.get("_internal_sticker_batch") is _INTERNAL_STICKER_BATCH_TOKEN:
+                            message["_stickers_restored"] = True
+                        items, meta = borrowed_stickers
+                        if failed:
+                            # A bad sticker or photo must not break every future
+                            # text. Only count preparation failures, per queued item.
+                            items = [dict(item, _prepare_retry=True) for item in items
+                                     if not item.get("_prepare_retry")]
+                            if not items:
+                                borrowed_stickers = None
+                                return
+                        requeue_stickers(items, meta)
+
+                    def finish_cached_input():
+                        # Once the input has failed or been abandoned, cancellation
+                        # of its notice cannot replay it without its discarded photos.
+                        nonlocal replay_on_cancel
+                        if replay_on_cancel and any(
+                            item is message for item in getattr(self, "_pending_input_flush_batch", ())
+                        ):
+                            on_dispatch_attempted()
+                            replay_on_cancel = False
+
+                    async def acknowledge_queued(count):
+                        nonlocal replay_on_cancel
+                        # The sticker queue already owns this input, even if
+                        # the acknowledgement is cancelled during startup.
+                        if replay_on_cancel:
+                            on_dispatch_attempted()
+                            replay_on_cancel = False
+                        await self._send_sticker_status_ack(
+                            WsEventType.STICKER_QUEUED, reason="assistant_speaking",
+                            request_id=message.get("request_id"), queued_count=count,
+                        )
 
                     def _sticker_turn_invalidated() -> bool:
                         # Explicit session end / pause / new dialog bumps _pending_sticker_epoch;
@@ -1098,97 +1357,108 @@ class StreamingMixin:
                             or int(getattr(self, "_pending_sticker_epoch", 0) or 0) != sticker_epoch
                         )
 
+                    pending_stickers = getattr(self, "_pending_sticker_items", None)
                     if is_sticker_msg:
+                        incoming = self._extract_sticker_items(message)
+                        if not incoming:
+                            # An empty caption ends its own request without taking
+                            # photos still owned by a queued sticker on this socket.
+                            if attachment_id and str(attachment_id) not in self._sticker_owners(pending_stickers or []):
+                                attachment_ids.add(str(attachment_id))
+                            return
                         if self._is_speaking_for_sticker(in_own_setup=True):
-                            queued_count = self._enqueue_deferred_stickers(message)
+                            await acknowledge_queued(self._enqueue_deferred_stickers(message, items=incoming))
+                            return
+
+                    absorbed = list(pending_stickers or ())
+                    if absorbed:
+                        borrowed_stickers = (absorbed, getattr(self, "_pending_sticker_meta", None) or {})
+                        pending_stickers.clear()
+                        self._pending_sticker_meta = None
+                        attachment_ids.update(self._sticker_owners(absorbed))
+
+                    if is_sticker_msg:
+                        combined_items = absorbed + incoming
+                        # An automatic flush already took this batch out of
+                        # the queue. A new client frame, by contrast, is not
+                        # part of the previously queued prefix.
+                        if message.get("_internal_sticker_batch") is _INTERNAL_STICKER_BATCH_TOKEN:
+                            borrowed_stickers = (combined_items, message)
+                        self._limit_sticker_batch(combined_items)
+                        attachment_ids.update(self._sticker_owners(combined_items))
+
+                    # Standalone batches and stickers borrowed by ordinary text
+                    # share the same per-item preparation retry budget.
+                    to_resolve = combined_items if is_sticker_msg else absorbed
+                    if to_resolve:
+                        try:
+                            sticker_prompt, sticker_memory, sticker_count = await self._resolve_sticker_items_text(
+                                to_resolve,
+                            )
+                        except Exception as exc:
+                            finish_cached_input()
+                            restore_borrowed_stickers(failed=not isinstance(exc, TextSubmissionSuperseded))
+                            raise
+                        if _sticker_turn_invalidated():
                             logger.debug(
-                                "[%s] Assistant busy; queued sticker without interrupting (queued=%d)",
+                                "[%s] Session ended or sticker queue reset during resolution; discarding %d item(s)",
                                 self.lanlan_name,
-                                queued_count,
-                            )
-                            await self._send_sticker_status_ack(
-                                WsEventType.STICKER_QUEUED,
-                                reason="assistant_speaking",
-                                request_id=message.get("request_id"),
-                                queued_count=queued_count,
+                                len(to_resolve),
                             )
                             return
-                        pending_stickers = getattr(self, "_pending_sticker_items", None)
-                        if isinstance(pending_stickers, list) and pending_stickers:
-                            combined_items.extend(pending_stickers)
-                            pending_stickers.clear()
-                            self._pending_sticker_meta = None
-                        combined_items.extend(self._extract_sticker_items(message))
-                        if len(combined_items) > _MAX_QUEUED_STICKER_ITEMS:
-                            combined_items = combined_items[:_MAX_QUEUED_STICKER_ITEMS]
-                        if combined_items:
-                            resolved_prompt, resolved_memory, resolved_count = (
-                                await self._resolve_sticker_items_text(combined_items)
-                            )
-                            if _sticker_turn_invalidated():
-                                logger.debug(
-                                    "[%s] Session ended or sticker queue reset during resolution; discarding %d item(s)",
-                                    self.lanlan_name,
-                                    len(combined_items),
-                                )
-                                return
+                        if is_sticker_msg:
                             if self._is_speaking_for_sticker(in_own_setup=True):
-                                queued_count = self._requeue_deferred_stickers_front(
-                                    combined_items,
-                                    message,
-                                    expected_epoch=sticker_epoch,
-                                )
-                                logger.debug(
-                                    "[%s] Assistant became busy during sticker resolution; re-queued (queued=%d)",
-                                    self.lanlan_name,
-                                    queued_count,
-                                )
-                                await self._send_sticker_status_ack(
-                                    WsEventType.STICKER_QUEUED,
-                                    reason="assistant_speaking",
-                                    request_id=message.get("request_id"),
-                                    queued_count=queued_count,
-                                )
-                                return
-                            if resolved_count > 0 and resolved_prompt:
-                                data = resolved_prompt
-                                if resolved_memory:
-                                    memory_text = self._clean_frontend_memory_text(resolved_memory)
-                        if not data.strip():
-                            return
-                    else:
-                        # Ordinary interrupting text absorbs any stickers queued while she spoke
-                        # so chronological order is preserved inside one turn.
-                        pending_stickers = getattr(self, "_pending_sticker_items", None)
-                        if isinstance(pending_stickers, list) and pending_stickers:
-                            had_queued_stickers = True
-                            absorbed = list(pending_stickers)
-                            pending_stickers.clear()
-                            self._pending_sticker_meta = None
-                            sticker_prompt, sticker_memory, sticker_count = (
-                                await self._resolve_sticker_items_text(absorbed)
-                            )
-                            if _sticker_turn_invalidated():
-                                logger.debug(
-                                    "[%s] Session ended or sticker queue reset while resolving absorbed stickers",
-                                    self.lanlan_name,
-                                )
+                                await acknowledge_queued(requeue_stickers(combined_items, message))
                                 return
                             if sticker_count > 0 and sticker_prompt:
-                                raw_user_text = data
-                                data = (
-                                    f"{sticker_prompt}\n{raw_user_text}"
-                                    if raw_user_text.strip()
-                                    else sticker_prompt
+                                data = sticker_prompt
+                                if sticker_memory:
+                                    memory_text = self._clean_frontend_memory_text(sticker_memory)
+                        elif sticker_count > 0 and sticker_prompt:
+                            # Keep earlier stickers ahead of the text that absorbed them.
+                            raw_user_text = data
+                            data = f"{sticker_prompt}\n{raw_user_text}" if raw_user_text.strip() else sticker_prompt
+                            clean_sticker_mem = self._clean_frontend_memory_text(sticker_memory)
+                            if clean_sticker_mem:
+                                user_mem_part = memory_text or raw_user_text.strip()
+                                memory_text = (
+                                    f"{clean_sticker_mem}\n{user_mem_part}"
+                                    if user_mem_part
+                                    else clean_sticker_mem
                                 )
-                                clean_sticker_mem = self._clean_frontend_memory_text(sticker_memory)
-                                if clean_sticker_mem:
-                                    user_mem_part = memory_text or raw_user_text.strip()
-                                    memory_text = (
-                                        f"{clean_sticker_mem}\n{user_mem_part}"
-                                        if user_mem_part
-                                        else clean_sticker_mem
-                                    )
+                    if is_sticker_msg and not data.strip():
+                        # Resolution completed, but no valid stickers remain.
+                        borrowed_stickers = None
+                        return
+
+                    _turn_context_job = None
+                    if not is_sticker_msg:
+                        async def abandon_text(reply=None):
+                            finish_cached_input()
+                            # Only the stickers are reusable. Discard this request's
+                            # attachments, including any still being validated.
+                            restore_borrowed_stickers()
+                            if request is not None and not request.matches(self):
+                                await self._abandon_photo_caption(
+                                    message, context_job=_turn_context_job, reply_turn=reply,
+                                )
+                                return
+                            # The caption has already popped its receipt from the
+                            # waiting table. A direct upload may still hold it.
+                            if request is not None:
+                                request.retired = True
+                            if str(attachment_id) in attachment_ids and stream_owner.is_current(self):
+                                self.discard_text_attachments(attachment_id)
+                            await coordinator.abandon_superseded_input(
+                                message.get("request_id"), context_job=_turn_context_job, reply_turn=reply,
+                                source_socket=message.get(_TEXT_SOURCE_SOCKET),
+                            )
+
+                        # Resolving stickers can yield to a later submission.
+                        # Do not interrupt its role work or start a stale retrieval.
+                        if coordinator.text_superseded(text_order):
+                            await abandon_text()
+                            return
 
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
@@ -1202,7 +1472,7 @@ class StreamingMixin:
                         # A local original is a system card, not a prompt. Keep mixed
                         # submissions on the normal path so their attachments are consumed.
                         if (
-                            not is_sticker_msg and not had_queued_stickers
+                            not is_sticker_msg and not absorbed
                             and message.get("input_kind") in (None, "", "text")
                             and record_data == data and data == message.get("data")
                             and not message.get("attachments")
@@ -1281,94 +1551,41 @@ class StreamingMixin:
                     if hasattr(self.session, 'update_max_response_length'):
                         self.session.update_max_response_length(self._get_text_guard_max_length())
 
-                    if not no_interrupt:
-                        # First interrupt currently playing speech (old speech_id), avoiding interruption of the new response.
+                    if not is_sticker_msg:
+                        if local_read:
+                            if await coordinator.interrupt_for_text_input(still_owned=_same_read_turn):
+                                await self._emit_agent_callback_turn_end(message.get("request_id"))
+                            else:
+                                await abandon_text()
+                            return
+
+                        new_user_sid = await coordinator.interrupt_and_claim_text(text_order, stream_owner)
+                        if new_user_sid is None:
+                            await abandon_text()
+                            return
+                    else:
                         async with self.lock:
-                            interrupted_speech_id = self.current_speech_id
-
-                        if local_read and not _same_read_turn():
-                            return
-                        # Then stop the **producer**: an offline session may be running an independent-ASR
-                        # external turn (_external_voice_submit_task), or an ordinary text response not yet
-                        # fully received. speech_id rotates below; without cancellation that stream
-                        # continues emitting deltas attached to the new message's sid. Both streams also share
-                        # _is_responding; whichever finishes first sets False and truncates the other.
-                        # Same criterion as handle_interruption() before preparing an independent-ASR turn.
-                        try:
-                            await self._interrupt_offline_reply(self.session)
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception as _interrupt_error:
-                            # Interruption is best effort: a broken session must not swallow the user's newly typed message
-                            # too. On failure the old stream may keep emitting deltas (the issue this code addresses),
-                            # but that is less harmful than losing the message.
-                            logger.warning(
-                                "[%s] text input could not interrupt the session: %s",
-                                self.lanlan_name,
-                                _interrupt_error,
-                            )
-                        # Interrupted responses no longer reach turn end (cancelled generations skip
-                        # on_response_done). _interrupt_offline_reply finalizes when something was actually
-                        # interrupted (record AI turn + synchronize turn end); pending renewal checks
-                        # and callback delivery become debt, unpaid during this input's processing (_process_stream_input),
-                        # settled by the new response's _finalize_turn_after_emit; if no new response occurs, settle after input processing
-                        # when the session becomes idle.
-
-                        if local_read and not _same_read_turn():
-                            return
-                        self.audio_resampler.clear()
-                        await self._clear_tts_pipeline()
-                        if local_read and not _same_read_turn():
-                            return
-                        await self.send_user_activity(interrupted_speech_id)
-
-                    if local_read:
-                        # Seal the command just like a local menu command. No assistant
-                        # turn, text callback, memory analysis or fresh speech id.
-                        if _same_read_turn():
-                            await self._emit_agent_callback_turn_end(message.get("request_id"))
-                        return
-
-                    # Then generate a new speech_id for this response (TTS and lipsync).
-                    sticker_requeued = False
-                    sticker_discarded = False
-                    async with self.lock:
-                        if is_sticker_msg and _sticker_turn_invalidated():
-                            sticker_discarded = True
-                        elif is_sticker_msg and self._is_speaking_for_sticker(in_own_setup=True):
-                            if combined_items:
-                                self._requeue_deferred_stickers_front(
-                                    combined_items,
-                                    message,
-                                    expected_epoch=sticker_epoch,
+                            if _sticker_turn_invalidated():
+                                logger.debug(
+                                    "[%s] Session ended or sticker queue reset before claiming speech_id; discarding",
+                                    self.lanlan_name,
                                 )
-                            sticker_requeued = True
-                        else:
-                            new_user_sid = rotate_manager_speech_id(self, str(uuid4()))
-                            # Like handle_new_message: synchronously flip _preempted in the same critical section
-                            # as writing sid, preventing prepare_proactive_delivery from intervening between lock
-                            # release and fire() to overwrite the new user sid.
-                            self.state.mark_user_input_preempt()
-                    if sticker_discarded:
-                        logger.debug(
-                            "[%s] Session ended or sticker queue reset before claiming speech_id; discarding",
-                            self.lanlan_name,
-                        )
-                        return
-                    if sticker_requeued:
-                        queued_count = len(getattr(self, "_pending_sticker_items", None) or ())
-                        logger.debug(
-                            "[%s] Assistant became busy before claiming speech_id; re-queued (queued=%d)",
-                            self.lanlan_name,
-                            queued_count,
-                        )
-                        await self._send_sticker_status_ack(
-                            WsEventType.STICKER_QUEUED,
-                            reason="assistant_speaking",
-                            request_id=message.get("request_id"),
-                            queued_count=queued_count,
-                        )
-                        return
+                                return
+                            busy = self._is_speaking_for_sticker(in_own_setup=True)
+                            if busy:
+                                if combined_items:
+                                    requeue_stickers(combined_items, message)
+                            else:
+                                new_user_sid = coordinator.claim_user_speech()
+                        if busy:
+                            queued_count = len(getattr(self, "_pending_sticker_items", None) or ())
+                            logger.debug(
+                                "[%s] Assistant became busy before claiming speech_id; re-queued (queued=%d)",
+                                self.lanlan_name,
+                                queued_count,
+                            )
+                            await acknowledge_queued(queued_count)
+                            return
                     # State machine: text-mode stream_text must emit USER_INPUT too.
                     # handle_new_message runs only in voice mode; this is its text-mode counterpart.
                     await self.state.fire(SessionEvent.USER_INPUT, sid=new_user_sid)
@@ -1495,14 +1712,18 @@ class StreamingMixin:
                     reply_turn = None
                     try:
                         text_request_id = message.get("request_id")
-                        self._active_text_request_id = text_request_id
-                        # Snapshot for this response: its discard / completion callback may run much later
-                        # (close()-truncated responses finalize only when a stalled tool or backoff returns),
-                        # Shared request id / metadata may belong to a newer turn by then.
-                        reply_turn = self._begin_reply_turn(
-                            speech_id=new_user_sid,
-                            request_id=text_request_id,
-                        )
+                        if not is_sticker_msg and not coordinator.can_submit_text(text_order, new_user_sid):
+                            await abandon_text()
+                            return
+                        # Bind completion and transcript callbacks to this input even
+                        # when a later input is already preparing its own reply.
+                        if is_sticker_msg:
+                            self._active_text_request_id = text_request_id
+                            reply_turn = self._begin_reply_turn(
+                                speech_id=new_user_sid, request_id=text_request_id,
+                            )
+                        else:
+                            reply_turn = coordinator.prepare_text_reply(text_order, new_user_sid, text_request_id)
                         reply_turn.observation_input_id = message.get("_conversation_input_id")
                         reply_turn.user_input_text = record_data if is_chat_input_source(message_source) else ""
                         reply_turn.observation_audio_expected = bool(self.use_tts)
@@ -1623,19 +1844,17 @@ class StreamingMixin:
                             stream_text_kwargs["on_generation_started"] = (
                                 lambda: _release_deferred_pending_flush(schedule_async=True)
                             )
-                        def _mark_cb_turn_committed() -> None:
-                            nonlocal _cb_turn_committed
+                        def _mark_turn_committed() -> None:
+                            nonlocal _cb_turn_committed, borrowed_stickers
                             _cb_turn_committed = True
+                            borrowed_stickers = None
 
                         if _agent_cb_images:
                             stream_text_kwargs["system_prefix_images"] = _agent_cb_images
-                        if _agent_cb_drained:
-                            # Use this request's commit notification for both
-                            # text-only and image callbacks. Another request's
-                            # history growth cannot establish this one's delivery.
-                            stream_text_kwargs["on_turn_committed"] = (
-                                _mark_cb_turn_committed
-                            )
+                        if _agent_cb_drained or borrowed_stickers:
+                            # Only this request's history insertion commits its
+                            # callbacks and borrowed stickers. Image preparation can yield.
+                            stream_text_kwargs["on_turn_committed"] = _mark_turn_committed
                         if input_transcript_callback:
                             stream_text_kwargs["input_transcript_callback"] = input_transcript_callback
                         if memory_text:
@@ -1657,17 +1876,17 @@ class StreamingMixin:
                             )
                         ):
                             if combined_items:
-                                self._requeue_deferred_stickers_front(
-                                    combined_items,
-                                    message,
-                                    expected_epoch=sticker_epoch,
-                                )
+                                requeue_stickers(combined_items, message)
                             logger.debug(
                                 "[%s] Sticker turn superseded before dispatch; re-queued %d item(s)",
                                 self.lanlan_name,
                                 len(combined_items),
                             )
                             return
+                        if not is_sticker_msg and not coordinator.can_submit_text(text_order, new_user_sid):
+                            await abandon_text(reply_turn)
+                            return
+                        superseded = False
                         try:
                             if _focus_thinking:
                                 # Focused-cognition turns enable thinking: pulse the frontend in advance so
@@ -1678,7 +1897,7 @@ class StreamingMixin:
                                 # OmniOfflineClient.on_thinking_active on its first
                                 # reasoning chunk (handle_thinking_active). Either way
                                 # the bubble clears on the first visible token
-                                # (send_lanlan_response) or in the finally below.
+                                # (send_character_response) or in the finally below.
                                 #
                                 # Warning: set True **inside** try; this call itself awaits
                                 # WebSocket lock / send_json. Cancellation here during teardown leaves
@@ -1700,19 +1919,38 @@ class StreamingMixin:
                                 )
                             ):
                                 if combined_items:
-                                    self._requeue_deferred_stickers_front(
-                                        combined_items,
-                                        message,
-                                        expected_epoch=sticker_epoch,
-                                    )
+                                    requeue_stickers(combined_items, message)
                                 logger.debug(
                                     "[%s] Sticker turn superseded before stream_text; re-queued %d item(s)",
                                     self.lanlan_name,
                                     len(combined_items),
                                 )
                                 return
+                            # The thinking indicator can yield one last time. A stale
+                            # input never advances the pending-input dispatch cursor.
+                            if not is_sticker_msg:
+                                async with self.lock:
+                                    # A carried speech ID keeps the reply alive but
+                                    # cannot transfer its pictures to the new client.
+                                    superseded = (
+                                        not coordinator.can_submit_text(text_order, new_user_sid)
+                                        or (request is not None and not request.matches(self))
+                                    )
+                                    if not superseded:
+                                        # Preparing text inputs may claim in either order.
+                                        # Give the one actually submitting its own reserved
+                                        # speech id, never the pending input's id.
+                                        if coordinator.same_reply_speech(new_user_sid):
+                                            reply_turn.speech_id = self.current_speech_id
+                                        else:
+                                            rotate_manager_speech_id(self, reply_turn.speech_id)
+                                            coordinator.note_text_speech(text_order, reply_turn.speech_id)
+                                if superseded:
+                                    await abandon_text(reply_turn)
+                                    return
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
+                                replay_on_cancel = False
                             # Several awaits (thinking bubble, etc.) follow context collection; recheck immediately before the actual call,
                             # without further awaits, and omit context if session changed or this turn was superseded.
                             if "turn_context" in stream_text_kwargs and not (
@@ -1742,12 +1980,61 @@ class StreamingMixin:
                                 from main_logic.reply_tail import reply_tail_registry
 
                                 reply_tail_registry.prepare_reply(self, reply_turn, user_text=record_data)
+                            # Another input can still be preparing its text. Never let
+                            # this invocation take those images from the shared queue.
+                            staged = tuple(getattr(self, "_request_staged_images", ()) or ())
+                            reserved = frozenset(
+                                id(image) for rid, image in staged if rid not in attachment_ids
+                            )
+                            if reserved:
+                                stream_text_kwargs["reserved_image_ids"] = reserved
+                            if staged and attachment_ids:
+                                def reserve_restored_images():
+                                    # The client may await retirement of an old model
+                                    # before propagating the error. Protect rolled-back
+                                    # photos immediately, including borrowed sticker photos.
+                                    if not stream_owner.is_current(self):
+                                        return
+                                    pending = {id(image) for image in self.session._pending_images}
+                                    tracked = {id(image) for _, image in self._request_staged_images}
+                                    for rid, image in staged:
+                                        if rid in attachment_ids and id(image) in pending and id(image) not in tracked:
+                                            self._record_request_staged_image(rid, image)
+                                            tracked.add(id(image))
+
+                                stream_text_kwargs["on_attachments_restored"] = reserve_restored_images
                             observation_token = _reply_observation_owner.set(reply_turn)
                             # The page's listening observation for this message,
                             # read only if the reply calls toolkit music.status.
                             listening_token = bind_listening_packet(message)
                             try:
+                                if not is_sticker_msg:
+                                    stream_text_kwargs["check_submission"] = coordinator.note_text_submission(
+                                        text_order, reply_turn,
+                                    )
                                 await self.session.stream_text(data, **stream_text_kwargs)
+                                borrowed_stickers = None
+                                attachment_ids.clear()
+                            except (asyncio.CancelledError, Exception) as exc:
+                                restore_borrowed_stickers(
+                                    failed=not isinstance(exc, (asyncio.CancelledError, TextSubmissionSuperseded)),
+                                )
+                                # A failed vision switch restores dequeued images. Drop
+                                # this request's originals before yielding, even if a
+                                # concurrent prune removed them from the live ledger.
+                                if staged and stream_owner.is_current(self):
+                                    for owner_id in attachment_ids:
+                                        self._discard_request_staged_images(owner_id, staged=staged)
+                                    # A reset queue may already contain a fresh batch
+                                    # under the same request id. Leave its new photos alone.
+                                    attachment_ids.difference_update(self._sticker_owners(
+                                        getattr(self, "_pending_sticker_items", None) or []
+                                    ))
+                                if isinstance(exc, TextSubmissionSuperseded):
+                                    superseded = True
+                                    await abandon_text(reply_turn)
+                                    return
+                                raise
                             finally:
                                 reset_listening_packet(listening_token)
                                 _reply_observation_owner.reset(observation_token)
@@ -1760,7 +2047,8 @@ class StreamingMixin:
                             # on _focus_thinking would leave it stuck on tool-only / empty
                             # / error turns. _push_focus_thinking is idempotent, so a no-op
                             # clear when nothing pulsed costs nothing.
-                            await self._push_focus_thinking(False)
+                            if not superseded:
+                                await self._push_focus_thinking(False)
                     finally:
                         # Cover **every** await between drain and history insertion,
                         # not just stream_text: teardown can cancel this input task inside
@@ -1787,7 +2075,7 @@ class StreamingMixin:
             
             if input_type in _IMAGE_INPUT_TYPES:
                 try:
-                    if self._should_drop_magic_command_image(message.get("request_id")):
+                    if self._should_drop_magic_command_image(attachment_id):
                         return
                     target_session = self.session
                     image_arrival_time = (
@@ -1820,6 +2108,10 @@ class StreamingMixin:
                                                self.lanlan_name, ann_err)
 
                         if not self.is_active or self.session is not target_session:
+                            return
+                        # A caption can be retired during background validation.
+                        if ("data" not in message or (request is not None and not request.matches(self))
+                                or self._should_drop_magic_command_image(attachment_id)):
                             return
                         # Checked after validation: the share may have stopped
                         # while this frame was still being decoded.
@@ -1883,10 +2175,6 @@ class StreamingMixin:
                                 and self._live_share_frame_targets_text_session()
                             ):
                                 return
-                            # screen/camera validation runs in background; the same request's slash shortcut
-                            # may already have executed, so recheck before buffering to avoid attaching its screenshot to the next message.
-                            if self._should_drop_magic_command_image(message.get("request_id")):
-                                return
                             # Add only to pending queue for sending with text.
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
@@ -1894,11 +2182,10 @@ class StreamingMixin:
                             if not self.is_active or self.session is not target_session:
                                 return
                             image_accepted = True
-                            # Record the attachment's request owner: later slash shortcuts remove
-                            # only their own buffered attachments, leaving earlier messages' images alone.
-                            self._record_request_staged_image(
-                                message.get("request_id"), image_b64
-                            )
+                            # An image-only submission has no matching text frame.
+                            # Keep its existing next-message behavior.
+                            if message.get("input_kind") != "image_only":
+                                self._record_request_staged_image(attachment_id, image_b64)
                             image_data = (
                                 ""
                                 if input_type in {"avatar_drop_image", "user_image"}
@@ -1975,6 +2262,16 @@ class StreamingMixin:
                     logger.error(f"💥 Stream: Error processing image data: {e}")
                     return
 
+        except asyncio.CancelledError:
+            # Keep the slot of an interrupted replay. A voice takeover during
+            # preparation must still win after the flush is restarted.
+            if replay_on_cancel and input_type == "text" and not is_sticker_msg and any(
+                item is message for item in getattr(self, "_pending_input_flush_batch", ())
+            ):
+                message["_text_input_order"] = text_order
+            if replay_on_cancel and attachment_ids and attachment_id:
+                attachment_ids.discard(str(attachment_id))
+            raise
         except web_exceptions.ConnectionClosedError as e:
             # A retired client may surface its close after the replacement has
             # already taken over, including while sending the diagnostic.
@@ -1993,6 +2290,13 @@ class StreamingMixin:
             logger.error(f"💥 {error_message}")
             await self.send_status(json.dumps({"code": "API_UNKNOWN_ERROR", "details": {"msg": error_message}}))
         finally:
+            if borrowed_stickers:
+                restore_borrowed_stickers()
+            if attachment_ids and stream_owner is not None and stream_owner.is_current(self):
+                if request is not None and str(attachment_id) in attachment_ids:
+                    request.retired = True
+                for owner_id in attachment_ids:
+                    self.discard_text_attachments(owner_id)
             if defer_pending_flush:
                 defer_pending_flush = False
                 self._deferred_pending_input_flush_count = max(

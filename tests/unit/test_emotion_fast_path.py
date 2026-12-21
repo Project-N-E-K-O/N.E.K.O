@@ -538,7 +538,7 @@ def test_fast_path_carries_the_slot_api_protocol(em, monkeypatch, protocol):
         em.chat_config["api_protocol"] = protocol
     seen: list = []
 
-    async def _fast(text, messages, lanlan_name, *, chat_config, config_manager):
+    async def _fast(text, messages, character_name, *, chat_config, config_manager):
         seen.append(dict(chat_config))
         return {"emotion": "happy", "confidence": 0.9}
 

@@ -39,17 +39,17 @@ class TheaterEpisodeRetractRequest(BaseModel):
     archive_attempt: int = Field(default=0, ge=0)
 
 
-def _theater_story_event_id(lanlan_name: str, message) -> str:
+def _theater_story_event_id(character_name: str, message) -> str:
     """Always use the same bounded event ID for a story in the time index."""  # noqa: DOCSTRING_CJK
 
     story_id, _ = theater_memory_episode_key(message)
     digest = hashlib.sha256(
-        f"{lanlan_name}\x1f{story_id}".encode("utf-8")
+        f"{character_name}\x1f{story_id}".encode("utf-8")
     ).hexdigest()
     return f"theater-story-{digest}"
 
 
-def _theater_index_events(lanlan_name: str, messages: list) -> dict[str, tuple[str, list]]:
+def _theater_index_events(character_name: str, messages: list) -> dict[str, tuple[str, list]]:
     """Build story-aggregated time-index events from all theater memories in recent."""  # noqa: DOCSTRING_CJK
 
     grouped: dict[str, list] = {}
@@ -62,7 +62,7 @@ def _theater_index_events(lanlan_name: str, messages: list) -> dict[str, tuple[s
             grouped.setdefault(story_id, []).append(message)
     return {
         story_id: (
-            _theater_story_event_id(lanlan_name, story_messages[-1]),
+            _theater_story_event_id(character_name, story_messages[-1]),
             story_messages,
         )
         for story_id, story_messages in grouped.items()
@@ -193,7 +193,7 @@ async def write_visit_facts(lanlan_name: str, req: VisitFactsRequest):
     """
     from . import idempotency
 
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
     if _routes.runtime.fact_store is None:
         raise HTTPException(
             status_code=503,
@@ -302,7 +302,7 @@ async def write_visit_facts(lanlan_name: str, req: VisitFactsRequest):
 )
 async def list_theater_memory_stories(lanlan_name: str):
     """Expose saved public summaries for management after a package is deleted."""
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
     characters = await _routes.runtime._config_manager.aload_characters()
     if lanlan_name not in characters.get("猫娘", {}):
         raise HTTPException(status_code=404, detail="character_not_found")
@@ -321,7 +321,7 @@ async def list_theater_memory_stories(lanlan_name: str):
 
 
 async def _drop_theater_memory_reindexed(
-    lanlan_name: str,
+    character_name: str,
     current: list,
     should_drop,
     drop_recent,
@@ -341,8 +341,8 @@ async def _drop_theater_memory_reindexed(
     if remaining is None:
         remaining = [message for message in current if not should_drop(message)]
     reconcile_result = await _routes.runtime.time_manager.areconcile_theater_conversations(
-        _theater_index_events(lanlan_name, remaining),
-        lanlan_name,
+        _theater_index_events(character_name, remaining),
+        character_name,
     )
     try:
         removed_recent = await drop_recent()
@@ -350,7 +350,7 @@ async def _drop_theater_memory_reindexed(
         try:
             try:
                 actual = await _routes.runtime.recent_history_manager.aget_recent_history(
-                    lanlan_name,
+                    character_name,
                 )
             except Exception:
                 _routes.logger.exception(
@@ -359,8 +359,8 @@ async def _drop_theater_memory_reindexed(
                 )
                 actual = current
             await _routes.runtime.time_manager.areconcile_theater_conversations(
-                _theater_index_events(lanlan_name, actual),
-                lanlan_name,
+                _theater_index_events(character_name, actual),
+                character_name,
             )
         except Exception:
             _routes.logger.exception("[MemoryServer] %s: time index rollback failed", operation)
@@ -376,7 +376,7 @@ async def forget_theater_memory(
 ):
     """Idempotently delete the specified story's hot memory and time index."""  # noqa: DOCSTRING_CJK
 
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
     story_id = request.story_id.strip()
     if not story_id:
         raise HTTPException(status_code=422, detail="story_id_required")
@@ -433,11 +433,11 @@ async def forget_theater_memory(
         ) from exc
 
 
-async def _sync_theater_experience(lanlan_name: str, story_id: str, session_id: str, remaining: list) -> None:
+async def _sync_theater_experience(character_name: str, story_id: str, session_id: str, remaining: list) -> None:
     """Make a session's shared-experience card match what recent memory holds after a retraction."""
-    language = await _routes._resolve_foreground_memory_language(lanlan_name, None)
+    language = await _routes._resolve_foreground_memory_language(character_name, None)
     await _routes.experience_routes.sync_theater_experience_after_retract(
-        lanlan_name, story_id, session_id, remaining, language,
+        character_name, story_id, session_id, remaining, language,
     )
 
 
@@ -457,7 +457,7 @@ async def retract_theater_episode(
     dropped instead of resurrecting the declined summary.
     """
 
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
     story_id = request.story_id.strip()
     session_id = request.session_id.strip()
     through = int(request.archive_through_revision)

@@ -114,7 +114,7 @@ async def game_log_enable(request: Request):
         data = {}
     session_id = str(data.get("session_id") or data.get("sessionId") or "").strip()
     game_type = str(data.get("game_type") or data.get("gameType") or "game").strip()
-    lanlan_name = str(data.get("lanlan_name") or data.get("lanlanName") or "").strip()
+    character_name = str(data.get("lanlan_name") or data.get("lanlanName") or "").strip()
     if not session_id:
         return {"ok": False, "reason": "missing_session_id"}
 
@@ -128,13 +128,13 @@ async def game_log_enable(request: Request):
     if validation_error is not None:
         return validation_error
 
-    entry = _enable_game_session_debug_log(game_type, session_id, lanlan_name=lanlan_name)
+    entry = _enable_game_session_debug_log(game_type, session_id, character_name=character_name)
     if entry is None:
         return {"ok": False, "reason": "enable_failed", "session_id": session_id, "game_type": game_type}
     item = _append_game_session_debug_log(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         category="route",
         event="session_log_enabled",
         source=str(data.get("source") or "backend"),
@@ -159,7 +159,7 @@ async def game_log_ingest(request: Request):
         data = {}
     session_id = str(data.get("session_id") or data.get("sessionId") or "").strip()
     game_type = str(data.get("game_type") or data.get("gameType") or "game").strip()
-    lanlan_name = str(data.get("lanlan_name") or data.get("lanlanName") or "").strip()
+    character_name = str(data.get("lanlan_name") or data.get("lanlanName") or "").strip()
     if not session_id:
         return {"ok": False, "reason": "missing_session_id"}
 
@@ -191,7 +191,7 @@ async def game_log_ingest(request: Request):
     item = _append_game_session_debug_log(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         level=str(data.get("level") or "info"),
         category=str(data.get("category") or "frontend"),
         event=str(data.get("event") or data.get("type") or "client_event"),

@@ -25,6 +25,10 @@ class LiveJudgment:
         self.revision = live.dialogue.revision
         self.epoch = live.dialogue.input_epoch
         self.request = None
+        self._latest_request = None
+        self._tool_result = None
+        capture = getattr(live.client, "capture_live_plugin", None)
+        self.plugin = capture() if callable(capture) else None
         self.read_lock = asyncio.Lock()
         self._last_fact = None
         self._waiting_lookup = None
@@ -57,8 +61,8 @@ class LiveJudgment:
             await self.read(request, deadline=deadline)
 
     async def _ready_for_read(self, deadline):
-        # Only formal requests have a deadline and can wait for a pending
-        # frame. The caller bounds the entire read, including admission.
+        # Formal requests and completed lookups carry their own deadlines.
+        # A speculative state pre-read must never hold the microphone.
         if deadline is not None and self._same_input():
             await self.live.dialogue.wait_for_pending_pcm(self.revision)
             if asyncio.get_running_loop().time() >= deadline:
@@ -78,7 +82,12 @@ class LiveJudgment:
 
     async def read(self, request=None, *, deadline=None):
         """A provider lookup never waits for classification or needs its permission."""
-        if not await self._ready_for_read(deadline) or self._covered(request, deadline):
+        if not await self._ready_for_read(deadline):
+            return
+        if request is not None and deadline is not None:
+            if self._latest_request is None or deadline > self._latest_request[1]:
+                self._latest_request = request, deadline
+        if self._covered(request, deadline):
             return
         if request is not None and self.request is None:
             # An explicit ID can still join a speculative read already in flight.
@@ -88,13 +97,15 @@ class LiveJudgment:
                 return
             if request is None and self.request is not None:
                 return
-            callback = self.live.client.on_live_delegation
-            if callback is None:
-                return
             self.request = request
-            lookup = request or LiveDelegation("", self.live.dialogue.committed_end_ms, self.text)
-            async with asyncio.timeout(5):
-                result = await callback(lookup)
+            result = self._tool_result
+            if result is None:
+                callback = self.live.client.on_live_delegation
+                if callback is None:
+                    return
+                lookup = request or LiveDelegation("", self.live.dialogue.committed_end_ms, self.text)
+                async with asyncio.timeout(5):
+                    result = await callback(lookup)
             if not isinstance(result, LiveResult):
                 return
             write = _FactWrite(delegated=self.request is not None)
@@ -103,8 +114,9 @@ class LiveJudgment:
                     result.content,
                     fact_write=write,
                     deadline=deadline,
+                    valid=result.valid,
                     delegation_id=self.request.request_id if self.request else None,
-                    announce=request is not None and result.announce,
+                    announce=result.announce and (request is not None or result is self._tool_result),
                 ):
                     self._last_fact = write
                     return
@@ -113,9 +125,32 @@ class LiveJudgment:
                 if deadline is None or write.started or self.current():
                     return
 
-    async def _submit(self, content, *, fact_write=None, deadline=None, **kwargs):
+    async def _read_tool(self, route):
+        lookup = getattr(self.live.client, "on_live_lookup", None)
+        if lookup is None:
+            return
+        # A provider request can get ready facts before the router finishes.
+        # A specific lookup adds new information. Its retries reuse the read.
+        async with asyncio.timeout(5) as window:
+            result = await lookup(route, self.text, self.current)
+            if not isinstance(result, LiveResult):
+                return
+            async with self.read_lock:
+                if not self._same_input() or (result.valid and not result.valid()):
+                    return
+                # A request's deadline limits delivery to that ID. The result
+                # belongs to the admitted input and can satisfy a later request.
+                self._tool_result = result
+                self._last_fact = self._waiting_lookup = None
+                request, deadline = self._latest_request or (None, window.when())
+            await self.read(request, deadline=deadline)
+
+    async def _submit(self, content, *, fact_write=None, deadline=None, valid=None, **kwargs):
         def current():
-            return self.current() and (deadline is None or asyncio.get_running_loop().time() < deadline)
+            return (
+                self.current() and (valid is None or valid())
+                and (deadline is None or asyncio.get_running_loop().time() < deadline)
+            )
 
         submitted = await self.live.updates.submit(
             content, guard=current, fact_write=fact_write, **kwargs
@@ -140,6 +175,10 @@ class LiveJudgment:
             return
         if route == "state":
             await self.read()
+        elif route in ("memory", "knowledge", "progress"):
+            await self._read_tool(route)
+        elif route == "plugin" and self.plugin is not None:
+            await self.plugin(self.text, self.current)
         elif route == "task":
             # A prediction is never permission or an execution receipt.
             await self._submit('{"task_requested":true,"action_confirmed":false}')

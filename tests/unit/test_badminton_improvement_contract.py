@@ -194,11 +194,11 @@ def test_badminton_horse_mode_is_removed_from_template_runtime():
 def test_badminton_invite_character_request_uses_invited_lanlan_name():
     html = _badminton_html()
 
-    assert "window.__nekoBadmintonQueryLanlanName = queryLanlan || '';" in html
-    assert "lanlan_name: queryLanlan || ''" in html
-    assert "lanlan_name: queryLanlan || 'badminton_demo'" not in html
-    assert "var requestedLanlanName = String(window.__nekoBadmintonQueryLanlanName || '').trim();" in html
-    assert "characterPath += '?lanlan_name=' + encodeURIComponent(requestedLanlanName);" in html
+    assert "window.__nekoBadmintonQueryCharacterName = queryCharacterName || '';" in html
+    assert "lanlan_name: queryCharacterName || ''" in html
+    assert "lanlan_name: queryCharacterName || 'badminton_demo'" not in html
+    assert "var requestedCharacterName = String(window.__nekoBadmintonQueryCharacterName || '').trim();" in html
+    assert "characterPath += '?lanlan_name=' + encodeURIComponent(requestedCharacterName);" in html
     assert "var charResp = await fetch(characterPath);" in html
     assert "var live2dPath = charData.live2d_path || '/static/yui-lolita/yui-lolita.model3.json';" in html
     assert "window.lanlan_config.model_type = 'live2d';" in html
@@ -1624,12 +1624,12 @@ def test_badminton_scoring_waits_for_route_end_and_records_run_max():
     assert "function getRunMaxDistancePx() {" in html
     assert "var routeEndPromise = null;" in html
     assert "var completedSessionId = sessionId;" in html
-    assert "var completedLanlanName = getRouteLanlanName();" in html
+    assert "var completedCharacterName = getRouteCharacterName();" in html
     assert "var routeEndReady = endedRoute && routeEndPromise ? routeEndPromise.catch(function () {}) : Promise.resolve();" in html
     assert "if (routeEndResult && routeEndResult.state) applyRouteIdentity(routeEndResult.state);" in html
-    assert "var scoreLanlanName = completedLanlanName || getRouteLanlanName();" in html
+    assert "var scoreCharacterName = completedCharacterName || getRouteCharacterName();" in html
     assert "session_id: completedSessionId," in html
-    assert "lanlan_name: scoreLanlanName," in html
+    assert "lanlan_name: scoreCharacterName," in html
     assert "var entry = recordGame(game.bestStreak, getRunMaxDistancePx(), game.totalScore, game.shotTypeCount);" in html
     assert "keepalive: true" in html
     assert "var routeEndRequest = fetch(url, { method: 'POST'" in html
@@ -1731,7 +1731,7 @@ def test_badminton_deferred_character_resolution_starts_only_active_requests():
         let characterPromise;
 
         const loadLocalLeaderboard = () => ({ personal_best: null, recent_games: [] });
-        const getRouteLanlanName = () => 'Mimi';
+        const getRouteCharacterName = () => 'Mimi';
         const getDuelDifficultyName = () => 'normal';
         const getConversationLanguagePayload = () => ({ render_language: 'en' });
         const _badmintonGameMemoryPolicyPayload = () => ({});
@@ -1819,7 +1819,7 @@ def test_badminton_deferred_character_resolution_starts_only_active_requests():
 @pytest.mark.unit
 def test_badminton_frame_loop_is_cancellable_on_dispose():
     html = BADMINTON_TEMPLATE.read_text(encoding="utf-8")
-    frame_section = html[html.index("function loop(ts) {"):html.index("function getRouteLanlanName()", html.index("function loop(ts) {"))]
+    frame_section = html[html.index("function loop(ts) {"):html.index("function getRouteCharacterName()", html.index("function loop(ts) {"))]
 
     assert "var badmintonFrameRequestId = 0;" in html
     assert "var badmintonHiddenFrameTimer = 0;" in html
@@ -1937,7 +1937,7 @@ async def test_badminton_player_aim_fallback_without_a_hint_decision(monkeypatch
         const document = {body: {dataset: {roleRuntime: '__ROLE_FLAG__'}}};
         const getRequestLanguage = () => 'en', normalizeRequestLanguagePrimary = value => value;
         const isLikelyChineseFallbackLine = () => true;
-        const game = {}, currentMood = 'calm', currentMode = 'duel', lanlanName = 'A', sessionId = 'test';
+        const game = {}, currentMood = 'calm', currentMode = 'duel', pageCharacterName = 'A', sessionId = 'test';
         const getDuelDifficultyName = () => 'normal', isDuelMode = () => false;
         const getConversationLanguagePayload = () => ({}), _badmintonGameMemoryPolicyPayload = () => ({});
         const autoAdjustMood = () => {}, emitCardEvent = () => {}, notifyBadmintonEventListeners = () => {};
@@ -2406,12 +2406,12 @@ def test_badminton_voice_entries_freeze_route_identity():
     assert "if (!_voiceEntryMatchesCurrentSession(entry)) return Promise.resolve();" in html
     assert "if (!_voiceEntryMatchesCurrentSession(pending)) {" in html
     assert "var entrySessionId = String((event && event.session_id) || sessionId || '');" in html
-    assert "var entryLanlanName = String((event && (event.lanlan_name || event.lanlanName)) || getRouteLanlanName() || lanlanName || '');" in html
+    assert "var entryCharacterName = String((event && (event.lanlan_name || event.lanlanName)) || getRouteCharacterName() || pageCharacterName || '');" in html
     assert "sessionId: entrySessionId," in html
-    assert "lanlanName: entryLanlanName," in html
+    assert "lanlanName: entryCharacterName," in html
     assert "var entrySessionId = entry.sessionId || sessionId;" in html
     assert "session_id: entrySessionId," in html
-    assert "lanlan_name: entryLanlanName," in html
+    assert "lanlan_name: entryCharacterName," in html
 
 
 @pytest.mark.unit
@@ -2438,7 +2438,7 @@ def test_badminton_starts_route_after_character_resolution_before_avatar_loading
     after_ready_start = html.index("function startRouteAfterCharacterReady() {")
     after_ready = html[after_ready_start:html.index("function endRoute(", after_ready_start)]
     assert "return startRoute();" in after_ready
-    assert "var routeLanlanName = getRouteLanlanName();" in html
+    assert "var routeLanlanName = getRouteCharacterName();" in html
     assert "var routeSessionId = sessionId;" in html
     assert "lanlan_name: routeLanlanName" in html
     assert "if (badmintonGameDisposed || sessionId !== routeSessionId || endedRoute || game.state === 'game_over') {" in html

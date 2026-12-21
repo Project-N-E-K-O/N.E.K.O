@@ -19,7 +19,7 @@ function createManager({ pet = false, linuxX11 = false } = {}) {
     };
     const window = {
         PIXI,
-        __LANLAN_IS_ELECTRON_PET__: pet === true,
+        __NEKO_IS_ELECTRON_PET__: pet === true,
         __NEKO_DESKTOP_RUNTIME__: linuxX11 ? { isLinuxX11: true } : undefined,
         innerWidth: 1920,
         innerHeight: 1080,

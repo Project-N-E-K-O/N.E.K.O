@@ -215,7 +215,7 @@ _V1_ACTIVE_PRESET_IDS = frozenset({
 
 
 # ============================================================================
-# Persona prompt template, structurally aligned with prompts_chara._LANLAN_PROMPT_TEMPLATE.
+# Persona prompt template, structurally aligned with prompts_chara._CHARACTER_PROMPT_TEMPLATE.
 #
 # Placeholder conventions:
 #   - {_no_repetition} / {_char_setting}
@@ -607,7 +607,7 @@ def _resolve_lang_key(lang: str | None) -> str:
 def _build_persona_prompt(preset_id: str, lang: str | None = None, gender: str = "female") -> str:
     """Build a preset's complete v1 system prompt in the given language.
 
-    Isomorphic to prompts_chara._build_lanlan_prompt:
+    Isomorphic to prompts_chara._build_character_prompt:
     - shared localized fragments (no_repetition / char_setting) come from _L10N
     - shared English sections (Format/WARNING/IMPORTANT/Visual Info seasoning) come from _PERSONA_SHARED_EN
     - the remaining localized sections come from _PERSONA_L10N[preset_id][lang]
@@ -652,7 +652,7 @@ def get_persona_prompt_guidance(
 
     Args:
         preset_id: id of one of the built-in personas.
-        lang: explicit language; when None, uses the current global language (aligned with get_lanlan_prompt).
+        lang: explicit language; when None, uses the current global language (aligned with get_character_prompt).
         version: ``'v2'`` (default upgraded persona) or ``'v1'`` (legacy fallback when supported).
         gender: gender kind of the card, ``"male"`` or anything else for the female wording.
 

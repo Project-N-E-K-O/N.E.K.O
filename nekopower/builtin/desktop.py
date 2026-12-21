@@ -785,9 +785,6 @@ _NEKO_SELF_WINDOW_TITLE_SUBSTRINGS: tuple[str, ...] = (
     "n.e.k.o 憑證管理中心",
     "n.e.k.o 認証情報管理センター",
     "n.e.k.o 자격 증명 관리 센터",
-    "api key settings - project lanlan",
-    "api key 设置 - project lanlan",
-    "api key 設置 - project lanlan",
 )
 _PROTECTED_DIALOG_TITLE_SUBSTRINGS: tuple[str, ...] = (
     *_HARD_PROTECTED_DIALOG_TITLE_SUBSTRINGS,

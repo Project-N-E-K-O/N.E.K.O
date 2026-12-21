@@ -277,7 +277,7 @@ def passive_text_views(host, selected):
     within_budget, _ = _select_callbacks_within_token_budget(
         views,
         AGENT_CALLBACK_TOTAL_MAX_TOKENS,
-        lanlan_name=host.lanlan_name,
+        character_name=host.lanlan_name,
         master_name=host.master_name,
     )
     return within_budget

@@ -23,7 +23,7 @@ import {
 } from '../../floating-controls/constants';
 import { _forEachNekoIdleReturnButton, _getNekoIdleReturnContainerFromButton } from '../drag/return-controls';
 import {
-    _getNekoIdleCurrentLanlanName,
+    _getNekoIdleCurrentCharacterName,
     _getNekoIdleReactChatMinimizedShell,
 } from '../idle-journey-and-presentation';
 import {
@@ -791,7 +791,7 @@ export function _postNekoIdleCat1PlayYarnVisibilityState(hidden?: any, detail: a
     const message = Object.assign({}, detail && typeof detail === 'object' ? detail : {}, {
         action: 'idle_cat1_play_yarn_visibility',
         source: 'pet-window',
-        lanlan_name: _getNekoIdleCurrentLanlanName(),
+        lanlan_name: _getNekoIdleCurrentCharacterName(),
         hidden: !!hidden,
         timestamp: Date.now()
     });

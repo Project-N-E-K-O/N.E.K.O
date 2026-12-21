@@ -32,7 +32,7 @@ import pytest
 
 from config.prompts import prompts_sys
 from config.prompts._gender import gender_variants, gendered
-from config.prompts.prompts_chara import detect_default_prompt_info, get_lanlan_prompt, is_default_prompt
+from config.prompts.prompts_chara import detect_default_prompt_info, get_character_prompt, is_default_prompt
 
 ROOT = Path(__file__).resolve().parents[2]
 LANGS = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
@@ -48,7 +48,7 @@ RESOLVERS = {"_loc", "gendered", "gender_variants"}
 # Functions that put a prompt together from several marked pieces and resolve the
 # whole of it before returning.
 WHOLE_PROMPT_BUILDERS = {
-    ("prompts_chara.py", "_build_lanlan_prompt"),
+    ("prompts_chara.py", "_build_character_prompt"),
     ("prompts_persona_v2.py", "_assemble_v2_prompt"),
     ("prompts_persona_v2.py", "build_default_base_prompt_v2"),
     ("prompts_persona_v2.py", "build_persona_prompt_v2"),
@@ -297,16 +297,16 @@ STORED_DEFAULTS = json.loads(
 @pytest.mark.parametrize("version", ["v1", "v2"])
 @pytest.mark.parametrize("lang", LANGS)
 def test_default_prompts_of_both_genders_are_recognized(lang, version):
-    male = get_lanlan_prompt(lang, version, "male")
-    assert male != get_lanlan_prompt(lang, version) == get_lanlan_prompt(lang, version, "")
-    for prompt in (STORED_DEFAULTS[version][lang], get_lanlan_prompt(lang, version), male):
+    male = get_character_prompt(lang, version, "male")
+    assert male != get_character_prompt(lang, version) == get_character_prompt(lang, version, "")
+    for prompt in (STORED_DEFAULTS[version][lang], get_character_prompt(lang, version), male):
         assert is_default_prompt(prompt)
         assert detect_default_prompt_info(prompt) == (version, lang)
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
 def test_english_default_differs_only_in_pronouns(version):
-    female, male = (re.findall(r"\w+|\W", get_lanlan_prompt("en", version, kind)) for kind in ("female", "male"))
+    female, male = (re.findall(r"\w+|\W", get_character_prompt("en", version, kind)) for kind in ("female", "male"))
     assert len(female) == len(male)
     changed = {pair for pair in zip(female, male) if pair[0] != pair[1]}
     allowed = {("she", "he"), ("her", "his"), ("Her", "His"), ("herself", "himself"), ("catgirl", "neko")}

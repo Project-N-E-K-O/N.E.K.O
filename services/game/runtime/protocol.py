@@ -138,7 +138,7 @@ def _prune_game_route_end_tombstones(
 
 
 def _remember_game_route_end_before_start(
-    lanlan_name: str,
+    character_name: str,
     game_type: str,
     session_id: str,
     route_instance_id: str = "",
@@ -151,7 +151,7 @@ def _remember_game_route_end_before_start(
     now = monotonic()
     prune_fn(now)
     key = (
-        str(lanlan_name or ""),
+        str(character_name or ""),
         str(game_type or ""),
         str(session_id or "default"),
         str(route_instance_id or ""),
@@ -162,7 +162,7 @@ def _remember_game_route_end_before_start(
 
 
 def _consume_game_route_end_before_start(
-    lanlan_name: str,
+    character_name: str,
     game_type: str,
     session_id: str,
     route_instance_id: str = "",
@@ -174,7 +174,7 @@ def _consume_game_route_end_before_start(
     now = monotonic()
     prune_fn(now)
     key = (
-        str(lanlan_name or ""),
+        str(character_name or ""),
         str(game_type or ""),
         str(session_id or "default"),
         str(route_instance_id or ""),
@@ -384,19 +384,19 @@ def _sdk_active_route_from_payload(
     resolve_name_fn: Callable[[Any], str],
     instance_error_fn: Callable[[dict | None, dict], dict | None],
 ) -> tuple[str, str, dict | None, dict | None]:
-    lanlan_name = resolve_name_fn(data.get("lanlan_name"))
+    character_name = resolve_name_fn(data.get("lanlan_name"))
     session_id = str(data.get("session_id") or data.get("sessionId") or "").strip()
-    if not lanlan_name:
+    if not character_name:
         return "", session_id, None, {"ok": False, "reason": "missing_lanlan_name"}
-    state = active_state_fn(lanlan_name, game_type)
+    state = active_state_fn(character_name, game_type)
     if not state:
         if allow_pre_route:
             route_instance_error = instance_error_fn(None, data)
             if route_instance_error is not None:
-                return lanlan_name, session_id, None, route_instance_error
-            return lanlan_name, session_id, None, None
+                return character_name, session_id, None, route_instance_error
+            return character_name, session_id, None, None
         return (
-            lanlan_name,
+            character_name,
             session_id,
             None,
             {
@@ -412,7 +412,7 @@ def _sdk_active_route_from_payload(
         # pin an exact session; everyone else adopts the active one.
         if str(data.get("sdk_route_instance_id") or "").strip():
             return (
-                lanlan_name,
+                character_name,
                 session_id,
                 state,
                 {
@@ -424,7 +424,7 @@ def _sdk_active_route_from_payload(
         session_id = current_session_id
     elif session_id != current_session_id:
         return (
-            lanlan_name,
+            character_name,
             session_id,
             state,
             {
@@ -437,12 +437,12 @@ def _sdk_active_route_from_payload(
         instance_error_fn(state, data) if state and state.get("game_route_active") else None
     )
     if route_instance_error is not None:
-        return lanlan_name, session_id, state, route_instance_error
-    return lanlan_name, session_id, state, None
+        return character_name, session_id, state, route_instance_error
+    return character_name, session_id, state, None
 
 
 def _character_route_owned_by_another_game(
-    lanlan_name: str, game_type: str, *, active_state_fn: Callable[..., dict | None]
+    character_name: str, game_type: str, *, active_state_fn: Callable[..., dict | None]
 ) -> bool:
     """True when the character's active route belongs to a different game slot.
 
@@ -471,18 +471,18 @@ def _character_route_owned_by_another_game(
     opened during that window has its opening lines refused. The refusal is
     visible to the caller (``ok: false`` plus a reason), never silent.
     """
-    if not lanlan_name:
+    if not character_name:
         return False
-    if active_state_fn(lanlan_name, game_type) is not None:
+    if active_state_fn(character_name, game_type) is not None:
         return False
-    return active_state_fn(lanlan_name) is not None
+    return active_state_fn(character_name) is not None
 
 
 def _game_route_stale_session_response(
     state: dict | None,
     session_id: str,
     *,
-    lanlan_name: str,
+    character_name: str,
     method: str,
 ) -> dict | None:
     if not (state and session_id and session_id != str(state.get("session_id") or "")):
@@ -493,7 +493,7 @@ def _game_route_stale_session_response(
         "skipped": "stale_session",
         "reason": "session_id_mismatch",
         "handled": False,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "method": method,
         "state": _public_route_state(state),
     }
@@ -518,7 +518,7 @@ def _game_route_closed_session_response(
     data: dict[str, Any],
     *,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     method: str,
 ) -> dict | None:
     source = str(data.get("source") or "")
@@ -534,7 +534,7 @@ def _game_route_closed_session_response(
         "skipped": "stale_session",
         "reason": "route_closed",
         "handled": False,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "method": method,
         "state": _public_route_state(None),
     }
@@ -555,10 +555,10 @@ def _game_route_closed_session_response(
     return result
 
 
-def _resolve_lanlan_name(raw: Any = None, *, character_info_fn: Callable[[], dict]) -> str:
-    lanlan_name = str(raw or "").strip()
-    if lanlan_name:
-        return lanlan_name
+def _resolve_character_name(raw: Any = None, *, character_info_fn: Callable[[], dict]) -> str:
+    character_name = str(raw or "").strip()
+    if character_name:
+        return character_name
     try:
         return str(character_info_fn().get("lanlan_name") or "").strip()
     except Exception:
@@ -693,7 +693,7 @@ def _strip_ssml_like_tags(text: str) -> str:
 
 
 def _check_badminton_chat_rate(
-    lanlan_name: str,
+    character_name: str,
     session_id: str,
     *,
     monotonic: Callable[[], float],
@@ -701,7 +701,7 @@ def _check_badminton_chat_rate(
     max_calls: int,
     window_seconds: float,
 ) -> bool:
-    key = f"{str(lanlan_name or '').strip()}:{str(session_id or '').strip()}"
+    key = f"{str(character_name or '').strip()}:{str(session_id or '').strip()}"
     now = monotonic()
     cutoff = now - window_seconds
     window = [ts for ts in windows.get(key, []) if ts >= cutoff]

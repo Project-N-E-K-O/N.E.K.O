@@ -120,7 +120,7 @@ async def game_badminton_leaderboard(
     return await _svc.aget_badminton_leaderboard(
         game_type,
         session_id=session_id,
-        lanlan_name=lanlan_name,
+        character_name=lanlan_name,
         limit=limit,
         offset=offset,
         open_db_fn=_open_badminton_scores_db,

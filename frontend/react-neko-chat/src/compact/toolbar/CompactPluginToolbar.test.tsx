@@ -722,8 +722,8 @@ describe('useCompactToolbarPlugins localechange refresh', () => {
       }), { status: 200 });
     }));
 
-    function Harness({ lanlanName }: { lanlanName: string }) {
-      const state = useCompactToolbarPlugins({ ...toolbarDefaults, lanlanName });
+    function Harness({ lanlanName: characterName }: { lanlanName: string }) {
+      const state = useCompactToolbarPlugins({ ...toolbarDefaults, lanlanName: characterName });
       return <div data-testid="state">{state.nekopowerEnabled ? 'on' : 'off'}</div>;
     }
 
@@ -749,8 +749,8 @@ describe('useCompactToolbarPlugins localechange refresh', () => {
       }), { status: 200 });
     }));
 
-    function Harness({ lanlanName }: { lanlanName: string }) {
-      const state = useCompactToolbarPlugins({ ...toolbarDefaults, lanlanName });
+    function Harness({ lanlanName: characterName }: { lanlanName: string }) {
+      const state = useCompactToolbarPlugins({ ...toolbarDefaults, lanlanName: characterName });
       return (
         <div>
           <div data-testid="plugin">{state.plugins[0]?.id ?? ''}</div>

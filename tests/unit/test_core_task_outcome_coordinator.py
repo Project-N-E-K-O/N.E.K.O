@@ -104,13 +104,13 @@ class _PureFakeHost:
         self,
         ws: Any = None,
         *,
-        lanlan_name: str = "Mikan",
+        character_name: str = "Mikan",
         can_fire: bool = True,
         voice_attach_wait_s: float = 0.25,
         loop_provider: Any = None,
     ) -> None:
         self.ws = ws
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self.can_fire = can_fire
         self.voice_attach_wait_s = voice_attach_wait_s
         self.loop_provider = loop_provider
@@ -121,7 +121,7 @@ class _PureFakeHost:
     def get_websocket(self) -> Any:
         return self.ws
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         return self.lanlan_name
 
     def can_fire_task(self) -> bool:

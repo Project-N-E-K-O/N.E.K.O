@@ -162,7 +162,7 @@ export function initAppState(): void {
         voiceInputLifecycleState: 'off',
         gameRouteActive: false,
         gameRouteGameType: '',
-        gameRouteLanlanName: '',
+        gameRouteCharacterName: '',
         gameRouteSessionId: '',
         gameRouteInstanceId: '',
         // Bounded, expiring route tombstones reject delayed STT-gate events

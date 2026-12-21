@@ -30,7 +30,7 @@ async def speak_committed_line(
     *,
     session_id: str,
     state_revision: int,
-    lanlan_name: str,
+    character_name: str,
     resolve_current_catgirl: Callable[[], str],
     get_session_manager: Callable[[], Any],
     metadata_kind: str,
@@ -47,10 +47,10 @@ async def speak_committed_line(
     except Exception as exc:
         logger.warning("小剧场 TTS 解析当前猫娘失败，降级为纯文字: %s", type(exc).__name__)
         return {"ok": True, "skipped": "project_tts_unavailable"}
-    if current_name != str(lanlan_name or "").strip():
+    if current_name != str(character_name or "").strip():
         return {"ok": True, "skipped": "character_changed"}
     try:
-        manager = get_session_manager().get(lanlan_name) if lanlan_name else None
+        manager = get_session_manager().get(character_name) if character_name else None
     except Exception as exc:
         logger.warning("小剧场 TTS 获取播放器失败，降级为纯文字: %s", type(exc).__name__)
         return {"ok": True, "skipped": "project_tts_unavailable"}

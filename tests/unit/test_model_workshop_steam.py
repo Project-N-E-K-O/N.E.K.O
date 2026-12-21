@@ -79,7 +79,7 @@ async def test_subscription_through_real_character_save(application, owner, inst
         assert get_reserved(after[NAME], "character_origin") == get_reserved(before[NAME], "character_origin")
         avatar = get_reserved(after[NAME], "avatar")
         assert avatar["asset_source_id"] == ITEM and avatar["asset_source"] == "steam_workshop"
-        assert get_reserved(runtime.module.lanlan_basic_config[NAME], "avatar") == avatar
+        assert get_reserved(runtime.module.character_basic_config[NAME], "avatar") == avatar
         if kind == "live2d":
             assert avatar[kind]["model_path"] == "测试 model/Avatar.model3.json"
         elif kind == "vrm":

@@ -292,11 +292,11 @@ function showNekoSpeech(line) {
 }
 
 function prewarmNekoVoice(name = opponentName) {
-  const lanlanName = String(name || '').trim();
-  if (!lanlanName || lanlanName === 'N.E.K.O' || lanlanName === prewarmedVoiceName) return;
-  prewarmedVoiceName = lanlanName;
+  const characterName = String(name || '').trim();
+  if (!characterName || characterName === 'N.E.K.O' || characterName === prewarmedVoiceName) return;
+  prewarmedVoiceName = characterName;
   const keys = ['voiceOpening', 'voiceScore', 'voiceMouseSteal', 'voiceHit', 'voiceChaos', 'voiceWin', 'voiceLose'];
-  const lines = keys.flatMap(key => voiceLines(key, { name:lanlanName }));
+  const lines = keys.flatMap(key => voiceLines(key, { name:characterName }));
   void preloadNekoSpeech(lines).then(result => {
     if (!result?.ok) {
       prewarmedVoiceName = '';
@@ -315,8 +315,8 @@ function speakNeko(lineKey, { kind='game-event', interrupt=false } = {}) {
   if (!line) return false;
   showNekoSpeech(line);
   if (!state.sound) return false;
-  const lanlanName = String(opponentName || '').trim();
-  if (!lanlanName || lanlanName === 'N.E.K.O') return false;
+  const characterName = String(opponentName || '').trim();
+  if (!characterName || characterName === 'N.E.K.O') return false;
   const now = Date.now();
   // An interrupting line (result, cursor steal, hit) replaces the current one.
   if (!interrupt && now < voiceGuardUntil) return false;

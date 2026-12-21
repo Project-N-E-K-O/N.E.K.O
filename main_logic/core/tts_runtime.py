@@ -1475,7 +1475,7 @@ class TtsRuntimeMixin:
 
     def _get_voice_id(self) -> str:
         raw = get_reserved(
-            self.lanlan_basic_config[self.lanlan_name],
+            self.character_basic_config[self.lanlan_name],
             'voice_id',
             default='',
             legacy_keys=('voice_id',),

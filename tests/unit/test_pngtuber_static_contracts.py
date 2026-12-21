@@ -26,7 +26,7 @@ def test_pngtuber_mobile_web_detection_uses_canonical_width_predicate():
 
     assert "if (isModelManagerPage()) return false;" in block
     assert "document.body?.classList.contains('electron-chat-window')" in block
-    assert "if (window.__LANLAN_IS_ELECTRON_PET__) return false;" in block
+    assert "if (window.__NEKO_IS_ELECTRON_PET__) return false;" in block
     assert "typeof window.isMobileWidth === 'function'" in block
     assert "return window.innerWidth <= 768;" in block
 
@@ -139,18 +139,18 @@ def test_pngtuber_save_binds_identity_and_payload_at_enqueue():
     # Capture identity/payload at enqueue and recheck at execution (Codex P1): cross-type hot switches call only
     # hide(), retaining the save chain; lazy name reads would PUT A's pngtuber configuration into the current character's
     # record (the backend still writes fields preserved by model_type)
-    assert "const queuedName = this.resolveDirectLanlanName();" in save_block
+    assert "const queuedName = this.resolveDirectCharacterName();" in save_block
     assert "const queuedPayload = {" in save_block
     # Capture identity/payload synchronously and reserve the chain slot synchronously (append before any await):
     # enqueueing after awaited fallback-name resolution can reverse save order when resolutions complete out of order
     assert save_block.index("const queuedPayload = {") < save_block.index(
-        "const queuedName = this.resolveDirectLanlanName();"
+        "const queuedName = this.resolveDirectCharacterName();"
     )
-    assert save_block.index("const queuedName = this.resolveDirectLanlanName();") < save_block.index(
+    assert save_block.index("const queuedName = this.resolveDirectCharacterName();") < save_block.index(
         "const runSave = async () => {"
     )
     assert save_block.index("const runSave = async () => {") < save_block.index(
-        "if (this.resolveDirectLanlanName() !== queuedName)"
+        "if (this.resolveDirectCharacterName() !== queuedName)"
     )
     # Reject configurations lacking a directly readable name before enqueue (rather than using /api/config fallback): without safely bound identity,
     # send nothing (CodeRabbit Major)
@@ -161,13 +161,13 @@ def test_pngtuber_save_binds_identity_and_payload_at_enqueue():
     run_save_block = save_block[save_block.index("const runSave = async () => {"):]
     # runSave is synchronous from checks through PUT, without fallback-resolution awaits: no reordering window or post-check
     # drift window; identity binds at enqueue, and PUT uses that captured name
-    assert "resolveCurrentLanlanName" not in run_save_block
+    assert "resolveCurrentCharacterName" not in run_save_block
     pre_fetch = run_save_block[:run_save_block.index("const response = await fetch(")]
     assert "await " not in pre_fetch
     assert "encodeURIComponent(queuedName)" in run_save_block
     assert "JSON.stringify(queuedPayload)" in run_save_block
     assert "(window.lanlan_config?.model_type || '').toLowerCase() !== 'pngtuber'" in run_save_block
-    assert "this.resolveDirectLanlanName() !== queuedName" in run_save_block
+    assert "this.resolveDirectCharacterName() !== queuedName" in run_save_block
     # Recheck transition state before sending: transitions starting after enqueue (such as opening model management
     # and saving a new package while reset is queued) must also cancel the save
     assert "this.isTransitionBlockingPlacementSave()" in run_save_block
@@ -1222,7 +1222,7 @@ const window = {{
   location: {{ pathname: '/' }},
   innerWidth: primaryWindowBounds.width,
   innerHeight: primaryWindowBounds.height,
-  __LANLAN_IS_ELECTRON_PET__: true,
+  __NEKO_IS_ELECTRON_PET__: true,
   lanlan_config: {{ model_type: 'pngtuber' }},
   requestAnimationFrame,
   electronScreen: {{
@@ -2181,7 +2181,7 @@ def test_pngtuber_floating_controls_auto_hide_like_live2d_without_touching_other
     ]
     lock_block = source[
         source.index("        updateLockIconPosition()"):
-        source.index("        async resolveCurrentLanlanName()")
+        source.index("        async resolveCurrentCharacterName()")
     ]
 
     assert "this._pngtuberFloatingControlsVisible = true;" in setup_block
@@ -2437,7 +2437,7 @@ def test_pngtuber_locked_hover_fade_revalidates_and_clears_on_leave():
     ]
     guard = leave[leave.index("if (event.pointerType === 'touch'"):leave.index("return;")]
     assert "|| event.relatedTarget" in guard
-    assert "|| window.__LANLAN_IS_ELECTRON_PET__)" in guard
+    assert "|| window.__NEKO_IS_ELECTRON_PET__)" in guard
     assert leave.index("this._fadePointerX = NaN;") < leave.index("clearFadeActiveState();")
     assert leave.index("cancelAnimationFrame(pendingFrame);") < leave.index("clearFadeActiveState();")
     assert "{ target: window, event: 'pointerout', handler: onPointerOut }" in setup_block

@@ -222,7 +222,7 @@ async def test_scoped_batch_rendering_runs_off_the_event_loop(monkeypatch):
         offloaded.append(func)
         return await real_to_thread(func, *args, **kwargs)
 
-    async def _llm(prompt, lanlan_name, **kwargs):
+    async def _llm(prompt, character_name, **kwargs):
         return []
 
     monkeypatch.setattr(asyncio, "to_thread", _record_to_thread)

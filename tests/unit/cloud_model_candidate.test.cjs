@@ -134,7 +134,7 @@ for (const oldType of ['vrm', 'pngtuber']) for (const phase of ['idle', 'idle-re
             confirmModelLoad() {},
             reloadOptions: { preservePreviousUntilLoaded: true },
             normalizedReloadOptions: { preservePreviousUntilLoaded: true },
-            currentLanlanName: 'Synthetic',
+            currentCharacterName: 'Synthetic',
             currentSwitchAttempt: 1, appState: { isSwitchingCatgirl: false, _switchAttemptCounter: 1 },
             newModelPath: '/candidate.model3.json', preparedLive2DModel: candidate,
             typeChanged: true, oldModelType: oldType, oldLive3dSubType: 'mmd',

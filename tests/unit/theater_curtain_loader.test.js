@@ -39,7 +39,7 @@ function createHarness({ curtainOff = false, pet = false, failOnce = '', failAlw
         BroadcastChannel: FakeChannel,
         localStorage: { getItem: (k) => (k === 'neko.galCurtain.enabled' && curtainOff ? 'off' : null) },
         addEventListener(type, fn) { listeners.set(type, fn); },
-        __LANLAN_IS_ELECTRON_PET__: pet,
+        __NEKO_IS_ELECTRON_PET__: pet,
     };
     window.window = window;
     const context = vm.createContext({ window, document, localStorage: window.localStorage,

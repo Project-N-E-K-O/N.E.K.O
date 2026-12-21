@@ -26,7 +26,7 @@ import pytest
 
 from config import CHARACTER_GENDER_FIELD_KEYS, get_character_gender_kind, get_shipped_gender_values
 from config.prompts._gender import current_prompt_gender, prompt_character, record_character_genders
-from config.prompts.prompts_chara import get_lanlan_prompt
+from config.prompts.prompts_chara import get_character_prompt
 from config.prompts.prompts_sys import _loc
 from utils import persona_presets
 from utils.config_manager.characters import CharactersMixin
@@ -70,11 +70,11 @@ def _zh(monkeypatch):
 def test_default_prompt_follows_the_card(version):
     def prompt(gender):
         card = _card(gender)
-        card["_reserved"] = {"persona_prompt_version": version, "system_prompt": get_lanlan_prompt("zh", "v2")}
+        card["_reserved"] = {"persona_prompt_version": version, "system_prompt": get_character_prompt("zh", "v2")}
         return _resolve_effective_character_prompt(card)
 
-    today = get_lanlan_prompt("zh", version)
-    assert prompt("男") == get_lanlan_prompt("zh", version, "male") != today
+    today = get_character_prompt("zh", version)
+    assert prompt("男") == get_character_prompt("zh", version, "male") != today
     assert [prompt(value) for value in ("女", None, "机器人", "男孩子")] == [today] * 4
 
 
@@ -99,7 +99,7 @@ def test_preset_prompt_and_profile_follow_the_card(preset, version):
 def test_synced_guidance_switches_only_while_it_is_shipped_text():
     card = _card("男", preset="frail_younger_sister", source="chat_sync")
     male = persona_presets.get_persona_prompt_guidance("frail_younger_sister", "zh", gender="male")
-    assert _append_persona_guidance_to_prompt(get_lanlan_prompt("zh"), card) == male
+    assert _append_persona_guidance_to_prompt(get_character_prompt("zh"), card) == male
     override = card["_reserved"]["persona_override"]
     override["prompt_guidance"] = edited = override["prompt_guidance"] + " 她很安静。"
     override["profile"] = {**override["profile"], "性格": "她很安静。"}
@@ -111,8 +111,8 @@ def test_synced_guidance_switches_only_while_it_is_shipped_text():
 def test_reading_the_cards_records_their_gender():
     manager = _characters("Ren", Ren=_card("Male"), Yui=_card("女"))
     prompts = manager.get_character_data()[5]
-    assert prompts["Ren"] == get_lanlan_prompt("zh", gender="male")
-    assert prompts["Yui"] == get_lanlan_prompt("zh")
+    assert prompts["Ren"] == get_character_prompt("zh", gender="male")
+    assert prompts["Yui"] == get_character_prompt("zh")
     assert _loc(TABLE, "zh") == "他在等"
     with prompt_character("Yui"):
         assert _loc(TABLE, "en") == "She is waiting"

@@ -57,7 +57,7 @@ from utils.language_utils import (
 from utils.natural_expression_candidates import CandidateMinerError, normalize_language
 
 from . import gates, review, runtime
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger, validate_character_name_param
 from .gates import _INITIAL_DELAY_HABITUAL_PHRASES
 from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .locale_state import get_character_prompt_locale
@@ -110,7 +110,7 @@ async def _arefresh_habitual_phrases_one(
 ) -> bool:
     """Recompute one character's list when it is due (or ``force``). Returns whether it was written."""
     try:
-        name = validate_lanlan_name(raw_name)
+        name = validate_character_name_param(raw_name)
     except Exception:
         return False
     if name != raw_name:
@@ -253,7 +253,7 @@ async def recompute_habitual_phrases(lanlan_name: str):
     runs twice at once for one character.
     """
     try:
-        name = validate_lanlan_name(lanlan_name)
+        name = validate_character_name_param(lanlan_name)
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid lanlan_name") from exc
     if name in _refreshing:

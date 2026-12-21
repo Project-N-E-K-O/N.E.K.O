@@ -13,7 +13,7 @@ from main_logic.role_runtime import expression, install_work, runtime
 def _role(key="a"):
     manager = SimpleNamespace(
         lanlan_name=key,
-        lanlan_basic_config={key: {"_reserved": {"character_uid": key * 32}}},
+        character_basic_config={key: {"_reserved": {"character_uid": key * 32}}},
         user_language="zh-CN", send_status=AsyncMock(return_value=True),
     )
     owner = runtime.get_runtime(manager)

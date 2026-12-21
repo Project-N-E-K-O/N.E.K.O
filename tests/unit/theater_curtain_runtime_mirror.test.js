@@ -49,7 +49,7 @@ test('mirror inputs carry the session of the box shown, and the runtime drops ot
         setOnTheaterEnd(fn) { handlers.end = fn; },
     };
     const window = {
-        __LANLAN_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan,
+        __NEKO_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan,
         nekoGalCurtain: { enabled: () => true, state: () => ({ active: true, sessionId: 'x' }) },
         setInterval: () => 0,
     };
@@ -79,7 +79,7 @@ test("with two theater windows the mirror keeps the curtain's show: other props,
     };
     const curtain = { enabled: () => true, state: () => ({ active: true, sessionId: 'x' }) };
     const window = {
-        __LANLAN_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan, nekoGalCurtain: curtain,
+        __NEKO_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan, nekoGalCurtain: curtain,
         setInterval: (fn) => { tick = fn; return 1; },
     };
     window.window = window;
@@ -120,7 +120,7 @@ test('a pet window whose curtain shows no show takes no box and names no show in
     const host = { setViewProps(p) { shown.push(p); }, openWindow() {}, closeWindow() {},
         setOnTheaterSubmit() {}, setOnTheaterSuggestedInputSelect() {}, setOnTheaterEnd() {} };
     const window = {
-        __LANLAN_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan,
+        __NEKO_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan,
         nekoGalCurtain: { enabled: () => true, state: () => ({ active: false, sessionId: '' }) },
         setInterval: () => 0,
     };
@@ -142,7 +142,7 @@ test('when the curtain here lets go of the show, the mirror tells that theater w
         setOnTheaterSubmit() {}, setOnTheaterSuggestedInputSelect() {}, setOnTheaterEnd() {} };
     let st = { active: true, sessionId: 'x' };
     const window = {
-        __LANLAN_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan,
+        __NEKO_IS_ELECTRON_PET__: true, reactChatWindowHost: host, BroadcastChannel: Chan,
         nekoGalCurtain: { enabled: () => true, state: () => st },
         setInterval: () => 0,
     };

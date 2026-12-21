@@ -88,7 +88,7 @@ def truncate_prompt_value(value: Any, *, max_tokens: int, max_items: int = 8) ->
 
 def _load_character_profile(
     config_manager: Any | None,
-    lanlan_name: str,
+    character_name: str,
 ) -> str:
     """Read the bound card first, then compatible persona-memory supplements.
 
@@ -97,9 +97,9 @@ def _load_character_profile(
     other traits. This is read-only and never creates or synchronizes persona data.
     """  # noqa: DOCSTRING_CJK
     root = getattr(config_manager, "app_docs_dir", None) if config_manager is not None else None
-    if not lanlan_name:
+    if not character_name:
         return ""
-    name = str(lanlan_name).strip()
+    name = str(character_name).strip()
     try:
         characters = config_manager.load_characters()
     except Exception:

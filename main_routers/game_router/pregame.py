@@ -69,18 +69,18 @@ from .game_context import _normalize_text_items  # noqa: F401
 
 
 async def _fetch_recent_history_for_pregame(
-    lanlan_name: str,
+    character_name: str,
     *,
     language: str | None = None,
 ) -> tuple[str, str]:
-    return await _pregame._fetch_recent_history_for_pregame(lanlan_name, language=language, log=logger)
+    return await _pregame._fetch_recent_history_for_pregame(character_name, language=language, log=logger)
 
 
 async def _run_pregame_context_ai(
     *,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     recent_history: str,
     neko_initiated: bool,
     neko_invite_text: str,
@@ -88,9 +88,9 @@ async def _run_pregame_context_ai(
     extra_payload: dict | None = None,
 ) -> dict:
     return await _pregame._run_pregame_context_ai(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         recent_history=recent_history,
         neko_initiated=neko_initiated,
         neko_invite_text=neko_invite_text,
@@ -104,9 +104,9 @@ async def _run_pregame_context_ai(
 
 async def _run_soccer_pregame_context_ai(
     *,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
-    lanlan_prompt: str,
+    character_prompt: str,
     recent_history: str,
     neko_initiated: bool,
     neko_invite_text: str,
@@ -115,9 +115,9 @@ async def _run_soccer_pregame_context_ai(
     structured_output_isolation_id: str = "",
 ) -> dict:
     return await _pregame._run_soccer_pregame_context_ai(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         master_name=master_name,
-        lanlan_prompt=lanlan_prompt,
+        character_prompt=character_prompt,
         recent_history=recent_history,
         neko_initiated=neko_initiated,
         neko_invite_text=neko_invite_text,
@@ -133,7 +133,7 @@ async def _build_soccer_pregame_context(
     *,
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     neko_initiated: bool,
     neko_invite_text: str,
     prompt_locale: str | None = None,
@@ -141,7 +141,7 @@ async def _build_soccer_pregame_context(
     return await _pregame._build_soccer_pregame_context(
         game_type=game_type,
         session_id=session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         neko_initiated=neko_initiated,
         neko_invite_text=neko_invite_text,
         prompt_locale=prompt_locale,
@@ -159,7 +159,7 @@ async def _build_badminton_pregame_context(
     *,
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     neko_initiated: bool,
     neko_invite_text: str,
     mode: str = "spectator",
@@ -168,7 +168,7 @@ async def _build_badminton_pregame_context(
     return await _pregame._build_badminton_pregame_context(
         game_type=game_type,
         session_id=session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         neko_initiated=neko_initiated,
         neko_invite_text=neko_invite_text,
         mode=mode,

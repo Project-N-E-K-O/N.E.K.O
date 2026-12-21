@@ -49,7 +49,7 @@ def _log_game_debug_material(
     *,
     game_type: str = "",
     session_id: str = "",
-    lanlan_name: str = "",
+    character_name: str = "",
     source: str = "",
 ) -> None:
     """Delegate debug-material metadata logging while preserving router logger routing."""
@@ -58,7 +58,7 @@ def _log_game_debug_material(
         material,
         game_type=game_type,
         session_id=session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         source=source,
         log=logger,
     )

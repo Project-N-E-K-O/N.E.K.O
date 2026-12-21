@@ -245,14 +245,14 @@ def _postgame_replacement_route_active(
         return False
     if source_state.get("_sdk_route_superseded") is True:
         return True
-    lanlan_name = str(source_state.get("lanlan_name") or "")
-    if not lanlan_name:
+    character_name = str(source_state.get("lanlan_name") or "")
+    if not character_name:
         return False
     states_map = _game_route_states if route_states is None else route_states
     return any(
         candidate is not source_state
         and candidate.get("game_route_active") is True
-        and str(candidate.get("lanlan_name") or "") == lanlan_name
+        and str(candidate.get("lanlan_name") or "") == character_name
         for candidate in list(states_map.values())
     )
 
@@ -270,8 +270,8 @@ async def _postgame_delivery_guard(
     if not isinstance(source_state, dict):
         yield True
         return
-    lanlan_name = str(source_state.get("lanlan_name") or "")
-    if not lanlan_name:
+    character_name = str(source_state.get("lanlan_name") or "")
+    if not character_name:
         yield True
         return
     # Two separate budgets on purpose. The short one bounds ACQUISITION: if a
@@ -282,7 +282,7 @@ async def _postgame_delivery_guard(
     # acquisition budget instead would kill an ordinary slow-but-healthy
     # postgame line — one LLM reply plus a TTS feed routinely exceeds 5s.
     is_replaced = replacement_route_active_fn or _postgame_replacement_route_active
-    lock = get_supersede_lock_fn(lanlan_name)
+    lock = get_supersede_lock_fn(character_name)
     async with asyncio.timeout(lock_timeout_seconds):
         await lock.acquire()
     try:
@@ -383,7 +383,7 @@ async def _cancel_route_game_speech(
         for correlation_id in reversed(correlation_ids):
             await push_speech_cancel_fn(
                 mgr,
-                lanlan_name=str(state.get("lanlan_name") or ""),
+                character_name=str(state.get("lanlan_name") or ""),
                 game_type=str(state.get("game_type") or ""),
                 session_id=str(state.get("session_id") or ""),
                 route_instance_id=str(state.get("_sdk_route_instance_id") or ""),
@@ -808,14 +808,14 @@ async def _run_postgame_realtime_nudge_task(
     delivery_guard = delivery_guard_fn or _postgame_delivery_guard
     get_realtime_session = active_realtime_session_fn or (lambda _mgr: None)
 
-    lanlan_name = str(archive.get("lanlan_name") or "")
+    character_name = str(archive.get("lanlan_name") or "")
     instruction = build_instruction(archive, options)
     _log_game_debug_material(
         "postgame_realtime_nudge_instruction",
         instruction,
         game_type=str(archive.get("game_type") or ""),
         session_id=str(archive.get("session_id") or ""),
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         source="game_end",
         log=active_log,
     )
@@ -828,7 +828,7 @@ async def _run_postgame_realtime_nudge_task(
                         "🎮 赛后 Realtime 主动搭话跳过: game=%s session=%s lanlan=%s attempt=%d reason=route_superseded",
                         archive.get("game_type"),
                         archive.get("session_id"),
-                        lanlan_name,
+                        character_name,
                         attempt,
                     )
                     return
@@ -838,7 +838,7 @@ async def _run_postgame_realtime_nudge_task(
                         "🎮 赛后 Realtime 主动搭话跳过: game=%s session=%s lanlan=%s attempt=%d reason=no_active_realtime_session",
                         archive.get("game_type"),
                         archive.get("session_id"),
-                        lanlan_name,
+                        character_name,
                         attempt,
                     )
                     return
@@ -847,7 +847,7 @@ async def _run_postgame_realtime_nudge_task(
                         "🎮 赛后 Realtime 主动搭话跳过: game=%s session=%s lanlan=%s attempt=%d reason=realtime_session_changed",
                         archive.get("game_type"),
                         archive.get("session_id"),
-                        lanlan_name,
+                        character_name,
                         attempt,
                     )
                     return
@@ -858,7 +858,7 @@ async def _run_postgame_realtime_nudge_task(
                         "🎮 赛后 Realtime 主动搭话跳过: game=%s session=%s lanlan=%s attempt=%d reason=trigger_unavailable",
                         archive.get("game_type"),
                         archive.get("session_id"),
-                        lanlan_name,
+                        character_name,
                         attempt,
                     )
                     return
@@ -868,7 +868,7 @@ async def _run_postgame_realtime_nudge_task(
                 "🎮 赛后 Realtime 主动搭话尝试: game=%s session=%s lanlan=%s attempt=%d delay=%.1fs delivered=%s",
                 archive.get("game_type"),
                 archive.get("session_id"),
-                lanlan_name,
+                character_name,
                 attempt,
                 delay,
                 delivered,
@@ -882,7 +882,7 @@ async def _run_postgame_realtime_nudge_task(
                 "🎮 赛后 Realtime 主动搭话超时: game=%s session=%s lanlan=%s attempt=%d",
                 archive.get("game_type"),
                 archive.get("session_id"),
-                lanlan_name,
+                character_name,
                 attempt,
             )
             return
@@ -891,7 +891,7 @@ async def _run_postgame_realtime_nudge_task(
                 "🎮 赛后 Realtime 主动搭话异常: game=%s session=%s lanlan=%s attempt=%d err=%s",
                 archive.get("game_type"),
                 archive.get("session_id"),
-                lanlan_name,
+                character_name,
                 attempt,
                 exc,
             )
@@ -899,7 +899,7 @@ async def _run_postgame_realtime_nudge_task(
         "🎮 赛后 Realtime 主动搭话放弃: game=%s session=%s lanlan=%s attempts=%d",
         archive.get("game_type"),
         archive.get("session_id"),
-        lanlan_name,
+        character_name,
         len(delays),
     )
 
@@ -949,7 +949,7 @@ async def _deliver_postgame_to_realtime(
         text,
         game_type=str(archive.get("game_type") or ""),
         session_id=str(archive.get("session_id") or ""),
-        lanlan_name=str(archive.get("lanlan_name") or ""),
+        character_name=str(archive.get("lanlan_name") or ""),
         source="game_end",
         log=active_log,
     )
@@ -993,7 +993,7 @@ async def _deliver_postgame_to_realtime(
             instruction,
             game_type=str(archive.get("game_type") or ""),
             session_id=str(archive.get("session_id") or ""),
-            lanlan_name=str(archive.get("lanlan_name") or ""),
+            character_name=str(archive.get("lanlan_name") or ""),
             source="game_end",
             log=active_log,
         )
@@ -1376,7 +1376,7 @@ async def _deliver_postgame_text_bubble(
             event,
             game_type=game_type,
             session_id=session_id,
-            lanlan_name=str(archive.get("lanlan_name") or ""),
+            character_name=str(archive.get("lanlan_name") or ""),
             source="game_end",
             log=active_log,
         )
@@ -1474,14 +1474,14 @@ async def _deliver_postgame_text_bubble(
             postgame_entry = postgame_meta.get("_postgame_entry")
             postgame_cache_session_id = postgame_meta.get("_postgame_cache_session_id")
         if postgame_entry is not None:
-            postgame_lanlan = str(
+            postgame_character = str(
                 postgame_entry.get("lanlan_name") or archive.get("lanlan_name") or ""
             )
             cache_session_id = postgame_cache_session_id or session_id
             if callable(game_session_key_fn) and game_sessions is not None:
                 try:
                     key = game_session_key_fn(
-                        postgame_lanlan, game_type, cache_session_id
+                        postgame_character, game_type, cache_session_id
                     )
                     cached = game_sessions.get(key)
                     if cached is postgame_entry:
@@ -1513,7 +1513,7 @@ async def _deliver_postgame_text_bubble(
 async def _deliver_game_postgame(
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     archive: dict,
     options: dict,
     *,
@@ -1528,7 +1528,7 @@ async def _deliver_game_postgame(
     if not options.get("enabled", True):
         return {"ok": True, "action": "skip", "reason": "disabled"}
     session_managers = session_manager_getter() if callable(session_manager_getter) else {}
-    mgr = session_managers.get(lanlan_name) if lanlan_name and hasattr(session_managers, "get") else None
+    mgr = session_managers.get(character_name) if character_name and hasattr(session_managers, "get") else None
     get_realtime_session = active_realtime_session_fn or (lambda _mgr: None)
     deliver_realtime = deliver_realtime_fn or _deliver_postgame_to_realtime
     deliver_text_bubble = deliver_text_bubble_fn or _deliver_postgame_text_bubble
@@ -1602,7 +1602,7 @@ async def _finalize_game_route_state(
             mark_debug_log_ended_fn(
                 str(state.get("game_type") or ""),
                 str(state.get("session_id") or "default"),
-                lanlan_name=str(state.get("lanlan_name") or ""),
+                character_name=str(state.get("lanlan_name") or ""),
                 reason=reason,
             )
             result["debug_log_ended"] = True
@@ -1679,15 +1679,15 @@ async def _finalize_game_route_state_inner(
     state["_exit_flow_started"] = True
     state["exit_reason"] = reason
     state["exit_started_at"] = now_fn()
-    lanlan_name = str(state.get("lanlan_name") or "")
+    character_name = str(state.get("lanlan_name") or "")
     mgr = None
     try:
         session_managers = (
             session_manager_getter() if callable(session_manager_getter) else {}
         )
         mgr = (
-            session_managers.get(lanlan_name)
-            if lanlan_name and hasattr(session_managers, "get")
+            session_managers.get(character_name)
+            if character_name and hasattr(session_managers, "get")
             else None
         )
         try:
@@ -1714,7 +1714,7 @@ async def _finalize_game_route_state_inner(
             await push_window_state_change_fn(
                 mgr,
                 action="closed",
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 game_type=str(state.get("game_type") or ""),
                 session_id=str(state.get("session_id") or ""),
                 route_instance_id=str(state.get("_sdk_route_instance_id") or ""),
@@ -1757,7 +1757,7 @@ async def _finalize_game_route_state_inner(
                 "details": {
                     "game_type": str(state.get("game_type") or ""),
                     "session_id": str(state.get("session_id") or ""),
-                    "lanlan_name": lanlan_name,
+                    "lanlan_name": character_name,
                     **({
                         "sdk_route_instance_id": str(state.get("_sdk_route_instance_id")),
                     } if state.get("_sdk_route_instance_id") else {}),
@@ -1836,7 +1836,7 @@ async def _finalize_game_route_state_inner(
         mark_debug_log_ended_fn(
             str(state.get("game_type") or ""),
             str(state.get("session_id") or "default"),
-            lanlan_name=str(state.get("lanlan_name") or ""),
+            character_name=str(state.get("lanlan_name") or ""),
             reason=reason,
         )
         debug_log_ended = True

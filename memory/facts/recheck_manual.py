@@ -69,7 +69,7 @@ class RecheckManualMixin:
         ]
 
     async def _rollback_uncommitted_facts(
-        self, lanlan_name: str, new_facts: list, existing_hashes: set,
+        self, character_name: str, new_facts: list, existing_hashes: set,
         upgraded_snapshots: list | None = None,
         provenance_snapshots: list | None = None,
         source_snapshots: list | None = None,
@@ -136,7 +136,7 @@ class RecheckManualMixin:
             nf.get('hash') for nf in new_facts
             if isinstance(nf, dict) and nf.get('hash')
         }
-        cache = self._facts.get(lanlan_name)
+        cache = self._facts.get(character_name)
         if cache is not None:
             # Prefer exact object-identity removal so an ID collision can never
             # drop an already-committed row; fall back to ID matching only when
@@ -157,11 +157,11 @@ class RecheckManualMixin:
                     continue
                 try:
                     await self._time_indexed.adelete_fact_from_index(
-                        lanlan_name, fact_id,
+                        character_name, fact_id,
                     )
                 except Exception:
                     _facts_facade.logger.warning(
-                        f"[FactStore] {lanlan_name}: 回滚 FTS 索引失败 "
+                        f"[FactStore] {character_name}: 回滚 FTS 索引失败 "
                         f"({fact_id})"
                     )
 

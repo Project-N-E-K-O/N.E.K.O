@@ -47,7 +47,7 @@ from utils.config_manager import (
     strip_generated_persona_selection_prompt,
 )
 from config import get_character_gender_kind
-from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
+from config.prompts.prompts_chara import get_character_prompt, is_default_prompt
 from config.prompts.prompts_persona_v2 import (
     PROMPT_VERSION_V1,
     PROMPT_VERSION_V2,
@@ -1014,7 +1014,7 @@ async def _clear_character_persona_selection_serialized(name: str):
                 set_reserved(
                     character_payload,
                     "system_prompt",
-                    get_lanlan_prompt(version=PROMPT_VERSION_V1),
+                    get_character_prompt(version=PROMPT_VERSION_V1),
                 )
         elif get_reserved(character_payload, "persona_prompt_version", default=None) == PROMPT_VERSION_V1:
             set_reserved(character_payload, "persona_prompt_version", PROMPT_VERSION_V2)
@@ -1028,7 +1028,7 @@ async def _clear_character_persona_selection_serialized(name: str):
                 set_reserved(
                     character_payload,
                     "system_prompt",
-                    get_lanlan_prompt(version=PROMPT_VERSION_V2),
+                    get_character_prompt(version=PROMPT_VERSION_V2),
                 )
     _clear_stale_generated_persona_prompt(character_payload)
     runtime_touched = False

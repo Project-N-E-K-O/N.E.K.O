@@ -71,10 +71,10 @@ def _release_game_route_lease(state: dict) -> bool:
     lease = state.pop(_TAKEOVER_LEASE_KEY, None)
     if isinstance(lease, TakeoverLease):
         return lease.release()
-    lanlan_name = str(state.get("lanlan_name") or "")
-    if not lanlan_name:
+    character_name = str(state.get("lanlan_name") or "")
+    if not character_name:
         return False
-    existing = get_takeover_lease_registry().get_exclusive_lease(lanlan_name, kind=TakeoverKind.GAME)
+    existing = get_takeover_lease_registry().get_exclusive_lease(character_name, kind=TakeoverKind.GAME)
     if existing is not None and existing.payload.get("state") is state:
         return existing.release()
     return False
@@ -167,13 +167,13 @@ _GAME_ROUTE_HEARTBEAT_SWEEP_SECONDS = 2.0
 
 
 def _find_game_route_state_for_session(
-    game_type: str, session_id: str, lanlan_name: str | None = None, *, route_states: dict
+    game_type: str, session_id: str, character_name: str | None = None, *, route_states: dict
 ) -> dict | None:
     for state in route_states.values():
         if (
             str(state.get("game_type") or "") == str(game_type or "")
             and str(state.get("session_id") or "") == str(session_id or "")
-            and (not lanlan_name or str(state.get("lanlan_name") or "") == str(lanlan_name or ""))
+            and (not character_name or str(state.get("lanlan_name") or "") == str(character_name or ""))
         ):
             return state
     return None
@@ -182,14 +182,14 @@ def _find_game_route_state_for_session(
 def _build_route_state(
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     last_full_dialogue_count: int | None = None,
     *,
     detect_external_fn: Callable[[Any], tuple[str, bool]],
     session_manager_fn: Callable[[], Any],
 ) -> dict:
     session_manager = session_manager_fn()
-    mgr = session_manager.get(lanlan_name)
+    mgr = session_manager.get(character_name)
     before_mode, before_active = detect_external_fn(mgr)
     try:
         keep_last = int(last_full_dialogue_count or _DEFAULT_LAST_FULL_DIALOGUE_COUNT)
@@ -201,7 +201,7 @@ def _build_route_state(
     return {
         "game_type": game_type,
         "session_id": session_id,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         # Unique per activation: a restart with the same game type and session
         # id (e.g. the default session) is still a different route instance.
         "_route_activation_id": uuid.uuid4().hex,
@@ -274,7 +274,7 @@ def _build_route_state(
 def _activate_game_route(
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     last_full_dialogue_count: int | None = None,
     *,
     allow_same_kind_supersede: bool = True,
@@ -282,9 +282,9 @@ def _activate_game_route(
     route_states: dict,
     build_state_fn: Callable[..., dict],
 ) -> dict:
-    state = build_state_fn(game_type, session_id, lanlan_name, last_full_dialogue_count)
+    state = build_state_fn(game_type, session_id, character_name, last_full_dialogue_count)
     lease = get_takeover_lease_registry().acquire(
-        lanlan_name,
+        character_name,
         TakeoverKind.GAME,
         owner_id=str(session_id or game_type or ""),
         allow_same_kind_supersede=allow_same_kind_supersede,
@@ -292,7 +292,7 @@ def _activate_game_route(
     )
     state[_TAKEOVER_LEASE_KEY] = lease
     try:
-        route_states[_route_state_key(lanlan_name, game_type)] = state
+        route_states[_route_state_key(character_name, game_type)] = state
     except BaseException:
         state.pop(_TAKEOVER_LEASE_KEY, None)
         lease.release()
@@ -301,7 +301,7 @@ def _activate_game_route(
         "🎮 游戏路由已激活: game=%s session=%s lanlan=%s before=%s active=%s",
         game_type,
         session_id,
-        lanlan_name,
+        character_name,
         state["before_game_external_mode"],
         state["before_game_external_active"],
     )

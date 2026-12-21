@@ -56,8 +56,8 @@ class _StubManager(turn_module.TurnMixin, ProactiveMixin):
 def published(monkeypatch):
     calls: list[dict] = []
 
-    async def _fake(lanlan_name, **kwargs):
-        calls.append({"lanlan_name": lanlan_name, **kwargs})
+    async def _fake(character_name, **kwargs):
+        calls.append({"lanlan_name": character_name, **kwargs})
         return True
 
     monkeypatch.setattr(
@@ -105,7 +105,7 @@ def test_blank_user_utterance_is_not_published(published):
 def test_failed_user_publish_does_not_create_pairing_state(monkeypatch):
     calls: list[dict] = []
 
-    async def _fake_failed(lanlan_name, **kwargs):
+    async def _fake_failed(character_name, **kwargs):
         calls.append(kwargs)
         return False  # The bus received nothing
 
@@ -422,7 +422,7 @@ def test_offline_proactive_close_from_other_context_does_not_duplicate(published
         async def produce():
             token = turn_module._proactive_expected_sid.set("offline-proactive")
             try:
-                await stub.send_lanlan_response("committed partial reply")
+                await stub.send_character_response("committed partial reply")
             finally:
                 turn_module._proactive_expected_sid.reset(token)
 
@@ -435,7 +435,7 @@ def test_offline_proactive_close_from_other_context_does_not_duplicate(published
         assert stub.noted == ["committed partial reply"]
         # The same offline session's next ordinary turn must still be published.
         stub.state.owner = turn_module.TurnOwner.USER
-        await stub.send_lanlan_response("ordinary reply")
+        await stub.send_character_response("ordinary reply")
         stub._flush_ai_turn_text_to_tracker()
         await stub.drain()
 
@@ -464,13 +464,13 @@ def test_real_voice_nudge_labels_next_reply_without_sm_claim(published, delivere
         async def inject(**kwargs):
             if delivered:
                 session._current_response_source = "proactive"
-                await asyncio.create_task(stub.send_lanlan_response("voice nudge reply"))
+                await asyncio.create_task(stub.send_character_response("voice nudge reply"))
             return delivered
 
         session.prompt_ephemeral = inject
         assert await stub.trigger_voice_proactive_nudge() is delivered
         if not delivered:
-            await stub.send_lanlan_response("ordinary reply after rejected nudge")
+            await stub.send_character_response("ordinary reply after rejected nudge")
         stub._flush_ai_turn_text_to_tracker()
         await stub.drain()
 
@@ -517,7 +517,7 @@ def test_real_voice_callback_injection_marks_or_clears_next_reply(published, rej
             setattr(mgr, field, getattr(minimal, field))
         mgr._fire_task = lambda coro: mgr._bg.append(asyncio.create_task(coro))
         mgr._note_ai_turn = lambda *, text=None: mgr.noted.append(text)
-        await turn_module.TurnMixin.send_lanlan_response(mgr, "callback or ordinary reply")
+        await turn_module.TurnMixin.send_character_response(mgr, "callback or ordinary reply")
         mgr._flush_ai_turn_text_to_tracker()
         await asyncio.gather(*mgr._bg)
 
@@ -545,7 +545,7 @@ def test_queued_proactive_does_not_claim_server_vad_reply(published):
             arbiter.notify_response_created({"type": "response.created", "response": {"id": "user-response"}})
             ticket = await arbiter.enqueue(source="proactive")
             session._begin_response_lifecycle("user-response")
-            await stub.send_lanlan_response("ordinary user reply")
+            await stub.send_character_response("ordinary user reply")
             stub._flush_ai_turn_text_to_tracker()
             assert session.get_conversation_turn_type() == "assistant_message"
             arbiter.notify_response_terminal({"type": "response.done", "response": {"id": "user-response"}})
@@ -556,7 +556,7 @@ def test_queued_proactive_does_not_claim_server_vad_reply(published):
             arbiter.notify_response_terminal({"type": "response.done", "response": {"id": "proactive-response"}})
             await asyncio.wait_for(ticket.done, timeout=1)
             await arbiter.wait_until_idle(timeout=1)
-            await stub.send_lanlan_response("actual proactive reply")
+            await stub.send_character_response("actual proactive reply")
             stub._flush_ai_turn_text_to_tracker()
         finally:
             # tests/conftest.py routes asyncio.run through nest_asyncio, which

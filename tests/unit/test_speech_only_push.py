@@ -107,7 +107,7 @@ async def test_a_task_result_cannot_declare_itself_speech_only(monkeypatch):
 
 def _build(callbacks, lang="zh", **kwargs):
     return _build_callback_instruction(
-        callbacks, lang=lang, lanlan_name="Yui", master_name="Alex", **kwargs,
+        callbacks, lang=lang, character_name="Yui", master_name="Alex", **kwargs,
     )
 
 

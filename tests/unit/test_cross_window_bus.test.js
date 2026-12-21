@@ -34,7 +34,7 @@ function mountInterpageCore(peer, { runRelay = true } = {}) {
         { repoRoot: REPO_ROOT },
     );
     bridgeMod.initCrossWindowBroadcastAndBridge(rt);
-    rt.getCurrentLanlanName = () => 'Neko';
+    rt.getCurrentCharacterName = () => 'Neko';
     rt.isYuiGuideLifecycleStartAction = () => false;
     rt.isYuiGuideLifecycleScopedAction = () => false;
     rt.isYuiGuideMessageForCurrentLifecycle = () => true;
@@ -226,7 +226,7 @@ function createWindowSandbox({
     const win = {
         location: { pathname, origin },
         opener,
-        __LANLAN_IS_ELECTRON_PET__: isElectronPet,
+        __NEKO_IS_ELECTRON_PET__: isElectronPet,
         CustomEvent,
         addEventListener(type, fn, opts) {
             if (!listeners.has(type)) listeners.set(type, new Map());

@@ -34,7 +34,7 @@ def delivery_http(tmp_path, monkeypatch):
     mgr._clear_tts_pipeline = AsyncMock()
     mgr._reset_ai_turn_buffer = MagicMock()
     mgr.send_user_activity = AsyncMock()
-    mgr.send_lanlan_response.return_value = True
+    mgr.send_character_response.return_value = True
     totals_path = tmp_path / "proactive_chat_totals.json"
     database = tmp_path / "recommendation_feedback.sqlite3"
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -84,7 +84,7 @@ def delivery_http(tmp_path, monkeypatch):
         lifecycle = delivery.ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, "Test", screenshot_request_id="fixture-round")
         try:
             committed = await delivery._commit_proactive_delivery(
-                mgr=mgr, proactive_sid="committed-proactive-turn", lanlan_name="Test",
+                mgr=mgr, proactive_sid="committed-proactive-turn", character_name="Test",
                 response_text="A fixture recommendation", source_tag="MUSIC", active_channels=["music"],
                 selected_web_link=None, selected_music_link=link, selected_meme_link=None,
                 music_content=None, is_music_used=True, is_playing_music=False, music_cooldown=False,
@@ -93,7 +93,7 @@ def delivery_http(tmp_path, monkeypatch):
             if committed.result is not None:
                 return await lifecycle.finalize(committed.result)
             result = await delivery._record_committed_delivery(
-                mgr=mgr, delivery=committed.delivery, lanlan_name="Test",
+                mgr=mgr, delivery=committed.delivery, character_name="Test",
                 response_text="A fixture recommendation", source_tag="MUSIC", active_channels=["music"],
                 has_unfinished_thread=False, surfaced_reflection_ids=[], selected_web_link=None,
                 selected_web_topic_key=None, web_parsed=None, selected_music_link=link,
@@ -208,6 +208,6 @@ async def test_user_takeover_before_commit_has_no_recommendation_or_accounting(d
     assert not f.entered.is_set()
     assert not f.database.exists()
     assert not f.totals_path.exists()
-    f.mgr.send_lanlan_response.assert_not_awaited()
+    f.mgr.send_character_response.assert_not_awaited()
     assert f.mgr.state.phase is ProactivePhase.IDLE
     assert f.mgr.state.owner is TurnOwner.USER

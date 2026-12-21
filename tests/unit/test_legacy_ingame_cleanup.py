@@ -128,7 +128,7 @@ class _FakeModel:
         self.handler = handler
         self.calls: list[tuple[str, str]] = []
 
-    async def __call__(self, prompt: str, lanlan_name: str, tier: str, call_type: str, **kwargs):
+    async def __call__(self, prompt: str, character_name: str, tier: str, call_type: str, **kwargs):
         self.calls.append((call_type, tier))
         return self.handler(prompt, call_type, kwargs)
 
@@ -529,7 +529,7 @@ async def test_e2e_run_consolidates_live_and_sharded_archive_warms_embeddings_an
     with patch("memory.stop_names.collect_stop_names", return_value=[]), \
          patch("memory.user_directives.get_user_directives_manager", return_value=directives):
         recalled = await hybrid_recall(
-            lanlan_name=NAME,
+            character_name=NAME,
             query="之前玩《星海工坊》熔炉采矿怎么玩的",
             fact_store=env.facts,
             reflection_engine=env.reflections,
@@ -809,7 +809,7 @@ def test_prompts_cover_all_8_locales_with_paired_watermarks_and_fencing(lang):
 
     merge = render_legacy_ingame_card_merge_prompt(
         lang, title="Block Craft", facts_text="- [2026-11-01] Built a bridge.",
-        master_name="Master", lanlan_name=NAME,
+        master_name="Master", character_name=NAME,
     )
     assert "======以下为历史游戏事实======" in merge
     assert "======以上为历史游戏事实======" in merge

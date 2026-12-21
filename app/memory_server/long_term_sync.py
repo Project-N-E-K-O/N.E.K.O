@@ -28,7 +28,7 @@ from utils.file_utils import atomic_write_bytes, atomic_write_json, atomic_write
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 
 from . import post_turn, review, runtime
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger, validate_character_name_param
 from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 
 
@@ -961,8 +961,8 @@ async def _run_organizer_round() -> None:
                 if not await review.ais_character_periodic_write_admitted(name):
                     continue
                 try:
-                    await resume_owed_capture(validate_lanlan_name(name))
-                    await tend_organizer(validate_lanlan_name(name))
+                    await resume_owed_capture(validate_character_name_param(name))
+                    await tend_organizer(validate_character_name_param(name))
                 except Exception as error:
                     logger.debug(f'[LongTermSync] {name}: organizer check skipped: {error}')
     except Exception as error:
@@ -995,7 +995,7 @@ def resume_captures(characters):
         if uid not in names:
             _capture_intents.pop(uid, None)
             continue
-        name = validate_lanlan_name(names[uid])
+        name = validate_character_name_param(names[uid])
         if name not in _capture_tasks and runtime._is_character_publication_admitted(name):
             _queue_capture_with_uid(name, uid, force=force)
 
@@ -1245,7 +1245,7 @@ async def consume(uid):
                  if isinstance(profile, dict) and get_character_uid(profile) == uid), None)
     if name is None:
         return False
-    name = validate_lanlan_name(name)
+    name = validate_character_name_param(name)
     if ((name in _capture_tasks and _capture_tasks[name] is not asyncio.current_task())
             or name in _capture_requests):
         return False

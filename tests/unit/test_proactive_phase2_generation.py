@@ -79,7 +79,7 @@ async def _generate(
     return await generation._generate_phase2_stream(
         mgr=mgr,
         proactive_sid="proactive-sid",
-        lanlan_name="兰兰",
+        character_name="兰兰",
         messages=[object(), object()],
         make_llm=_make_llm_factory(chunks),
         phase2_use_vision=False,
@@ -584,7 +584,7 @@ async def test_initial_phase2_generation_aborts_after_ui_engagement(
             conversation_api_key="fake-key",
             conversation_provider_type=None,
         ),
-        lanlan_name="兰兰",
+        character_name="兰兰",
         proactive_lang="zh",
         master_name="博士",
         system_prompt="system",
@@ -858,7 +858,7 @@ async def test_unified_phase1_withholds_window_text_after_revocation(monkeypatch
     )
 
     parsed = await generation._run_unified_phase1(
-        model_config=config, proactive_lang='zh', lanlan_name='Yui', master_name='博士',
+        model_config=config, proactive_lang='zh', character_name='Yui', master_name='博士',
         merged_web_content='--- 窗口 ---\nEditor', memory_context='', recent_chats_section='',
         has_music_task=False, has_meme_task=False,
         live_consent_check=lambda: False, vision_consent_required=True,
@@ -922,7 +922,7 @@ async def test_phase2_cache_retry_rechecks_vision_consent(monkeypatch, change, c
             conversation_api_key="fake-key", conversation_provider_type=None,
             vision_model="fake-vision", vision_api_key="fake-key",
         ),
-        lanlan_name="兰兰", proactive_lang="zh", master_name="博士", system_prompt="system",
+        character_name="兰兰", proactive_lang="zh", master_name="博士", system_prompt="system",
         dynamic_context="window title", screenshot_b64=None if change == "window" else "YWJj",
         vision_consent_required=change == "window", focus_thinking=False, expects_source_tag=False,
         active_channels=[], selected_music_link=None, selected_meme_link=None, music_content=None,

@@ -219,7 +219,7 @@ async def test_strict_proactive_request_filters_failed_audio(monkeypatch):
     monkeypatch.setattr(audio,'_availability',audio.OrderedDict())
     monkeypatch.setattr(audio.httpx,'AsyncClient',lambda **kwargs:real_client(transport=httpx.MockTransport(lambda req:httpx.Response(403)),**kwargs))
     monkeypatch.setattr(recommendation,'fetch_music_content',AsyncMock(return_value={'success':True,'data':[{'name':'Chill','url':'https://freemusicarchive.org/strict.mp3'}]}))
-    assert await recommendation._fetch_music_with_fallback('song:Chill',lanlan_name='cat') is None
+    assert await recommendation._fetch_music_with_fallback('song:Chill',character_name='cat') is None
     assert not music_requests._recent_music_queries
 
 
@@ -299,7 +299,7 @@ async def test_pool_backed_music_recommendation_rolls_source_decay_once(monkeypa
         lang='zh',
         source_hash=state._source_hash,
         should_skip_source=tracking_skip,
-        lanlan_name='cat',
+        character_name='cat',
     )
     assert selection.topic_key != ''
     assert len(skip_calls) == calls_from_pool
@@ -320,6 +320,6 @@ async def test_pool_backed_music_recommendation_rolls_source_decay_once(monkeypa
         lang='zh',
         source_hash=state._source_hash,
         should_skip_source=tracking_skip,
-        lanlan_name='cat',
+        character_name='cat',
     )
     assert len(skip_calls) > calls_from_pool

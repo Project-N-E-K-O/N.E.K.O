@@ -104,7 +104,7 @@ async def test_entry_executor_logs_failure_when_persist_rejects_err_result(
     ctx = SimpleNamespace(
         _handler_scope=lambda _name: contextlib.nullcontext(),
         _run_scope=lambda _run_id: contextlib.nullcontext(),
-        _lanlan_scope=lambda _lanlan: contextlib.nullcontext(),
+        _character_scope=lambda _character: contextlib.nullcontext(),
     )
 
     async def _persist(reason: str) -> None:

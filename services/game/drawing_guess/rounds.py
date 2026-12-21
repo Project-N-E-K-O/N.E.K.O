@@ -84,14 +84,14 @@ async def start_round(
     clock: Callable[[], float],
     new_round_id: Callable[[], Any],
 ) -> dict[str, Any]:
-    lanlan_name = str(data.get("lanlan_name") or "").strip()
+    character_name = str(data.get("lanlan_name") or "").strip()
     session_id = str(data.get("session_id") or "").strip()
-    if not lanlan_name:
+    if not character_name:
         return {"ok": False, "reason": "missing_lanlan_name"}
-    name_check = validate_character_name(lanlan_name, allow_dots=True, max_units=PROFILE_NAME_MAX_UNITS)
+    name_check = validate_character_name(character_name, allow_dots=True, max_units=PROFILE_NAME_MAX_UNITS)
     if not name_check.ok and name_check.code != "reserved_route_name":
         return {"ok": False, "reason": "invalid_lanlan_name"}
-    lanlan_name = name_check.normalized
+    character_name = name_check.normalized
     if not session_id:
         return {"ok": False, "reason": "missing_session_id"}
 
@@ -99,14 +99,14 @@ async def start_round(
     # Serialize it with route start/end/supersede, then validate identity inside
     # the lock so a request queued behind a lifecycle transition cannot revive
     # an obsolete route generation.
-    async with route_lock_fn(lanlan_name, "drawing_guess"):
+    async with route_lock_fn(character_name, "drawing_guess"):
         identity_error = route_identity_error_fn(data)
         if identity_error:
             return {"ok": False, "reason": identity_error}
 
         cleanup_sessions_fn()
         locale = access.resolve_locale(data)
-        session_key = _session_key(lanlan_name, session_id)
+        session_key = _session_key(character_name, session_id)
         previous_session = sessions_fn().get(session_key)
         requested_generation = str(data.get("sdk_route_instance_id") or "").strip()
         if isinstance(previous_session, dict) and mismatch_reason_fn(
@@ -122,7 +122,7 @@ async def start_round(
         ai_word, user_options = _pick_round_words(word_cycle)
         now = clock()
         session = {
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "session_id": session_id,
             "round_id": str(new_round_id()),
             "locale": locale,
@@ -150,7 +150,7 @@ async def start_round(
             # Claim archive ownership only after the active SDK route identity has
             # been validated and the round session exists under the lifecycle lock,
             # so generic postgame memory cannot write a second summary.
-            route_state = active_route_fn(lanlan_name, "drawing_guess")
+            route_state = active_route_fn(character_name, "drawing_guess")
             if isinstance(route_state, dict):
                 route_state["game_memory_archive_owner"] = _GAME_MEMORY_ARCHIVE_OWNER_FEATURE
         access.sync_state(session, locale)
@@ -196,8 +196,8 @@ async def _drawing_guess_ai_draw_locked(
             "state": access.public_state(session, locale),
         }
     word = _WORD_BY_ID[str(session["ai_word_id"])]
-    lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
-    drawing = await generate_drawing_fn(word, locale, lanlan_name)
+    character_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
+    drawing = await generate_drawing_fn(word, locale, character_name)
     identity_error = access.identity_error(data, session)
     if identity_error:
         return {"ok": False, "reason": identity_error}
@@ -210,7 +210,7 @@ async def _drawing_guess_ai_draw_locked(
         }
     log.info(
         "drawing_guess AI drawing ready: lanlan=%s session=%s source=%s attempt=%s fallback=%s repair=%s",
-        lanlan_name,
+        character_name,
         session.get("session_id") or "",
         drawing.get("source"),
         (drawing.get("sanitizer") or {}).get("attempt"),
@@ -220,7 +220,7 @@ async def _drawing_guess_ai_draw_locked(
     line, line_source = await game_line_fn(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         event="ai_drawing_ready",
         fallback=_localized_line(locale, "ai_drawing_ready"),
     )
@@ -329,13 +329,13 @@ async def _drawing_guess_ai_draw_review_in_background(
             return review_response_fn(session, locale, cached_result)
         return {"ok": False, "reason": "round_already_advanced"}
 
-    lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
+    character_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
     record["processing"] = True
     try:
         review = await review_drawing_fn(
             session=session,
             locale=locale,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             image_data_url=str(data.get("image_data_url") or ""),
         )
         identity_error = access.identity_error(data, session)
@@ -371,7 +371,7 @@ async def _drawing_guess_ai_draw_review_in_background(
                     revised_drawing = await revise_drawing_fn(
                         word=answer,
                         locale=locale,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         original_plan=original_plan,
                         review=review,
                     )
@@ -448,7 +448,7 @@ async def _handle_drawing_guess_input_payload(
 
 
 async def handle_external_drawing_guess_transcript(
-    lanlan_name: str,
+    character_name: str,
     session_id: str,
     text: str,
     *,
@@ -461,9 +461,9 @@ async def handle_external_drawing_guess_transcript(
 ) -> dict[str, Any]:
     state = route_state if isinstance(route_state, dict) else {}
     last_state = state.get("last_state") if isinstance(state.get("last_state"), dict) else {}
-    session = sessions_fn().get(_session_key(lanlan_name, session_id))
+    session = sessions_fn().get(_session_key(character_name, session_id))
     data: dict[str, Any] = {
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "session_id": session_id,
         # This value comes from the already-admitted backend route state,
         # never from an external transcript payload.  It lets the common
@@ -529,19 +529,19 @@ async def live(
         callbacks = inbox.take(live_lines.INTERJECT_TAKE)
         if not callbacks:
             return _empty_live_lines()
-        lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
+        character_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
         details = _drawing_guess_chat_public_details(session, locale, "live_interject")
         details["live_audience_messages"] = render_callbacks_fn(
             callbacks,
             locale=locale,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
         )
         details["allow_answer_reveal"] = False
         prompt_snapshot = _live_prompt_snapshot(session)
         line, source = await game_line_fn(
             session=session,
             locale=locale,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             event="live_interject",
             fallback="",
             details=details,
@@ -663,7 +663,7 @@ async def vision_guess(
         result = await vision_turn_fn(
             session=session,
             locale=locale,
-            lanlan_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
+            character_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
             image_data_url=str(data.get("image_data_url") or ""),
             user_hint=str(data.get("user_hint") or "").strip(),
             settle_on_miss=bool(data.get("settle_on_miss") or data.get("time_expired")),

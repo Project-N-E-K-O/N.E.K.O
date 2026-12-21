@@ -1230,18 +1230,18 @@ function updateFileDisplay() {
 }
 
 // 页面加载时获取 lanlan_name
-(async function initLanlanName() {
+(async function initCharacterName() {
     try {
         // 优先从 URL 获取 lanlan_name
         const urlParams = new URLSearchParams(window.location.search);
-        let lanlanName = urlParams.get('lanlan_name') || "";
+        let characterName = urlParams.get('lanlan_name') || "";
 
         // 如果 URL 中没有，从 API 获取
-        if (!lanlanName) {
+        if (!characterName) {
             const response = await fetch('/api/config/page_config');
             const data = await response.json();
             if (data.success) {
-                lanlanName = data.lanlan_name || "";
+                characterName = data.lanlan_name || "";
             }
         }
 
@@ -1250,10 +1250,10 @@ function updateFileDisplay() {
             const hiddenInput = document.createElement('input');
             hiddenInput.type = 'hidden';
             hiddenInput.id = 'lanlan_name';
-            hiddenInput.value = lanlanName;
+            hiddenInput.value = characterName;
             document.body.appendChild(hiddenInput);
         } else {
-            document.getElementById('lanlan_name').value = lanlanName;
+            document.getElementById('lanlan_name').value = characterName;
         }
     } catch (error) {
         console.error('获取 lanlan_name 失败:', error);
@@ -1332,11 +1332,11 @@ async function registerVoice() {
                 resultDiv.className = 'result success';
 
                 // 自动更新voice_id到后端
-                const lanlanName = document.getElementById('lanlan_name').value;
-                if (lanlanName) {
-                    const voiceSwitchOpId = createVoiceConfigSwitchOpId(lanlanName);
-                    notifyVoiceConfigSwitching(lanlanName, true, voiceSwitchOpId);
-                    fetch(`/api/characters/catgirl/voice_id/${encodeURIComponent(lanlanName)}`, {
+                const characterName = document.getElementById('lanlan_name').value;
+                if (characterName) {
+                    const voiceSwitchOpId = createVoiceConfigSwitchOpId(characterName);
+                    notifyVoiceConfigSwitching(characterName, true, voiceSwitchOpId);
+                    fetch(`/api/characters/catgirl/voice_id/${encodeURIComponent(characterName)}`, {
                         method: 'PUT',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ voice_id: data.voice_id })
@@ -1359,7 +1359,7 @@ async function registerVoice() {
                     }).catch(e => {
                         resultDiv.innerHTML += '<br><span class="error">' + (window.t ? window.t('voice.voiceIdSaveRequestError') : 'voice_id自动保存请求出错') + '</span>';
                     }).finally(() => {
-                        notifyVoiceConfigSwitching(lanlanName, false, voiceSwitchOpId);
+                        notifyVoiceConfigSwitching(characterName, false, voiceSwitchOpId);
                     });
                 }
 

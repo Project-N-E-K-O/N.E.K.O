@@ -677,7 +677,7 @@ def test_commitment_offer_records_clarifications_on_reply_and_falls_back_to_deli
     asyncio.run(_record_committed_delivery(
         mgr=SimpleNamespace(current_speech_id="t"),
         delivery=delivery,
-        lanlan_name=_NAME,
+        character_name=_NAME,
         response_text="对了，你最近是不是开始喝美式啦？",
         source_tag="CHAT",
         active_channels=[],

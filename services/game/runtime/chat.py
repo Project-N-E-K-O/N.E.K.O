@@ -144,7 +144,7 @@ class ChatSessionPool:
 async def _run_author_chat(
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     *,
     normalized_author_prompt: dict,
     pre_state: dict | None,
@@ -173,7 +173,7 @@ async def _run_author_chat(
     try:
         author_result = await author_chat_fn(
             game_type,
-            lanlan_name,
+            character_name,
             normalized_author_prompt,
             prompt_locale=prompt_locale,
         )
@@ -181,7 +181,7 @@ async def _run_author_chat(
         debug_event_fn(
             game_type,
             session_id,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             level="warning",
             category="llm",
             event="game_chat_timeout",
@@ -199,7 +199,7 @@ async def _run_author_chat(
         debug_event_fn(
             game_type,
             session_id,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             level="error",
             category="llm",
             event="game_chat_exception",
@@ -217,7 +217,7 @@ async def _run_author_chat(
             "control": {},
         }
 
-    post_state = pool.find_route(game_type, session_id, lanlan_name)
+    post_state = pool.find_route(game_type, session_id, character_name)
     if not isinstance(post_state, dict) or (
         post_state.get("game_route_active") is not True
         or str(post_state.get("session_id") or "") != str(session_id or "")
@@ -254,7 +254,7 @@ async def _run_author_chat(
     debug_event_fn(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         category="llm",
         event="game_chat_completed",
         message="作者编排的小游戏主 LLM 返回完成",
@@ -276,7 +276,7 @@ async def _run_game_chat(
     session_id: str,
     event: Any,
     *,
-    lanlan_name: str = "",
+    character_name: str = "",
     allow_postgame: bool = False,
     postgame_snapshot: Optional[dict] = None,
     postgame_meta_out: Optional[Dict[str, Any]] = None,
@@ -326,15 +326,15 @@ async def _run_game_chat(
 
     if not event and normalized_author_prompt is None:
         return {"error": "缺少 event 字段", "line": "", "control": {}}
-    lanlan_name = str(lanlan_name or "").strip()
+    character_name = str(character_name or "").strip()
     if isinstance(event, dict):
-        event_lanlan_name = str(event.get("lanlan_name") or event.get("lanlanName") or "").strip()
-        if event_lanlan_name:
-            lanlan_name = event_lanlan_name
+        event_character_name = str(event.get("lanlan_name") or event.get("lanlanName") or "").strip()
+        if event_character_name:
+            character_name = event_character_name
     debug_event_fn(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         category="llm",
         event="game_chat_requested",
         message="小游戏主 LLM 请求开始",
@@ -354,7 +354,7 @@ async def _run_game_chat(
             event = dict(event)
             event["balanceHint"] = balance_hint
     elif normalized_author_prompt is None and is_badminton_fn(game_type) and isinstance(event, dict):
-        route_state = pool.find_route(game_type, session_id, lanlan_name)
+        route_state = pool.find_route(game_type, session_id, character_name)
         event_mode = _normalize_badminton_mode(
             event.get("mode") or (route_state.get("mode") if isinstance(route_state, dict) else "")
         )
@@ -372,7 +372,7 @@ async def _run_game_chat(
     # — that would survive past the finalize and become a permanent leak
     # since nothing else in the lifecycle would close it.
     if not allow_postgame:
-        pre_state = pool.find_route(game_type, session_id, lanlan_name)
+        pre_state = pool.find_route(game_type, session_id, character_name)
         if expected_route_state is not None and (
             pre_state is not expected_route_state
             or (
@@ -388,7 +388,7 @@ async def _run_game_chat(
                 "🎮 chat short-circuit (pre-create): route exiting/inactive game=%s sid=%s lanlan=%s",
                 game_type,
                 session_id,
-                lanlan_name,
+                character_name,
             )
             return {"line": "", "control": {}, "skipped": "route_inactive"}
 
@@ -402,7 +402,7 @@ async def _run_game_chat(
         return await _run_author_chat(
             game_type,
             session_id,
-            lanlan_name,
+            character_name,
             normalized_author_prompt=normalized_author_prompt,
             pre_state=pre_state,
             expected_route_state=expected_route_state,
@@ -420,7 +420,7 @@ async def _run_game_chat(
         entry = await pool.get_or_create(
             game_type,
             chat_session_id,
-            lanlan_name,
+            character_name,
             postgame_snapshot=postgame_snapshot if allow_postgame else None,
             prompt_locale=prompt_locale,
         )
@@ -429,7 +429,7 @@ async def _run_game_chat(
         return {"error": f"创建 session 失败: {e}"}
 
     # Re-resolve canonical lanlan_name for state lookups.
-    lanlan_name = str(entry.get("lanlan_name") or lanlan_name or "").strip()
+    character_name = str(entry.get("lanlan_name") or character_name or "").strip()
 
     # Why: caller's ``finally`` (``_deliver_postgame_text_bubble``) needs
     # to reach this entry even if the awaits below raise
@@ -460,7 +460,7 @@ async def _run_game_chat(
         # ``pending_outputs`` / ``game_dialog_log`` slot whose archive
         # has already been written.
         if not allow_postgame:
-            route_state = pool.find_route(game_type, session_id, lanlan_name)
+            route_state = pool.find_route(game_type, session_id, character_name)
             if expected_route_state is not None and (
                 route_state is not expected_route_state
                 or (
@@ -477,12 +477,12 @@ async def _run_game_chat(
                     "🎮 chat short-circuit: route exiting/inactive game=%s sid=%s lanlan=%s",
                     game_type,
                     session_id,
-                    lanlan_name,
+                    character_name,
                 )
                 # Evict our entry IFF the cache still points at us. If
                 # a peer creator already overwrote our slot, they own
                 # the close.
-                key = pool.cache_key(lanlan_name, game_type, chat_session_id)
+                key = pool.cache_key(character_name, game_type, chat_session_id)
                 cached = pool.sessions.get(key)
                 if cached is entry:
                     pool.sessions.pop(key, None)
@@ -498,13 +498,13 @@ async def _run_game_chat(
             # creator overwrote us, or finalize closed the session while
             # we were waiting on entry['lock']). Continuing would call
             # ``stream_text`` on a closed client.
-            current_entry = pool.sessions.get(pool.cache_key(lanlan_name, game_type, chat_session_id))
+            current_entry = pool.sessions.get(pool.cache_key(character_name, game_type, chat_session_id))
             if current_entry is not entry:
                 log.info(
                     "🎮 chat short-circuit: entry no longer cached game=%s sid=%s lanlan=%s",
                     game_type,
                     session_id,
-                    lanlan_name,
+                    character_name,
                 )
                 evicted_result: Dict[str, Any] = {"line": "", "control": {}, "skipped": "entry_evicted"}
                 if allow_postgame:
@@ -519,7 +519,7 @@ async def _run_game_chat(
                     entry,
                     game_type,
                     chat_session_id,
-                    lanlan_name,
+                    character_name,
                     postgame_snapshot=postgame_snapshot if allow_postgame else None,
                     prompt_locale=prompt_locale,
                 )
@@ -536,25 +536,25 @@ async def _run_game_chat(
                 return err_result
 
             if not allow_postgame:
-                history_state = pool.find_route(game_type, session_id, lanlan_name)
+                history_state = pool.find_route(game_type, session_id, character_name)
                 pool.reset_history(entry, history_state)
 
             # Clear the previous reply.
             reply_chunks.clear()
 
             if game_type == "soccer" and isinstance(event, dict):
-                route_state = pool.find_route(game_type, session_id, lanlan_name)
+                route_state = pool.find_route(game_type, session_id, character_name)
                 anger_pressure_cap = _build_soccer_anger_pressure_cap(
                     event,
                     route_state,
-                    lanlan_prompt=str(entry.get("lanlan_prompt") or ""),
+                    character_prompt=str(entry.get("character_prompt") or ""),
                     language=pool.entry_locale(entry),
                 )
                 if anger_pressure_cap:
                     event = dict(event)
                     event["angerPressureCap"] = anger_pressure_cap
             elif is_badminton_fn(game_type) and isinstance(event, dict):
-                route_state = pool.find_route(game_type, session_id, lanlan_name)
+                route_state = pool.find_route(game_type, session_id, character_name)
                 event_mode = _normalize_badminton_mode(
                     event.get("mode") or (route_state.get("mode") if isinstance(route_state, dict) else "")
                 )
@@ -562,7 +562,7 @@ async def _run_game_chat(
                     anger_pressure_cap = _build_badminton_duel_anger_pressure_cap(
                         event,
                         route_state,
-                        lanlan_prompt=str(entry.get("lanlan_prompt") or ""),
+                        character_prompt=str(entry.get("character_prompt") or ""),
                         language=pool.entry_locale(entry),
                     )
                     if anger_pressure_cap:
@@ -586,7 +586,7 @@ async def _run_game_chat(
                 and isinstance(event, dict)
                 and event.get("kind") in ("long_aim", "very_long_aim")
             ):
-                options, aim_current = await aim_options_fn(game_type, session_id, lanlan_name, event)
+                options, aim_current = await aim_options_fn(game_type, session_id, character_name, event)
 
             llm_started_at = clock()
             try:
@@ -599,7 +599,7 @@ async def _run_game_chat(
                 debug_event_fn(
                     game_type,
                     session_id,
-                    lanlan_name=lanlan_name,
+                    character_name=character_name,
                     level="warning",
                     category="llm",
                     event="game_chat_timeout",
@@ -616,7 +616,7 @@ async def _run_game_chat(
                 debug_event_fn(
                     game_type,
                     session_id,
-                    lanlan_name=lanlan_name,
+                    character_name=character_name,
                     level="error",
                     category="llm",
                     event="game_chat_exception",
@@ -634,7 +634,7 @@ async def _run_game_chat(
                 post_state = pool.find_route(
                     game_type,
                     session_id,
-                    lanlan_name,
+                    character_name,
                 )
                 if expected_route_state is not None and (
                     post_state is not expected_route_state
@@ -720,7 +720,7 @@ async def _run_game_chat(
     debug_event_fn(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         category="llm",
         event="game_chat_completed",
         message="小游戏主 LLM 返回完成",
@@ -802,7 +802,7 @@ async def _run_author_managed_game_chat_request(
     """Run the public SDK prompt path before any legacy game event adapters."""
     route_data = dict(data)
     route_data["session_id"] = session_id
-    lanlan_name, authoritative_session_id, state, route_error = active_route_fn(game_type, route_data)
+    character_name, authoritative_session_id, state, route_error = active_route_fn(game_type, route_data)
     if route_error is not None:
         return {
             **route_error,
@@ -810,7 +810,7 @@ async def _run_author_managed_game_chat_request(
             "handled": False,
             "line": "",
             "control": {},
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "method": "game_chat",
         }
     if state is not None:
@@ -818,19 +818,19 @@ async def _run_author_managed_game_chat_request(
         if isinstance(event, dict):
             update_memory_fn(state, event, game_type=game_type)
             event = attach_memory_fn(event, state, game_type=game_type)
-    absorb_language_fn(route_data, lanlan_name)
+    absorb_language_fn(route_data, character_name)
     if state is not None:
         update_language_fn(state, route_data)
-    prompt_locale = resolve_locale_fn(lanlan_name, data=route_data)
-    if isinstance(event, dict) and lanlan_name:
+    prompt_locale = resolve_locale_fn(character_name, data=route_data)
+    if isinstance(event, dict) and character_name:
         event = dict(event)
-        event.setdefault("lanlan_name", lanlan_name)
+        event.setdefault("lanlan_name", character_name)
     result = await run_chat_fn(
         game_type,
         authoritative_session_id,
         event,
         prompt_locale=prompt_locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         author_prompt=author_prompt,
         expected_route_state=state,
         expected_route_instance_id=str((state or {}).get("_sdk_route_instance_id") or ""),

@@ -487,7 +487,7 @@ async def drawing_guess_input(request: Request):
 
 
 async def handle_external_drawing_guess_transcript(
-    lanlan_name: str,
+    character_name: str,
     session_id: str,
     text: str,
     *,
@@ -497,7 +497,7 @@ async def handle_external_drawing_guess_transcript(
     kind: str = "user-voice",
 ) -> dict[str, Any]:
     return await _rounds.handle_external_drawing_guess_transcript(
-        lanlan_name,
+        character_name,
         session_id,
         text,
         route_state=route_state,
@@ -652,7 +652,7 @@ async def _run_drawing_guess_vision_turn(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     image_data_url: str,
     user_hint: str,
     settle_on_miss: bool = False,
@@ -662,7 +662,7 @@ async def _run_drawing_guess_vision_turn(
     return await _turns._run_drawing_guess_vision_turn(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         image_data_url=image_data_url,
         user_hint=user_hint,
         settle_on_miss=settle_on_miss,

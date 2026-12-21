@@ -324,7 +324,7 @@ class FocusMixin:
         chat history can show a thinking-dots bubble while a Focus turn runs
         thinking-on but hasn't emitted any visible content yet. Pushed True right
         before such a turn streams, cleared (False) the moment the first visible
-        chunk lands (send_lanlan_response) or the turn ends. Idempotent on the
+        chunk lands (send_character_response) or the turn ends. Idempotent on the
         cached state so per-chunk callers can clear blindly without spamming —
         except ``force=True`` (a new-window re-sync) re-pushes even when
         unchanged, mirroring _push_focus_indicator so a window opened mid-thinking
@@ -370,7 +370,7 @@ class FocusMixin:
         from the Focus inline decision. A Focus turn pre-pulses the bubble before
         streaming (still works, idempotent); a non-Focus turn whose provider
         reasons internally pulses here on its first reasoning chunk. The bubble
-        is cleared on the first visible token (send_lanlan_response), when the
+        is cleared on the first visible token (send_character_response), when the
         text turn ends (the unconditional finally in the text path), or — for a
         proactive/greeting/avatar turn that reasons but commits no visible text —
         by the active=False clear from prompt_ephemeral's finally. Best-effort —
