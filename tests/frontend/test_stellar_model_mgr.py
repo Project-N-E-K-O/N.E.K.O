@@ -1140,21 +1140,27 @@ def test_model_manager_review_regressions_keyboard_focus_guard_and_layout(page: 
             const box = document.querySelector('#profiler-mount [data-section="assessment"]');
             const prev = box.innerHTML;
             box.innerHTML = '<div class="profiler-rating-grid">'
-                + '<div class="profiler-rating-item profiler-rating-low"><span class="profiler-rating-label">Граней (треугольники)</span><span class="profiler-rating-value">OK</span></div>'
-                + '<div class="profiler-rating-item profiler-rating-low"><span class="profiler-rating-label">Материалы</span><span class="profiler-rating-value">12</span></div>'
+                + '<div class="profiler-rating-item profiler-rating-low"><span class="profiler-rating-label">Граней (треугольники)</span><span class="profiler-rating-value">251.2K</span><span class="profiler-rating-tag">Очень тяжёлый</span></div>'
+                + '<div class="profiler-rating-item profiler-rating-low"><span class="profiler-rating-label">Материалов</span><span class="profiler-rating-value">12</span><span class="profiler-rating-tag">Тяжёлый</span></div>'
                 + '</div>';
-            const card = box.querySelector('.profiler-rating-item');
-            const lbl = card.querySelector('.profiler-rating-label');
-            const cr = card.getBoundingClientRect();
-            const lr = lbl.getBoundingClientRect();
-            const flexShrink = getComputedStyle(lbl).flexShrink;
-            const noOverflow = card.scrollWidth <= card.clientWidth + 1 && lr.right <= cr.right + 1;
+            const problems = [];
+            for (const card of box.querySelectorAll('.profiler-rating-item')) {
+                const cr = card.getBoundingClientRect();
+                const cells = [...card.children].map((cell) => cell.getBoundingClientRect());
+                if (card.scrollWidth > card.clientWidth + 1) problems.push('row overflows');
+                cells.forEach((cell, i) => {
+                    if (cell.right > cr.right + 1) problems.push('cell ' + i + ' leaves the row');
+                    if (i && cell.left < cells[i - 1].right - 1) problems.push('cell ' + i + ' overlaps');
+                    // Two words at most in each of these: a third line means a word was broken.
+                    const lineHeight = parseFloat(getComputedStyle(card.children[i]).lineHeight);
+                    if (cell.height > lineHeight * 2.5) problems.push('cell ' + i + ' breaks a word');
+                });
+            }
             box.innerHTML = prev;
-            return { flexShrink, noOverflow };
+            return problems;
         }"""
     )
-    assert rating_wrap["flexShrink"] != "0"
-    assert rating_wrap["noOverflow"] is True
+    assert rating_wrap == [], rating_wrap
     page.locator("#profiler-mount .profiler-header").click()
 
     # 4c. Voice-mode rejection keeps active tab on live2d, restores focus on arrow-key switch, and warns via status dot
