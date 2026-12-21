@@ -176,32 +176,36 @@ test('改完性别马上点「选择风格」：等保存有了结果再打开�
     assert.equal(button.disabled, false);
 });
 
-test('打开途中又点了一次：先点的晚到也不会把选到一半的重置', async () => {
+test('打开途中又点了另一张卡：先点的晚到什么都不改，确认不会写到先点的那张', async () => {
     const source = read('static', 'js', 'character_personality_onboarding.js');
     const start = source.indexOf('async openFromSettings(');
     const picker = vm.runInNewContext('({' + source.slice(start, source.indexOf('async waitForStartupBarrier(', start)) + '})', {
-        resolveCurrentLanguage: async () => 'zh-CN',
+        resolveCurrentLanguage: async name => name + '-language',
     });
     const answers = [];
+    const asked = [];
     Object.assign(picker, {
         openRunId: 0,
         rendered: [],
         isHomeTutorialInteractionLocked: () => false,
         waitForTutorialFlowToSettle: async () => {},
-        fetchPresets: () => new Promise(resolve => answers.push(resolve)),
+        fetchPresets: (...args) => { asked.push(args); return new Promise(resolve => answers.push(resolve)); },
         ensureOverlay() {},
         renderStageOne() { this.rendered.push(this.presets); },
         showOverlay() {},
     });
     const first = picker.openFromSettings('Ren');
-    const second = picker.openFromSettings('Ren');
+    const second = picker.openFromSettings('Yui');
     await later(0, () => {});
     answers[1](['second']);
     await second;
     answers[0](['first']);
     await first;
     assert.deepEqual(picker.rendered, [['second']]);
-    assert.deepEqual(picker.presets, ['second']);
+    assert.deepEqual(asked, [['Ren-language', true, 'Ren'], ['Yui-language', true, 'Yui']]);
+    const { currentCharacterName, currentLanguage, openReason, presets } = picker;
+    assert.deepEqual({ currentCharacterName, currentLanguage, openReason, presets },
+        { currentCharacterName: 'Yui', currentLanguage: 'Yui-language', openReason: 'settings', presets: ['second'] });
 });
 
 test('保存失败也打开；等的时候面板关了、换了卡就不打开', async () => {

@@ -309,12 +309,15 @@
             }
             const runId = ++this.openRunId;
             await this.waitForTutorialFlowToSettle();
-            this.openReason = 'settings';
-            this.currentCharacterName = String(characterName || '').trim() || await this.fetchCurrentCharacterName();
-            this.currentLanguage = await resolveCurrentLanguage(this.currentCharacterName);
-            const presets = await this.fetchPresets(this.currentLanguage, true);
-            // 打开途中又点了一次：只认后点的那次，免得先点的晚到，把已经选到第二步的重置回去
+            const name = String(characterName || '').trim() || await this.fetchCurrentCharacterName();
+            const language = await resolveCurrentLanguage(name);
+            const presets = await this.fetchPresets(language, true, name);
+            // 打开途中又点了一次（可能是另一张卡）：只认后点的那次。确认时按 currentCharacterName 写回，
+            // 所以先点的晚到时什么都不能改
             if (runId !== this.openRunId) return;
+            this.openReason = 'settings';
+            this.currentCharacterName = name;
+            this.currentLanguage = language;
             this.presets = presets;
             this.morePresetsExpanded = false;
             this.ensureOverlay();
@@ -529,11 +532,11 @@
             return String(payload.current_catgirl || '').trim();
         }
 
-        async fetchPresets(language, includeLegacy = false) {
+        async fetchPresets(language, includeLegacy = false, characterName = this.currentCharacterName) {
             const requestLanguage = String(language || '').trim();
             const query = new URLSearchParams();
-            if (this.currentCharacterName) {
-                query.set('character', this.currentCharacterName);
+            if (characterName) {
+                query.set('character', characterName);
             }
             if (requestLanguage) {
                 query.set('language', requestLanguage);
