@@ -1235,7 +1235,7 @@ class NotifyMixin:
         except Exception as e:
             logger.error(f"💥 WS Send Avatar Interaction Ack Error: {e}")
 
-    async def send_session_ended_by_server(self):  # Notify frontend server terminated session.
+    async def send_session_ended_by_server(self, *, handoff_failed=False):
         """Notify the frontend that the session was terminated server-side (e.g. API disconnect), so it resets the session state"""
         payload = WsEventType.SESSION_ENDED_BY_SERVER.frame(input_mode=self.input_mode)
         try:
@@ -1244,6 +1244,22 @@ class NotifyMixin:
             recorder = self._voice_owner_socket()
             connection_id = getattr(self, "_voice_lease_connection_id", None)
             owner = SessionIdentity.capture(self)
+            if handoff_failed and recorder is not None and getattr(self, "_voice_lease_owner", "none") != "game":
+                # Retirement is already scheduled. The new window is unwinding
+                # capture locally, but the old one still has an open device.
+                # Notify that recorder before a slow display write can let
+                # retirement detach the session and suppress the stop.
+                display = self.websocket
+                operation = getattr(self, "_start_operation", None)
+                await self._send_to_voice_owner(payload, pinned_socket=recorder)
+                recorder = None
+                if (
+                    self.websocket is not display
+                    or getattr(self, "_start_operation", None) is not operation
+                    or getattr(self, "_session_generation", None) != owner.generation
+                    or (getattr(self, "session", None) is not None and not owner.is_current(self))
+                ):
+                    return
             if (
                 self.websocket
                 and hasattr(self.websocket, "client_state")

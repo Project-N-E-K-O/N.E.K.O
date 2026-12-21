@@ -16,11 +16,14 @@
             {{ choice.label }}
           </el-radio-button>
         </el-radio-group>
-        <span class="market-panel__count" data-testid="market-count">{{ w('market.count', { count: totalCount }, totalCount) }}</span>
-        <el-select v-model="sortBy" class="market-panel__sort" :aria-label="w('market.sort')" data-testid="market-sort" @change="onSortChange">
-          <template #prefix><span class="market-panel__sort-lead">{{ w('market.sort') }}</span></template>
-          <el-option v-for="opt in sortOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
-        </el-select>
+        <!-- Together: with no room beside the categories, both go to the next line; a very narrow window stacks them. -->
+        <div class="market-panel__end">
+          <span class="market-panel__count" data-testid="market-count">{{ w('market.count', { count: totalCount }, totalCount) }}</span>
+          <el-select v-model="sortBy" class="market-panel__sort select-fit" :style="sortFit" :aria-label="w('market.sort')" data-testid="market-sort" @change="onSortChange">
+            <template #prefix><span class="market-panel__sort-lead">{{ w('market.sort') }}</span></template>
+            <el-option v-for="opt in sortOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
+          </el-select>
+        </div>
       </div>
 
       <!-- An install whose card is not on this page: where it stands, and the way to its details. -->
@@ -67,7 +70,8 @@
     <el-dialog
       v-model="installTaskDialogVisible"
       :title="installTaskTitle"
-      width="420px"
+      width="fit-content"
+      class="dialog-fit"
       append-to-body
       align-center
       :lock-scroll="true"
@@ -154,6 +158,7 @@ import { useUserPreferenceStore } from '@/stores/userPreference'
 import { useGithubMirrorSource } from '@/composables/useGithubMirrorSource'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
 import { openExternalUrl } from '@/utils/openExternal'
+import { selectFit } from '@/utils/selectFit'
 import { normalizeSearchPart } from '@/composables/useGridWorkbench'
 import {
   deriveMarketPluginAction,
@@ -488,6 +493,8 @@ const sortOptions = computed(() => [
   { value: 'rating_average', label: t('market.sortTopRated') },
   { value: 'name', label: t('market.sortName') },
 ])
+
+const sortFit = computed(() => selectFit(sortOptions.value.map((opt) => opt.label)))
 
 // ─── 分页：先在完整目录上过滤，再对命中结果分页 ──────────────────
 const totalCount = computed(() => filteredByCategory.value.length)
@@ -1083,9 +1090,10 @@ watch(
 <style scoped>
 .market-panel { display: flex; flex-direction: column; min-width: 0; }
 .market-panel__toolrow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-3) var(--nk-s-4); margin-bottom: var(--nk-s-5); }
-.market-panel__count { margin-inline-start: auto; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
+.market-panel__end { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--nk-s-2) var(--nk-s-4); min-width: 0; margin-inline-start: auto; }
+.market-panel__count { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
 /* A quiet select, like the head's filters. */
-.market-panel__sort { width: 156px; flex: none; }
+.market-panel__sort { min-width: 156px; flex: none; }
 .market-panel__sort :deep(.el-select__wrapper) { box-shadow: none; background: transparent; }
 .market-panel__sort :deep(.el-select__wrapper:hover),
 .market-panel__sort :deep(.el-select__wrapper.is-focused) { box-shadow: 0 0 0 var(--nk-stroke, 1px) var(--nk-primary) inset; background: var(--nk-surface-solid); }
