@@ -3,6 +3,9 @@ import asyncio
 import math
 import sqlite3
 import time
+from collections import deque
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -18,6 +21,7 @@ _LIVE_BUSY_KEY = "_watch_live_busy"
 # Route-state keys: the viewing session each counter last counted, and whether the route has played.
 _COUNTED_KEYS = {"play": "_watch_counted_play", "ended": "_watch_counted_ended"}
 _ROUTE_PLAYED_KEY = "_watch_route_played"
+_CARD_KEY = "_watch_card_key"
 
 
 @router.on_event("shutdown")
@@ -308,14 +312,17 @@ async def watch(request: Request):
             # one that resumes second replaces what the first one set, not
             # what was there when both began.
             previous = state.get("watch_together_id")
+            previous_key = state.get(_CARD_KEY)
             # Both set before anything else can run: an event of the new video
             # must never be counted under the previous video's flag.
             state["watch_together_id"] = identifier
+            state[_CARD_KEY] = (data["lanlan_name"], data["job"])
             # Only the scene knows whether automatic watching started this video.
             state["watch_together_automatic"] = data.get("automatic") is True
             if isinstance(previous, str) and previous:
                 # Switching to another video ends the previous one as an experience.
-                _schedule_watch_experience(previous, data)
+                with _card_save(previous_key, previous) as card:
+                    card.saved(data)
             return {"id": identifier}
         identifier = data["id"]
         if state.get("watch_together_id") != identifier:
@@ -329,16 +336,15 @@ async def watch(request: Request):
         if event.get("type") not in {"progress", "play", "pause", "seek", "rate", "ended", "audio-started", "audio-ended", "exit"}:
             raise ValueError()
         safe = {"type": event["type"], "cue": str(event.get("cue", ""))[:80]}
-        if not await _record_watch(state, data.get("lanlan_name"), identifier, position, safe, active=active):
-            return {"ok": True}  # History was saved. Do not publish for a retired scene.
-        _count_watch_event(state, identifier, safe["type"])
-        # Asked again, with nothing awaited between this and the scheduling:
-        # another video may have started while the record was being saved.
-        # The switch already asked for this viewing's last write; one more now
-        # could land after a write of the viewing that replaced it and, when
-        # both are the same video, put the older progress back on their card.
-        if safe["type"] in _EXPERIENCE_EVENTS and state.get("watch_together_id") == identifier:
-            _schedule_watch_experience(identifier, data)
+        closing = safe["type"] in _EXPERIENCE_EVENTS
+        with _card_save(state.get(_CARD_KEY), identifier) if closing else nullcontext() as card:
+            current = await _record_watch(state, data.get("lanlan_name"), identifier, position, safe, active=active)
+            if current:
+                _count_watch_event(state, identifier, safe["type"])
+            # A retired scene cannot publish live samples, but the accepted
+            # event is saved history. A same-scene switch already queued it.
+            if card is not None and state.get("watch_together_id") == identifier:
+                card.saved(data)
         return {"ok": True}
     except (KeyError, ValueError, TypeError):
         raise HTTPException(400, "Invalid viewing record")
@@ -348,6 +354,44 @@ async def watch(request: Request):
 # of the video, leaving the scene, and a pause (the last thing the scene
 # reports when its window is simply closed).
 _EXPERIENCE_EVENTS = frozenset({"ended", "exit", "pause"})
+
+
+@dataclass(slots=True, repr=False)
+class _CardSave:
+    identifier: str
+    fields: dict | None = None
+    ready: bool = False
+
+    def saved(self, data):
+        # The library supplies the owner and progress. Only the requested
+        # locale is needed by the card writer, never the event or its cue.
+        language = data.get("render_language")
+        self.fields = {"render_language": language} if isinstance(language, str) else {}
+
+
+# Only while history writes overlap. The same character can reopen the same
+# video under a new SDK activation before the previous exit finishes saving.
+_card_saves: dict[tuple[str, str], deque[_CardSave]] = {}
+
+
+@contextmanager
+def _card_save(key, identifier):
+    """Submit successful saves in acceptance order without waiting on another request."""
+    key = key or ("", identifier)
+    saves = _card_saves.setdefault(key, deque())
+    entry = _CardSave(identifier)
+    saves.append(entry)
+    try:
+        yield entry
+    finally:
+        # Failure and cancellation release the slot without writing a card.
+        entry.ready = True
+        while saves and saves[0].ready:
+            item = saves.popleft()
+            if item.fields is not None:
+                _schedule_watch_experience(item.identifier, item.fields)
+        if not saves:
+            del _card_saves[key]
 
 
 # Card writes in flight, one per viewing, and the viewings that reported

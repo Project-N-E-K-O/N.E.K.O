@@ -115,7 +115,8 @@ def movies(roles, monkeypatch):
         }
 
         async def watch(identifier, position=None, *, event="progress", report=True):
-            data = {"lanlan_name": name, "session_id": "same", "sdk_route_instance_id": instance}
+            data = {"lanlan_name": name, "session_id": "same", "sdk_route_instance_id": instance,
+                    "render_language": "zh-CN"}
             if position is None:
                 data.update(action="start", job=identifier, version="v", report_superseded=report)
             else:
@@ -171,6 +172,81 @@ async def test_progress_saved_after_retirement_cannot_refresh_role_advice(roles,
     assert await watch("movie", 19) == {"ok": True}
     assert read() is None
     assert (await transcript_reader(owner, "我们看到哪了？"))() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["pause", "ended", "exit"])
+async def test_saved_event_keeps_its_card_after_scene_retires(roles, movies, monkeypatch, event):
+    owner, _ = roles
+    watch = movies.activate("Fern", "first")
+    await watch("movie")
+    await watch("movie", 8)
+    read = ask(owner)
+    scheduled = []
+
+    def save(*args):
+        movies.routes["Fern"]["game_route_active"] = False
+
+    monkeypatch.setattr(movies.scene, "_library_call", save)
+    monkeypatch.setattr(movies.scene, "_schedule_watch_experience", lambda ident, data: scheduled.append((ident, data)))
+    assert await watch("movie", 19, event=event) == {"ok": True}
+    assert read() is None and ask(owner) is None
+    assert scheduled == [("movie", {"render_language": "zh-CN"})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, job, outcome", [
+    ("Fern", "movie", "ok"), ("Fern", "other", "ok"), ("Pine", "movie", "ok"),
+    ("Fern", "movie", "failed"), ("Fern", "movie", "cancelled"),
+])
+async def test_late_exit_cannot_overwrite_a_newer_card(roles, movies, monkeypatch, name, job, outcome):
+    from threading import Event
+
+    from fastapi import HTTPException
+
+    loop, started, release = asyncio.get_running_loop(), asyncio.Event(), Event()
+    scheduled = []
+    old = movies.activate("Fern", "first")
+    await old("movie")
+    await old("movie", 8)
+
+    def save(method, identifier, *_):
+        if method == "start_watch":
+            return "new-id"
+        if identifier == "movie":
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            if outcome == "failed":
+                raise ValueError("save failed")
+
+    monkeypatch.setattr(movies.scene, "_library_call", save)
+    monkeypatch.setattr(movies.scene, "_schedule_watch_experience", lambda ident, data: scheduled.append(ident))
+    late = asyncio.create_task(old("movie", 19, event="exit"))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        movies.routes["Fern"]["game_route_active"] = False
+        new = movies.activate(name, "second")
+        assert await new(job) == {"id": "new-id"}
+        await new("new-id", 4)
+        assert await new("new-id", 5, event="pause") == {"ok": True}
+        if (name, job) != ("Fern", "movie"):
+            assert scheduled == ["new-id"]
+        if outcome == "cancelled":
+            late.cancel()
+    finally:
+        release.set()
+    if outcome != "ok":
+        with pytest.raises(asyncio.CancelledError if outcome == "cancelled" else HTTPException):
+            await late
+        assert scheduled == ["new-id"]
+    else:
+        assert await late == {"ok": True}
+        if (name, job) == ("Fern", "movie"):
+            assert scheduled == ["movie", "new-id"]
+        else:
+            assert scheduled == ["new-id", "movie"]
+    assert not movies.scene._card_saves
+    assert activity(ask(roles[0 if name == "Fern" else 1]))["last_reported_video_position_s"] == 5
 
 
 @pytest.mark.asyncio

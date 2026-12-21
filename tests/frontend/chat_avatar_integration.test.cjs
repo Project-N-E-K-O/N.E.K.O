@@ -575,7 +575,7 @@ function pinnedBoot(pathname, uid, profiles, snapshot) {
 
 const oldOwner = { _reserved: { character_uid: UID_A } };
 const newOwner = { _reserved: { character_uid: UID_B } };
-const replacement = { success: true, lanlan_name: 'Old', character_uid: UID_B, model_type: 'live2d' };
+const replacement = { success: true, lanlan_name: 'Old', character_uid: UID_B, model_type: 'live2d', model_path: '' };
 
 for (const pathname of ['/', '/Old', '/chat', '/chat_full']) {
     test('pinned boot recovers a missed rename even when the old name was reused on ' + pathname, async () => {
@@ -624,6 +624,89 @@ test('a late registry read cannot navigate after another socket replaced the rej
     current = false;
     await recovery;
     assert.deepEqual(h.notices, []);
+    assert.deepEqual(h.redirects, []);
+});
+
+async function firePinnedTimer(h, delay) {
+    await new Promise(setImmediate);
+    const timer = [...h.timers.entries()].find(([, value]) => value.delay === delay);
+    assert.ok(timer, 'expected a pending timer at ' + delay);
+    h.timers.delete(timer[0]);
+    timer[1].callback();
+}
+
+for (const pathname of ['/chat', '/chat_full']) {
+    test('pinned bootstrap reconnects after transient config failure past the UI deadline on ' + pathname, async () => {
+        const h = pinnedBoot(pathname, UID_A, { Old: oldOwner }, { success: false });
+        const w = h.window, sockets = [], snapshot = deferred();
+        const fetch = h.context.fetch;
+        let attempts = 0;
+        h.context.fetch = async url => {
+            if (url.startsWith('/api/config/page_config') && ++attempts > 1) return snapshot.promise;
+            if (url === '/api/characters' && pathname === '/chat_full') throw new Error('registry busy');
+            return fetch(url);
+        };
+        w.location.protocol = 'http:'; w.location.host = 'fixture.test';
+        w.appConst = { HEARTBEAT_INTERVAL: 30000 };
+        h.context.Blob = Blob;
+        h.context.WebSocket = class {
+            static OPEN = 1;
+            constructor(url) { this.url = url; this.readyState = 0; sockets.push(url); }
+            send() {}
+        };
+        initWebSocketInContext(h.context);
+        const loading = w.startPageConfigLoad();
+        assert.equal(w.startPageConfigLoad(), loading);
+        await firePinnedTimer(h, 600);
+        // app.ts initializes the socket once after 3s even if the retry is still pending.
+        await new Promise(setImmediate);
+        assert.equal(attempts, 2);
+        w.connectWebSocket();
+        assert.deepEqual(sockets, []);
+        const concurrent = w.reloadPageConfig();
+        snapshot.resolve({ ok: true, json: async () => ({ ...replacement, character_uid: UID_A }) });
+        assert.equal(await loading, true);
+        assert.equal(await concurrent, true);
+        assert.equal(await w.pageConfigReady, true);
+        assert.equal(attempts, 2);
+        await firePinnedTimer(h, 750);
+        assert.equal(sockets.length, 1);
+        assert.equal(new URL(sockets[0]).pathname, '/ws/Old');
+        assert.equal(new URL(sockets[0]).searchParams.get('character_uid'), UID_A);
+        assert.deepEqual(h.redirects, []);
+    });
+}
+
+test('pinned bootstrap stops waiting for a socket on a permanent read error or pending reselection', async () => {
+    const failed = pinnedBoot('/chat', UID_A, {}, replacement);
+    failed.context.fetch = async () => ({ ok: false, status: 404 });
+    assert.equal(await failed.window.startPageConfigLoad(), false);
+    assert.equal(failed.window.lanlan_config.lanlan_name, '');
+    assert.equal(failed.window.__nekoPageModelConfigPending, null);
+
+    const missing = pinnedBoot('/chat', UID_A, { Old: newOwner }, replacement);
+    const alert = deferred();
+    missing.window.showAlert = () => alert.promise;
+    const loading = missing.window.startPageConfigLoad();
+    await new Promise(setImmediate);
+    assert.equal(missing.window.nekoWindowRole.leaving, true);
+    assert.equal(missing.window.lanlan_config.lanlan_name, '');
+    alert.resolve();
+    assert.equal(await loading, false);
+    assert.deepEqual(missing.redirects, ['/character_card_manager']);
+});
+
+test('pinned bootstrap stops at the existing retry limit and never publishes a conflicting UID', async () => {
+    const h = pinnedBoot('/chat_full', UID_A, { Old: oldOwner }, replacement);
+    const loading = h.window.startPageConfigLoad();
+    for (const delay of [600, 1200, 1800, 2400, 3000, 3600]) {
+        await firePinnedTimer(h, delay);
+        assert.ok(!h.window.lanlan_config.lanlan_name);
+    }
+    assert.equal(await loading, false);
+    assert.equal(h.window.lanlan_config.lanlan_name, '');
+    assert.equal(h.window.__nekoPageModelConfigPending, null);
+    assert.equal(h.reads.filter(url => url.startsWith('/api/config/page_config')).length, 7);
     assert.deepEqual(h.redirects, []);
 });
 

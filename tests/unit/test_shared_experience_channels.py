@@ -956,7 +956,8 @@ async def test_starting_another_video_sets_its_flags_before_anything_can_wait(mo
     monkeypatch.setattr(router, "_same_origin_object", body)
     assert await router.watch(SimpleNamespace()) == {"id": "watch-new"}
     # The previous video's card is asked for with the new video's id and flag already in place.
-    assert seen == [("watch-old", {"watch_together_id": "watch-new", "watch_together_automatic": True})]
+    assert seen == [("watch-old", {"watch_together_id": "watch-new", "watch_together_automatic": True,
+                                   "_watch_card_key": (NAME, "job-2")})]
 
 
 def test_watch_together_has_no_delete_route():
