@@ -833,7 +833,10 @@ export function createStatusHandlers(
                                     window.sessionTimeoutId = null;
 
                                     if (S.socket && S.socket.readyState === WebSocket.OPEN) {
-                                        S.socket.send(JSON.stringify({ action: 'end_session' }));
+                                        S.socket.send(JSON.stringify({
+                                            action: 'end_session',
+                                            failed_start_request_id: window.sessionStartRequestId(restartStartOwner)
+                                        }));
                                         console.log(window.t('console.autoRestartTimeoutEndSession'));
                                     }
                                     var timeoutMsg = (window.t && window.t('app.sessionTimeout')) || '\u542F\u52A8\u8D85\u65F6\uFF0C\u670D\u52A1\u5668\u53EF\u80FD\u7E41\u5FD9\uFF0C\u8BF7\u7A0D\u540E\u624B\u52A8\u91CD\u8BD5';
@@ -975,7 +978,10 @@ export function createStatusHandlers(
                             if (restartMustStandDown()) return;
 
                             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
-                                S.socket.send(JSON.stringify({ action: 'end_session' }));
+                                S.socket.send(JSON.stringify({
+                                    action: 'end_session',
+                                    failed_start_request_id: window.sessionStartRequestId(restartStartOwner)
+                                }));
                                 console.log(window.t('console.autoRestartFailedEndSession'));
                             }
 

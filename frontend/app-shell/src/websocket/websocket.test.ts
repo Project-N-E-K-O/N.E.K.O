@@ -337,6 +337,20 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(errors).not.toHaveBeenCalled();
     });
 
+    it('keeps the failed voice start id on cleanup and leaves manual stops unscoped', () => {
+        const { host, state, activate } = renderer(pathname);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        socket.send(JSON.stringify({ action: 'end_session', failed_start_request_id: 'window-b-1' }));
+        expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({
+            action: 'end_session', failed_start_request_id: 'window-b-1',
+        });
+        socket.send(JSON.stringify({ action: 'end_session' }));
+        expect(JSON.parse(socket.sent.at(-1)!)).not.toHaveProperty('failed_start_request_id');
+    });
+
     it('routes synchronously, relays unknown visit frames and preserves per-window ownership', () => {
         const { host, state, activate, order, errors } = renderer(pathname);
         activate();

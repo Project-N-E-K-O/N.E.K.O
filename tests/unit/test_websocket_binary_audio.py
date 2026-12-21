@@ -3393,3 +3393,65 @@ async def test_optional_review_input_tail_without_initialized_lock(monkeypatch, 
     await websocket_router._flush_reviewed_input_activity(socket, manager, "Lan", previous)
     assert len(socket.sent_text) == (1 if end == "send" else 0)
     assert "pending" not in previous
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("request_id", "same_window", "should_end"), [
+    ("rejected", False, False),  # B failed to join A's active Duplex session.
+    ("rejected", True, False),   # A late timeout on a reused socket.
+    ("original", False, False),  # A request ID alone does not own a session.
+    (None, True, False),         # Failure before the browser claimed a start.
+    ("original", True, True),
+    ("manual", False, True),     # User stop and legacy clients carry no scope.
+])
+async def test_voice_start_cleanup_only_ends_its_own_session(
+    monkeypatch, request_id, same_window, should_end,
+):
+    from types import SimpleNamespace
+
+    manager = _ProtocolManager()
+    manager.websocket_lock = asyncio.Lock()
+    active = manager.session = SimpleNamespace(_is_gemini_duplex=True)
+    message = {"action": "end_session"}
+    if request_id != "manual":
+        message["failed_start_request_id"] = request_id
+    socket = _EventWebSocket([message])
+    manager._start_operation = SimpleNamespace(
+        request_id="original", websocket=socket if same_window else object(),
+        input_mode="audio", valid=True,
+    )
+    _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
+    await websocket_router.websocket_endpoint(socket, "Lan")
+    await asyncio.sleep(0)
+    ends = [name for name, _ in manager.calls if name == "end_session"]
+    assert len(ends) == int(should_end)
+    assert manager.session is active
+
+
+@pytest.mark.asyncio
+async def test_incompatible_duplex_duplicate_and_failure_cleanup_leave_recorder_running(monkeypatch):
+    from types import SimpleNamespace
+
+    manager = _ProtocolManager()
+    manager.websocket_lock = asyncio.Lock()
+    manager._voice_lease_connection_id = "recorder"
+    manager._asr_route_mode = "native"
+    manager._starting_session_count = 1
+    manager._starting_input_mode = "audio"
+    manager.session = SimpleNamespace(_is_gemini_duplex=True)
+    manager._start_operation = SimpleNamespace(
+        request_id="first", websocket=object(), input_mode="audio", valid=True,
+    )
+    duplicate = _EventWebSocket([
+        {"action": "start_session", "request_id": "other", "input_type": "audio",
+         "independent_asr_enabled": True},
+        {"action": "end_session", "failed_start_request_id": "other"},
+    ])
+    _install_protocol_endpoint(monkeypatch, manager=manager, websocket=duplicate)
+    await websocket_router.websocket_endpoint(duplicate, "Lan")
+    await asyncio.sleep(0)
+    responses = [json.loads(raw) for raw in duplicate.sent_text]
+    assert any(m.get("type") == "session_failed" and m.get("request_id") == "other" for m in responses)
+    assert any("GEMINI_DUPLEX_NATIVE_ASR_REQUIRED" in m.get("message", "") for m in responses)
+    assert manager._voice_lease_connection_id == "recorder"
+    assert not any(name in ("begin", "authorize", "start_session", "end_session") for name, _ in manager.calls)

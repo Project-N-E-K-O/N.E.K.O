@@ -51,6 +51,16 @@ def _independent_asr_required(slot_active, supports_independent, handshake, sett
     return bool(settings.get("independentAsrEnabled", False))
 
 
+def duplex_duplicate_asr_conflict(host, handshake):
+    """Only an explicit incompatible request must reject an established route."""
+    return (
+        handshake is True
+        and getattr(host, "input_mode", None) == "audio"
+        and getattr(host, "_asr_route_mode", None) == "native"
+        and getattr(getattr(host, "session", None), "_is_gemini_duplex", False) is True
+    )
+
+
 async def notify_duplex_asr_conflict(host, *, still_current):
     """Explain the rejection on both surfaces, never to a successor lease."""
     operation = getattr(host, "_start_operation", None)
@@ -564,11 +574,7 @@ class AsrPipelineCoordinator(SessionCollaborator):
             return
         if host._asr_route_mode != "blocked":
             session = getattr(host, "session", None)
-            if (
-                host._asr_route_mode == "native"
-                and getattr(session, "_is_gemini_duplex", False) is True
-                and handshake_override is True
-            ):
+            if duplex_duplicate_asr_conflict(host, handshake_override):
                 await notify_duplex_asr_conflict(
                     host, still_current=lambda: host.session is session and host.is_active,
                 )

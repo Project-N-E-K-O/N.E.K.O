@@ -3167,7 +3167,10 @@ export function init(): void {
                         window.sessionTimeoutId = null;
 
                         if (S.socket && S.socket.readyState === WebSocket.OPEN) {
-                            S.socket.send(JSON.stringify({ action: 'end_session' }));
+                            S.socket.send(JSON.stringify({
+                                action: 'end_session',
+                                failed_start_request_id: window.sessionStartRequestId(micStartOwner)
+                            }));
                             console.log(window.t('console.sessionTimeoutEndSession'));
                         }
 
@@ -3389,7 +3392,10 @@ export function init(): void {
                 if (micStartMustStandDown()) return;
 
                 if (!isVoiceStartCancelled && !(flags && flags.voiceConfigSwitchTimedOut) && S.socket && S.socket.readyState === WebSocket.OPEN) {
-                    S.socket.send(JSON.stringify({ action: 'end_session' }));
+                    S.socket.send(JSON.stringify({
+                        action: 'end_session',
+                        failed_start_request_id: window.sessionStartRequestId(micStartOwner)
+                    }));
                     console.log(window.t('console.sessionStartFailedEndSession'));
                 }
 
@@ -3398,7 +3404,9 @@ export function init(): void {
                 } else {
                     window.hideVoicePreparingToast();
                 }
-                window.stopRecording();
+                // The scoped cleanup above must not be followed by an
+                // unscoped pause of another window's active session.
+                window.stopRecording({ notifyServer: false });
 
                 if (sessionControl && typeof sessionControl.setMicState === 'function') {
                     sessionControl.setMicState({ active: false, recording: false }, 'voice-start-failed-clear');

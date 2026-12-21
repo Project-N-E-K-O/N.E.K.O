@@ -1523,9 +1523,38 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         lanlan_name,
                     )
                     continue
+                input_type = message.get("input_type", "audio")
+                # Echo each frontend start_session request's identifier unchanged into
+                # session_started. Voice-lease fan-out may deliver acknowledgments to other windows,
+                # making the identifier the recipient's sole way to determine whether it answers its request
+                # (see core/notify.py send_session_started).
+                request_id = message.get("request_id")
+                if isinstance(request_id, str):
+                    request_id = request_id.strip()[:128] or None
+                else:
+                    request_id = None
+                raw_handshake_override = message.get("independent_asr_enabled")
+                if (
+                    input_type == "audio" and raw_handshake_override is True
+                    and getattr(current_mgr, "_starting_session_count", 0) > 0
+                    and (getattr(current_mgr, "_starting_input_mode", None) or "audio") == "audio"
+                ):
+                    from main_logic.core.asr_pipeline import duplex_duplicate_asr_conflict
+
+                    # When the route is already known, decline on this socket
+                    # before a losing start can take over the recorder's lease.
+                    # The dedupe path also checks routes settled during its wait.
+                    if duplex_duplicate_asr_conflict(current_mgr, raw_handshake_override):
+                        failed = WsEventType.SESSION_FAILED.frame(input_mode="audio")
+                        if request_id:
+                            failed["request_id"] = request_id
+                        await websocket.send_text(json.dumps(failed))
+                        await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
+                            message=json.dumps({"code": "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED"}),
+                        )))
+                        continue
                 current_mgr.active_session_is_idle = False
                 current_mgr.set_goodbye_silent(False, "start_session")
-                raw_handshake_override = message.get("independent_asr_enabled")
                 request_handshake_override = (
                     raw_handshake_override
                     if isinstance(raw_handshake_override, bool)
@@ -1577,16 +1606,6 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     provider_preference_handshake_setter(
                         message.get("independent_asr_provider_preference")
                     )
-                input_type = message.get("input_type", "audio")
-                # Echo each frontend start_session request's identifier unchanged into
-                # session_started. Voice-lease fan-out may deliver acknowledgments to other windows,
-                # making the identifier the recipient's sole way to determine whether it answers its request
-                # (see core/notify.py send_session_started).
-                request_id = message.get("request_id")
-                if isinstance(request_id, str):
-                    request_id = request_id.strip()[:128] or None
-                else:
-                    request_id = None
                 if input_type in _SESSION_INPUT_TYPES:
                     # The owning route decides this start (re-asked if it is
                     # replaced while deciding); a decline, or no route, falls
@@ -1957,6 +1976,19 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 _fire_task(avatar_mgr.handle_avatar_interaction(message))
 
             elif action == "end_session":
+                # A failed or timed-out mic start may clean up only the
+                # operation it created. A duplicate never owns that operation.
+                # Explicit stops and legacy messages keep their existing scope.
+                if "failed_start_request_id" in message:
+                    failed_id = message["failed_start_request_id"]
+                    operation = getattr(session_manager[lanlan_name], "_start_operation", None)
+                    if not (
+                        isinstance(failed_id, str) and failed_id
+                        and operation is not None and operation.valid
+                        and operation.input_mode == "audio" and operation.websocket is websocket
+                        and operation.request_id == failed_id
+                    ):
+                        continue
                 session_manager[lanlan_name].active_session_is_idle = False
                 end_reason = str(message.get("reason") or "").strip().lower()[:64]
                 logger.info(
