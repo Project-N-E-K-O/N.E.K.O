@@ -801,7 +801,10 @@ class StreamingMixin:
         if request is not None and not request.matches(self):
             return False
         input_type = message.get("input_type")
-        if input_type in _LIVE_VISION_STREAM_INPUT_TYPES:
+        # A paired screen/camera frame is a photo the user attached to a
+        # message, never a live share frame. Starting for it keeps the photo
+        # and its caption together, exactly like a pasted image.
+        if input_type in _LIVE_VISION_STREAM_INPUT_TYPES and request is None:
             return False
         if self._emit_cooldown_turn_end_if_needed() or self._session_start_circuit_open:
             return False
@@ -813,7 +816,7 @@ class StreamingMixin:
                 self.sync_message_queue.put({"type": "system", "data": "websocket disconnected"})
                 return False
 
-        mode = "text" if input_type in _TEXT_SESSION_INPUT_TYPES else "audio"
+        mode = "text" if input_type in _TEXT_SESSION_INPUT_TYPES or request is not None else "audio"
         logger.info(f"Session 不可用，根据输入类型 {input_type} 自动创建 session")
         try:
             await self.start_session(socket, new=False, input_mode=mode)
@@ -935,7 +938,7 @@ class StreamingMixin:
         if not self.session_ready and self._starting_session_count == 0:
             if not self.session or not self.is_active:
                 # External audio routes have first refusal, before the normal
-                # session cooldown. Manual screenshots never start a session.
+                # session cooldown. Share frames never start a session.
                 if input_type not in _TEXT_SESSION_INPUT_TYPES and input_type not in _LIVE_VISION_STREAM_INPUT_TYPES:
                     # A route replaced while deciding is re-asked inside the
                     # registry; an owner that keeps changing drops this frame.

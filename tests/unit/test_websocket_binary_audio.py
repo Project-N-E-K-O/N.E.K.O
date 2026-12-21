@@ -1319,7 +1319,7 @@ def startup_photos(monkeypatch):
 @pytest.mark.parametrize(("kind", "outcome"), [
     ("user_image", "failed"), ("avatar_drop_image", "cancelled"),
     ("user_image", "shutdown"), ("user_image", "cooldown"), ("avatar_drop_image", "breaker"),
-    ("screen", "inactive"), ("camera", "inactive"), ("camera", "silent"),
+    ("screen", "failed"), ("camera", "breaker"), ("camera", "silent"),
     ("user_image", "fatal"), ("user_image", "error"),
 ])
 async def test_dropped_photo_cannot_restart_on_caption(startup_photos, kind, outcome, internal, monkeypatch):
@@ -1368,8 +1368,10 @@ async def test_dropped_photo_cannot_restart_on_caption(startup_photos, kind, out
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["user_image", "avatar_drop_image"])
+@pytest.mark.parametrize("kind", ["user_image", "avatar_drop_image", "screen", "camera"])
 async def test_first_photo_auto_starts_once_with_its_caption(startup_photos, kind):
+    """The idle reset closes the session without telling the page, so a manual
+    screenshot is the first thing to arrive and must reach the model too."""
     from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode
 
     old, new, manager, send, replace_session = startup_photos
@@ -1379,8 +1381,27 @@ async def test_first_photo_auto_starts_once_with_its_caption(startup_photos, kin
     await send(kind, 16)
     await send("text", "caption")
     manager.start_session.assert_awaited_once()
+    assert manager.start_session.await_args.kwargs["input_mode"] == "text"
     assert not old.requests and len(new.requests) == 1
     assert [_decode(image).width for image in _attached_b64(new.requests)] == [16]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["screen", "camera"])
+@pytest.mark.parametrize("live", [True, False])
+async def test_unattached_frame_never_starts_a_session(startup_photos, kind, live):
+    """A share frame, or a frame no message claims, still leaves her idle."""
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+
+    _old, _new, manager, _send, _ = startup_photos
+    manager.session = None
+    manager._starting_session_count = 0
+    manager.start_session = AsyncMock()
+    frame = {"input_type": kind, "data": _png_b64(16, 16)}
+    if live:
+        frame.update(live_share=True, request_id="A")
+    await manager.stream_data(frame)
+    manager.start_session.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1396,7 +1417,8 @@ async def test_caption_waiting_for_input_lock_cannot_restart_after_screen_drop(s
             tasks.create_task(send("screen", 16))
             tasks.create_task(send("text", "caption"))
             await asyncio.sleep(0)  # Both frames have paired before the screen is dropped.
-    manager.start_session.assert_not_awaited()
+    # Only the screenshot tried to start; its caption must not try again.
+    manager.start_session.assert_awaited_once()
     assert not old.requests and not new.requests
     assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
 
