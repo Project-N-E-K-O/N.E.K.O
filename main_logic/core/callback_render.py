@@ -86,7 +86,7 @@ def apply_role_placeholders(
     plugin-supplied text at the LLM-injection boundary.
 
     Plugin authors don't know which ``LLMSessionManager`` (and therefore which
-    ``master_name`` / ``lanlan_name`` pair) the text will route to — that's a
+    ``master_name`` / ``character_name`` pair) the text will route to — that's a
     host-side visibility decision. So the canonical contract is:
 
         plugin writes ``"Report to {MASTER_NAME}…"`` →

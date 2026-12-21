@@ -15,7 +15,7 @@
 
 """Game session pool: ``_game_sessions`` and its full lifecycle.
 
-Owns the per-``(lanlan_name, game_type, session_id)`` pool of offline LLM
+Owns the per-``(character_name, game_type, session_id)`` pool of offline LLM
 clients: cache-key construction/parsing, per-key creation locks, session
 build + registration, instruction refresh and close/eviction. The dicts
 here are process-wide singletons shared by reference with ``runtime`` and
@@ -48,7 +48,7 @@ from utils.language_utils import get_global_language, normalize_language_code
 
 
 # ── Session pool ─────────────────────────────────────────────────────
-# key = f"{lanlan_name}:{game_type}:{session_id}"
+# key = f"{character_name}:{game_type}:{session_id}"
 # value = { session: OmniOfflineClient, reply_chunks: list, last_activity: float, lock: asyncio.Lock }
 _game_sessions: Dict[str, dict] = {}
 
@@ -175,7 +175,7 @@ async def _get_or_create_session(
     build a fresh ``OmniOfflineClient`` and overwrite each other in
     ``_game_sessions``, leaking the loser's connection.
 
-    CodeRabbit follow-up: ``lanlan_name`` may be empty on entry
+    CodeRabbit follow-up: ``character_name`` may be empty on entry
     (caller-supplied) but canonicalizes to ``char_info["lanlan_name"]``.
     Resolve the canonical key BEFORE acquiring the create lock so we
     only ever take one lock — under the canonical key. The previous
@@ -187,7 +187,7 @@ async def _get_or_create_session(
 
     The fast-path cache check still uses the raw key so a hit on the
     pre-canonicalization shape (rare; only happens if a session was
-    cached under an empty lanlan_name) short-circuits without paying
+    cached under an empty character_name) short-circuits without paying
     the ``_get_character_info`` lookup.
     """
     key = _game_session_key(character_name, game_type, session_id)
@@ -202,7 +202,7 @@ async def _get_or_create_session(
     canonical_key = _game_session_key(canonical_character, game_type, session_id)
 
     # Fast path: canonical_key may already be cached (e.g. another caller
-    # passed the canonical lanlan_name and built it).
+    # passed the canonical character_name and built it).
     if canonical_key in _game_sessions:
         entry = _game_sessions[canonical_key]
         entry['last_activity'] = time.time()
@@ -224,7 +224,7 @@ async def _get_or_create_session(
     # Reread unconditionally, regardless of settlement success. Only the first of two reasons depends on settlement:
     # 1) Settlement may change routing (lanlan.tech → lanlan.app), while char_info above predates
     #    settlement; this reason requires rereading only after successful settlement.
-    # 2) Any **wait** allows character switching during that wait, so rereading may return a different lanlan_name
+    # 2) Any **wait** allows character switching during that wait, so rereading may return a different ``char_info["lanlan_name"]``
     #    and therefore a different key. This remains true on both timeout fail-open and exception paths,
     #    independently of settlement success. Rereading under `if settled:` fixed only the first reason; timeout
     #    would construct a client for the pre-wait character, use the wrong personality, and leave a cached session under an old key

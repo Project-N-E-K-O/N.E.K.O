@@ -1099,7 +1099,7 @@ def build_unified_phase1_prompt(
         recent_chats_section: recent proactive-chat records
         music_ctx: music context {'lanlan_name': ..., 'master_name': ...}; None = disabled
         meme_enabled: whether meme keyword generation is enabled
-        lanlan_name: character name (for the music prompt)
+        character_name: character name (for the music prompt)
         master_name: master name (for the music prompt)
     """
     lang_key = _normalize_prompt_language(lang)

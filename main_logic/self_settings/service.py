@@ -396,7 +396,7 @@ def _global_authoritative_write_generation() -> int:
 
 
 def get_settings_write_generation(character_name: str | None = None) -> int:
-    """Return the monotonic settings-write generation for ``lanlan_name`` (or global aggregate)."""
+    """Return the monotonic settings-write generation for ``character_name`` (or global aggregate)."""
     base = _global_authoritative_write_generation()
     name = character_name.strip() if isinstance(character_name, str) else ""
     if name:
@@ -3406,7 +3406,7 @@ async def _withdraw_pending_cards_for_slot(
     websocket: Any = None,
     session_manager: dict | None = None,
 ) -> list[str]:
-    """Withdraw pending cards for ``(lanlan_name, setting_key)`` and emit closed frames best-effort."""
+    """Withdraw pending cards for ``(character_name, setting_key)`` and emit closed frames best-effort."""
     removed = cards.withdraw_for_setting(character_name, setting_key)
     if not removed:
         return []
