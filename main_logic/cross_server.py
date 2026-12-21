@@ -2530,9 +2530,12 @@ async def run_sync_connector(
                                             and not is_agent_callback_turn_end
                                             and turn_user_serial == skipped_turn_check["user_turn_serial"]
                                         ):
-                                            # Check what she went on to say too. Images only
-                                            # come with the first part, so keep that one then.
-                                            if not any(m.get("attachments") for m in skipped_turn_check["messages"]):
+                                            # Check what she went on to say too. Keep the first
+                                            # part when it has the images, or when a session
+                                            # renewal has since cleared the user's words.
+                                            if has_user and not any(
+                                                m.get("attachments") for m in skipped_turn_check["messages"]
+                                            ):
                                                 skipped_turn_check["messages"] = recent
                                             skipped_turn_check["toolkit_called"] |= turn_toolkit_called
                                     except asyncio.TimeoutError:
