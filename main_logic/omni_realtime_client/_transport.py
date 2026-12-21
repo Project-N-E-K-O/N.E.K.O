@@ -67,7 +67,7 @@ from main_logic.provider_failure_signals import (
     extract_safety_violation_error_code,
 )
 from utils.tts.providers.openai import normalize_openai_tts_voice
-from ._arbiter_types import _EventExpiredBeforeWrite
+from ._arbiter_types import _EventExpiredBeforeWrite, _RealtimeEventOwnerRetired
 from ._protocol_capabilities import (
     ID_BEARING_RESPONSE_CONTENT_EVENT_TYPES,
     _response_id_text,
@@ -93,10 +93,6 @@ _VOICE_AUDIO_DELTAS = frozenset({"response.audio.delta", "response.output_audio.
 _VOICE_TRANSCRIPT_DELTAS = frozenset({
     "response.audio_transcript.delta", "response.output_audio_transcript.delta",
 })
-
-
-class _RealtimeEventOwnerRetired(ConnectionError):
-    """The explicit send guard rejected this event before transport I/O."""
 
 # Input transcription model for OpenAI Realtime sessions. gpt-4o-mini-transcribe
 # shuts down 2027-02-26; gpt-transcribe is the replacement OpenAI documents for

@@ -713,6 +713,15 @@ class _ArbiterEventMixin:
         response; only the ended utterance below may arm that correlation.
         """
 
+    def _retire_unannounced_origin(self, queued: _QueuedResponse) -> None:
+        """Undo only a speculative local origin from the race with server VAD."""
+        if (
+            queued.server_vad_won_during_response_send
+            and not queued.ticket.started.done()
+            and self._unmatched_voice_origins > sum(self._seen_response_ids.values())
+        ):
+            self._unmatched_voice_origins -= 1
+
     def notify_server_vad_response_pending(
         self,
         *,
@@ -1081,14 +1090,12 @@ class _ArbiterEventMixin:
             if (
                 error_code == "response_already_active"
                 and target is owner
-                and target.server_vad_won_during_response_send
                 and not target.item_driven
                 and target.response_event.get("type") == "response.create"
                 and event_id and event_id == target.response_event.get("event_id")
                 and all(item.get("event_id") != event_id for item in target.events_before_response)
-                and self._unmatched_voice_origins > sum(self._seen_response_ids.values())
             ):
-                self._unmatched_voice_origins -= 1
+                self._retire_unannounced_origin(target)
             target.ticket.started.set_exception(exc)
             if self._trace:
                 self._trace_error(event_id, target, "started_failed")

@@ -315,6 +315,119 @@ async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeyp
         await owner.aclose()
 
 
+def _guarded_progress(key, stale):
+    def check():
+        if stale.is_set():
+            return ToolResult(key, QUERY_TOOL_NAME, {"error": "task_query_unavailable", "retry": False}, is_error=True)
+        return None
+
+    return ToolResult(key, QUERY_TOOL_NAME, "progress", delivery_check=check)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["write", "terminal", "already_done"])
+async def test_partial_proxy_cancel_has_one_deadline(phase):
+    client = _no_server_vad_client()
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._ensure_response_arbiter()
+    arbiter._fail_open = True
+    arbiter._abort_transport = AsyncMock()
+    stale, cancelling, blocked = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    sent = socket.send
+
+    async def send(payload):
+        if json.loads(payload)["type"] == "response.cancel":
+            cancelling.set()
+            if phase == "already_done":
+                arbiter.notify_response_terminal({"response": {"id": "first"}})
+            if phase != "terminal":
+                await blocked.wait()
+        else:
+            arbiter.notify_response_created({"response": {"id": "first"}})
+            stale.set()
+        await sent(payload)
+
+    socket.send = send
+    gate = client._send_semaphore = _SendGate()
+    sender = asyncio.create_task(client._send_tool_results_openai_realtime(
+        [_guarded_progress("A", stale), _guarded_progress("B", stale)],
+        owner=client._capture_tool_task_owner(socket),
+    ))
+    try:
+        async with asyncio.timeout(1):
+            await gate.entered.wait()
+            original = arbiter._current
+            original.cancel_timeout = 0.05
+            gate.release.set()
+            await cancelling.wait()
+            await sender
+            await asyncio.shield(original.completed)
+        assert not arbiter._worker_send_in_flight and not arbiter.is_busy
+        # An unanswered but successfully sent cancel has a known response ID.
+        # A stuck write without a terminal must fail closed even in fail-open mode.
+        assert arbiter._abort_transport.await_count == int(phase == "write")
+    finally:
+        blocked.set()
+        gate.release.set()
+        await arbiter.shutdown()
+        await asyncio.gather(sender, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["expired", "retired"])
+@pytest.mark.parametrize("vad", ["pending", "announced", "none"])
+async def test_unwritten_proxy_item_does_not_hold_server_voice(cause, vad):
+    client = _no_server_vad_client()
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._ensure_response_arbiter()
+    gate = client._send_semaphore = _SendGate()
+    stale = asyncio.Event()
+    sender = asyncio.create_task(client._send_tool_result_openai_realtime(
+        _guarded_progress("A", stale), owner=client._capture_tool_task_owner(socket),
+    ))
+    created = {"response": {"id": "independent"}}
+    try:
+        async with asyncio.timeout(2):
+            await gate.entered.wait()
+            original = arbiter._current
+            if cause == "retired":
+                client.note_user_turn_started()
+            else:
+                stale.set()
+            if vad != "none":
+                arbiter.notify_server_vad_response_pending()
+                if vad == "announced":
+                    arbiter.notify_response_created(created)
+            gate.release.set()
+            if cause == "retired":
+                with pytest.raises(ConnectionError):
+                    await sender
+            else:
+                await sender
+            assert not socket.sent and not original.submitted_item_event_ids
+            assert arbiter._response_owner is None
+            successor = await arbiter.enqueue(source="proactive")
+            if vad != "none":
+                assert not arbiter._idle.is_set()
+                if vad == "pending":
+                    arbiter.notify_response_created(created)
+                assert not successor.started.done() and "independent" in arbiter._server_response_ids
+                arbiter.notify_response_terminal(created)
+                assert arbiter._unmatched_voice_origins == 0
+            await successor.sent
+            arbiter.notify_response_created({"response": {"id": "next"}})
+            arbiter.notify_response_terminal({"response": {"id": "next"}})
+            await successor.done
+    finally:
+        gate.release.set()
+        await arbiter.shutdown()
+        await asyncio.gather(sender, return_exceptions=True)
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_game_input_during_gemini_sibling_keeps_batch_paired(monkeypatch):

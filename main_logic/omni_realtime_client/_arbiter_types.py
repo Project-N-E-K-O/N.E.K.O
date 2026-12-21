@@ -29,6 +29,10 @@ AbortTransport = Callable[[str], Awaitable[None]]
 OnStuckRelease = Callable[[str, "str | None"], Awaitable[None]]
 
 
+class _RealtimeEventOwnerRetired(ConnectionError):
+    """The explicit send guard rejected this event before transport I/O."""
+
+
 class _EventExpiredBeforeWrite(RuntimeError):
     """This event was deliberately withheld before transport I/O."""
 
