@@ -738,8 +738,10 @@ class StreamingMixin:
     ):
         key = message.get("_attachment_request_id", message.get("request_id"))
         request = message.get(AttachmentRequest)
-        if request is not None and request.client is not None:
-            session = request.client()
+        if request is not None:
+            request.retired = True
+            if request.client is not None:
+                session = request.client()
         if key and session is not None:
             self._discard_request_staged_images(key, target_session=session)
         await ReplyTurnCoordinator.for_manager(self).abandon_superseded_input(
@@ -822,11 +824,12 @@ class StreamingMixin:
             # Reserve live order before the first await. A buffered batch
             # instead owns the dispatch order until its FIFO replay completes.
             message.pop("_text_input_order", None)
-            text_order = message.pop(_RESERVED_TEXT_ORDER, None)
+            text_order = message.get(_RESERVED_TEXT_ORDER)
             if text_order is None:
                 text_order = ReplyTurnCoordinator.for_manager(self).next_text_input()
             if await self._maybe_handle_mini_game_magic_command(message):
                 return
+            message.pop(_RESERVED_TEXT_ORDER, None)
         # Check whether session is ready.
         async with self.input_cache_lock:
             if (
@@ -910,6 +913,8 @@ class StreamingMixin:
     async def _ensure_offline_session_for_text_input(
         self,
         input_type: str,
+        *,
+        request: AttachmentRequest | None = None,
     ) -> bool:
         """Move text/attachment input onto its offline-session contract."""
         if isinstance(self.session, OmniOfflineClient):
@@ -934,20 +939,26 @@ class StreamingMixin:
             # Timeout must not bypass the gate and rebuild independently, exactly the concurrency this gate prevents. Succeed only if the other
             # task already replaced the session with offline (doing the work for us).
             if isinstance(self.session, OmniOfflineClient):
-                return True
+                return request is None or request.matches(self)
             logger.error(
                 "💥 %s 等待 offline handoff 闸超时，放弃本次数据流",
                 input_type,
             )
             return False
         try:
-            return await self._rebuild_offline_session_for_text_input(input_type)
+            # A queued photo must not take over a different live connection
+            # or inherit an unrelated offline client that won the gate.
+            if request is not None and not request.matches(self):
+                return False
+            return await self._rebuild_offline_session_for_text_input(input_type, request=request)
         finally:
             lock.release()
 
     async def _rebuild_offline_session_for_text_input(
         self,
         input_type: str,
+        *,
+        request: AttachmentRequest | None = None,
     ) -> bool:
         """The handoff body itself; runs holding ``_multimodal_handoff_lock``."""
         # Reread after acquiring the gate: an earlier handoff may already have switched to offline;
@@ -970,6 +981,8 @@ class StreamingMixin:
         # this, concurrent microphone work can recreate an audio session before
         # the attachment/text handoff starts its offline replacement.
         async with self.input_cache_lock:
+            if request is not None and not request.matches(self):
+                return False
             set_manager_session_ready(self, False)
         begin_manager_session_start(self, "text")
         try:
@@ -992,6 +1005,12 @@ class StreamingMixin:
                 )
         finally:
             end_manager_session_start(self, reset_count=False)
+        # A newer start or promotion during end_session owns the slot.
+        if request is not None and (
+            request.retired or request.generation != getattr(self, "_session_generation", None)
+            or (self.session is not None and not request.matches(self))
+        ):
+            return False
         # Do not await between releasing the guard and entering start_session;
         # its synchronous prologue reacquires the startup ownership.
         try:
@@ -1011,6 +1030,21 @@ class StreamingMixin:
         ):
             logger.error("💥 文本模式Session重建失败，放弃本次数据流")
             return False
+        if request is not None:
+            # Bind only to the client created by this handoff. The controller
+            # socket may have changed without replacing the conversation.
+            if request.retired:
+                return False
+            operation = getattr(self, "_start_operation", None)
+            if operation is not None:
+                record = self._connection_record(self.session)
+                if (
+                    operation.task is not asyncio.current_task() or not operation.valid
+                    or operation.generation != self._session_generation
+                    or record is None or record.retired or record.closed or record.operation is not operation
+                ):
+                    return False
+            request.bind(SessionIdentity.capture(self))
         return True
 
     async def _process_stream_input(self, message: dict, *, on_dispatch_attempted=None):
@@ -1229,14 +1263,21 @@ class StreamingMixin:
                 defer_pending_flush = True
 
             if input_type in _TEXT_SESSION_INPUT_TYPES:
-                from_voice = not isinstance(self.session, OmniOfflineClient)
-                if not await self._ensure_offline_session_for_text_input(input_type):
+                if request is not None and request.client is not None and not isinstance(self.session, OmniOfflineClient):
+                    # Either a valid photo or the caption of a rejected photo
+                    # can initiate the move from voice to text.
+                    ready = await self._ensure_offline_session_for_text_input(input_type, request=request)
+                    if not request.matches(self):
+                        if input_type == "text":
+                            if callable(on_dispatch_attempted):
+                                on_dispatch_attempted()
+                            await self._abandon_photo_caption(message, request.source_socket)
+                        return
+                else:
+                    ready = await self._ensure_offline_session_for_text_input(input_type)
+                if not ready:
                     return
                 stream_owner = SessionIdentity.capture(self)
-                if from_voice and request is not None and request.client is not None:
-                    # A valid photo initiates the handoff. If validation failed,
-                    # its caption can still initiate it from the same live connection.
-                    request.bind(stream_owner)
 
             if input_type == 'text':
                 # Text mode: send text directly.
@@ -1388,11 +1429,15 @@ class StreamingMixin:
                                     message, request.source_socket, context_job=_turn_context_job, reply_turn=reply,
                                 )
                                 return
-                            request_id = message.get("request_id")
+                            # The caption has already popped its receipt from the
+                            # waiting table. A direct upload may still hold it.
+                            if request is not None:
+                                request.retired = True
                             if str(attachment_id) in attachment_ids and stream_owner.is_current(self):
                                 self.discard_text_attachments(attachment_id)
                             await coordinator.abandon_superseded_input(
-                                request_id, context_job=_turn_context_job, reply_turn=reply,
+                                message.get("request_id"), context_job=_turn_context_job, reply_turn=reply,
+                                source_socket=request.source_socket if request is not None else None,
                             )
 
                         # Resolving stickers can yield to a later submission.
@@ -2234,6 +2279,8 @@ class StreamingMixin:
             if borrowed_stickers:
                 restore_borrowed_stickers()
             if attachment_ids and stream_owner is not None and stream_owner.is_current(self):
+                if request is not None and str(attachment_id) in attachment_ids:
+                    request.retired = True
                 for owner_id in attachment_ids:
                     self.discard_text_attachments(owner_id)
             if defer_pending_flush:

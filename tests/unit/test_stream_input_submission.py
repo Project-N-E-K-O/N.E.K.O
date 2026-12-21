@@ -643,6 +643,7 @@ async def test_realtime_terminal_during_mirror_still_launches_game(chat):
     ("screen", "disconnect"), ("camera", "disconnect"),
     ("screen", "evict"), ("camera", "discard"),
     ("user_image", "evict"), ("avatar_drop_image", "discard"),
+    ("user_image", "superseded"), ("screen", "superseded"),
 ])
 async def test_retired_upload_cannot_return_after_its_drop_marker_expires(monkeypatch, input_type, retirement):
     from main_routers import websocket_router as router
@@ -652,6 +653,7 @@ async def test_retired_upload_cannot_return_after_its_drop_marker_expires(monkey
     session, manager, _ = _wire_text_path(monkeypatch)
     session.script = [[_text("answer"), _text("", "stop")]]
     stale, fresh = _png_b64(16, 16), _png_b64(24, 24)
+    expected = [fresh]
     validating, release = asyncio.Event(), asyncio.Event()
 
     async def validate(data):
@@ -674,6 +676,25 @@ async def test_retired_upload_cannot_return_after_its_drop_marker_expires(monkey
         if retirement == "evict":
             # The next upload evicts the slow one from Core's caption queue.
             monkeypatch.setattr("main_logic.core.streaming._MAX_UNCAPTIONED_REQUESTS", 1)
+        elif retirement == "superseded":
+            # The caption has already claimed the pending upload when B takes over.
+            deciding, resume = asyncio.Event(), asyncio.Event()
+
+            async def focus(text):
+                if text == "A":
+                    deciding.set()
+                    await resume.wait()
+                return False
+
+            manager._focus_inline_decision = focus
+            caption = tasks.create_task(manager.stream_data({**frame, "input_type": "text", "data": "A"}))
+            await deciding.wait()
+            await manager.stream_data({"input_type": "text", "request_id": "B", "data": "B"})
+            assert session.requests[0][-1].content == "B"
+            expected.insert(0, _png_b64(32, 32))
+            await manager.stream_data({**frame, "input_kind": "image_only", "data": expected[0]})
+            resume.set()
+            await caption
         else:
             manager.discard_text_attachments("old:A")
         await manager.stream_data({**successor, "input_type": "user_image", "data": fresh})
@@ -682,10 +703,11 @@ async def test_retired_upload_cannot_return_after_its_drop_marker_expires(monkey
         assert not manager._should_drop_magic_command_image("old:A")
         release.set()
 
-    assert session._pending_images == [fresh]
+    assert session._pending_images == expected
     assert list(manager._request_staged_images) == [("new:A", fresh)]
     await manager.stream_data({**successor, "input_type": "text", "data": "look"})
-    assert [_decode(image).size for image in _attached_b64(session.requests)] == [(24, 24)]
+    sent = _attached_b64(session.requests[-1:])
+    assert [_decode(image).size for image in sent] == [_decode(image).size for image in expected]
     assert not session._pending_images and not manager._request_staged_images
 
 

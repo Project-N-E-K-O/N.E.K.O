@@ -237,6 +237,55 @@ async def test_failed_interrupt_keeps_input_and_reports_only_old_speech(chat, mo
     assert "private provider detail" not in str(log.warning.call_args_list)
 
 
+async def test_game_waiting_for_manual_screenshot_cannot_interrupt_newer_text(monkeypatch):
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
+
+    session, manager, notes = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager._start_turn_context = Mock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    manager._push_mini_game_magic_command_launch = AsyncMock()
+    speaking, finish = asyncio.Event(), asyncio.Event()
+    fresh = _png_b64(24, 24)
+
+    async def validate(data):
+        if data != fresh:
+            await speaking.wait()
+        return data
+
+    async def hold_reply():
+        await manager.stream_data({"input_type": "user_image", "data": fresh, "request_id": "later"})
+        await session.stream_image(fresh, source="plugin")
+        session.set_proactive_screenshot(fresh)
+        speaking.set()
+        await finish.wait()
+
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    session.script = [[_text("first "), hold_reply, _text("last"), _text("", "stop")]]
+    photo = {"input_type": "screen", "request_id": "old", "data": _png_b64(16, 16)}
+    command = _message(manager, "game")
+    manager.pair_visual_input(photo)
+    manager.pair_visual_input(command)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        upload = tasks.create_task(manager.stream_data(photo))
+        tasks.create_task(manager.stream_data({"input_type": "text", "data": "next", "request_id": "next"}))
+        # Reserve the command's order before yielding to the newer text.
+        await manager.stream_after_attachments(command, [upload], session)
+        manager._push_mini_game_magic_command_launch.assert_not_awaited()
+        assert manager._active_text_request_id == "next"
+        assert session._pending_images == [fresh]
+        assert list(manager._request_staged_images) == [("later", fresh)]
+        assert session._pending_plugin_images == [fresh]
+        assert session._proactive_image_to_inject == fresh
+        finish.set()
+
+    assert notes == ["first last"]
+    assert [(m["data"], m.get("request_id")) for m in _system(manager)] == [
+        ("turn abandoned", "old"), ("turn end", "next"),
+    ]
+
+
 async def test_mini_game_handoff_rechecks_live_client_after_taking_lock(monkeypatch):
     from main_logic.core import turn
 

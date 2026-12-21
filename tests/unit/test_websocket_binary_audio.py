@@ -1253,6 +1253,88 @@ async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("new_id", ["B", "A"])
+async def test_delayed_caption_releases_only_its_original_socket(monkeypatch, new_id):
+    from unittest.mock import Mock
+
+    from starlette.websockets import WebSocketState
+
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+    from tests.unit.test_terminal_control import _LiveSocket, _close, _connect, _install, _until
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.cleanup = AsyncMock()
+    _install(monkeypatch, manager)
+    old, new = _LiveSocket("chat", "page"), _LiveSocket("chat", "page")
+    old.client_state = new.client_state = WebSocketState.CONNECTED
+    slow, fresh, spare = (_png_b64(size, size) for size in (16, 24, 32))
+    release, replying, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    pending_caption = []
+    dispatch = manager.stream_after_attachments
+
+    async def observe(message, *args, **kwargs):
+        if message["input_type"] == "text":
+            pending_caption.append(asyncio.current_task())
+        return await dispatch(message, *args, **kwargs)
+
+    async def validate(data):
+        if data == slow:
+            await release.wait()
+        return data
+
+    async def pause_reply():
+        replying.set()
+        await finish.wait()
+
+    def send(socket, kind, request_id, data):
+        socket.push({"action": "stream_data", "input_type": kind, "request_id": request_id, "data": data})
+
+    def notices(socket):
+        return [(m["data"], m.get("request_id")) for m in socket.frames() if m["type"] == "system"]
+
+    manager.stream_after_attachments = observe
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    session.script = [[_text("first "), pause_reply, _text("last"), _text("", "stop")], [_text("ok"), _text("", "stop")]]
+    sockets = [(old, _connect(old))]
+    try:
+        await _until(lambda: manager.websocket is old)
+        send(old, "screen", "A", slow)
+        send(old, "text", "A", "old caption")
+        await _until(lambda: bool(pending_caption))
+
+        # A reconnect replaces only the socket. Its active request may reuse A's wire ID.
+        sockets.append((new, _connect(new)))
+        await _until(lambda: manager.websocket is new)
+        send(new, "user_image", "other", spare)
+        send(new, "user_image", new_id, fresh)
+        send(new, "text", new_id, "new caption")
+        await _until(replying.is_set)
+        release.set()
+        await asyncio.wait_for(pending_caption[0], 2)
+        assert manager.session is session and manager._active_text_request_id == new_id
+        assert session._pending_images == [spare]
+        finish.set()
+        await _until(lambda: ("turn end", new_id) in notices(new))
+        assert notices(old) == [("turn abandoned", "A")]
+        assert notices(new) == [("turn end", new_id)]
+        assert len(session.requests) == 1
+        assert [_decode(image).width for image in _attached_b64(session.requests)] == [24]
+
+        send(new, "text", "other", "later")
+        await _until(lambda: ("turn end", "other") in notices(new))
+        assert [_decode(image).width for image in _attached_b64(session.requests[-1:])] == [32]
+        assert not session._pending_images and not manager._request_staged_images
+    finally:
+        release.set()
+        finish.set()
+        await _close(*sockets)
+
+
+@pytest.mark.asyncio
 async def test_disconnect_retires_a_manual_photo_still_awaiting_its_caption(monkeypatch, visual_manager):
     socket = _TwoPhaseWebSocket([
         {"action": "stream_data", "input_type": "screen", "request_id": "A", "data": "synthetic"},

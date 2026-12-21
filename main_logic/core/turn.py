@@ -60,6 +60,7 @@ from uuid import uuid4
 import numpy as np
 from ._shared import (
     _REQUEST_ID_UNSET,
+    _RESERVED_TEXT_ORDER,
     _ReplyTurn,
     _reply_observation_owner,
     _MAGIC_COMMAND_IMAGE_DROP_REQUEST_MAX,
@@ -79,6 +80,7 @@ from ._shared import (
 from main_logic.dialogue_output import DialogueOutput, WebSocketDialogueOutput
 from .callback_render import ws_supports_capability
 from .reply_turn import ReplyTurnCoordinator
+from .session_records import AttachmentRequest
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
 from .multimodal_turn import _CoreMultimodalTurnRecord
 
@@ -2356,7 +2358,26 @@ class TurnMixin:
         # ``_pending_images`` is session-wide with no request identity, so
         # clearing it would strip an earlier message's image whose text task
         # has not reached ``stream_text`` yet.
+        request = message.get(AttachmentRequest)
+        if request is not None:
+            request.retired = True
         self.discard_text_attachments(message.get("_attachment_request_id", request_id))
+        coordinator = ReplyTurnCoordinator.for_manager(self)
+        order = message.get(_RESERVED_TEXT_ORDER)
+
+        def still_current():
+            return order is None or not coordinator.text_superseded(order)
+
+        async def abandon():
+            await coordinator.abandon_superseded_input(
+                request_id, source_socket=request.source_socket if request is not None else None,
+            )
+
+        # The command can have waited for its screenshot while a later text
+        # started generating. Leave that reply and its shared media alone.
+        if not still_current():
+            await abandon()
+            return
         if isinstance(self.session, OmniOfflineClient):
             # The command never reaches stream_text, so a staged proactive
             # screenshot or plugin ``read`` image would otherwise leak into the
@@ -2388,10 +2409,16 @@ class TurnMixin:
                 },
                 request_id=request_id,
             )
+            if not still_current():
+                await abandon()
+                return
             await self.send_status(json.dumps({
                 "code": "MINI_GAME_BLOCKED_BY_EXTERNAL_ROUTE",
                 "details": {"game_type": game_type},
             }))
+            if not still_current():
+                await abandon()
+                return
             await self._emit_agent_callback_turn_end(request_id)
             logger.info(
                 "[%s] mini-game magic command not launched, external route active: %s",
@@ -2399,9 +2426,10 @@ class TurnMixin:
                 game_type,
             )
             return True
-        coordinator = ReplyTurnCoordinator.for_manager(self)
-        if not await coordinator.interrupt_for_text_input(mini_game_command=True):
-            await coordinator.abandon_superseded_input(request_id)
+        if not await coordinator.interrupt_for_text_input(
+            mini_game_command=True, still_owned=still_current if order is not None else None,
+        ):
+            await abandon()
             return
         speech_id = self.current_speech_id
         speech_current = coordinator.mini_game_speech_guard()
@@ -2414,10 +2442,12 @@ class TurnMixin:
             },
             request_id=request_id,
         )
-        if not speech_current(speech_id):
-            await coordinator.abandon_superseded_input(request_id)
+        if not still_current() or not speech_current(speech_id):
+            await abandon()
             return
         await self._emit_agent_callback_turn_end(request_id)
+        if not still_current():
+            return
         await self._push_mini_game_magic_command_launch(game_type)
         logger.info(
             "[%s] text input sent mini-game magic command: %s",
