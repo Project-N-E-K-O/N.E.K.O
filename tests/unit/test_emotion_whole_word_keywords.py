@@ -21,7 +21,10 @@ import pytest
 from main_routers.system_router.emotion import _infer_emotion_from_text
 
 
-@pytest.mark.parametrize("text", ["Рад тебя видеть!", "Я так рад", "Я так рада", "Мы рады", "Я окончанию учёбы рада!"])
+@pytest.mark.parametrize("text", [
+    "Рад тебя видеть!", "Я так рад", "Я так рада", "Мы рады",
+    "Я окончанию учёбы рада!", "Я хотя бы рада, что ты здесь",
+])
 def test_glad_is_happy_in_every_form(text):
     assert _infer_emotion_from_text(text) == ("happy", 1)
 
