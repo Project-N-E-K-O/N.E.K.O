@@ -246,12 +246,24 @@ def test_theater_actor_sees_the_gender_on_the_card(scope):
         manager = SimpleNamespace(load_characters=lambda card=card: {"猫娘": {"Ren": card}, "当前猫娘": "Ren"})
         profile = _load_character_profile(manager, "Ren")
         lines = _profile_for_acting_contract(profile, {"persona_scope": scope}).splitlines()
-        assert f"{key}: 男" in lines
+        assert "性别: 男" in lines
         assert not any("种族" in line for line in lines)
 
 
-@pytest.mark.parametrize("card", [{"Gender": "Male"}, {"性格": "安静"}])
-def test_theater_actor_never_reads_the_gender_from_memory(card, tmp_path):
+def test_theater_actor_gets_the_one_gender_the_other_prompts_use():
+    from services.theater.llm_context import _load_character_profile
+
+    def gender_lines(card):
+        manager = SimpleNamespace(load_characters=lambda: {"猫娘": {"Ren": card}, "当前猫娘": "Ren"})
+        return [line for line in _load_character_profile(manager, "Ren").split("\n\n") if not line.startswith("性格")]
+
+    assert gender_lines({"Gender": "Female", "性格": "安静", "性别": "男"}) == ["性别: 男"]
+    assert gender_lines({"GENDER": "Male"}) == ["性别: Male"]
+    assert gender_lines({"性格": "安静", "Gender": " "}) == []
+
+
+@pytest.mark.parametrize(("card", "own"), [({"Gender": "Male"}, "性别: Male"), ({"性格": "安静"}, "性格: 安静")])
+def test_theater_actor_never_reads_the_gender_from_memory(card, own, tmp_path):
     from services.theater.llm_context import _load_character_profile
 
     facts = ["Gender: Female", "性别: 女", "【Пол】Женский", "爱好: 散步"]
@@ -263,8 +275,7 @@ def test_theater_actor_never_reads_the_gender_from_memory(card, tmp_path):
     manager = SimpleNamespace(
         app_docs_dir=tmp_path, load_characters=lambda: {"猫娘": {"Ren": card}, "当前猫娘": "Ren"},
     )
-    own = [f"{field}: {value}" for field, value in card.items()]
-    assert _load_character_profile(manager, "Ren").split("\n\n") == [*own, "爱好: 散步"]
+    assert _load_character_profile(manager, "Ren").split("\n\n") == [own, "爱好: 散步"]
 
 
 def test_editor_buttons_write_the_words_prompts_recognize():
@@ -273,7 +284,8 @@ def test_editor_buttons_write_the_words_prompts_recognize():
     ).read_text(encoding="utf-8")
     table = source.split("const _CARD_GENDER_WORDS = {", 1)[1].split("};", 1)[0]
     words = re.findall(r"'([^']+)': \['([^']+)', '([^']+)'\]", table)
-    assert {field for field, _, _ in words} == set(CHARACTER_GENDER_FIELD_KEYS)
+    # Same order too: with several gender fields on a card, the first one listed wins.
+    assert [field for field, _, _ in words] == list(CHARACTER_GENDER_FIELD_KEYS)
     japanese = re.search(r"_CARD_GENDER_WORDS_JA = \['([^']+)', '([^']+)'\]", source).groups()
     pairs = {(female, male) for _, female, male in words} | {japanese}
     for female, male in pairs:

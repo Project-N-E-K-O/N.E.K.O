@@ -7,14 +7,13 @@ from pathlib import Path
 import re
 from typing import Any
 
-from config import CHARACTER_GENDER_FIELD_KEYS, get_character_nickname
+from config import get_character_gender, get_character_nickname
 from utils.tokenize import truncate_to_tokens
 
 
 # These are existing character-card fields, not a semantic classifier for arbitrary
 # memories. Sharing the allowlist with Actor keeps card fallback and prompt
 # projection aligned without importing real-world identity, powers or relationships.
-# Gender is the one identity field: the actor's rule is to use the one set on the card.
 THEATER_STYLE_PERSONA_FIELDS = frozenset({
     "自称", "性格", "核心特质", "核心特点", "口癖", "常用口癖",
     "说话风格", "语言风格", "表达风格", "语气",
@@ -22,13 +21,11 @@ THEATER_STYLE_PERSONA_FIELDS = frozenset({
 THEATER_BEHAVIOR_PERSONA_FIELDS = frozenset({
     "行为特征", "行为特点", "爱好", "不喜欢", "雷点",
 })
-# As written on the card, and as ``theater_persona_field`` folds it.
-THEATER_GENDER_PERSONA_FIELDS = frozenset(CHARACTER_GENDER_FIELD_KEYS) | {
-    key.casefold() for key in CHARACTER_GENDER_FIELD_KEYS
-}
-THEATER_PERSONA_FIELDS = (
-    THEATER_STYLE_PERSONA_FIELDS | THEATER_BEHAVIOR_PERSONA_FIELDS | THEATER_GENDER_PERSONA_FIELDS
-)
+THEATER_PERSONA_FIELDS = THEATER_STYLE_PERSONA_FIELDS | THEATER_BEHAVIOR_PERSONA_FIELDS
+# The actor's rule is to use the gender set on the card. It is projected as one line
+# under this label, whatever the card calls the field, and never taken from memory:
+# a remembered one may be older than the card.
+THEATER_GENDER_FIELD = "性别"
 
 
 def theater_persona_field(line: str) -> tuple[str, str]:
@@ -115,6 +112,9 @@ def _load_character_profile(
     card_fields: set[str] = set()
     card = catgirls[name]
     if isinstance(card, dict):
+        gender = get_character_gender(card)
+        if gender:
+            lines.append(f"{THEATER_GENDER_FIELD}: {gender}")
         for field, value in card.items():
             if field not in THEATER_PERSONA_FIELDS:
                 continue
@@ -145,10 +145,6 @@ def _load_character_profile(
             if not text or _theater_persona_field_excluded(text):
                 continue
             field, _ = theater_persona_field(text)
-            # Gender comes from the card alone: a remembered one may be older than
-            # the card, and may be labelled in another language.
-            if field in THEATER_GENDER_PERSONA_FIELDS:
-                continue
             if field in card_fields or (field and field not in THEATER_PERSONA_FIELDS):
                 continue
             # Unlabelled character facts retain the legacy expressive fallback.

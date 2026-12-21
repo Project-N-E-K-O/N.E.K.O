@@ -1563,6 +1563,35 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_reselecting_the_preset_after_the_gender_changed_refreshes_the_session():
+    """The gender edit may have been saved without reaching the live session."""
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        with patch("utils.config_manager._config_manager", config_manager):
+            router_module, init_one_catgirl, name, recent_path = await _setup_persona_recent_case(config_manager)
+            request = {"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}
+            await router_module.update_character_persona_selection(name, _DummyRequest(request))
+            characters = config_manager.load_characters()
+            card = characters["猫娘"][name]
+            for key in ("性别", "性別", "Gender", "성별", "Пол", "Género", "Gênero"):
+                card.pop(key, None)
+            card["性别"] = "男"
+            config_manager.save_characters(characters)
+
+            refreshed = []
+            for _ in range(2):
+                _seed_recent(recent_path)
+                init_one_catgirl.reset_mock()
+                result = await router_module.update_character_persona_selection(name, _DummyRequest(request))
+                assert result["selection"]["profile"]["性格原型"] == "病弱弟弟"
+                refreshed.append(init_one_catgirl.await_count)
+            # The first pick stores the male wording, so the second one changes nothing.
+            assert refreshed == [1, 0]
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == _SYNTHETIC_RECENT
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stored_source", ["chat_sync", "self_settings"])
 async def test_reselecting_same_preset_over_synced_override_still_clears_recent(stored_source):
     with TemporaryDirectory() as td:

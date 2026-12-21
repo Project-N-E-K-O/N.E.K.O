@@ -900,8 +900,9 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
         )
 
     previous_characters = copy.deepcopy(characters)
-    # As the model sees it: a gender picked after the selection already changed the wording.
-    existing_override = _get_persona_override(character_payload)
+    # Compared as stored: text saved before the gender on the card changed counts as a
+    # difference, so the live session is refreshed even if that change never reached it.
+    existing_override = get_reserved(character_payload, "persona_override", default=None)
     if (
         _is_same_persona_reselection(name, existing_override, override_payload, source, character_payload)
         and not await _has_pending_self_settings_change(name)

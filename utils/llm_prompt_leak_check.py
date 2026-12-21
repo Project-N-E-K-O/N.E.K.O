@@ -97,9 +97,10 @@ logger = get_module_logger(__name__)
 # in this codebase but are also not the bug shape we're chasing.
 _PLACEHOLDER_RE = re.compile(r"(?<!\{)\{[A-Za-z_][A-Za-z_0-9]*\}(?!\})")
 
-# A gender span that nothing resolved (``config.prompts._gender``). One line only,
-# like the spans themselves, so it cannot take in whole paragraphs around it.
-_GENDER_SPAN_RE = re.compile("\u27e6[^\u27e6\u27e7\n]*\\|[^\u27e6\u27e7\n]*\u27e7")
+# A gender span that nothing resolved: the pattern of ``config.prompts._gender``.
+# One line only, so it cannot take in paragraphs around it; exactly one bar, so a
+# message full of bars is still scanned in linear time.
+_GENDER_SPAN_RE = re.compile("\u27e6[^\u27e6\u27e7|\n]*\\|[^\u27e6\u27e7|\n]*\u27e7")
 
 # Roles where a placeholder leak is plausible. Keep narrow on purpose — see the
 # module docstring.

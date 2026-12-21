@@ -388,7 +388,7 @@ const _PANEL_LONG_TEXT_FIELD_KEYS = new Set([
 ]);
 
 // 性别栏：字段名是哪种语言，就写那种语言出厂卡上的词，依次是 [女, 男]。
-// 她的提示词只认这几个词，要和后端 config/character_defaults.py 一致（tests/unit/test_prompt_gender_wiring.py 会比对）。
+// 她的提示词只认这几个词；一张卡有几个性别栏时，排在前面的说了算。词和顺序要和后端 config/character_defaults.py 一致（tests/unit/test_prompt_gender_wiring.py 会比对）。
 const _CARD_GENDER_WORDS = {
     '性别': ['女', '男'],
     '性別': ['女', '男'],
@@ -416,6 +416,16 @@ function _cardGenderKind(value) {
     if (pairs.some(([female]) => female.toLowerCase() === text)) return 'female';
     if (pairs.some(([, male]) => male.toLowerCase() === text)) return 'male';
     return '';
+}
+
+/** 几个性别栏里算数的那个值，和后端 get_character_gender 同一个挑法：先按字段名原样找，再不分大小写找 */
+function _pickCardGender(fields) {
+    const filled = fields.filter(field => field.value.trim());
+    const keys = Object.keys(_CARD_GENDER_WORDS);
+    const find = same => keys.map(key => filled.find(field => same(field.name, key))).find(Boolean);
+    const field = find((name, key) => name === key)
+        || find((name, key) => name.toLowerCase() === key.toLowerCase());
+    return field ? field.value : '';
 }
 
 /** 性别栏旁边的「女 / 男」。点了就写进这一栏；手写别的也行，那样两个都不亮 */
@@ -967,9 +977,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
     // 表单上现在选的性别。预设的名字跟着它换，不等保存
     function currentGenderKind() {
-        const field = Array.from(profileFieldsList.querySelectorAll('textarea'))
-            .find(item => _cardGenderWords(item.name) && item.value.trim());
-        return field ? _cardGenderKind(field.value) : '';
+        return _cardGenderKind(_pickCardGender(Array.from(profileFieldsList.querySelectorAll('textarea'))));
     }
 
     function readCharacterPersonalitySelection(characterData) {
@@ -1135,7 +1143,10 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         } finally {
             personalitySelectBtn.disabled = false;
         }
-        if (!form.isConnected) return;
+        // 等的时候那次保存可能重建了表单，仍是这张卡就照开；面板关了或换了卡才算了
+        const overlay = container.closest('.catgirl-panel-overlay');
+        if (!container.isConnected || overlay?.dataset.closing === 'true'
+            || container.querySelector('form')?._catgirlName !== name) return;
         await window.CharacterPersonalityOnboarding.openFromSettings(name);
     });
 

@@ -30,7 +30,7 @@ function load(language) {
         window: { i18n: { language }, t: key => key }, Event, FocusEvent: Event,
     });
     const lists = FORM.slice(FORM.indexOf('const _PANEL_SHORT_EMPTY_FIELD_KEYS'), start);
-    vm.runInContext(lists + FORM.slice(start, end) + '\nthis.api = { attach: _panelAttachGenderChoice, short: _isShortSingleLineFieldRow };', context);
+    vm.runInContext(lists + FORM.slice(start, end) + '\nthis.api = { attach: _panelAttachGenderChoice, short: _isShortSingleLineFieldRow, pick: _pickCardGender };', context);
     return context.api;
 }
 
@@ -90,23 +90,49 @@ test('性别栏放得下才和别的短栏并排：都只有一个字', () => {
     assert.equal(short(row('年龄', '18')), true);
 });
 
+test('一张卡有几个性别栏时，和后端挑同一个', () => {
+    const { pick } = load('en');
+    const field = (name, value) => ({ name, value });
+    assert.equal(pick([field('性格', '安静'), field('Gender', 'Female'), field('性别', '男')]), '男');
+    assert.equal(pick([field('性别', ' '), field('GENDER', 'Male')]), 'Male');
+    assert.equal(pick([field('gender', 'Male'), field('Gender', 'Female')]), 'Female');
+    assert.equal(pick([field('性格', '安静')]), '');
+});
+
 test('三处建字段行的地方都接上了按钮', () => {
     const companion = read('static', 'js', 'character_card_manager', 'card-companion.js');
     assert.equal(FORM.match(/fr\.appendChild\(textareaEl\);\r?\n\s+_panelAttachGenderChoice\(textareaEl\);/g).length, 2);
     assert.match(companion, /fr\.appendChild\(textareaEl\);\r?\n.*_panelAttachGenderChoice\(textareaEl\);/);
 });
 
-test('预设文案：男卡用 context 读 _male 那条', () => {
+test('预设文案按这一批预设自己的性别走，晚到的旧响应影响不到现在这一批', async () => {
     const source = read('static', 'js', 'character_personality_onboarding.js');
-    assert.match(source, /query\.set\('character', this\.currentCharacterName\)/);
-    const presetKeys = source.match(/`(\$\{baseKey\}|memory\.characterSelection\.\$\{presetId\})\.[^`]+`/g);
-    assert.ok(presetKeys.length >= 4);
+    const method = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+    const asked = [];
+    const context = vm.createContext({
+        URLSearchParams,
+        requestJson: async url => { asked.push(url); return replies.shift(); },
+        translate: (key, fallback, options) => key + (options ? '_' + options.context : ''),
+    });
+    const replies = [
+        { gender: 'male', presets: [{ preset_id: 'frail' }] },
+        { gender: 'female', presets: [{ preset_id: 'frail' }] },
+        { presets: [{ preset_id: 'frail' }] },
+        {},
+    ];
+    const picker = vm.runInContext('({' + method('async fetchPresets(', 'async refreshForLocaleChange(') + ','
+        + method('translatePreset(preset', 'getPresetHighlights(') + '})', context);
+    picker.currentCharacterName = '莲 & 雪';
+    const [male, female, unset, none] = [await picker.fetchPresets('en'), await picker.fetchPresets('en'), await picker.fetchPresets(''), await picker.fetchPresets('')];
+    assert.equal(new URLSearchParams(asked[0].split('?')[1]).get('character'), '莲 & 雪');
+    assert.deepEqual([male, female, unset].map(([preset]) => picker.translatePreset(preset, 'name', '')), ['name_male', 'name', 'name']);
+    assert.equal(none.length, 0);
     // 预设自己的文案一条都不走普通的 translate
-    assert.doesNotMatch(source, /[^.\w]translate\(\s*(`\$\{baseKey\}|`memory\.characterSelection\.\$\{presetId\}|key, fallback\))/);
+    assert.doesNotMatch(source, /[^.\w]translate\(\s*(`\$\{baseKey\}|`memory\.characterSelection\.\$\{presetId\})/);
 });
 
 /** 「选择风格」的点击处理，连同它等保存用的函数 */
-function styleButton({ connected = () => true } = {}) {
+function styleButton({ panel = {} } = {}) {
     const slice = (from, to) => {
         const start = FORM.indexOf(from);
         const end = FORM.indexOf(to, start);
@@ -115,9 +141,15 @@ function styleButton({ connected = () => true } = {}) {
     };
     const log = [];
     const button = new Element('button');
+    // 等的时候面板可能变：open 还开着、closing 正在关、card 现在显示的是哪张卡
+    const { open = true, closing = false, card = 'Ren' } = panel;
+    const container = {
+        isConnected: open,
+        closest: () => ({ dataset: { closing: String(closing) } }),
+        querySelector: () => card && { _catgirlName: card },
+    };
     const context = vm.createContext({
-        name: 'Ren', isNew: false, setTimeout, Promise, Map, personalitySelectBtn: button,
-        form: { get isConnected() { return connected(); } },
+        container, name: 'Ren', isNew: false, setTimeout, Promise, Map, personalitySelectBtn: button,
         window: { CharacterPersonalityOnboarding: { openFromSettings: async name => { log.push('open ' + name); } } },
     });
     vm.runInContext(slice('const _catgirlSaves = new Map();', '/** 重读这张卡在后端存着的内容 */')
@@ -144,12 +176,14 @@ test('改完性别马上点「选择风格」：等保存有了结果再打开�
     assert.equal(button.disabled, false);
 });
 
-test('保存失败也打开；等的时候面板关了就不打开', async () => {
+test('保存失败也打开；等的时候面板关了、换了卡就不打开', async () => {
     const failed = styleButton();
     failed.track('Ren', Promise.reject(new Error('offline'))).catch(() => {});
     await failed.click();
     assert.deepEqual(failed.log, ['open Ren']);
-    const closed = styleButton({ connected: () => false });
-    await closed.click();
-    assert.deepEqual(closed.log, []);
+    for (const panel of [{ open: false }, { closing: true }, { card: 'Yui' }, { card: '' }]) {
+        const left = styleButton({ panel });
+        await left.click();
+        assert.deepEqual(left.log, []);
+    }
 });

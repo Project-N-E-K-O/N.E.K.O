@@ -305,3 +305,10 @@ def test_the_log_counts_gender_spans_without_quoting_them(monkeypatch):
 
 def test_a_gender_span_never_reaches_across_lines():
     assert check_text_for_leaks("\u27e6first line\nsecond | line\u27e7") == []
+
+
+def test_gender_spans_are_scanned_with_the_pattern_that_defines_them():
+    """Any looser pattern also rescans every bar of a long unclosed message."""
+    from config.prompts import _gender
+
+    assert llm_prompt_leak_check._GENDER_SPAN_RE.pattern == _gender._SPAN.pattern.replace("(", "").replace(")", "")

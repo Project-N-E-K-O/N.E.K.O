@@ -8,7 +8,7 @@ import re
 from typing import Mapping
 from utils.llm_client import HumanMessage
 from .numeric_v2_prompt_mark import theater_system_message
-from .llm_context import THEATER_BEHAVIOR_PERSONA_FIELDS, THEATER_GENDER_PERSONA_FIELDS, theater_persona_field
+from .llm_context import THEATER_BEHAVIOR_PERSONA_FIELDS, THEATER_GENDER_FIELD, theater_persona_field
 from .numeric_v2_context import (
     SUGGESTION_EVIDENCE_RULE,
     project_contract_boundaries,
@@ -610,7 +610,7 @@ def _profile_for_acting_contract(
             parsed.append((field_name, line))
             continuing_field = bool(field_name)
     full = acting_contract.get("persona_scope") != "style_only"
-    allowed = _actor._STYLE_ONLY_PERSONA_FIELDS | THEATER_GENDER_PERSONA_FIELDS
+    allowed = _actor._STYLE_ONLY_PERSONA_FIELDS | {THEATER_GENDER_FIELD}
     if full:
         allowed |= THEATER_BEHAVIOR_PERSONA_FIELDS
     selected: list[str] = []
