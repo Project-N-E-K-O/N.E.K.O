@@ -828,9 +828,9 @@ const messages: PowerMessages = {
     },
   },
   ask: {
-    notePlaceholder: 'Para acrescentar uma frase, escreva aqui e pressione um botão acima',
+    notePlaceholder: 'Acrescente algo, se quiser, e escolha acima',
     noteLabel: 'Uma frase para acompanhar sua resposta',
-    addPlaceholder: 'Digite sua resposta, ou acrescente uma frase e escolha acima',
+    addPlaceholder: 'Responda, ou acrescente algo e escolha acima',
     confirm: { yes: 'Sim, pode fazer', no: 'Não' },
     stale: 'Não foi entregue: esta pergunta já foi respondida, ou ele fez uma nova. O que aparece agora é a situação atual.',
     noteLost: 'Sua resposta foi entregue, mas a frase que você acrescentou não: ele não pode recebê-la agora.',

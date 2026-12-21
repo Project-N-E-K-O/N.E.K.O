@@ -82,18 +82,26 @@ defineExpose({
 </script>
 
 <style scoped>
+/* One set of columns for the head and every row (subgrid, their side padding part of the outer two): the state's is
+   as wide as the longest state shown, in any language. */
 .run-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, 2fr) auto;
+  align-content: start;
   min-width: 0;
 }
 
 .run-list__columns,
 .run-row {
   display: grid;
-  grid-template-columns: minmax(64px, 0.78fr) minmax(0, 2fr) auto;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: var(--nk-s-2);
+  column-gap: var(--nk-s-2);
+}
+
+.run-row > .run-status {
+  max-width: 132px;
 }
 
 .run-list__columns {
@@ -114,9 +122,11 @@ defineExpose({
 }
 
 .run-list__rows {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  row-gap: 2px;
+  column-gap: var(--nk-s-2);
   padding: var(--nk-s-2);
 }
 
@@ -214,10 +224,14 @@ defineExpose({
 }
 
 @container run-workbench (max-width: 380px) {
+  .run-list {
+    grid-template-columns: minmax(max-content, 0.77fr) minmax(0, 2fr) auto;
+  }
+
   .run-list__columns,
+  .run-list__rows,
   .run-row {
-    grid-template-columns: minmax(52px, 0.65fr) minmax(0, 2fr) auto;
-    gap: 6px;
+    column-gap: 6px;
   }
 
   .run-list__columns {

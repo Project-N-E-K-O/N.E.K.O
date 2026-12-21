@@ -6,7 +6,8 @@
         v-model="selectedProject"
         :empty-values="[null, undefined]"
         size="small"
-        class="scope-pick"
+        class="scope-pick select-fit"
+        :style="selectFit([t('power.roles.scopeGlobal')])"
         :disabled="saving !== ''"
         :aria-label="t('power.roles.scope')"
         data-testid="roles-project-scope"
@@ -51,7 +52,8 @@
         </template>
         <!-- The slots are whatever the model panel has now: none of them is named in this page. -->
         <el-select
-          class="pick"
+          class="pick select-fit"
+          :style="pickFit"
           :model-value="row.setting ?? ''"
           :empty-values="[null, undefined]"
           :disabled="saving !== '' || loading || loadedProject !== selectedProject"
@@ -86,7 +88,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getRoleModels, listProjects, setRoleModel } from '@/api/console'
 import type { RoleModelPreset, RoleModelSlot, RoleModelsView } from '@/api/console'
@@ -95,6 +97,7 @@ import SettingCard from '@/components/console/SettingCard.vue'
 import SettingRow from '@/components/console/SettingRow.vue'
 import { cardElementId } from '@/components/settings/cards'
 import { useSettingsWords } from '@/components/settings/words'
+import { selectFit } from '@/utils/selectFit'
 import { describeConsoleError, presetName } from './powerFormat'
 import FamiliarAvatar from './colony/FamiliarAvatar.vue'
 
@@ -118,6 +121,13 @@ function defaultName(row: RoleModelPreset): string {
   if (row.default === 'inherit') return t('power.roles.inherit')
   return t(row.default === 'advanced' ? 'power.roles.advancedModel' : 'power.roles.agentModel')
 }
+/** The page's own choices of every row: all the selects keep room for the longest of them, one width down the list. */
+const pickFit = computed(() => {
+  const rows = view.value?.presets ?? []
+  const words = rows.map(row => (selectedProject.value ? t('power.roles.followGlobal') : t('power.roles.default', { what: defaultName(row) })))
+  if (rows.some(row => row.can_inherit)) words.push(t('power.roles.inherit'))
+  return selectFit([...new Set(words)])
+})
 /** Why a setting or the slots could not be used, in words; the code itself where the page has none for it. */
 function reason(code: string): string {
   const key = `power.roles.fallbacks.${code}`
@@ -187,13 +197,13 @@ onMounted(() => {
 <style scoped>
 .block { margin: 8px 0; }
 .scope { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
-.scope-pick { width: 148px; }
+.scope-pick { min-width: 148px; }
 .face { display: inline-flex; width: 42px; height: 42px; }
 .advice, .effect, .fallback { display: block; }
 .effect { margin-top: 2px; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .effect code { font-family: var(--nk-font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
 .fallback { color: var(--nk-warn); }
-.pick { width: 232px; }
+.pick { min-width: 232px; }
 .tag { padding: 0 7px; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); border-radius: var(--nk-r-pill); color: var(--nk-ink-2); background: var(--nk-surface-sunken); }
 .tag--project { color: var(--nk-primary-ink); background: var(--nk-primary-soft); }
 .tag--warn { color: var(--nk-warn); background: var(--nk-warn-soft); }

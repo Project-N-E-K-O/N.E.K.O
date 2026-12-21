@@ -236,7 +236,7 @@ export default {
     queryMode: 'Modo',
     retrievalMode: 'Recuperação',
     retrievalHybrid: 'Híbrida',
-    hits: 'Correspondências',
+    hits: 'Acertos',
     elapsedMs: 'Tempo (ms)',
     errorType: 'Tipo de erro',
     resultMatched: 'Encontrada',

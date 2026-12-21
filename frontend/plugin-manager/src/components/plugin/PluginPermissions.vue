@@ -98,7 +98,8 @@
                 :data-test="conditionEditable(row) ? `condition-${row.permission}` : `condition-off-${row.permission}`"
               >
                 <el-select
-                  class="perm-select perm-select--when"
+                  class="perm-select perm-select--when select-fit"
+                  :style="whenFit"
                   :model-value="row.condition ?? 'in_use'"
                   :disabled="!conditionEditable(row) || busy !== null"
                   :aria-label="`${label(row.permission)} · ${t('pluginConsent.tab.condition.label')}`"
@@ -122,7 +123,8 @@
                 </el-select>
               </span>
               <el-select
-                class="perm-select perm-select--state"
+                class="perm-select perm-select--state select-fit"
+                :style="stateFit"
                 :class="`perm-select--${row.state}`"
                 :model-value="row.state"
                 :disabled="busy !== null"
@@ -235,6 +237,7 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { PropType } from 'vue'
+import { selectFit } from '@/utils/selectFit'
 import { useI18n } from 'vue-i18n'
 import { hasConsentWord, messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
@@ -465,6 +468,9 @@ function leftDeclared(row: PanelRow) {
 function refusable(row: PanelRow) {
   return !NOT_REFUSABLE.has(row.permission)
 }
+/** What the two selects of a row may say: they keep room for the longest, so every row's stand in one column. */
+const stateFit = computed(() => selectFit(['allow', 'refuse', 'undecided'].map((key) => t(`pluginConsent.tab.${key}`))))
+const whenFit = computed(() => selectFit(['in_use', 'anytime'].map((key) => t(`pluginConsent.tab.condition.${key}`))))
 function scanEmptyText(row: PanelRow) {
   switch (row.reconcile) {
     case 'unscanned':
@@ -785,8 +791,8 @@ const RowFacts = defineComponent({
 .perm-folded:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; border-radius: var(--nk-r-row); }
 
 /* Quiet selects: no frame until pointed at or open. */
-.perm-select { width: 108px; }
-.perm-select--when { width: 148px; }
+.perm-select { min-width: 108px; }
+.perm-select--when { min-width: 148px; }
 .perm-select :deep(.el-select__wrapper) { box-shadow: none; background: transparent; }
 .perm-select :deep(.el-select__wrapper:hover),
 .perm-select :deep(.el-select__wrapper.is-focused) { box-shadow: 0 0 0 var(--nk-stroke, 1px) var(--nk-primary) inset; background: var(--nk-surface-solid); }
@@ -833,7 +839,7 @@ const RowFacts = defineComponent({
 
 @media (max-width: 760px) {
   .perm-line { grid-template-columns: minmax(0, 1fr); }
-  .perm-line__ctl { margin-inline-start: -12px; flex-direction: row-reverse; justify-content: flex-end; }
+  .perm-line__ctl { margin-inline-start: -12px; flex-flow: row-reverse wrap; justify-content: flex-end; }
   .perm-head { display: none; }
   .perm-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .perm-mark { place-items: start; }

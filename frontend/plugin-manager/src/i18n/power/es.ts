@@ -828,9 +828,9 @@ const messages: PowerMessages = {
     },
   },
   ask: {
-    notePlaceholder: 'Si quieres añadir una frase, escríbela aquí y pulsa un botón de arriba',
+    notePlaceholder: 'Añade algo si quieres y pulsa un botón de arriba',
     noteLabel: 'Una frase que acompaña tu respuesta',
-    addPlaceholder: 'Escribe tu respuesta, o añade una frase y elige arriba',
+    addPlaceholder: 'Responde, o añade una frase y elige arriba',
     confirm: { yes: 'Sí, adelante', no: 'No' },
     stale: 'No se entregó: esta pregunta ya fue respondida, o ha hecho una nueva. Lo que se muestra ahora es su situación actual.',
     noteLost: 'Tu respuesta se entregó, pero la frase que añadiste no: ahora mismo no puede recibirla.',
@@ -956,7 +956,7 @@ const messages: PowerMessages = {
   roles: {
     template: 'tu plantilla',
     invalid: 'no se puede usar',
-    default: 'Predeterminado ({what})',
+    default: 'Por defecto ({what})',
     inherit: 'El modelo de quien lo envía',
     agentModel: 'modelo de los familiares',
     advancedModel: 'modelo avanzado de los familiares',
@@ -964,7 +964,7 @@ const messages: PowerMessages = {
     noModel: 'sin modelo',
     slotEmpty: 'aún sin modelo',
     goneSlot: 'Un slot que ya no existe',
-    slotsUnreadable: 'No se pueden leer los slots de la página «Plugin API» ({reason}). Solo se puede elegir «Predeterminado» y «El modelo de quien lo envía».',
+    slotsUnreadable: 'No se pueden leer los slots de la página «Plugin API» ({reason}). Solo se puede elegir «Por defecto» y «El modelo de quien lo envía».',
     fellBack: 'volvió al predeterminado',
     fellBackWhy: 'Su ajuste no se puede usar, así que se usa el predeterminado: {reason}',
     fallbacks: {

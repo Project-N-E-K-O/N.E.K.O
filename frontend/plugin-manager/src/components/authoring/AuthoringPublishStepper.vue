@@ -73,18 +73,28 @@ const { t } = useI18n()
 
 .authoring-stepper__list {
   display: grid;
+  grid-template-rows: auto auto auto;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   flex: 1 1 560px;
   min-width: 0;
   margin: 0;
   padding: 0;
   list-style: none;
-  gap: var(--nk-s-1);
+  gap: 0 var(--nk-s-1);
 }
 
 .authoring-stepper__item {
   position: relative;
   min-width: 0;
+}
+
+/* The mark, the name and the state of every step in one set of rows (subgrid): a name that runs over
+   two lines moves the states of all of them together. */
+.authoring-stepper__item,
+.authoring-stepper__node {
+  display: grid;
+  grid-row: 1 / span 3;
+  grid-template-rows: subgrid;
 }
 
 /* Subtle horizontal track linking step circles */
@@ -102,10 +112,8 @@ const { t } = useI18n()
 .authoring-stepper__node {
   position: relative;
   z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
+  justify-items: center;
+  row-gap: 0;
   width: 100%;
   padding: 7px 6px 8px;
   border: 1px solid transparent;
@@ -215,26 +223,23 @@ const { t } = useI18n()
 }
 
 .authoring-stepper__text {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  width: 100%;
-  min-width: 0;
+  display: contents;
 }
 
 .authoring-stepper__title {
   max-width: 100%;
-  overflow: hidden;
+  margin-top: 6px;
   font-size: var(--nk-fs-xs);
   font-weight: 500;
   line-height: 1.35;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: break-word;
+  text-wrap: balance;
 }
 
 .authoring-stepper__state {
   max-width: 100%;
+  margin: 2px 0 -2px;
+  padding-bottom: 2px; /* room for the tails of g and y inside the clip */
   color: var(--nk-ink-2);
   font: var(--nk-type-note);
   font-size: var(--nk-fs-2xs, 11px);

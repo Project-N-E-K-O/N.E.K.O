@@ -141,10 +141,12 @@
         <el-button :disabled="held" data-confirm="no" @click="confirm(false)">{{ t('power.ask.confirm.no') }}</el-button>
       </div>
       <div class="say">
-        <el-input
-          v-model="reply" :disabled="planBlocked" :placeholder="t(shape === 'words' ? 'power.space.familiars.answerPlaceholder' : 'power.ask.addPlaceholder')"
-          data-testid="familiar-reply" @keydown="enterKey.down" @keyup.enter="enterKey.up(send)"
-        />
+        <div class="typed" :data-fit="replyHint">
+          <el-input
+            v-model="reply" :disabled="planBlocked" :placeholder="replyHint"
+            data-testid="familiar-reply" @keydown="enterKey.down" @keyup.enter="enterKey.up(send)"
+          />
+        </div>
         <el-button type="primary" :loading="busy === 'answer'" :disabled="!ready || held || planBlocked" data-testid="familiar-answer" @click="send">
           {{ t('power.space.familiars.answer') }}
         </el-button>
@@ -285,6 +287,7 @@ const headingText = computed(() => {
 const mild = computed(() => beside.value || isStaffing(props.ask))
 const hint = computed(() => besideHint(props.ask, t, te))
 const shape = computed(() => askShape(props.ask))
+const replyHint = computed(() => t(shape.value === 'words' ? 'power.space.familiars.answerPlaceholder' : 'power.ask.addPlaceholder'))
 const questions = computed(() => askQuestions(props.ask, t, te))
 // One question with one option to pick: pressing the option is the answer, with what was typed.
 const quick = computed(() => questions.value.length === 1 && !questions.value[0].multi)
@@ -399,7 +402,11 @@ defineExpose({ clear: () => { reply.value = ''; picked.value = {} } })
 .option.on { border-color: var(--nk-primary); background: var(--nk-primary-soft); }
 .option .label { font-weight: 500; color: var(--nk-primary-ink); overflow-wrap: anywhere; }
 .option .about { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); overflow-wrap: anywhere; }
-.say { display: flex; gap: 8px; margin-top: 8px; }
+/* What is typed keeps room for the whole hint (`data-fit`, unseen): in a card too narrow for it and the button
+   beside each other, the button goes under it. */
+.say { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.typed { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+.typed::after { content: attr(data-fit); display: block; height: 0; padding-inline: 14px; overflow: hidden; visibility: hidden; white-space: nowrap; font-size: var(--el-font-size-base); letter-spacing: var(--nk-type-hint-track); }
 .setting-change { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-2); }
 .setting-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
 .setting-key { font-weight: 500; font-size: var(--nk-fs-sm); }
