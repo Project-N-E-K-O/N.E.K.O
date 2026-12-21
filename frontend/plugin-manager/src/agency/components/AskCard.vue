@@ -84,7 +84,7 @@ import { useI18n } from 'vue-i18n'
 import { iconArrowRight, iconChevDown, iconChevRight, iconEdit, iconWarning } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import type { BoardAsk } from '@/api/console'
-import { choiceLabel, describeAnswerError, formatSettingValue, settingConflictText, settingFieldLabel } from '@/components/power/ask'
+import { choiceLabel, describeAnswerError, formatSettingValue, settingConflictText, settingFieldLabel, settingKeyLabel } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
 import { useAskForm } from '@/components/power/useAskForm'
 import { useEnterKey } from '@/utils/enterKey'
@@ -128,7 +128,10 @@ const title = computed(() => {
   return lines.value[0] || t('ask.title.other', { name: props.row.name })
 })
 const why = computed(() => {
-  if (topic.value) return question.value ? questionText(question.value) : settingChange.value ? '' : lines.value[0] ?? ''
+  // Of a change to a setting: which, and whose.
+  const change = settingChange.value
+  const whose = change ? [change.setting_key && settingKeyLabel(change.setting_key, tt, te), change.target_name].filter(Boolean).join(' · ') : ''
+  if (topic.value) return question.value ? questionText(question.value) : whose || (lines.value[0] ?? '')
   const detail = props.ask.detail ?? {}
   const said = [detail.reason, detail.description].find((each): each is string => typeof each === 'string' && each.trim() !== '')
   return hint.value ?? said ?? (look.value === 'words' || look.value === 'yesno' ? lines.value.slice(1).join('\n') : '')

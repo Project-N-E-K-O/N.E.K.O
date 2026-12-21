@@ -176,6 +176,18 @@ describe('a question in the place of the input', () => {
     await nextTick()
     expect([...host.querySelectorAll<HTMLElement>('[data-answer]')].map((each) => each.dataset.answer)).toEqual(['stop'])
   })
+  it('says whose settings would be changed, and which', () => {
+    const change = (more: Record<string, unknown>): BoardAsk => ({
+      id: 'q-whose', kind: 'permission', category: 'self_persona', options: ['once', 'deny'], question: '换一个人设？',
+      detail: { setting_change: { setting_key: 'character.persona_preset', risk: 'persona', diffs: [{ field: 'character.persona_preset', before: null, after: 'elegant_butler' }], ...more } },
+    })
+    const { host } = card(change({ target_name: '小夜' }))
+    expect(host.querySelector('.ask__why')!.textContent).toBe(`${i18n.global.t('power.settings.keys.character_persona_preset')} · 小夜`)
+    unmount!()
+    // Of one that says nothing of the kind, the question itself is all there is.
+    const bare = card(change({ setting_key: '', diffs: [] })).host
+    expect(bare.querySelector('.ask__why')!.textContent).toContain('换一个人设？')
+  })
   it('names a preset the way the character it is for has it', () => {
     const change = (target_gender: string): BoardAsk => ({
       id: 'q-preset', kind: 'permission', category: 'self_persona', options: ['once', 'deny'],

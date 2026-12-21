@@ -22,8 +22,9 @@ const list = (...sessions: SessionRow[]): SessionList => ({ sessions, next: null
 /** An answer that comes when it is told to. */
 function later<T>() {
   let give!: (value: T) => void
-  const answer = new Promise<T>((done) => { give = done })
-  return { answer, give }
+  let fail!: (reason: unknown) => void
+  const answer = new Promise<T>((done, no) => { give = done; fail = no })
+  return { answer, give, fail }
 }
 const brief = (cursor: number, text: string): BriefEntry => ({ type: 'brief', id: `b${cursor}`, cursor, rev: cursor, at: cursor, turn: 't1', commission: 'c1', from: 'user', human: true, text })
 const settle = async () => { for (let at = 0; at < 10; at += 1) await Promise.resolve(); await nextTick() }
@@ -202,6 +203,28 @@ describe('the list', () => {
     await settle()
     expect(getChanges).toHaveBeenCalledTimes(1)
     expect(getJournal).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks again for a conversation that could not be read when it was opened, as long as it is shown', async () => {
+    await store.start()
+    pushed.open()
+    vi.mocked(getJournal).mockRejectedValueOnce(new Error('busy'))
+    store.show('a')
+    await settle()
+    expect(store.journal!.failed.value).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.journal!.failed.value).toBeNull()
+    expect(store.journal!.ready.value).toBe(true)
+    // Left before that was known, there is nothing to ask for.
+    const slow = later<never>()
+    vi.mocked(getJournal).mockReturnValueOnce(slow.answer)
+    store.show('b')
+    store.show('a')
+    await settle()
+    vi.mocked(getSessions).mockClear()
+    slow.fail(new Error('busy'))
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(getSessions).not.toHaveBeenCalled()
   })
 
   it('asks again when what was missed could not be read', async () => {

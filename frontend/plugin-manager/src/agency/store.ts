@@ -234,7 +234,8 @@ export const useAgencyStore = defineStore('agency', () => {
     // Before there is a connection, `start` does it.
     if (!line) return
     connect()
-    void journal.value?.load()
+    const mine = journal.value
+    void mine?.load().then((read) => { if (!read && journal.value === mine) poll() })
   }
 
   // -- what the user does -----------------------------------------------------------------------
