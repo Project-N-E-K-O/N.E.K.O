@@ -1721,6 +1721,24 @@ async def test_a_realtime_callback_s_speech_does_not_count_as_relaying_the_answe
     assert (getattr(manager, "_last_said_at", 0.0) > 0) is noted
 
 
+@pytest.mark.parametrize("held", [True, False])
+def test_the_hold_skips_the_turn_check_but_not_a_live_plugin_offer(held):
+    # The turn check is skipped while held (it could file what outsiders said as
+    # work); a live plugin offer, which the user confirms, is not marked handled.
+    from types import SimpleNamespace
+
+    from tests.unit.test_core_game_route_memory_contract import _make_manager
+
+    manager = _make_manager()
+    manager.session = SimpleNamespace(supports_live_plugin_proposals=True)
+    manager._user_turn_serial = 5
+    manager._external_answer_at = 1.0 if held else None
+    manager._utterance_after_said_at = 0.0
+
+    assert TurnMixin._close_turn_tool_state(manager) is held
+    assert getattr(manager, "_last_live_action_serial", None) != 5
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("given", [None, "speech-0"])
 async def test_the_end_of_a_reports_speech_is_only_for_its_own_turn(given):

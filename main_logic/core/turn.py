@@ -1235,7 +1235,9 @@ class TurnMixin:
         # A turn in which (or since the user last spoke) she was handed an answer from an
         # external chat is not checked afterwards either: the check could file what
         # outsiders said there as work she agreed to, which dispatch itself refuses then.
-        acted = acted or bool(getattr(self, "_asked_external_this_input", lambda: False)())
+        # Returned as acted, but not an action: the live plugin offer, which the user
+        # confirms, still goes by what the turn actually did.
+        held = bool(getattr(self, "_asked_external_this_input", lambda: False)())
         # A turn ended: what the user says from now on follows what she said up to here.
         self._turn_end_said_at = float(getattr(self, "_last_said_at", 0.0))
         self._turn_acted_through_tools = False
@@ -1300,7 +1302,7 @@ class TurnMixin:
         # task of its own.
         self._latest_user_utterance = ''
         self._drop_tool_wait_bubble()
-        return acted
+        return acted or held
 
     def _note_turn_toolkit_state(self, message: dict, *, speech_id: str | None = None) -> None:
         """Tell the post-turn check which user turn this is and whether she called the toolkit in it.
