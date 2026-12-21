@@ -16,9 +16,9 @@ import re
 import sys
 
 if __package__:
-    from .ws_event_scan import RENAMED_WIRE_MEMBERS, Event, may_send, scan_source
+    from .ws_event_scan import Event, may_send, scan_source
 else:
-    from ws_event_scan import RENAMED_WIRE_MEMBERS, Event, may_send, scan_source
+    from ws_event_scan import Event, may_send, scan_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,8 +52,7 @@ def read_registry(path: Path) -> Registry:
             name, *fields = row
             target = entry.targets[0] if len(entry.targets) == 1 else None
             if (not isinstance(target, ast.Name)
-                    or (name != RENAMED_WIRE_MEMBERS[target.id] if target.id in RENAMED_WIRE_MEMBERS
-                        else target.id != name.upper())
+                    or target.id != name.upper()
                     or name in members):
                 raise ValueError(f"Duplicate or mismatched member {node.name}.{name}")
             if "type" in fields or len(fields) != len(set(fields)) or (fields and node.name != "WsEventType"):

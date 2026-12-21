@@ -2175,7 +2175,7 @@ async def test_connector_turn_check_uses_visible_locale_without_promoting_render
                 "data": "first turn", "input_type": "transcript",
             }},
             {"type": "json", "data": {
-                "type": "gemini_response", "text": "first reply",
+                "type": "assistant_response", "text": "first reply",
                 "request_id": "request-1",
             }},
             {"type": "system", "data": "turn end"},
@@ -2185,7 +2185,7 @@ async def test_connector_turn_check_uses_visible_locale_without_promoting_render
             # A reply the session end cuts off: without one there is nothing
             # to check, and the real publisher would send nothing.
             {"type": "json", "data": {
-                "type": "gemini_response", "text": "second reply",
+                "type": "assistant_response", "text": "second reply",
                 "request_id": "request-2",
             }},
         ],

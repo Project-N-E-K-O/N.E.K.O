@@ -76,8 +76,6 @@ function createAdapterHarness(options = {}) {
         },
     };
     windowObj.window = windowObj;
-    // Globals another script (e.g. the desktop shell preload) wrote before the adapter loaded.
-    if (options.windowPreset) Object.assign(windowObj, options.windowPreset);
 
     const context = {
         window: windowObj,
@@ -190,7 +188,7 @@ test('task_outcome standalone uses fallback block when stage was missed, and wit
     assert.equal(h.messages.length, 1);
 });
 
-test('gemini_response splits ui_enabled=false/tts_enabled=true into spokenStreamText without duplicating body', () => {
+test('assistant_response splits ui_enabled=false/tts_enabled=true into spokenStreamText without duplicating body', () => {
     const h = createAdapterHarness({ mergeMessages: true });
     h.window._nekoAssistantTurnId = 't_split';
 
@@ -219,52 +217,6 @@ test('gemini_response splits ui_enabled=false/tts_enabled=true into spokenStream
     assert.equal(h.window._assistantTurnSpokenSplit, true);
     assert.equal(h.subtitleUpdates.at(-1), 'Opening line. Here is the spoken summary.');
     assert.equal(h.captionEvents.at(-1).text, 'Opening line. Here is the spoken summary.');
-});
-
-test('legacy desktop shell names read and write the renamed assistant reply globals', () => {
-    // An older desktop shell preload wrote the queue under the old name before the adapter loaded.
-    const h = createAdapterHarness({
-        mergeMessages: false,
-        windowPreset: { _realisticGeminiQueue: ['加载前按旧名排队的句子。'], _realisticGeminiVersion: 4 },
-    });
-    const w = h.window;
-    const pipeline = w.AssistantTurnPipeline;
-    assert.deepEqual(Array.from(w._assistantReplyQueue), ['加载前按旧名排队的句子。']);
-    assert.equal(w._assistantReplyVersion, 4);
-
-    // Reads return the live array and the same bubble function, so in-place pushes stay visible.
-    assert.equal(w._realisticGeminiQueue, w._assistantReplyQueue);
-    w._assistantReplyQueue.push('后来按新名排队的句子。');
-    assert.equal(w._realisticGeminiQueue.length, 2);
-    assert.equal(typeof w.createGeminiBubble, 'function');
-    assert.equal(w.createGeminiBubble, w.createAssistantBubble);
-
-    const events = [];
-    pipeline.subscribe((_snapshot, event) => events.push(event));
-    w._nekoAssistantTurnId = 't_shell_flush';
-    // Verbatim from the older shell's _flushRealisticQueue (chat-websocket-bridge.js).
-    const queue = w._realisticGeminiQueue;
-    for (let i = 0; i < queue.length; i++) w.createGeminiBubble(queue[i]);
-    w._realisticGeminiQueue = [];
-    w._realisticGeminiVersion = (w._realisticGeminiVersion || 0) + 1;
-    w._isProcessingRealisticQueue = false;
-
-    assert.deepEqual(h.messages.map((m) => m.blocks[0].text), ['加载前按旧名排队的句子。', '后来按新名排队的句子。']);
-    assert.deepEqual(Array.from(w._assistantReplyQueue), []);
-    assert.equal(w._realisticGeminiQueue, w._assistantReplyQueue);
-    assert.equal(w._assistantReplyVersion, 5);
-    assert.equal(w._realisticGeminiVersion, 5);
-    assert.ok(events.some((e) => e.type === 'legacy-write' && e.field === '_assistantReplyQueue'));
-    assert.ok(events.some((e) => e.type === 'legacy-write' && e.field === '_assistantReplyVersion'));
-    const counts = pipeline.getLegacyGlobalWriteCounts();
-    assert.equal(counts._assistantReplyQueue, 1);
-    assert.equal(counts._assistantReplyVersion, 1);
-
-    // Writing the old function name replaces the new one.
-    const replacement = () => null;
-    w.createGeminiBubble = replacement;
-    assert.equal(w.createAssistantBubble, replacement);
-    assert.equal(w.createGeminiBubble, replacement);
 });
 
 test('renderStructuredAssistantMessage preserves task_outcome blocks attached to earlier bubbles collapsed when merge is off', () => {

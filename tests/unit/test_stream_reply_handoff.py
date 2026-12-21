@@ -566,7 +566,7 @@ async def test_slow_text_cannot_displace_an_external_voice_reply(monkeypatch, bo
 
     assert len(session.requests) == 1
     assert manager.current_speech_id == voice_sid
-    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    frames = [m for m in manager.websocket.sent if m["type"] == "assistant_response"]
     assert {(m["turn_id"], m.get("request_id")) for m in frames} == {(voice_sid, None)}
     assert "".join(m["text"] for m in frames) == "voice first and last"
     assert {sid for sid, _ in manager.tts_pending_chunks} == {voice_sid}

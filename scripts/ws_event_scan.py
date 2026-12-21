@@ -17,16 +17,9 @@ from pathlib import Path
 from typing import Iterator
 
 
-# Registry members whose Python name differs from their wire value. Every
-# other member is named after its value in upper case. ASSISTANT_RESPONSE still
-# sends the historical "gemini_response"; step 2 of that rename changes the
-# value to "assistant_response" and removes this entry.
-RENAMED_WIRE_MEMBERS = {"ASSISTANT_RESPONSE": "gemini_response"}
-
-
 def wire_name(member: str) -> str:
     """Return the wire value of a registry member name."""
-    return RENAMED_WIRE_MEMBERS.get(member, member.lower())
+    return member.lower()
 
 
 @dataclass(frozen=True)
