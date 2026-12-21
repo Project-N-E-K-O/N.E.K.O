@@ -7,13 +7,14 @@ from pathlib import Path
 import re
 from typing import Any
 
-from config import get_character_nickname
+from config import CHARACTER_GENDER_FIELD_KEYS, get_character_nickname
 from utils.tokenize import truncate_to_tokens
 
 
 # These are existing character-card fields, not a semantic classifier for arbitrary
 # memories. Sharing the allowlist with Actor keeps card fallback and prompt
 # projection aligned without importing real-world identity, powers or relationships.
+# Gender is the one identity field: the actor's rule is to use the one set on the card.
 THEATER_STYLE_PERSONA_FIELDS = frozenset({
     "自称", "性格", "核心特质", "核心特点", "口癖", "常用口癖",
     "说话风格", "语言风格", "表达风格", "语气",
@@ -21,7 +22,13 @@ THEATER_STYLE_PERSONA_FIELDS = frozenset({
 THEATER_BEHAVIOR_PERSONA_FIELDS = frozenset({
     "行为特征", "行为特点", "爱好", "不喜欢", "雷点",
 })
-THEATER_PERSONA_FIELDS = THEATER_STYLE_PERSONA_FIELDS | THEATER_BEHAVIOR_PERSONA_FIELDS
+# As written on the card, and as ``theater_persona_field`` folds it.
+THEATER_GENDER_PERSONA_FIELDS = frozenset(CHARACTER_GENDER_FIELD_KEYS) | {
+    key.casefold() for key in CHARACTER_GENDER_FIELD_KEYS
+}
+THEATER_PERSONA_FIELDS = (
+    THEATER_STYLE_PERSONA_FIELDS | THEATER_BEHAVIOR_PERSONA_FIELDS | THEATER_GENDER_PERSONA_FIELDS
+)
 
 
 def theater_persona_field(line: str) -> tuple[str, str]:

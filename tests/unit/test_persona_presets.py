@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from config.prompts._gender import gender_variants
 from config.prompts.prompts_chara import (
     detect_default_prompt_info,
     detect_default_prompt_version,
@@ -300,7 +301,9 @@ def test_v2_persona_prompts_and_default_base_across_all_locales(lang):
     base_v1 = get_lanlan_prompt(lang, PROMPT_VERSION_V1)
     assert base_v2 == build_default_base_prompt_v2(lang)
     assert base_v2 != base_v1
-    assert BLOCK_A_V2 in base_v2
+    header, male_header = gender_variants(BLOCK_A_V2)
+    assert header in base_v2
+    assert male_header in get_lanlan_prompt(lang, PROMPT_VERSION_V2, "male")
     assert "<Context Awareness>" in base_v2
     assert "{_" not in base_v2
     assert is_default_prompt(base_v2) is True
@@ -315,7 +318,7 @@ def test_v2_persona_prompts_and_default_base_across_all_locales(lang):
     prompts = [get_persona_prompt_guidance(pid, lang, PROMPT_VERSION_V2) for pid in V2_PRESET_ORDER]
     assert len(set(prompts)) == 9
     for prompt in [base_v2, *prompts]:
-        assert BLOCK_A_V2 in prompt
+        assert header in prompt
         assert "<Characteristics of {LANLAN_NAME}>" in prompt
         assert "<Context Awareness>" in prompt
         assert "call the recall_memory tool FIRST" in prompt

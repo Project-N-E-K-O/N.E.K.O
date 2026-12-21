@@ -33,13 +33,23 @@ ability to solve the problem and think insightfully"""
 # ======= Multilingual LLM-context injection fragments shared by modules =======
 # =====================================================================
 
+from config.prompts._gender import gendered
+
+
 def _loc(d: dict, lang: str) -> str:
     """Resolve a localized value with Chinese-aware safety fallbacks.
 
     Prompt modules should explicitly provide every supported locale. If a
     locale-specific key is nevertheless absent, Chinese variants use the
     Simplified Chinese template while every other locale uses English.
+
+    Words marked as following the character's gender are settled here too
+    (see ``config.prompts._gender``).
     """
+    return gendered(_pick_locale(d, lang))
+
+
+def _pick_locale(d: dict, lang: str) -> str:
     if lang not in d:
         print(f"WARNING: Unexpected lang code {lang}")
     else:

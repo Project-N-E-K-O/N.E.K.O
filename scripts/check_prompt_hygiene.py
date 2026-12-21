@@ -135,7 +135,7 @@ LEGACY_NESTED_I18N_EXEMPTIONS: dict[str, int] = {
     "main_logic/topic/signals.py": 1,
     "memory/temporal.py": 1,
     "utils/legacy_persona_presets.py": 3,
-    "utils/persona_presets.py": 9,
+    "utils/persona_presets.py": 4,
     "utils/web_scraper/proactive_candidate.py": 1,
     "utils/web_scraper/youtube_feed.py": 1,
 }

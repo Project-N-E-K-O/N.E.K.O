@@ -37,6 +37,8 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 import uuid
 
+from config import get_character_gender_kind
+from config.prompts._gender import current_prompt_gender
 from config.prompts.prompts_self_settings import (
     BOOL_OFF_LABEL,
     BOOL_ON_LABEL,
@@ -649,7 +651,7 @@ def _format_value_display(spec: SettingSpec | None, value: Any, lang: str) -> st
             parts.append(f"{k_label}: {v_disp}")
         return ", ".join(parts)
     if spec is not None and spec.key == "character.persona_preset" and isinstance(value, str):
-        preset = get_persona_preset(value)
+        preset = get_persona_preset(value, gender=current_prompt_gender())
         if isinstance(preset, dict):
             display = str(preset.get("display_name") or "").strip()
             if display:
@@ -806,21 +808,26 @@ def _resolve_persona_preset_candidate(raw_value: Any, lang: str) -> tuple[bool, 
         return True, alias_target
     if get_persona_preset(cleaned) is not None:
         return True, cleaned
-    presets = list_persona_presets(lang=normalize_language_code(lang, format="full"))
+    # Either wording names the preset, whichever gender the card has.
+    presets = [
+        item
+        for gender in ("female", "male")
+        for item in list_persona_presets(lang=normalize_language_code(lang, format="full"), gender=gender)
+    ]
     lowered = cleaned.lower()
     for item in presets:
         pid = str(item.get("preset_id") or "").strip()
         dname = str(item.get("display_name") or "").strip()
         if pid.lower() == lowered or (dname and dname.lower() == lowered):
             return True, pid
-    partial = [
+    partial = {
         str(item.get("preset_id") or "").strip()
         for item in presets
         if lowered in str(item.get("display_name") or "").strip().lower()
         or lowered in str(item.get("summary_fallback") or "").strip().lower()
-    ]
-    if len(partial) == 1 and partial[0]:
-        return True, partial[0]
+    }
+    if len(partial) == 1 and "" not in partial:
+        return True, partial.pop()
     return False, None
 
 
@@ -2759,6 +2766,7 @@ async def _apply_setting_mutation(
                             selected_at=selected_at,
                             lang=normalize_language_code(lang, format="full"),
                             prompt_version=current_prompt_version,
+                            gender=get_character_gender_kind(char_payload),
                         )
                         if override_payload is None:
                             return {"success": False, "error": "invalid_persona_preset"}
@@ -3830,7 +3838,9 @@ async def collect_extractor_hints(
     except Exception:
         voices_text = ""
     try:
-        presets = list_persona_presets(lang=normalize_language_code(norm_lang, format="full"))
+        presets = list_persona_presets(
+            lang=normalize_language_code(norm_lang, format="full"), gender=current_prompt_gender(),
+        )
         presets_text = ", ".join(f"{p.get('preset_id')}({p.get('display_name')})" for p in presets[:12])
     except Exception:
         presets_text = ""

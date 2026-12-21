@@ -21,6 +21,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from config.prompts._gender import prompt_character
 from main_logic.activity.system_presence import get_system_inactive_reason
 from main_logic.activity.system_signals import is_remote_backend_deployment
 from main_logic.proactive_chat import service as proactive_service
@@ -271,18 +272,19 @@ async def proactive_chat(request: Request):
         except Exception as exc:
             recommendation_owner = None
             logger.warning("Recommendation identity unavailable: %s", type(exc).__name__)
-        result = await proactive_service.handle_proactive_chat(
-            command,
-            config_manager=config_manager,
-            session_manager=session_manager,
-            character_data=character_data,
-            game_route_active_for=_external_route_active_for,
-            break_config_manager_provider=get_config_manager,
-            run_mini_game_invite_short_circuit=(_run_mini_game_invite_short_circuit),
-            push_mini_game_invite_options=_push_mini_game_invite_options,
-            push_mini_game_invite_resolved=_push_mini_game_invite_resolved,
-            meme_proxy_candidate_fetchable=_meme_proxy_candidate_fetchable,
-        )
+        with prompt_character(lanlan_name):
+            result = await proactive_service.handle_proactive_chat(
+                command,
+                config_manager=config_manager,
+                session_manager=session_manager,
+                character_data=character_data,
+                game_route_active_for=_external_route_active_for,
+                break_config_manager_provider=get_config_manager,
+                run_mini_game_invite_short_circuit=(_run_mini_game_invite_short_circuit),
+                push_mini_game_invite_options=_push_mini_game_invite_options,
+                push_mini_game_invite_resolved=_push_mini_game_invite_resolved,
+                meme_proxy_candidate_fetchable=_meme_proxy_candidate_fetchable,
+            )
         try:
             if recommendation_owner is not None:
                 await attach_music_recommendation(result.body, recommendation_owner, lanlan_name)

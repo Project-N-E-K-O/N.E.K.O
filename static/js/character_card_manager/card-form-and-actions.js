@@ -387,10 +387,78 @@ const _PANEL_LONG_TEXT_FIELD_KEYS = new Set([
     'system_prompt', 'personality', 'description', 'background', 'bio', 'appearance',
 ]);
 
+// 性别栏：字段名是哪种语言，就写那种语言出厂卡上的词，依次是 [女, 男]。
+// 她的提示词只认这几个词，要和后端 config/character_defaults.py 一致（tests/unit/test_prompt_gender_wiring.py 会比对）。
+const _CARD_GENDER_WORDS = {
+    '性别': ['女', '男'],
+    '性別': ['女', '男'],
+    'Gender': ['Female', 'Male'],
+    '성별': ['여성', '남성'],
+    'Пол': ['Женский', 'Мужской'],
+    'Género': ['Femenino', 'Masculino'],
+    'Gênero': ['Feminino', 'Masculino'],
+};
+// 日文界面的字段名和繁体中文写法相同，词不同
+const _CARD_GENDER_WORDS_JA = ['女性', '男性'];
+
+function _cardGenderWords(fieldName) {
+    const name = String(fieldName || '').trim().toLowerCase();
+    const key = Object.keys(_CARD_GENDER_WORDS).find(item => item.toLowerCase() === name);
+    if (!key) return null;
+    const locale = String(window.i18n && window.i18n.language || '');
+    return key === '性別' && locale.startsWith('ja') ? _CARD_GENDER_WORDS_JA : _CARD_GENDER_WORDS[key];
+}
+
+/** 一个性别栏的值认成 'female' / 'male'，不是出厂的词就是空 */
+function _cardGenderKind(value) {
+    const text = String(value ?? '').trim().toLowerCase();
+    const pairs = [...Object.values(_CARD_GENDER_WORDS), _CARD_GENDER_WORDS_JA];
+    if (pairs.some(([female]) => female.toLowerCase() === text)) return 'female';
+    if (pairs.some(([, male]) => male.toLowerCase() === text)) return 'male';
+    return '';
+}
+
+/** 性别栏旁边的「女 / 男」。点了就写进这一栏；手写别的也行，那样两个都不亮 */
+function _panelAttachGenderChoice(textareaEl) {
+    if (!_cardGenderWords(textareaEl.name)) return;
+    const group = document.createElement('div');
+    group.className = 'nk-seg setting-field-gender';
+    group.setAttribute('role', 'group');
+    const buttons = ['female', 'male'].map((kind, index) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.gender = kind;
+        const labelKey = 'characterProfile.values.' + kind;
+        button.dataset.i18n = labelKey;
+        button.textContent = (window.t && typeof window.t === 'function')
+            ? window.t(labelKey)
+            : ['女', '男'][index];
+        button.addEventListener('click', () => {
+            if (_cardGenderKind(textareaEl.value) === kind) return;
+            textareaEl.value = _cardGenderWords(textareaEl.name)[index];
+            textareaEl.dispatchEvent(new Event('input', { bubbles: true }));
+            textareaEl.dispatchEvent(new Event('change', { bubbles: true }));
+            // 已有的卡靠失焦自动保存，点按钮不经过输入框，补一次
+            textareaEl.dispatchEvent(new FocusEvent('blur'));
+        });
+        group.appendChild(button);
+        return button;
+    });
+    const sync = () => {
+        const kind = _cardGenderKind(textareaEl.value);
+        buttons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.gender === kind)));
+    };
+    textareaEl.addEventListener('input', sync);
+    sync();
+    textareaEl.after(group);
+}
+
 function _isShortSingleLineFieldRow(row) {
     if (!row || !row.classList || !row.classList.contains('setting-field-row')) return false;
     const ta = typeof row.querySelector === 'function' ? row.querySelector('textarea') : null;
     if (!ta) return false;
+    // 性别栏还要放两个按钮，半行放不下
+    if (_cardGenderWords(ta.name)) return false;
     const rawKey = String(ta.name || '').trim();
     const lowerKey = rawKey.toLowerCase();
     if (_PANEL_LONG_TEXT_FIELD_KEYS.has(rawKey) || _PANEL_LONG_TEXT_FIELD_KEYS.has(lowerKey)) {
@@ -473,6 +541,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     const handleProfileFieldLayoutCommit = function (event) {
         if (event && event.target && event.target.tagName === 'TEXTAREA') {
             _syncProfileFieldsGridLayout(profileFieldsList);
+            if (_cardGenderWords(event.target.name)) refreshPersonalityDisplay();
         }
     };
     profileFieldsList.addEventListener('change', handleProfileFieldLayoutCommit);
@@ -729,6 +798,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
         });
         fr.appendChild(textareaEl);
+        _panelAttachGenderChoice(textareaEl);
         wrapper.appendChild(fr);
 
         wrapper.appendChild(_panelCreateFieldEditButton(textareaEl));
@@ -843,6 +913,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
         });
         fr.appendChild(textareaEl);
+        _panelAttachGenderChoice(textareaEl);
         wrapper.appendChild(fr);
 
         wrapper.appendChild(_panelCreateFieldEditButton(textareaEl));
@@ -890,6 +961,13 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         caring_assistant: true,
     };
 
+    // 表单上现在选的性别。预设的名字跟着它换，不等保存
+    function currentGenderKind() {
+        const field = Array.from(profileFieldsList.querySelectorAll('textarea'))
+            .find(item => _cardGenderWords(item.name) && item.value.trim());
+        return field ? _cardGenderKind(field.value) : '';
+    }
+
     function readCharacterPersonalitySelection(characterData) {
         const reserved = characterData && typeof characterData === 'object' ? characterData['_reserved'] : null;
         const override = reserved && typeof reserved === 'object' ? reserved['persona_override'] : null;
@@ -902,7 +980,11 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         var displayName = '';
         if (hasOverride) {
             if (typeof window.t === 'function' && i18nKey) {
-                var translated = window.t(i18nKey, fallbackName);
+                // 男卡读 name_male，没有单独写的就是 name（i18next 的 context）
+                var translated = window.t(i18nKey, {
+                    context: currentGenderKind() === 'male' ? 'male' : undefined,
+                    defaultValue: fallbackName,
+                });
                 displayName = (typeof translated === 'string' && translated && translated !== i18nKey)
                     ? translated
                     : fallbackName;

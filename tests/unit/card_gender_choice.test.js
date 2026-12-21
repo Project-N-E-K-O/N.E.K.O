@@ -1,0 +1,97 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
+const FORM = read('static', 'js', 'character_card_manager', 'card-form-and-actions.js');
+
+class Element {
+    constructor(tag) { Object.assign(this, { tag, dataset: {}, children: [], attributes: {}, listeners: {}, events: [], next: null }); }
+    setAttribute(key, value) { this.attributes[key] = value; }
+    appendChild(child) { this.children.push(child); return child; }
+    after(node) { this.next = node; }
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+    dispatchEvent(event) { this.events.push(event.type); (this.listeners[event.type] || []).forEach(fn => fn(event)); }
+}
+
+/** 只取性别那一段，跑在假的 document 上 */
+function load(language) {
+    const start = FORM.indexOf('const _CARD_GENDER_WORDS');
+    const end = FORM.indexOf('function _syncProfileFieldsGridLayout');
+    assert.ok(start > 0 && end > start);
+    class Event { constructor(type) { this.type = type; } }
+    const context = vm.createContext({
+        document: { createElement: tag => new Element(tag) },
+        window: { i18n: { language }, t: key => key }, Event, FocusEvent: Event,
+    });
+    const lists = FORM.slice(FORM.indexOf('const _PANEL_SHORT_EMPTY_FIELD_KEYS'), start);
+    vm.runInContext(lists + FORM.slice(start, end) + '\nthis.api = { attach: _panelAttachGenderChoice, short: _isShortSingleLineFieldRow };', context);
+    return context.api;
+}
+
+function field(name, value, language = 'zh-CN') {
+    const textarea = Object.assign(new Element('textarea'), { name, value });
+    load(language).attach(textarea);
+    const buttons = textarea.next ? textarea.next.children : [];
+    return { textarea, buttons, pressed: () => buttons.map(button => button.attributes['aria-pressed']) };
+}
+
+test('按钮按字段名的语言写出厂的词，并让这一栏自动保存', () => {
+    const cases = [
+        ['性别', 'zh-CN', '女', '男'], ['性別', 'zh-TW', '女', '男'], ['性別', 'ja', '女性', '男性'],
+        ['Gender', 'zh-CN', 'Female', 'Male'], ['Пол', 'en', 'Женский', 'Мужской'], ['Gênero', 'pt', 'Feminino', 'Masculino'],
+    ];
+    for (const [name, language, female, male] of cases) {
+        const { textarea, buttons, pressed } = field(name, '还没想好', language);
+        assert.deepEqual(pressed(), ['false', 'false']);
+        buttons[1].dispatchEvent({ type: 'click' });
+        assert.equal(textarea.value, male);
+        assert.deepEqual(pressed(), ['false', 'true']);
+        assert.deepEqual(textarea.events, ['input', 'change', 'blur']);
+        buttons[0].dispatchEvent({ type: 'click' });
+        assert.equal(textarea.value, female);
+        assert.deepEqual(pressed(), ['true', 'false']);
+    }
+});
+
+test('已经是这个性别时再点不改字；手写成别的，两个都不亮', () => {
+    const { textarea, buttons, pressed } = field('性别', 'male');
+    assert.deepEqual(pressed(), ['false', 'true']);
+    buttons[1].dispatchEvent({ type: 'click' });
+    assert.equal(textarea.value, 'male');
+    assert.deepEqual(textarea.events, []);
+    textarea.value = '非二元';
+    textarea.dispatchEvent({ type: 'input' });
+    assert.deepEqual(pressed(), ['false', 'false']);
+});
+
+test('别的栏没有这两个按钮', () => {
+    assert.equal(field('性格', '安静').buttons.length, 0);
+});
+
+test('性别栏独占一行，不和别的短栏并排', () => {
+    const { short } = load('zh-CN');
+    const row = (name, value) => ({ classList: { contains: () => true }, querySelector: () => ({ name, value }) });
+    assert.equal(short(row('性别', '男')), false);
+    assert.equal(short(row('年龄', '18')), true);
+});
+
+test('三处建字段行的地方都接上了按钮', () => {
+    const companion = read('static', 'js', 'character_card_manager', 'card-companion.js');
+    assert.equal(FORM.match(/fr\.appendChild\(textareaEl\);\r?\n\s+_panelAttachGenderChoice\(textareaEl\);/g).length, 2);
+    assert.match(companion, /fr\.appendChild\(textareaEl\);\r?\n.*_panelAttachGenderChoice\(textareaEl\);/);
+});
+
+test('预设文案：男卡用 context 读 _male 那条', () => {
+    const source = read('static', 'js', 'character_personality_onboarding.js');
+    assert.match(source, /query\.set\('character', this\.currentCharacterName\)/);
+    const presetKeys = source.match(/`(\$\{baseKey\}|memory\.characterSelection\.\$\{presetId\})\.[^`]+`/g);
+    assert.ok(presetKeys.length >= 4);
+    // 预设自己的文案一条都不走普通的 translate
+    assert.doesNotMatch(source, /[^.\w]translate\(\s*(`\$\{baseKey\}|`memory\.characterSelection\.\$\{presetId\}|key, fallback\))/);
+});

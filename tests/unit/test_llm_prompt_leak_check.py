@@ -271,3 +271,18 @@ def test_pr1075_regression_fixed_path():
     p = client._params([{"role": "system", "content": system_prompt}])
     assert "{master}" not in p["messages"][0]["content"]
     assert "Alice" in p["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("role", ["system", "user", "assistant", "tool"])
+def test_unresolved_gender_span_is_reported_in_every_role(role):
+    with pytest.raises(AssertionError, match="she"):
+        check_messages_for_leaks([{"role": role, "content": [{"type": "text", "text": "\u27e6she|he\u27e7 waits"}]}])
+
+
+def test_user_text_with_braces_or_plain_brackets_is_not_reported():
+    check_messages_for_leaks([{"role": "user", "content": "f'{name}' and \u27e6x\u27e7 and a|b"}])
+
+
+def test_unresolved_gender_span_in_a_session_config_is_reported():
+    with pytest.raises(AssertionError):
+        check_dict_strings_for_leaks({"session": {"instructions": "\u27e6Her|His\u27e7 reply"}})

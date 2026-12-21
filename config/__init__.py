@@ -152,6 +152,7 @@ from .character_defaults import (  # noqa: F401
     get_character_nickname,
     get_character_gender,
     get_character_gender_kind,
+    get_shipped_gender_values,
     resolve_master_display_name,
     get_localized_default_characters,
 )

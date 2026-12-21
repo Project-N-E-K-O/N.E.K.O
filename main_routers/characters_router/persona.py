@@ -46,6 +46,7 @@ from utils.config_manager import (
     set_reserved,
     strip_generated_persona_selection_prompt,
 )
+from config import get_character_gender_kind
 from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
 from config.prompts.prompts_persona_v2 import (
     PROMPT_VERSION_V1,
@@ -54,6 +55,7 @@ from config.prompts.prompts_persona_v2 import (
     preset_supports_v1_fallback,
 )
 from utils.config_manager.persona_payload import (
+    _get_persona_override,
     _has_custom_system_prompt,
     _resolve_character_prompt_version,
 )
@@ -94,7 +96,7 @@ _THEATER_PREVIOUS_EPISODE = "_theater_previous_episode"
 
 
 def _build_persona_selection_payload(character_payload: dict) -> dict:
-    override = get_reserved(character_payload, "persona_override", default=None)
+    override = _get_persona_override(character_payload)
     prompt_version = _resolve_character_prompt_version(character_payload)
     has_custom_prompt = _has_custom_system_prompt(character_payload)
     if not isinstance(override, dict):
@@ -715,6 +717,12 @@ async def _refresh_session_and_track_runtime_sync(name: str, characters: dict) -
 
 @router.get('/persona-presets')
 async def list_persona_presets_route(request: Request):
+    """List the presets, worded for the gender on ``character``'s card when it names one."""
+    character_name = str(request.query_params.get("character") or "").strip()
+    gender = ""
+    if character_name:
+        characters = await get_config_manager().aload_characters()
+        gender = get_character_gender_kind((characters.get('猫娘') or {}).get(character_name))
     include_legacy = str(request.query_params.get("include_legacy") or "").strip().lower() in {
         "1",
         "true",
@@ -724,7 +732,9 @@ async def list_persona_presets_route(request: Request):
         "presets": list_persona_presets(
             lang=_get_persona_request_language(request),
             include_legacy=include_legacy,
+            gender=gender,
         ),
+        "gender": gender,
     })
 
 
@@ -867,6 +877,7 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
         selected_at=selected_at,
         lang=request_language,
         prompt_version=effective_version,
+        gender=get_character_gender_kind(character_payload),
     )
     if override_payload is None:
         return JSONResponse({'success': False, 'error': '无效的人格预设'}, status_code=400)
@@ -889,7 +900,8 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
         )
 
     previous_characters = copy.deepcopy(characters)
-    existing_override = get_reserved(character_payload, "persona_override", default=None)
+    # As the model sees it: a gender picked after the selection already changed the wording.
+    existing_override = _get_persona_override(character_payload)
     if (
         _is_same_persona_reselection(name, existing_override, override_payload, source, character_payload)
         and not await _has_pending_self_settings_change(name)
@@ -1163,6 +1175,7 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
         preset_id,
         lang=request_language,
         version=raw_version,
+        gender=get_character_gender_kind(character_payload),
     )
     if not refreshed_guidance:
         return JSONResponse(
