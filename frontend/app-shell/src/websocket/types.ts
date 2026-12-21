@@ -54,7 +54,7 @@ interface OptionalKeys {
     agent_notification: 'ui_notice' | 'hud_notice' | 'error_message' | 'task_id' | 'commission_id' | 'outcome_brief';
     capture_bridge_region_request: 'selection_only' | 'copy_to_clipboard' | 'session_timeout_ms';
     capture_bridge_request: 'target_id' | 'pid' | 'title';
-    gemini_response: 'ui_enabled' | 'tts_enabled' | 'tts_cutover' | 'delivery_ids' | 'turn_id' | 'blocks' | 'request_id';
+    assistant_response: 'ui_enabled' | 'tts_enabled' | 'tts_cutover' | 'delivery_ids' | 'turn_id' | 'blocks' | 'request_id';
     response_discarded: 'reason' | 'request_id' | 'attempt' | 'max_attempts' | 'message';
     music_allowlist_add: 'http_urls';
     mini_game_invite_resolved: 'game_type' | 'game_url';

@@ -939,7 +939,7 @@ test('session-end suppression still renders authenticated visit assistant messag
     const socket = h.window.appState.socket;
     const send = response => socket.onmessage({ data: JSON.stringify(response) });
     const visitResponse = (kind, text) => ({
-        type: 'gemini_response', text, isNewMessage: true,
+        type: 'assistant_response', text, isNewMessage: true,
         turn_id: `${kind}:visit-1`, request_id: `${kind}:visit-1`,
         metadata: {
             source: 'neko_visit', kind, session_id: 'visit-1',
@@ -947,7 +947,7 @@ test('session-end suppression still renders authenticated visit assistant messag
         }
     });
 
-    send({ type: 'gemini_response', text: '迟到的普通回复', isNewMessage: true });
+    send({ type: 'assistant_response', text: '迟到的普通回复', isNewMessage: true });
     send(visitResponse('visit_line', '迟到的串门过程台词'));
     send({ ...visitResponse('visit_ritual', '伪造的不完整身份'), metadata: {
         source: 'neko_visit', kind: 'visit_ritual', session_id: 'visit-1',
@@ -967,7 +967,7 @@ test('session-end suppression still renders authenticated visit assistant messag
 });
 
 
-test('assistant_response and the historical gemini_response share one reply handler', () => {
+test('assistant_response frames reach the reply handler and other type names do not', () => {
     const h = harness(); const appended = [];
     h.window.t = key => key;
     h.window.location.protocol = 'http:'; h.window.location.host = 'fixture.test';
@@ -988,13 +988,12 @@ test('assistant_response and the historical gemini_response share one reply hand
     const socket = h.window.appState.socket;
     const send = response => socket.onmessage({ data: JSON.stringify(response) });
 
-    send({ type: 'gemini_response', text: '旧名第一句', isNewMessage: true, turn_id: 'turn-old', ui_enabled: true });
+    send({ type: 'gemini_response', text: '旧名不再认', isNewMessage: true, turn_id: 'turn-old', ui_enabled: true });
     send({ type: 'assistant_response', text: '新名第一句', isNewMessage: true, turn_id: 'turn-new', ui_enabled: true });
     send({ type: 'assistant_response', text: '新名续写', isNewMessage: false, turn_id: 'turn-new', ui_enabled: true });
     send({ type: 'assistant_responses', text: '拼错的类型不该被认', isNewMessage: true });
 
     assert.deepEqual(appended, [
-        { text: '旧名第一句', role: 'assistant', isNewMessage: true, turnId: 'turn-old' },
         { text: '新名第一句', role: 'assistant', isNewMessage: true, turnId: 'turn-new' },
         { text: '新名续写', role: 'assistant', isNewMessage: false, turnId: 'turn-new' },
     ]);

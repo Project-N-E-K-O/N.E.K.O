@@ -24,7 +24,7 @@ test('avatar tokens and numeric settings revisions stay distinct on the wire', (
 // Testing the generated protocol alone would miss an untyped consumer.
 type Notification = Parameters<ReturnType<typeof createAgentTasksHandlers>['agent_notification']>[0];
 type Audio = Parameters<ReturnType<typeof createVoiceAndAudioHandlers>['audio_chunk']>[0];
-type Chat = Parameters<ReturnType<typeof createChatStreamHandlers>['gemini_response']>[0];
+type Chat = Parameters<ReturnType<typeof createChatStreamHandlers>['assistant_response']>[0];
 type Turn = Parameters<ReturnType<typeof createSystemTurnHandlers>['system']>[0];
 
 test('known handlers accept their own wire keys and type their optional extensions', () => {

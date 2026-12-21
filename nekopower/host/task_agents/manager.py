@@ -56,8 +56,8 @@ from nekopower.host.permissions import (
 from nekopower.host.plugin_runs import PluginRunner
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import Reporter
-from nekopower.runtime_drivers import InstalledRuntimeDriver
-from nekopower.host.runtimes import RUNTIME_BUILTIN, Runtimes
+from nekopower.runtime_drivers import InstalledRuntimeDriver, RuntimeCapabilities
+from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, Destination, Runtimes, unfit_for
 from nekopower.host.tree_work import TreeWork
 from nekopower import TASK_CONTROL_TOOLS
 from .lifecycle import RefCountFence
@@ -151,7 +151,8 @@ class TaskAgentManager(
         space: Any = None,
         dsh: Any = None,
         dsh_runtime_factory: Any = None,
-        runtime_driver: InstalledRuntimeDriver | None = None,
+        runtime_drivers: Sequence[InstalledRuntimeDriver] = (),
+        default_runtime: Callable[[], str] | None = None,
         conversation: Any = None,
         switched_on: Callable[[], bool] | None = None,
         model_slots: Any = None,
@@ -221,6 +222,9 @@ class TaskAgentManager(
         # which nothing that stops commissions finds anywhere else; and
         # those of them that were stopped meanwhile (``abort``).
         self._settling_for_queue: set[str] = set()
+        # Task agents being started by a tool call that waits for the start, each with why the
+        # runtime it was to run in did not take it once that is known (``_start_child``).
+        self._starts_awaited: dict[str, str] = {}
         self._stopped_while_settling: set[str] = set()
         # Submissions settling their filing order against a free session's queue.
         self._ordering_for_queue: dict[str, int] = {}
@@ -253,7 +257,8 @@ class TaskAgentManager(
             on_event=self._on_runtime_event,
             callbacks=self._callbacks,
             builtin_factory=runtime_factory,
-            driver=runtime_driver,
+            drivers=runtime_drivers,
+            default=default_runtime,
             dsh=dsh,
             dsh_factory=dsh_runtime_factory,
         )
@@ -898,7 +903,7 @@ class TaskAgentManager(
         return self._runtimes.started
 
     @property
-    def _runtime(self) -> Any:
+    def _builtin_runtime(self) -> Any:
         """The built-in runtime, if it was created."""
         return self._runtimes.get(RUNTIME_BUILTIN)
 
@@ -909,33 +914,78 @@ class TaskAgentManager(
         built-in runtime, as far as that was created: it answers that it
         does not know the session, which is what the caller acts on.
         """
-        return session.runtime if session.runtime is not None else self._runtimes.get(RUNTIME_BUILTIN)
+        return session.runtime if session.runtime is not None else self._builtin_runtime
 
-    @property
-    def dsh_error(self) -> str | None:
-        """Why dsh could not be used the last time a commission was to run in it, if it could not."""
-        return self._runtimes.last_error
+    def runtime_names(self) -> tuple[str, ...]:
+        """Return every runtime this host knows, the built-in one first, installed or not."""
+        return self._runtimes.names()
+
+    def runtime_capabilities(self, name: str) -> RuntimeCapabilities:
+        """Return what a runtime can do."""
+        return self._runtimes.capabilities(name)
+
+    def last_error_of(self, name: str) -> str | None:
+        """Why a runtime could not be used the last time a commission was to run in it, if it could not."""
+        return self._runtimes.last_error_of(name)
 
     def sessions_in(self, runtime_name: str) -> list[str]:
         """Return the commissions whose sessions are in a runtime right now."""
         return [session.commission_id for session in self._sessions.values() if session.runtime_name == runtime_name]
 
+    def runtime_instance(self, name: str) -> Any:
+        """A runtime itself, if it was created and not ended since."""
+        return self._runtimes.get(name)
+
+    async def stop_runtime(self, name: str, then: Any = None, *, clear: Any = None) -> bool:
+        """End an optional runtime and its processes, unless a session is in it. Returns whether it is stopped.
+
+        For removing it or installing it anew: its program cannot be
+        replaced while it runs. ``then`` (a coroutine function) does that,
+        and no commission starts the runtime until it is done. With ``clear``
+        (one as well, which stops what is at work in it) it is ended whoever
+        is in it: their sessions are closed, and go on when they are taken up
+        again. Raises ``KeyError`` for a runtime this host does not know.
+        """
+        return await self._runtimes.retire(name, lambda: bool(self.sessions_in(name)), then, clear=clear)
+
+    # The same for dsh by its name, for the console's routes about it.
+
+    @property
+    def dsh_error(self) -> str | None:
+        return self.last_error_of(RUNTIME_DSH)
+
     @property
     def dsh_runtime(self) -> Any:
-        """The dsh runtime, if it was created and not ended since."""
-        return self._runtimes.get(self._runtimes.optional_name)
+        return self.runtime_instance(RUNTIME_DSH)
 
     async def stop_dsh(self, then: Any = None, *, clear: Any = None) -> bool:
-        """End the dsh runtime and its process, unless a session is in it. Returns whether it is stopped.
+        return await self.stop_runtime(RUNTIME_DSH, then, clear=clear)
 
-        For removing dsh or installing it anew: its program cannot be
-        replaced while it runs. ``then`` (a coroutine function) does that,
-        and no commission starts dsh until it is done. With ``clear`` (one as
-        well, which stops what is at work in dsh) it is ended whoever is in
-        it: their sessions are closed, and go on when they are taken up again.
+    async def runtime_refusal(
+        self, name: str, *, preset: str, project: str | None = None, starter: Session | None = None
+    ) -> str | None:
+        """Return why a new session of a preset cannot be asked to run in a runtime; None where it can.
+
+        One of ``runtimes.RUNTIME_REFUSALS``, told to whoever names the
+        runtime at the moment it is named, and not found out by the
+        commission later. ``starter`` is the session of the task agent that
+        starts it, whose model it may take. Whether the runtime comes up, and
+        takes the model, is only known once a commission starts in it.
         """
-        name = self._runtimes.optional_name
-        return await self._runtimes.retire(lambda: bool(self.sessions_in(name)), then, clear=clear)
+        if name == RUNTIME_BUILTIN:
+            return None
+        driver = self._runtimes.driver_for(name)
+        if driver is None:
+            return "runtime_unknown"
+        if not await asyncio.to_thread(driver.installed):
+            return "runtime_not_installed"
+
+        async def inherited() -> Any:
+            return await self.session_model(starter, record=False) if starter is not None else None
+
+        template = await asyncio.to_thread(self.templates.resolve, preset, project)
+        choice = await self.role_models.choose(preset, project, inherited)
+        return unfit_for(self._runtimes.capabilities(name), template, own_model=not choice.agent)
 
     async def available(self, session: Session | None = None) -> tuple[bool, str]:
         """Return whether a task agent could be started, and if not, why.
@@ -1296,29 +1346,32 @@ class TaskAgentManager(
         if self._waker is not None:
             self._waker.kick()
 
-    async def _choose_runtime(
-        self, commission: Commission, model: Any, begun_in: str | None, *, builtin_only: bool = False
-    ) -> tuple[str, Any, str | None]:
-        """Return the runtime a commission's task agent is started in; see ``runtimes.py``.
+    async def _destination_of(
+        self, commission: Commission, kept: Session, template: Any, begun_in: str | None
+    ) -> Destination:
+        """Settle which runtime a commission's session is to be opened in, and by what (``Runtimes.destination``).
 
-        Its name, the runtime, and, when the commission was to run in dsh
-        and runs in the built-in runtime instead, why. With
-        ``builtin_only`` it is the built-in runtime and dsh is not asked:
-        for a session whose preset caps its requests, which the host
-        cannot count in dsh. That is where such a session belongs, so no
-        reason is given for it.
+        ``begun_in`` is the runtime that holds what was said in it. Asked for
+        by name is the runtime the session was made for, and, where whoever
+        made it named none, the one its preset names.
         """
-        if builtin_only:
-            if self._pump is None:
-                self._pump = asyncio.ensure_future(self._pump_events())
-            return RUNTIME_BUILTIN, self._runtimes.builtin(), None
         parent_runtime = None
         if commission.parent_id is not None:
             # Where the task agent that started it runs: told by the ledger,
             # since that one's session may have been closed meanwhile.
             parent = await self._ledger.get(commission.parent_id)
             parent_runtime = parent.runtime if parent is not None else None
-        chosen = await self._runtimes.choose(model, begun_in=begun_in, parent_runtime=parent_runtime)
+        return await self._runtimes.destination(
+            begun_in=begun_in, asked=kept.wanted_runtime or template.runtime, parent_runtime=parent_runtime,
+        )
+
+    async def _choose_runtime(self, model: Any, where: Destination) -> tuple[str, Any, str | None]:
+        """Return the runtime a commission's task agent is started in, ready for it; see ``Runtimes.choose``.
+
+        Its name, the runtime, and, when it is not the one it was to run in
+        and something is lost by that, why.
+        """
+        chosen = await self._runtimes.choose(model, where)
         if self._pump is None:
             self._pump = asyncio.ensure_future(self._pump_events())
         return chosen

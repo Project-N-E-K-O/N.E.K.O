@@ -113,7 +113,7 @@ async def test_two_texts_interrupting_the_same_speech_keep_the_newer_request(mon
 
     transcripts = [m["data"] for m in manager.sync_message_queue.messages if m["type"] == "user"]
     assert [(m["data"], m["request_id"]) for m in transcripts] == [(t, "req-" + t) for t in expected]
-    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    frames = [m for m in manager.websocket.sent if m["type"] == "assistant_response"]
     assert [m["request_id"] for m in frames if m["isNewMessage"]] == ["req-" + t for t in expected]
     assert manager.current_speech_id == second_sid != before_second
     assert "".join(m["text"] for m in frames if m["turn_id"] == second_sid) == "answer B"
@@ -474,7 +474,7 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, qu
         await streaming.wait()
         second_sid = manager.current_speech_id
         assert any(
-            m["type"] == "gemini_response" and m["request_id"] == "B" and m["text"]
+            m["type"] == "assistant_response" and m["request_id"] == "B" and m["text"]
             for m in manager.websocket.sent
         )
         resume_input.set()
@@ -486,7 +486,7 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, qu
     assert len(session.requests) == 1
     assert [_decode(image).size for image in _attached_b64(session.requests)] == [(24, 24)]
     assert [part["text"] for part in session.requests[0][-1].content if part["type"] == "text"] == ["B"]
-    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    frames = [m for m in manager.websocket.sent if m["type"] == "assistant_response"]
     assert {(m["request_id"], m["turn_id"]) for m in frames} == {("B", second_sid)}
     assert "".join(m["text"] for m in frames) == "answer B first and last"
     assert {sid for sid, _ in manager.tts_pending_chunks} == {second_sid}
@@ -1269,7 +1269,7 @@ async def test_interleaved_text_delivers_each_visible_reply_under_its_own_reques
     manager.send_status.assert_not_awaited()
     transcripts = [m["data"] for m in manager.sync_message_queue.messages if m["type"] == "user"]
     assert [(m["data"], m.get("request_id")) for m in transcripts] == [(t, "req-" + t) for t in expected]
-    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    frames = [m for m in manager.websocket.sent if m["type"] == "assistant_response"]
     expected_ids = {"req-A": first_sid}
     if submit_second:
         expected_ids["req-B"] = second_sid
@@ -1362,7 +1362,7 @@ async def test_live_discard_owns_recovery_while_a_newer_request_is_only_preparin
         payload = json.loads(notices[0]["message"])
         assert payload["code"] == ("RESPONSE_LENGTH_TRUNCATED" if guard == "truncated" else "RESPONSE_TOO_LONG")
     published = manager.websocket.sent[manager.websocket.sent.index(notices[0]) + 1:]
-    answer = [m for m in published if m["type"] == "gemini_response" and m.get("request_id") == "a"]
+    answer = [m for m in published if m["type"] == "assistant_response" and m.get("request_id") == "a"]
     assert {m["turn_id"] for m in answer} == {reply.speech_id}
     recovered = "".join(m["text"] for m in answer)
     assert recovered and recovered != body
@@ -1440,7 +1440,7 @@ async def test_late_discard_from_displaced_generator_cannot_recover_over_new_tex
     notices = [m for m in manager.websocket.sent if m["type"] == "response_discarded"]
     assert [m["request_id"] for m in notices] == (["a"] if boundary == "_finish_tts_clear" else [])
     assert sum(m.get("data") == "response_discarded_clear" for m in manager.sync_message_queue.messages) == len(notices)
-    assert all(m["request_id"] == "b" for m in manager.websocket.sent if m["type"] == "gemini_response")
+    assert all(m["request_id"] == "b" for m in manager.websocket.sent if m["type"] == "assistant_response")
     assert [(m["data"], m.get("request_id")) for m in _system(manager)] == [
         ("turn abandoned", "a"), ("turn end", "b"),
     ]

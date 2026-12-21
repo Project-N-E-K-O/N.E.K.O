@@ -3114,7 +3114,7 @@ def test_ack_only_text_session_is_released_when_the_visit_ends(report):
 
 
 def test_lines_are_ordered_by_lamport_key_with_host_first(report):
-    # 自家猫娘经标准 gemini_response 上屏；专用 visit_line 只画对端身份。
+    # 自家猫娘经标准 assistant_response 上屏；专用 visit_line 只画对端身份。
     assert report["lamport_order"] == ["更早一句", "东家这句"]
 
 

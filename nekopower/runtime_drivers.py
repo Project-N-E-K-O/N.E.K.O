@@ -12,16 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Host/runtime contracts and the two shipped runtime registrations.
+"""Host/runtime contracts and the registrations of the runtimes that are shipped.
 
-Only this composition boundary resolves the optional provider. A profile is
-also available for an older ledger entry when no driver is installed.
+The built-in runtime is always there. Any number of others may be registered
+beside it, and the host tells them apart by what they can do
+(``RuntimeCapabilities``), never by their names. Only this composition boundary
+resolves an optional provider. What a shipped one can do is known without it
+being installed, for a session on record that ran in it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -31,6 +34,14 @@ LEGACY_SESSION_RUNTIMES = frozenset((RUNTIME_BUILTIN, RUNTIME_DSH))
 
 # Public console and model feedback codes, independent of the runtime name.
 TranscriptReason = Literal["other_runtime", "dsh"]
+# What a runtime reports of the tokens its sessions use: those of every
+# request, only how full the context is, or nothing.
+UsageReport = Literal["full", "context", "none"]
+# Which actions of a session it asks about before it takes them.
+AsksBefore = Literal["every_tool", "writes_and_commands", "none"]
+# Who sends its model requests: the host's own model layer, the runtime by way
+# of the host's local forwarder, or the runtime on an account of its own.
+ModelRoute = Literal["host", "forwarded", "own"]
 
 EventSink = Callable[[dict[str, Any]], None]
 RuntimeFactory = Callable[[EventSink, Any], Any]
@@ -48,15 +59,21 @@ class NativeActions:
 
 @dataclass(frozen=True, slots=True)
 class RuntimeCapabilities:
-    """Features used by the host to schedule, resume and authorize one session."""
+    """What a runtime can do, which is all the host and the console go by.
+
+    Every default is what the built-in runtime does, except
+    ``has_transcript``, which each runtime answers for itself.
+    """
 
     owns_transcript: bool = False
     counts_requests: bool = True
     per_session_model: bool = True
     compaction_is_activity: bool = False
     native_actions: NativeActions | None = None
-    # A replacement provider may keep its session receipt outside the two
-    # shipped transcript formats. The host invokes this only on a worker.
+    # Whether something was said in a session kept in that directory. A runtime
+    # that owns its transcripts has to tell, or its sessions are taken for new
+    # ones; for any other the host looks for the built-in runtime's record.
+    # The host invokes this only on a worker.
     has_transcript: Callable[[Path], bool] | None = None
     # Only a driver that owns transcripts uses this code. Keep the shipped
     # console's legacy reason without naming future providers in UI strings.
@@ -64,9 +81,67 @@ class RuntimeCapabilities:
     # A process-wide system prompt needs explicit role and retained-tool
     # reminders on the first message, independently of native action auditing.
     preset_in_message: bool = False
+    # Its tools are its own: the host hears of what they do and rules on it,
+    # and carries out none of it.
+    native_tools: bool = False
+    # A run can be interrupted softly and go on in another direction at once.
+    redirect: bool = True
+    # A question can be answered beside the session, with no tool and no record.
+    ephemeral_ask: bool = True
+    # What is said to a run at work reaches it before its next model request,
+    # and not only once the run is over.
+    steer_mid_turn: bool = True
+    # The host may have a session summed up: an idle one, or one that goes on
+    # with a model of a smaller window. It opens the session in the built-in
+    # runtime for that, so only for a runtime whose records that one reads.
+    host_compacts: bool = True
+    # A prompt may bring pictures.
+    images: bool = True
+    # A session can be gone on with once the process that had it is gone.
+    resume: bool = True
+    usage: UsageReport = "full"
+    # For whoever shows the runtime. The host does not rely on it.
+    asks_before: AsksBefore = "every_tool"
+    model_route: ModelRoute = "host"
+
+    def to_json(self) -> dict[str, bool | str]:
+        """Return what a page shows and goes by: every flag and code, without the hooks of the host."""
+        shown = {item.name: getattr(self, item.name) for item in fields(self)}
+        return {name: value for name, value in shown.items() if isinstance(value, (bool, str))}
 
 
-BUILTIN_CAPABILITIES = RuntimeCapabilities()
+def _has_builtin_transcript(directory: Path) -> bool:
+    """Whether the built-in runtime keeps a plain or archived transcript in a session directory. Blocking."""
+    from nekopower.host.paths import TRANSCRIPT_NAMES
+
+    for name in TRANSCRIPT_NAMES:
+        try:
+            if (directory / name).stat().st_size > 0:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+BUILTIN_CAPABILITIES = RuntimeCapabilities(has_transcript=_has_builtin_transcript)
+# What is known of a runtime no driver was ever registered for in this build, and
+# of a session that is in none: nothing can be asked of it, and what was said in
+# it is not the host's to read.
+UNKNOWN_CAPABILITIES = RuntimeCapabilities(
+    owns_transcript=True,
+    counts_requests=False,
+    per_session_model=False,
+    native_tools=True,
+    redirect=False,
+    ephemeral_ask=False,
+    steer_mid_turn=False,
+    host_compacts=False,
+    images=False,
+    resume=False,
+    usage="none",
+    asks_before="none",
+    model_route="own",
+)
 
 
 class RuntimeDriverSPI(Protocol):
@@ -83,10 +158,10 @@ class InstalledRuntimeDriver(RuntimeDriverSPI, Protocol):
 
     The runtime itself retains the existing AgentRuntime protocol. Installation
     probes may touch disk and are always dispatched to a worker by Runtimes.
+    Which runtime new work goes to is the host's to know, not the driver's.
     """
 
     def installed(self) -> bool: ...
-    def wanted(self) -> bool: ...
     def unsupported_reason(self, model: Any) -> str | None: ...
     def retry_seconds(self) -> float: ...
     def is_unavailable(self, error: Exception) -> bool: ...
@@ -109,14 +184,18 @@ class StopRuntime(Protocol):
 class ManagedRuntimeDriver(InstalledRuntimeDriver, Protocol):
     """The additional interface of the runtime console. No runtime is started to inspect it."""
 
-    installation: Any
-
-    def bind_plugin_restart(self, restart: Callable[[bool], Awaitable[bool]]) -> None: ...
     def forget_session(self, session_dir: Path) -> bool: ...
     async def status(self) -> dict[str, Any]: ...
     async def install(self, stop: StopRuntime, on_progress: Any = None) -> None: ...
     async def uninstall(self, stop: StopRuntime, *, purge: bool = False) -> None: ...
-    async def set_preference(self, preference: str) -> None: ...
+
+
+class PluginRuntimeDriver(ManagedRuntimeDriver, Protocol):
+    """A runtime with plugins of its own, which the console adds and removes. Only dsh is one."""
+
+    installation: Any
+
+    def bind_plugin_restart(self, restart: Callable[[bool], Awaitable[bool]]) -> None: ...
     async def plugins(self, runtime: Any) -> dict[str, Any]: ...
     async def restart_for_plugins(
         self, now: bool, stop: StopRuntime, interrupt: Callable[[str, str], Awaitable[Any]],
@@ -135,16 +214,28 @@ class BuiltinDriver:
         return self._factory(on_event, host)
 
 
+def _dsh_capabilities() -> RuntimeCapabilities:
+    from nekopower.dsh.provider import CAPABILITIES
+
+    return CAPABILITIES
+
+
+# What the runtimes that are shipped can do, by name, whether they are installed
+# or not. Looked up when it is asked for: importing a provider has a cost.
+_SHIPPED_CAPABILITIES: dict[str, Callable[[], RuntimeCapabilities]] = {
+    RUNTIME_BUILTIN: lambda: BUILTIN_CAPABILITIES,
+    RUNTIME_DSH: _dsh_capabilities,
+}
+
+
 def recorded_capabilities(name: str | None) -> RuntimeCapabilities:
-    """Look up a persisted session without constructing a host or opening files.
+    """Look up what the runtime of a session on record can do, without constructing a host or opening files.
 
-    A legacy or unknown runtime gets no native permission namespace.
+    No name is the built-in runtime's, which has every session that was not
+    opened anywhere yet. One nobody knows gets nothing (``UNKNOWN_CAPABILITIES``).
     """
-    if name == RUNTIME_DSH:
-        from nekopower.dsh.provider import CAPABILITIES
-
-        return CAPABILITIES
-    return BUILTIN_CAPABILITIES
+    shipped = _SHIPPED_CAPABILITIES.get(name or RUNTIME_BUILTIN)
+    return shipped() if shipped is not None else UNKNOWN_CAPABILITIES
 
 
 def legacy_transcript_reason(directory: Path) -> TranscriptReason | None:
@@ -159,18 +250,25 @@ def legacy_transcript_reason(directory: Path) -> TranscriptReason | None:
     return None
 
 
-def installation_driver(
+def dsh_driver(
     installation: Any = None, factory: InstalledRuntimeFactory | None = None, *, root: Any = None,
-) -> ManagedRuntimeDriver:
-    """Register the shipped provider, keeping construction injectable for tests."""
+) -> PluginRuntimeDriver:
+    """Return the driver of dsh, keeping construction injectable for tests."""
     from nekopower.dsh.provider import DshDriver
 
     return DshDriver(installation, factory, root=root)
 
 
+def shipped_drivers(
+    dsh: Any = None, dsh_factory: InstalledRuntimeFactory | None = None, *, dsh_root: Any = None,
+) -> tuple[ManagedRuntimeDriver, ...]:
+    """Return the optional runtimes this build knows, in the order they are listed; none is started or looked for."""
+    return (dsh_driver(dsh, dsh_factory, root=dsh_root),)
+
+
 def default_dsh_runtime_factory(on_event: EventSink, host: Any, installation: Any) -> Any:
     """Compatibility entry point for callers that supply a standalone installation."""
-    return installation_driver(installation).create(on_event, host)
+    return dsh_driver(installation).create(on_event, host)
 
 
 def plugin_permission_category(command: str) -> str | None:

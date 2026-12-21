@@ -40,7 +40,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from config import CHARACTER_RESERVED_FIELDS
+from config import CHARACTER_GENDER_FIELD_KEYS, CHARACTER_RESERVED_FIELDS, get_shipped_gender_values
 from config.prompts.prompts_card_assist import (
     get_card_assist_chat_advice_only_directive,
     get_card_assist_chat_system_prompt,
@@ -189,6 +189,18 @@ def _output_language_directive(locale_code: str) -> str:
         f"field value, and explanation you produce MUST be written in {name}; do NOT use "
         f"English or Simplified Chinese for any user-facing text. Keep the JSON structure "
         f"and the field keys exactly as specified."
+    )
+
+
+def _field_value_directives(locale_code: str) -> str:
+    """Rules for the values the assistant writes into the form: their language, and the
+    gender field limited to the words the default cards use. Prompts follow the gender on
+    a card only when it is one of those words."""
+    male, female = get_shipped_gender_values(locale_code)
+    return (
+        f"\n\n[GENDER FIELD] The gender field ({' / '.join(CHARACTER_GENDER_FIELD_KEYS)}) takes exactly "
+        f"one of these two values and nothing else: \"{female}\" or \"{male}\"."
+        + _output_language_directive(locale_code)
     )
 
 
@@ -636,7 +648,7 @@ async def generate(request: Request):
     prompt = template % (description, answers_text, current_card_text,
                          target_keys_text)
     # Field keys already follow locale templates; require field values in the target language too (Codex #3331696257).
-    prompt += _output_language_directive(locale_code)
+    prompt += _field_value_directives(locale_code)
 
     content, err = await _invoke_assist(prompt)
     if err is not None:
@@ -727,7 +739,7 @@ async def refine(request: Request):
     template = get_card_assist_refine_field_prompt(lang)
     prompt = template % (card_text, field_key, current_value, instruction)
     # Regenerated field values also use the target language (Codex #3331696257).
-    prompt += _output_language_directive(_resolve_locale_code(body.get("locale")))
+    prompt += _field_value_directives(_resolve_locale_code(body.get("locale")))
 
     content, err = await _invoke_assist(prompt)
     if err is not None:
@@ -1823,7 +1835,7 @@ Rules:
 - Use refine_field for existing fields; add_field for new fields; remove_field without value for removals.
 - If there is no field-edit intent, return {{"actions":[]}}.
 - Never touch reserved fields: 档案名 / voice_id / system_prompt / live2d / live3d / vrm / mmd / model_type."""
-    return prompt + _output_language_directive(locale_code)
+    return prompt + _field_value_directives(locale_code)
 
 
 async def _recover_actions_from_reply(
@@ -1869,7 +1881,7 @@ async def _complete_missing_fields_by_refine(
         if isinstance(current_card, dict):
             current_value = str(current_card.get(field_key) or "")
         prompt = template % (card_text, field_key, current_value, instruction)
-        prompt += _output_language_directive(locale_code)
+        prompt += _field_value_directives(locale_code)
         content, err = await _invoke_assist(prompt)
         if err is not None or not content:
             continue
@@ -2048,7 +2060,7 @@ async def chat(request: Request):
     if advice_only:
         system_content += get_card_assist_chat_advice_only_directive(lang)
     # Use the target language for chat replies and action field values too (Codex #3331696257).
-    system_content += _output_language_directive(locale_code)
+    system_content += _field_value_directives(locale_code)
 
     messages = [{"role": "system", "content": system_content}] + history
 

@@ -472,7 +472,7 @@ async def test_plan_approval_uses_host_title_plus_step_count_and_persists_plan_c
 
 @pytest.mark.asyncio
 async def test_handle_text_data_forwards_ui_tts_split_and_cutover_flags() -> None:
-    """gemini_response omits flags on normal chunks, sends tts_enabled=False for UI tail, and WS-only frame for TTS cutover."""
+    """assistant_response omits flags on normal chunks, sends tts_enabled=False for UI tail, and WS-only frame for TTS cutover."""
     import re
     from queue import Queue
 
@@ -517,10 +517,10 @@ async def test_handle_text_data_forwards_ui_tts_split_and_cutover_flags() -> Non
 
     mgr = _TurnHarness()
 
-    # 1. Normal chunk: no split flags on gemini_response; both UI and TTS receive it.
+    # 1. Normal chunk: no split flags on assistant_response; both UI and TTS receive it.
     await mgr.handle_text_data("Hello there.", True)
     assert len(ws.sent) == 1
-    assert ws.sent[0]["type"] == "gemini_response"
+    assert ws.sent[0]["type"] == "assistant_response"
     assert ws.sent[0]["text"] == "Hello there."
     assert "ui_enabled" not in ws.sent[0]
     assert "tts_enabled" not in ws.sent[0]
@@ -543,7 +543,7 @@ async def test_handle_text_data_forwards_ui_tts_split_and_cutover_flags() -> Non
         "Short spoken summary.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True
     )
     assert len(ws.sent) == 3
-    assert ws.sent[2]["type"] == "gemini_response"
+    assert ws.sent[2]["type"] == "assistant_response"
     assert ws.sent[2]["text"] == "Short spoken summary."
     assert ws.sent[2]["turn_id"] == "turn-42"
     assert ws.sent[2]["ui_enabled"] is False
@@ -608,7 +608,7 @@ async def test_offline_emit_text_delta_degrades_cleanly_for_legacy_callbacks() -
 
 @pytest.mark.asyncio
 async def test_legacy_ws_without_spoken_delta_cap_suppresses_spoken_only_frames_and_split_flags() -> None:
-    """Legacy clients without caps=spoken_delta never receive ui_enabled=False gemini_response frames or split keys."""
+    """Legacy clients without caps=spoken_delta never receive ui_enabled=False assistant_response frames or split keys."""
     import re
     from queue import Queue
     from starlette.datastructures import QueryParams
@@ -663,20 +663,20 @@ async def test_legacy_ws_without_spoken_delta_cap_suppresses_spoken_only_frames_
 
     mgr = _LegacyTurnHarness()
 
-    # 1. Normal chunk -> standard gemini_response, no split flags.
+    # 1. Normal chunk -> standard assistant_response, no split flags.
     await mgr.handle_text_data("Prefix.", True)
     assert len(ws_legacy.sent) == 1
     assert "ui_enabled" not in ws_legacy.sent[0]
     assert "tts_enabled" not in ws_legacy.sent[0]
     assert "tts_cutover" not in ws_legacy.sent[0]
 
-    # 2. UI-only tail -> standard gemini_response without tts_enabled key; TTS skipped.
+    # 2. UI-only tail -> standard assistant_response without tts_enabled key; TTS skipped.
     await mgr.handle_text_data(" Full UI tail.", False, ui_enabled=True, tts_enabled=False)
     assert len(ws_legacy.sent) == 2
     assert "tts_enabled" not in ws_legacy.sent[1]
     assert tts_enqueued == [("turn-legacy-7", "Prefix.")]
 
-    # 3. TTS-only summary cutover -> TTS speaks summary, WS emits NO duplicate gemini_response frame!
+    # 3. TTS-only summary cutover -> TTS speaks summary, WS emits NO duplicate assistant_response frame!
     await mgr.handle_text_data("Spoken summary.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True)
     assert len(ws_legacy.sent) == 2
     assert tts_enqueued == [("turn-legacy-7", "Prefix."), ("turn-legacy-7", "Spoken summary.")]
