@@ -39,6 +39,7 @@ import asyncio
 import time
 from contextlib import nullcontext
 
+from config.prompts._gender import set_prompt_character
 from config.ws_events import WsEventType
 from utils.conversation_settings_constants import (
     normalize_independent_asr_provider_preference_handshake,
@@ -807,6 +808,8 @@ async def visible_captions(websocket: WebSocket):
 
 @router.websocket("/ws/{lanlan_name}")
 async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
+    # Everything this connection renders, or starts as a task, is about this character.
+    set_prompt_character(lanlan_name)
     _config_manager = get_config_manager()
     session_manager = get_session_manager()
     voice_control_tasks = set()
