@@ -182,6 +182,27 @@ test('goes on by asking when the stream is lost, and catches up when it is back'
   await expect(page.locator('[data-session="s-late"]')).toBeVisible({ timeout: 12_000 })
 })
 
+test('the list is as wide as it was dragged, within its bounds, also after opening the window anew', async ({ page }) => {
+  await open(page)
+  const width = () => page.locator('.rail').evaluate((el) => el.getBoundingClientRect().width)
+  const drag = async (by: number) => {
+    const box = (await page.getByRole('separator').boundingBox())!
+    await page.mouse.move(box.x + 4, 400)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 4 + by, 400, { steps: 4 })
+    await page.mouse.up()
+  }
+  expect(await width()).toBe(300)
+  await drag(30)
+  expect(await width()).toBe(330)
+  await drag(200)
+  expect(await width()).toBe(360)
+  await open(page)
+  expect(await width()).toBe(360)
+  await drag(-300)
+  expect(await width()).toBe(264)
+})
+
 test('narrow, the list is its heads alone and nothing scrolls sideways', async ({ page }) => {
   for (const [width, strip] of [[1440, false], [1200, false], [1000, true]] as const) {
     await page.setViewportSize({ width, height: 720 })

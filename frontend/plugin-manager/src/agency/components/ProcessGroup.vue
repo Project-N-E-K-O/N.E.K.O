@@ -20,6 +20,7 @@ import { iconChevRight } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import FoldBox from './FoldBox.vue'
 import StepRow from './StepRow.vue'
+import { useDetail } from '../detail'
 import { spanWords } from '../format'
 import { countSteps, namedKinds, spanOf } from '../journal/turns'
 import type { Counted, ProcessBlock } from '../journal/turns'
@@ -42,6 +43,9 @@ const props = defineProps<{
 }>()
 const { t, n } = useWords()
 const LAST = 6
+const detail = useDetail()
+/** Over, and over well: nothing of it needs to stay open. */
+const settled = computed(() => props.end === 'done' || props.end === 'closed')
 
 const counts = computed(() => namedKinds(props.block ? countSteps(props.block.steps) : props.counted ?? []))
 const title = computed(() => {
@@ -62,16 +66,16 @@ const chosen = useChosen(() => props.block?.id ?? '')
 const allChosen = useChosen(() => `${props.block?.id ?? ''}:all`)
 const all = computed({ get: () => allChosen.value ?? false, set: (value) => { allChosen.value = value } })
 const box = ref<HTMLElement | null>(null)
-const open = computed(() => Boolean(props.block) && (chosen.value ?? (props.end !== 'done' && props.end !== 'closed')))
+const open = computed(() => Boolean(props.block) && (chosen.value ?? (detail.value === 'full' || !settled.value)))
 watch(() => props.end, (end) => {
   if (end === 'done' && chosen.value === null && box.value?.querySelector('.process__steps')?.contains(document.activeElement)) chosen.value = true
 }, { flush: 'pre' })
 function toggle() {
   chosen.value = !open.value
 }
-const steps = computed(() => props.block?.steps ?? [])
+const steps = computed(() => (props.block?.steps ?? []).filter((step) => detail.value !== 'brief' || step.type !== 'thinking'))
 /** Folded by itself and opened by the user it shows everything; while it goes on, the last few. */
-const cut = computed(() => !all.value && props.end !== 'done' && props.end !== 'closed' && steps.value.length > LAST)
+const cut = computed(() => !all.value && !settled.value && steps.value.length > LAST)
 const before = computed(() => (cut.value ? steps.value.length - LAST : 0))
 const shown = computed(() => (cut.value ? steps.value.slice(-LAST) : steps.value))
 </script>

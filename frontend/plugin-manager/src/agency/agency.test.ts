@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { createPinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +11,7 @@ import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProcessGroup from './components/ProcessGroup.vue'
 import ProseText from './components/ProseText'
+import { DETAIL } from './detail'
 import fixture from './fixtures/sessions.json'
 import dsh from './fixtures/journal-dsh.json'
 import runtimes from './fixtures/runtimes.json'
@@ -28,17 +30,19 @@ const ABLE = runtimes.runtimes[0]!.capabilities as KindAbilities
 const DSH = runtimes.runtimes[1]!.capabilities as KindAbilities
 let unmount: (() => void) | null = null
 /** Mounts a component as the agency's window does: with its words. */
-function show(component: Component, props: Record<string, unknown>) {
+function show(component: Component, props: Record<string, unknown>, provided: [symbol, unknown][] = []) {
   const live = ref(props)
   const host = document.createElement('div')
   document.body.append(host)
   const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(component, live.value) } }))
   app.config.globalProperties.$t = i18n.global.t
+  for (const [key_, value] of provided) app.provide(key_, value)
   // Element Plus's list opens in a layer of its own; what is in it is what is tested here.
   app.component('ElDropdown', defineComponent({ emits: ['command'], setup: (_, { slots }) => () => h('div', [slots.default?.(), slots.dropdown?.()]) }))
   app.component('ElDropdownMenu', defineComponent({ setup: (_, { slots }) => () => h('ul', slots.default?.()) }))
   app.component('ElDropdownItem', defineComponent({ props: ['command'], setup: (_, { slots }) => () => h('li', slots.default?.()) }))
   app.use(i18n)
+  app.use(createPinia())
   app.mount(host)
   unmount = () => { app.unmount(); host.remove() }
   return { host, set: async (more: Record<string, unknown>) => { live.value = { ...live.value, ...more }; await nextTick() } }
@@ -243,6 +247,17 @@ describe('a process', () => {
     head.click()
     await set({ end: 'done' })
     expect(get(host, 'process')!.dataset.open).toBe('true')
+  })
+  it('has the other two amounts of detail ready: no thoughts and nothing to open, or everything open', () => {
+    const thought = { type: 'thinking', id: 't', at: 0, ended_at: 2, text: '先想想', full: null }
+    const mixed = { ...block, steps: [thought, ...steps.slice(0, 2)] }
+    const brief = show(ProcessGroup, { block: mixed, end: null }, [[DETAIL as symbol, ref('brief')]])
+    expect([...brief.host.querySelectorAll<HTMLElement>('.step')].map((each) => each.dataset.step)).toEqual(['tool', 'tool'])
+    expect(brief.host.querySelector('.step button')).toBeNull()
+    unmount?.()
+    const full = show(ProcessGroup, { block: mixed, end: 'done' }, [[DETAIL as symbol, ref('full')]])
+    expect(get(full.host, 'process')!.dataset.open).toBe('true')
+    expect(full.host.textContent).toContain('先想想')
   })
   it('says what was done in a line', () => {
     const { host } = show(ProcessGroup, { block: { ...block, steps: [...tools.slice(0, 6), ...tools.slice(-1)] }, end: 'done' })

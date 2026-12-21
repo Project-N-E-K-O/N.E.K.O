@@ -110,6 +110,8 @@ function made(project: string, sessionId: string) {
 .power-home :deep(.view.on) { color: var(--nk-on-lit); background: var(--nk-lit); box-shadow: var(--nk-lit-glow); }
 .power-home :deep(.view:focus-visible) { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
 .create, .agency-door { height: auto; padding: 9px 18px; }
+/* As tall as the one beside it, whose icon makes it so. */
+.agency-door { min-height: 36px; }
 /* While the page is switched away and back (both there a moment, the old one fading): only the newer button shows. */
 .create:has(~ .create), .agency-door:has(~ .agency-door) { display: none; }
 @media (prefers-reduced-motion: reduce) { .power-home :deep(.view) { transition: none; } }

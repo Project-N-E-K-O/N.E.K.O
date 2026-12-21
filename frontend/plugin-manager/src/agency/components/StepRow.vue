@@ -29,6 +29,7 @@ import NekoIcon from '@/components/common/NekoIcon.vue'
 import FamiliarBadge from './FamiliarBadge.vue'
 import FoldBox from './FoldBox.vue'
 import StepDetail from './StepDetail.vue'
+import { useDetail } from '../detail'
 import { clockWords, spanWords } from '../format'
 import type { StepEntry } from '../journal/turns'
 import type { ToolKind } from '../journal/types'
@@ -41,6 +42,7 @@ const props = defineProps<{ entry: StepEntry }>()
 const { t, n, has } = useWords()
 const router = useRouter()
 const now = useNow()
+const detail = useDetail()
 
 const ICONS: Record<ToolKind, typeof iconFile> = {
   read: iconFile, search: iconSearch, edit: iconEdit, write: iconDiff, shell: iconTerminal, web: iconGlobe, plugin: iconPuzzle,
@@ -125,6 +127,7 @@ const ends = computed(() => {
 const opens = computed(() => {
   const entry = props.entry
   if (child.value) return true
+  if (detail.value === 'brief') return false
   if (entry.type === 'thinking') return Boolean(entry.text.trim())
   if (entry.type === 'tool') return Boolean(entry.args.trim() || entry.result.trim() || entry.files?.some((file) => file.patch) || entry.links?.length)
   if (entry.type === 'notice') return Boolean(entry.detail)
@@ -132,7 +135,7 @@ const opens = computed(() => {
 })
 // What went wrong is shown without being asked for; the user's own hand counts from then on.
 const chosen = useChosen(() => props.entry.id)
-const open = computed(() => chosen.value ?? (props.entry.type === 'tool' && props.entry.state === 'failed' && opens.value))
+const open = computed(() => opens.value && (chosen.value ?? (props.entry.type === 'thinking' ? detail.value === 'full' : props.entry.type === 'tool' && props.entry.state === 'failed')))
 function press() {
   if (child.value) void router.push({ name: 'AgencySession', params: { session: child.value.session_id } })
   else chosen.value = !open.value
