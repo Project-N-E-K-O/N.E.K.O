@@ -82,7 +82,7 @@
 - 整词整句地标，不把一个词切开；两边的占位符要一样。
 - 「猫娘 / catgirl」的男性写法用中性词：猫猫（修饰用「猫系」）、neko、ja 猫っ子、ko 고양이 수인、ru неко。
 
-守卫：`tests/unit/test_prompt_gender_markers.py`。
+守卫：`tests/unit/test_prompt_gender_markers.py`；记忆服务里 `language_context` 和 `prompt_character` 成对，见 `tests/unit/test_memory_prompt_gender.py`。
 
 ## 其他约定
 
