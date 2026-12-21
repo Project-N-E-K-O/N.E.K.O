@@ -45,7 +45,8 @@ What may be asked
     (asking them could go round in circles, and they answer for their
     session), the dialogue session of her own conversation (``channel_kind``
     ``main``), a dialogue session another one replaced for its chat, and a
-    session kept by another runtime (dsh), whose record cannot be copied.
+    session kept by a runtime that owns its record (dsh, a third-party driver,
+    or one no longer installed), whose record cannot be copied.
 
 How often
     Counted globally per hour in a pool of its own
@@ -406,13 +407,12 @@ class MainAsk:
         asker: str = "",
     ) -> Candidate | str:
         """Return the session as a candidate, or why it may not be asked (a key of ``ASK_TOOL_RESULTS``)."""
-        from nekopower.host.runtimes import RUNTIME_DSH
-
         if session.kind not in _ASKABLE_KINDS:
             return "copy"
         if session.status == "cleared":
             return "cleared"
-        if session.runtime == RUNTIME_DSH:
+        # Whatever keeps its own record (dsh, a third-party driver, one no longer installed) cannot be copied.
+        if self._task_agents.runtime_capabilities(session.runtime).owns_transcript:
             return "other_runtime"
         kind, platform, chat = "task", "", ""
         if session.kind == SESSION_KIND_DIALOGUE:

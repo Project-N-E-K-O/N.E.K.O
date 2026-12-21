@@ -504,6 +504,22 @@ async def test_a_session_of_the_other_runtime_is_refused(host, monkeypatch):
     assert copy.calls == []
 
 
+@pytest.mark.parametrize("runtime", ["standin", "third-party"])
+async def test_a_session_of_a_runtime_that_owns_its_record_is_refused_and_never_a_candidate(host, monkeypatch, runtime):
+    # Not dsh by name: a driver no longer installed, or one nobody knows, keeps its own record all the same.
+    copy = _stand_in(host, monkeypatch)
+    kept = await _task(host, name="budget-elsewhere", title="budget planning", runtime=runtime)
+    assert host.task_agents.runtime_capabilities(runtime).owns_transcript
+
+    by_id = await host.ask_task_agent(kept.id, "?", lang="en")
+    by_description = await host.ask_task_agent("budget planning", "?", lang="en")
+
+    assert (by_id.status, by_id.reason) == (main_ask.REFUSED, "other_runtime")
+    assert by_description.status != main_ask.ANSWERED
+    assert kept.id[:8] not in (by_description.text or "")
+    assert copy.calls == [] and await _counted(host) == []
+
+
 async def test_a_chat_session_replaced_for_its_chat_is_refused(host, monkeypatch):
     copy = _stand_in(host, monkeypatch)
     old = await _chat(host, platform="qq", chat_type="group", chat_id="g-7")
