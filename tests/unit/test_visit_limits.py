@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 
 import pytest
@@ -599,7 +600,16 @@ async def test_a_failed_read_fails_every_live_instance_closed(tmp_path):
     assert verifier.available is False
 
 
-async def test_a_deeply_nested_blocklist_fails_closed(tmp_path):
+@pytest.fixture
+def no_garbage_collection():
+    """Nothing another test left over is finalized while the stack is used up: there is no room to report it there."""
+    gc.collect()
+    gc.disable()
+    yield
+    gc.enable()
+
+
+async def test_a_deeply_nested_blocklist_fails_closed(tmp_path, no_garbage_collection):
     # Deep JSON nesting raises RecursionError: fail closed like other unreadable cases instead of escaping load/block
     from main_logic.visit.limits import BlocklistUnavailable
 

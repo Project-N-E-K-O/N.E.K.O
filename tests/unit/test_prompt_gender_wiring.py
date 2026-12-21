@@ -293,3 +293,208 @@ def test_editor_buttons_write_the_words_prompts_recognize():
         assert (get_character_gender_kind({"性别": female}), get_character_gender_kind({"性别": male})) == ("female", "male")
     codes = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
     assert pairs == {get_shipped_gender_values(code)[::-1] for code in codes}
+
+
+# -- Work started from outside a character's own connection --
+
+
+@pytest.fixture
+def ren_next_to_selected_yui():
+    record_character_genders({"Ren": "male", "Yui": "female"}, "Yui")
+
+
+@pytest.mark.asyncio
+async def test_what_a_session_manager_starts_is_about_its_own_character(monkeypatch, ren_next_to_selected_yui):
+    from main_logic.core import proactive
+    from main_logic.core.context_append import ContextAppendMixin
+
+    async def seen():
+        return current_prompt_gender()
+
+    manager = SimpleNamespace(lanlan_name="Ren", _bg_tasks=set())
+    callbacks = SimpleNamespace(trigger_agent_callbacks=seen)
+    monkeypatch.setattr(
+        proactive.ProactiveDeliveryCoordinator, "for_manager", lambda _: SimpleNamespace(callbacks=callbacks),
+    )
+    assert await ContextAppendMixin._fire_task(manager, seen()) == "male"
+    assert await proactive.ProactiveMixin.trigger_agent_callbacks(manager) == "male"
+    assert current_prompt_gender() == "female"
+
+
+def test_toolkit_description_is_worded_for_the_managers_character(ren_next_to_selected_yui):
+    from main_logic.toolkit.registry import build_description
+
+    first = [build_description("es", manager).splitlines()[0] for manager in (SimpleNamespace(lanlan_name="Ren"), None)]
+    assert ["tú mismo;" in line for line in first] == [True, False]
+    assert ["tú misma;" in line for line in first] == [False, True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("event_type", "handler"), [
+    ("self_settings_turn_check", "main_logic.self_settings.turn_check.handle_self_settings_turn_check_event"),
+    ("builtin_turn_check", "main_logic.toolkit.turn_check.handle_builtin_turn_check_event"),
+])
+async def test_turn_check_follow_up_is_about_the_checked_character(
+    monkeypatch, ren_next_to_selected_yui, event_type, handler,
+):
+    from app.main_server import character_runtime
+
+    async def handle(event, **_):
+        return current_prompt_gender()
+
+    monkeypatch.setattr(handler, handle)
+    assert await (await character_runtime._handle_agent_event({"event_type": event_type, "lanlan_name": "Ren"})) == "male"
+    assert current_prompt_gender() == "female"
+
+
+@pytest.mark.asyncio
+async def test_setting_card_is_answered_for_its_own_character(monkeypatch, ren_next_to_selected_yui):
+    from main_logic.self_settings import cards
+    from main_routers import agent_router
+
+    seen = []
+
+    async def answer_card(task_id, **_):
+        seen.append(current_prompt_gender())
+        return {"success": True, "outcome": "accepted"}
+
+    monkeypatch.setattr(cards, "answer_card", answer_card)
+    monkeypatch.setattr(agent_router, "get_session_manager", dict)
+    await agent_router._answer_self_settings_card(cards.make_task_id("Ren", "ss-1"), {"choice": "once"})
+    assert seen == ["male"]
+
+
+@pytest.mark.parametrize(("name", "gender"), [("Ren", "male"), ("Yui", "female"), ("someone new", "")])
+def test_preset_card_says_the_gender_of_its_character(ren_next_to_selected_yui, name, gender):
+    from main_logic.self_settings import cards
+
+    _, card = cards.create_card(
+        character_name=name, lang="zh", setting_key="character.persona_preset", risk="persona", via="tool",
+        target_name=name, target_value="frail_younger_sister", old_value=None, restarts_session=True,
+        clears_recent_history=True, conflict_warnings=[],
+        diffs=[{"field": "character.persona_preset", "before": None, "after": "frail_younger_sister"}], short_summary="",
+    )
+    cards.reset_for_tests()
+    assert card.question["detail"]["setting_change"]["target_gender"] == gender
+
+
+@pytest.mark.asyncio
+async def test_preset_history_keeps_the_gender_of_a_renamed_character(monkeypatch):
+    from main_logic.self_settings import service
+
+    def card(uid, gender):
+        return {**_card(gender), "_reserved": {"character_uid": uid}}
+
+    async def load():
+        # Ren is called Leo now, and somebody else took the name.
+        return {"猫娘": {"Leo": card("u1", "男"), "Ren": card("u2", "女")}}
+
+    def change(uid, key="character.persona_preset"):
+        return {"setting_key": key, "lanlan_name": "Ren", "metadata": {"character_uid": uid} if uid else None}
+
+    monkeypatch.setattr(service, "_get_config_manager", lambda: SimpleNamespace(aload_characters=load))
+    changes = [change("u1"), change("u2"), change("gone"), change(None), change("u1", "character.voice_id")]
+    await service.add_preset_change_genders(changes)
+    assert [item.get("target_gender") for item in changes] == ["male", "female", "", "", None]
+
+    # A damaged characters file does not take the history down with it.
+    async def damaged():
+        return {"猫娘": ["Ren"]}
+
+    monkeypatch.setattr(service, "_get_config_manager", lambda: SimpleNamespace(aload_characters=damaged))
+    changes = [change("u1")]
+    await service.add_preset_change_genders(changes)
+    assert changes[0]["target_gender"] == ""
+
+
+def test_visit_prompts_are_worded_for_the_visiting_character(ren_next_to_selected_yui):
+    from config.prompts import prompts_visit as visit
+
+    def built(name):
+        return (
+            visit.build_visit_diary_prompt(name, "", "ru"),
+            visit.build_visit_last_summary_prompt(name, "", "ru"),
+            visit.build_visit_direct_invite_question_prompt(
+                name=name, persona_text="", peer_display="", memory_block="", lang="pt",
+            ),
+            visit.build_visit_instructions(
+                name, "guest", "es", persona_text="", memory_block="", peer_display="",
+            ),
+        )
+
+    for text, word in zip(built("Ren"), ("чувствовал,", "завершил,", "convidado e", "Sé tú mismo.")):
+        assert word in text
+    for text, word in zip(built("Yui"), ("чувствовала,", "завершила,", "convidada e", "Sé tú misma.")):
+        assert word in text
+
+
+def test_running_visit_words_its_notices_for_its_own_character(ren_next_to_selected_yui):
+    from services.visit.runtime.talk import TalkMixin
+
+    def prompt(name, side, goodbye):
+        visit = SimpleNamespace(
+            lanlan_name=name, side=side, lang="ru", last_peer_goodbye=None,
+            room=SimpleNamespace(wrap_up=SimpleNamespace(reason="recall")),
+        )
+        return TalkMixin._prompt_for(visit, None, goodbye)
+
+    assert "Ты пришёл," in prompt("Ren", "guest", False) and "Ты пришла," in prompt("Yui", "guest", False)
+    assert "Семья гостя позвала его" in prompt("Ren", "guest", True)
+    # On the host side the visitor is somebody else.
+    assert "Семья гостьи позвала её" in prompt("Ren", "host", True)
+
+
+@pytest.mark.asyncio
+async def test_visit_persona_is_written_for_its_own_character(monkeypatch, ren_next_to_selected_yui):
+    from services.visit import persona
+
+    seen = []
+
+    async def generate(card, *_, **__):
+        seen.append((card, current_prompt_gender()))
+        return persona.PersonaResult(error="llm_unavailable")
+
+    async def load_context():
+        return SimpleNamespace(card={"Ren": "card"}.get, family_names=())
+
+    async def resolve_char_name(uid):
+        return "Ren"
+
+    monkeypatch.setattr(persona, "generate_visit_persona", generate)
+    monkeypatch.setattr(persona, "_errors", {})
+    monkeypatch.setattr(persona, "_hooks", SimpleNamespace(
+        load_context=load_context, resolve_char_name=resolve_char_name, lang=lambda: "pt", llm=None, scan_llm=None,
+    ))
+    # The card was called something else when the button was pressed.
+    await persona._regenerate("Yui", "0" * 32, 0)
+    assert seen == [("card", "male")]
+
+
+def test_both_wordings_of_a_tone_label_are_kept_out_of_speech():
+    from config.prompts.prompts_activity import get_proactive_intent_leak_labels
+
+    assert {
+        "perspectiva de compañera de viaje", "perspectiva de compañero de viaje",
+        "perspectiva de companheira de viagem", "perspectiva de companheiro de viagem",
+    } <= get_proactive_intent_leak_labels()
+
+
+@pytest.mark.parametrize(("lang", "words"), [
+    ("ru", {"сонная": "сонный", "кошку": "кота"}), ("es", {"gata": "gato"}), ("pt", {"gata": "gato"}),
+])
+def test_cat_greetings_follow_the_card(lang, words):
+    from config.prompts import prompts_proactive as proactive
+
+    def greetings():
+        return "\n".join(
+            [proactive.get_cat_greeting_prompt(tier, seconds, lang) for tier in ("awake", "nap", "sleep") for seconds in (200, 9000)]
+            + [proactive.get_cat_greeting_episode_prompt("awake", 200, lang)]
+            + [proactive.get_cat_greeting_episode_scene({"kind": "rested"}, lang)]
+        )
+
+    today = greetings()
+    record_character_genders({"Ren": "male"}, "Ren")
+    male = greetings()
+    for female_word, male_word in words.items():
+        assert re.search(rf"\b{female_word}\b", today) and not re.search(rf"\b{female_word}\b", male)
+        assert re.search(rf"\b{male_word}\b", male) and not re.search(rf"\b{male_word}\b", today)

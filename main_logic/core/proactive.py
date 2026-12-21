@@ -56,6 +56,7 @@ from main_logic.proactive_delivery import (
 )
 # Capture checks and delivery hooks are read through this module.
 from config import ANTI_REPEAT_EXEMPT_SOURCE_TAGS  # noqa: F401
+from config.prompts._gender import prompt_character
 from services.chat_sync.source import mark_turn_origin  # noqa: F401
 from utils.llm_client import AIMessage  # noqa: F401
 from utils.loopback import is_direct_loopback_peer  # noqa: F401
@@ -891,7 +892,8 @@ class ProactiveMixin:
 
     async def trigger_agent_callbacks(self) -> bool:
         """Deliver the pending proactive callbacks on the current session."""
-        return await ProactiveDeliveryCoordinator.for_manager(self).callbacks.trigger_agent_callbacks()
+        with prompt_character(self.lanlan_name):
+            return await ProactiveDeliveryCoordinator.for_manager(self).callbacks.trigger_agent_callbacks()
 
     async def _deliver_agent_callbacks_text(self, callbacks_snapshot: list) -> bool:
         """Deliver one text snapshot while the proactive claim is held."""

@@ -39,6 +39,8 @@ export function isSelfSettingsTaskId(taskId: unknown): taskId is string {
 export interface SettingChange {
   change_id: string
   lanlan_name: string
+  /** Gender kind of that character; sent with a preset change only. */
+  target_gender?: string
   setting_key: string
   target_scope: string
   risk: SettingChangeRisk
