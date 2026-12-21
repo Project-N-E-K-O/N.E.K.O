@@ -4,7 +4,7 @@
   left: 0;
   top: 0;
   z-index: 9;
-  /* 宽度只看内容：不写的话会被「所在位置右边还剩多少」压窄，名字长的语言就挤到折行 */
+  /* 宽度只看内容：不写的话会被「所在位置右边还剩多少」压窄，名字长的语言就放不下 */
   width: max-content;
   max-width: var(--hang-pop-max-w, 340px);
 }
@@ -100,24 +100,9 @@
 
 .compact-tool-pop-cells {
   display: grid;
-  /* 每格至少 64；名字长的那一格跟着名字变宽，屏幕窄到放不下时才收回来、名字折行 */
+  /* 每格至少 64；名字长的那一格跟着名字变宽，屏幕窄到放不下时才收回来、名字出省略号 */
   grid-template-columns: repeat(4, minmax(64px, max-content));
   gap: 2px;
-}
-
-/* 自带的名字放不下就折行，不省略；一格折了行，图标仍和旁边的对齐。
-   行距收紧、上下各补 .1em：只有一行时和原来一样高 */
-.compact-tool-pop-cells .compact-tool-pop-cell {
-  justify-content: flex-start;
-}
-
-.compact-tool-pop-cells .compact-tool-pop-cell-label {
-  overflow: visible;
-  overflow-wrap: anywhere;
-  padding-block: .1em;
-  line-height: 1.3;
-  text-align: center;
-  white-space: normal;
 }
 
 @media (max-width: 356px) {
@@ -608,17 +593,10 @@
   overflow-wrap: anywhere;
 }
 
-/* 选择器带上面板：要压过样式库的 :root .nk-btn--sm */
-.compact-tool-pop--plugin .compact-plugin-pop-feedback .compact-plugin-pop-cta {
-  --nk-btn-r: 13px;
+/* 大小、字号用样式库的小号按钮 */
+.compact-plugin-pop-cta {
   flex: none;
-  min-height: 26px;
-  height: 26px;
   margin-left: auto;
-  padding: 0 10px;
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
-  white-space: nowrap;
 }
 
 .compact-plugin-pop-foot {
@@ -626,7 +604,7 @@
   flex: none;
   align-items: center;
   justify-content: space-between;
-  gap: var(--nk-s-1);
+  gap: var(--nk-s-2);
   margin-top: var(--nk-s-2);
   padding: var(--nk-s-2) var(--nk-s-1) 0;
   border-top: 1px solid var(--nk-line);
@@ -652,29 +630,30 @@
   margin-right: -8px;
 }
 
-/* 放不下就折行，不省略：状态和说明没有别的地方能看全 */
 .compact-plugin-pop-status,
 .compact-plugin-pop-hint {
   min-width: 0;
   color: var(--nk-ink-2);
   font: var(--nk-type-note);
-  line-height: 1.35;
   letter-spacing: var(--nk-type-note-track);
+}
+
+/* 状态是一个词，只占一行：放不下出省略号，指针移到开关这一行上滚动着看全 */
+.compact-plugin-pop-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 说明是一句话，放不下就折行：没有别的地方能看全 */
+.compact-plugin-pop-hint {
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
-/* 选择器带上面板：要压过样式库的 :root .nk-btn--sm */
-.compact-tool-pop--plugin .compact-plugin-pop-foot .compact-plugin-pop-open-panel {
-  --nk-btn-r: 14px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+/* 大小、字号用样式库的小号按钮 */
+.compact-plugin-pop-open-panel {
   flex: none;
-  min-height: 28px;
-  height: 28px;
-  padding: 0 10px;
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
 }
 
 .compact-tool-pop--plugin .compact-plugin-pop-open-panel .compact-plugin-pop-btn-icon {

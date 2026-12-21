@@ -62,7 +62,7 @@ function formatPluginStatusText(status: string, toggling: boolean): string {
   if (toggling) return i18n('chat.toolbarPluginStatusSwitching', 'Switching…');
   if (status === 'running') return i18n('chat.toolbarPluginStatusRunning', 'Running');
   if (status === 'standby') return i18n('chat.toolbarPluginStatusStandby', 'Standby');
-  if (isPluginAttentionStatus(status)) return i18n('chat.toolbarPluginStatusAttention', 'Needs attention');
+  if (isPluginAttentionStatus(status)) return i18n('chat.toolbarPluginStatusAttention', 'Attention');
   return i18n('chat.toolbarPluginStatusStopped', 'Stopped');
 }
 

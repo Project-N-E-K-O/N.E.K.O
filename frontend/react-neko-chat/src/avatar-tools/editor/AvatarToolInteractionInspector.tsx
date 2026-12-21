@@ -42,6 +42,12 @@ function interactionLabel(
   return resolveAvatarToolDisplayName(item.kind, item.name, getAvatarToolInteractionOrdinal(state, item.id), i18n);
 }
 
+// 「从哪 → 到哪」拆成两段：放不下时只在箭头前折行，箭头跟着后一个名字
+function ConnectionTitle({ from, to }: { from: string; to: string }) {
+  const target = i18n('chat.avatarToolInteractionConnectionFromTo', '{{from}} → {{to}}', { from: '', to }).trim();
+  return <strong><span>{from}</span>{' '}<span>{target}</span></strong>;
+}
+
 function imageLabel(image: AvatarToolImageDraft, number: number): string {
   return resolveAvatarToolDisplayName('image', image.name, number, i18n);
 }
@@ -287,10 +293,10 @@ export default function AvatarToolInteractionInspector({
           <div className="avatar-tool-interaction-inspector-heading">
             <div>
               <span>{i18n('chat.avatarToolInitialConnection', 'Initial image connection')}</span>
-              <strong>{i18n('chat.avatarToolInteractionConnectionFromTo', '{{from}} → {{to}}', {
-                from: i18n('chat.avatarToolInitialImageNode', 'Initial image'),
-                to: interactionLabel(state, selectedInitialTarget.id),
-              })}</strong>
+              <ConnectionTitle
+                from={i18n('chat.avatarToolInitialImageNode', 'Initial image')}
+                to={interactionLabel(state, selectedInitialTarget.id)}
+              />
             </div>
             <button
               className="avatar-tool-interaction-danger-action nk-btn nk-btn--danger nk-btn--sm"
@@ -322,10 +328,10 @@ export default function AvatarToolInteractionInspector({
           <div className="avatar-tool-interaction-inspector-heading">
             <div>
               <span>{i18n('chat.avatarToolInteractionConnection', 'Connection')}</span>
-              <strong>{i18n('chat.avatarToolInteractionConnectionFromTo', '{{from}} → {{to}}', {
-                from: interactionLabel(state, selectedLink.from),
-                to: interactionLabel(state, selectedLink.to),
-              })}</strong>
+              <ConnectionTitle
+                from={interactionLabel(state, selectedLink.from)}
+                to={interactionLabel(state, selectedLink.to)}
+              />
             </div>
             <button
               className="avatar-tool-interaction-danger-action nk-btn nk-btn--danger nk-btn--sm"

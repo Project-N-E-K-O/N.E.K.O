@@ -1166,6 +1166,8 @@
     }
 
     .dg-summary.dg-summary-final .dg-summary-grid {
+      /* A card keeps room for its widest save button; a narrow window puts the two cards one under the other. */
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
       height: auto;
       align-items: stretch;
     }

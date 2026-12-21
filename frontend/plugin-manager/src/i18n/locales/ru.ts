@@ -1249,7 +1249,7 @@ export default {
     runId: 'Run ID',
     status: 'Статус',
     pluginId: 'ID плагина',
-    entryId: 'Точка входа',
+    entryId: 'Вход',
     updatedAt: 'Обновлено',
     createdAt: 'Создано',
     stage: 'Этап',
@@ -1277,7 +1277,7 @@ export default {
     loading: 'Загрузка',
     disabled: 'Отключён',
     pending: 'Ожидание хоста',
-    dependenciesPending: 'Зависимости не установлены'
+    dependenciesPending: 'Нужны зависимости'
   },
   logLevel: {
     DEBUG: 'Отладка',

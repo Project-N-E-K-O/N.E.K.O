@@ -1587,6 +1587,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     {
         const row = document.createElement('div');
         row.className = 'character-chat-sync-row';
+        // 鼠标移到这一行的任何地方，放不下的设置名都滚动着看全（static/neko-ui.js）
+        row.dataset.nkHoverRow = '.character-chat-sync-label';
         const title = document.createElement('label');
         title.className = 'character-chat-sync-label';
         title.textContent = typeof window.t === 'function' ? window.t('chatSync.newRoleSync') : 'Sync character and chat';

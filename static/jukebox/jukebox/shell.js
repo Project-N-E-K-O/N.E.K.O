@@ -438,7 +438,7 @@ Object.assign(window.Jukebox, {
         <div class="jukebox-header-buttons">
           <button class="jukebox-settings" onclick="Jukebox.SongActionManager.toggle()" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.manager', '点歌台管理与导入'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.manager', '点歌台管理与导入'))}">
             <span class="jukebox-settings-icon" aria-hidden="true">${Jukebox.iconSvg('sliders')}</span>
-            <span class="jukebox-settings-label">${window.t('Jukebox.settingsShort', '管理/导入')}</span>
+            <span class="jukebox-settings-label">${window.t('Jukebox.settingsShort', '管理')}</span>
           </button>
           <button type="button" class="jukebox-pin neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="${Jukebox.escapeAttr(window.t('common.pinWindow', '置顶窗口'))}" aria-label="${Jukebox.escapeAttr(window.t('common.pinWindow', '置顶窗口'))}" aria-pressed="false">
             <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
@@ -1646,13 +1646,13 @@ Object.assign(window.Jukebox, {
         justify-content: center;
       }
 
-      .jukebox-table td.song-name,
-      .jukebox-table td.song-artist {
+      /* 省略号写在格子里面这一层：表格单元格自己滚不了（两端的渐隐会把整格遮没）。
+         鼠标移到这一行，放不下的自己滚着露出来（neko-ui.js 的「悬停滚动」整页自动管） */
+      .jukebox-table .song-text {
+        display: block;
         white-space: nowrap;
         overflow: hidden;
-        text-overflow: clip;
-        scrollbar-width: none;
-        -ms-overflow-style: none;
+        text-overflow: ellipsis;
       }
 
       .jukebox-table td.song-name {
@@ -1663,11 +1663,6 @@ Object.assign(window.Jukebox, {
       .jukebox-table td.song-artist {
         color: rgba(38, 118, 148, 0.82);
         font-weight: 500;
-      }
-
-      .jukebox-table td.song-name::-webkit-scrollbar,
-      .jukebox-table td.song-artist::-webkit-scrollbar {
-        display: none;
       }
 
       .jukebox-table tbody tr:hover {

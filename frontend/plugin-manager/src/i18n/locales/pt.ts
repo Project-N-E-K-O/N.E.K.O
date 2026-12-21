@@ -1249,8 +1249,8 @@ export default {
     runId: 'ID da execução',
     status: 'Status',
     pluginId: 'ID do plugin',
-    entryId: 'Ponto de entrada',
-    updatedAt: 'Atualizado em',
+    entryId: 'Entrada',
+    updatedAt: 'Atualizado',
     createdAt: 'Criado em',
     stage: 'Etapa',
     message: 'Mensagem',
@@ -1277,7 +1277,7 @@ export default {
     loading: 'Carregando',
     disabled: 'Desabilitado',
     pending: 'Hospedeiro pendente',
-    dependenciesPending: 'Dependências não instaladas'
+    dependenciesPending: 'Faltam dependências'
   },
   logLevel: {
     DEBUG: 'Depuração',

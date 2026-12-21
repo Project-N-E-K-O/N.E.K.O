@@ -4149,6 +4149,8 @@ export function init(): void {
                     outline: 'none',
                     background: 'var(--neko-popup-bg)',
                     color: 'var(--neko-popup-text)',
+                    // 子窗很窄时，放不下的提示语出省略号，不硬切
+                    textOverflow: 'ellipsis',
                     fontSize: '12px'
                 });
                 titleFilterInput.addEventListener('focus', function () {

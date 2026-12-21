@@ -193,6 +193,9 @@ describe('extractNekoUiFloatbarScript', () => {
   it('carries the hover scroll of text cut off by an ellipsis', () => {
     const script = extractNekoUiFloatbarScript(nekoUiScript)
     expect(script).toContain('function installHoverScroll()')
+    // the marks the console's own markup uses: it has no window.NekoUI to call
+    expect(script).toContain("'data-nk-hover-row'")
+    expect(script).toContain("'data-nk-hover-line'")
     expect(() => extractNekoUiFloatbarScript(nekoUiScript.replace(/\n\s*installHoverScroll\(\);\n/, '\n'))).toThrow(
       /missing required symbol: installHoverScroll\(\);/,
     )
