@@ -40,7 +40,6 @@ from nekopower.host.permissions import (
 )
 from nekopower.host.plugin_runs import audited_run_entry
 from nekopower.host.preferences import feedback_text
-from nekopower.host.runtimes import RUNTIME_BUILTIN
 from nekopower.runtime_drivers import plugin_command_owner
 from .types import (
     logger,
@@ -141,25 +140,10 @@ class CallbacksMixin:
     async def _unload_idle_waiter(self, commission_id: str, session: _Session, question_id: str) -> None:
         """Unload a long-waiting ask_user runtime session when no background jobs/monitors/children are active."""
         from nekopower.host.ledger import ACTIVE_STATUSES
-        from nekopower.host.runtimes import RUNTIME_BUILTIN
-
-        def _live_session() -> Any:
-            if session.runtime_name != RUNTIME_BUILTIN:
-                return None
-            builtin = self._runtimes.get(RUNTIME_BUILTIN)
-            core = getattr(builtin, "_core", None) if builtin is not None else None
-            return getattr(core, "_sessions", {}).get(session.session_id) if core is not None else None
 
         def _has_active_bg() -> bool:
-            live = _live_session()
-            if live is not None:
-                return bool(
-                    live.jobs.running()
-                    or live.jobs.waking()
-                    or live.monitors.active_monitors()
-                    or live.monitors.waking()
-                )
-            return session.waking_jobs > 0
+            live = self._runtimes.live_view(session.session_id)
+            return live.background_activity() if live is not None else session.waking_jobs > 0
 
         if (
             self._closed
@@ -175,8 +159,8 @@ class CallbacksMixin:
         children = await self._ledger.select(parent_id=commission_id)
         if any(child.status in ACTIVE_STATUSES for child in children):
             return
-        live_sess = _live_session()
-        if live_sess is not None and getattr(live_sess, "_ephemeral_tasks", None):
+        live = self._runtimes.live_view(session.session_id)
+        if live is not None and live.answers_aside():
             # Defer unload while an ephemeral side-question is in flight so it finishes cleanly.
             self._schedule_wait_unload(commission_id, session, question_id)
             return
@@ -429,7 +413,7 @@ class CallbacksMixin:
         category = payload.get("category")
         if category not in {"workdir_files", "outside_read", "outside_write", "run_command", "other"}:
             return {"allow": False}
-        if not native and session.runtime_name != RUNTIME_BUILTIN and tool != "web_fetch":
+        if not native and tool != "web_fetch" and self._runtimes.live_capabilities(session.runtime_name).native_tools:
             return {"allow": False}
         scope_ref = payload.get("scope_ref")
         if not isinstance(scope_ref, str) or len(scope_ref) != 64 or any(c not in "0123456789abcdef" for c in scope_ref):
@@ -643,14 +627,14 @@ class CallbacksMixin:
                 return ruled
 
         plugin_driver = None
-        if category == "run_command" and self._runtimes.installed_driver is not None:
+        if category == "run_command":
             plugin_command = str(payload.get("command") or "")
             owner = plugin_command_owner(plugin_command)
             if owner is not None:
                 plugin_driver = self._runtimes.driver_for(owner)
                 if plugin_driver is None:
-                    # A replacement driver cannot approve another provider's
-                    # plugin, even under a blanket run_command grant.
+                    # Nobody else can approve the plugin of a runtime that is
+                    # not registered, even under a blanket run_command grant.
                     return {"allow": False}
 
         if self._space is not None and category == "run_command":
@@ -692,7 +676,7 @@ class CallbacksMixin:
         if before_check is not None:
             before_check(category)
         session = self._sessions.get(session_id)
-        if session is not None and session.runtime_name == RUNTIME_BUILTIN:
+        if session is not None and not self._runtimes.live_capabilities(session.runtime_name).native_tools:
             decision = await self._permissions.check_builtin(session_id, category, detail=detail, writes=writes, recipient=recipient)
         else:
             stock_tool = (

@@ -225,7 +225,7 @@
           </el-select>
           <p class="muted kind-hint">{{ t('power.space.familiars.presetHint') }}</p>
           <p v-if="kindWidens" class="kind-hint" data-testid="card-preset-widens">{{ t('power.space.familiars.presetWidens') }}</p>
-          <p v-if="kindInDsh" class="kind-hint" data-testid="card-preset-in-dsh">{{ t('power.space.familiars.presetInDsh') }}</p>
+          <p v-if="kindOnItsWord" class="kind-hint" data-testid="card-preset-on-word">{{ t('power.space.familiars.presetOnWord', { runtime: opened.runtime }) }}</p>
         </el-form-item>
         <!-- Which model this one is sent to, whatever its kind: a slot of the model panel, or as its kind has it. -->
         <el-form-item v-if="modelSettable" :label="t('power.space.familiars.model')">
@@ -234,7 +234,7 @@
             <el-option v-for="slot in slots" :key="slot.slot_id" :label="slotName(slot)" :value="slot.slot_id" />
           </el-select>
           <p class="muted kind-hint">{{ t('power.space.familiars.modelHint') }}</p>
-          <p v-if="modelInDsh" class="kind-hint" data-testid="card-model-in-dsh">{{ t('power.space.familiars.modelInDsh') }}</p>
+          <p v-if="modelUnused" class="kind-hint" data-testid="card-model-unused">{{ t('power.space.familiars.modelUnused', { runtime: opened.runtime }) }}</p>
         </el-form-item>
       </el-form>
       <!-- Said here as well: the page behind the editor is covered by it. -->
@@ -294,10 +294,10 @@ import { iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useI18n } from 'vue-i18n'
 import {
-  askEphemeralCommission, changeDuty, consoleErrorCode, dismissFamiliar, getFamiliarPullRequest, getProjectBoard, getRoleModels, getTemplates,
+  askEphemeralCommission, changeDuty, consoleErrorCode, dismissFamiliar, getFamiliarPullRequest, getProjectBoard, getRoleModels, getRuntimes, getTemplates,
   mergeFamiliar, redirectCommission, renameFamiliar, setFamiliarModel, stopCommission, tellCommission, writeCard,
 } from '@/api/console'
-import type { Board, BoardCard, FamiliarTemplate, RoleModelSlot, WorktreePullRequest } from '@/api/console'
+import type { Board, BoardCard, FamiliarTemplate, RoleModelSlot, RuntimeListing, WorktreePullRequest } from '@/api/console'
 import AskBox from '../AskBox.vue'
 import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '../ask'
 import type { GivenAnswer } from '../ask'
@@ -385,8 +385,16 @@ const slots = ref<RoleModelSlot[]>([])
 const slotsRead = ref(false)
 // A leader, a member, one that works on its own: not a copy or one another started, which go by whoever they are of.
 const modelSettable = computed(() => ['project', 'line', 'single', 'dialogue'].includes(opened.kind))
-// Begun in the other runtime, it is sent to the model that runtime is set to, whatever is chosen here.
-const modelInDsh = computed(() => !!draft.model && !!opened.runtime && opened.runtime !== 'builtin')
+// What each runtime can do, read when the editor is opened; null until then, and where it cannot be read.
+const runtimes = ref<RuntimeListing[] | null>(null)
+// Where the familiar was begun, and stays. One no longer known can do nothing the host asks for.
+const begunIn = computed(() => {
+  if (!opened.runtime || !runtimes.value) return null
+  const can = runtimes.value.find(item => item.name === opened.runtime)?.capabilities
+  return { ownModel: can?.per_session_model ?? false, ownTools: can?.native_tools ?? true }
+})
+// Begun in a runtime with one model for all its sessions, it is sent to that one, whatever is chosen here.
+const modelUnused = computed(() => !!draft.model && begunIn.value?.ownModel === false)
 // The kinds a familiar can be made, read when the editor is opened: the project's own templates among them.
 const templates = ref<FamiliarTemplate[]>([])
 const kindsRead = ref(false)
@@ -405,10 +413,10 @@ const kindOf = (name: string) => templates.value.find(item => item.name === name
 // template is gone or wrong is opened with nothing, and the host takes it for one that changes none.)
 const kindWidens = computed(() =>
   draft.preset !== opened.preset && kindOf(draft.preset)?.changes_files === true && kindOf(opened.preset)?.changes_files !== true)
-// Begun in the other runtime, and to be a kind that withholds tools: it stays there, where the host
-// cannot keep that runtime's own tools from it, and is held to its kind by what it is told.
-const kindInDsh = computed(() =>
-  draft.preset !== opened.preset && !!opened.runtime && opened.runtime !== 'builtin' && kindOf(draft.preset)?.needs_builtin === true)
+// Begun in a runtime with tools of its own, and to be a kind that withholds tools: it stays there, where the
+// host cannot keep those tools from it, and is held to its kind by what it is told.
+const kindOnItsWord = computed(() =>
+  draft.preset !== opened.preset && begunIn.value?.ownTools === true && kindOf(draft.preset)?.needs_builtin === true)
 // Asked for as often as the home panel asks: it answers "unchanged" quickly.
 const POLL_MS = 2000
 const POLL_FAILED_MS = 15000
@@ -703,6 +711,16 @@ function kindName(preset: string, label = ''): string {
   return te(key) ? t(key) : label || kindOf(preset)?.label || preset
 }
 
+async function readRuntimes() {
+  const turn = editorTurn
+  try {
+    const read = (await getRuntimes()).runtimes
+    if (editorTurn === turn) runtimes.value = read
+  } catch {
+    // Not read: nothing is said of what the runtime does with a change, and the card can be written all the same.
+  }
+}
+
 async function readKinds() {
   // Of this opening of the editor: one that was closed and opened again meanwhile, for the same
   // familiar too, reads its own list, and what an earlier reading comes back with is not its.
@@ -735,6 +753,7 @@ function edit() {
   editing.value = true
   if (kindChanges.value) void readKinds()
   if (modelSettable.value) void readSlots()
+  if (opened.runtime) void readRuntimes()
 }
 
 async function saveCard() {
