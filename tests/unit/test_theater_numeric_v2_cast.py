@@ -781,7 +781,7 @@ def test_a_cast_session_does_not_speak_through_the_cast_characters_player(tmp_pa
     bridge_calls: list[str] = []
 
     async def capture_speech(*args, **kwargs):
-        bridge_calls.append(str(kwargs.get("lanlan_name") or ""))
+        bridge_calls.append(str(kwargs.get("character_name") or ""))
         return {"audio_queued": True, "speech_id": "speech-cast"}
 
     monkeypatch.setattr(numeric_theater_router, "speak_committed_line", capture_speech)
