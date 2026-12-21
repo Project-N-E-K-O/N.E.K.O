@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from config.prompts._gender import gendered
 from config.prompts.prompts_watch_together import WATCH_TOGETHER_DIRECTOR_PROMPT
 from main_logic.watch_together.caption_reader import _valid, review
 from main_logic.watch_together.engine import structured_json_completion
@@ -51,7 +52,7 @@ async def test_same_ending_keeps_the_submitted_premise_and_its_angle(monkeypatch
         factory.assert_awaited_once()
         client.ainvoke.assert_awaited_once()
         messages, = client.ainvoke.await_args.args
-        director = WATCH_TOGETHER_DIRECTOR_PROMPT.format(
+        director = gendered(WATCH_TOGETHER_DIRECTOR_PROMPT).format(
             character="猫", persona="机灵", language="zh-CN",
         )
         assert messages[0]["content"].startswith("======以下为陪看规则======\n" + director)

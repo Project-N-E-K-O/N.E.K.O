@@ -356,11 +356,11 @@ describe('desktop contract v1', () => {
 
   it('counts accessors defined on the window with a literal name as page writes', () => {
     const { writes } = scanBindings([[protocolFile, `
-      Object.defineProperty(window, 'createGeminiBubble', descriptor);
+      Object.defineProperty(window, 'createAssistantBubble', descriptor);
       Object.defineProperty(other, 'nekoPet', descriptor);
       Object.defineProperty(window, computedName, descriptor);
     `]]);
-    expect(writes).toEqual(new Set(['createGeminiBubble']));
+    expect(writes).toEqual(new Set(['createAssistantBubble']));
   });
 
   it('uses the current receiver after a nullable alias is reassigned', () => {

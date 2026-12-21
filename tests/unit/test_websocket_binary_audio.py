@@ -1157,7 +1157,11 @@ async def test_manual_photo_delays_only_its_text_without_holding_the_socket(
     (kind, when)
     for kind in ("user_image", "avatar_drop_image", "screen", "camera")
     for when in ("validation", "staged", "staged_before_new_photo")
-] + [("screen", "scheduled"), ("camera", "scheduled")])
+] + [("screen", "scheduled"), ("camera", "scheduled")] + [
+    (kind, when)
+    for kind in ("user_image", "avatar_drop_image")
+    for when in ("queued", "queue_drained")
+])
 async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, swap_at):
     from unittest.mock import Mock
 
@@ -1183,7 +1187,9 @@ async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, 
         await release.wait()
 
     async def validate(data):
-        if swap_at != "scheduled":
+        # Only the first upload is slow. A fresh submission on the new
+        # session must be able to finish before we release the old upload.
+        if swap_at != "scheduled" and not validations:
             await pause()
         return data
 
@@ -1211,15 +1217,25 @@ async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, 
 
     try:
         await _until(lambda: manager.websocket is socket)
-        # Send only this photo, without an earlier upload to delay its caption.
+        queued = swap_at in ("queued", "queue_drained")
+        if queued:
+            # The first photo delays A before A's own validation can bind a client.
+            socket.push({
+                "action": "stream_data", "input_type": "screen", "input_kind": "image_only",
+                "request_id": "standalone", "data": _png_b64(12, 12),
+            })
+            await _until(lambda: bool(validations))
         send(input_type, "A", _png_b64(16, 16))
-        await _until(lambda: bool(validations))
+        if queued:
+            await _until(lambda: len(manager._pending_visual_uploads) == 2)
+        else:
+            await _until(lambda: bool(validations))
         if swap_at in ("staged", "staged_before_new_photo"):
             release.set()
             await _until(lambda: old._pending_images and not getattr(manager, "_pending_visual_uploads", None))
 
         manager.session = new
-        if input_type in {"screen", "camera"}:
+        if input_type in {"screen", "camera"} or swap_at == "queue_drained":
             # Even a finished upload must retain its submitting client until the caption arrives.
             release.set()
             await _until(validations[0].done)
@@ -1230,19 +1246,25 @@ async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, 
             send("user_image", "B", fresh)
             await _until(lambda: bool(new._pending_images))
         send("text", "A", "old caption")
-        release.set()
+        if swap_at != "queued":
+            release.set()
         await _until(lambda: notices() or new.requests)
         assert not old.requests and not new.requests
         assert notices() == [("turn abandoned", "A")]
         assert not old._pending_images and not getattr(old, "_request_staged_images", None)
+        # A new submission can reuse the old wire ID even before the old queue drains.
+        fresh_id = "A" if queued else "B"
         if swap_at == "staged_before_new_photo":
             assert new._pending_images == [fresh]
         else:
             assert not new._pending_images
-            send(input_type, "B", fresh)
-        send("text", "B", "fresh caption")
-        await _until(lambda: ("turn end", "B") in notices())
-        assert notices() == [("turn abandoned", "A"), ("turn end", "B")]
+            send(input_type, fresh_id, fresh)
+        send("text", fresh_id, "fresh caption")
+        await _until(lambda: ("turn end", fresh_id) in notices())
+        if queued:
+            release.set()
+            await _until(lambda: not manager._pending_visual_uploads)
+        assert notices() == [("turn abandoned", "A"), ("turn end", fresh_id)]
         assert len(new.requests) == 1
         assert [_decode(image).width for image in _attached_b64(new.requests)] == [24]
         assert [p["text"] for p in new.requests[0][-1].content if p["type"] == "text"] == ["fresh caption"]
@@ -1250,6 +1272,267 @@ async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, 
     finally:
         release.set()
         await _close((socket, endpoint))
+
+
+@pytest.fixture
+def startup_photos(monkeypatch):
+    import base64
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from tests.unit.test_offline_reply_ownership import _bind_like_lifecycle, _client, _text, _wire_text_path
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    old, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.session_ready = False
+    manager._starting_session_count = 1
+    new = _client()
+    _bind_like_lifecycle(manager, new)
+    new.script = [[_text("ok"), _text("", "stop")]]
+    waiting = {}
+
+    async def send(kind, data, **fields):
+        if kind != "text":
+            with Image.new("RGB", (data, data), "blue") as image, BytesIO() as output:
+                image.save(output, "JPEG")
+                data = "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+        message = {
+            "input_type": kind, "data": data, "request_id": "A",
+            "_attachment_request_id": "socket:A", **fields,
+        }
+        if not await websocket_router._queue_visual_input(manager, message, waiting=waiting):
+            await manager.stream_data(message)
+
+    def replace_session():
+        manager.session = new
+        manager._starting_session_count = 0
+        manager.session_ready = True
+
+    return old, new, manager, send, replace_session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("internal", [False, True])
+@pytest.mark.parametrize(("kind", "outcome"), [
+    ("user_image", "failed"), ("avatar_drop_image", "cancelled"),
+    ("user_image", "shutdown"), ("user_image", "cooldown"), ("avatar_drop_image", "breaker"),
+    ("screen", "inactive"), ("camera", "inactive"), ("camera", "silent"),
+    ("user_image", "fatal"), ("user_image", "error"),
+])
+async def test_dropped_photo_cannot_restart_on_caption(startup_photos, kind, outcome, internal, monkeypatch):
+    from main_logic import core
+    from tests.unit.test_offline_reply_ownership import _system
+
+    old, new, manager, send, replace_session = startup_photos
+    manager.session = None
+    manager._starting_session_count = 0
+    manager.start_session = AsyncMock()
+    if outcome == "fatal":
+        manager.session = object.__new__(core.OmniRealtimeClient)
+        manager.session._fatal_error_occurred = True
+        manager.session_ready = True
+    elif outcome == "silent":
+        manager.goodbye_silent = True
+    elif outcome == "breaker":
+        manager._session_start_circuit_open = True
+    elif outcome == "cooldown":
+        manager._emit_cooldown_turn_end_if_needed.return_value = True
+    elif outcome == "cancelled":
+        manager.start_session.side_effect = asyncio.CancelledError("session start operation retired")
+
+    with monkeypatch.context() as patch:
+        if internal:
+            # A previously paired frame can also enter directly at dispatch.
+            patch.setattr(manager, "stream_data", manager._process_stream_data_internal)
+        if outcome in ("shutdown", "error"):
+            error = asyncio.CancelledError if outcome == "shutdown" else RuntimeError
+            manager.start_session.side_effect = error(outcome)
+            with pytest.raises(error, match=outcome):
+                await send(kind, 16)
+        else:
+            await send(kind, 16)
+    assert manager.start_session.await_count == int(outcome in {"failed", "cancelled", "shutdown", "error"})
+
+    manager.goodbye_silent = manager._session_start_circuit_open = False
+    manager._emit_cooldown_turn_end_if_needed.return_value = False
+    manager.session = None
+    manager.session_ready = False
+    manager.start_session = AsyncMock(side_effect=lambda *args, **kwargs: replace_session())
+    await send("text", "old caption")
+    manager.start_session.assert_not_awaited()
+    assert not old.requests and not new.requests
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["user_image", "avatar_drop_image"])
+async def test_first_photo_auto_starts_once_with_its_caption(startup_photos, kind):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode
+
+    old, new, manager, send, replace_session = startup_photos
+    manager.session = None
+    manager._starting_session_count = 0
+    manager.start_session = AsyncMock(side_effect=lambda *args, **kwargs: replace_session())
+    await send(kind, 16)
+    await send("text", "caption")
+    manager.start_session.assert_awaited_once()
+    assert not old.requests and len(new.requests) == 1
+    assert [_decode(image).width for image in _attached_b64(new.requests)] == [16]
+
+
+@pytest.mark.asyncio
+async def test_caption_waiting_for_input_lock_cannot_restart_after_screen_drop(startup_photos):
+    from tests.unit.test_offline_reply_ownership import _system
+
+    old, new, manager, send, _ = startup_photos
+    manager.session = None
+    manager._starting_session_count = 0
+    manager.start_session = AsyncMock()
+    async with asyncio.TaskGroup() as tasks:
+        async with manager.input_cache_lock:
+            tasks.create_task(send("screen", 16))
+            tasks.create_task(send("text", "caption"))
+            await asyncio.sleep(0)  # Both frames have paired before the screen is dropped.
+    manager.start_session.assert_not_awaited()
+    assert not old.requests and not new.requests
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_auto_start_does_not_retire_replayable_photo(startup_photos):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode
+
+    old, new, manager, send, replace_session = startup_photos
+    await send("user_image", 16)
+    manager.session = None
+    manager._starting_session_count = 0
+    manager.start_session = AsyncMock(side_effect=asyncio.CancelledError("shutdown"))
+    with pytest.raises(asyncio.CancelledError, match="shutdown"):
+        await manager._process_stream_data_internal(
+            manager.pending_input_data[0], on_dispatch_attempted=lambda: pytest.fail("not dispatched"),
+        )
+    replace_session()
+    await manager._flush_pending_input_data()
+    await send("text", "caption")
+    assert not old.requests and len(new.requests) == 1
+    assert [_decode(image).width for image in _attached_b64(new.requests)] == [16]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["screen", "camera", "user_image", "avatar_drop_image", "multi"])
+@pytest.mark.parametrize("drain_first", [False, True])
+async def test_starting_session_cannot_lose_a_scheduled_photo(startup_photos, kind, drain_first):
+    from tests.unit.test_offline_reply_ownership import _system
+    from tests.unit.test_terminal_control import _until
+
+    old, new, manager, send, replace_session = startup_photos
+    release = asyncio.Event()
+    dispatch = manager.stream_after_attachments
+
+    async def delayed(message, *args, **kwargs):
+        # Only the first sibling reaches the startup buffer before replacement.
+        if not (kind == "multi" and message["input_type"] == "screen"):
+            await release.wait()
+        await dispatch(message, *args, **kwargs)
+
+    manager.stream_after_attachments = delayed
+    try:
+        if kind == "multi":
+            await send("screen", 12)
+            await send("user_image", 16)
+            await _until(lambda: len(manager.pending_input_data) == 1)
+        else:
+            if kind in ("user_image", "avatar_drop_image"):
+                await send("screen", 12, input_kind="image_only")
+            await send(kind, 16)
+
+        replace_session()
+        if drain_first:
+            release.set()
+            await _until(lambda: not manager._pending_visual_uploads)
+        await send("text", "old caption")
+        assert not old.requests and not new.requests
+        assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+    finally:
+        release.set()
+        await asyncio.gather(*manager._pending_visual_uploads)
+    await manager._flush_pending_input_data()
+    assert not new._pending_images
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["screen", "camera", "user_image", "avatar_drop_image"])
+@pytest.mark.parametrize("handoff", ["replaced", "starting", "aborted"])
+async def test_photo_skipped_during_handoff_withdraws_its_caption(startup_photos, kind, handoff):
+    from tests.unit.test_offline_reply_ownership import _system, _text
+    from tests.unit.test_terminal_control import _until
+
+    old, new, manager, send, replace_session = startup_photos
+    # A new start has been claimed, but the previous client is still ready.
+    manager.session_ready = True
+    old.script = [[_text("ok"), _text("", "stop")]]
+    await send(kind, 16)
+    await _until(lambda: not getattr(manager, "_pending_visual_uploads", None))
+    assert not manager.pending_input_data and not old._pending_images
+
+    if handoff == "aborted":
+        manager._starting_session_count = 0
+    elif handoff == "starting":
+        manager.session = new
+        manager.session_ready = False
+    else:
+        replace_session()
+    await send("text", "old caption")
+    if handoff == "starting":
+        replace_session()
+        await manager._flush_pending_input_data()
+
+    assert not old.requests and not new.requests
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+
+
+@pytest.mark.asyncio
+async def test_caption_skipped_during_handoff_releases_its_staged_photo(startup_photos):
+    from tests.unit.test_offline_reply_ownership import _system
+
+    old, new, manager, send, _ = startup_photos
+    manager.session_ready = True
+    manager._starting_session_count = 0
+    await send("user_image", 16)
+    assert len(old._pending_images) == 1
+
+    manager._starting_session_count = 1
+    await send("text", "old caption")
+    assert not old.requests and not new.requests
+    assert not old._pending_images and not manager._request_staged_images
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+
+
+@pytest.mark.asyncio
+async def test_fully_buffered_photos_replay_together_after_startup_replacement(startup_photos):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode
+    from tests.unit.test_offline_reply_ownership import _system
+    from tests.unit.test_terminal_control import _until
+
+    old, new, manager, send, replace_session = startup_photos
+    await send("screen", 12)
+    await send("user_image", 16)
+    await send("text", "caption")
+    await _until(lambda: len(manager.pending_input_data) == 3)
+    # A replay deferred by another start must leave the whole request intact.
+    manager.session_ready = True
+    await manager._flush_pending_input_data()
+    assert len(manager.pending_input_data) == 3
+    replace_session()
+    await manager._flush_pending_input_data()
+
+    assert not old.requests and len(new.requests) == 1
+    assert [_decode(image).width for image in _attached_b64(new.requests)] == [12, 16]
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn end", "A")]
+    assert not new._pending_images and not manager.pending_input_data
 
 
 @pytest.mark.asyncio

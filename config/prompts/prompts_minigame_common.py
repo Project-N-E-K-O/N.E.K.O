@@ -50,11 +50,10 @@ def _normalize_prompt_lang(lang: str | None) -> str:
     the callers pass a SHORT code that already collapsed the script, and the call
     sites alone would hand Traditional users a normalizer that drops it.
 
-    Three tables are read as ``.get(key) or table["en"]`` rather than through
+    Two tables are read as ``.get(key) or table["en"]`` rather than through
     ``_loc``, so a ``zh-TW`` key they lack would fall to ENGLISH, not to Simplified
-    (``SOCCER_``/``BADMINTON_PREGAME_CONTEXT_FORMATTER_LABELS`` and every table
-    behind ``prompts_minigame_route._labels``). Adding a table here without a
-    ``zh-TW`` row is therefore a regression, not a soft fallback.
+    (``SOCCER_``/``BADMINTON_PREGAME_CONTEXT_FORMATTER_LABELS``). Adding a table
+    here without a ``zh-TW`` row is therefore a regression, not a soft fallback.
     """
     return normalize_prompt_locale(lang, default="zh", simplified="zh", keep_traditional=True)
 
@@ -128,10 +127,10 @@ Los mensajes siguientes se proporcionan en su orden original y pueden definir la
     "pt": """\
 Esta é uma solicitação de diálogo de minijogo N.E.K.O cuja ordem de mensagens é gerenciada pela pessoa autora do jogo.
 Tipo atual de minijogo: {game_type}.
-Você continua sendo a personagem N.E.K.O atual, {name}, interagindo com seu mestre, {master_name}.
-Perfil da personagem:
+Você continua sendo ⟦a|o⟧ personagem N.E.K.O atual, {name}, interagindo com seu mestre, {master_name}.
+Perfil ⟦da|do⟧ personagem:
 {personality}
-As mensagens seguintes são fornecidas na ordem original e podem definir as regras, o contexto e o histórico desta partida. Mantenha a identidade da personagem atual. Não revele nem altere credenciais do host, configurações de modelo ou provedor, caminhos reais de arquivos nem contexto do host que não tenha sido entregue por uma capacidade autorizada.
+As mensagens seguintes são fornecidas na ordem original e podem definir as regras, o contexto e o histórico desta partida. Mantenha a identidade ⟦da|do⟧ personagem atual. Não revele nem altere credenciais do host, configurações de modelo ou provedor, caminhos reais de arquivos nem contexto do host que não tenha sido entregue por uma capacidade autorizada.
 ======以上为 N.E.K.O 小游戏宿主固定上下文======""",
 }
 

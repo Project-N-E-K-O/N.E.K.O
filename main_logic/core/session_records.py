@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import wraps
 from weakref import ref
+
+from ._shared import _IMAGE_INPUT_TYPES
 
 
 _start_context = contextvars.ContextVar("session_start_operation", default=None)
@@ -95,11 +98,26 @@ class AttachmentRequest:
     generation: int | None = None
     connection_generation: int | None = None
     retired: bool = False
-    scheduled: bool = False
+    scheduled_images: int = 0
 
-    def bind(self, owner: SessionIdentity, *, scheduled=False) -> None:
+    def schedule_image(self, manager) -> None:
+        if self.client is None:
+            self.bind(SessionIdentity.capture(manager))
+        elif not self.scheduled_images:
+            return  # Validation already made this binding permanent.
+        self.scheduled_images += 1
+
+    def accept_image(self) -> None:
+        # Siblings share a receipt. Only a fully buffered batch may move
+        # with startup while another session takes over.
+        if self.scheduled_images:
+            self.scheduled_images -= 1
+            if not self.scheduled_images:
+                self.client = None
+
+    def bind(self, owner: SessionIdentity) -> None:
         # An uncaptioned upload must not keep a retired provider alive.
-        self.scheduled = scheduled
+        self.scheduled_images = 0
         self.client = ref(owner.session)
         self.generation = owner.generation
         self.connection_generation = owner.connection_generation
@@ -113,6 +131,24 @@ class AttachmentRequest:
         return session is not None and SessionIdentity(
             session, self.generation, self.connection_generation,
         ).is_current(manager)
+
+
+def discard_buffered_inputs(
+    pending: list[dict], *, discard_if: Callable[[dict], bool] | None = None,
+) -> None:
+    """Discard under the input lock, never when detaching a batch for replay."""
+    kept = []
+    for message in pending:
+        if discard_if is not None and not discard_if(message):
+            kept.append(message)
+            continue
+        # The sender may still have the paired receipt awaiting a caption.
+        # Retire that object, never a successor's photo with the same wire ID.
+        if message.get("input_type") in _IMAGE_INPUT_TYPES:
+            request = message.get(AttachmentRequest)
+            if request is not None:
+                request.retired = True
+    pending[:] = kept
 
 
 @dataclass(eq=False)

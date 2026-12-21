@@ -170,8 +170,8 @@ GALGAME_DIALOGUE_FOOTER = {
 # the prompt readable in the model's native language instead of an English
 # "her/you" residue mixing into ja/ko/ru output).
 GALGAME_DEFAULT_CHARACTER_PLACEHOLDER = {
-    'zh': '猫娘', 'zh-TW': '貓娘', 'en': 'Neko', 'ja': '猫娘', 'ko': '캣걸',
-    'ru': 'Кошкодевочка', 'es': 'Chica gato', 'pt': 'Garota gato',
+    'zh': '⟦猫娘|猫猫⟧', 'zh-TW': '⟦貓娘|貓貓⟧', 'en': 'Neko', 'ja': '⟦猫娘|猫っ子⟧', 'ko': '⟦캣걸|고양이⟧',
+    'ru': '⟦Кошкодевочка|Неко⟧', 'es': '⟦Chica gato|Neko⟧', 'pt': '⟦Garota gato|Neko⟧',
 }
 GALGAME_DEFAULT_MASTER_PLACEHOLDER = {
     'zh': '玩家', 'zh-TW': '玩家', 'en': 'Player', 'ja': 'プレイヤー', 'ko': '플레이어',
