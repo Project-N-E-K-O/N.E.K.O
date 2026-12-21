@@ -1297,6 +1297,7 @@ async def _route_microphone_audio_unfiltered(
                 self.session is session_ref
                 and getattr(session_ref, "_connection_generation", None)
                 == connection_generation
+                and (not duplex or getattr(session_ref, "ws", None) is duplex_owner)
                 and self._asr_route_mode == "native"
                 and token == self._capture_native_ingress_token()
                 and self._voice_lease_owner == "core"
@@ -1333,6 +1334,7 @@ async def _route_microphone_audio_unfiltered(
                         captured_at=captured_at,
                         raise_on_error=require_output_commit,
                         require_output_commit=True,
+                        **({"send_guard": native_send_is_current} if duplex else {}),
                     )
                 else:
                     await stream_audio(

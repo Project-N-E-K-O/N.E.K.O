@@ -199,9 +199,13 @@ class DuplexConnection:
         await self.send_lock.wait_for(lambda: self._reattaching is None or not self.current())
         return self.current() and not self._receive_ended.is_set() and self.socket is not None
 
-    async def upload(self, pcm, *, sequence=0, route=None, silence=False):
+    async def upload(self, pcm, *, sequence=0, route=None, silence=False, send_guard=None):
         async with self.send_lock:
             if not await self._writable():
+                return False
+            # The microphone lease can change while waiting for the send
+            # lock or a replacement socket, even on the same interaction.
+            if send_guard is not None and not send_guard():
                 return False
             if silence and time.monotonic() - self.last_frame < _GAP:
                 return False
@@ -568,11 +572,12 @@ class GeminiDuplexTransportAdapter(WebSocketRealtimeTransportAdapter):
 
     async def send_audio_pcm16(
         self, client, audio_chunk, *, handoff_input_sequence, ingress_route_identity=None,
-        raise_on_error=False, require_output_commit=False,
+        raise_on_error=False, require_output_commit=False, send_guard=None,
     ):
         conn = client.ws
         sent = conn is not None and await conn.upload(
             audio_chunk, sequence=handoff_input_sequence, route=ingress_route_identity,
+            send_guard=send_guard,
         )
         if sent is False:
             client._rollback_voice_handoff_input_open(handoff_input_sequence)

@@ -441,6 +441,7 @@ class _TransportIngressMixin:
         captured_at: float | None = None,
         raise_on_error: bool = False,
         require_output_commit: bool = False,
+        send_guard=None,
     ) -> bool | None:
         """Stream raw audio data to the API.
 
@@ -579,6 +580,7 @@ class _TransportIngressMixin:
                 require_output_commit=require_output_commit,
                 **({"ingress_route_identity": ingress_route_identity}
                    if getattr(self, "_continuous_voice", False) is True else {}),
+                **({"send_guard": send_guard} if send_guard is not None else {}),
             )
 
     async def _stream_audio_websocket(

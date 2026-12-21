@@ -524,9 +524,9 @@ class AsrPipelineCoordinator(SessionCollaborator):
         this request's own snapshot rather than whatever the shared field holds
         by now.
 
-        Blocked routes only. A settled native/independent verdict is valid for
-        whoever ends up holding the microphone, and re-running would tear down
-        a healthy provider mid-session for nothing.
+        Only reconfigure blocked routes. A settled provider stays up even
+        when a duplicate requests independent ASR on native-only Duplex.
+        Reject that request without acknowledging an incompatible route.
 
         ``lease_connection_id`` is the caller's pre-wait snapshot: the wait is
         seconds long, and a THIRD audio start claiming the microphone during it
@@ -563,6 +563,16 @@ class AsrPipelineCoordinator(SessionCollaborator):
         if str(getattr(host, "input_mode", "") or "") != "audio":
             return
         if host._asr_route_mode != "blocked":
+            session = getattr(host, "session", None)
+            if (
+                host._asr_route_mode == "native"
+                and getattr(session, "_is_gemini_duplex", False) is True
+                and handshake_override is True
+            ):
+                await notify_duplex_asr_conflict(
+                    host, still_current=lambda: host.session is session and host.is_active,
+                )
+                return False
             return
         return await host._start_independent_asr_if_enabled(
             input_mode,

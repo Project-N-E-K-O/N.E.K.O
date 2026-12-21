@@ -1791,3 +1791,91 @@ async def test_duplex_retirement_during_socket_write_is_not_a_rejection(monkeypa
         release.set()
         await asyncio.gather(send, return_exceptions=True)
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("control", ["hard_mute", "focus_suppress", "mute_unmute", "unchanged"])
+async def test_duplex_rechecks_microphone_after_waiting_for_reattach(monkeypatch, control):
+    from main_logic.core.asr_audio_ingress import OutputCommit
+    from tests.support.asr_fakes import _Runtime
+
+    first, second = Socket(), Socket()
+    second.items.get_nowait()  # Delay the replacement socket's acknowledgement.
+    client, api = setup(monkeypatch, first, second)
+    await client.connect("test")
+    conn = client.ws
+    host = _Runtime()
+    host.session = client
+    host._asr_route_mode = "native"
+    host._record_omni_microphone_audio = Mock()
+    reader = asyncio.create_task(conn._events())
+    send = None
+    try:
+        first.push("interaction.requires_reconnection")
+        first.items.put_nowait(None)
+        await until(lambda: api.connect.call_count == 2)
+        waiting = asyncio.Event()
+        writable = conn._writable
+
+        async def reached_writer():
+            waiting.set()
+            return await writable()
+
+        monkeypatch.setattr(conn, "_writable", reached_writer)
+        pcm = b"\x00\x40" * 512
+        send = asyncio.create_task(host._route_microphone_audio_unfiltered(
+            pcm, sample_rate_hz=16000, require_output_commit=control == "focus_suppress",
+        ))
+        await asyncio.wait_for(waiting.wait(), 1)
+        assert not send.done()
+        if control != "unchanged":
+            event = "hard_mute" if control == "mute_unmute" else control
+            assert await host._handle_voice_input_control(event, host._voice_lease_generation + 1)
+            if control == "mute_unmute":
+                assert await host._handle_voice_input_control("hard_unmute", host._voice_lease_generation + 1)
+        second.push("interaction.connected")
+        outcome = await asyncio.wait_for(send, 1)
+        if control == "unchanged":
+            assert outcome is OutputCommit.TRANSPORT_WRITTEN
+            assert len(second.sent) == 1 and base64.b64decode(second.sent[0]["data"]) == pcm
+        else:
+            assert not second.sent
+            assert outcome is OutputCommit.NOT_SENT
+            host._record_omni_microphone_audio.assert_not_called()
+            assert not client._voice_handoff_input_open
+        assert not first.sent
+    finally:
+        reader.cancel()
+        if send is not None:
+            send.cancel()
+            await asyncio.gather(send, return_exceptions=True)
+        await asyncio.gather(reader, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [True, False, None])
+async def test_duplex_duplicate_checks_own_asr_choice_without_restarting(requested):
+    from tests.unit.test_session_start_guard import _make_deduping_manager, _run_dedupe_start
+
+    manager = _make_deduping_manager(route_mode="native")
+    session = manager.session = SimpleNamespace(_is_gemini_duplex=True)
+    manager._voice_lease_generation = 5
+    manager._start_independent_asr_if_enabled = AsyncMock()
+    manager._send_voice_control_status = AsyncMock()
+    manager.send_session_started = AsyncMock()
+    manager.send_session_failed = AsyncMock()
+    await _run_dedupe_start(manager, request_id="other", handshake_override=requested)
+    if requested:
+        manager.send_session_started.assert_not_awaited()
+        manager.send_session_failed.assert_awaited_once()
+        assert manager.send_session_failed.await_args.kwargs["request_id"] == "other"
+        manager._send_voice_control_status.assert_awaited_once()
+        assert "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED" in manager._send_voice_control_status.await_args.args[0]
+    else:
+        manager.send_session_started.assert_awaited_once()
+        manager.send_session_failed.assert_not_awaited()
+        manager._send_voice_control_status.assert_not_awaited()
+    assert manager.session is session and manager.is_active
+    assert manager._asr_route_mode == "native"
+    manager._start_independent_asr_if_enabled.assert_not_awaited()
