@@ -2425,6 +2425,7 @@ async def test_expired_fixed_recorder_releases_only_its_own_voice(monkeypatch, h
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", [
     "none", "manager", "session", "page", "microphone", "late_binding", "handover", "handover_replaced",
+    "idle", "idle_start", "idle_lease", "idle_generation", "idle_page",
 ])
 async def test_fixed_page_text_disconnect_after_recorder_rebuild(monkeypatch, change):
     monkeypatch.setattr(websocket_router, "_voice_connection_sockets", {})
@@ -2449,7 +2450,13 @@ async def test_fixed_page_text_disconnect_after_recorder_rebuild(monkeypatch, ch
         assert original._voice_lease_connection_id == str(ids["Lan"])
         original.websocket = None
         text = sessions["Lan"] = host()
-        text.input_mode = "text"
+        if change.startswith("idle"):
+            successor = _TwoPhaseWebSocket([], [])
+            text.session = None
+            text._session_generation = 0
+            text.websocket_lock = asyncio.Lock()
+        else:
+            text.input_mode = "text"
         session = text.session
         if change != "late_binding":
             text.websocket = page
@@ -2477,6 +2484,14 @@ async def test_fixed_page_text_disconnect_after_recorder_rebuild(monkeypatch, ch
             elif change == "handover_replaced":
                 text._begin_voice_input_connection("later")
                 ids["Lan"] = "later"
+            elif change == "idle_start":
+                text._starting_session_count = 1
+            elif change == "idle_lease":
+                text._begin_voice_input_connection("next")
+            elif change == "idle_generation":
+                text._session_generation += 1
+            elif change == "idle_page":
+                text.websocket = successor
             return released
 
         original._revoke_voice_input_connection = during_release
@@ -2492,6 +2507,10 @@ async def test_fixed_page_text_disconnect_after_recorder_rebuild(monkeypatch, ch
             assert ids["Lan"] == "headset" and text.websocket is headset
         elif change == "handover_replaced":
             assert ids["Lan"] == "later" and text.websocket is not headset
+        elif change == "idle":
+            assert text.websocket is None
+        elif change.startswith("idle"):
+            assert text.websocket is (successor if change == "idle_page" else page)
     finally:
         page.release.set()
         await asyncio.wait_for(task, 2)
@@ -2501,6 +2520,7 @@ async def test_fixed_page_text_disconnect_after_recorder_rebuild(monkeypatch, ch
 @pytest.mark.parametrize("change", [
     "pending", "published", "finished", "other_page", "other_start", "other_session", "other_manager",
     "other_record", "new_display", "new_microphone", "reconnected",
+    "reserved", "before_mode", "reserved_replaced", "reserved_reconnect", "stale_generation",
 ])
 async def test_fixed_page_disconnect_during_rebuilt_text_start(monkeypatch, change):
     from dataclasses import replace
@@ -2532,17 +2552,29 @@ async def test_fixed_page_disconnect_during_rebuilt_text_start(monkeypatch, chan
         original.websocket = None
         sessions["Lan"] = text
         text.websocket = page
-        text.input_mode = "text"
+        # start_session reserves the next generation before handoff and
+        # changes the inherited audio mode only later in prepare_runtime.
+        reserved = change.startswith("reserved")
+        if not reserved and change != "before_mode":
+            text.input_mode = "text"
         operation, token = text._claim_start_operation(
             object() if change == "other_page" else page, "start", "text", asyncio.get_running_loop().time() + 15,
+            advance_generation=not reserved,
         )
+        if change == "stale_generation":
+            text._session_generation += 1
         assert text.session is None
         connecting = ProviderClient()
-        record = text._register_connection(connecting)
-        assert record.operation is operation
+        if change in {"published", "finished", "other_record"}:
+            record = text._register_connection(connecting)
+            assert record.operation is operation
+        successor = _TwoPhaseWebSocket([], [])
         revoke = original._revoke_voice_input_connection
+        valid_at_revoke = None
 
         async def during_release(connection_id):
+            nonlocal valid_at_revoke
+            valid_at_revoke = operation.valid
             released = await revoke(connection_id)
             await asyncio.sleep(0)
             if change in {"published", "finished", "other_record"}:
@@ -2553,6 +2585,12 @@ async def test_fixed_page_disconnect_during_rebuilt_text_start(monkeypatch, chan
                     record.operation = replace(operation, request_id="other")
             elif change == "other_start":
                 text._start_operation = replace(operation, request_id="new")
+            elif change in {"reserved_replaced", "reserved_reconnect"}:
+                ids["Lan"] = "successor"
+                text.websocket = successor
+                text._voice_lease_connection_id = "successor"
+                if change == "reserved_replaced":
+                    text._start_operation = replace(operation, request_id="new", websocket=successor, valid=True)
             elif change == "other_session":
                 text.session = object()
             elif change == "other_manager":
@@ -2569,12 +2607,22 @@ async def test_fixed_page_disconnect_during_rebuilt_text_start(monkeypatch, chan
         page.release.set()
         await asyncio.wait_for(task, 2)
         assert not original._voice_lease_connection_id
-        if change in {"pending", "published", "finished"}:
-            assert text.websocket is None
+        if reserved or change == "before_mode":
+            # prepare_runtime must not restore the dead page after a reconnect.
+            assert valid_at_revoke is False
+        if reserved or change in {"pending", "published", "finished", "before_mode"}:
             assert operation.finished.is_set() or not operation.valid
+            expected = connecting if change in {"published", "finished"} else None
             text.end_session.assert_awaited_once_with(
-                by_server=True, expected_session=None if change == "pending" else connecting, reset_starting_count=True,
+                by_server=True, expected_session=expected, reset_starting_count=True,
             )
+            if change in {"reserved_replaced", "reserved_reconnect"}:
+                assert text.websocket is successor
+                assert text._voice_lease_connection_id == "successor"
+                if change == "reserved_replaced":
+                    assert text._start_operation.valid
+            else:
+                assert text.websocket is None
         else:
             text.end_session.assert_not_awaited()
             assert text._start_operation.valid and text.websocket is not None

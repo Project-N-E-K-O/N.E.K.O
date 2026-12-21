@@ -39,6 +39,7 @@ import asyncio
 import time
 import weakref
 from contextlib import nullcontext
+from dataclasses import dataclass
 
 from config.prompts._gender import set_prompt_character
 from config.ws_events import WsEventType
@@ -817,40 +818,53 @@ def _voice_owner_ref(manager):
         return lambda: manager
 
 
-def _bound_text_target(manager, websocket):
-    """Capture the session and its startup slot before releasing an old recorder."""
-    if (getattr(manager, "websocket", None) is not websocket
-            or getattr(manager, "input_mode", None) != "text"
-            or getattr(manager, "_voice_lease_connection_id", None)):
-        return None
-    session = getattr(manager, "session", None)
-    start = getattr(manager, "_start_operation", None)
-    if start is not None and not start.finished.is_set():
-        if (not start.valid or start.manager is not manager or start.websocket is not websocket
-                or start.input_mode != "text" or start.generation != manager._session_generation):
+@dataclass(frozen=True, slots=True)
+class _PageBinding:
+    """What a fixed page owned on the rebuilt manager before its recorder yielded."""
+
+    session: object
+    start: object
+    generation: int
+    idle: bool = False
+    before_bind: bool = False
+
+    @classmethod
+    def capture(cls, manager, websocket):
+        if (getattr(manager, "websocket", None) is not websocket
+                or getattr(manager, "_voice_lease_connection_id", None)):
             return None
-    elif session is None:
-        return None
-    return session, start
+        session = getattr(manager, "session", None)
+        start = getattr(manager, "_start_operation", None)
+        generation = getattr(manager, "_session_generation", 0)
+        text = getattr(manager, "input_mode", None) == "text"
+        if start is not None and not start.finished.is_set():
+            # Handoff reserves the next generation. The manager can still
+            # show its default audio mode even after that generation advances.
+            if (not start.valid or start.manager is not manager or start.websocket is not websocket
+                    or start.input_mode != "text" or start.generation not in (generation, generation + 1)):
+                return None
+            if session is None:
+                return cls(None, start, generation, before_bind=not text or start.generation != generation)
+        elif session is None:
+            if getattr(manager, "is_active", False) or getattr(manager, "_starting_session_count", 0):
+                return None
+            return cls(None, start, generation, idle=True)
+        return cls(session, start, generation) if text else None
 
-
-def _same_text_target(manager, websocket, captured):
-    current = _bound_text_target(manager, websocket)
-    if current is None:
-        return False
-    session, start = current
-    previous, operation = captured
-    if start is not operation:
-        return False
-    if session is previous:
-        return True
-    # A previously empty slot may have been filled while revoking the
-    # microphone. Only the original startup's registered client may follow it.
-    if previous is not None or start is None or not start.valid or start.generation != manager._session_generation:
-        return False
-    lookup = getattr(manager, "_connection_record", None)
-    record = lookup(session) if callable(lookup) else None
-    return record is not None and record.operation is start and not record.retired and not record.closed
+    def matches(self, manager, websocket):
+        current = self.capture(manager, websocket)
+        if (current is None or current.start is not self.start or current.generation != self.generation
+                or current.idle != self.idle):
+            return False
+        if current.session is self.session:
+            return True
+        # Only the original startup's registered client may fill an empty slot.
+        start = self.start
+        if self.session is not None or start is None or not start.valid or start.generation != self.generation:
+            return False
+        lookup = getattr(manager, "_connection_record", None)
+        record = lookup(current.session) if callable(lookup) else None
+        return record is not None and record.operation is start and not record.retired and not record.closed
 
 
 @router.websocket("/ws/{lanlan_name}")
@@ -2445,7 +2459,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             # A previous manager may still own the microphone while this page
             # already has a text session on the replacement. Capture it before
             # releasing the old lease can yield to another start or reconnect.
-            bound_text = _bound_text_target(routed, websocket) if detached and is_current else None
+            binding = _PageBinding.capture(routed, websocket) if detached and is_current else None
             registered_voice = _voice_connection_sockets.get(lanlan_name)
             # Current-socket disconnect while a DIFFERENT still-open socket
             # owns the manager voice connection (closing the chat window while
@@ -2505,7 +2519,15 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # winner's lease, and managers without the MicLease mixin no-op.
         if detached or (not is_current and departed_voice_owner):
             live = getattr(recorder, "session", None)
-            released = await _release_voice_bindings(recorder, routed)
+            try:
+                if binding is not None and binding.before_bind and voice_handover is None:
+                    # cleanup revokes this reservation before its first await.
+                    # Otherwise prepare_runtime can overwrite a reconnect with
+                    # the dead page while the old recorder is being released.
+                    binding = None
+                    await routed.cleanup(expected_websocket=websocket, expected_session=None)
+            finally:
+                released = await _release_voice_bindings(recorder, routed)
             # An expired fixed page may have lost its display binding while
             # its original call is still live. Revocation can yield to a
             # new controller, microphone claim or session on that manager.
@@ -2534,14 +2556,20 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                             and (routed.websocket is websocket or routed.websocket is None)):
                         routed.websocket = owner_websocket
                         logger.info("[%s] retained the recording window after display disconnect", lanlan_name)
-            elif not detached or (
-                bound_text is not None
-                and get_session_id().get(lanlan_name) is None
-                and session_manager.get(lanlan_name) is routed
-                and _same_text_target(routed, websocket, bound_text)
-            ):
-                expected = {"expected_session": routed.session} if detached else {}
-                await routed.cleanup(expected_websocket=websocket, **expected)
+            elif not detached:
+                await routed.cleanup(expected_websocket=websocket)
+            elif binding is not None:
+                # An idle replacement inherited only the display. Do not
+                # issue a manager-wide end for a connection it never started.
+                lock = getattr(routed, "websocket_lock", None) if binding.idle else None
+                async with (lock or nullcontext()):
+                    if (get_session_id().get(lanlan_name) is None
+                            and session_manager.get(lanlan_name) is routed
+                            and binding.matches(routed, websocket)):
+                        if binding.idle:
+                            routed.websocket = None
+                        else:
+                            await routed.cleanup(expected_websocket=websocket, expected_session=routed.session)
         try:
             # The controller left while another terminal was queued: hand it
             # control now that the ordinary disconnect cleanup is done.
