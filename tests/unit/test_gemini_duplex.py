@@ -680,26 +680,30 @@ async def test_duplex_different_clock_origins_and_muted_output(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_duplex_task_outcome_avoids_speech_rotation_and_retry(monkeypatch):
+@pytest.mark.parametrize("sent", [True, False])
+async def test_duplex_task_outcome_avoids_speech_rotation_and_retry(monkeypatch, sent):
     from tests.unit.test_proactive_sm_integration import _make_mgr
 
     client, _ = setup(monkeypatch, Socket())
     await client.connect("test")
     manager = _make_mgr(session=client)
     manager._schedule_proactive_retry = Mock()
-    manager._acommit_callbacks_task_outcomes = AsyncMock()
+    manager.commit_task_outcome = AsyncMock(return_value=sent)
     client.on_sid_rotate = AsyncMock()
     item = {"status": "completed", "summary": "done", "_callback_delivery_id": "task"}
     item["_task_outcome_block"] = {"type": "task_outcome"}
-    manager.pending_agent_callbacks = [item]
-    manager.pending_extra_replies = [dict(item, origin="task_result")]
+    manager.enqueue_agent_callback(item)
+    assert [extra["_callback_delivery_id"] for extra in manager.pending_extra_replies] == ["task"]
     try:
         await manager.trigger_agent_callbacks()
         client.on_sid_rotate.assert_not_awaited()
         manager._schedule_proactive_retry.assert_not_called()
-        manager._acommit_callbacks_task_outcomes.assert_awaited_once()
-        assert manager._acommit_callbacks_task_outcomes.await_args.kwargs["mode"] == "standalone"
+        manager.commit_task_outcome.assert_awaited_once()
+        assert manager.commit_task_outcome.await_args.kwargs["mode"] == "standalone"
+        assert bool(item.get("_task_outcome_committed")) is sent
+        assert ("task" in manager._pending_task_outcome_commits) is not sent
         assert not manager.pending_agent_callbacks
+        assert not manager.pending_extra_replies
         with pytest.raises(NotImplementedError):
             await client.inject_text_and_request_response("unsupported")
     finally:
@@ -1101,11 +1105,13 @@ async def test_duplex_defers_notice_until_supported_delivery(monkeypatch, card, 
     ack = asyncio.get_running_loop().create_future()
     notice = {"summary": "parcel ready", "_callback_delivery_id": "notice", DELIVERY_ACK_FUTURE_KEY: ack}
     task = {"summary": "saved", "_callback_delivery_id": "task", "_task_outcome_block": {"type": "task_outcome"}}
-    manager.pending_agent_callbacks = [notice, task] if card else [notice]
-    manager.pending_extra_replies = []
+    manager.enqueue_agent_callback(notice)
+    if card:
+        manager.enqueue_agent_callback(task)
     try:
         assert not await manager.trigger_agent_callbacks()
         assert manager.pending_agent_callbacks == [notice]
+        assert [extra["_callback_delivery_id"] for extra in manager.pending_extra_replies] == ["notice"]
         assert not ack.done()
         assert not await manager.trigger_agent_callbacks()
         manager._schedule_proactive_retry.assert_not_called()
@@ -1120,6 +1126,7 @@ async def test_duplex_defers_notice_until_supported_delivery(monkeypatch, card, 
         prompt = manager.drain_agent_callbacks_for_llm()
         assert ("parcel ready" in prompt) is not withdraw
         assert ack.result() is not withdraw
+        assert not manager.pending_extra_replies
         assert not manager.drain_agent_callbacks_for_llm()
     finally:
         await client.close()

@@ -370,6 +370,10 @@ class VoiceCallbackAttempt:
             self._callbacks = [cb for cb in self._callbacks if bridge.ProactiveMixin._callback_has_task_outcome(cb)]
             if not self._callbacks:
                 return False
+            # The card coordinator owns delivery and reconnect retries from
+            # here. Retire only these cards' voice copies before yielding.
+            card_ids = self._delivery._delivery_ids(self._callbacks)
+            self._delivery._drop_paired_extras(card_ids)
             return await self._standalone()
         # A callback can expire or be superseded while rotation is pending.
         if not await self._rotate() or not self._refresh_snapshot():
