@@ -496,6 +496,13 @@ async def _refresh_catgirl_context_after_profile_change(
         "reload_notified": False,
         "session_restarted": False,
     }
+    # As in _refresh_session_and_track_runtime_sync: the live session counts as behind
+    # the saved card (its gender decides the preset wording) until the manager is known
+    # to be new, so any failure or cancellation below leaves it that way.
+    from . import persona as _persona_module
+
+    _persona_module._mark_persona_runtime_unsynced(name)
+    mark = _persona_module._PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name)
 
     try:
         await _clear_character_recent_history(config_manager, name)
@@ -545,7 +552,12 @@ async def _refresh_catgirl_context_after_profile_change(
             reset_circuit()
 
     init_one_catgirl = get_init_one_catgirl()
+    manager_before_init = session_manager.get(name) if session_manager else None
     await init_one_catgirl(name, is_new=is_new)
+    manager_after_init = session_manager.get(name) if session_manager else None
+    if manager_after_init is None or manager_after_init is not manager_before_init:
+        # A newer save may have marked the character meanwhile; that mark is not ours to clear.
+        _persona_module._clear_persona_runtime_unsynced(name, mark)
     return result
 
 
