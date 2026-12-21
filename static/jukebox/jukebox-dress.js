@@ -295,8 +295,17 @@
           controlsRow.classList.toggle('has-sleeve', controlsRow.offsetWidth >= SLEEVE_MIN_WIDTH && container.clientHeight >= minHeight);
       }
       var room = null;
+      // 挪到下一帧再量：在观察回调里直接改标题栏的宽度，浏览器会报 ResizeObserver loop
+      var roomFrame = 0;
+      function queueSleeveRoom() {
+          if (roomFrame) return;
+          roomFrame = requestAnimationFrame(function() {
+              roomFrame = 0;
+              syncSleeveRoom();
+          });
+      }
       if (typeof ResizeObserver === 'function') {
-          room = new ResizeObserver(syncSleeveRoom);
+          room = new ResizeObserver(queueSleeveRoom);
           room.observe(container);
           var calibrationSection = container.querySelector('.jukebox-calibration-section');
           if (calibrationSection) room.observe(calibrationSection);

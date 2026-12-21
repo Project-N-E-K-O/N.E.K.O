@@ -1833,11 +1833,11 @@ body.emote-maker-body #wardrobe-entry-actions > .wardrobe-feature-tile > span {
   flex: 0 1 70%;
 }
 
-:root:not(:lang(zh)) .pack-basic-row > span {
+:root:not(:lang(zh), :lang(ru)) .pack-basic-row > span {
   flex: 0 1 38%;
 }
 
-:root:not(:lang(zh)) .pack-basic-row > .emote-select {
+:root:not(:lang(zh), :lang(ru)) .pack-basic-row > .emote-select {
   flex: 1 1 62%;
 }
 

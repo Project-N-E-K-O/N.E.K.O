@@ -431,6 +431,7 @@ class DropdownManager {
         this._stopFloat = null;
         if (this.dropdown) {
             this.dropdown.style.display = 'none';
+            this.dropdown.style.minWidth = '';
             this.dropdown.classList.remove('has-scrollbar');
         }
         this.button?.parentElement?.classList.remove('is-open');

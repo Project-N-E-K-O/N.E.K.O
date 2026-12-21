@@ -15,7 +15,9 @@ export function initializeDisplay() {
     const tight=fullscreen.offsetTop>=first.offsetTop+first.offsetHeight;
     dock.classList.toggle('is-tight',tight);
     for(const button of [size,fullscreen]){
-      if(tight)button.title=button.textContent.trim();
+      // A narrow window hides the labels too (watch-together.css), without is-tight.
+      const label=button.querySelector('.wt-icon-btn__label');
+      if(label && label.offsetWidth===0)button.title=button.textContent.trim();
       else button.removeAttribute('title');
     }
   };
