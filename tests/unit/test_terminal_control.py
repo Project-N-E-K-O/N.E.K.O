@@ -333,7 +333,7 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
     setattr(b, VISIT_SOCKET_BOUND_ATTR, True)  # passed visit_bind
 
-    await manager.websocket.send_json({"type": "gemini_response", "text": "hi", "isNewMessage": True})
+    await manager.websocket.send_json({"type": "assistant_response", "text": "hi", "isNewMessage": True})
     await manager.websocket.send_json({"type": "plugin_view", "view": {"id": "v1"}})
     await manager.websocket.send_text(json.dumps({"type": "visit_line", "text": "hello"}))
     await manager.websocket.send_json({"type": "status", "message": "{}"})
@@ -346,7 +346,7 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None
 
     copied = [frame for frame in b.frames() if frame.get("type") != terminal_control.CONTROL_TYPE]
     # Default copy: a type added later is copied without being listed.
-    assert [frame["type"] for frame in copied] == ["gemini_response", "plugin_view", "visit_line", "brand_new_type"]
+    assert [frame["type"] for frame in copied] == ["assistant_response", "plugin_view", "visit_line", "brand_new_type"]
     # Byte-identical copy of what the controller received.
     assert a.sent_text[0] in b.sent_text
     await _close((a, a_task), (b, b_task))
@@ -445,14 +445,14 @@ async def test_visit_frames_reach_only_readers_that_passed_visit_bind(monkeypatc
     setattr(c, VISIT_SOCKET_BOUND_ATTR, True)
 
     await manager.websocket.send_text(json.dumps({"type": "visit_line", "text": "hello"}))
-    await manager.websocket.send_json({"type": "gemini_response", "text": "hi", "isNewMessage": True})
-    await _until(lambda: [f for f in b.frames() if f.get("type") == "gemini_response"]
-                 and [f for f in c.frames() if f.get("type") == "gemini_response"])
+    await manager.websocket.send_json({"type": "assistant_response", "text": "hi", "isNewMessage": True})
+    await _until(lambda: [f for f in b.frames() if f.get("type") == "assistant_response"]
+                 and [f for f in c.frames() if f.get("type") == "assistant_response"])
     await _settle()
 
-    assert [f["type"] for f in b.frames() if f.get("type") != terminal_control.CONTROL_TYPE] == ["gemini_response"]
+    assert [f["type"] for f in b.frames() if f.get("type") != terminal_control.CONTROL_TYPE] == ["assistant_response"]
     assert [f["type"] for f in c.frames() if f.get("type") != terminal_control.CONTROL_TYPE] == [
-        "visit_line", "gemini_response"]
+        "visit_line", "assistant_response"]
     assert c.closed is False and b.closed is False
     await _close((a, a_task), (b, b_task), (c, c_task))
 
@@ -514,7 +514,7 @@ async def test_stalled_readonly_terminal_is_disconnected_instead_of_losing_frame
 
     b.send_text = never_sends
     for index in range(6):
-        await manager.websocket.send_json({"type": "gemini_response", "text": str(index)})
+        await manager.websocket.send_json({"type": "assistant_response", "text": str(index)})
     await _until(lambda: b.closed)
 
     assert b.close_code == terminal_control.CLOSE_CODE_TRY_AGAIN
@@ -554,7 +554,7 @@ async def test_promoted_terminal_with_a_full_queue_is_disconnected_not_left_lock
     b.send_text = never_sends
     roster = terminal_control._rosters["Lan"]
     reader = next(t for t in roster.terminals if t.websocket is b)
-    filler = json.dumps({"type": "gemini_response", "text": "backlog"})
+    filler = json.dumps({"type": "assistant_response", "text": "backlog"})
     terminal_control._enqueue(reader, filler)  # taken by the pump, stuck sending
     await _settle()
     while not reader.queue.full():
@@ -1492,7 +1492,7 @@ async def test_disconnected_readonly_terminal_reconnects_readonly(monkeypatch) -
 
     b.send_text = never_sends
     for index in range(6):
-        await manager.websocket.send_json({"type": "gemini_response", "text": str(index)})
+        await manager.websocket.send_json({"type": "assistant_response", "text": str(index)})
     await _until(lambda: b.closed)
     stuck.set()
     await asyncio.wait_for(b_task, 2)
@@ -1512,7 +1512,7 @@ async def test_disconnected_readonly_terminal_reconnects_readonly(monkeypatch) -
     await _settle()
     assert [c[1]["data"] for c in manager.calls if c[0] == "stream_data"] == ["controller"]
 
-    await manager.websocket.send_json({"type": "gemini_response", "text": "after"})
+    await manager.websocket.send_json({"type": "assistant_response", "text": "after"})
     await _until(lambda: [m for m in again.frames() if m.get("text") == "after"])
     await _close((a, a_task), (again, again_task))
 
@@ -1890,7 +1890,7 @@ async def test_kicked_readonly_terminal_still_leaves_as_readonly(monkeypatch) ->
 
     b.send_text = never_sends
     for index in range(6):
-        await manager.websocket.send_json({"type": "gemini_response", "text": str(index)})
+        await manager.websocket.send_json({"type": "assistant_response", "text": str(index)})
     await _until(lambda: b.closed)
     stuck.set()
     await asyncio.wait_for(b_task, 2)
@@ -2201,8 +2201,8 @@ async def test_copies_queued_for_a_promoted_reader_are_not_copied_again(monkeypa
     b.send_text = slow
     # The first copy is already being sent when B is promoted; the second
     # still waits in B's queue and goes out through B's new controller hook.
-    await manager.websocket.send_json({"type": "gemini_response", "text": "one", "isNewMessage": True})
-    await manager.websocket.send_json({"type": "gemini_response", "text": "two", "isNewMessage": False})
+    await manager.websocket.send_json({"type": "assistant_response", "text": "one", "isNewMessage": True})
+    await manager.websocket.send_json({"type": "assistant_response", "text": "two", "isNewMessage": False})
     try:
         await _approved_and_switching(a, b)
         await _until(lambda: terminal_control._rosters["Lan"].holder.websocket is b)
@@ -2212,7 +2212,7 @@ async def test_copies_queued_for_a_promoted_reader_are_not_copied_again(monkeypa
     await _settle()
 
     def replies(socket):
-        return [f for f in socket.frames() if f.get("type") == "gemini_response"]
+        return [f for f in socket.frames() if f.get("type") == "assistant_response"]
 
     assert len(replies(a)) == 2  # its own originals only
     assert len(replies(b)) == 2
@@ -2325,7 +2325,7 @@ async def test_promoted_reader_whose_send_times_out_is_reconnected_as_controller
 
     b.send_text = stuck
     try:
-        await manager.websocket.send_json({"type": "gemini_response", "text": "hi", "isNewMessage": True})
+        await manager.websocket.send_json({"type": "assistant_response", "text": "hi", "isNewMessage": True})
         await _approved_and_switching(a, b, "take_now")
         await _until(lambda: terminal_control._rosters["Lan"].holder.websocket is b)
         promoted.set()

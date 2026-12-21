@@ -958,7 +958,7 @@ def _wire_ws():
 
     async def on_text_delta(text, _is_first):
         mgr._current_ai_turn_text += text
-        mgr.websocket.sent.append({"type": "gemini_response", "text": text})
+        mgr.websocket.sent.append({"type": "assistant_response", "text": text})
 
     client.on_text_delta = AsyncMock(side_effect=on_text_delta)
     client.on_proactive_done = mgr.handle_proactive_complete
@@ -1054,7 +1054,7 @@ async def test_the_claimed_turn_end_precedes_user_activity_and_the_new_reply(
         mgr.websocket.sent.append({"type": "user_activity"})
 
     async def stream_text(_text, **_kwargs):
-        mgr.websocket.sent.append({"type": "gemini_response", "isNewMessage": True})
+        mgr.websocket.sent.append({"type": "assistant_response", "isNewMessage": True})
 
     mgr.send_user_activity = send_user_activity
     owner = _ReplyTurn(speech_id=None, request_id="req-old") if kind == "response" else None
@@ -1066,9 +1066,9 @@ async def test_the_claimed_turn_end_precedes_user_activity_and_the_new_reply(
         mgr, {"input_type": "text", "data": "换个话题", "request_id": "req-new"},
     )
     relevant = [m for m in mgr.websocket.sent
-                if m["type"] in ("system", "user_activity", "gemini_response")]
+                if m["type"] in ("system", "user_activity", "assistant_response")]
     assert relevant == [expected, {"type": "user_activity"},
-                        {"type": "gemini_response", "isNewMessage": True}]
+                        {"type": "assistant_response", "isNewMessage": True}]
 
 
 @pytest.mark.parametrize("text, finished", [("旧的说完了。新的说到一半", False), ("", True)])
@@ -1127,7 +1127,7 @@ async def test_a_finished_avatar_reply_displaced_by_typed_text_is_sealed_before_
 
     async def on_text_delta(text, is_first, **_kw):
         mgr._current_ai_turn_text += text
-        mgr.websocket.sent.append({"type": "gemini_response", "text": text})
+        mgr.websocket.sent.append({"type": "assistant_response", "text": text})
 
     session.on_text_delta = on_text_delta
     meta = {"kind": "avatar_interaction", "interaction_id": "i-9"}
@@ -1198,11 +1198,11 @@ async def test_a_finished_avatar_reply_displaced_by_typed_text_is_sealed_before_
         {"type": "system", "data": "turn end", "meta": meta},
         {"type": "system", "data": "turn end", "request_id": "req-text"},
     ]
-    relevant = [m for m in mgr.websocket.sent if m["type"] in ("system", "gemini_response")]
+    relevant = [m for m in mgr.websocket.sent if m["type"] in ("system", "assistant_response")]
     assert relevant == [
-        {"type": "gemini_response", "text": "摸摸头好舒服。"},
+        {"type": "assistant_response", "text": "摸摸头好舒服。"},
         {"type": "system", "data": "turn end", "request_id": None, "meta": meta},
-        {"type": "gemini_response", "text": "用户回复。"},
+        {"type": "assistant_response", "text": "用户回复。"},
         {"type": "system", "data": "turn end", "request_id": "req-text"},
     ]
 
@@ -2731,13 +2731,13 @@ async def test_a_recovery_taken_over_in_its_body_send_still_keeps_the_body_in_hi
         # then the WebSocket send, where the takeover lands.
         if publish_if is not None and not publish_if():
             return None
-        mgr.sync_message_queue.put({"type": "json", "data": {"type": "gemini_response", "text": text}})
+        mgr.sync_message_queue.put({"type": "json", "data": {"type": "assistant_response", "text": text}})
         if on_published is not None:
             on_published(0.0)
         if "task" not in holder:
             holder["task"] = asyncio.ensure_future(mgr._with_owed_wrap_up_held(setup()))
             await interrupted.wait()
-        await mgr.websocket.send_json({"type": "gemini_response", "text": text})
+        await mgr.websocket.send_json({"type": "assistant_response", "text": text})
         return True
 
     mgr.send_character_response = send

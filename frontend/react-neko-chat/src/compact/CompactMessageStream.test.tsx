@@ -1407,7 +1407,7 @@ describe('compact speech and captions', () => {
         window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
           detail: {
             turnId: 'reconnected-badminton-turn',
-            source: 'gemini_response_first_chunk',
+            source: 'assistant_response_first_chunk',
             meta: {
               source: 'game_route',
               kind: 'badminton',
@@ -1517,7 +1517,7 @@ describe('compact speech and captions', () => {
         window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
           detail: {
             turnId: 'ordinary-assistant-turn',
-            source: 'gemini_response_first_chunk',
+            source: 'assistant_response_first_chunk',
           },
         }));
         window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {

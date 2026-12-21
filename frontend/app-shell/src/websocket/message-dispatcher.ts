@@ -117,18 +117,10 @@ export function createMessageDispatcher(
                     window.dispatchEvent(new CustomEvent('neko-visit-frame', { detail: response }));
                 } catch (_) { /* noop */ }
             }
-            // `assistant_response` is routed into the handler of the historical
-            // `gemini_response`, so both names share one processing path. Step 1 of
-            // the rename: the server still sends `gemini_response`; after the next
-            // desktop release it switches to `assistant_response` (step 2) and the
-            // registry and handler take the new name. Kept inline because tests run
-            // this function body on its own.
-            const wireType: string = response.type;
-            const handledType = wireType === 'assistant_response' ? 'gemini_response' : wireType;
-            if (Object.prototype.hasOwnProperty.call(handlers, handledType)) {
+            if (Object.prototype.hasOwnProperty.call(handlers, response.type)) {
                 // The discriminator and payload come from the same frame. Keep the
                 // dynamic lookup here, after checking the concrete handler table.
-                (handlers[handledType as HandledEvent] as WsEventHandler)(response, _thisSocket);
+                (handlers[response.type as HandledEvent] as WsEventHandler)(response, _thisSocket);
             }
         } catch (parseError) {
             console.error(window.t('console.messageProcessingFailed'), parseError);

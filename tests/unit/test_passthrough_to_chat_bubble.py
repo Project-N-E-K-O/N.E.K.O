@@ -100,7 +100,7 @@ def _make_mgr(websocket=None, sync_queue=None) -> LLMSessionManager:
 @pytest.mark.unit
 async def test_passthrough_writes_to_websocket_with_passthrough_metadata():
     """Connected websocket + non-empty text → send_json invoked once with
-    type=gemini_response, metadata.passthrough=True, source preserved."""
+    type=assistant_response, metadata.passthrough=True, source preserved."""
     ws = _FakeWebsocket(connected=True)
     mgr = _make_mgr(websocket=ws)
 
@@ -116,7 +116,7 @@ async def test_passthrough_writes_to_websocket_with_passthrough_metadata():
 
     assert ws.send_json.await_count == 1
     payload = ws.send_json.await_args.args[0]
-    assert payload["type"] == "gemini_response"
+    assert payload["type"] == "assistant_response"
     assert payload["text"] == "hello world"
     assert payload["isNewMessage"] is True
     assert payload["turn_id"] == "turn-1"
@@ -878,7 +878,7 @@ async def test_hud_notice_marks_only_what_is_seen_nowhere_else(monkeypatch, chan
 # NO turn-end after a plugin chat render (was codex P2 — PR #1128)
 # ──────────────────────────────────────────────────────────────────────
 #
-# History: ``passthrough_to_chat_bubble`` sends a ``gemini_response``
+# History: ``passthrough_to_chat_bubble`` sends a ``assistant_response``
 # frame, which on the frontend opens an assistant turn lifecycle via
 # ``ensureAssistantTurnStarted``. Without a matching ``turn end`` /
 # ``turn end agent_callback`` system event, the assistant bubble stayed
@@ -898,7 +898,7 @@ async def test_chat_blind_render_emits_no_turn_end(monkeypatch):
     """visibility=["chat"] + blind → render_chat_blocks fires and
     handle_proactive_complete is NOT called. The chat_blocks frame opens no
     assistant turn, so there is none to close; the codex P2 regression this
-    used to guard (gemini_response bubble left "in-progress") can no longer
+    used to guard (assistant_response bubble left "in-progress") can no longer
     happen on this path.
     """
     from app import main_server
@@ -1001,7 +1001,7 @@ async def test_chat_blind_passthrough_noop_skips_turn_end(monkeypatch):
     (see ``test_passthrough_send_failure_is_logged_not_raised`` and
     ``test_passthrough_handles_disconnected_websocket_gracefully`` above).
     In every such case the helper returns ``False`` — no
-    ``gemini_response`` was actually sent — so the frontend never opened
+    ``assistant_response`` was actually sent — so the frontend never opened
     an assistant turn lifecycle, and we must NOT emit a stray turn-end.
 
     The previous version of this test mocked the helper to raise, which

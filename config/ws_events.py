@@ -60,14 +60,8 @@ class WsEventType(StrEnum):
     FOCUS_THINKING = "focus_thinking", "active"
     GAME_ROUTE_SPEECH_CANCEL = "game_route_speech_cancel", "game_type", "session_id", "sdk_speech_correlation_id"
     GAME_WINDOW_STATE_CHANGE = "game_window_state_change", "action", "game_type"
-    # Streaming assistant reply from every provider, not only Google Gemini.
-    # "gemini_response" is the historical wire name, so this member is the one
-    # entry whose name differs from its value (see RENAMED_WIRE_MEMBERS in
-    # scripts/ws_event_scan.py). Step 1: the frontends accept both
-    # "gemini_response" and "assistant_response" while the server keeps sending
-    # the old name for desktop builds that only know it. Step 2, after the next
-    # desktop release: change the value to "assistant_response".
-    ASSISTANT_RESPONSE = "gemini_response", "text", "isNewMessage"
+    # Streaming assistant reply from every provider.
+    ASSISTANT_RESPONSE = "assistant_response", "text", "isNewMessage"
     JUKEBOX_CONTROL = "jukebox_control", "command"
     MINI_GAME_INVITE_OPTIONS = "mini_game_invite_options", "game_type", "session_id", "options"
     MINI_GAME_INVITE_RESOLVED = "mini_game_invite_resolved", "action", "session_id"

@@ -42,15 +42,12 @@ export function init(): void {
 
     const _state: TurnState = {
         // 16 个对外兼容的流式全局状态槽（保留加载前已挂在 window 上的初始值）。
-        // 队列和版本号在加载前也可能被旧版桌面壳按旧名写过，新名没有值时取旧名的。
         queue: Array.isArray(window._assistantReplyQueue)
             ? window._assistantReplyQueue
-            : (Array.isArray(window._realisticGeminiQueue) ? window._realisticGeminiQueue : []),
+            : [],
         version: typeof window._assistantReplyVersion === 'number' && !isNaN(window._assistantReplyVersion)
             ? window._assistantReplyVersion
-            : (typeof window._realisticGeminiVersion === 'number' && !isNaN(window._realisticGeminiVersion)
-                ? window._realisticGeminiVersion
-                : 0),
+            : 0,
         processingOwner: window._realisticProcessingOwner || null,
         isProcessingQueue: Boolean(window._isProcessingRealisticQueue),
         buffer: typeof window._assistantReplyBuffer === 'string' ? window._assistantReplyBuffer : '',
@@ -632,29 +629,6 @@ export function init(): void {
             _state.captionSegmentId = val == null ? '' : String(val);
         }
     );
-
-    // 旧版桌面壳（lanlan_frd）的 preload 按旧名读队列、把队列整个换成 []、给版本号自增，
-    // 也会调用旧名的 createGeminiBubble。旧名做成存取器，读写都转到新名，所以上面新名
-    // 的 shim（写入计数、通知订阅者、取消 drain 等待）对旧名的写法同样生效。
-    // 旧版桌面壳在读，下一个桌面版本发出后删。
-    // 调用处把旧名写成 defineProperty 的字面量参数，desktop-contract.test.ts 据此认出页面发布了它。
-    function _desktopShellLegacyAlias(oldName: string, newName: string): PropertyDescriptor | null {
-        var existingDesc = Object.getOwnPropertyDescriptor(window, oldName);
-        if (existingDesc && existingDesc.configurable === false) {
-            return null;
-        }
-        var target = window as unknown as Record<string, unknown>;
-        return {
-            configurable: false,
-            enumerable: false,
-            get: function () { return target[newName]; },
-            set: function (val: unknown) { target[newName] = val; }
-        };
-    }
-    var _queueAlias = _desktopShellLegacyAlias('_realisticGeminiQueue', '_assistantReplyQueue');
-    if (_queueAlias) Object.defineProperty(window, '_realisticGeminiQueue', _queueAlias);
-    var _versionAlias = _desktopShellLegacyAlias('_realisticGeminiVersion', '_assistantReplyVersion');
-    if (_versionAlias) Object.defineProperty(window, '_realisticGeminiVersion', _versionAlias);
 
     // ======================== 工具函数与首次对话成就（原 app-chat.js 合并） ========================
 
@@ -2382,7 +2356,7 @@ export function init(): void {
             }
         }
 
-        // Reached only by a gemini_response frame carrying `blocks`, which
+        // Reached only by a assistant_response frame carrying `blocks`, which
         // today is emitted solely by LLMSessionManager.passthrough_to_chat_bubble
         // — a helper with no production caller (see main_logic/core/turn.py).
         // Plugin chat pushes render through chat_blocks / appendReactChatBlocks
@@ -4611,8 +4585,6 @@ export function init(): void {
 
     window.appendMessage = appendMessage;
     window.createAssistantBubble = createAssistantBubble;
-    var _bubbleAlias = _desktopShellLegacyAlias('createGeminiBubble', 'createAssistantBubble');
-    if (_bubbleAlias) Object.defineProperty(window, 'createGeminiBubble', _bubbleAlias);
     window.processRealisticQueue = processRealisticQueue;
     window.setReactMessageStatus = setReactMessageStatus;
     window.getCurrentTimeString = getCurrentTimeString;

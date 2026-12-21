@@ -16,7 +16,7 @@ const DISCARD_LOG = '[App] discard assistant chunk after session ended by server
 
 // Loads the real app-state.js + app-websocket.js in a vm and drives the socket
 // handlers directly. Only the suppression latch is under test: assertions look
-// at whether a gemini_response reached the discard guard or got past it to
+// at whether a assistant_response reached the discard guard or got past it to
 // appendMessage, not at the rendering further down.
 function loadWebsocket() {
     const listeners = new Map();
@@ -98,7 +98,7 @@ function loadWebsocket() {
     };
 }
 
-const chunk = text => ({ type: 'gemini_response', text, isNewMessage: true });
+const chunk = text => ({ type: 'assistant_response', text, isNewMessage: true });
 
 test('session_ended_by_server keeps dropping late chunks on the same socket', () => {
     const env = loadWebsocket();
