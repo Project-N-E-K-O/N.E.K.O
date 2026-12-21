@@ -362,6 +362,37 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(accepted).toHaveBeenCalledExactlyOnceWith('audio', true);
     });
 
+    it.each([false, true])('settles an old audio ack without clearing a newer text start (Duplex %s)', duplex => {
+        const { host, state, activate, timeouts } = renderer(pathname);
+        Object.assign(host, {
+            sessionStartNotificationIsRetired: () => false,
+            sessionStartClaimSeq: () => 1,
+            sessionStartsSince: () => true,
+        });
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const audio = vi.fn();
+        const text = vi.fn();
+        const slot = Object.assign(state, {
+            sessionStartedResolver: audio, _pendingSessionStartMode: 'audio', _pendingSessionStartRequestId: 'A',
+        });
+        socket.deliver({
+            type: 'session_started', request_id: 'A', input_mode: 'audio', microphone_route: 'native',
+            ...(duplex ? { duplex_handoff: true } : {}),
+        });
+        Object.assign(slot, {
+            sessionStartedResolver: text, _pendingSessionStartMode: 'text', _pendingSessionStartRequestId: 'B',
+        });
+        for (const timer of timeouts.values()) if (timer.delay === 500) timer.fn();
+        expect(audio.mock.calls).toEqual([duplex ? ['audio', true] : ['audio']]);
+        expect(text).not.toHaveBeenCalled();
+        expect(slot.sessionStartedResolver).toBe(text);
+        expect(slot._pendingSessionStartMode).toBe('text');
+        expect(slot._pendingSessionStartRequestId).toBe('B');
+    });
+
     it('renders the deferred Duplex capability once as a local toast', () => {
         const { host, state, activate } = renderer(pathname);
         const toast = vi.fn();
