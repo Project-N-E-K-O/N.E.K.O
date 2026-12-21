@@ -4,7 +4,7 @@
  *
  * While the connection does not stand, the same is asked for every few seconds instead.
  */
-import { computed, reactive, ref, shallowReactive, shallowRef } from 'vue'
+import { computed, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { getKinds, getSessions, markRead, openStream, startCommission } from './journal/client'
 import type { Line } from './journal/client'
@@ -15,6 +15,15 @@ import { HOLD_MS } from './sessions/groups'
 import { askEphemeralCommission, redirectCommission, tellCommission } from '@/api/console'
 
 const POLL_MS = 3000
+const DRAFTS_KEY = 'neko-agency-drafts'
+function draftsKept(): Record<string, string> {
+  try {
+    const kept: unknown = JSON.parse(sessionStorage.getItem(DRAFTS_KEY) ?? '{}')
+    return Object.fromEntries(Object.entries(kept ?? {}).filter((each): each is [string, string] => typeof each[1] === 'string'))
+  } catch {
+    return {}
+  }
+}
 /** A connection that comes back within this long was never missed. */
 const PATIENCE_MS = 2500
 /** What the built-in runtime can do: taken for a kind until its own is known. */
@@ -39,8 +48,15 @@ export const useAgencyStore = defineStore('agency', () => {
   /** Those answered a moment ago, kept among the waiting for that moment. */
   const held = shallowReactive(new Set<string>())
   const holding = new Map<string, ReturnType<typeof setTimeout>>()
-  /** What was typed for each and not sent. */
-  const drafts = reactive<Record<string, string>>({})
+  /** What was typed for each and not sent. Kept by the window, which may be sent to another familiar's address from outside. */
+  const drafts = reactive(draftsKept())
+  watch(drafts, () => {
+    try {
+      sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(Object.entries(drafts).filter(([, text]) => text))))
+    } catch {
+      // Nowhere to keep them: they last as long as the page.
+    }
+  })
   const sent = ref<Sent[]>([])
   const aside = ref<Aside | null>(null)
   /** What became of a question, as it was pushed: the last one of each session. */
@@ -58,6 +74,25 @@ export const useAgencyStore = defineStore('agency', () => {
     holding.delete(id)
     held.delete(id)
   }
+  // A list that is on its way may be older than what is pushed meanwhile, and than a list that was asked for later.
+  let beat = 0
+  const pushedAt = new Map<string, number>()
+  let asked = 0
+  let taken = 0
+  /** The row up to which the first list goes: the connection goes on from there. */
+  let heardTo = 0
+  async function readSessions(params: { archived?: boolean }) {
+    const read = new Map<string, SessionRow>()
+    let before: number | undefined
+    // The list is short; it is read to its end so that every project has its familiars.
+    for (;;) {
+      const answer = await getSessions(before === undefined ? params : { ...params, before })
+      if (before === undefined && !params.archived) heardTo = Math.max(heardTo, ...answer.sessions.map((row) => row.cursor))
+      for (const row of answer.sessions) read.set(row.id, row)
+      if (answer.next === null || (before !== undefined && answer.next >= before)) return read
+      before = answer.next
+    }
+  }
   function putRow(row: SessionRow) {
     const before = rows.get(row.id)
     if (before?.state === 'waiting_user' && row.state === 'working') {
@@ -71,28 +106,25 @@ export const useAgencyStore = defineStore('agency', () => {
     rows.set(row.id, ahead ? { ...row, read_cursor: before.read_cursor, unread: false, last_failed: false } : row)
   }
   async function loadSessions() {
+    const began = beat
+    const mine = ++asked
     try {
-      const read = new Map<string, SessionRow>()
-      let before: number | undefined
-      // The list is short; it is read to its end so that every project has its familiars.
-      for (let page = 0; page < 20; page += 1) {
-        const answer = await getSessions(before === undefined ? {} : { before })
-        for (const row of answer.sessions) read.set(row.id, row)
-        if (answer.next === null) break
-        before = answer.next
-      }
-      for (const id of [...rows.keys()]) if (!read.has(id)) rows.delete(id)
-      for (const row of read.values()) putRow(row)
+      const read = await readSessions({})
+      if (mine < taken) return
+      taken = mine
+      const newer = (id: string) => (pushedAt.get(id) ?? 0) > began
+      for (const id of [...rows.keys()]) if (!read.has(id) && !newer(id)) rows.delete(id)
+      for (const row of read.values()) if (!newer(row.id)) putRow(row)
       failure.value = null
     } catch (reason) {
-      failure.value = reason
+      if (mine > taken) failure.value = reason
     } finally {
       loaded.value = true
     }
   }
   async function loadArchived() {
     try {
-      archived.value = (await getSessions({ archived: true })).sessions
+      archived.value = [...(await readSessions({ archived: true })).values()]
     } catch (reason) {
       failure.value = reason
     }
@@ -122,7 +154,9 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   function catchUp() {
     void loadSessions()
-    void journal.value?.refresh().catch(() => {})
+    const at = journal.value
+    // Not while it is asked for every few seconds anyway.
+    void at?.refresh().catch(() => setTimeout(() => { if (started && !polling && journal.value === at) catchUp() }, POLL_MS))
   }
   function connect() {
     line?.close()
@@ -147,24 +181,19 @@ export const useAgencyStore = defineStore('agency', () => {
       },
       gap: catchUp,
       sessions: (event) => {
-        for (const row of event.sessions) putRow(row)
-        for (const id of event.gone ?? []) rows.delete(id)
+        beat += 1
+        for (const row of event.sessions) { pushedAt.set(row.id, beat); putRow(row) }
+        for (const id of event.gone ?? []) { pushedAt.set(id, beat); rows.delete(id) }
       },
       item: ({ session, entry }) => {
-        if (journal.value?.session !== session) return
-        journal.value.put(entry)
-        // What the user said is written down now: the copy shown meanwhile goes.
-        if (entry.type === 'brief' && entry.from === 'user') {
-          const at = sent.value.findIndex((each) => each.session === session && each.state !== 'failed' && each.text.trim() === entry.text.trim())
-          if (at >= 0) sent.value.splice(at, 1)
-        }
+        if (journal.value?.session === session) journal.value.put(entry)
       },
       delta: (event) => { if (journal.value?.session === event.session) journal.value.add(event) },
       ask: (event) => {
         if (event.state === 'open') settled.delete(event.session)
         else settled.set(event.session, event)
       },
-    }, line?.last())
+    }, line?.last() || (heardTo ? String(heardTo) : ''))
   }
 
   async function start() {
@@ -189,13 +218,31 @@ export const useAgencyStore = defineStore('agency', () => {
     if ((journal.value?.session ?? null) === session) return
     journal.value?.close()
     aside.value = null
-    journal.value = session ? openJournal(session) : null
+    journal.value = session ? openJournal(session, reconcile) : null
     if (started) connect()
     void journal.value?.load()
   }
 
   // -- what the user does -----------------------------------------------------------------------
   let count = 0
+  /** What the user said is written down now, however that came to be known: the copy shown meanwhile goes. */
+  function reconcile() {
+    const at = journal.value
+    const open = sent.value.filter((each) => each.session === at?.session && each.state !== 'failed')
+    if (!at || !open.length) return
+    const said = at.said()
+    const known = new Set<number>()
+    for (const mine of open) {
+      const found = said.find((brief) => brief.cursor > mine.after && brief.text.trim() === mine.text.trim())
+      if (found) {
+        known.add(mine.id)
+        // Said twice in the same words: each has an entry of its own.
+        for (const other of open) if (other.id > mine.id && other.text.trim() === mine.text.trim()) other.after = Math.max(other.after, found.cursor)
+        // Taken by the host, and more than a page has happened since: it stands further up.
+      } else if (mine.state === 'there' && at.since() > mine.after) known.add(mine.id)
+    }
+    if (known.size) sent.value = sent.value.filter((each) => !known.has(each.id))
+  }
   async function say(session: string, text: string, how: Say | 'start') {
     const row = rows.get(session)
     const commission = row?.commission?.id
@@ -224,6 +271,7 @@ export const useAgencyStore = defineStore('agency', () => {
       else await tellCommission(commission, text)
       const shown = now()
       if (shown) shown.state = 'there'
+      reconcile()
       if (!live.value) catchUp()
     } catch (reason) {
       const shown = now()

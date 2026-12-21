@@ -356,6 +356,19 @@ describe('what a familiar writes', () => {
 })
 
 describe('its window', () => {
+  it('only comes to the front when it is there and nobody in particular was asked for', () => {
+    const there = { closed: false, focus: vi.fn() }
+    const open = vi.spyOn(window, 'open').mockReturnValue(there as unknown as Window)
+    openAgency()
+    openAgency()
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(there.focus).toHaveBeenCalledTimes(2)
+    openAgency('s-xiaodi')
+    expect(open).toHaveBeenCalledTimes(2)
+    there.closed = true
+    openAgency()
+    expect(open).toHaveBeenCalledTimes(3)
+  })
   it('is one, found again by its name, of the size the design gives', () => {
     const opened = vi.spyOn(window, 'open').mockReturnValue(null)
     vi.spyOn(window, 'screen', 'get').mockReturnValue({ availWidth: 2560, availHeight: 1400 } as Screen)

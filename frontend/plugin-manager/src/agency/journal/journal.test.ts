@@ -147,6 +147,110 @@ describe('an open journal', () => {
     expect(journal.turns.value[1]!.failed.value).toBe(false)
   })
 
+  /** Turns of any length: `spans` says from which row to which each goes; three rows a page. */
+  function host(spans: [turn: number, first: number, last: number, end?: 'done' | null][]) {
+    const entries = spans.flatMap(([at, first, last, end = 'done']) => Array.from({ length: last - first + 1 }, (_, index): JournalEntry => {
+      const base = { turn: `t${at}`, commission: `c${at}`, at, cursor: first + index }
+      return index ? { ...base, type: 'reply', id: `t${at}:${first + index}`, text: `${first + index}` } : { ...base, type: 'turn', id: `t${at}`, ended_at: end ? at : null, end }
+    }))
+    vi.mocked(getOutline).mockImplementation(async () => ({ turns: spans.map(([at, first, last, end = 'done']) => ({ ...outline(at, first, last), ended_at: end ? at : null, end })) }))
+    vi.mocked(getJournal).mockImplementation(async (_session, before = Infinity) => {
+      const older = entries.filter((entry) => entry.cursor < before)
+      const page = older.slice(-3)
+      return { entries: structuredClone(page), before: older.length > page.length ? page[0]!.cursor : null }
+    })
+  }
+  const rowsOf = (journal: ReturnType<typeof openJournal>, turn: string) => journal.turns.value.find((each) => each.id === turn)!.entries.value.map((entry) => entry.cursor)
+  const holdOf = (journal: ReturnType<typeof openJournal>, turn: string) => journal.turns.value.find((each) => each.id === turn)!
+  const range = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, at) => first + at)
+
+  it('reads a turn to its beginning, however many pages it has', async () => {
+    host([[1, 1, 60], [2, 61, 63]])
+    const journal = openJournal('s')
+    await journal.load()
+    await journal.ensure('t1')
+    expect(rowsOf(journal, 't1')).toEqual(range(1, 60))
+    expect(holdOf(journal, 't1').loaded.value).toBe(true)
+  })
+
+  it('does not take a turn for whole because something of it was pushed before its line was read', async () => {
+    host([[1, 1, 9, null]])
+    const journal = openJournal('s')
+    const loading = journal.load()
+    journal.put({ type: 'reply', id: 't1:10', cursor: 10, at: 1, turn: 't1', commission: 'c1', text: '10' })
+    await loading
+    expect(holdOf(journal, 't1').loaded.value).toBe(false)
+    expect(holdOf(journal, 't1').view.value.loaded).toBe(false)
+    await journal.ensure('t1')
+    expect(rowsOf(journal, 't1')).toEqual(range(1, 10))
+  })
+
+  it('reads a turn again that went on while nothing was heard, also where it lies before the page at the end', async () => {
+    host([[1, 1, 3, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    expect(holdOf(journal, 't1').loaded.value).toBe(true)
+    host([[1, 1, 5], [2, 6, 14]])
+    await journal.refresh()
+    const first = holdOf(journal, 't1')
+    expect(first.loaded.value).toBe(false)
+    // What was read stays on the screen until the rest is there.
+    expect(first.view.value.loaded).toBe(true)
+    await journal.ensure('t1')
+    expect(rowsOf(journal, 't1')).toEqual(range(1, 5))
+    expect(first.view.value.end).toBe('done')
+  })
+
+  it('goes on from what it has: a long turn at work is not read over and over', async () => {
+    host([[1, 1, 9, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    await journal.ensure('t1')
+    host([[1, 1, 11, null]])
+    await journal.refresh()
+    expect(holdOf(journal, 't1').loaded.value).toBe(true)
+    // Its first entry says how it ended, and stands far up.
+    host([[1, 1, 12]])
+    await journal.refresh()
+    expect(holdOf(journal, 't1').loaded.value).toBe(false)
+    await journal.ensure('t1')
+    expect(holdOf(journal, 't1').view.value.end).toBe('done')
+  })
+
+  it('does not count what is pushed after a gap as joined on until the end was read again', async () => {
+    host([[1, 1, 3, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    host([[1, 1, 12, null]])
+    const catching = journal.refresh()
+    journal.put({ type: 'reply', id: 't1:13', cursor: 13, at: 1, turn: 't1', commission: 'c1', text: '13' })
+    await catching
+    expect(holdOf(journal, 't1').loaded.value).toBe(false)
+    await journal.ensure('t1')
+    expect(rowsOf(journal, 't1')).toEqual(range(1, 13))
+  })
+
+  it('never puts an older page in the place of what was pushed while it was on its way', async () => {
+    host([[1, 1, 3, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    const catching = journal.refresh()
+    journal.put({ type: 'reply', id: 't1:3', cursor: 3, at: 1, turn: 't1', commission: 'c1', text: '3 and more' })
+    await catching
+    expect(holdOf(journal, 't1').entries.value[2]).toMatchObject({ text: '3 and more' })
+  })
+
+  it('ends where the host has no more to give, and does not ask forever', async () => {
+    vi.mocked(getOutline).mockResolvedValue({ turns: [outline(1, 5, 90)] })
+    vi.mocked(getJournal).mockResolvedValue({ entries: [], before: 40 })
+    const journal = openJournal('s')
+    await journal.load()
+    vi.mocked(getJournal).mockClear()
+    await journal.ensure('t1')
+    expect(vi.mocked(getJournal).mock.calls.length).toBeLessThan(4)
+    expect(holdOf(journal, 't1').loaded.value).toBe(true)
+  })
+
   it('puts what is written in the place of what was being written: one block, never two', async () => {
     vi.mocked(getOutline).mockResolvedValue({ turns: [] })
     vi.mocked(getJournal).mockResolvedValue({ entries: entriesOf(dsh), before: null })

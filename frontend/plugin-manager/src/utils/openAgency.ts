@@ -5,13 +5,20 @@
 export const AGENCY_WINDOW = 'neko_agency'
 export const AGENCY_SIZE = { width: 1440, height: 900, share: 0.85, minWidth: 960, minHeight: 640 } as const
 
+let opened: Window | null = null
 /** With `session`: that familiar's conversation. Without: whatever the window shows, or the colony in a new one. */
 export function openAgency(session?: string): void {
+  // Opened by its name again it would be loaded anew: one that is there only comes to the front.
+  if (!session && opened && !opened.closed) {
+    opened.focus()
+    return
+  }
   const { availWidth, availHeight } = window.screen
   const width = Math.round(Math.max(AGENCY_SIZE.minWidth, Math.min(AGENCY_SIZE.width, availWidth * AGENCY_SIZE.share)))
   const height = Math.round(Math.max(AGENCY_SIZE.minHeight, Math.min(AGENCY_SIZE.height, availHeight * AGENCY_SIZE.share)))
   const left = Math.max(0, Math.round((availWidth - width) / 2))
   const top = Math.max(0, Math.round((availHeight - height) / 2))
   const path = `${import.meta.env.BASE_URL}agency${session ? `/s/${encodeURIComponent(session)}` : ''}`
-  window.open(path, AGENCY_WINDOW, `popup,width=${width},height=${height},left=${left},top=${top}`)?.focus()
+  opened = window.open(path, AGENCY_WINDOW, `popup,width=${width},height=${height},left=${left},top=${top}`)
+  opened?.focus()
 }

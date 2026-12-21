@@ -108,12 +108,16 @@ watch(virtual, (now) => {
     return item.end <= top || (item.start < top && filled.delete(String(item.key)))
   }
 }, { immediate: true })
-watch(items, (now) => {
-  // The nearest first: the user goes up from below.
-  for (const item of [...now].reverse()) {
-    const turn = turns.value[item.index]
-    if (!turn || turn.loaded.value || turn.failed.value) continue
-    void props.journal.ensure(turn.id).then(() => filled.add(turn.id))
+/** Of the turns near the screen, those of which something is still to be read; the nearest first: the user goes up from below. */
+const unread = computed(() => [...items.value].reverse().flatMap((item) => {
+  const turn = turns.value[item.index]
+  return turn && !turn.loaded.value && !turn.failed.value ? [turn] : []
+}))
+watch(unread, (now) => {
+  for (const turn of now) {
+    // Read again, it is on the screen already and takes nobody's place.
+    const outlined = !turn.view.value.loaded
+    void props.journal.ensure(turn.id).then(() => { if (outlined) filled.add(turn.id) })
   }
 })
 
