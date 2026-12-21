@@ -898,6 +898,24 @@ def _build_recent_analyze_messages(
     return [msg for msg in recent if msg.get('content') or msg.get('attachments')]
 
 
+def _continue_held_turn(held: list[dict], recent: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Add what she went on to say to a turn whose check is held back.
+
+    Returns the exchange to hold from now on and the messages to check. Images
+    only come with the first part, so its user message stays. A session
+    renewal clears the history: her words since then follow the held exchange,
+    which itself stays as it was, since later parts repeat them.
+    """
+    def after_user(messages):
+        return next((i for i in range(len(messages), 0, -1) if messages[i - 1].get("role") == "user"), 0)
+
+    said_from = after_user(recent)
+    if not said_from:
+        return held, held + recent
+    held = held[:after_user(held)] + recent[said_from:]
+    return held, held
+
+
 async def _safe_close(target) -> None:
     """Unified fallback for closing ws / session. We are already in the cleanup phase, so a failed close must not affect the rest of the flow."""
     if target is None:
@@ -1430,6 +1448,45 @@ async def run_sync_connector(
 
         task.add_done_callback(_clear_slot)
         return True
+
+    async def _check_ended_turn(
+        messages: list[dict],
+        *,
+        conversation_id: str | None,
+        language: str | None,
+        settings_write_generation: int | None,
+        user_turn_serial: int | None,
+        toolkit_called: bool,
+    ) -> None:
+        if not _is_agent_enabled():
+            _start_local_self_settings_turn_check(
+                messages,
+                conversation_id=conversation_id,
+                language=language,
+                settings_write_generation=settings_write_generation,
+                user_turn_serial=user_turn_serial,
+                toolkit_called=toolkit_called,
+            )
+            return
+        _cancel_local_turn_check()
+        sent = await _publish_turn_check_with_fallback(
+            character_name=character_name,
+            trigger="turn_end",
+            messages=messages,
+            conversation_id=conversation_id or uuid.uuid4().hex,
+            language=language,
+            settings_write_generation=settings_write_generation,
+            # Only a turn without a toolkit call may get a builtin follow-up,
+            # or a task filed for her put back into it.
+            user_turn_serial=None if toolkit_called else user_turn_serial,
+        )
+        if sent:
+            logger.debug(f"[{character_name}] turn check sent (turn_end), messages={len(messages)}")
+
+    # The latest ended turn whose check was skipped because she acted. GPT-Live
+    # may report afterwards that no action was offered ('turn check').
+    skipped_turn_check: dict[str, Any] | None = None
+    held_turn: list[dict] = []
 
     def _normalized_reply(text: str) -> str:
         tool_names = None
@@ -2434,6 +2491,12 @@ async def run_sync_connector(
                                 # (main_logic.toolkit.turn_check holds a builtin verdict against them).
                                 turn_user_serial = message.get("user_turn_serial") if isinstance(message, dict) else None
                                 turn_toolkit_called = bool(message.get("toolkit_called")) if isinstance(message, dict) else False
+                                # The same reply can go on after a pause and end again. Only
+                                # new input or an action settles the check held for it.
+                                if not is_agent_callback_turn_end and (
+                                    had_user_input_this_turn or acted_through_tools
+                                ):
+                                    skipped_turn_check = None
                                 if not shutdown_event.is_set():
                                     selected_pending_user_images, remaining_pending_user_images = (
                                         _partition_pending_user_images_for_turn(
@@ -2461,41 +2524,37 @@ async def run_sync_connector(
                                             f"agent_callback_turn={is_agent_callback_turn_end} "
                                             f"avatar_drop_turn={latest_user_is_avatar_drop}"
                                         )
-                                        if recent and has_user and latest_user_is_avatar_drop:
-                                            logger.info(f"[{character_name}] turn check skipped (avatar_drop turn_end), messages={len(recent)}")
-                                        elif (
+                                        turn_check = {
+                                            "messages": recent,
+                                            "conversation_id": turn_conversation_id,
+                                            "language": _current_analyze_language(),
+                                            "settings_write_generation": turn_settings_write_generation,
+                                            "user_turn_serial": turn_user_serial,
+                                            "toolkit_called": turn_toolkit_called,
+                                        }
+                                        checkable = (
                                             recent
                                             and has_user
                                             and had_user_input_this_turn
                                             and not is_agent_callback_turn_end
-                                            and not acted_through_tools
-                                        ):
-                                            if _is_agent_enabled():
-                                                _cancel_local_turn_check()
-                                                sent = await _publish_turn_check_with_fallback(
-                                                    character_name=character_name,
-                                                    trigger="turn_end",
-                                                    messages=recent,
-                                                    conversation_id=turn_conversation_id or uuid.uuid4().hex,
-                                                    language=_current_analyze_language(),
-                                                    settings_write_generation=turn_settings_write_generation,
-                                                    # Only a turn without a toolkit call may get a builtin follow-up,
-                                                    # or a task filed for her put back into it.
-                                                    user_turn_serial=None if turn_toolkit_called else turn_user_serial,
-                                                )
-                                                if sent:
-                                                    logger.debug(f"[{character_name}] turn check sent (turn_end), messages={len(recent)}")
-                                            else:
-                                                _start_local_self_settings_turn_check(
-                                                    recent,
-                                                    conversation_id=turn_conversation_id,
-                                                    language=_current_analyze_language(),
-                                                    settings_write_generation=turn_settings_write_generation,
-                                                    user_turn_serial=turn_user_serial,
-                                                    toolkit_called=turn_toolkit_called,
-                                                )
+                                        )
+                                        if recent and has_user and latest_user_is_avatar_drop:
+                                            logger.info(f"[{character_name}] turn check skipped (avatar_drop turn_end), messages={len(recent)}")
+                                        elif checkable and not acted_through_tools:
+                                            await _check_ended_turn(**turn_check)
                                         elif acted_through_tools:
                                             _cancel_local_turn_check()
+                                            if checkable:
+                                                skipped_turn_check, held_turn = turn_check, recent
+                                        elif (
+                                            skipped_turn_check is not None and recent
+                                            and not is_agent_callback_turn_end
+                                            and turn_user_serial == skipped_turn_check["user_turn_serial"]
+                                        ):
+                                            held_turn, skipped_turn_check["messages"] = (
+                                                _continue_held_turn(held_turn, recent)
+                                            )
+                                            skipped_turn_check["toolkit_called"] |= turn_toolkit_called
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{character_name}] 发送轮次核对请求超时")
                                     except RuntimeError as e:
@@ -2519,7 +2578,18 @@ async def run_sync_connector(
                                         _cache_turn_end, new_messages, *_current_memory_languages(),
                                     ))
 
+                            elif message["data"] == 'turn check':
+                                # The choice that held back this turn's check ended without a card.
+                                skipped, skipped_turn_check = skipped_turn_check, None
+                                if (
+                                    skipped is not None
+                                    and skipped["user_turn_serial"] == message.get("user_turn_serial")
+                                    and not shutdown_event.is_set()
+                                ):
+                                    await _check_ended_turn(**skipped)
+
                             elif message["data"] == 'session end': # Current session ended.
+                                skipped_turn_check = None
                                 is_context_reset_barrier = callable(
                                     message.get("_after_memory_settlement")
                                 )

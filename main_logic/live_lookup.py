@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from uuid import uuid4
 
 from main_logic.tool_calling import ToolCall
+from utils.logger_config import get_module_logger
+
+logger = get_module_logger(__name__, "Main")
 
 _READS = {
     "memory": ("recall_memory", "query"),
@@ -24,18 +28,40 @@ def _project(name, value):
     # The shared memory renderer selects whole entries and their prior
     # wordings. Do not cut a long result in half at the transport boundary.
     if len(value) > 4096:
+        logger.info("[live-lookup] %s result dropped: %d chars", name, len(value))
         return None
     body = json.dumps(
         {"tool": name, "result": value.strip(), "action_confirmed": False},
         ensure_ascii=False, separators=(",", ":"),
     )
-    return body if count_tokens(body) <= MAX_UPDATE_TOKENS else None
+    tokens = count_tokens(body)
+    if tokens > MAX_UPDATE_TOKENS:
+        logger.info(
+            "[live-lookup] %s result dropped: %d tokens over the %d limit", name, tokens, MAX_UPDATE_TOKENS,
+        )
+        return None
+    return body
 
 
 def bind_live_lookup(host, session):
     from main_logic.omni_realtime_client._live_dialogue import LiveResult
 
-    async def lookup(route, text, current):
+    def put_out_bubble(call_id):
+        # Only the "…" this lookup lit and still waits under alone.
+        if getattr(host, "_tool_wait_bubble", False) is True and getattr(host, "_tool_wait_bubble_call", None) == call_id:
+            host._drop_tool_wait_bubble()
+
+    async def answer(route, text, current):
+        call_id = uuid4().hex
+        result = None
+        try:
+            result = await lookup(route, text, current, call_id)
+        finally:
+            if result is None:
+                put_out_bubble(call_id)
+        return result and replace(result, unsent=lambda: put_out_bubble(call_id))
+
+    async def lookup(route, text, current, call_id):
         spec = _READS.get(route)
         if not spec or not text.strip() or len(text) > 500 or not current():
             return None
@@ -66,7 +92,7 @@ def bind_live_lookup(host, session):
         if not valid() or session.on_tool_call is None:
             return None
         call = ToolCall(
-            name=name, arguments={field: text}, call_id=uuid4().hex,
+            name=name, arguments={field: text}, call_id=call_id,
             may_run=lambda candidate: candidate == name and current() and valid(),
         )
         result = await session._execute_tool_call(call)
@@ -75,4 +101,4 @@ def bind_live_lookup(host, session):
         content = await asyncio.to_thread(_project, name, result.output)
         return LiveResult(content, announce=True, valid=valid) if content and valid() else None
 
-    return lookup
+    return answer

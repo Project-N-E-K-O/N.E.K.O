@@ -39,6 +39,8 @@ class LiveResult:
     content: str = field(repr=False)
     announce: bool = False
     valid: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    # Called when the lookup ends and this result never reached the socket.
+    unsent: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)
@@ -191,7 +193,7 @@ class LiveDialogue:
         # already-sent audio within this utterance's quiet window, and take
         # the snapshot before the host callback can admit newer speech.
         start_ms = min(start for start, _, _ in user.parts)
-        end_ms = max(end for _, end, _ in user.parts)
+        end_ms = caption_end_ms = max(end for _, end, _ in user.parts)
         span = self.timeline.at(start_ms, end_ms)
         if span is not None and span is not self.timeline.spans[-1]:
             # Delayed older captions cannot close a newer microphone burst.
@@ -219,7 +221,9 @@ class LiveDialogue:
         try:
             accepted = await client._deliver_input_transcript(
                 text, on_role_advice=readers.append,
-                claim_route=lambda captured: self.timeline.claim_route(span, captured, start_ms=start_ms),
+                claim_route=lambda captured: self.timeline.claim_route(
+                    span, captured, start_ms=start_ms, end_ms=caption_end_ms,
+                ),
             )
         finally:
             client._scoped_transcript_task = None

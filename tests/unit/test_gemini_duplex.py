@@ -487,7 +487,7 @@ async def test_duplex_gap_upload_keeps_two_ingress_sources_separate(monkeypatch)
 
         await speech(1, "first")
         timeline = conn.dialogue.timeline
-        assert timeline.claim_route(timeline.spans[-1], "first", start_ms=0) == (True, "first")
+        assert timeline.claim_route(timeline.spans[-1], "first", start_ms=0, end_ms=100) == (True, "first")
         for _ in range(10):
             conn.last_frame = 0
             assert await conn.upload(duplex._ZERO, silence=True)
@@ -495,9 +495,21 @@ async def test_duplex_gap_upload_keeps_two_ingress_sources_separate(monkeypatch)
         await speech(2, "second")
         assert client._voice_handoff_audio_samples == 19200
         assert len(timeline.spans) == 2
-        assert timeline.claim_route(timeline.spans[-1], "second", start_ms=1100) == (True, "second")
+        assert timeline.claim_route(timeline.spans[-1], "second", start_ms=1100, end_ms=1200) == (True, "second")
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize("shared_clock", [True, False])
+def test_arrival_times_cannot_prove_a_caption_is_from_the_new_source(shared_clock):
+    from main_logic.omni_realtime_client._live_timeline import SpeechTimeline
+
+    timeline = SpeechTimeline(0.8)
+    timeline.shared_media_clock = shared_clock
+    timeline.sent(0, 100, 1, None)
+    timeline.sent(2000, 4400, 2, ("game", "1", "a"))
+    claimed = timeline.claim_route(timeline.spans[-1], ..., start_ms=2100, end_ms=4300)
+    assert claimed == ((True, ("game", "1", "a")) if shared_clock else (False, None))
 
 
 @pytest.mark.asyncio
