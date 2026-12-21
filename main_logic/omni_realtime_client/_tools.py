@@ -1014,18 +1014,15 @@ class _ToolingMixin:
             if result.delivery_check is not None
         }
         pair_remaining = False
-        output_expired = False
         origin = ("tool_result", owner.scope_generation) if announced_voice and owner is not None else None
 
         def prepare_output(event: Dict[str, Any]) -> None:
-            nonlocal output_expired
             # Only pre_send can say definitively that no transport write was
             # attempted. The ownership guard also runs *after* a failed send.
             pairing = pair_remaining and event.get("type") == "conversation.item.create"
             if not pairing and len(guarded) == len(results) and all(
                 result.for_delivery() is not result for result in guarded.values()
             ):
-                output_expired = True
                 raise _EventExpiredBeforeWrite("tool output expired before dispatch")
             result = guarded.get(id(event))
             if result is not None and (current := result.for_delivery()) is not result:
@@ -1050,7 +1047,7 @@ class _ToolingMixin:
                     await self.send_event(
                         event,
                         send_guard=lambda: owner is None or self._tool_task_connection_is_current(owner),
-                        pre_send=check_cancel if output_expired else None,
+                        pre_send=check_cancel,
                     )
                 except _EventExpiredBeforeWrite:
                     # The ticket lost ownership before any cancel was written.

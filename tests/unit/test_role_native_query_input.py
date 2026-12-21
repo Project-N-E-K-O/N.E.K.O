@@ -227,8 +227,9 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first_reply", ["unannounced", "started", "finished", "cancel_wait"])
-async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeypatch, first_reply):
+@pytest.mark.parametrize("first_reply", ["unannounced", "started", "idless", "finished", "cancel_wait"])
+@pytest.mark.parametrize("cause", ["expired", "retired"])
+async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeypatch, first_reply, cause):
     started, release = asyncio.Event(), asyncio.Event()
     manager = _voice_query_manager(monkeypatch, started, release, None)
     client = manager.session = _no_server_vad_client()
@@ -262,8 +263,9 @@ async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeyp
             assert first["item"]["call_id"] == "lookup-B"
             original = arbiter._current
             successor = await arbiter.enqueue(source="proactive")
-            created = {"type": "response.created", "response": {"id": "from-first-item"}}
-            done = {"type": "response.done", "response": {"id": "from-first-item"}}
+            response = {} if first_reply == "idless" else {"id": "from-first-item"}
+            created = {"type": "response.created", "response": response}
+            done = {"type": "response.done", "response": response}
             if first_reply != "unannounced":
                 socket.feed(created)
                 await original.ticket.started
@@ -271,7 +273,10 @@ async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeyp
                 socket.feed(done)
                 await original.terminal
 
-            await _game_message(monkeypatch, manager, {"data": "Let's play!"})
+            if cause == "retired":
+                client.note_user_turn_started()
+            else:
+                await _game_message(monkeypatch, manager, {"data": "Let's play!"})
             if first_reply == "cancel_wait":
                 client._send_semaphore = cancel_gate
             gate.release.set()
@@ -298,7 +303,7 @@ async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeyp
             await successor.sent
             assert not successor.started.done()
             assert original.submitted_item_event_ids == [first["event_id"]]
-            cancel_needed = first_reply in ("unannounced", "started")
+            cancel_needed = first_reply in ("unannounced", "started", "idless")
             assert sum(e["type"] == "response.cancel" for e in socket.sent) == int(cancel_needed)
             assert [e for e in socket.sent if "item" in e] == [first]
             socket.feed({"type": "response.created", "response": {"id": "next"}})
