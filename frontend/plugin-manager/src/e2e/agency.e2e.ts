@@ -37,6 +37,7 @@ async function listen(page: Page) {
   })
   return () => page.evaluate(() => (window as unknown as { said: string[] }).said)
 }
+const stops = () => mock.state.calls.filter((call) => call.path.endsWith('/stop')).map((call) => call.path)
 const answers = () => mock.state.calls.filter((call) => call.path.endsWith('/answer')).map((call) => call.body)
 
 test('one thing from being told to being done: the steps, a question, the answer, the reply', async ({ page }) => {
@@ -641,7 +642,7 @@ test('an answer that fails late says nothing of the next question, which was ans
   await expect(field(page)).toBeVisible()
 })
 
-test('refused with a word, and stopped: that the word did not arrive is said, and stays', async ({ page }) => {
+test('refused with a word, and stopped, is one answer: that the word did not arrive is said, and stays', async ({ page }) => {
   mock.set('asking')
   await open(page)
   await page.route('**/answer', async (route) => {
@@ -651,91 +652,54 @@ test('refused with a word, and stopped: that the word did not arrive is said, an
   await page.getByTestId('ask-more').click()
   await page.getByTestId('ask-note').fill('先别删')
   await page.locator('[data-answer="stop"]').click()
-  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/stop')).length).toBe(1)
   await expect(page.locator('.session__draft')).toContainText('补的那句没送到')
+  await expect(page.locator('.session__draft')).not.toContainText('没能让它停下')
+  expect(answers()).toEqual([{ choice: 'deny', note: '先别删', question_id: 'q-rm', then_stop: true }])
+  // The host does both: nothing is left to be sent when the reply is here, or gets lost.
+  await expect(page.getByTestId('composer-stop')).toHaveCount(0)
+  expect(stops()).toEqual([])
 })
 
-test('refused with a word, and it could not be stopped: both are said', async ({ page }) => {
+test('refused with a word, and it did not stop: both are said', async ({ page }) => {
   mock.set('asking')
   await open(page)
   await page.route('**/answer', async (route) => {
     const reply = await route.fetch()
-    await route.fulfill({ response: reply, json: { ...await reply.json(), note_taken: false } })
-  })
-  let refused = 0
-  await page.route('**/stop', async (route) => {
-    await route.abort()
-    refused += 1
+    await route.fulfill({ response: reply, json: { ...await reply.json(), note_taken: false, stopped: false } })
   })
   await page.getByTestId('ask-more').click()
   await page.getByTestId('ask-note').fill('先别删')
   await page.locator('[data-answer="stop"]').click()
   const said = page.locator('.session__draft.is-bad')
-  await expect.poll(() => refused).toBe(1)
-  await page.waitForTimeout(200)
   await expect(said).toContainText('补的那句没送到')
-  await expect(said).toContainText('喵能力服务没有回应')
+  await expect(said).toContainText('没能让它停下')
   // Whole, however many lines that takes.
   expect(await said.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0)
 })
 
-test('to be stopped, the next thing in hand does not wait for the last one, which is still being stopped', async ({ page }) => {
-  mock.set('asking')
+test('two being stopped at once: neither waits for the other, nor can be stopped twice', async ({ page }) => {
+  mock.set('working')
   await open(page)
   const held: string[] = []
   // The host goes on putting away what the first one left behind.
   await page.route('**/stop', (route) => { held.push(new URL(route.request().url()).pathname.split('/').slice(-2)[0]!) })
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
-  const { ask, commission } = structuredClone({ ask: row.ask, commission: row.commission })
-  const refuse = async () => {
-    await page.getByTestId('ask-more').click()
-    await page.locator('[data-answer="stop"]').click()
-    await expect(card(page)).toHaveCount(0)
-  }
-  await refuse()
-  await expect.poll(() => held).toEqual([commission.id])
-  Object.assign(row, { state: 'waiting_user', ask: { ...ask, id: 'q-next' }, commission: { ...commission, id: 'c-next' }, rev: mock.state.cursor += 1 })
-  mock.push('sessions', { sessions: [row] })
-  await expect(card(page)).toBeVisible()
-  await refuse()
-  await expect.poll(() => held).toEqual([commission.id, 'c-next'])
-})
-
-test('two being stopped at once, neither can be stopped twice', async ({ page }) => {
-  mock.set('asking')
-  await open(page)
-  const stops: string[] = []
-  await page.route('**/stop', (route) => { stops.push(new URL(route.request().url()).pathname.split('/').slice(-2)[0]!) })
-  let answer!: () => Promise<void>
-  await page.route('**/answer', (route) => { answer = () => route.fulfill({ json: { success: true } }) })
-  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
   const first = row.commission.id
-  await page.getByTestId('ask-more').click()
-  await page.locator('[data-answer="stop"]').click()
-  await expect.poll(() => Boolean(answer)).toBe(true)
-  // The next thing is in hand, and is stopped, before the answer about the first is taken.
-  Object.assign(row, { state: 'working', ask: null, commission: { ...row.commission, id: 'c-next', status: 'working' }, rev: mock.state.cursor += 1 })
-  mock.push('sessions', { sessions: [row] })
-  await page.getByTestId('composer-stop').click()
-  await expect.poll(() => stops).toEqual(['c-next'])
-  await answer()
-  await expect.poll(() => stops).toEqual(['c-next', first])
-  await page.waitForTimeout(150)
-  await expect(page.getByTestId('composer-stop')).toBeDisabled()
-})
-
-test('refused and to be stopped, it is stopped also where only the reply to the refusal got lost', async ({ page }) => {
-  mock.set('asking')
-  await open(page)
-  await page.route('**/answer', async (route) => {
-    await route.fetch()
-    // Pushed long since.
-    await page.waitForTimeout(500)
-    await route.abort()
-  })
-  await page.getByTestId('ask-more').click()
-  await page.locator('[data-answer="stop"]').click()
-  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/stop')).length).toBe(1)
+  const stop = page.getByTestId('composer-stop')
+  const inHand = (id: string) => {
+    Object.assign(row, { commission: { ...row.commission, id }, rev: mock.state.cursor += 1 })
+    mock.push('sessions', { sessions: [row] })
+  }
+  await stop.click()
+  await expect(stop).toBeDisabled()
+  inHand('c-next')
+  await expect(stop).toBeEnabled()
+  await stop.click()
+  await expect(stop).toBeDisabled()
+  inHand(first)
+  await page.waitForTimeout(200)
+  await expect(stop).toBeDisabled()
+  expect(held).toEqual([first, 'c-next'])
 })
 
 test('a line after the last turn does not take its place: what can be done about it is still there', async ({ page }) => {
@@ -772,18 +736,35 @@ test('left before its end was on the screen, a conversation is not taken for rea
   expect(reads()).toEqual([])
 })
 
-test('refused and to be stopped: it says so when it could not be stopped, and can be stopped still', async ({ page }) => {
+test('refused and to be stopped: it says so when it did not stop, and can be stopped still', async ({ page }) => {
   mock.set('asking')
   await open(page)
-  await page.route('**/stop', (route) => route.abort())
+  // One that takes the answer and does not know the rest of it.
+  await page.route('**/answer', async (route) => {
+    await route.fulfill({ response: await route.fetch({ postData: JSON.stringify({ ...route.request().postDataJSON(), then_stop: undefined }) }) })
+  })
   await page.getByTestId('ask-more').click()
   await page.locator('[data-answer="stop"]').click()
   await expect(card(page)).toHaveCount(0)
-  await expect(page.locator('.session__draft.is-bad')).toBeVisible()
-  await page.unroute('**/stop')
+  await expect(page.locator('.session__draft.is-bad')).toContainText('没能让它停下')
   await page.getByTestId('composer-stop').click()
   await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
-  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/stop')).length).toBe(1)
+  await expect.poll(stops).toEqual(['/console/commissions/c-2/stop'])
+})
+
+test('a word in passing does not answer a question that was not on the screen yet', async ({ page }) => {
+  mock.set('asking')
+  const row = structuredClone(mock.state.sessions[0])
+  mock.state.sessions[0] = { ...row, state: 'working', ask: null, commission: { ...row.commission, status: 'working' } }
+  await open(page)
+  // Asked by now: only this window does not know.
+  mock.state.sessions[0] = row
+  await field(page).fill('顺便把箱子贴上标签')
+  await field(page).press('Enter')
+  await expect(page.getByText('放回输入框')).toBeVisible()
+  await page.getByText('放回输入框').click()
+  await expect(field(page)).toHaveValue('顺便把箱子贴上标签')
+  expect(answers()).toEqual([])
 })
 
 test('that it could not be stopped is said until something else is sent', async ({ page }) => {

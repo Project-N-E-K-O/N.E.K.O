@@ -187,6 +187,7 @@ const messages: AgencyMessages = {
     behind: '这只还有 {count} 件要问',
     others: '别的答法',
     denyAndStop: '拒绝，并让它停下',
+    notStopped: '拒绝了，但没能让它停下，可以再叫停一次。',
     note: '附一句话',
     notePlaceholder: '想附一句话就写在这里',
     words: '你的回答',

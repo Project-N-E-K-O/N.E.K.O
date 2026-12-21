@@ -53,7 +53,7 @@
       <!-- The answer itself, where it is given in words. -->
       <textarea
         v-if="writes" ref="field" v-model="typed" class="ask__field" rows="2" :placeholder="t('ask.wordsPlaceholder')" :aria-label="t('ask.words')" data-testid="ask-words"
-        @keydown="fieldDown" @keyup.enter.exact="fieldUp"
+        @keydown="enterKey.down" @keyup.enter.exact="fieldUp"
       />
     </div>
 
@@ -63,7 +63,7 @@
         <button v-for="item in others" :key="item.id" type="button" class="opt" :disabled="held" :data-answer="item.id" @click="item.run()">
           <span class="opt__text"><span class="opt__name">{{ item.name }}</span><span v-if="item.about" class="opt__about">{{ item.about }}</span></span>
         </button>
-        <textarea v-model="reply" class="ask__field" rows="1" :placeholder="t('ask.notePlaceholder')" :aria-label="t('ask.note')" data-testid="ask-note" @keydown="fieldDown" @keyup.enter.exact="fieldUp" />
+        <textarea v-model="reply" class="ask__field" rows="1" :placeholder="t('ask.notePlaceholder')" :aria-label="t('ask.note')" data-testid="ask-note" @keydown="enterKey.down" @keyup.enter.exact="fieldUp" />
       </div>
     </FoldBox>
 
@@ -97,7 +97,7 @@ import { useWords } from '../words'
 
 /**
  * `quiet`: how long the keys are let go by at first, in milliseconds: the user was typing when it came.
- * `answer`: gives the answer, and stops the work after it where that was asked for as well; fails when the
+ * `answer`: gives the answer, and has the work stopped with it where that was asked for as well; fails when the
  * answer was not taken. It is the page's to do: that it is answered may be pushed before the host's own reply
  * is here, and then this card is gone already.
  */
@@ -254,18 +254,12 @@ async function give(given: GivenAnswer, andStop = false) {
 // -- the keyboard ----------------------------------------------------------------------------------
 const card = ref<HTMLElement | null>(null)
 const enterKey = useEnterKey()
-/** Enter went down in the field: one that opened it is let go there as well, and sends nothing. */
-let begun = false
-function fieldDown(event: KeyboardEvent) {
-  if (event.key === 'Enter') begun = true
-  enterKey.down(event)
-}
-function fieldUp() {
-  if (begun) enterKey.up(main)
-  begun = false
-}
+/** Where the last Enter went down: one that opened a field is let go in there as well, and sends nothing. */
+let pressedIn: EventTarget | null = null
+const fieldUp = (event: KeyboardEvent) => { if (pressedIn === event.target) enterKey.up(main) }
 let deafUntil = 0
 function onKey(event: KeyboardEvent) {
+  if (event.key === 'Enter') pressedIn = event.target
   // Typed on from the input that was here a moment ago: not meant for what took its place.
   if (Date.now() < deafUntil) { event.preventDefault(); return }
   if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return

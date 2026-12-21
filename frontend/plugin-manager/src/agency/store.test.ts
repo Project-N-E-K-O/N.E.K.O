@@ -114,6 +114,14 @@ describe('the list', () => {
     pages(20)
     await vi.advanceTimersByTimeAsync(3_100)
     expect(store.sessions.map((each) => each.id).sort()).toEqual(['a', 'c'])
+    // Also where the list alone was asked for.
+    pushed.sessions({ sessions: [row('d', { cursor: 19 })] })
+    pages(21)
+    await store.loadSessions()
+    expect(store.rowOf('d')).not.toBeNull()
+    pages(20)
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.rowOf('d')).toBeNull()
     // Nobody is missing: however much goes on meanwhile, once is enough.
     pages(21)
     pushed.gap({})
@@ -359,6 +367,8 @@ describe('what the user said', () => {
       const reply = later<never>()
       vi.mocked(tellCommission).mockReturnValueOnce(reply.answer)
       const saying = store.say('a', text, 'tell')
+      // No question was on the screen: what waits for one is not answered by it.
+      expect(tellCommission).toHaveBeenLastCalledWith(expect.any(String), text, { question_id: null })
       pushed.item({ session: 'a', entry: brief(cursor, text) })
       await settle()
       expect(shown()).toEqual([])

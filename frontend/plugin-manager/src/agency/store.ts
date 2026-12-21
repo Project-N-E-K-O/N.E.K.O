@@ -105,7 +105,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   /** As of when it is known who is here: the last list, or the end of a session that was pushed since. The first connection goes on from there. */
   let listedTo = 0
-  async function loadSessions(): Promise<boolean> {
+  async function takeSessions(): Promise<boolean> {
     try {
       const { read, upTo, still } = await readSessions({})
       // Made before that, it would bring back who is gone since. It is asked for anew: something else in it may be new.
@@ -123,6 +123,12 @@ export const useAgencyStore = defineStore('agency', () => {
     } finally {
       loaded.value = true
     }
+  }
+  /** Whoever asks for the list: where that does not settle who is here, it is read once more in a while. */
+  async function loadSessions(): Promise<boolean> {
+    const settled = await takeSessions()
+    if (!settled) poll()
+    return settled
   }
   async function loadArchived() {
     try {
@@ -288,7 +294,8 @@ export const useAgencyStore = defineStore('agency', () => {
       if (how === 'start') await startCommission(session, text)
       else if (!commission) throw new Error('nothing in hand')
       else if (how === 'redirect') await redirectCommission(commission, text)
-      else await tellCommission(commission, text)
+      // From the input, which gives way to a question: none was seen.
+      else await tellCommission(commission, text, { question_id: null })
       const shown = now()
       if (shown) shown.state = 'there'
       reconcile()

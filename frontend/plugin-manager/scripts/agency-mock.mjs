@@ -294,7 +294,16 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       if (!row) return refuse('not_found', 404)
       const acting = state.waiting.get(id)
       const turn = acting?.turnId ?? state.journals.get(row.id)?.filter((each) => each.type === 'turn').pop()?.id
+      const stop = () => {
+        if (acting) { acting.cancel(); acting.over('stopped') } else {
+          const head = state.journals.get(row.id)?.filter((each) => each.type === 'turn').pop()
+          if (head) put(row.id, { ...head, ended_at: nowSeconds(), end: 'stopped' })
+          change(row.id, { state: 'idle', ask: null, commission: { ...row.commission, status: 'cancelled' } })
+        }
+      }
       if (what === 'tell' || what === 'redirect') {
+        // Not what the user saw when they said it: it is not taken for an answer.
+        if ('question_id' in body && body.question_id !== (row.ask?.id ?? null)) return refuse('not_taken')
         put(row.id, entry('brief', turn, id, { from: 'user', human: true, text: body.text }))
         return json({ success: true })
       }
@@ -307,15 +316,12 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         if (open) put(row.id, { ...open, state: 'answered', choice: body.choice, answer: body.text ?? Object.values(body.selected ?? {}).flat().join('，') })
         push('ask', { session: row.id, commission: id, question_id: question, state: 'answered', choice: body.choice })
         change(row.id, { state: 'working', ask: null, asks_behind: 0, doing: '接着办', commission: { ...row.commission, status: 'working' } })
-        acting?.next(body.choice)
-        return json({ success: true, note_taken: body.note ? true : null })
+        if (body.then_stop) stop()
+        else acting?.next(body.choice)
+        return json({ success: true, note_taken: body.note ? true : null, ...(body.then_stop && { stopped: true }) })
       }
       if (what === 'stop') {
-        if (acting) { acting.cancel(); acting.over('stopped') } else {
-          const head = state.journals.get(row.id)?.filter((each) => each.type === 'turn').pop()
-          if (head) put(row.id, { ...head, ended_at: nowSeconds(), end: 'stopped' })
-          change(row.id, { state: 'idle', ask: null, commission: { ...row.commission, status: 'cancelled' } })
-        }
+        stop()
         return json({ status: 'cancelled' })
       }
       if (what === 'use-builtin') {

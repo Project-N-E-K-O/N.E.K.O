@@ -189,6 +189,7 @@ const messages: AgencyMessages = {
     behind: 'ещё {count} вопрос | ещё {count} вопроса | ещё {count} вопросов',
     others: 'Ответить иначе',
     denyAndStop: 'Отказать и остановить',
+    notStopped: 'Отказ принят, но остановить не удалось. Можно остановить ещё раз.',
     note: 'Добавить пару слов',
     notePlaceholder: 'Пара слов от вас, если хотите',
     words: 'Ваш ответ',

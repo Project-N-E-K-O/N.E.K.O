@@ -25,7 +25,7 @@
             <!-- Kept while a question stands in its place: what was typed stays typed. -->
             <ComposerBox
               v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="stopping.has(commission)"
-              @send="send" @stop="onStop" @typed="typedAt = Date.now()"
+              @send="send" @stop="stop" @typed="typedAt = Date.now()"
             />
           </div>
           <p v-if="(question || elsewhere) && draft.trim()" class="session__draft" data-testid="draft-kept"><NekoIcon :icon="iconEdit" :size="14" /><span>{{ t('composer.kept') }}<em>{{ t('composer.quoted', { text: draft.trim() }) }}</em></span></p>
@@ -44,11 +44,10 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
-import { recallFamiliar, stopCommission } from '@/api/console'
+import { answerCommission, recallFamiliar, stopCommission } from '@/api/console'
 import type { BoardAsk } from '@/api/console'
-import { describeAnswerError } from '@/components/power/ask'
+import { answerBody, describeAnswerError } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
-import { sendAnswer } from '@/components/power/useAskAnswers'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
@@ -118,9 +117,10 @@ async function answer(what: GivenAnswer, andStop: boolean) {
   // Its reply may come late, when the next question was answered as well: then nothing is said of this one any more.
   const latest = () => answering.value === mine
   try {
-    const note = await sendAnswer(of, what, ask, tt)
+    // To stop it as well is one thing with the answer: the host knows which run it was that asked.
+    const done = await answerCommission(of, { ...answerBody(what, ask), ...(andStop && { then_stop: true }) })
     if (latest()) {
-      said.value = note
+      said.value = [done?.note_taken === false && tt('power.ask.noteLost'), andStop && !done?.stopped && t('ask.notStopped')].filter(Boolean).join(' ')
       given.value = mine
     }
   } catch (failure) {
@@ -129,11 +129,9 @@ async function answer(what: GivenAnswer, andStop: boolean) {
     // The card says it, where it still stands: answered elsewhere meanwhile, it is gone.
     if (question.value?.id === ask.id) throw failure
     if (last) said.value = describeAnswerError(failure, tt, te)
-    // To be stopped it was all the same, whoever answered.
-    if (!andStop) return
+    return
   }
   if (!store.live) void store.loadSessions()
-  if (andStop) await stop(of)
 }
 watch(question, (now, before) => {
   const glide = shell.value && glideOf(shell.value)
@@ -179,23 +177,19 @@ async function back(id: number) {
 // -- stop, and call back ---------------------------------------------------------------------------
 /** The commissions that are being stopped: none waits for another. */
 const stopping = shallowReactive(new Set<string>())
-async function stop(of: string = commission.value) {
+async function stop() {
+  const of = commission.value
   if (!of || stopping.has(of)) return
+  said.value = ''
   stopping.add(of)
   try {
     await stopCommission(of)
     if (!store.live) await store.loadSessions()
   } catch (failure) {
-    // Behind what is said of the answer it came with.
-    said.value = [said.value, describe(failure)].filter(Boolean).join(' ')
+    said.value = describe(failure)
   } finally {
     stopping.delete(of)
   }
-}
-/** Pressed by itself. After an answer, what is said of that answer stays. */
-function onStop() {
-  said.value = ''
-  void stop()
 }
 const recalling = ref(false)
 async function recall() {

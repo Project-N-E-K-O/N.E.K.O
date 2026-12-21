@@ -189,6 +189,7 @@ const messages: AgencyMessages = {
     behind: '1 pregunta más | {count} preguntas más',
     others: 'Otras respuestas',
     denyAndStop: 'Rechazar y pararlo',
+    notStopped: 'Rechazado, pero no se pudo parar. Puedes volver a pararlo.',
     note: 'Unas palabras',
     notePlaceholder: 'Añade unas palabras si quieres',
     words: 'Tu respuesta',

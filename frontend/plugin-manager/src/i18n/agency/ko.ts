@@ -187,6 +187,7 @@ const messages: AgencyMessages = {
     behind: '질문이 {count}개 더 있어요',
     others: '다르게 대답하기',
     denyAndStop: '거절하고 멈추게 하기',
+    notStopped: '거절했지만 멈추지 못했어요. 한 번 더 멈춰 보세요.',
     note: '한마디 덧붙이기',
     notePlaceholder: '덧붙일 말이 있으면 여기에',
     words: '내 대답',

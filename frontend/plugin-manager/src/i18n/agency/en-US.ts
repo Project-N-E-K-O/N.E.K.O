@@ -195,6 +195,7 @@ const messages = {
     behind: '1 more question | {count} more questions',
     others: 'Other answers',
     denyAndStop: 'Refuse, and stop it',
+    notStopped: 'Refused, but it did not stop. You can try stopping it again.',
     note: 'A word to go with it',
     notePlaceholder: 'Add a word (optional)',
     words: 'Your answer',

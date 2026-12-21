@@ -187,6 +187,7 @@ const messages: AgencyMessages = {
     behind: 'ほかに {count} 件の質問',
     others: 'ほかの答え方',
     denyAndStop: '断って、作業も止める',
+    notStopped: '断りましたが、止められませんでした。もう一度止めてみてください。',
     note: 'ひとこと添える',
     notePlaceholder: 'ひとこと添えるならここに',
     words: 'あなたの答え',
