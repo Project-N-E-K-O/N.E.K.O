@@ -1274,6 +1274,108 @@ async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, 
         await _close((socket, endpoint))
 
 
+@pytest.fixture
+def startup_photos(monkeypatch):
+    import base64
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from tests.unit.test_offline_reply_ownership import _bind_like_lifecycle, _client, _text, _wire_text_path
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    old, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.session_ready = False
+    manager._starting_session_count = 1
+    new = _client()
+    _bind_like_lifecycle(manager, new)
+    new.script = [[_text("ok"), _text("", "stop")]]
+    waiting = {}
+
+    async def send(kind, data, **fields):
+        if kind != "text":
+            with Image.new("RGB", (data, data), "blue") as image, BytesIO() as output:
+                image.save(output, "JPEG")
+                data = "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+        message = {
+            "input_type": kind, "data": data, "request_id": "A",
+            "_attachment_request_id": "socket:A", **fields,
+        }
+        if not await websocket_router._queue_visual_input(manager, message, waiting=waiting):
+            await manager.stream_data(message)
+
+    def replace_session():
+        manager.session = new
+        manager._starting_session_count = 0
+        manager.session_ready = True
+
+    return old, new, manager, send, replace_session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["screen", "camera", "user_image", "avatar_drop_image", "multi"])
+@pytest.mark.parametrize("drain_first", [False, True])
+async def test_starting_session_cannot_lose_a_scheduled_photo(startup_photos, kind, drain_first):
+    from tests.unit.test_offline_reply_ownership import _system
+    from tests.unit.test_terminal_control import _until
+
+    old, new, manager, send, replace_session = startup_photos
+    release = asyncio.Event()
+    dispatch = manager.stream_after_attachments
+
+    async def delayed(message, *args, **kwargs):
+        # Only the first sibling reaches the startup buffer before replacement.
+        if not (kind == "multi" and message["input_type"] == "screen"):
+            await release.wait()
+        await dispatch(message, *args, **kwargs)
+
+    manager.stream_after_attachments = delayed
+    try:
+        if kind == "multi":
+            await send("screen", 12)
+            await send("user_image", 16)
+            await _until(lambda: len(manager.pending_input_data) == 1)
+        else:
+            if kind in ("user_image", "avatar_drop_image"):
+                await send("screen", 12, input_kind="image_only")
+            await send(kind, 16)
+
+        replace_session()
+        if drain_first:
+            release.set()
+            await _until(lambda: not manager._pending_visual_uploads)
+        await send("text", "old caption")
+        assert not old.requests and not new.requests
+        assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+    finally:
+        release.set()
+        await asyncio.gather(*manager._pending_visual_uploads)
+    await manager._flush_pending_input_data()
+    assert not new._pending_images
+
+
+@pytest.mark.asyncio
+async def test_fully_buffered_photos_replay_together_after_startup_replacement(startup_photos):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode
+    from tests.unit.test_offline_reply_ownership import _system
+    from tests.unit.test_terminal_control import _until
+
+    old, new, manager, send, replace_session = startup_photos
+    await send("screen", 12)
+    await send("user_image", 16)
+    await send("text", "caption")
+    await _until(lambda: len(manager.pending_input_data) == 3)
+    replace_session()
+    await manager._flush_pending_input_data()
+
+    assert not old.requests and len(new.requests) == 1
+    assert [_decode(image).width for image in _attached_b64(new.requests)] == [12, 16]
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn end", "A")]
+    assert not new._pending_images and not manager.pending_input_data
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("new_id", ["B", "A"])
 @pytest.mark.parametrize("standalone", [False, True])

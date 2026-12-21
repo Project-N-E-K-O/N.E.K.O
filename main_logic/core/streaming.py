@@ -725,13 +725,10 @@ class StreamingMixin:
             and not _is_live_share_frame(message)
         ):
             request = message[AttachmentRequest] = waiting.setdefault(key, AttachmentRequest())
-            if (
-                request.client is None and getattr(self, "session_ready", False)
-                and self._live_share_frame_targets_text_session()
-            ):
-                # Pasted and dropped images can also queue behind a standalone
-                # photo. Bind before the caption can reach a different session.
-                request.bind(SessionIdentity.capture(self), scheduled=True)
+            if self._live_share_frame_targets_text_session():
+                # The router can queue a photo as soon as the offline client
+                # is installed, even before startup opens the input gate.
+                request.schedule_image(self)
             if len(waiting) > _MAX_UNCAPTIONED_REQUESTS:
                 oldest = next(iter(waiting))
                 waiting.pop(oldest).retired = True
@@ -778,6 +775,8 @@ class StreamingMixin:
             await self.stream_data(message)
         elif caption:
             await self._abandon_photo_caption(message, session=session)
+        elif (request := message.get(AttachmentRequest)) is not None:
+            request.retired = True
 
     async def stream_data(self, message: dict):  # Send media data to Core API.
         input_type = message.get("input_type")
@@ -825,11 +824,6 @@ class StreamingMixin:
             if input_type == "text":
                 await self._abandon_photo_caption(message)
             return
-        if request is not None and request.scheduled and input_type in _IMAGE_INPUT_TYPES:
-            # The upload task reached Core. A buffered frame can still move
-            # with startup, so bind permanently only when validation begins.
-            request.client = None
-            request.scheduled = False
         # Slash mini-game shortcuts (/一起看, /足球, etc.) need no LLM session; handle before session-readiness
         # checks, automatic creation, and realtime→offline handoff. Otherwise creation failure
         # disables commands, and typing /一起看 in a voice session would first tear it down.
@@ -847,6 +841,10 @@ class StreamingMixin:
             message.pop(_RESERVED_TEXT_ORDER, None)
         # Check whether session is ready.
         async with self.input_cache_lock:
+            if request is not None and input_type in _IMAGE_INPUT_TYPES:
+                if not request.matches(self):
+                    return
+                request.accept_image()
             if (
                 getattr(self, "_pending_input_flush_active", False)
                 or getattr(self, "_pending_input_flush_scheduled", None) is not None

@@ -64,11 +64,26 @@ class AttachmentRequest:
     generation: int | None = None
     connection_generation: int | None = None
     retired: bool = False
-    scheduled: bool = False
+    scheduled_images: int = 0
 
-    def bind(self, owner: SessionIdentity, *, scheduled=False) -> None:
+    def schedule_image(self, manager) -> None:
+        if self.client is None:
+            self.bind(SessionIdentity.capture(manager))
+        elif not self.scheduled_images:
+            return  # Validation already made this binding permanent.
+        self.scheduled_images += 1
+
+    def accept_image(self) -> None:
+        # Siblings share a receipt. Only a fully buffered batch may move
+        # with startup while another session takes over.
+        if self.scheduled_images:
+            self.scheduled_images -= 1
+            if not self.scheduled_images:
+                self.client = None
+
+    def bind(self, owner: SessionIdentity) -> None:
         # An uncaptioned upload must not keep a retired provider alive.
-        self.scheduled = scheduled
+        self.scheduled_images = 0
         self.client = ref(owner.session)
         self.generation = owner.generation
         self.connection_generation = owner.connection_generation
