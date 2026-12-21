@@ -13,5 +13,6 @@
 | [04 事务所界面](04-agency-ui.md) | 版面、会话栏、对话、提问、输入框、看板、召唤使魔、动效 |
 | [05 分期和 PR 计划](05-plan.md) | 每个 PR 做什么、谁来做、怎么验证、先后 |
 | [06 跨种类的联动](06-cross-kind-delegation.md) | 不同种类的使魔之间怎么派活：同伴怎么登记、结果怎么回来、上限、权限、改动怎么隔离 |
+| [07 多账号](07-accounts.md) | 同一种使魔登记几个账号：一个账号一份配置目录、登录在它自己的程序里、手动选、不碰凭据 |
 
 相关：喵能力本身的设计在 [`../nekopower-rewrite.md`](../nekopower-rewrite.md)，界面规范在 [`../ui-overhaul/00-design-language.md`](../ui-overhaul/00-design-language.md)。
