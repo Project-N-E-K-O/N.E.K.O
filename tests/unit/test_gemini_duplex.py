@@ -186,6 +186,46 @@ async def test_same_interaction_reconnect_and_local_interrupt(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_duplex_first_result_after_same_interaction_reattach(monkeypatch):
+    first, second = Socket(), Socket()
+    client, api = setup(monkeypatch, first, second)
+    saved, release = asyncio.Event(), asyncio.Event()
+
+    async def save(call):
+        saved.set()
+        await release.wait()
+        return ToolResult(call.call_id, call.name, {"saved": True})
+
+    client.set_tools([ToolDefinition("save", "save a document")])
+    client.on_tool_call = AsyncMock(side_effect=save)
+    await client.connect("test")
+    loop = asyncio.create_task(client.handle_messages())
+    try:
+        await client.stream_audio(b"\x00\x11" * 1600)
+        first.caption("user", "u", "save")
+        first.push("function_call", call_id="original", name="save", arguments={})
+        await asyncio.wait_for(saved.wait(), 3)
+        await client.cancel_for_audio_takeover()
+        first.push("interaction.requires_reconnection")
+        await until(lambda: client.ws.socket is second)
+        release.set()
+        await until(lambda: any(e["event_type"] == "function_result" for e in second.sent))
+        api.create.assert_awaited_once()
+        assert [c.args[0] for c in api.connect.call_args_list] == ["one", "one"]
+        client.on_tool_call.assert_awaited_once()
+        assert not any(e["event_type"] == "function_result" for e in first.sent)
+        assert [e for e in second.sent if e["event_type"] == "function_result"] == [{
+            "event_type": "function_result", "name": "save", "call_id": "original",
+            "result": {"saved": True}, "is_error": False,
+        }]
+        assert client.ws.dialogue.muted
+    finally:
+        release.set()
+        await client.close()
+        await asyncio.wait_for(loop, 1)
+
+
+@pytest.mark.asyncio
 async def test_no_promotion_without_ack(monkeypatch):
     socket = Socket(fail=True)
     client, api = setup(monkeypatch, socket)
@@ -1036,5 +1076,11 @@ async def test_duplex_music_on_start(monkeypatch, mode):
             assert len(music) == 1
             track = {"regular": "Track A", "duplex": "Track B", "duplex_event": "Track C"}[mode]
             assert track in music[0]["detail"]
+            if mode == "duplex":
+                assert not await manager.trigger_agent_callbacks()
+                assert music[0] in manager.pending_agent_callbacks
+                await manager.end_session(by_server=True)
+                assert track in manager.drain_agent_callbacks_for_llm()
+                assert not manager.drain_agent_callbacks_for_llm()
     finally:
         await drain_manager(manager, clients, starting)
