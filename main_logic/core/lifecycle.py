@@ -1929,6 +1929,7 @@ class LifecycleMixin:
 
         live_session = self.session
         live_socket = getattr(self, "websocket", None)
+        reload_generation = getattr(self, "_reload_generation", 0)
         if getattr(live_session, "waiting_for_voice_activation", False) is True:
             return
         boundary_id = getattr(self, "_memory_summary_boundary_id", None)
@@ -1987,11 +1988,20 @@ class LifecycleMixin:
             # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
             _, _, _, profiles, _, _, _, _, _ = await self._config_manager.aget_character_data()
             controller = getattr(self, "websocket", None)
-            if not still_current() or (controller is not live_socket and (
-                window.pin(controller) is not None or window.pin(live_socket) is not None
-            )):
+            if not still_current():
                 return
-            await window.refresh_profiles(self, profiles, controller, prewarming_session=live_session)
+            if controller is not live_socket:
+                uid = window.pin(live_socket)
+                if uid != window.pin(controller):
+                    return
+                if uid is not None and (
+                    getattr(self, "_reload_pending", False)
+                    or getattr(self, "_reload_generation", 0) != reload_generation
+                ):
+                    return
+            # The original socket owns this read. A matching reconnect can
+            # reuse it, but a stale profile can never evict the new socket.
+            await window.refresh_profiles(self, profiles, live_socket, prewarming_session=live_session)
             settings_voice_id = await self.asettings_voice_over_default(
                 self._get_voice_id(), core_config_snapshot,
             )

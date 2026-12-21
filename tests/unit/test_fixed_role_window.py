@@ -166,7 +166,50 @@ async def test_prewarm_rejecting_a_reused_name_retires_the_live_session_once(hos
         await drain_manager(manager, clients, prep, listener)
 
 
-@pytest.mark.parametrize("change", ["session", "fixed_page", "ordinary_reconnect"])
+async def test_same_character_reconnect_during_profile_read_finishes_prewarm(host, monkeypatch):
+    from tests.unit.session_handoff_harness import MemoryConfig, ProviderClient, drain_manager, make_full_manager
+
+    monkeypatch.setattr(MemoryConfig, "get_character_data", lambda _: _profile(FIRST))
+    manager, _, clients = await make_full_manager(monkeypatch)
+    sessions, _ = host
+    sessions["cat"] = manager
+    first, second = _fixed(), _fixed()
+    sockets = [(first, _connect(first, "cat"))]
+    await _until(lambda: manager.websocket is first)
+    manager.input_mode = "text"
+    live = manager.session = ProviderClient()
+    manager.is_active = True
+    manager.is_preparing_new_session = True
+    manager.pending_session_warmed_up_event = asyncio.Event()
+    pending = ProviderClient()
+    pending.allow_connect.set()
+    manager._create_offline_vlm_client = lambda **_: pending
+    memory = AsyncMock(return_value=SimpleNamespace(is_success=True, text=""))
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(get=memory))
+
+    async def reconnect():
+        sockets.append((second, _connect(second, "cat")))
+        await _until(lambda: manager.websocket is second)
+        return _profile(FIRST)
+
+    manager._config_manager.aget_character_data = reconnect
+    prep = manager.background_preparation_task = asyncio.create_task(manager._background_prepare_pending_session())
+    try:
+        await asyncio.wait_for(prep, 3)
+        assert manager.websocket is second and not second.closed
+        assert manager.session is live and not live.closed.is_set()
+        assert manager.pending_session is pending and pending.connect_entered.is_set()
+        assert manager.pending_session_warmed_up_event.is_set()
+        memory.assert_awaited_once()
+    finally:
+        await _close(*sockets)
+        await drain_manager(manager, clients, prep)
+
+
+@pytest.mark.parametrize("change", [
+    "session", "fixed_page", "ordinary_reconnect", "different_uid", "duplicate_uid",
+    "registry_changed", "reload_pending", "reloaded",
+])
 async def test_prewarm_rechecks_ownership_after_reading_profiles(monkeypatch, change):
     from tests.unit.session_handoff_harness import MemoryConfig, drain_manager, make_full_manager
 
@@ -175,12 +218,26 @@ async def test_prewarm_rechecks_ownership_after_reading_profiles(monkeypatch, ch
     ordinary = change == "ordinary_reconnect"
     manager.websocket = _LiveSocket() if ordinary else _fixed()
     manager.session = SimpleNamespace(close=AsyncMock())
-    controller = manager.websocket if change == "session" else (_LiveSocket() if ordinary else _fixed(tab="next"))
+    if change == "session":
+        controller = manager.websocket
+    elif ordinary:
+        controller = _LiveSocket()
+    else:
+        controller = _fixed(SECOND if change == "different_uid" else FIRST, tab="next")
     session = SimpleNamespace(close=AsyncMock()) if change == "session" else manager.session
 
     async def read_then_replace():
         manager.websocket, manager.session = controller, session
-        return _profile(FIRST if ordinary else SECOND)
+        profile = _profile(SECOND if change in ("session", "fixed_page", "different_uid") else FIRST)
+        if change == "duplicate_uid":
+            profile[3]["other"] = profile[3]["cat"]
+        elif change == "registry_changed":
+            manager._window_registry_uid = SECOND
+        elif change == "reload_pending":
+            manager._reload_pending = True
+        elif change == "reloaded":
+            manager._reload_generation = getattr(manager, "_reload_generation", 0) + 1
+        return profile
 
     manager._config_manager.aget_character_data = read_then_replace
     # Observe whether preparation continues, stopping before any model call.
