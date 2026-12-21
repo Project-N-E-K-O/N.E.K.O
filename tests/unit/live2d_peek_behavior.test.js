@@ -693,6 +693,35 @@ test('a queued peek move samples the cursor again before choosing the release wi
     assert.deepEqual(settlements, [[121, 380, 142, 401]]);
 });
 
+test('continuous peek moves advance on each cursor reply and keep the latest fullscreen point', async () => {
+    const { window, model, send } = startPowerSavePeekDrag({ offsetX: 0, offsetY: 280 });
+    const pending = [];
+    window.electronScreen = { getCursorPoint: () => new Promise(resolve => pending.push(resolve)) };
+    const reply = async (screenX, screenY) => {
+        assert.equal(pending.length, 1);
+        pending.shift()({ screenX, screenY });
+        await new Promise(resolve => setImmediate(resolve));
+    };
+
+    send('pointermove', 141, 345);
+    send('pointermove', 142, 346);
+    send('pointermove', 143, 347);
+    await reply(142, 626);
+    assert.deepEqual([model.x, model.y], [121, 605]);
+    send('pointermove', 144, 348);
+    await reply(144, 628);
+    assert.deepEqual([model.x, model.y], [123, 607]);
+    send('pointermove', 145, 629);
+    await reply(145, 629);
+    assert.deepEqual([model.x, model.y], [124, 608]);
+    send('pointermove', 146, 630);
+    await reply(146, 630);
+    assert.deepEqual([model.x, model.y], [126, 610]);
+    send('pointermove', 147, 631);
+    assert.deepEqual([model.x, model.y], [127, 611]);
+    assert.equal(pending.length, 0);
+});
+
 test('wheel zoom takes ownership of position while a peek release is awaiting the cursor', async () => {
     const { window, model, send, settlements } = startPowerSavePeekDrag();
     const manager = window.live2dManager;

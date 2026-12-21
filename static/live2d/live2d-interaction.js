@@ -2140,7 +2140,7 @@ function getLive2DPeekDragCrop(event, pointer) {
     const origin = normalizeLive2DPoint(crop.virtualBounds);
     const offset = normalizeLive2DPoint({ x: crop.offsetX, y: crop.offsetY });
     if (!origin || !offset || (!offset.x && !offset.y)) return null;
-    return { origin, offset, last: pointer, sequence: 0, pending: null };
+    return { origin, offset, last: pointer, sampling: false, queuedMove: null };
 }
 
 // 主进程读取的是处理 IPC 时的光标。松手时仅允许与事件吻合的采样辅助判断，
@@ -2457,29 +2457,43 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     const placePeekDragPoint = async (event, pointer, releasing) => {
         const crop = releasing ? pendingPeekRelease : peekDragCrop;
         const grab = dragGrabLocalPoint;
-        const sequence = ++crop.sequence;
-        let point = pointer || crop.last;
+        const place = point => {
+            crop.last = point;
+            const screenPoint = { screenX: crop.origin.x + point.x, screenY: crop.origin.y + point.y };
+            placeLive2DGrabPointAtPointer(model, grab, point);
+            if (!releasing) {
+                dragHintLastPointer = screenPoint;
+                void recordDragHintPointerEdgeApproach();
+            }
+            return screenPoint;
+        };
         const cropped = !!getLive2DNiriPetPhysicalCropApi();
         // 原生窗口可能先于裁剪 API 恢复。此时 pointer 已加过偏移，取原始窗口坐标再判别。
         const restored = Math.abs(window.screenX - crop.origin.x) <= 1 &&
             Math.abs(window.screenY - crop.origin.y) <= 1;
-        if (pointer && (!cropped || restored)) {
-            const local = cropped ? getLive2DNiriPetPointerCoordinates(event).local : pointer;
-            const isCurrent = () => crop.sequence === sequence &&
-                (releasing ? pendingPeekRelease === crop : peekDragCrop === crop && this._isDraggingModel) &&
-                this.currentModel === model && !model.destroyed && this._isModelReadyForInteraction &&
-                !isLive2DHostModelDragActive();
-            // 移动只保留排队中的最新事件。旧请求返回后重新采样，不能用旧光标判断新事件。
-            // 松手不排队，立即独立采样。
-            if (!releasing && crop.pending) {
-                await crop.pending;
-                if (!isCurrent()) return null;
+        if (!pointer || (cropped && !restored)) return place(pointer || crop.last);
+
+        let sample = {
+            local: cropped ? getLive2DNiriPetPointerCoordinates(event).local : pointer,
+            nativeFullscreen: !cropped && event.isTrusted !== false
+        };
+        // 移动期间只替换排队的事件，不能让连续移动作废正在采样的结果。松手独立采样。
+        if (!releasing && crop.sampling) {
+            crop.queuedMove = sample;
+            return null;
+        }
+        const isCurrent = () =>
+            (releasing ? pendingPeekRelease === crop : peekDragCrop === crop && this._isDraggingModel) &&
+            this.currentModel === model && !model.destroyed && this._isModelReadyForInteraction &&
+            !isLive2DHostModelDragActive();
+        const { x: scaleX, y: scaleY } = model.scale;
+        do {
+            if (!releasing) {
+                crop.sampling = true;
+                crop.queuedMove = null;
             }
-            const { x: scaleX, y: scaleY } = model.scale;
-            const request = resolveLive2DPeekDragPoint(crop, local, releasing);
-            if (!releasing) crop.pending = request;
-            point = await request;
-            if (!releasing) crop.pending = null;
+            const point = await resolveLive2DPeekDragPoint(crop, sample.local, releasing);
+            if (!releasing) crop.sampling = false;
             if (!isCurrent()) return null;
             // 松手后缩放会自行吸附并保存，不能按新缩放重新放置旧抓取点。
             if (releasing && (model.scale.x !== scaleX || model.scale.y !== scaleY)) return null;
@@ -2487,17 +2501,17 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
                 if (!releasing) galDragBlocked = true;
                 return null;
             }
-            // 壳轮询合成的事件不能证明原生事件已切换到整屏坐标。
-            if (!releasing && !cropped && event.isTrusted !== false && point === local) peekDragCrop = null;
-        }
-        crop.last = point;
-        const screenPoint = { screenX: crop.origin.x + point.x, screenY: crop.origin.y + point.y };
-        placeLive2DGrabPointAtPointer(model, grab, point);
-        if (!releasing) {
-            dragHintLastPointer = screenPoint;
-            void recordDragHintPointerEdgeApproach();
-        }
-        return screenPoint;
+            if (releasing) return place(point);
+            // 确认原生事件已切到整屏坐标后，直接跟到最新原生位置。壳合成的事件仍需校验。
+            const next = crop.queuedMove;
+            if (sample.nativeFullscreen && point === sample.local && (!next || next.nativeFullscreen)) {
+                peekDragCrop = null;
+                return place(next?.local ?? point);
+            }
+            place(point);
+            sample = next;
+        } while (sample);
+        return null;
     };
 
     const onDragEnd = async (event) => {
