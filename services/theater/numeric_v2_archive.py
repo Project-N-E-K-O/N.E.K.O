@@ -837,6 +837,12 @@ class NumericV2ArchiveStore:
                         receipt["character_id"],
                         raise_on_io_error=True,
                     ):
+                        if not self._same_receipt_owner(unpublished, session, session_id):
+                            # The receipt id seed omits the story and the opening clock, so a leftover
+                            # copy of another story that reused this Session id still carries our
+                            # character. Publishing it would put a different performance into this
+                            # story's cold archive, so only this performance's own copy is recovered.
+                            continue
                         try:
                             # Persist the recovered watermark through the old receipt before its staged copy is
                             # consumed: if writing the successor fails, the retry must not declare the range that
@@ -867,9 +873,10 @@ class NumericV2ArchiveStore:
                             archived_through_revision = max(archived_through_revision, published_through)
                 # A version that already published leaves no staged copy, so the loop above sees nothing even
                 # though its range is in memory. Recover that watermark from what outlives the lost pointer:
-                # the newest written receipt of this Session (same character) and the cold archive, which is
-                # only replaced after memory confirmed the performance. Without it the successor declares
-                # `archive_from_revision=1` and the capsule archives revisions the player already recorded.
+                # the newest written receipt of this Session for this story, character and performance, and
+                # the cold archive, which is only replaced after memory confirmed the performance. Without it
+                # the successor declares `archive_from_revision=1` and the capsule archives revisions the
+                # player already recorded.
                 ended_revision = int(session.revision)
                 opening_performed_at = str(getattr(session, "opening_performed_at", "") or "")
                 recovered_through = -1
@@ -883,9 +890,8 @@ class NumericV2ArchiveStore:
                     character_id=str(receipt["character_id"]),
                     raise_on_io_error=True,
                 )
-                if (
-                    newest_written is not None
-                    and str(newest_written.get("character_id") or "") == str(receipt["character_id"])
+                if newest_written is not None and self._same_receipt_owner(
+                    newest_written, session, session_id
                 ):
                     newest_through = newest_written.get(
                         "archive_through_revision",

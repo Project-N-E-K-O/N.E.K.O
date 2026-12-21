@@ -10695,6 +10695,38 @@ def test_restart_conflicts_when_the_cold_archive_belongs_to_another_story(tmp_pa
         assert store.load(ended.json()["end_receipt_id"])["status"] == "written"
 
 
+def _performance_session(
+    session_id: str,
+    binding: dict,
+    story_id: str,
+    revision: int,
+    opening_performed_at: str,
+):
+    """A Session of one story that reuses an id a different story already used."""
+
+    def session(target_revision: int):
+        return SimpleNamespace(
+            story_package_id=story_id,
+            session_id=session_id,
+            revision=target_revision,
+            catgirl_binding=binding,
+            opening_performed_at=opening_performed_at,
+            forgotten_through_revision=-1,
+            opening_performance={"performance": "本场开场。"},
+            performance_history=tuple(
+                {
+                    "revision": index,
+                    "performed_at": opening_performed_at,
+                    "input_text": "继续",
+                    "performance": {"parts": [{"type": "text", "text": "本场第%d幕" % index}]},
+                }
+                for index in range(1, target_revision + 1)
+            ),
+        )
+
+    return session(revision)
+
+
 def test_a_legacy_copy_keeps_the_receipt_that_confirms_its_own_version(tmp_path):
     """An equal-revision legacy copy still leaves its written receipt as the only confirmation."""
 
@@ -10814,3 +10846,74 @@ def test_a_superseded_commit_finishes_when_the_staged_copy_cannot_be_deleted(tmp
 
     assert str(successor["receipt_id"]) != second_id
     assert successor["revision"] == 4
+
+
+def test_a_reused_session_id_does_not_inherit_the_previous_storys_watermark(tmp_path):
+    """A leftover receipt of another story must not make this story's first revision look saved."""
+
+    session_id = "reused_id_other_story"
+    binding = {
+        "character_id": "character_reused_id_other_story",
+        "catgirl_name": "小禾",
+        "player_address": "姐姐",
+    }
+    store = NumericV2ArchiveStore(tmp_path)
+    old = store.create_or_get(_performance_session(
+        session_id, binding, "story_reused_old", 2, "2026-12-20T10:00:00+00:00",
+    ))
+    store.stage_public_archive(
+        receipt=old,
+        title="旧剧本",
+        session=_performance_session(session_id, binding, "story_reused_old", 2, "2026-12-20T10:00:00+00:00"),
+        ending=None,
+    )
+    old = store.update(old, status="written")
+    assert store.commit_staged_public_archive(old).status == "complete"
+    store._session_path(session_id).unlink()
+
+    fresh = store.create_or_get(_performance_session(
+        session_id, binding, "story_reused_new", 1, "2026-12-21T09:00:00+00:00",
+    ))
+
+    # The watermark of the old story describes a performance this Session never recorded.
+    assert fresh["status"] == "pending"
+    assert fresh["story_id"] == "story_reused_new"
+    assert fresh["archive_from_revision"] == 1
+    assert fresh["include_opening"] is True
+
+
+def test_a_reused_session_id_does_not_publish_another_storys_staged_copy(tmp_path):
+    """A staged copy of another story must stay staged when this Session id is reused."""
+
+    session_id = "reused_id_other_story_staged"
+    binding = {
+        "character_id": "character_reused_id_other_story_staged",
+        "catgirl_name": "小禾",
+        "player_address": "姐姐",
+    }
+    store = NumericV2ArchiveStore(tmp_path)
+    old = store.create_or_get(_performance_session(
+        session_id, binding, "story_reused_staged_old", 2, "2026-12-20T10:00:00+00:00",
+    ))
+    store.stage_public_archive(
+        receipt=old,
+        title="旧剧本",
+        session=_performance_session(
+            session_id, binding, "story_reused_staged_old", 2, "2026-12-20T10:00:00+00:00",
+        ),
+        ending=None,
+    )
+    old = store.update(old, status="written")
+    old_id = str(old["receipt_id"])
+    store._session_path(session_id).unlink()
+
+    fresh = store.create_or_get(_performance_session(
+        session_id, binding, "story_reused_staged_new", 1, "2026-12-21T09:00:00+00:00",
+    ))
+
+    # Publishing it would put the old story's performance into this story's cold archive.
+    assert fresh["status"] == "pending"
+    assert fresh["archive_from_revision"] == 1
+    assert store.has_staged_public_archive(old_id) is True
+    assert store.load(old_id) is not None
+    assert not store._public_archive_path(session_id).is_file()
