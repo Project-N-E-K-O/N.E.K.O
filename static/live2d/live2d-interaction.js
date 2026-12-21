@@ -2203,25 +2203,19 @@ Live2DManager.prototype._settleLive2DDragTerminal = async function (model, optio
     const expectedGeneration = Number.isFinite(Number(options.dragGeneration))
         ? Number(options.dragGeneration)
         : (Number(this._live2DDragGeneration) || 0);
+    let settledWheelGeneration;
     const isCurrentSettlement = () =>
         (Number(this._live2DDragGeneration) || 0) === expectedGeneration &&
+        (settledWheelGeneration === undefined || settledWheelGeneration === (this._live2DWheelZoomGeneration || 0)) &&
         !model.destroyed &&
         this.currentModel === model;
     if (!isCurrentSettlement()) return false;
 
-    const screenOrigin = this._live2DModelCoordinateScreenOrigin;
     const switched = await this._checkAndSwitchDisplay(model, {
         releaseScreenPoint: options.releaseScreenPoint,
         isCurrentSettlement
     });
     if (!isCurrentSettlement()) return false;
-    // 滚轮已接管吸附和保存，但不能吞掉拖动的换屏请求。换屏后需按新窗口重新检查。
-    if (options.wheelZoomGeneration !== undefined &&
-            options.wheelZoomGeneration !== (this._live2DWheelZoomGeneration || 0)) {
-        // 换屏请求开始时就会更新原点并中止旧吸附，即使请求失败也需重新检查。
-        if (switched || screenOrigin !== this._live2DModelCoordinateScreenOrigin) this._debouncedSnapCheck();
-        return true;
-    }
     const displaySwitchIdle = this._live2DDisplaySwitchIdlePromise;
     if (displaySwitchIdle && typeof displaySwitchIdle.then === 'function') {
         await displaySwitchIdle;
@@ -2236,6 +2230,18 @@ Live2DManager.prototype._settleLive2DDragTerminal = async function (model, optio
         }
     }
 
+    // 用最新缩放和落稳后的窗口统一结算。即使同屏滚轮已保存，仍需检查拖动能否重新贴边。
+    let wheelAlreadySettled = false;
+    if (options.wheelZoomGeneration !== undefined) {
+        settledWheelGeneration = this._live2DWheelZoomGeneration || 0;
+        if (options.wheelZoomGeneration !== settledWheelGeneration) {
+            wheelAlreadySettled = !switched && !this._snapCheckTimer;
+            if (this._snapCheckTimer) {
+                clearTimeout(this._snapCheckTimer);
+                this._snapCheckTimer = null;
+            }
+        }
+    }
     const edgeContact = isLive2DPeekEnabled()
         ? getLive2DPeekEdgeContact(this, model, null, options)
         : null;
@@ -2256,6 +2262,7 @@ Live2DManager.prototype._settleLive2DDragTerminal = async function (model, optio
     }
 
     if (!isCurrentSettlement()) return false;
+    if (wheelAlreadySettled) return true;
     const snapped = await this._checkAndPerformSnap(model, { isCurrentSettlement });
     if (!isCurrentSettlement()) return false;
     if (!snapped) {
@@ -3941,10 +3948,10 @@ Live2DManager.prototype._debouncedSnapCheck = function () {
     const dragGeneration = this._live2DDragGeneration;
     const wheelGeneration = this._live2DWheelZoomGeneration;
     const screenOrigin = this._live2DModelCoordinateScreenOrigin;
-    const isCurrentSettlement = () => this.currentModel === model && !model.destroyed &&
+    const isCurrentSettlement = () => this._snapCheckTimer === timer && this.currentModel === model && !model.destroyed &&
         this._live2DDragGeneration === dragGeneration && this._live2DWheelZoomGeneration === wheelGeneration &&
         !this._pendingDisplaySwitch && this._live2DModelCoordinateScreenOrigin === screenOrigin;
-    this._snapCheckTimer = setTimeout(async () => {
+    const timer = setTimeout(async () => {
         if (!model || !isCurrentSettlement()) return;
         if (this._isSnapping && this._live2DActiveSnapAnimation?.isCurrentSettlement?.() !== false) return;
 
@@ -3956,7 +3963,9 @@ Live2DManager.prototype._debouncedSnapCheck = function () {
             // 未触发吸附（模型在合理范围内），仅保存缩放后的位置
             await this._savePositionAfterInteraction({ isCurrentSettlement });
         }
+        if (isCurrentSettlement()) this._snapCheckTimer = null;
     }, 300);  // 300ms 防抖，等待连续滚轮操作结束
+    this._snapCheckTimer = timer;
 };
 
 // 多屏幕支持：检测模型是否移出当前屏幕并切换到新屏幕
@@ -3987,12 +3996,6 @@ Live2DManager.prototype._checkAndSwitchDisplay = async function (model, options 
         // display that an older in-flight IPC actually left behind before choosing its target.
         await previousDisplaySwitchQueue;
         if (!isCurrentSettlement()) return false;
-
-        // 获取模型中心点的窗口坐标
-        const bounds = getLive2DModelGeometryBounds(this, model);
-        if (!bounds) return false;
-        const modelCenterX = bounds.centerX;
-        const modelCenterY = bounds.centerY;
 
         // 获取所有屏幕信息
         const rawDisplays = await window.electronScreen.getAllDisplays();
@@ -4032,7 +4035,11 @@ Live2DManager.prototype._checkAndSwitchDisplay = async function (model, options 
         const windowScreenX = currentContext.screenX;
         const windowScreenY = currentContext.screenY;
 
-        // 计算模型中心点的屏幕绝对坐标
+        // 查询显示器期间滚轮吸附仍可能完成。换屏前再测量，用最新位置重投影。
+        const bounds = getLive2DModelGeometryBounds(this, model);
+        if (!bounds) return false;
+        const modelCenterX = bounds.centerX;
+        const modelCenterY = bounds.centerY;
         const modelScreenX = windowScreenX + modelCenterX;
         const modelScreenY = windowScreenY + modelCenterY;
 
