@@ -74,10 +74,19 @@ test('别的栏没有这两个按钮', () => {
     assert.equal(field('性格', '安静').buttons.length, 0);
 });
 
-test('性别栏独占一行，不和别的短栏并排', () => {
+test('性别栏放得下才和别的短栏并排：都只有一个字', () => {
     const { short } = load('zh-CN');
-    const row = (name, value) => ({ classList: { contains: () => true }, querySelector: () => ({ name, value }) });
-    assert.equal(short(row('性别', '男')), false);
+    const row = (name, value, words) => ({
+        classList: { contains: () => true },
+        querySelector: selector => selector === 'textarea' ? { name, value }
+            : words && { children: words.map(textContent => ({ textContent })) },
+    });
+    assert.equal(short(row('性别', '男', ['女', '男'])), true);
+    assert.equal(short(row('性别', '', ['女', '男'])), true);
+    assert.equal(short(row('性別', '男性', ['女性', '男性'])), false);
+    assert.equal(short(row('性别', '非二元', ['女', '男'])), false);
+    assert.equal(short(row('Gender', 'Male', ['女', '男'])), false);
+    assert.equal(short(row('Пол', 'Женский', ['Женский', 'Мужской'])), false);
     assert.equal(short(row('年龄', '18')), true);
 });
 

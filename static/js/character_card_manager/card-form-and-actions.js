@@ -457,8 +457,12 @@ function _isShortSingleLineFieldRow(row) {
     if (!row || !row.classList || !row.classList.contains('setting-field-row')) return false;
     const ta = typeof row.querySelector === 'function' ? row.querySelector('textarea') : null;
     if (!ta) return false;
-    // 性别栏还要放两个按钮，半行放不下
-    if (_cardGenderWords(ta.name)) return false;
+    // 性别栏还要放两个按钮：都只有一个字（中文的女、男）时半行放得下，不然独占一行
+    const genderChoice = row.querySelector('.setting-field-gender');
+    if (genderChoice) {
+        const words = [ta.value, ...Array.from(genderChoice.children, button => button.textContent)];
+        return words.every(word => word.trim().length <= 1);
+    }
     const rawKey = String(ta.name || '').trim();
     const lowerKey = rawKey.toLowerCase();
     if (_PANEL_LONG_TEXT_FIELD_KEYS.has(rawKey) || _PANEL_LONG_TEXT_FIELD_KEYS.has(lowerKey)) {
@@ -1844,6 +1848,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         });
         form.querySelectorAll('.setting-field-delete').forEach(_panelConfigureFieldDeleteButton);
         form.querySelectorAll('.setting-field-edit-btn').forEach(_panelConfigureFieldEditButton);
+        // 性别按钮上的字换了语言，半行放不放得下也会变
+        _syncProfileFieldsGridLayout(profileFieldsList);
         if (typeof form._syncNewNameplate === 'function') {
             form._syncNewNameplate();
         }
