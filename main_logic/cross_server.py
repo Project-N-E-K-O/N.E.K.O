@@ -2470,7 +2470,11 @@ async def run_sync_connector(
                                 # (main_logic.toolkit.turn_check holds a builtin verdict against them).
                                 turn_user_serial = message.get("user_turn_serial") if isinstance(message, dict) else None
                                 turn_toolkit_called = bool(message.get("toolkit_called")) if isinstance(message, dict) else False
-                                if not is_agent_callback_turn_end:
+                                # The same reply can go on after a pause and end again. Only
+                                # new input or an action settles the check held for it.
+                                if not is_agent_callback_turn_end and (
+                                    had_user_input_this_turn or acted_through_tools
+                                ):
                                     skipped_turn_check = None
                                 if not shutdown_event.is_set():
                                     selected_pending_user_images, remaining_pending_user_images = (
@@ -2521,6 +2525,16 @@ async def run_sync_connector(
                                             _cancel_local_turn_check()
                                             if checkable:
                                                 skipped_turn_check = turn_check
+                                        elif (
+                                            skipped_turn_check is not None and recent
+                                            and not is_agent_callback_turn_end
+                                            and turn_user_serial == skipped_turn_check["user_turn_serial"]
+                                        ):
+                                            # Check what she went on to say too. Images only
+                                            # come with the first part, so keep that one then.
+                                            if not any(m.get("attachments") for m in skipped_turn_check["messages"]):
+                                                skipped_turn_check["messages"] = recent
+                                            skipped_turn_check["toolkit_called"] |= turn_toolkit_called
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{character_name}] 发送轮次核对请求超时")
                                     except RuntimeError as e:

@@ -180,6 +180,7 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
 @pytest.mark.parametrize("agent_enabled", [True, False])
 @pytest.mark.parametrize("case, checks", [
     ("none", 1), ("error", 1), ("open", 1), ("card", 0), ("acted", 0), ("new_input", 0), ("speaking", 0),
+    ("continued", 1), ("continued_acted", 0),
 ])
 async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkeypatch, case, checks, agent_enabled):
     """The turn check skipped for a possible card runs once when no card comes."""
@@ -254,6 +255,15 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
         await drained()
         check = publish if agent_enabled else local
         assert check.await_count == int(case == "open")
+        if case.startswith("continued"):
+            # A short pause splits her reply to the same request into two turn ends.
+            queue.put({"type": "json", "data": {
+                "type": "assistant_response", "text": "马上就好", "isNewMessage": True,
+            }})
+            host._turn_acted_through_tools = case == "continued_acted"
+            host._queue_turn_end(None)
+            await drained()
+            assert check.await_count == 0
         if case == "new_input":
             host._user_turn_serial += 1
         elif case == "speaking":
@@ -267,6 +277,7 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
             if agent_enabled:
                 assert said["user_turn_serial"] == 1
                 assert "这就开" in json.dumps(said["messages"], ensure_ascii=False)
+                assert ("马上就好" in json.dumps(said["messages"], ensure_ascii=False)) is (case == "continued")
             else:
                 assert "好，这就开" in said["reply_text"]
         # Settled for good: nothing later checks the turn again.

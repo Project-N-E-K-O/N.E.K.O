@@ -132,7 +132,7 @@ def _shorten_best_card(card: RenderCard, *, language: str | None, fits) -> str:
     # The summary only gives way when title, source and fence leave no room
     # for a readable part of the passage that matched.
     for shown in (card, replace(card, summary="")):
-        low, high = 0, CONTENT_TOKENS
+        low, high = 0, CONTENT_TOKENS + 1
         while high - low > 1:
             middle = (low + high) // 2
             if fits(render_reference_block([shown], language=language, content_tokens=middle)):

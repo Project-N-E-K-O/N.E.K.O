@@ -48,7 +48,7 @@ def bind_live_lookup(host, session):
 
     def put_out_bubble(call_id):
         # Only the "…" this lookup lit and still waits under alone.
-        if getattr(host, "_tool_wait_bubble", False) is True and host._tool_wait_bubble_call == call_id:
+        if getattr(host, "_tool_wait_bubble", False) is True and getattr(host, "_tool_wait_bubble_call", None) == call_id:
             host._drop_tool_wait_bubble()
 
     async def answer(route, text, current):
