@@ -448,6 +448,17 @@ class NumericV2ArchiveStore:
         # Legacy receipts predate the field; those keep the id, story and character match alone.
         return not stored_opening or not current_opening or stored_opening == current_opening
 
+    def receipt_owns_session(self, receipt: Mapping[str, Any] | None, session: Any) -> bool:
+        """Whether a receipt describes this exact Session's story, character and performance."""
+
+        if not isinstance(receipt, Mapping):
+            return False
+        return self._same_receipt_owner(
+            receipt,
+            session,
+            str(getattr(session, "session_id", "") or ""),
+        )
+
     @classmethod
     def _same_ended_session(cls, receipt: Mapping[str, Any], session: Any, session_id: str) -> bool:
         """True when a receipt on disk describes exactly this ended Session revision."""  # noqa: DOCSTRING_CJK
@@ -835,14 +846,9 @@ class NumericV2ArchiveStore:
                     for unpublished in self.list_unpublished_written_receipts(
                         session_id,
                         receipt["character_id"],
+                        session=session,
                         raise_on_io_error=True,
                     ):
-                        if not self._same_receipt_owner(unpublished, session, session_id):
-                            # The receipt id seed omits the story and the opening clock, so a leftover
-                            # copy of another story that reused this Session id still carries our
-                            # character. Publishing it would put a different performance into this
-                            # story's cold archive, so only this performance's own copy is recovered.
-                            continue
                         try:
                             # Persist the recovered watermark through the old receipt before its staged copy is
                             # consumed: if writing the successor fails, the retry must not declare the range that
@@ -888,11 +894,10 @@ class NumericV2ArchiveStore:
                 newest_written = self.newest_written_receipt_for_session(
                     session_id,
                     character_id=str(receipt["character_id"]),
+                    session=session,
                     raise_on_io_error=True,
                 )
-                if newest_written is not None and self._same_receipt_owner(
-                    newest_written, session, session_id
-                ):
+                if newest_written is not None:
                     newest_through = newest_written.get(
                         "archive_through_revision",
                         newest_written.get("revision"),
@@ -1076,9 +1081,15 @@ class NumericV2ArchiveStore:
         session_id: str,
         *,
         character_id: str = "",
+        session: Any | None = None,
         raise_on_io_error: bool = False,
     ) -> dict[str, Any] | None:
         """Newest written receipt of this Session (and character), so reopening can backfill its own revision.
+
+        ``session`` narrows the selection to that performance's story and opening clock: the receipt
+        id seed omits both, so a reused Session id can leave a higher revision of another story that
+        would otherwise win here and then fail the owner check downstream, dropping a watermark this
+        performance really confirmed.
 
         ``raise_on_io_error`` aborts on a transient read failure instead of reporting "no receipt":
         a caller that replaces (and then deletes receipts of) the old Session must not read an
@@ -1107,6 +1118,10 @@ class NumericV2ArchiveStore:
             ):
                 # Another character's higher revision on the same reused id would otherwise shadow
                 # this character's watermark and get adopted as its confirmation.
+                continue
+            if session is not None and not self._same_receipt_owner(receipt, session, normalized_session_id):
+                # Same reused id, same character, another story or performance: its revision must not
+                # stand in for this performance's confirmation either.
                 continue
             if receipt.get("status") != "written":
                 continue
@@ -1581,9 +1596,13 @@ class NumericV2ArchiveStore:
         session_id: str,
         character_id: str,
         *,
+        session: Any | None = None,
         raise_on_io_error: bool = False,
     ) -> list[dict[str, Any]]:
         """Written receipts of this Session and character whose confirmed cold archive is still only staged.
+
+        ``session`` restricts the list to that performance's story and opening clock, so publishing it
+        never writes another performance that reused the id into this story's cold archive.
 
         Receipts whose version field cannot be parsed keep their files untouched and are left out
         of the publishing order: a corrupt number must not abort pointer recovery.
@@ -1609,6 +1628,7 @@ class NumericV2ArchiveStore:
                 or str(receipt.get("session_id") or "") != normalized_session_id
                 or str(receipt.get("character_id") or "") != normalized_character_id
                 or str(receipt.get("status") or "") != "written"
+                or (session is not None and not self._same_receipt_owner(receipt, session, normalized_session_id))
                 or not self.has_pending_public_archive(receipt)
             ):
                 continue
@@ -2595,8 +2615,12 @@ class NumericV2ArchiveStore:
                 pass
         return removed
 
-    def delete_session_receipts(self, session_id: str) -> int:
-        """Delete invalidated receipts after restarting replaces the old Session."""  # noqa: DOCSTRING_CJK
+    def delete_session_receipts(self, session_id: str, *, session: Any | None = None) -> int:
+        """Delete invalidated receipts after restarting replaces the old Session.
+
+        ``session`` keeps the leftovers of another story or performance that reused this id: they are
+        not invalidated by this replacement, and their staged copy may still be the only cold copy.
+        """  # noqa: DOCSTRING_CJK
 
         normalized_session_id = str(session_id or "").strip()
         if not normalized_session_id:
@@ -2609,6 +2633,8 @@ class NumericV2ArchiveStore:
             except NumericV2ArchiveError:
                 continue
             if receipt is None or str(receipt.get("session_id") or "") != normalized_session_id:
+                continue
+            if session is not None and not self._same_receipt_owner(receipt, session, normalized_session_id):
                 continue
             # The replacement session has no successor receipt to inherit these.
             self.queue_retractions(receipt)

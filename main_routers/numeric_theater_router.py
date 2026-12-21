@@ -1537,6 +1537,11 @@ async def _start_numeric_session(request: Request):
                 previous_receipt = await archive_store.aload_for_session(
                     existing.session.session_id
                 )
+                if not archive_store.receipt_owns_session(previous_receipt, existing.session):
+                    # The pointer can predate the owner filter (a reused Session id). Publishing it,
+                    # or treating it as this Session's pending archive, would hand another
+                    # performance's copy to this restart (see 8d1e9b730 and review 4997326052).
+                    previous_receipt = None
                 pending_written_archive = (
                     previous_receipt is not None
                     and await asyncio.to_thread(
@@ -1581,6 +1586,7 @@ async def _start_numeric_session(request: Request):
                             archive_store.list_unpublished_written_receipts,
                             existing.session.session_id,
                             str(binding.get("character_id") or ""),
+                            session=existing.session,
                             raise_on_io_error=True,
                         )
                     except (NumericV2ArchiveError, OSError) as exc:
@@ -1622,6 +1628,7 @@ async def _start_numeric_session(request: Request):
                             archive_store.newest_written_receipt_for_session,
                             existing.session.session_id,
                             character_id=str(binding.get("character_id") or ""),
+                            session=existing.session,
                             raise_on_io_error=True,
                         )
                     except (NumericV2ArchiveError, OSError) as exc:
@@ -1735,6 +1742,7 @@ async def _start_numeric_session(request: Request):
                     await archive_store.mutate(
                         archive_store.delete_session_receipts,
                         existing.session.session_id,
+                        session=existing.session,
                     )
                 except (NumericV2ArchiveError, OSError, NumericV2StoreRevisionConflictError, MaintenanceModeError):
                     # New Session/slot already committed: defer failed old-receipt cleanup rather than report successful restart as failure.

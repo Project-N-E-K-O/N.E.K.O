@@ -4398,7 +4398,7 @@ def test_numeric_v2_restart_stays_successful_when_old_receipt_cleanup_fails(
             },
         ).status_code == 200
 
-        def fail_cleanup(_self, _session_id):
+        def fail_cleanup(_self, _session_id, *, session=None):
             raise cleanup_error
 
         monkeypatch.setattr(
@@ -10297,7 +10297,7 @@ def test_restart_keeps_an_unpublished_staged_receipt_beyond_the_pointer(tmp_path
         monkeypatch.setattr(
             NumericV2ArchiveStore,
             "list_unpublished_written_receipts",
-            lambda self, session_id, character_id, raise_on_io_error=False: [receipt],
+            lambda self, session_id, character_id, session=None, raise_on_io_error=False: [receipt],
         )
 
         async def not_pointed(self, candidate, **kwargs):
@@ -10917,3 +10917,181 @@ def test_a_reused_session_id_does_not_publish_another_storys_staged_copy(tmp_pat
     assert store.has_staged_public_archive(old_id) is True
     assert store.load(old_id) is not None
     assert not store._public_archive_path(session_id).is_file()
+
+
+def test_a_higher_revision_of_another_story_cannot_shadow_the_watermark(tmp_path):
+    """Only this performance's own receipt may confirm the range it already saved."""
+
+    session_id = "shadowed_watermark"
+    binding = {
+        "character_id": "character_shadowed_watermark",
+        "catgirl_name": "小禾",
+        "player_address": "姐姐",
+    }
+    store = NumericV2ArchiveStore(tmp_path)
+    foreign = store.create_or_get(_performance_session(
+        session_id, binding, "story_shadow_old", 5, "2026-12-20T10:00:00+00:00",
+    ))
+    store.update(foreign, status="written")
+    store._session_path(session_id).unlink()
+
+    first = store.create_or_get(_performance_session(
+        session_id, binding, "story_shadow_new", 1, "2026-12-21T09:00:00+00:00",
+    ))
+    assert first["status"] == "pending"
+    store.update(first, status="written")
+    store._session_path(session_id).unlink()
+
+    resumed = store.create_or_get(_performance_session(
+        session_id, binding, "story_shadow_new", 2, "2026-12-21T09:00:00+00:00",
+    ))
+
+    # The other story's revision 5 never confirmed anything here; this one saved revision 1.
+    assert resumed["status"] == "pending"
+    assert resumed["archive_from_revision"] == 2
+    assert resumed["include_opening"] is False
+
+
+def _write_foreign_receipt(store, session_id, character_id, *, story_id, revision, staged=False):
+    """A written receipt of another performance under this Session id, and its staged copy."""
+
+    receipt_id = "theater_end_" + hashlib.sha1(
+        f"{session_id}|{story_id}|{revision}".encode()
+    ).hexdigest()
+    opening_performed_at = "2026-12-20T10:00:00+00:00"
+    store._write(store._receipt_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": session_id,
+        "story_id": story_id,
+        "character_id": character_id,
+        "catgirl_name": "小禾",
+        "revision": revision,
+        "archive_through_revision": revision,
+        "status": "written",
+        "opening_performed_at": opening_performed_at,
+    })
+    if staged:
+        store._write(store._staged_archive_path(receipt_id), {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": story_id,
+            "session_id": session_id,
+            "character_id": character_id,
+            "catgirl_name": "小禾",
+            "revision": revision,
+            "confirmed_revision": revision,
+            "opening": {"performed_at": opening_performed_at},
+            "turns": [{"revision": revision, "text": "异场第%d幕" % revision}],
+        })
+    return store.load(receipt_id)
+
+
+def test_restart_ignores_another_storys_receipt_when_the_session_was_not_saved(tmp_path, monkeypatch):
+    """A leftover receipt of another story must not archive a performance the player never saved."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "foreign_legacy_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        own = store.load(ended.json()["end_receipt_id"])
+        assert own is not None
+        # The player leaves without saving, so this performance has no confirmation at all.
+        assert own["status"] != "written"
+        foreign = _write_foreign_receipt(
+            store,
+            scope["session_id"],
+            str(own["character_id"]),
+            story_id="story_elsewhere",
+            revision=5,
+        )
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"],
+            "session_id": "foreign_legacy_target",
+            "replace_existing": True,
+        })
+
+        assert restarted.status_code == 200, restarted.text
+        # Backfilling the whole unsaved snapshot would publish turns the player never recorded.
+        assert store._public_archive_path(scope["session_id"]).is_file() is False
+        # The other story's receipt is not invalidated by this replacement.
+        assert store.load(foreign["receipt_id"]) is not None
+
+
+def test_restart_ignores_another_storys_staged_receipt(tmp_path, monkeypatch):
+    """A staged copy of another story must neither be published nor deleted by this restart."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "foreign_staged_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        own = store.load(ended.json()["end_receipt_id"])
+        assert own is not None
+        foreign = _write_foreign_receipt(
+            store,
+            scope["session_id"],
+            str(own["character_id"]),
+            story_id="story_elsewhere",
+            revision=5,
+            staged=True,
+        )
+        staged_id = str(foreign["receipt_id"])
+        assert store.has_staged_public_archive(staged_id) is True
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"],
+            "session_id": "foreign_staged_target",
+            "replace_existing": True,
+        })
+
+        # Publishing it here would put another story's performance into this slot, and reporting
+        # `pending` for it would block this restart for good.
+        assert restarted.status_code == 200, restarted.text
+        assert store.has_staged_public_archive(staged_id) is True
+        assert store.load(staged_id) is not None
+        assert store._public_archive_path(scope["session_id"]).is_file() is False
+
+
+def test_restart_ignores_a_pointer_to_another_storys_receipt(tmp_path, monkeypatch):
+    """A pointer left on another story's receipt must not publish that copy into this slot."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "foreign_pointer_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        own = store.load(ended.json()["end_receipt_id"])
+        assert own is not None
+        foreign = _write_foreign_receipt(
+            store,
+            scope["session_id"],
+            str(own["character_id"]),
+            story_id="story_elsewhere",
+            revision=5,
+            staged=True,
+        )
+        store._write(store._session_path(scope["session_id"]), {
+            "receipt_id": str(foreign["receipt_id"]),
+            "archived_through_revision": 5,
+        })
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"],
+            "session_id": "foreign_pointer_target",
+            "replace_existing": True,
+        })
+
+        assert restarted.status_code == 200, restarted.text
+        assert store.has_staged_public_archive(str(foreign["receipt_id"])) is True
+        assert store._public_archive_path(scope["session_id"]).is_file() is False
