@@ -980,11 +980,8 @@ class _KnowledgeJobsMixin:
             installed = {key: r.subscription for key, r in self._registry.packs.items()}
             if identity_conflict(pack.pack_id, job.subscription, installed):
                 raise KnowledgePackError("subscription_identity_mismatch")
-            record = build_import_record(
-                pack, previous, job, sha=sha, chunks=chunks, now=_svc.utc_now(),
-            )
-            final_path = self.root / PACKS_DIR / record.file_name
-            if previous is not None and previous.file_name != record.file_name:
+            old_entries = pack.entries if previous and previous.pack_sha256 == sha else ()
+            if previous is not None and previous.file_name != _svc.pack_file_name(pack.pack_id, sha):
                 # Keep the previous immutable pack in an explicit history
                 # directory before committing its replacement. History is not
                 # charged as current searchable pack content.
@@ -995,6 +992,13 @@ class _KnowledgeJobsMixin:
                     previous_raw = None  # A broken pack can be repaired by a new revision.
                 if previous_raw is not None:
                     _retain_revision(history, previous_raw, previous.pack_sha256)
+                    if previous.disabled_titles and pack_sha256(previous_raw) == previous.pack_sha256:
+                        with contextlib.suppress(KnowledgePackError):
+                            old_entries = decode_pack_bytes(previous_raw).entries
+            record = build_import_record(
+                pack, previous, job, sha=sha, chunks=chunks, now=_svc.utc_now(), old_entries=old_entries,
+            )
+            final_path = self.root / PACKS_DIR / record.file_name
             _svc.atomic_write_bytes(final_path, raw)
             indexed = False
             try:

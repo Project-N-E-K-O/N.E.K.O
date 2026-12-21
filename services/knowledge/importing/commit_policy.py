@@ -24,19 +24,46 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..models import KnowledgePack
+from ..models import KnowledgeEntry, KnowledgePack
 from ..registry import PackRecord
+from ..topics import translation
 
 if TYPE_CHECKING:
     from ..jobs import ImportJob
 
 
+def _retained_opt_outs(
+    pack: KnowledgePack, previous: PackRecord | None, old_entries: tuple[KnowledgeEntry, ...],
+) -> tuple[str, ...]:
+    """Preserve title choices and carry disabled topics across renamed or new editions."""
+    if not previous or not previous.disabled_titles:
+        return ()
+    disabled = set(previous.disabled_titles)
+    # A repair may lack a verified old catalogue. In that case only matching
+    # titles can identify a disabled topic in the replacement.
+    old = {entry.key: edition for entry in old_entries or pack.entries
+           if (edition := translation(entry.tags))}
+    disabled_editions = {edition for key, edition in old.items() if key in disabled}
+    disabled_topics = {topic for topic, _ in disabled_editions}
+    if old_entries:
+        # Older versions could disable individual translations.
+        disabled_topics.difference_update(topic for key, (topic, _) in old.items() if key not in disabled)
+
+    retained = set()
+    for entry in pack.entries:
+        edition = translation(entry.tags)
+        if edition and (edition in disabled_editions or edition[0] in disabled_topics):
+            retained.add(entry.key)
+        elif entry.key in disabled and (not edition or entry.key not in old):
+            retained.add(entry.key)
+    return tuple(sorted(retained))
+
+
 def build_import_record(
     pack: KnowledgePack, previous: PackRecord | None, job: ImportJob,
-    *, sha: str, chunks: int, now: str,
+    *, sha: str, chunks: int, now: str, old_entries: tuple[KnowledgeEntry, ...],
 ) -> PackRecord:
     """Apply disclosure defaults and retain choices still belonging to this pack."""
-    keys = {entry.key for entry in pack.entries}
     # Ordinary local file replacement introduces new disclosure scope:
     # both retrieval and automatic context start off again. Confirmed
     # source-version updates retain their switches.
@@ -58,9 +85,7 @@ def build_import_record(
         material_type_override=previous.material_type_override if previous else None,
         auto_context=False if new_disclosure else previous.auto_context if previous else False,
         local_embedding=previous.local_embedding if previous else True,
-        disabled_titles=tuple(
-            sorted(set(previous.disabled_titles) & keys) if previous else ()
-        ),
+        disabled_titles=_retained_opt_outs(pack, previous, old_entries),
         installed_at=previous.installed_at if previous else now,
         updated_at=now,
         subscription=job.subscription,
