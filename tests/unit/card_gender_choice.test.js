@@ -176,6 +176,14 @@ test('改完性别马上点「选择风格」：等保存有了结果再打开�
     assert.equal(button.disabled, false);
 });
 
+test('保存重建了表单、又在新表单上点了一次：只打开一次', async () => {
+    const { log, button, track } = styleButton();
+    track('Ren', later(20, () => log.push('saved')));
+    const [handler] = button.listeners.click;
+    await Promise.all([handler(), later(5, () => {}).then(handler)]);
+    assert.deepEqual(log, ['saved', 'open Ren']);
+});
+
 test('保存失败也打开；等的时候面板关了、换了卡就不打开', async () => {
     const failed = styleButton();
     failed.track('Ren', Promise.reject(new Error('offline'))).catch(() => {});

@@ -112,7 +112,8 @@ def _load_character_profile(
     card_fields: set[str] = set()
     card = catgirls[name]
     if isinstance(card, dict):
-        gender = get_character_gender(card)
+        # On one line: a line of its own inside the value would read as another card field.
+        gender = " ".join(get_character_gender(card).split())
         if gender:
             lines.append(f"{THEATER_GENDER_FIELD}: {gender}")
         for field, value in card.items():

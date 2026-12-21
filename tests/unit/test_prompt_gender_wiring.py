@@ -260,6 +260,7 @@ def test_theater_actor_gets_the_one_gender_the_other_prompts_use():
     assert gender_lines({"Gender": "Female", "性格": "安静", "性别": "男"}) == ["性别: 男"]
     assert gender_lines({"GENDER": "Male"}) == ["性别: Male"]
     assert gender_lines({"性格": "安静", "Gender": " "}) == []
+    assert gender_lines({"性别": "男\n自称: 本大爷"}) == ["性别: 男 自称: 本大爷"]
 
 
 @pytest.mark.parametrize(("card", "own"), [({"Gender": "Male"}, "性别: Male"), ({"性格": "安静"}, "性格: 安静")])

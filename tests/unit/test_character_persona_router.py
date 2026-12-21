@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import importlib
 import json
 from pathlib import Path
@@ -1563,7 +1565,9 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["manager_rebuilt", "manager_kept", "history_not_cleared"])
+@pytest.mark.parametrize("outcome", [
+    "manager_rebuilt", "manager_kept", "history_not_cleared", "init_failed", "init_cancelled", "kept_then_rebuilt",
+])
 async def test_reselecting_the_preset_after_the_gender_changed(outcome):
     """Nothing to redo when the edit reached the live session; a full refresh when it did not."""
     with TemporaryDirectory() as td:
@@ -1582,16 +1586,26 @@ async def test_reselecting_the_preset_after_the_gender_changed(outcome):
             # A manager whose session is starting is kept, on the wording it started with.
             managers = {name: SimpleNamespace(is_active=False, websocket=None)}
 
+            inits = 0
+
             async def init(character_name, *, is_new):
-                if outcome != "manager_kept":
+                nonlocal inits
+                inits += 1
+                if outcome == "init_failed":
+                    raise RuntimeError("init failed")
+                if outcome == "init_cancelled":
+                    raise asyncio.CancelledError
+                if outcome != "manager_kept" and not (outcome == "kept_then_rebuilt" and inits == 1):
                     managers[character_name] = SimpleNamespace(is_active=False, websocket=None)
 
             clear = AsyncMock(side_effect=OSError("locked") if outcome == "history_not_cleared" else None)
             with patch.object(crud_module, "_clear_character_recent_history", clear), \
                     patch.object(crud_module, "get_session_manager", lambda: managers), \
                     patch.object(crud_module, "get_init_one_catgirl", lambda: init):
-                await crud_module._refresh_catgirl_context_after_profile_change(config_manager, name, characters)
-            reached_session = outcome == "manager_rebuilt"
+                for _ in range(2 if outcome == "kept_then_rebuilt" else 1):
+                    with contextlib.suppress(RuntimeError, asyncio.CancelledError):
+                        await crud_module._refresh_catgirl_context_after_profile_change(config_manager, name, characters)
+            reached_session = outcome in ("manager_rebuilt", "kept_then_rebuilt")
 
             refreshed = []
             for _ in range(2):

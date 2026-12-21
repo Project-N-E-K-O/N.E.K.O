@@ -496,6 +496,12 @@ async def _refresh_catgirl_context_after_profile_change(
         "reload_notified": False,
         "session_restarted": False,
     }
+    # As in _refresh_session_and_track_runtime_sync: the live session counts as behind
+    # the saved card (its gender decides the preset wording) until the manager is known
+    # to be new, so any failure or cancellation below leaves it that way.
+    from .persona import _discard_persona_runtime_unsynced, _mark_persona_runtime_unsynced
+
+    _mark_persona_runtime_unsynced(name)
 
     try:
         await _clear_character_recent_history(config_manager, name)
@@ -513,9 +519,6 @@ async def _refresh_catgirl_context_after_profile_change(
         raise
     except Exception as exc:
         logger.warning("清理角色近期上下文失败: name=%s err=%s", name, exc, exc_info=True)
-        # The saved card never reached the live session. Its gender decides the preset
-        # wording, so confirming the same preset must refresh instead of being skipped.
-        _chat_sync_host.mark_persona_runtime_unsynced(name)
         result.update({
             "success": False,
             "partial_success": True,
@@ -550,10 +553,9 @@ async def _refresh_catgirl_context_after_profile_change(
     init_one_catgirl = get_init_one_catgirl()
     manager_before_init = session_manager.get(name) if session_manager else None
     await init_one_catgirl(name, is_new=is_new)
-    if manager_before_init is not None and session_manager.get(name) is manager_before_init:
-        # Kept because its session is still starting or could not be ended: it goes on with
-        # the wording it had. Same test as _refresh_character_session_after_persona_change.
-        _chat_sync_host.mark_persona_runtime_unsynced(name)
+    manager_after_init = session_manager.get(name) if session_manager else None
+    if manager_after_init is None or manager_after_init is not manager_before_init:
+        _discard_persona_runtime_unsynced(name)
     return result
 
 
