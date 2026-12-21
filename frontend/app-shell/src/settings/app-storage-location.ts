@@ -1886,9 +1886,9 @@ export function init(): void {
                 // covers the status toast; show it in the card, where it stays. Keep the
                 // payload, not the text: a language switch builds the card again.
                 state.cleanupProblem = payload;
-                if (!await checkReadyStateCompletionNotice()) {
-                    applyCompletionNotice(state.completionNotice);
-                }
+                // Shown first: the refresh below has no timeout.
+                applyCompletionNotice(state.completionNotice);
+                await checkReadyStateCompletionNotice();
                 if ((!state.completionView || state.completionView.card.hidden)
                     && typeof window.showStatusToast === 'function') {
                     window.showStatusToast(buildCleanupIncompleteMessage(payload), 8000);

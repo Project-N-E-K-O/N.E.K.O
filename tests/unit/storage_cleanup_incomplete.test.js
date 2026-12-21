@@ -139,6 +139,31 @@ test('partial cleanup names the kept entries and keeps the card usable', async (
   assert.strictEqual(statusRequests.length, 2);
 });
 
+test('partial cleanup is reported without waiting for the status refresh', async () => {
+  const statusUrl = '/api/storage/location/status';
+  let env = null;
+  env = loadStorageLocation({
+    status: 409,
+    body: { ok: false, error_code: 'retained_source_cleanup_incomplete', remaining_entries: ['config'] },
+  }, {
+    // The refresh that follows the cleanup never answers.
+    get [statusUrl]() {
+      if (env.requests.some((url) => url.endsWith('/retained-source/cleanup'))) return new Promise(() => {});
+      return {
+        ok: true,
+        ready: true,
+        completion_notice: { completed: true, retained_root_exists: true, cleanup_available: true, retained_root: 'D:/old/N.E.K.O' },
+      };
+    },
+  });
+  await Promise.race([openCardAndClickCleanup(env), new Promise((resolve) => setImmediate(resolve))]);
+
+  assert.strictEqual(env.requests.filter((url) => url === statusUrl).length, 2);
+  const note = env.created.find((el) => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.hidden, false);
+  assert.ok(note.textContent.endsWith('config'), note.textContent);
+});
+
 test('cleanup that leaves other user files says the directory was kept', async () => {
   const env = loadStorageLocation({
     status: 200,
