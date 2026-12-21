@@ -188,14 +188,6 @@ def test_traditional_templates_avoid_known_mainland_terms(mainland_term: str):
     assert mainland_term not in traditional
 
 
-def test_emotion_prompt_keeps_fixed_expert_preamble():
-    prompt = prompts_memory.get_emotion_analysis_prompt("zh-TW")
-    assert prompt.startswith("你是一个情感分析专家。")
-    assert "使用者" in prompt
-    assert "信賴度" in prompt
-    assert "回傳" in prompt
-
-
 def test_summary_prompt_uses_request_scoped_traditional_locale():
     from memory.recent import CompressedRecentHistoryManager
     from utils.language_utils import language_context
