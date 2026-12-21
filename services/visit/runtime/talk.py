@@ -356,19 +356,21 @@ class TalkMixin:
         return addressee_code(reply_to.side, kind)
 
     def _prompt_for(self, reply_to: Optional[LineRef], goodbye: bool) -> str:
+        from config.prompts._gender import prompt_character
         from config.prompts.prompts_visit import (
             build_wrap_up_prompt,
             get_visit_arrival_notice,
             get_visit_your_turn_notice,
         )
 
-        if goodbye:
-            reason = self.room.wrap_up.reason if self.room is not None else "quiet"
-            peer_goodbye = self.last_peer_goodbye if self.side == "host" else None
-            return build_wrap_up_prompt(self.side, reason or "quiet", self.lang, peer_goodbye=peer_goodbye)
-        if reply_to is not None:
-            return get_visit_your_turn_notice(self.lang)
-        return get_visit_arrival_notice(self.side, self.lang)
+        with prompt_character(self.lanlan_name):
+            if goodbye:
+                reason = self.room.wrap_up.reason if self.room is not None else "quiet"
+                peer_goodbye = self.last_peer_goodbye if self.side == "host" else None
+                return build_wrap_up_prompt(self.side, reason or "quiet", self.lang, peer_goodbye=peer_goodbye)
+            if reply_to is not None:
+                return get_visit_your_turn_notice(self.lang)
+            return get_visit_arrival_notice(self.side, self.lang)
 
     async def speak_line(self, *, reply_to: Optional[LineRef], goodbye: bool) -> None:
         """Generate, speak and close one own line; returns once it is committed."""
@@ -950,6 +952,7 @@ class TalkMixin:
 
     async def say_ritual(self, reason: str, *, input_stamp: float) -> None:
         """The home-coming line: generated for natural ends, a fixed line otherwise (never an LLM then)."""
+        from config.prompts._gender import prompt_character
         from config.prompts.prompts_visit import get_visit_back_home_notice, get_visit_fixed_line
 
         handoff = self.handoff
@@ -957,8 +960,9 @@ class TalkMixin:
         text: Optional[str] = None
         if natural:
             # Omit visit history: this line addresses family and must never have an opportunity to repeat the peer's original words.
-            text = await self.one_shot_turn(get_visit_back_home_notice(self.side, self.lang),
-                                            timeout=ports().ceremony_timeout(), without_history=True)
+            with prompt_character(self.lanlan_name):
+                notice = get_visit_back_home_notice(self.side, self.lang)
+            text = await self.one_shot_turn(notice, timeout=ports().ceremony_timeout(), without_history=True)
         if not text:
             text = get_visit_fixed_line("ended" if natural else fixed_line_kind(reason), self.lang)
         if self.host.last_user_input() > input_stamp:

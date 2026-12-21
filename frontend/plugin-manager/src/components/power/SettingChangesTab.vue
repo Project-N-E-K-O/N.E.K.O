@@ -76,9 +76,9 @@
         <div class="change__main">
           <p class="change__name">{{ settingKeyLabel(item.setting_key, t, te) }}</p>
           <p class="change__diff" :class="{ 'change__diff--cut': isLong(item) && !whole.has(item.change_id) }" data-testid="setting-diff-preview">
-            <span class="val-old">{{ formatValuePreview(item.old_value, item.setting_key) }}</span>
+            <span class="val-old">{{ formatValuePreview(item.old_value, item) }}</span>
             <NekoIcon :icon="iconArrowRight" class="arrow" />
-            <span class="val-new">{{ formatValuePreview(item.new_value, item.setting_key) }}</span>
+            <span class="val-new">{{ formatValuePreview(item.new_value, item) }}</span>
           </p>
           <button v-if="isLong(item)" type="button" class="older" :aria-expanded="whole.has(item.change_id)" :data-setting-whole="item.change_id" @click="showWhole(item)">
             {{ whole.has(item.change_id) ? w('changes.fewer') : w('changes.whole') }}
@@ -164,11 +164,11 @@
         <dl class="compare-list">
           <div>
             <dt>{{ t('power.settings.confirmRollback.currentRecorded') }}</dt>
-            <dd>{{ formatValuePreview(confirmTarget.new_value, confirmTarget.setting_key) }}</dd>
+            <dd>{{ formatValuePreview(confirmTarget.new_value, confirmTarget) }}</dd>
           </div>
           <div>
             <dt>{{ t('power.settings.confirmRollback.restoreTo') }}</dt>
-            <dd>{{ formatValuePreview(confirmTarget.old_value, confirmTarget.setting_key) }}</dd>
+            <dd>{{ formatValuePreview(confirmTarget.old_value, confirmTarget) }}</dd>
           </div>
         </dl>
       </template>
@@ -221,15 +221,15 @@
         <dl class="compare-list">
           <div>
             <dt>{{ t('power.settings.drift.expectedValue') }}</dt>
-            <dd data-testid="drift-expected-value">{{ formatValuePreview(driftState.expectedValue, driftState.item.setting_key) }}</dd>
+            <dd data-testid="drift-expected-value">{{ formatValuePreview(driftState.expectedValue, driftState.item) }}</dd>
           </div>
           <div>
             <dt>{{ t('power.settings.drift.currentValue') }}</dt>
-            <dd data-testid="drift-current-value">{{ formatValuePreview(driftState.currentValue, driftState.item.setting_key) }}</dd>
+            <dd data-testid="drift-current-value">{{ formatValuePreview(driftState.currentValue, driftState.item) }}</dd>
           </div>
           <div>
             <dt>{{ t('power.settings.drift.restoreValue') }}</dt>
-            <dd data-testid="drift-restore-value">{{ formatValuePreview(driftState.item.old_value, driftState.item.setting_key) }}</dd>
+            <dd data-testid="drift-restore-value">{{ formatValuePreview(driftState.item.old_value, driftState.item) }}</dd>
           </div>
         </dl>
       </template>
@@ -356,15 +356,15 @@ function formatTime(raw: string | number | null | undefined): string {
   }
 }
 
-function formatValuePreview(value: unknown, settingKey?: string): string {
-  return formatSettingValue(value, t, te, settingKey ? { field: settingKey } : undefined)
+function formatValuePreview(value: unknown, item: SettingChange): string {
+  return formatSettingValue(value, t, te, { field: item.setting_key, gender: item.target_gender })
 }
 
 /** Values too long for the few lines a change takes in the list: cut there, and shown whole when asked for. */
 const whole = reactive(new Set<string>())
 function isLong(item: SettingChange): boolean {
   return [item.old_value, item.new_value].some((value) => {
-    const text = formatValuePreview(value, item.setting_key)
+    const text = formatValuePreview(value, item)
     return text.length > 90 || text.split('\n').length > 3
   })
 }

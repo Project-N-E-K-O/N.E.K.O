@@ -241,6 +241,8 @@ async def list_self_settings_changes(
     for change in changes:
         if persona_backup_cleanup_pending(change):
             change["recovery_backup_cleanup_pending"] = True
+        if change["setting_key"] == "character.persona_preset":
+            change["target_gender"] = cards.target_gender_of(change["lanlan_name"])
     return {"success": True, "changes": changes}
 
 

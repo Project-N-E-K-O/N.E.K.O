@@ -84,9 +84,9 @@
             <li v-for="(diff, index) in settingChange.diffs" :key="`${diff.field}:${index}`" class="diff-row" :data-diff-field="diff.field">
               <span class="diff-field">{{ settingFieldLabel(diff.field, t, te) }}</span>
               <span class="diff-values">
-                <span class="diff-before" data-testid="ask-setting-diff-before">{{ formatSettingValue(diff.before, t, te, { inherited: diff.before_inherited, field: diff.field }) }}</span>
+                <span class="diff-before" data-testid="ask-setting-diff-before">{{ formatSettingValue(diff.before, t, te, { inherited: diff.before_inherited, field: diff.field, gender: settingChange.target_gender }) }}</span>
                 <NekoIcon :icon="iconArrowRight" class="diff-arrow" />
-                <span class="diff-after" data-testid="ask-setting-diff-after">{{ formatSettingValue(diff.after, t, te, { field: diff.field }) }}</span>
+                <span class="diff-after" data-testid="ask-setting-diff-after">{{ formatSettingValue(diff.after, t, te, { field: diff.field, gender: settingChange.target_gender }) }}</span>
               </span>
             </li>
           </ul>

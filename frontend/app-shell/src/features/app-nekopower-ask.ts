@@ -110,7 +110,7 @@ export function init(): void {
 
     var PRESET_ID_PATTERN = /^[a-z0-9_]+$/;
 
-    function formatRawSettingValue(value: unknown, field?: string): string {
+    function formatRawSettingValue(value: unknown, field?: string, gender?: string): string {
         if (value === null) {
             return tr('agent.ask.settings.defaultValue', 'Default');
         }
@@ -124,7 +124,8 @@ export function init(): void {
         }
         if (typeof value === 'string') {
             if ((field === 'character.persona_preset' || field === 'persona_preset') && PRESET_ID_PATTERN.test(value)) {
-                return tr('memory.characterSelection.' + value + '.name', value);
+                // A preset has a second name for a male character (`name_male`).
+                return tr('memory.characterSelection.' + value + '.name', value, gender === 'male' ? { context: 'male' } : undefined);
             }
             return value;
         }
@@ -132,16 +133,16 @@ export function init(): void {
         try { return JSON.stringify(value); } catch (_) { return String(value); }
     }
 
-    function formatSettingValue(value: unknown, options?: { inherited?: boolean; field: string }) {
+    function formatSettingValue(value: unknown, options?: { inherited?: boolean; field: string; gender?: string }) {
         var opts = options && typeof options === 'object' ? options : null;
         if (opts && opts.inherited) {
             var defaultLabel = tr('agent.ask.settings.defaultValue', 'Default');
             if (value === null || value === undefined || value === '') {
                 return defaultLabel;
             }
-            return defaultLabel + ' (' + formatRawSettingValue(value, opts.field) + ')';
+            return defaultLabel + ' (' + formatRawSettingValue(value, opts.field, opts.gender) + ')';
         }
-        return formatRawSettingValue(value, opts ? opts.field : '');
+        return formatRawSettingValue(value, opts ? opts.field : '', opts ? opts.gender : '');
     }
 
     function settingFieldLabel(field: string) {
@@ -234,6 +235,7 @@ export function init(): void {
         if (directWarning && !conflictWarnings.some(function (item) { return item.message === directWarning; })) {
             conflictWarnings.push({ code: 'warning', uiLocationId: '', message: directWarning });
         }
+        var gender = text(raw.target_gender);
         var rawDiffs = Array.isArray(raw.diffs) ? raw.diffs : (Array.isArray(raw.diff_items) ? raw.diff_items : []);
         var diffs = rawDiffs
             .map(function (item) {
@@ -245,8 +247,8 @@ export function init(): void {
                 var beforeInherited = item.before_inherited === true;
                 return {
                     field: field,
-                    before: formatSettingValue(beforeVal, { inherited: beforeInherited, field: field }),
-                    after: formatSettingValue(afterVal, { field: field })
+                    before: formatSettingValue(beforeVal, { inherited: beforeInherited, field: field, gender: gender }),
+                    after: formatSettingValue(afterVal, { field: field, gender: gender })
                 };
             })
             .filter(item => item !== null);

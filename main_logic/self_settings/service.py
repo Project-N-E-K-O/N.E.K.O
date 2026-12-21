@@ -38,7 +38,7 @@ from typing import Any, Callable, Mapping
 import uuid
 
 from config import get_character_gender_kind
-from config.prompts._gender import current_prompt_gender
+from config.prompts._gender import current_prompt_gender, prompt_character
 from config.prompts.prompts_self_settings import (
     BOOL_OFF_LABEL,
     BOOL_ON_LABEL,
@@ -3746,27 +3746,28 @@ async def rollback_change(
 
     # REST rollback is independent of a chat turn. A tool undo has already
     # claimed its own request, but both paths target this precise change.
-    apply_res = await _admit_write(
-        actions.capture(
-            resolve_session_manager(session_manager).get(character_name), "self_settings.rollback", scope="role",
-        ),
-        change_id,
-        _apply_setting_mutation,
-        spec,
-        record.get("old_value"),
-        character_name=character_name,
-        lang=lang,
-        via="rollback",
-        cas_revision=state.get("cas_revision") if not force else None,
-        cas_hash=rollback_cas_hash,
-        expected_character_uid=recorded_uid if not force else None,
-        session_manager=session_manager,
-        ledger=active_ledger,
-        rollback_change_id=change_id,
-        force=force,
-        abort_if_stale=abort_if_stale,
-        turn_check_order=turn_check_order,
-    )
+    with prompt_character(character_name):
+        apply_res = await _admit_write(
+            actions.capture(
+                resolve_session_manager(session_manager).get(character_name), "self_settings.rollback", scope="role",
+            ),
+            change_id,
+            _apply_setting_mutation,
+            spec,
+            record.get("old_value"),
+            character_name=character_name,
+            lang=lang,
+            via="rollback",
+            cas_revision=state.get("cas_revision") if not force else None,
+            cas_hash=rollback_cas_hash,
+            expected_character_uid=recorded_uid if not force else None,
+            session_manager=session_manager,
+            ledger=active_ledger,
+            rollback_change_id=change_id,
+            force=force,
+            abort_if_stale=abort_if_stale,
+            turn_check_order=turn_check_order,
+        )
     if apply_res.get("stale"):
         return {"success": False, "status_code": 409, "code": "stale"}
     if apply_res.get("drifted"):
