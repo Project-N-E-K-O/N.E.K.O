@@ -170,10 +170,17 @@ async def test_a_commission_whose_runtime_does_not_come_up_is_stuck_and_the_user
     (told,) = await outbox(host, "task_result")
     assert told.payload["status"] == "blocked" and reason in told.payload["summary"]
 
-    # Said more to, it is tried there again, and is stuck as before: what was said is kept for when it starts.
+    # Said more to, it is tried there again, and is stuck on what is wrong by now, which is told as well:
+    # what was said is kept for when it starts.
+    host.fake.behaviour.clear()
+    installation.is_installed = True
+    host.fake.behaviour["not_ready"] = DshUnavailable("dsh is out of date")
     assert not await host.tell(commission_id, "the blue one")
     await _at_rest(host)
-    assert (await host.ledger.get(commission_id)).status == "blocked" and llm.requests == []
+    stuck = await host.ledger.get(commission_id)
+    assert stuck.status == "blocked" and "dsh is out of date" in stuck.status_reason and llm.requests == []
+    assert (await host.commission_detail(commission_id))["stuck_on_runtime"]["reason"] == "dsh is out of date"
+    assert "dsh is out of date" in (await outbox(host, "task_result"))[-1].payload["summary"]
 
     assert await host.give_to_builtin(commission_id)
     done = await wait_status(host, commission_id, "done")
