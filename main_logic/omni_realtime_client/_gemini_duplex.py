@@ -335,7 +335,9 @@ class DuplexConnection:
                 failed, result = True, {"error": "tools paused after stop", "stop": True, "retry": False}
             elif reply is not None and not never_ran:
                 expired = self.dialogue.muted and (reply.expires_with_reply or reply.screen_evidence)
-                failed, result = _tool_receipt(reply, withhold=expired or not registered())
+                # Direct role input can supersede a result while the same voice
+                # connection waits for a writable socket. Keep the call paired.
+                failed, result = _tool_receipt(reply.for_delivery(), withhold=expired or not registered())
             await self.socket.send({
                 "event_type": "function_result", "call_id": call_id,
                 "name": name, "is_error": failed, "result": result,
