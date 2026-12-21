@@ -106,11 +106,21 @@ describe('the list', () => {
       ? { sessions: [row('a')], next: 50, cursor: 20 }
       : { sessions: [row('c')], next: null, cursor: last }))
     pages(21)
-    await store.loadSessions()
+    pushed.open()
+    pushed.gap({})
+    await settle()
     expect(store.sessions.map((each) => each.id).sort()).toEqual(['a', 'b', 'c'])
+    // Whether it is gone the next reading tells, which comes by itself.
     pages(20)
-    await store.loadSessions()
+    await vi.advanceTimersByTimeAsync(3_100)
     expect(store.sessions.map((each) => each.id).sort()).toEqual(['a', 'c'])
+    // Nobody is missing: however much goes on meanwhile, once is enough.
+    pages(21)
+    pushed.gap({})
+    await settle()
+    vi.mocked(getSessions).mockClear()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getSessions).not.toHaveBeenCalled()
   })
 
   it('reads those put away to the last page', async () => {

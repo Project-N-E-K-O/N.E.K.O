@@ -111,11 +111,12 @@ export const useAgencyStore = defineStore('agency', () => {
       // Made before that, it would bring back who is gone since. It is asked for anew: something else in it may be new.
       if (upTo < listedTo) return false
       listedTo = upTo
-      // Not in the list: gone, unless it came after the list was made.
-      if (still) for (const row of [...rows.values()]) if (!read.has(row.id) && row.rev <= upTo) rows.delete(row.id)
+      // Not in the list: gone, unless it came after the list was made. Or it moved meanwhile: then the next reading tells.
+      const absent = [...rows.values()].filter((row) => !read.has(row.id) && row.rev <= upTo)
+      if (still) for (const row of absent) rows.delete(row.id)
       for (const row of read.values()) putRow(row)
       failure.value = null
-      return true
+      return still || absent.every((row) => row.archived)
     } catch (reason) {
       failure.value = reason
       return false
