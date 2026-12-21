@@ -1343,6 +1343,18 @@ describe('interpage app-shell domain contract', () => {
     expect(ready()).toHaveLength(1);
   });
 
+  it('does not acquire the chat when a late poll wakes after the deadline', async () => {
+    const { env, prepare, ready, commands, update } = closedTutorial();
+    prepare();
+    await settle();
+    update({ visible: true, suppressions: [] });
+    env.advanceNow(5000);
+    env.runDueTimers(1);
+    await settle();
+    expect(commands).toEqual([]);
+    expect(ready()).toMatchObject([{ requestId: 'prep-one', ready: false }]);
+  });
+
   it.each(['drawing-guess', 'ended'])('stops waiting for a closed chat on %s', async reason => {
     const { env, send, prepare, ready, commands, update } = closedTutorial();
     prepare();

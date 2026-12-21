@@ -2038,6 +2038,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         }
 
         signal?.addEventListener('abort', release, { once: true });
+        const prepareDeadline = Date.now() + YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS;
         timer = resources.setTimeout(() => finish(false), YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS);
         try {
             if (!host.releaseLease || !host.renewLease) return finish(false);
@@ -2050,6 +2051,8 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 if (!suppressions?.includes('user-closed')) break;
                 await new Promise<void>(resolve => resources.setTimeout(resolve, YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_DELAY_MS));
                 if (activeGuide !== lease) return;
+                // Late timers run in due order, so this can wake before the timeout.
+                if (Date.now() >= prepareDeadline) return finish(false);
             }
             if (!await setPresentation('expanded')) return finish(false);
             if (activeGuide !== lease) return;
