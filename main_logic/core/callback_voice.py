@@ -365,6 +365,11 @@ class VoiceCallbackAttempt:
             return False
         if getattr(self._session, "_is_gemini_duplex", False) is True:
             host.proactive_manager.release_inflight_noop()
+            # Only actual cards have an independent delivery path. Keep the
+            # other notices and their acks pending for a capable session.
+            self._callbacks = [cb for cb in self._callbacks if bridge.ProactiveMixin._callback_has_task_outcome(cb)]
+            if not self._callbacks:
+                return False
             return await self._standalone()
         # A callback can expire or be superseded while rotation is pending.
         if not await self._rotate() or not self._refresh_snapshot():

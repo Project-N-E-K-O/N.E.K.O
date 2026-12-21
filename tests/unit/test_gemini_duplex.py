@@ -690,6 +690,7 @@ async def test_duplex_task_outcome_avoids_speech_rotation_and_retry(monkeypatch)
     manager._acommit_callbacks_task_outcomes = AsyncMock()
     client.on_sid_rotate = AsyncMock()
     item = {"status": "completed", "summary": "done", "_callback_delivery_id": "task"}
+    item["_task_outcome_block"] = {"type": "task_outcome"}
     manager.pending_agent_callbacks = [item]
     manager.pending_extra_replies = [dict(item, origin="task_result")]
     try:
@@ -1084,3 +1085,41 @@ async def test_duplex_music_on_start(monkeypatch, mode):
                 assert not manager.drain_agent_callbacks_for_llm()
     finally:
         await drain_manager(manager, clients, starting)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("card,withdraw", [(False, False), (True, False), (False, True)])
+async def test_duplex_defers_notice_until_supported_delivery(monkeypatch, card, withdraw):
+    from main_logic.core.proactive import DELIVERY_ACK_FUTURE_KEY, DELIVERY_RETRACTED_KEY
+    from tests.unit.test_proactive_sm_integration import _make_mgr
+
+    client, _ = setup(monkeypatch, Socket())
+    await client.connect("test")
+    manager = _make_mgr(session=client)
+    manager._schedule_proactive_retry = Mock()
+    manager._acommit_callbacks_task_outcomes = AsyncMock()
+    ack = asyncio.get_running_loop().create_future()
+    notice = {"summary": "parcel ready", "_callback_delivery_id": "notice", DELIVERY_ACK_FUTURE_KEY: ack}
+    task = {"summary": "saved", "_callback_delivery_id": "task", "_task_outcome_block": {"type": "task_outcome"}}
+    manager.pending_agent_callbacks = [notice, task] if card else [notice]
+    manager.pending_extra_replies = []
+    try:
+        assert not await manager.trigger_agent_callbacks()
+        assert manager.pending_agent_callbacks == [notice]
+        assert not ack.done()
+        assert not await manager.trigger_agent_callbacks()
+        manager._schedule_proactive_retry.assert_not_called()
+        if card:
+            manager._acommit_callbacks_task_outcomes.assert_awaited_once()
+            assert manager._acommit_callbacks_task_outcomes.await_args.args[0] == [task]
+        else:
+            manager._acommit_callbacks_task_outcomes.assert_not_called()
+        if withdraw:
+            notice[DELIVERY_RETRACTED_KEY] = True
+        manager.session = None
+        prompt = manager.drain_agent_callbacks_for_llm()
+        assert ("parcel ready" in prompt) is not withdraw
+        assert ack.result() is not withdraw
+        assert not manager.drain_agent_callbacks_for_llm()
+    finally:
+        await client.close()
