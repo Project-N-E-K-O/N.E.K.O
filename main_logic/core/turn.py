@@ -3058,7 +3058,7 @@ class TurnMixin:
             # expected speech id) and a turn she started herself (a realtime
             # callback or proactive inject, whose output carries no expected
             # id: see _toolkit_turn_owner) are not it.
-            if track_ai_turn and expected_speech_id is None and not self._speaks_on_her_own(turn_id):
+            if track_ai_turn and expected_speech_id is None and not self._speaks_on_her_own(effective_turn_id):
                 self._note_she_said()
 
         # Append to current AI text buffer, later flushed for activity-tracker
