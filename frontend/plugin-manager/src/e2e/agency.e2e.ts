@@ -184,6 +184,28 @@ test('goes on by asking when the stream is lost, and catches up when it is back'
   await expect(page.locator('[data-session="s-late"]')).toBeVisible({ timeout: 12_000 })
 })
 
+test('what is new is not taken for read while the conversation could not be brought up to date', async ({ page }) => {
+  await open(page)
+  const session = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  await page.route('**/console/stream*', (route) => route.abort())
+  await page.route('**/sessions/s-xiaodi/journal*', (route) => route.abort())
+  for (const each of mock.state.listeners) each.response.destroy()
+  const reads = () => mock.state.calls.filter((call) => call.path.endsWith('/s-xiaodi/read')).map((call) => call.body.cursor)
+  Object.assign(session, { unread: true, cursor: 5000, name: '改了名的' })
+  await expect(page.locator('[data-session="s-xiaodi"]')).toContainText('改了名的', { timeout: 12_000 })
+  await page.waitForTimeout(1_500)
+  expect(reads()).not.toContain(5000)
+  await page.unroute('**/sessions/s-xiaodi/journal*')
+  await expect.poll(reads, { timeout: 8_000 }).toContain(5000)
+})
+
+test('a conversation that was put away opens at its address, and one that is nowhere says so', async ({ page }) => {
+  await page.goto(`${origin}/ui/agency/s/${mock.state.archived[0]!.id}`)
+  await expect(page.getByTestId('archived-note')).toBeVisible()
+  await page.goto(`${origin}/ui/agency/s/s-nowhere`)
+  await expect(page.locator('.session__gone')).toBeVisible()
+})
+
 test('a connection that breaks for a moment misses nothing and shows nothing twice', async ({ page }) => {
   await open(page)
   const asked: string[] = []

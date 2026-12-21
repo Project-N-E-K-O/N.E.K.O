@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixture from './fixtures/sessions.json'
-import { getJournal, getOutline, getSessions, openStream, startCommission } from './journal/client'
+import { getJournal, getKinds, getOutline, getSessions, openStream, startCommission } from './journal/client'
 import type { StreamHandlers } from './journal/client'
 import type { BriefEntry, SessionList, SessionRow } from './journal/types'
 import { useAgencyStore } from './store'
@@ -81,6 +81,34 @@ describe('the list', () => {
     vi.mocked(getSessions).mockResolvedValue(list(row('a', { cursor: 41 }), row('b', { cursor: 17 })))
     await store.start()
     expect(vi.mocked(openStream).mock.lastCall![2]).toBe('41')
+  })
+
+  it('is asked for again when it could not be read at first, though the connection stands', async () => {
+    vi.mocked(getSessions).mockRejectedValueOnce(new Error('starting'))
+    vi.mocked(getKinds).mockRejectedValueOnce(new Error('starting'))
+    await store.start()
+    pushed.open()
+    expect(store.failure).not.toBeNull()
+    vi.mocked(getKinds).mockClear()
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.failure).toBeNull()
+    expect(store.sessions).toHaveLength(2)
+    expect(getKinds).toHaveBeenCalledTimes(1)
+    // Once is enough.
+    vi.mocked(getSessions).mockClear()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getSessions).not.toHaveBeenCalled()
+  })
+
+  it('stays marked as new until its end was seen, and never goes back in what was read', async () => {
+    vi.mocked(getSessions).mockResolvedValue(list(row('a', { unread: true, cursor: 20, read_cursor: 5 })))
+    await store.start()
+    store.seen('a', 12)
+    expect(store.rowOf('a')).toMatchObject({ unread: true, read_cursor: 12 })
+    store.seen('a', 8)
+    expect(store.rowOf('a')).toMatchObject({ unread: true, read_cursor: 12 })
+    store.seen('a', 20)
+    expect(store.rowOf('a')).toMatchObject({ unread: false, read_cursor: 20 })
   })
 
   it('asks again when what was missed could not be read', async () => {

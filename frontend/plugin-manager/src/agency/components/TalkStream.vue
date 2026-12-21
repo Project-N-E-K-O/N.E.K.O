@@ -184,12 +184,12 @@ watch(() => waiting.value.length, (now, before) => {
 /** The end was on the screen while the window was looked at: it is read. */
 function look() {
   if (!drawn.value || document.hidden || !atEnd()) return
-  // How a turn ended is a row of its own, later than any entry that is drawn: the session's end counts as well.
-  const last = Math.max(props.journal.last(), props.row.cursor)
+  // How a turn ended is a row of its own, later than any entry that is drawn: the session's end counts as well, once what the list says is here too.
+  const last = Math.max(props.journal.last(), props.journal.reached.value)
   if (last) store.seen(props.journal.session, last)
 }
 watch(() => props.journal.turns.value[props.journal.turns.value.length - 1]?.entries.value, () => void nextTick(look))
-watch(() => [props.row.cursor, props.row.unread], () => void nextTick(look))
+watch(() => [props.row.cursor, props.row.unread, props.journal.reached.value], () => void nextTick(look))
 
 const aloud = ref('')
 watch(() => {

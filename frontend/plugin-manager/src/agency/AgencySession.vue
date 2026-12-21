@@ -4,7 +4,7 @@
   <div class="session" data-overview="off" data-testid="agency-session">
     <div class="session__talk">
       <TalkStream v-if="journal && row" :journal="journal" :row="row" />
-      <p v-else-if="store.loaded" class="session__gone">{{ t('turn.gone') }}</p>
+      <p v-else-if="absent" class="session__gone">{{ absent }}</p>
       <div v-else />
       <div v-if="row" class="session__dock">
         <div class="session__col">
@@ -66,6 +66,16 @@ const journal = store.journal
 const session = journal?.session ?? ''
 const row = computed(() => store.rowOf(session))
 const describe = (failure: unknown) => describeConsoleError(failure, tt, te)
+// Not among those at work: it may have been put away. Only when it is not there either is it gone.
+const missing = computed(() => store.loaded && !store.failure && !row.value)
+const sought = ref(false)
+watch(missing, async (now) => {
+  sought.value = false
+  if (!now) return
+  await store.loadArchived()
+  sought.value = true
+}, { immediate: true })
+const absent = computed(() => (row.value ? '' : store.failure ? describe(store.failure) : missing.value && sought.value ? t('turn.gone') : ''))
 const abilities = computed(() => store.abilitiesOf(row.value?.runtime ?? 'builtin'))
 const IN_HAND = new Set(['queued', 'working', 'waiting_user', 'resting'])
 const busy = computed(() => IN_HAND.has(row.value?.commission?.status ?? ''))

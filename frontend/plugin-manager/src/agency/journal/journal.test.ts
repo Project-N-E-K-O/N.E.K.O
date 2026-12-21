@@ -240,6 +240,63 @@ describe('an open journal', () => {
     expect(holdOf(journal, 't1').entries.value[2]).toMatchObject({ text: '3 and more' })
   })
 
+  /** The host's next answers, given in the order the test says: each is what it had when it was asked. */
+  function holdBack() {
+    const waiting: (() => void)[] = []
+    const answer = vi.mocked(getJournal).getMockImplementation()!
+    vi.mocked(getJournal).mockImplementation(async (...asked) => {
+      const page = await answer(...asked)
+      await new Promise<void>((done) => { waiting.push(done) })
+      return page
+    })
+    return waiting
+  }
+
+  it('does not go back to an older answer that comes after a newer one', async () => {
+    host([[1, 1, 3, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    let waiting = holdBack()
+    const older = journal.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    host([[1, 1, 3]])
+    const later = waiting
+    waiting = holdBack()
+    const newer = journal.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    waiting[0]!()
+    await newer
+    later[0]!()
+    await older
+    expect(holdOf(journal, 't1').view.value.end).toBe('done')
+    expect(rowsOf(journal, 't1')).toEqual(range(1, 3))
+    expect(holdOf(journal, 't1').loaded.value).toBe(true)
+  })
+
+  it('knows how far it holds what the list says: what was listed before it was asked, and what is pushed with nothing missing', async () => {
+    host([[1, 1, 3, null]])
+    const now = { listed: 3, live: false }
+    const journal = openJournal('s', { listed: () => now.listed, live: () => now.live })
+    journal.reach(3)
+    expect(journal.reached.value).toBe(0)
+    await journal.load()
+    expect(journal.reached.value).toBe(3)
+    // Without a connection, the list may know more than was read.
+    const asking = journal.refresh()
+    now.listed = 7
+    await asking
+    expect(journal.reached.value).toBe(3)
+    now.live = true
+    const catching = journal.refresh()
+    now.listed = 9
+    journal.reach(9)
+    expect(journal.reached.value).toBe(3)
+    await catching
+    expect(journal.reached.value).toBe(9)
+    journal.reach(12)
+    expect(journal.reached.value).toBe(12)
+  })
+
   it('ends where the host has no more to give, and does not ask forever', async () => {
     vi.mocked(getOutline).mockResolvedValue({ turns: [outline(1, 5, 90)] })
     vi.mocked(getJournal).mockResolvedValue({ entries: [], before: 40 })

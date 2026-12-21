@@ -52,11 +52,26 @@ export interface Journal {
   said: () => BriefEntry[]
   /** Where the page at the end begins: what is older has been on record for long. */
   since: () => number
+  /** Up to which row of the session it is known to hold what the list of sessions says of it. */
+  reached: Ref<number>
+  /** The list was told, on the same connection, that the session came to here. */
+  reach: (cursor: number) => void
   close: () => void
 }
 
-/** `heard`: something was read, or the user's own words came in. */
-export function openJournal(session: string, heard: () => void = () => {}): Journal {
+/** What goes on around a journal. */
+export interface Around {
+  /** Something was read, or the user's own words came in. */
+  heard: () => void
+  /** The session's last row as the list has it. */
+  listed: () => number
+  /** Whether everything that happens is pushed. */
+  live: () => boolean
+}
+
+export function openJournal(session: string, around: Partial<Around> = {}): Journal {
+  const heard = around.heard ?? (() => {})
+  const listed = around.listed ?? (() => 0)
   const holds = shallowReactive(new Map<string, Held>())
   const ready = ref(false)
   const failed = shallowRef<unknown>(null)
@@ -64,11 +79,14 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
   let waiting: DeltaEvent[] = []
   let closed = false
   let tail = 0
-  // What is pushed while a page is on its way is newer than what the page says of the same entry.
-  let reads = 0
-  const pushed = new Set<string>()
-  /** Something may have been missed: what is pushed now does not go on from what was read, until the end was read again. */
-  let hole = false
+  const reached = ref(0)
+  // Whatever is pushed and whatever is asked for has its number: what is older never takes the place of what is
+  // newer, in whatever order the answers come.
+  let beat = 0
+  const stamps = new Map<string, number>()
+  let endAt = 0
+  /** Since when something may have been missed: what is pushed does not go on from what was read, until the end was asked for again. */
+  let holeAt = 0
 
   function hold(id: string): Held {
     const had = holds.get(id)
@@ -100,10 +118,10 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
 
   /** What was pushed. */
   function put(entry: JournalEntry) {
-    if (reads) pushed.add(entry.id)
+    stamps.set(entry.id, ++beat)
     const mine = place(entry)
     // Nothing was missed since the last one: what was read goes on to here.
-    if (!hole) mine.read.value = mine.read.value ? { from: mine.read.value.from, to: Math.max(mine.read.value.to, entry.cursor) } : { from: entry.cursor, to: entry.cursor }
+    if (!holeAt) mine.read.value = mine.read.value ? { from: mine.read.value.from, to: Math.max(mine.read.value.to, entry.cursor) } : { from: entry.cursor, to: entry.cursor }
     if (entry.type === 'brief' && entry.from === 'user') heard()
   }
   function place(entry: JournalEntry): Held {
@@ -123,10 +141,11 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     if (entry.type === 'turn' && entry.ended_at !== null) mine.drafts.value = []
     return mine
   }
-  /** `before`: the page was read from there back; without, it is the one at the end. */
-  function putPage(page: JournalPage, before?: number) {
+  /** `began`: its number. `before`: the page was read from there back; without, it is the one at the end. */
+  function putPage(page: JournalPage, began: number, before?: number) {
     for (const entry of page.entries) {
-      if (pushed.has(entry.id)) continue
+      if ((stamps.get(entry.id) ?? 0) > began) continue
+      stamps.set(entry.id, began)
       // What is there already stays, with what is being written after it.
       const had = holds.get(homeOf(entry))?.entries.value.find((each) => each.id === entry.id)
       if (!had || JSON.stringify(had) !== JSON.stringify(entry)) place(entry)
@@ -144,15 +163,10 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     heard()
   }
   /** Ask for something, and take it in unless the conversation was left meanwhile. */
-  async function reading<T>(asked: Promise<T>, take: (answer: T) => void) {
-    reads += 1
-    try {
-      const answer = await asked
-      if (!closed) take(answer)
-    } finally {
-      reads -= 1
-      if (!reads) pushed.clear()
-    }
+  async function reading<T>(asked: Promise<T>, take: (answer: T, began: number) => void) {
+    const began = ++beat
+    const answer = await asked
+    if (!closed) take(answer, began)
   }
 
   // Words come faster than the screen is drawn: they are gathered until it is.
@@ -191,11 +205,23 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     }
   }
   /** The table of contents and the page at the end. What changed before that page is read when it comes near the screen. */
-  const readEnd = () => reading(Promise.all([getOutline(session), getJournal(session)]), ([outline, page]) => {
-    putOutline(outline.turns)
-    putPage(page)
-    hole = false
-  })
+  function readEnd() {
+    const upTo = listed()
+    return reading(Promise.all([getOutline(session), getJournal(session)]), ([outline, page], began) => {
+      // One that was asked for later is there already.
+      if (began < endAt) return
+      endAt = began
+      if (began > holeAt) holeAt = 0
+      putOutline(outline.turns)
+      putPage(page, began)
+      reached.value = Math.max(reached.value, upTo)
+      if (around.live?.()) reach(listed())
+    })
+  }
+  function reach(cursor: number) {
+    // Nothing was read yet, or something may be missing: whether it is there will be seen by the next reading.
+    if (endAt && !holeAt) reached.value = Math.max(reached.value, cursor)
+  }
   async function load() {
     failed.value = null
     try {
@@ -207,7 +233,7 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
   }
   async function refresh() {
     if (!ready.value) return load()
-    hole = true
+    holeAt = ++beat
     await readEnd()
   }
   async function ensure(turn: string) {
@@ -222,8 +248,8 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
       while (before !== null && before > outline.first && !mine.loaded.value) {
         const asked: number = before
         let next: number | null = null
-        await reading(getJournal(session, asked), (page) => {
-          putPage(page, asked)
+        await reading(getJournal(session, asked), (page, began) => {
+          putPage(page, began, asked)
           next = page.before
         })
         if (closed) return
@@ -246,7 +272,7 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
   }
   const said = () => [...holds.values()].flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user')).sort((a, b) => a.cursor - b.cursor)
   return {
-    session, turns, ready, failed, load, refresh, ensure, put, add, last, said, since: () => tail,
+    session, turns, ready, failed, load, refresh, ensure, put, add, last, said, since: () => tail, reached, reach,
     close: () => {
       closed = true
       if (timer) clearTimeout(timer)

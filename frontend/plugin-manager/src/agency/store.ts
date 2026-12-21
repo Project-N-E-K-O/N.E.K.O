@@ -117,7 +117,10 @@ export const useAgencyStore = defineStore('agency', () => {
       for (const row of read.values()) if (!newer(row.id)) putRow(row)
       failure.value = null
     } catch (reason) {
-      if (mine > taken) failure.value = reason
+      if (mine > taken) {
+        failure.value = reason
+        retry()
+      }
     } finally {
       loaded.value = true
     }
@@ -127,6 +130,7 @@ export const useAgencyStore = defineStore('agency', () => {
       archived.value = [...(await readSessions({ archived: true })).values()]
     } catch (reason) {
       failure.value = reason
+      retry()
     }
   }
   async function loadKinds() {
@@ -144,19 +148,33 @@ export const useAgencyStore = defineStore('agency', () => {
   let polling: ReturnType<typeof setInterval> | null = null
   let missed = false
 
+  let asking = false
+  /** The list first: the journal is then known to hold what the list says of the session. */
+  async function askForIt() {
+    if (asking) return
+    asking = true
+    await loadSessions()
+    await journal.value?.refresh().catch(() => {})
+    asking = false
+  }
   function poll(on: boolean) {
     if (polling) clearInterval(polling)
-    polling = on ? setInterval(() => {
-      if (document.hidden) return
-      void loadSessions()
-      void journal.value?.refresh().catch(() => {})
-    }, POLL_MS) : null
+    polling = on ? setInterval(() => { if (!document.hidden) void askForIt() }, POLL_MS) : null
   }
+  /** At once and side by side: from now on what is pushed does not go on from what was read. */
   function catchUp() {
     void loadSessions()
-    const at = journal.value
-    // Not while it is asked for every few seconds anyway.
-    void at?.refresh().catch(() => setTimeout(() => { if (started && !polling && journal.value === at) catchUp() }, POLL_MS))
+    if (!abilities.size) void loadKinds()
+    void journal.value?.refresh().catch(retry)
+  }
+  let again: ReturnType<typeof setTimeout> | null = null
+  /** What could not be read is asked for again in a while, also where the connection stands. Without one it is asked for anyway. */
+  function retry() {
+    if (!started || polling) return
+    again ??= setTimeout(() => {
+      again = null
+      if (started && !polling) catchUp()
+    }, POLL_MS)
   }
   function connect() {
     line?.close()
@@ -182,7 +200,11 @@ export const useAgencyStore = defineStore('agency', () => {
       gap: catchUp,
       sessions: (event) => {
         beat += 1
-        for (const row of event.sessions) { pushedAt.set(row.id, beat); putRow(row) }
+        for (const row of event.sessions) {
+          pushedAt.set(row.id, beat)
+          putRow(row)
+          if (journal.value?.session === row.id) journal.value.reach(row.cursor)
+        }
         for (const id of event.gone ?? []) { pushedAt.set(id, beat); rows.delete(id) }
       },
       item: ({ session, entry }) => {
@@ -200,7 +222,10 @@ export const useAgencyStore = defineStore('agency', () => {
     if (started) return
     started = true
     await Promise.all([loadSessions(), loadKinds()])
-    if (started && !line) connect()
+    if (!started || line) return
+    connect()
+    // Asked for beside the list, it may be older than what the connection goes on from.
+    void journal.value?.refresh().catch(retry)
   }
   function stop() {
     started = false
@@ -209,6 +234,8 @@ export const useAgencyStore = defineStore('agency', () => {
     poll(false)
     if (patience) clearTimeout(patience)
     patience = null
+    if (again) clearTimeout(again)
+    again = null
     journal.value?.close()
     journal.value = null
     for (const id of [...held]) release(id)
@@ -218,7 +245,7 @@ export const useAgencyStore = defineStore('agency', () => {
     if ((journal.value?.session ?? null) === session) return
     journal.value?.close()
     aside.value = null
-    journal.value = session ? openJournal(session, reconcile) : null
+    journal.value = session ? openJournal(session, { heard: reconcile, listed: () => rows.get(session)?.cursor ?? 0, live: () => live.value }) : null
     if (started) connect()
     void journal.value?.load()
   }
@@ -272,7 +299,7 @@ export const useAgencyStore = defineStore('agency', () => {
       const shown = now()
       if (shown) shown.state = 'there'
       reconcile()
-      if (!live.value) catchUp()
+      if (!live.value) void askForIt()
     } catch (reason) {
       const shown = now()
       if (shown) Object.assign(shown, { state: 'failed', failure: reason })
@@ -286,8 +313,10 @@ export const useAgencyStore = defineStore('agency', () => {
   /** The user saw it to its end. At once here; where the host cannot be written to, here is where it stays. */
   function seen(session: string, cursor: number) {
     const row = rows.get(session)
-    if (!row || (cursor <= row.read_cursor && !row.unread && !row.last_failed)) return
-    rows.set(session, { ...row, read_cursor: cursor, unread: false, last_failed: false })
+    // Not to its end yet: that something is new there stays as it is.
+    const all = cursor >= (row?.cursor ?? 0)
+    if (!row || (cursor <= row.read_cursor && !(all && (row.unread || row.last_failed)))) return
+    rows.set(session, { ...row, read_cursor: Math.max(row.read_cursor, cursor), ...(all ? { unread: false, last_failed: false } : {}) })
     if (telling.has(session)) return
     telling.set(session, setTimeout(() => {
       telling.delete(session)
