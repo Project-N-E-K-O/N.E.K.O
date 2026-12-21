@@ -946,6 +946,8 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-19-avatar-crop-workshop-memory",
         "2026-12-20-bubble-text-setting",
         "2026-12-20-chat-sync-delete-avatar-crop-merge",
+        "2026-12-21-male-persona-copy",
+        "2026-12-21-legacy-lanlan-terms",
     }
 )
 
@@ -958,7 +960,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "c7aeefccc741a788a60d34926952dc54675ff9a978147a58650e48cbdfb4c224"
+LOCALE_KEY_SIGNATURE = "39b7eb444d70c3a73eb4fafe243e777af5722efcc4aaf5d02d9eaeade18445ef"
 
 
 _BUMP_INSTRUCTIONS = (

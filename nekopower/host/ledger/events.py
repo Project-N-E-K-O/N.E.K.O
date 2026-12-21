@@ -1332,6 +1332,53 @@ class EventsMixin:
 
         return await self.run(work)
 
+    async def stuck_on_runtime(self, commission_id: str) -> dict[str, Any] | None:
+        """Return what a commission is stuck on where the runtime it was asked to run in could not take it, or None.
+
+        ``{"wanted", "reason"}``, the runtime and why, of the last time it
+        was to start: None once it was at work, failed of something else or
+        was given to another runtime after that, and while it is under way.
+        """
+        return await self.run(lambda conn: self._stuck_on_runtime(conn, commission_id))
+
+    async def give_to_runtime(self, commission_id: str, runtime: str) -> bool:
+        """Have a commission that is ``stuck_on_runtime`` asked for in another runtime, with its session; returns whether it was.
+
+        Looked at and written in one transaction: asked twice at the same
+        time, it is given once.
+        """
+
+        def work(conn: sqlite3.Connection) -> bool:
+            stuck = self._stuck_on_runtime(conn, commission_id)
+            if stuck is None:
+                return False
+            conn.execute(
+                "UPDATE sessions SET wanted_runtime = ? WHERE id = (SELECT session_id FROM commissions WHERE id = ?)",
+                (runtime, commission_id),
+            )
+            self._event(conn, commission_id, "runtime_changed", {"wanted": stuck["wanted"], "runtime": runtime})
+            return True
+
+        return await self.run(work)
+
+    @staticmethod
+    def _stuck_on_runtime(conn: sqlite3.Connection, commission_id: str) -> dict[str, Any] | None:
+        """``stuck_on_runtime``, within a transaction."""
+        row = conn.execute("SELECT status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+        if row is None or row["status"] != "blocked":
+            return None
+        for event in conn.execute(
+            "SELECT type, payload FROM events WHERE commission_id = ? "
+            "AND type IN ('runtime_unavailable', 'runtime_changed', 'status') ORDER BY seq DESC",
+            (commission_id,),
+        ):
+            payload = _load(event["payload"])
+            if event["type"] == "runtime_unavailable":
+                return {"wanted": str(payload.get("wanted") or ""), "reason": str(payload.get("reason") or "")}
+            if event["type"] == "runtime_changed" or payload.get("to") in ("working", "failed"):
+                return None
+        return None
+
     async def has_event(self, commission_id: str, kind: str) -> bool:
         """Return whether a commission has an event of a kind."""
         return await self.first_event_at(commission_id, kind) is not None
@@ -1616,7 +1663,8 @@ class EventsMixin:
                         continue
                     dest = sp.get("to") or sp.get("status")
                     src = sp.get("from")
-                    if dest == "waiting_user" and src == "queued":
+                    if dest in ("waiting_user", "blocked") and src == "queued":
+                        # Nothing ran: it is asked about, or the runtime it was to run in did not take it.
                         continue
                     if dest not in ("working", "waiting_user", "done", "blocked") and not (
                         dest in ("failed", "stopped") and src == "working"

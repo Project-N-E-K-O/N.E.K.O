@@ -63,7 +63,7 @@ EXPECTED_MIXIN_BASES = (
 )
 # +4 for ask_task_agent (#4479): channel_display_names, main_ask_record_and_check,
 # void_main_ask and the shared _hourly_pool_record_and_check.
-EXPECTED_TOTAL_LEDGER_METHODS = 227
+EXPECTED_TOTAL_LEDGER_METHODS = 230
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all four domain submodules. Any additional

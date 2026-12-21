@@ -343,11 +343,12 @@ async def test_every_pair_of_statuses_follows_the_table(ledger, current, target)
 def test_the_transition_table_is_the_intended_one():
     assert ALLOWED_TRANSITIONS == {
         # Waiting for the user before it started: asked whether another member is to do it beside a busy one.
-        "queued": {"working", "waiting_user", "failed", "cancelled"},
+        # Stuck before it started: the runtime it was asked to run in by name cannot take it.
+        "queued": {"working", "waiting_user", "blocked", "failed", "cancelled"},
         # Queued when its idle session was closed and a task agent it started reports back.
         "working": {"waiting_user", "queued", "done", "blocked", "failed", "cancelled"},
         # Queued when its closed session's answer finds no free place.
-        "waiting_user": {"working", "queued", "failed", "cancelled"},
+        "waiting_user": {"working", "queued", "blocked", "failed", "cancelled"},
         # Taken up again, at once or queued when no task agent place is free.
         "blocked": {"working", "queued", "failed", "cancelled"},
         "failed": {"working", "queued"},
@@ -1003,7 +1004,7 @@ async def test_a_ledger_made_before_a_column_was_added_is_given_it_when_it_is_op
         columns = [row[1] for row in conn.execute("PRAGMA table_info(commissions)")]
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
-    assert columns.count("session_dir") == 1 and version == 20
+    assert columns.count("session_dir") == 1 and version == 21
     # It has every column a new ledger has. A column put into the table and the commission but left out of
     # ``_ADDED_COLUMNS`` shows here: the ledgers there are could then no longer be read.
     from nekopower.host.ledger import _COMMISSION_COLUMNS
@@ -1428,7 +1429,7 @@ async def test_commissions_of_an_earlier_build_are_given_the_sessions_they_had(t
         before = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
-    assert version == 20
+    assert version == 21
     again = Ledger(path)
     try:
         await again.open()
@@ -1651,6 +1652,6 @@ async def test_a_ledger_with_sessions_of_the_build_before_gets_the_new_columns_a
         await second.close()
     conn = sqlite3.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 21
     finally:
         conn.close()

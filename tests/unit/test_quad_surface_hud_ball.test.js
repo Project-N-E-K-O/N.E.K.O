@@ -5,7 +5,7 @@ const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 //   1. HUD 4C/3B three-tier ask layering (light / words / heavy) & sub_questions child deep links
 //   2. HUD reshape (doing / outcome_brief / sticky terminal / dismiss / 5x 25s linger / cross-origin openPowerWindow / plugin views waiting_user)
 //   3. Yarn-ball 14px 4-color single-char badge aggregator + hover preview with tasks-only open + goodbye decoupling
-//   4. WebSocket forwarding (task_outcome_stage/commit, gemini_response routing, agent_notification merge & content filter modal) + geometry spokenStreamText + 8-locale sync
+//   4. WebSocket forwarding (task_outcome_stage/commit, assistant_response routing, agent_notification merge & content filter modal) + geometry spokenStreamText + 8-locale sync
 
 const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
@@ -1340,7 +1340,7 @@ test('ball mark CSS draws the head marks of the task HUD above the ball, never t
 // 4. WebSocket Forwarding, Geometry spokenStreamText & 8-Locale Sync
 // =========================================================================
 
-test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routing flags, capability query, and preserves content filter modal', () => {
+test('app-websocket.js forwards task_outcome_stage/commit, assistant_response routing flags, capability query, and preserves content filter modal', () => {
     assert.match(WS_SOURCE, /\?caps=task_outcome,spoken_delta/);
     assert.match(WS_SOURCE, /task_outcome_stage\(response\)/);
     assert.match(WS_SOURCE, /task_outcome_commit\(response\)/);

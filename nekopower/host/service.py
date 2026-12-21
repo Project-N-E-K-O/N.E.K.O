@@ -18,9 +18,9 @@
 work: no file is opened, no thread or process is started, nothing listens and
 nothing is fetched. The ledger file is opened by the first dispatch or query,
 the runtime and the gateway are started by the first task agent, and the task
-agent space is first read when a task agent starts. Whether the user
-installed dsh, the optional second runtime (``nekopower.dsh``), is looked at
-when a task agent starts, too.
+agent space is first read when a task agent starts. Which runtime a task agent
+runs in, and whether an optional one (``nekopower.dsh``) is installed, is
+looked at when one starts, too.
 
 Whoever embeds the host supplies what it cannot know by itself, all optional:
 
@@ -58,6 +58,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator, Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -114,6 +115,7 @@ from nekopower.host.plugin_dev import Workbench
 from nekopower.host.plugin_runs import ClientFactory, PluginCatalog, PluginRunner
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import CHANNEL_PLUGIN, CHANNEL_TASK_AGENT, Reporter
+from nekopower.host.runtime_settings import AUTO, RuntimeSettingsStore
 from nekopower.host.short_descriptions import ShortDescriptions
 from nekopower.host.space import TaskAgentSpace
 from nekopower.host.space_keeper import SpaceKeeper
@@ -224,11 +226,17 @@ class NekoPowerHost:
         self._enabled_switch = enabled
         self._task_agents_enabled = task_agents_enabled
         self._task_agent_model = task_agent_model
-        self._runtime_driver = runtime_drivers.installation_driver(dsh, dsh_runtime_factory, root=self.paths.dsh)
+        # The runtimes there may be beside the built-in one, by name, and the one new work goes to.
+        self._runtime_drivers = {
+            driver.name: driver
+            for driver in runtime_drivers.shipped_drivers(dsh, dsh_runtime_factory, dsh_root=self.paths.dsh)
+        }
+        self.runtime_settings = RuntimeSettingsStore(self.paths.runtimes_json)
         # The dsh console owns its plugin commands and still addresses the
         # installation directly. Runtime creation stays behind the driver.
-        self.dsh = self._runtime_driver.installation
-        self._runtime_driver.bind_plugin_restart(self._end_dsh_for_its_plugins)
+        self._dsh_driver: Any = self._runtime_drivers[runtime_drivers.RUNTIME_DSH]
+        self.dsh = self._dsh_driver.installation
+        self._dsh_driver.bind_plugin_restart(self._end_dsh_for_its_plugins)
         self.ledger = Ledger(self.paths.ledger_db, reconcile_report=self._restart_report)
         self.preferences = PreferenceStore(self.ledger)
         self.permission_store = PermissionStore(self.paths.permissions_json)
@@ -301,7 +309,8 @@ class NekoPowerHost:
             leases=self.leases,
             model_capabilities=self.model_capabilities,
             space=self.space,
-            runtime_driver=self._runtime_driver,
+            runtime_drivers=tuple(self._runtime_drivers.values()),
+            default_runtime=self.runtime_settings.read,
             conversation=self.conversation,
             switched_on=enabled,
             # The slots of the model panel the presets' models are chosen
@@ -391,7 +400,7 @@ class NekoPowerHost:
             release_session=self.task_agents.release_session,
             hold_files=self.task_agents.hold_files,
             release_files=self.task_agents.release_files,
-            forget_dsh_session=self._runtime_driver.forget_session,
+            forget_runtime_session=self._forget_in_runtimes,
             reap_work_dirs=self.storage.reap_work_dirs,
             reap_worktrees=self.storage.reap_worktrees,
             reap_governance=self.governance.cleanup_expired,
@@ -796,6 +805,11 @@ class NekoPowerHost:
         self._first_use()
         return await self.brain.tell(commission_id, text)
 
+    async def give_to_builtin(self, commission_id: str) -> bool:
+        """Have the built-in runtime take a commission that is stuck on the one it was asked to run in."""
+        self._first_use()
+        return await self.task_agents.give_to_builtin(commission_id)
+
     async def redirect(
         self,
         commission_id: str,
@@ -1164,7 +1178,7 @@ class NekoPowerHost:
         """Return the presets a session can have, for a project or for none; see ``nekopower/host/templates.py``.
 
         One ``{"name", "label", "description", "avatar", "source",
-        "read_only", "writes", "memory", "model", "valid", "error"}``
+        "read_only", "writes", "memory", "model", "runtime", "valid", "error"}``
         each, the built-in ones first. A template file that is wrong is
         listed with ``valid`` False and what is wrong with it.
         """
@@ -1697,6 +1711,9 @@ class NekoPowerHost:
             "full_result": full_result,
             "full_result_truncated": full_result_truncated,
             "status_reason": commission.status_reason or "",
+            # ``{"wanted", "reason"}`` of one that could not start in the runtime it was asked to
+            # run in, which the built-in one can be given (``give_to_builtin``); None for any other.
+            "stuck_on_runtime": await self.task_agents.stuck_on_runtime(commission),
             "session_id": commission.session_id,
             "parent_id": commission.parent_id,
             "project": commission.project,
@@ -2100,32 +2117,106 @@ class NekoPowerHost:
                 raise ProjectNotMoved(project)
             return archived.to_json()
 
-    # -- dsh console compatibility ----------------------------------------
+    # -- runtimes ---------------------------------------------------------
+
+    def _runtime_driver(self, name: str) -> runtime_drivers.ManagedRuntimeDriver:
+        """Return the driver of an optional runtime; raises ``LookupError`` for the built-in one and an unknown name."""
+        driver = self._runtime_drivers.get(name)
+        if driver is None:
+            raise LookupError(name)
+        return driver
+
+    def _forget_in_runtimes(self, session_dir: Path) -> bool:
+        """Remove what the optional runtimes kept of a session. Blocking; returns whether one had something of it."""
+        return any([driver.forget_session(session_dir) for driver in self._runtime_drivers.values()])
+
+    async def default_runtime(self) -> str:
+        """Return the runtime new work goes to when nothing says otherwise: the built-in one where the one set is none."""
+        name = await self.runtime_settings.get()
+        return name if name in self.task_agents.runtime_names() else runtime_drivers.RUNTIME_BUILTIN
+
+    async def runtimes(self) -> dict[str, Any]:
+        """Return every runtime a task agent may run in, the built-in one first, and the one new work goes to.
+
+        ``{"default", "runtimes"}``, with one ``{"name", "installed",
+        "default", "capabilities", "last_error", "sessions"}`` each: what it
+        can do (``RuntimeCapabilities.to_json``), why it could not be used
+        the last time it was to be, and how many sessions are in it now.
+        """
+        default = await self.default_runtime()
+        names = self.task_agents.runtime_names()
+        return {"default": default, "runtimes": [await self._runtime_view(name, default) for name in names]}
+
+    async def _runtime_view(self, name: str, default: str) -> dict[str, Any]:
+        driver = self._runtime_drivers.get(name)
+        return {
+            "name": name,
+            "installed": driver is None or await asyncio.to_thread(driver.installed),
+            "default": name == default,
+            "capabilities": self.task_agents.runtime_capabilities(name).to_json(),
+            "last_error": self.task_agents.last_error_of(name),
+            "sessions": len(self.task_agents.sessions_in(name)),
+        }
+
+    async def runtime_status(self, name: str) -> dict[str, Any]:
+        """Return an optional runtime as ``runtimes`` lists it, with what its installation says of itself (``installation``)."""
+        installation = await self._runtime_driver(name).status()
+        return {**(await self._runtime_view(name, await self.default_runtime())), "installation": installation}
+
+    async def install_runtime(self, name: str, on_progress: Any = None) -> dict[str, Any]:
+        await self._runtime_driver(name).install(partial(self.task_agents.stop_runtime, name), on_progress)
+        return await self.runtime_status(name)
+
+    async def uninstall_runtime(self, name: str, *, purge: bool = False) -> dict[str, Any]:
+        await self._runtime_driver(name).uninstall(partial(self.task_agents.stop_runtime, name), purge=purge)
+        return await self.runtime_status(name)
+
+    def runtime_refused(self, name: str, error: Exception) -> bool:
+        """Whether an error of an installing or a removing is that runtime's own word on why it was not done."""
+        return self._runtime_driver(name).is_unavailable(error)
+
+    async def set_default_runtime(self, name: str) -> dict[str, Any]:
+        """Set the runtime new work goes to; returns ``runtimes``. Raises ``ValueError`` for one there is none of.
+
+        One that is not installed may be set: new work goes to the built-in
+        one until it is.
+        """
+        if name not in self.task_agents.runtime_names():
+            raise ValueError(name)
+        await self.runtime_settings.put(name)
+        return await self.runtimes()
+
+    # The same for dsh by its name, as its page in the console reads it. ``preference`` is the
+    # runtime new work goes to.
 
     async def dsh_status(self) -> dict[str, Any]:
-        """Include live host state alongside the installation's status."""
-        status = await self._runtime_driver.status()
-        status["sessions"] = len(self.task_agents.sessions_in(self._runtime_driver.name))
-        status["fallback_reason"] = self.task_agents.dsh_error
-        return status
+        view = await self.runtime_status(runtime_drivers.RUNTIME_DSH)
+        return {
+            **view["installation"],
+            "sessions": view["sessions"],
+            "fallback_reason": view["last_error"],
+            "preference": await self.default_runtime(),
+            "in_use": view["installed"] and view["default"],
+        }
 
     async def install_dsh(self, on_progress: Any = None) -> dict[str, Any]:
-        await self._runtime_driver.install(self.task_agents.stop_dsh, on_progress)
+        await self.install_runtime(runtime_drivers.RUNTIME_DSH, on_progress)
         return await self.dsh_status()
 
     async def uninstall_dsh(self, *, purge: bool = False) -> dict[str, Any]:
-        await self._runtime_driver.uninstall(self.task_agents.stop_dsh, purge=purge)
+        await self.uninstall_runtime(runtime_drivers.RUNTIME_DSH, purge=purge)
         return await self.dsh_status()
 
     async def set_dsh_preference(self, preference: str) -> dict[str, Any]:
-        await self._runtime_driver.set_preference(preference)
+        # What an earlier build called ``auto`` ("dsh wherever it is installed") is the built-in runtime.
+        await self.set_default_runtime(runtime_drivers.RUNTIME_BUILTIN if preference == AUTO else preference)
         return await self.dsh_status()
 
     async def dsh_plugins(self) -> dict[str, Any]:
-        return await self._runtime_driver.plugins(self.task_agents.dsh_runtime)
+        return await self._dsh_driver.plugins(self.task_agents.dsh_runtime)
 
     async def _end_dsh_for_its_plugins(self, now: bool) -> bool:
-        return await self._runtime_driver.restart_for_plugins(
+        return await self._dsh_driver.restart_for_plugins(
             now, self.task_agents.stop_dsh, self.task_agents.interrupt_runs_in,
         )
 
@@ -2276,6 +2367,7 @@ class NekoPowerHost:
         description: str = "",
         workdir: str | None = None,
         rules: str = "",
+        runtime: str = "",
     ) -> dict[str, Any]:
         """Make a task agent for something lasting, as the user asks: a new project and its first session.
 
@@ -2290,14 +2382,18 @@ class NekoPowerHost:
         review fills it in);
         ``workdir`` is where it works (as for ``set_project_workdir``),
         the directory the host gives it when none is named; ``rules`` are
-        written as the project's rules when there are some. Nothing is
-        started: it has no commission until one is filed under the project.
+        written as the project's rules when there are some; ``runtime`` is
+        the runtime it runs in from its first commission on, and nowhere
+        else, over what its preset names; named none, it goes where new
+        work goes. Nothing is started: it has no commission until one is
+        filed under the project.
 
         Returns ``{"project": ..., "session_id": ...}``. Raises
         ``ValueError`` with a code: ``no_character``, ``bad_name`` (no name
         of a directory, or the name commissions without a project are filed
         under), ``name_taken`` (a project of the name is there, archived
-        ones included), ``bad_preset``, or one of the directory's.
+        ones included), ``bad_preset``, one of the directory's, or why that
+        runtime cannot take it (``runtimes.RUNTIME_REFUSALS``).
         """
         from nekopower.host.paths import safe_segment
         from nekopower.host.space import normalize_name
@@ -2316,6 +2412,9 @@ class NekoPowerHost:
             item["valid"] and item["name"] == preset for item in await self.templates(None)
         ):
             raise ValueError("bad_preset")
+        refused = await self.task_agents.runtime_refusal(runtime, preset=preset) if runtime else None
+        if refused is not None:
+            raise ValueError(refused)
         wanted = await self._working_directory(workdir) if workdir else None
         # One at a time: of two asked for at once under one name, the second finds the name taken.
         # The same lock as changing where a project works: the record of the project and its
@@ -2336,6 +2435,7 @@ class NekoPowerHost:
                 # emptied by the user: it is nobody's, and the first review fills it in.
                 "title": title, "title_by": "user" if title.strip() else None,
                 "duty": duty, "duty_by": "user" if duty.strip() else None,
+                "wanted_runtime": runtime,
             }
             # (The preset of a project's leader: a task agent the user makes with it is one.)
             if preset == PRESET_OF_KIND["project"]:
@@ -3562,7 +3662,7 @@ class NekoPowerHost:
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             # What is being added to dsh is stopped and undone before dsh itself goes.
-            ("plugins of dsh", self._runtime_driver.close_plugins),
+            ("plugins of dsh", self._dsh_driver.close_plugins),
             ("task_agents", self.task_agents.shutdown),
             ("built-in tools", self._release_builtins),
             ("gateway", self.gateway.stop),

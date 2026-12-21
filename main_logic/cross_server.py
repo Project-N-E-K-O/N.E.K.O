@@ -2107,8 +2107,6 @@ async def run_sync_connector(
                 try:
                     if message["type"] == "json":
                         # Only treat assistant turn when it's an assistant reply frame
-                        # (wire value still "gemini_response"; compare by member so the
-                        # planned switch to "assistant_response" carries over).
                         if message["data"].get("type") == WsEventType.ASSISTANT_RESPONSE:
                             if is_mirror_assistant_message(message["data"]):
                                 logger.debug(
@@ -2313,7 +2311,7 @@ async def run_sync_connector(
                                     # ``text_output_cache`` holds partial text
                                     # from a turn that never completes.  Without
                                     # cleanup the next post-takeover real
-                                    # ``gemini_response`` is treated as a
+                                    # ``assistant_response`` is treated as a
                                     # continuation, skipping the ``current_turn
                                     # == 'user'`` block that flushes
                                     # ``user_input_cache`` into chat_history → the

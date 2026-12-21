@@ -50,6 +50,12 @@ from .types import (
     build_answers,
 )
 
+# Late-binding read point for symbols that tests rebind on
+# ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
+# from-import those names here: a from-import snapshots the value at
+# import time and the facade patch would silently miss this module.
+from nekopower.host import task_agents as _task_agents_facade
+
 
 class SteeringMixin:
     # -- driving ----------------------------------------------------------
@@ -368,6 +374,60 @@ class SteeringMixin:
             return True
         return False
 
+    async def stuck_on_runtime(self, commission: Commission) -> dict[str, Any] | None:
+        """Return ``{"wanted", "reason"}`` of a commission the built-in runtime can take over, None for any other.
+
+        One that could not start in the runtime it was asked to run in
+        (``Ledger.stuck_on_runtime``), in a session in which nothing was said.
+        Once another commission is or was at work there, the session stays
+        where that is: said more to, this one goes on there as well.
+        """
+        if self._in_use(str(commission.session_id), except_hold_of=commission.id):
+            return None
+        stuck = await self._ledger.stuck_on_runtime(commission.id)
+        kept = await self._ledger.get_session(commission.session_id) if stuck is not None else None
+        if stuck is None or kept is None:
+            return None
+
+        def owner() -> str | None:
+            return self._runtimes.session_owner(kept, self._session_dir_of(kept), _task_agents_facade._begun_in)
+
+        return stuck if await asyncio.to_thread(owner) is None else None
+
+    async def give_to_builtin(self, commission_id: str) -> bool:
+        """Have the built-in runtime take a commission that is stuck on the one it was asked to run in, as the user says.
+
+        For one that could not start there (``stuck_on_runtime``).
+        Its session is asked for in the built-in runtime from here on, over
+        what its preset names too, and the commission is started anew with
+        what it was given to start with. Returns whether it was given to it:
+        False for one that is not stuck on that, or not any more. What
+        becomes of the start is told of the commission, as of any other's:
+        that it goes to the built-in runtime stands either way. Raises
+        ``LookupError`` for an unknown commission.
+        """
+        if self._closed:
+            return False
+        commission = await self._ledger.get(commission_id)
+        if commission is None or commission.route != "task_agent":
+            raise LookupError(commission_id)
+        stuck = await self.stuck_on_runtime(commission)
+        if (
+            stuck is None
+            or not await self._ledger.goes_on_in(commission.session_id)
+            or await self._ledger.awaits_project_pr(commission_id)
+        ):
+            return False
+        if self._in_use(str(commission.session_id), except_hold_of=commission_id) or not (
+            await self._ledger.give_to_runtime(commission_id, RUNTIME_BUILTIN)
+        ):
+            # Taken up meanwhile, or given to it by another press of the same button.
+            return False
+        await self._take_up_again(
+            commission_id, None, excerpt=self._said_before(commission, upto=commission.created_at)
+        )
+        return True
+
     async def _back_from_copy(self, commission: Commission) -> "list[str] | None":
         """Put a commission that ended stuck in a copy it was carried on in on record as the session itself's.
 
@@ -446,7 +506,7 @@ class SteeringMixin:
     async def _take_up_again(
         self,
         commission_id: str,
-        text: str,
+        text: str | None,
         *,
         still_wanted: Callable[[], bool] | None = None,
         same_round: bool = False,
@@ -455,6 +515,8 @@ class SteeringMixin:
         allow_queue: bool = True,
     ) -> bool:
         """Start a commission's task agent again where its transcript ends, ``text`` its next work.
+
+        No text is for one that never began, and starts with what it is.
 
         Its old session is gone or on its way out. Without a free place it is
         queued, which a stop can still end. Returns whether it was started or
@@ -505,7 +567,8 @@ class SteeringMixin:
             # written): it goes along with that one. Queued a second
             # time, it would take the place of the first sentence, or be
             # refused and be lost.
-            self._notes.setdefault(commission_id, []).append(text)
+            if text is not None:
+                self._notes.setdefault(commission_id, []).append(text)
             return True
         if commission_id in self._taking_up or commission_id in self._requeueing:
             called_off = self._called_off(commission_id)
@@ -529,7 +592,8 @@ class SteeringMixin:
             # An earlier sentence is taking it up again or queueing it right
             # now: this one goes along with that rather than starting or
             # queueing a second time, which would then be refused.
-            self._notes.setdefault(commission_id, []).append(text)
+            if text is not None:
+                self._notes.setdefault(commission_id, []).append(text)
             return True
         if commission_id not in self._sessions and self._take_place(commission_id):
             # As in ``submit``: a task of its own that shutting down waits for,
@@ -641,7 +705,7 @@ class SteeringMixin:
     async def _requeue(
         self,
         commission_id: str,
-        text: str,
+        text: str | None,
         *,
         still_wanted: Callable[[], bool] | None = None,
         release_requeue: Callable[[], None] | None = None,
@@ -679,7 +743,8 @@ class SteeringMixin:
                 # Not queued after all (it was stopped meanwhile, say).
                 self._settle_hold_of(commission_id)
             return False
-        self._resume[commission_id] = text
+        if text is not None:
+            self._resume[commission_id] = text
         if still_wanted is not None and commission_id in self._pr_repair_starts:
             self._queued_wanted[commission_id] = still_wanted
         if commission_id not in self._queue:
@@ -837,7 +902,7 @@ class SteeringMixin:
         if self._closed or not text.strip():
             return False
         session = self._sessions.get(commission_id)
-        if session is None or session.closing or session.runtime_name != RUNTIME_BUILTIN:
+        if session is None or session.closing or not self._runtimes.live_capabilities(session.runtime_name).redirect:
             return False
         runtime = self._runtime_of(session)
         if runtime is None:
@@ -898,8 +963,8 @@ class SteeringMixin:
         session = self._sessions.get(commission_id)
         if session is None or session.closing:
             raise LookupError("commission has no active session")
-        if session.runtime_name != RUNTIME_BUILTIN:
-            raise RuntimeError("ephemeral side-questions are only supported in the built-in runtime")
+        if not self._runtimes.live_capabilities(session.runtime_name).ephemeral_ask:
+            raise RuntimeError("the runtime this session is in answers no side question")
         runtime = self._runtime_of(session)
         if runtime is None:
             raise LookupError("commission runtime is unavailable")
@@ -1067,7 +1132,7 @@ class SteeringMixin:
                 holder is not None
                 and live is not None
                 and not live.closing
-                and live.runtime_name == RUNTIME_BUILTIN
+                and self._runtimes.live_capabilities(live.runtime_name).ephemeral_ask
             ):
                 ephemeral = await self.ask_ephemeral(holder, cleaned, timeout=timeout)
                 return {
@@ -1455,13 +1520,10 @@ class SteeringMixin:
         from nekopower.runtime.snapshot import read_snapshot
         from utils.tokenize import count_tokens
 
-        # Fast path: live InProcessRuntime session has exact live measurements.
-        builtin = self._runtimes.get(RUNTIME_BUILTIN)
-        if builtin is not None:
-            core = getattr(builtin, "_core", None)
-            live_sess = getattr(core, "_sessions", {}).get(session_id) if core is not None else None
-            if live_sess is not None and hasattr(live_sess, "context_breakdown"):
-                return await live_sess.context_breakdown()
+        # Fast path: a session open in a runtime of this process has exact live measurements.
+        live = self._runtimes.live_view(session_id)
+        if live is not None:
+            return await live.context_breakdown()
 
         record = await self._ledger.get_session(session_id)
         if record is None:
