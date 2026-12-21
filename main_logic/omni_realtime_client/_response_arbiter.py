@@ -338,6 +338,13 @@ class RealtimeResponseArbiter(
             return owner.source
         return None
 
+    def _has_server_response(self) -> bool:
+        return bool(
+            self._server_announcement_pending
+            or self._server_response_ids
+            or self._idless_server_response_live()
+        )
+
     @property
     def has_live_response(self) -> bool:
         """Whether a response the provider already knows about is in flight.
@@ -360,12 +367,10 @@ class RealtimeResponseArbiter(
         # item-ack window and strands the user's turn without a reply.
         if current is not None and current.response_send_started:
             return True
-        return bool(
+        return (
             self._response_owner is not None
             or self._server_response_active
-            or self._server_vad_response_pending
-            or self._server_response_ids
-            or self._idless_server_response_live()
+            or self._has_server_response()
         )
 
     @property
@@ -374,7 +379,7 @@ class RealtimeResponseArbiter(
             self._current is not None
             or self._response_owner is not None
             or self._server_response_active
-            or self._server_vad_response_pending
+            or self._server_announcement_pending
             or not self._queue.empty()
         )
 
@@ -682,17 +687,13 @@ class RealtimeResponseArbiter(
                     ),
                     "server_response_active": self._server_response_active,
                     "server_vad_response_pending": self._server_vad_response_pending,
+                    "handoff_item_pending": self._handoff_item_pending,
                     "server_response_ids": len(self._server_response_ids),
                     "idless_server_response_live": self._idless_server_response_live(),
                 },
             )
         if current is None:
-            live_server_response = bool(
-                self._server_vad_response_pending
-                or self._server_response_ids
-                or self._idless_server_response_live()
-            )
-            if not live_server_response:
+            if not self._has_server_response():
                 return
             await self._send_event({"type": "response.cancel"})
             try:

@@ -124,3 +124,51 @@ async def test_missing_second_announcement_releases_the_next_request():
         timer.cancel()
         arbiter._server_vad_pending_expired()
         await _finish_successor(arbiter, socket, successor)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cancel_waits_for_the_unannounced_handoff_item():
+    async with _voice_racing_second_item("retired") as (arbiter, socket, _):
+        voice = {"response": {"id": "voice"}}
+        arbiter.notify_response_created(voice)
+        arbiter.notify_response_terminal(voice)
+        assert not arbiter.server_vad_response_pending
+        assert arbiter.has_live_response and arbiter.is_busy
+
+        cancel = asyncio.create_task(arbiter.cancel_current())
+        try:
+            await asyncio.sleep(0)
+            assert [event["type"] for event in socket.sent] == ["conversation.item.create", "response.cancel"]
+            assert not cancel.done()
+            item = {"response": {"id": "item", "status": "cancelled"}}
+            arbiter.notify_response_created(item)
+            arbiter.notify_response_terminal(item)
+            await cancel
+            assert not arbiter.has_live_response and not arbiter.is_busy
+            await arbiter.cancel_current()
+            assert len(socket.sent) == 2
+        finally:
+            cancel.cancel()
+            await asyncio.gather(cancel, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_named_voice_does_not_make_an_unannounced_item_safe_to_release():
+    async with _voice_racing_second_item("expired") as (arbiter, _, _):
+        arbiter.notify_response_created({"response": {"id": "voice"}})
+        assert arbiter._cannot_keep_the_connection(transport_write_failed=False) is not None
+        arbiter.notify_response_created({"response": {"id": "item"}})
+        assert arbiter._cannot_keep_the_connection(transport_write_failed=False) is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_retired_announcement_cannot_consume_a_pending_handoff():
+    async with _voice_racing_second_item("expired") as (arbiter, _, _):
+        arbiter.notify_response_created({"response": {"id": "voice"}})
+        arbiter._retired_created_deadline = asyncio.get_running_loop().time() + 1
+        with pytest.raises(RuntimeError, match="ambiguous response.created"):
+            arbiter.notify_response_created({"response": {"id": "unknown"}})
+        assert arbiter._handoff_item_pending and arbiter._retired_created_deadline is not None

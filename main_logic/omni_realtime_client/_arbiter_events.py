@@ -255,10 +255,7 @@ class _ArbiterEventMixin:
             # the delivery successful and consume its scheduler state for a
             # response that never carried the text.
             return None
-        if (
-            self._server_vad_response_pending
-            or self._vad_epoch != queued.adoption.vad_epoch
-        ):
+        if self._server_announcement_pending or self._vad_epoch != queued.adoption.vad_epoch:
             return None
         if self._adoptable_serial != queued.adoption.serial + 1:
             return None
@@ -349,7 +346,7 @@ class _ArbiterEventMixin:
     def _server_vad_pending_expired(self) -> None:
         from . import _response_arbiter as _arbiter_facade
         self._server_vad_pending_handle = None
-        if not (self._server_vad_response_pending or self._handoff_item_pending):
+        if not self._server_announcement_pending:
             return
         self._server_vad_response_pending = self._handoff_item_pending = False
         # The backstop is a guess, not evidence the automatic response was
@@ -406,11 +403,8 @@ class _ArbiterEventMixin:
         """
         from . import _response_arbiter as _arbiter_facade
 
-        if self._server_vad_response_pending or self._handoff_item_pending:
-            # speech_stopped announces an automatic response before its
-            # response.created event supplies an id. Keep dispatch closed in
-            # that correlation gap; otherwise an explicit response.create can
-            # steal the next created event and leave its own ticket unresolved.
+        if self._server_announcement_pending:
+            # A new local request could steal either outstanding announcement.
             self._server_response_active = True
             self._idle.clear()
             return
@@ -480,12 +474,12 @@ class _ArbiterEventMixin:
         self._server_response_active = True
         self._idle.clear()
         retired_created_live = self._retired_created_window_live()
-        if retired_created_live and self._server_vad_response_pending:
+        if retired_created_live and self._server_announcement_pending:
             if self._trace:
-                self._trace_created(event, owner, "ambiguous_retired_and_vad")
+                self._trace_created(event, owner, "ambiguous_retired_and_vad" if self._server_vad_response_pending
+                                    else "ambiguous_retired_and_item")
             raise RuntimeError(
-                "ambiguous response.created while retired and server-VAD "
-                "gates overlap"
+                "ambiguous response.created while retired and pending reply gates overlap"
             )
         if retired_created_live:
             # The preceding owner ended before its announcement arrived. This
@@ -503,7 +497,7 @@ class _ArbiterEventMixin:
                 self._trace_created(event, owner, "retired_owner_ignored")
             self._release_lane_if_clear()
             return False
-        if self._server_vad_response_pending or self._handoff_item_pending:
+        if self._server_announcement_pending:
             # Order is unknown. Consume one reservation per announcement;
             # the first terminal cannot release the other reservation.
             if self._server_vad_response_pending:
@@ -517,10 +511,7 @@ class _ArbiterEventMixin:
                 self._remember_server_response_id(response_id)
             else:
                 self._remember_idless_server_response()
-            # Deliberately NOT offered for adoption. This branch is the one
-            # announcement the arbiter positively knows is the provider's own
-            # automatic response, so it is the last thing a queued request
-            # should be allowed to claim.
+            # Neither the VAD reply nor a handed-off item belongs to a queued request.
             if self._trace:
                 self._trace_created(event, owner, "server_vad_response")
             return True
@@ -595,7 +586,7 @@ class _ArbiterEventMixin:
     ) -> bool:
         """Whether a delayed announcement only confirms the current owner."""
 
-        if self._retired_created_window_live() or self._server_vad_response_pending:
+        if self._retired_created_window_live() or self._server_announcement_pending:
             return False
         owner = self._response_owner
         response_id = self._event_response_id(event)
@@ -636,7 +627,7 @@ class _ArbiterEventMixin:
             or not owner.response_send_started
             or owner.interrupted
             or owner.server_vad_won_during_response_send
-            or self._server_vad_response_pending
+            or self._server_announcement_pending
             or self._retired_created_window_live()
             or self._idless_server_response_live()
         ):
@@ -672,6 +663,11 @@ class _ArbiterEventMixin:
             owner.source,
         )
         return True
+
+    @property
+    def _server_announcement_pending(self) -> bool:
+        """Either outstanding announcement holds dispatch, even after the other reply ends."""
+        return self._server_vad_response_pending or self._handoff_item_pending
 
     @property
     def server_vad_response_pending(self) -> bool:
@@ -792,7 +788,7 @@ class _ArbiterEventMixin:
         """Start the missing-created backstop after receive handling resumes."""
 
         if (
-            (self._server_vad_response_pending or self._handoff_item_pending)
+            self._server_announcement_pending
             and self._server_vad_pending_handle is None
         ):
             self._arm_server_vad_pending_timer()

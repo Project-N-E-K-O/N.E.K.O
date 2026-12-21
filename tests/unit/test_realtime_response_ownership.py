@@ -132,6 +132,93 @@ async def test_only_unwritten_tool_create_retires_its_origin_during_server_vad(c
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "vad_pending", "vad_announced", "vad_missing_item",
+    "second_pending", "second_announced", "second_finished",
+])
+async def test_ambiguous_proxy_write_keeps_reply_ownership(case):
+    from main_logic.tool_calling import ToolResult
+    from tests.unit.test_realtime_tool_ownership import _QueueSocket, _SendGate, _no_server_vad_client
+
+    client = _no_server_vad_client()
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._ensure_response_arbiter()
+    gate, send = _SendGate(), socket.send
+    vad = case.startswith("vad_")
+
+    async def fail_write(payload):
+        await send(payload)
+        if socket.sent[-1].get("item", {}).get("call_id") == "uncertain":
+            async with gate:
+                pass
+            raise ConnectionError("ambiguous write")
+
+    socket.send = fail_write
+    calls = ["uncertain"] if vad else ["first", "uncertain"]
+    sender = asyncio.create_task(client._send_tool_results_openai_realtime(
+        [ToolResult(key, "query_tasks", "progress") for key in calls],
+        owner=client._capture_tool_task_owner(socket),
+    ))
+    voice = {"response": {"id": "voice"}}
+    item = {"response": {"id": "item"}}
+    try:
+        async with asyncio.timeout(2):
+            await gate.entered.wait()
+            original = arbiter._current
+            successor = await arbiter.enqueue(source="proactive")
+            if vad:
+                arbiter.notify_server_vad_response_pending()
+                if case == "vad_announced":
+                    arbiter.notify_response_created(voice)
+            elif case != "second_pending":
+                arbiter.notify_response_created(item)
+                if case == "second_finished":
+                    arbiter.notify_response_terminal(item)
+            gate.release.set()
+            with pytest.raises(ConnectionError, match="ambiguous write"):
+                await sender
+
+            if vad:
+                if case != "vad_announced":
+                    arbiter.notify_response_created(voice)
+                arbiter.notify_response_terminal(voice)
+                assert arbiter._response_owner is None
+                # Even if voice finished, the failed write might also produce a reply.
+                assert not arbiter._idle.is_set() and not successor.sent.done()
+                if case == "vad_missing_item":
+                    timer = arbiter._server_vad_pending_handle
+                    assert timer is not None and not timer.cancelled()
+                    timer.cancel()
+                    arbiter._server_vad_pending_expired()
+                else:
+                    arbiter.notify_response_created(item)
+                    arbiter.notify_response_terminal(item)
+            elif case != "second_finished":
+                assert arbiter._current is arbiter._response_owner is original
+                assert not successor.sent.done()
+                if case == "second_pending":
+                    arbiter.notify_response_created(item)
+                arbiter.notify_response_terminal(item)
+
+            await successor.sent
+            assert not successor.started.done()
+            events = ["conversation.item.create"] * len(calls)
+            if not vad and case != "second_finished":
+                events.append("response.cancel")
+            assert [event["type"] for event in socket.sent] == [*events, "response.create"]
+            arbiter.notify_response_created({"response": {"id": "next"}})
+            arbiter.notify_response_terminal({"response": {"id": "next"}})
+            await successor.done
+            assert not arbiter.is_busy
+    finally:
+        gate.release.set()
+        await arbiter.shutdown()
+        await asyncio.gather(sender, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_idless_orphan_releases_at_its_own_stale_deadline():
     async def send(_event):
         return None

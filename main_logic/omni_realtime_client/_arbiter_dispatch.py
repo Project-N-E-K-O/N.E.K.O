@@ -458,10 +458,27 @@ class _ArbiterDispatchMixin:
                     waiter.future.cancel()
 
     def _release_response_reservation(self, queued: _QueuedResponse) -> None:
-        if self._detach_response_owner(queued):
-            if queued.terminal is not None and not queued.terminal.done():
-                queued.terminal.cancel()
-            self._release_lane_if_clear()
+        """Leave live replies under the server gates when this ticket exits."""
+        if not self._detach_response_owner(queued):
+            return
+        if queued.terminal is not None and not queued.terminal.done():
+            started = queued.ticket.started
+            if started.done() and not started.cancelled() and started.exception() is None:
+                # A provider announcement can precede even a failed write.
+                if queued.response_id is None:
+                    self._remember_idless_server_response()
+                else:
+                    self._remember_server_response_id(queued.response_id)
+            elif (
+                not started.done() and queued.server_vad_won_during_response_send
+                and queued.item_driven and queued.submitted_item_event_ids
+            ):
+                # A submitted item can still announce after VAD, even when
+                # its socket write failed without a delivery verdict.
+                self._handoff_item_pending = True
+                self.arm_server_vad_response_pending_timeout()
+            queued.terminal.cancel()
+        self._release_lane_if_clear()
 
     async def _stop_triggered_response(
         self, queued: _QueuedResponse, refusal: Exception | None = None
@@ -472,20 +489,7 @@ class _ArbiterDispatchMixin:
         started = queued.ticket.started
         provider_error = started.exception() if started.done() and not started.cancelled() else None
         if queued.server_vad_won_during_response_send:
-            # A bare cancel could now hit the user's automatic reply. Transfer
-            # a still-live announcement to the existing server-side gates.
-            if self.owns_live_response(queued.ticket):
-                if not started.done() and queued.item_driven and queued.submitted_item_event_ids:
-                    # Unlike an unconfirmed explicit create, this first
-                    # accepted item itself starts a reply. Its announcement
-                    # may arrive even after the VAD reply has finished.
-                    self._handoff_item_pending = True
-                    self.arm_server_vad_response_pending_timeout()
-                elif started.done() and not started.cancelled() and provider_error is None:
-                    if queued.response_id is None:
-                        self._remember_idless_server_response()
-                    else:
-                        self._remember_server_response_id(queued.response_id)
+            # A bare cancel could now hit the user's automatic reply.
             self._release_response_reservation(queued)
             raise provider_error or refusal or RuntimeError(
                 "response dispatch interrupted by pending server VAD response"
@@ -512,27 +516,29 @@ class _ArbiterDispatchMixin:
             queued.terminal = _arbiter_facade.asyncio.get_running_loop().create_future()
             self._response_owner = queued
             queued.response_send_started = True
+        # Only earlier writes have already returned successfully.
+        previous_item_sent = bool(queued.submitted_item_event_ids)
         if queued.item_driven:
             # Registration must precede a synchronous provider echo.
             queued.submitted_item_event_ids.append(str(event["event_id"]))
         try:
             await self._worker_send(queued, event)
-        except (_EventExpiredBeforeWrite, _RealtimeEventOwnerRetired) as exc:
-            if queued.item_driven:
+        except Exception as exc:
+            refused = isinstance(exc, (_EventExpiredBeforeWrite, _RealtimeEventOwnerRetired))
+            if refused and queued.item_driven:
                 queued.submitted_item_event_ids.pop()
-                queued.event_ids = frozenset(queued.submitted_item_event_ids)
-                if queued.submitted_item_event_ids:
-                    await self._stop_triggered_response(queued, exc)
-                queued.item_committed = False
-            # Only a definitive refusal of the trigger can undo the local
-            # origin counted when server VAD raced this write.
-            self._retire_unannounced_origin(queued)
-            queued.response_send_started = False
+            if previous_item_sent:
+                # The earlier trigger owns a reply regardless of why a
+                # sibling failed. Keep it until cancellation or VAD handoff.
+                await self._stop_triggered_response(queued, exc)
+            if refused:
+                if queued.item_driven:
+                    queued.event_ids = frozenset()
+                    queued.item_committed = False
+                # Only a definite pre-write refusal rules out this origin.
+                self._retire_unannounced_origin(queued)
+                queued.response_send_started = False
             self._release_response_reservation(queued)
-            raise
-        except Exception:
-            if not queued.item_driven:
-                self._release_response_reservation(queued)
             raise
 
         if queued.interrupted:

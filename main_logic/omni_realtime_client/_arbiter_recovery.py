@@ -389,10 +389,11 @@ class _ArbiterRecoveryMixin:
             # response.created come back": a request whose create is on the
             # wire is exactly the one that can still surprise us.
             return "the abandoned response has no id to attribute later events by"
-        if self._server_vad_response_pending:
-            # Same shape without an owner: announced by speech_stopped, no id
-            # until its response.created arrives.
-            return "an announced server-VAD response has no id yet"
+        if self._server_announcement_pending:
+            # A known ID can only account for one of the two racing replies.
+            if self._server_vad_response_pending:
+                return "an announced server-VAD response has no id yet"
+            return "a pending tool response has no id yet"
         if self._idless_server_response_live() or (
             self._server_response_active
             and self._response_owner is None
@@ -614,12 +615,13 @@ class _ArbiterRecoveryMixin:
         owner = self._response_owner
         _arbiter_facade.logger.warning(
             "response arbiter failing closed: %s "
-            "(current=%s owner=%s queue_depth=%d server_vad_pending=%s)",
+            "(current=%s owner=%s queue_depth=%d server_vad_pending=%s handoff_item_pending=%s)",
             reason,
             current.source if current is not None else None,
             owner.source if owner is not None else None,
             self._queue.qsize(),
             self._server_vad_response_pending,
+            self._handoff_item_pending,
         )
         self._mark_connection_lost(reason, fail_current_tickets=False)
         if self._abort_transport is None:
