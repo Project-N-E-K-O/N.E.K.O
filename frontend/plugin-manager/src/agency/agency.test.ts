@@ -215,6 +215,22 @@ describe('a question in the place of the input', () => {
   })
 })
 
+describe('a plan to be answered in words', () => {
+  it('is not sent while the plan is folded away', async () => {
+    const ask = { id: 'q4', kind: 'questions', plan_approval: true, plan_text: '# 计划\n\n1. 先量', plan_title: '搬家', questions: [{ question: '看看这份计划', options: [] }] } as unknown as BoardAsk
+    const { host } = show(AskCard, { row, ask, commission: 'c-2', quiet: 0, answer: vi.fn() })
+    const field = get(host, 'ask-words') as HTMLTextAreaElement
+    field.value = '照办'
+    field.dispatchEvent(new Event('input'))
+    await nextTick()
+    const main = get(host, 'ask-main') as HTMLButtonElement
+    expect(main.disabled).toBe(false)
+    host.querySelector<HTMLElement>('.ask__fold')!.click()
+    await nextTick()
+    expect(main.disabled).toBe(true)
+  })
+})
+
 describe('the input', () => {
   const box = (more: Record<string, unknown> = {}) => {
     const sent: unknown[][] = []
@@ -331,6 +347,8 @@ describe('what came of a step', () => {
     await settle()
     expect(getWhole).toHaveBeenCalledWith('s-mine', full, 0)
     expect(host.textContent).toContain('全文')
+    // Read to its end, there is no empty line under it.
+    expect(host.querySelector('.nk-code__foot')).toBeNull()
   })
 })
 

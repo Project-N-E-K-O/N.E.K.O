@@ -181,9 +181,9 @@ const mainReady = computed(() => {
   if (look.value === 'permit') return mayChoose(allow.value)
   if (look.value === 'yesno') return true
   const item = question.value
-  if (!item) return Boolean(reply.value.trim())
+  // A plan that is folded away is not agreed to; sent back it may be. Words may agree to it as well.
+  if (!item) return !planBlocked.value && Boolean(reply.value.trim())
   if (!answered(item.id)) return false
-  // A plan that is folded away is not agreed to; sent back it may be. Own words may agree to it as well.
   if (own[item.id]) return !planBlocked.value
   const at = item.options.findIndex((option) => isPicked(item, option.value || option.label))
   return at < 0 || !isPlanOptionBlocked(item.options[at]!, at, item.options.length)

@@ -172,7 +172,8 @@ function withDraft(entry: StepEntry, written: Map<string, Draft>): StepEntry {
   const draft = written.get(entry.id)
   if (!draft) return entry
   written.delete(entry.id)
-  if (entry.type === 'thinking') return { ...entry, text: entry.text + draft.text }
+  // Of a long thought only the beginning is here; of what a tool gives, the end.
+  if (entry.type === 'thinking') return { ...entry, text: entry.text + (entry.full ? '\n…\n' : '') + draft.text }
   if (entry.type === 'tool') return { ...entry, result: entry.result + draft.text }
   return entry
 }

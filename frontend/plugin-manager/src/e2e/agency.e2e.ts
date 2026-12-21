@@ -3,7 +3,7 @@
  * built application and pushes over a real event stream: one thing from being told to being done,
  * and what a conversation must not do to whoever reads it (jump, or lose what was typed).
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 import { createMock } from '../../scripts/agency-mock.mjs'
 
 type Mock = ReturnType<typeof createMock>
@@ -146,6 +146,61 @@ test('scrolled up, a conversation stays where it is while more is written below 
   }
   await page.getByTestId('to-latest').click()
   await expect.poll(bottom).toBeLessThan(4)
+})
+
+test('while a lot is written it goes along, and lets go at the first turn of the wheel', async ({ page }) => {
+  mock.set('long')
+  await open(page)
+  const bottom = () => scroller(page).evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))
+  const top = () => scroller(page).evaluate((el) => Math.round(el.scrollTop))
+  await expect.poll(bottom).toBeLessThan(4)
+  const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
+  const writing = setInterval(() => mock.push('delta', { session: 's-xiaodi', entry: 'more', type: 'reply', turn: last.id, commission: last.commission, text: '又写了一段。\n\n' }), 15)
+  try {
+    await page.waitForTimeout(800)
+    await expect(page.getByTestId('to-latest')).toHaveCount(0)
+    await expect.poll(bottom).toBeLessThan(40)
+    await scroller(page).hover()
+    for (let at = 0; at < 6; at += 1) {
+      if (at % 2) await page.keyboard.press('PageUp')
+      else await page.mouse.wheel(0, -240)
+      await page.waitForTimeout(350)
+      const stands = await top()
+      expect(await bottom()).toBeGreaterThan(200)
+      await page.waitForTimeout(150)
+      expect(Math.abs(await top() - stands)).toBeLessThanOrEqual(1)
+      await page.getByTestId('to-latest').click()
+      await expect(page.getByTestId('to-latest')).toHaveCount(0)
+      await expect.poll(bottom).toBeLessThan(40)
+    }
+  } finally {
+    clearInterval(writing)
+  }
+})
+
+test('nobody touching it, it goes along through whatever is drawn, folded and slid in below', async ({ page }) => {
+  mock.set('idle')
+  await page.setViewportSize({ width: 1440, height: 700 })
+  await open(page)
+  await page.evaluate(() => {
+    const seen = ((window as unknown as { left: number }).left = 0)
+    const look = () => {
+      if (document.querySelector('[data-testid="to-latest"]')) (window as unknown as { left: number }).left += 1
+      requestAnimationFrame(look)
+    }
+    look()
+    return seen
+  })
+  for (let at = 0; at < 2; at += 1) {
+    await field(page).fill(`再办一件 ${at}`)
+    await field(page).press('Enter')
+    await page.getByTestId('ask-main').click()
+    await expect(page.getByTestId('composer-stop')).toBeVisible()
+    await expect(page.getByTestId('composer-stop')).toHaveCount(0)
+    await page.waitForTimeout(500)
+  }
+  expect(await page.evaluate(() => (window as unknown as { left: number }).left)).toBe(0)
+  expect(await scroller(page).evaluate((el) => el.scrollTop > 200 && el.scrollHeight - el.scrollTop - el.clientHeight < 4)).toBe(true)
 })
 
 test('one stuck on a kind that will not start is done in-house at a press', async ({ page }) => {
@@ -299,7 +354,7 @@ test('from any conversation there is a way back to the colony', async ({ page })
   for (const width of [1440, 1000]) {
     await page.setViewportSize({ width, height: 800 })
     await open(page)
-    await page.getByTestId('agency-home').click()
+    await page.getByTestId('to-colony').click()
     await expect(page).toHaveURL(/\/agency$/)
     await expect(page.locator('.home')).toBeVisible()
   }
@@ -366,6 +421,42 @@ test('answered here, it never says that it was answered elsewhere, whichever com
   await expect(card(page)).toHaveCount(0)
   await page.waitForTimeout(900)
   expect(seen).toEqual([])
+  await expect(field(page)).toBeVisible()
+})
+
+test('an answer that fails late says nothing of the next question, which was answered as well', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const held: Route[] = []
+  await page.route('**/answer', (route) => { held.push(route) })
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  const say = (changes: Record<string, unknown>) => {
+    Object.assign(row, changes, { rev: mock.state.cursor += 1 })
+    mock.push('sessions', { sessions: [row] })
+  }
+  const asked = row.ask
+  await page.getByTestId('ask-main').click()
+  await expect.poll(() => held.length).toBe(1)
+  // Settled elsewhere, and the next one asked, before the host says so.
+  say({ state: 'working', ask: null })
+  await expect(card(page)).toHaveCount(0)
+  say({ state: 'waiting_user', ask: { ...asked, id: 'q-next' } })
+  await expect(card(page)).toBeVisible()
+  const seen: string[] = []
+  await page.exposeFunction('sawElsewhere', () => seen.push('elsewhere'))
+  await page.evaluate(() => new MutationObserver(() => {
+    if (document.querySelector('[data-testid="ask-elsewhere"]')) (window as unknown as { sawElsewhere: () => void }).sawElsewhere()
+  }).observe(document.body, { subtree: true, childList: true }))
+  await page.getByTestId('ask-main').click()
+  await expect.poll(() => held.length).toBe(2)
+  await held[0]!.abort()
+  await page.waitForTimeout(300)
+  say({ state: 'working', ask: null })
+  await expect(card(page)).toHaveCount(0)
+  await held[1]!.fulfill({ json: { success: true } })
+  await page.waitForTimeout(300)
+  expect(seen).toEqual([])
+  await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
   await expect(field(page)).toBeVisible()
 })
 

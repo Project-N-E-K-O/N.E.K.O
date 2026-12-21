@@ -55,8 +55,9 @@ export interface Journal {
 }
 
 const newest = (entries: readonly JournalEntry[]) => entries.reduce((most, entry) => Math.max(most, entry.rev), 0)
-/** How much there is of the text that comes in pieces: of a preview, of what it is a preview of. */
+/** How much there is of the text that comes in pieces: of a preview, of what it is a preview of. A step that is over has all of it, also where that is less than was written on the way. */
 function lengthOf(entry: JournalEntry): number {
+  if ((entry.type === 'tool' || entry.type === 'thinking') && entry.ended_at !== null) return Infinity
   if (entry.type === 'tool') return entry.result_full?.size ?? entry.result.length
   if (entry.type === 'thinking') return entry.full?.size ?? entry.text.length
   return entry.type === 'reply' ? entry.text.length : 0

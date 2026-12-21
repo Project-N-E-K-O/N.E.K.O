@@ -1,13 +1,12 @@
 <template>
   <div v-if="plain" class="words nk-selectable">
     <p>{{ shown }}</p>
-    <button v-if="full && (whole === null || next !== null)" type="button" class="textlink" :disabled="reading" data-testid="read-whole" @click="read">{{ t(reading ? 'step.reading' : whole === null ? 'step.readWhole' : 'step.readOn') }}</button>
+    <button v-if="more" type="button" class="textlink" :disabled="reading" data-testid="read-whole" @click="read">{{ t(reading ? 'step.reading' : whole === null ? 'step.readWhole' : 'step.readOn') }}</button>
     <span v-if="failed" class="words__lost" role="status">{{ t('step.unreadable') }}</span>
   </div>
   <CodeBlock v-else :text="shown" :lang="lang" :wrap="wrap" :max="whole === null ? 0 : 420" data-testid="step-output">
-    <p v-if="full || failed" class="nk-code__foot">
-      <button v-if="full && whole === null" type="button" class="textlink" :disabled="reading" data-testid="read-whole" @click="read">{{ reading ? t('step.reading') : t('step.readWhole') }}</button>
-      <button v-else-if="next !== null" type="button" class="textlink" :disabled="reading" @click="read">{{ reading ? t('step.reading') : t('step.readOn') }}</button>
+    <p v-if="more || failed" class="nk-code__foot">
+      <button v-if="more" type="button" class="textlink" :disabled="reading" data-testid="read-whole" @click="read">{{ t(reading ? 'step.reading' : whole === null ? 'step.readWhole' : 'step.readOn') }}</button>
       <span v-if="failed" role="status">{{ t('step.unreadable') }}</span>
     </p>
   </CodeBlock>
@@ -31,6 +30,7 @@ const next = ref<number | null>(null)
 const reading = ref(false)
 const failed = ref(false)
 const shown = computed(() => whole.value ?? props.text)
+const more = computed(() => Boolean(props.full) && (whole.value === null || next.value !== null))
 
 async function read() {
   if (!session || !props.full || reading.value) return

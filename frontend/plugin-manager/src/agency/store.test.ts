@@ -29,12 +29,15 @@ const brief = (cursor: number, text: string): BriefEntry => ({ type: 'brief', id
 const settle = async () => { for (let at = 0; at < 10; at += 1) await Promise.resolve(); await nextTick() }
 
 let pushed: StreamHandlers
+/** The number of the last event that was pushed. */
+let heard = ''
 let store: ReturnType<typeof useAgencyStore>
 beforeEach(() => {
   vi.useFakeTimers()
   sessionStorage.clear()
+  heard = ''
   setActivePinia(createPinia())
-  vi.mocked(openStream).mockImplementation((_session, handlers) => { pushed = handlers; return { close: vi.fn(), last: () => '' } })
+  vi.mocked(openStream).mockImplementation((_session, handlers) => { pushed = handlers; return { close: vi.fn(), last: () => heard } })
   vi.mocked(getSessions).mockResolvedValue(list(row('a'), row('b')))
   vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [] })
   vi.mocked(getJournal).mockResolvedValue({ entries: [brief(1, '早先的')], before: null })
@@ -66,6 +69,30 @@ describe('the list', () => {
     slow.give(list(row('a', { doing: 'old', cursor: 8 })))
     await first
     expect(store.rowOf('a')!.doing).toBe('new')
+  })
+
+  it('brings nobody back who was put away or is gone since: a list from before that is let go, and asked for anew', async () => {
+    await store.start()
+    const slow = later<SessionList>()
+    vi.mocked(getSessions).mockReturnValueOnce(slow.answer).mockResolvedValueOnce({ ...list(row('a')), cursor: 9 })
+    const first = store.loadSessions()
+    pushed.sessions({ sessions: [row('b', { archived: true, rev: 9 })] })
+    await store.loadSessions()
+    slow.give(list(row('a'), row('b')))
+    await first
+    expect(store.sessions.map((each) => each.id)).toEqual(['a'])
+
+    const late = later<SessionList>()
+    vi.mocked(getSessions).mockReturnValueOnce(late.answer).mockResolvedValue({ ...list(row('c')), cursor: 12 })
+    pushed.gap({})
+    heard = '12'
+    pushed.sessions({ sessions: [], gone: ['a'] })
+    late.give({ ...list(row('a'), row('c')), cursor: 11 })
+    await settle()
+    expect(store.rowOf('a')).toBeNull()
+    // What else was new in it is not lost.
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.sessions.map((each) => each.id)).toEqual(['c'])
   })
 
   it('reads those put away to the last page', async () => {

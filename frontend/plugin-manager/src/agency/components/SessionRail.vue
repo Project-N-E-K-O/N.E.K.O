@@ -2,7 +2,7 @@
   <aside class="rail nk-glass--sky" :class="{ 'rail--strip': strip }" :aria-label="t('shell.sessions')">
     <header class="rail__brand">
       <!-- The way back to the colony, from any conversation. -->
-      <button type="button" class="rail__home" :aria-label="t('shell.home')" :title="t('shell.home')" :aria-current="current ? undefined : 'page'" data-testid="agency-home" @click="emit('home')">
+      <button type="button" class="rail__home" :aria-label="t('shell.home')" :title="t('shell.home')" :aria-current="current ? undefined : 'page'" data-testid="to-colony" @click="emit('home')">
         <i class="nk-star nk-star--mark rail__star" aria-hidden="true" />
         <template v-if="!strip"><span class="rail__name">{{ tt('power.name') }}</span><span class="rail__page">{{ t('title') }}</span></template>
       </button>

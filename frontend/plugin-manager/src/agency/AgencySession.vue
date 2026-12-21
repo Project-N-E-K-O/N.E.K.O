@@ -50,12 +50,13 @@ import { describeAnswerError } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
 import { sendAnswer } from '@/components/power/useAskAnswers'
 import { describeConsoleError } from '@/components/power/powerFormat'
-import { motionSuppressed } from '@/motion/runtime'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProseText from './components/ProseText'
 import TalkStream from './components/TalkStream.vue'
 import UnderBar from './components/UnderBar.vue'
+import { glideOf } from './glide'
+import type { Glide } from './glide'
 import { SESSION } from './here'
 import { useAgencyStore } from './store'
 import { useWords } from './words'
@@ -111,23 +112,29 @@ async function answer(what: GivenAnswer, andStop: boolean) {
   const ask = question.value
   const of = commission.value
   if (!ask) return
-  answering.value = ask.id ?? ''
+  const mine = ask.id ?? ''
+  answering.value = mine
+  // Its reply may come late, when the next question was answered as well: then nothing is said of this one any more.
+  const latest = () => answering.value === mine
   try {
-    said.value = await sendAnswer(of, what, ask, tt)
+    const note = await sendAnswer(of, what, ask, tt)
+    if (latest()) {
+      said.value = note
+      given.value = mine
+    }
   } catch (failure) {
-    answering.value = ''
+    const last = latest()
+    if (last) answering.value = ''
     // The card says it, where it still stands: answered elsewhere meanwhile, it is gone.
     if (question.value?.id === ask.id) throw failure
-    said.value = describeAnswerError(failure, tt, te)
+    if (last) said.value = describeAnswerError(failure, tt, te)
     return
   }
-  // Its reply may come late, when the next question was answered as well: that one stays the last.
-  if (answering.value === (ask.id ?? '')) given.value = answering.value
   if (!store.live) void store.loadSessions()
   if (andStop) await stop(of)
 }
 watch(question, (now, before) => {
-  const from = shell.value?.offsetHeight ?? 0
+  const glide = shell.value && glideOf(shell.value)
   if (now && !before) quiet.value = Date.now() - typedAt.value < TYPED_LATELY_MS ? DEAF_MS : 0
   // Gone without an answer from here: from another window, from the small window on the main page, or by her.
   if (!now && before && before.id !== given.value && before.id !== answering.value) {
@@ -138,26 +145,21 @@ watch(question, (now, before) => {
       : choice && has(`ask.choices.${choice}`) ? t('ask.elsewhereWith', { choice: t(`ask.choices.${choice}`) }) : t('ask.elsewhere')
     if (clearing) clearTimeout(clearing)
     clearing = setTimeout(() => {
-      const height = shell.value?.offsetHeight ?? 0
+      const from = shell.value && glideOf(shell.value)
       elsewhere.value = ''
-      void grow(height)
+      void grow(from)
     }, ELSEWHERE_MS)
   } else if (now) elsewhere.value = ''
-  void grow(from)
+  void grow(glide)
 })
 /** One shell that grows and shrinks, not one thing put in another's place. */
-async function grow(from: number) {
+async function grow(glide: Glide | null) {
   await nextTick()
-  const el = shell.value
   // Whoever answered goes on typing: the input has the keys again.
-  if (!question.value && !elsewhere.value && (document.activeElement === document.body || el?.contains(document.activeElement))) composer.value?.focus()
-  const to = el?.offsetHeight ?? 0
-  if (!el || !from || Math.abs(to - from) < 2 || motionSuppressed() || !el.animate) return
+  if (!question.value && !elsewhere.value && (document.activeElement === document.body || shell.value?.contains(document.activeElement))) composer.value?.focus()
   const style = getComputedStyle(document.documentElement)
   const base = style.getPropertyValue('--nk-t-base').trim()
-  el.animate([{ height: `${from}px` }, { height: `${to}px` }], {
-    duration: parseFloat(base) * (base.endsWith('ms') ? 1 : 1000) || 200, easing: style.getPropertyValue('--nk-ease').trim() || 'ease',
-  })
+  glide?.({ duration: parseFloat(base) * (base.endsWith('ms') ? 1 : 1000) || 200, easing: style.getPropertyValue('--nk-ease').trim() || 'ease' })
 }
 onBeforeUnmount(() => { if (clearing) clearTimeout(clearing) })
 

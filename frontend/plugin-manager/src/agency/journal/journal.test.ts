@@ -75,6 +75,13 @@ describe('a turn', () => {
     expect(did(['a', 'modified'], ['a', 'deleted'])).toEqual(['deleted'])
   })
 
+  it('says that something is left out between the beginning of a long thought and what is thought now', () => {
+    const thought = { type: 'thinking', id: 'y', cursor: 2, rev: 2, at: 1, turn: 't1', commission: 'c1', text: 'At first', ended_at: null }
+    const drafts = [{ id: 'y', type: 'thinking' as const, text: 'at last', from: 900, at: 2 }]
+    const said = (full: unknown) => turnView('t1', [{ ...thought, full } as unknown as JournalEntry], drafts, null, true).pieces
+    expect(said({ commission: 'c1', seq: 2, field: 'text', size: 900 })).toMatchObject([{ steps: [{ text: 'At first\n…\nat last' }] }])
+    expect(said(null)).toMatchObject([{ steps: [{ text: 'At firstat last' }] }])
+  })
   it('says a report where nothing else was said', () => {
     const { id, mine } = turnOf(entriesOf(builtin), 'c-5')
     const quiet = mine.filter((entry) => entry.type !== 'reply')
@@ -353,6 +360,25 @@ describe('an open journal', () => {
     journal.add(say('r', 'reply', 5, 'f'))
     await vi.advanceTimersByTimeAsync(60)
     expect(written()[0]).toBe('abcdef')
+  })
+
+  it('has a step that is over as its entry says, however much was written on the way', async () => {
+    host([[1, 1, 2, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    const say = (entry: string, type: DeltaEvent['type'], offset: number, text: string) => journal.add({ session: 's', entry, type, turn: 't1', commission: 'c1', offset, text })
+    const step = { cursor: 5, rev: 9, at: 1, turn: 't1', commission: 'c1', ended_at: 2 }
+    say('x', 'tool', 0, 'a hundred lines on the way')
+    say('y', 'thinking', 0, 'this, or that, or rather')
+    await vi.advanceTimersByTimeAsync(60)
+    journal.put({ ...step, type: 'tool', id: 'x', call_id: 'x', tool: 'bash', tool_kind: 'shell', state: 'denied', subject: 'x', args: '', args_full: null, result: 'denied', result_full: null } as unknown as JournalEntry)
+    journal.put({ ...step, type: 'thinking', id: 'y', cursor: 6, text: 'this', full: null })
+    // Late, it is not written behind it either.
+    say('x', 'tool', 26, ', and one more')
+    say('y', 'thinking', 24, ' this')
+    await vi.advanceTimersByTimeAsync(60)
+    const steps = holdOf(journal, 't1').view.value.pieces.flatMap((piece) => (piece.kind === 'process' ? piece.steps : []))
+    expect(steps).toMatchObject([{ id: 'x', result: 'denied' }, { id: 'y', text: 'this' }])
   })
 
   it('leaves nothing behind of what was being written when the turn was stopped', async () => {

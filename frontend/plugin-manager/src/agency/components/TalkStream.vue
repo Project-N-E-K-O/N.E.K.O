@@ -1,6 +1,6 @@
 <template>
   <div class="stream">
-    <div ref="scroller" class="stream__scroll" :class="{ 'is-behind': behind }" tabindex="-1" data-testid="talk" @scroll.passive="onScroll">
+    <div ref="scroller" class="stream__scroll" :class="{ 'is-behind': behind }" tabindex="-1" data-testid="talk" @scroll.passive="onScroll" @wheel.passive="leave" @keydown="leave">
       <div ref="inner" class="stream__inner" :class="{ 'is-drawn': drawn }">
         <div class="stream__col" :style="{ height: `${total}px` }">
           <div class="stream__turns" :style="{ transform: `translateY(${offset}px)` }">
@@ -127,29 +127,38 @@ watch(unread, (now) => {
 
 // -- going along with the end ---------------------------------------------------------------------
 const follow = ref(true)
+const far = ref(false)
 /** Scrolled up from the end: the way back stands over the last lines, which fade out under it. */
-const behind = computed(() => ready.value && !follow.value)
+const behind = computed(() => ready.value && !follow.value && far.value)
 const drawn = ref(false)
 const END = 32
+/** How far down it goes. */
+const endOf = (el: HTMLElement) => el.scrollHeight - el.clientHeight
+/** Where it stood, and how far down it went, when either was last looked at. */
 let lastTop = 0
-let lastHeight = 0
+let lastEnd = 0
 function atEnd() {
   const el = scroller.value
   // Taken down, it shows nothing: neither its end.
-  return Boolean(el) && el!.scrollHeight - el!.scrollTop - el!.clientHeight <= END
+  return Boolean(el) && endOf(el!) - el!.scrollTop <= END
+}
+const UP = new Set(['ArrowUp', 'PageUp', 'Home'])
+/** Let go as the user begins to go up: the scroll glides, and what is drawn next would cut it short before it got anywhere. */
+function leave(event: WheelEvent | KeyboardEvent) {
+  const up = 'key' in event ? UP.has(event.key) || (event.key === ' ' && event.shiftKey) : event.deltaY < 0 && !event.ctrlKey
+  if (up && scroller.value?.scrollTop) follow.value = false
 }
 function onScroll() {
   const el = scroller.value
   if (!el) return
-  // What is drawn got lower and at once higher again: the browser moved it up by itself, and nobody left the end.
-  const moved = el.scrollHeight !== lastHeight
-  lastHeight = el.scrollHeight
-  if (atEnd()) follow.value = true
-  else if (el.scrollTop < lastTop - 1) {
-    if (follow.value && moved) stick()
-    else follow.value = false
-  }
+  // Up it goes by the user; or by the browser, where it went less far down for a moment. Then more or less is drawn than
+  // before; where it is as much again, whoever did that put it back (`glide.ts`).
+  if (el.scrollTop < lastTop - .5) {
+    if (endOf(el) === lastEnd) follow.value = false
+    else stick()
+  } else if (el.scrollTop > lastTop && atEnd()) follow.value = true
   lastTop = el.scrollTop
+  lastEnd = endOf(el)
   look()
 }
 function stick() {
@@ -157,7 +166,7 @@ function stick() {
   if (!el || !follow.value) return
   el.scrollTop = el.scrollHeight
   lastTop = el.scrollTop
-  lastHeight = el.scrollHeight
+  lastEnd = endOf(el)
 }
 async function toLatest() {
   follow.value = true
@@ -200,17 +209,17 @@ watch(() => waiting.value.length, (now, before) => {
 const whole = computed(() => latest.value?.loaded.value ?? true)
 /** The end was on the screen while the window was looked at: it is read. */
 function look() {
+  far.value = !atEnd()
   if (!drawn.value || document.hidden || !atEnd()) return
   // The last turn may be an outline still, its reply on the way: that was not seen.
   if (!whole.value) return
   if (props.journal.last.value) store.seen(props.journal.session, props.journal.last.value)
 }
-watch(() => props.journal.turns.value[props.journal.turns.value.length - 1]?.entries.value, () => void nextTick(look))
 watch(() => [props.journal.last.value, whole.value], () => void nextTick(look))
 
 const aloud = ref('')
 watch(() => {
-  const view = turns.value[turns.value.length - 1]?.view.value
+  const view = latest.value?.view.value
   const last = view?.pieces.filter((piece) => piece.kind === 'reply').pop()
   return view?.end && last?.kind === 'reply' ? last.text : ''
 }, (text, before) => { if (drawn.value && text && text !== before) aloud.value = text })

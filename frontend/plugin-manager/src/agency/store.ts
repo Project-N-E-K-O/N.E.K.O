@@ -103,12 +103,14 @@ export const useAgencyStore = defineStore('agency', () => {
     const read = Math.max(before?.read_cursor ?? 0, row.read_cursor)
     rows.set(row.id, read >= row.cursor ? { ...row, read_cursor: read, unread: false, last_failed: false } : { ...row, read_cursor: read })
   }
-  /** The row up to which the last list goes: the first connection goes on from there. */
+  /** As of when it is known who is here: the last list, or the end of a session that was pushed since. The first connection goes on from there. */
   let listedTo = 0
   async function loadSessions(): Promise<boolean> {
     try {
       const { read, upTo } = await readSessions({})
-      listedTo = Math.max(listedTo, upTo)
+      // Made before that, it would bring back who is gone since. It is asked for anew: something else in it may be new.
+      if (upTo < listedTo) return false
+      listedTo = upTo
       // Not in the list: gone, unless it came after the list was made.
       for (const row of [...rows.values()]) if (!read.has(row.id) && row.rev <= upTo) rows.delete(row.id)
       for (const row of read.values()) putRow(row)
@@ -188,7 +190,9 @@ export const useAgencyStore = defineStore('agency', () => {
       gap: () => void catchUp(),
       sessions: (event) => {
         for (const row of event.sessions) putRow(row)
-        for (const id of event.gone ?? []) rows.delete(id)
+        if (!event.gone?.length) return
+        for (const id of event.gone) rows.delete(id)
+        listedTo = Math.max(listedTo, Number(line?.last()) || 0)
       },
       item: ({ session, entry }) => {
         if (journal.value?.session === session) journal.value.put(entry)
