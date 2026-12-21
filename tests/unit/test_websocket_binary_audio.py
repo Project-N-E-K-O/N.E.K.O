@@ -1315,6 +1315,113 @@ def startup_photos(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("internal", [False, True])
+@pytest.mark.parametrize(("kind", "outcome"), [
+    ("user_image", "failed"), ("avatar_drop_image", "cancelled"),
+    ("user_image", "shutdown"), ("user_image", "cooldown"), ("avatar_drop_image", "breaker"),
+    ("screen", "inactive"), ("camera", "inactive"), ("camera", "silent"),
+    ("user_image", "fatal"), ("user_image", "error"),
+])
+async def test_dropped_photo_cannot_restart_on_caption(startup_photos, kind, outcome, internal, monkeypatch):
+    from main_logic import core
+    from tests.unit.test_offline_reply_ownership import _system
+
+    old, new, manager, send, replace_session = startup_photos
+    manager.session = None
+    manager._starting_session_count = 0
+    manager.start_session = AsyncMock()
+    if outcome == "fatal":
+        manager.session = object.__new__(core.OmniRealtimeClient)
+        manager.session._fatal_error_occurred = True
+        manager.session_ready = True
+    elif outcome == "silent":
+        manager.goodbye_silent = True
+    elif outcome == "breaker":
+        manager._session_start_circuit_open = True
+    elif outcome == "cooldown":
+        manager._emit_cooldown_turn_end_if_needed.return_value = True
+    elif outcome == "cancelled":
+        manager.start_session.side_effect = asyncio.CancelledError("session start operation retired")
+
+    with monkeypatch.context() as patch:
+        if internal:
+            # A previously paired frame can also enter directly at dispatch.
+            patch.setattr(manager, "stream_data", manager._process_stream_data_internal)
+        if outcome in ("shutdown", "error"):
+            error = asyncio.CancelledError if outcome == "shutdown" else RuntimeError
+            manager.start_session.side_effect = error(outcome)
+            with pytest.raises(error, match=outcome):
+                await send(kind, 16)
+        else:
+            await send(kind, 16)
+    assert manager.start_session.await_count == int(outcome in {"failed", "cancelled", "shutdown", "error"})
+
+    manager.goodbye_silent = manager._session_start_circuit_open = False
+    manager._emit_cooldown_turn_end_if_needed.return_value = False
+    manager.session = None
+    manager.session_ready = False
+    manager.start_session = AsyncMock(side_effect=lambda *args, **kwargs: replace_session())
+    await send("text", "old caption")
+    manager.start_session.assert_not_awaited()
+    assert not old.requests and not new.requests
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["user_image", "avatar_drop_image"])
+async def test_first_photo_auto_starts_once_with_its_caption(startup_photos, kind):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode
+
+    old, new, manager, send, replace_session = startup_photos
+    manager.session = None
+    manager._starting_session_count = 0
+    manager.start_session = AsyncMock(side_effect=lambda *args, **kwargs: replace_session())
+    await send(kind, 16)
+    await send("text", "caption")
+    manager.start_session.assert_awaited_once()
+    assert not old.requests and len(new.requests) == 1
+    assert [_decode(image).width for image in _attached_b64(new.requests)] == [16]
+
+
+@pytest.mark.asyncio
+async def test_caption_waiting_for_input_lock_cannot_restart_after_screen_drop(startup_photos):
+    from tests.unit.test_offline_reply_ownership import _system
+
+    old, new, manager, send, _ = startup_photos
+    manager.session = None
+    manager._starting_session_count = 0
+    manager.start_session = AsyncMock()
+    async with asyncio.TaskGroup() as tasks:
+        async with manager.input_cache_lock:
+            tasks.create_task(send("screen", 16))
+            tasks.create_task(send("text", "caption"))
+            await asyncio.sleep(0)  # Both frames have paired before the screen is dropped.
+    manager.start_session.assert_not_awaited()
+    assert not old.requests and not new.requests
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_auto_start_does_not_retire_replayable_photo(startup_photos):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode
+
+    old, new, manager, send, replace_session = startup_photos
+    await send("user_image", 16)
+    manager.session = None
+    manager._starting_session_count = 0
+    manager.start_session = AsyncMock(side_effect=asyncio.CancelledError("shutdown"))
+    with pytest.raises(asyncio.CancelledError, match="shutdown"):
+        await manager._process_stream_data_internal(
+            manager.pending_input_data[0], on_dispatch_attempted=lambda: pytest.fail("not dispatched"),
+        )
+    replace_session()
+    await manager._flush_pending_input_data()
+    await send("text", "caption")
+    assert not old.requests and len(new.requests) == 1
+    assert [_decode(image).width for image in _attached_b64(new.requests)] == [16]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["screen", "camera", "user_image", "avatar_drop_image", "multi"])
 @pytest.mark.parametrize("drain_first", [False, True])
 async def test_starting_session_cannot_lose_a_scheduled_photo(startup_photos, kind, drain_first):

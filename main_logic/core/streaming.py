@@ -778,9 +778,65 @@ class StreamingMixin:
         elif (request := message.get(AttachmentRequest)) is not None:
             request.retired = True
 
+    async def _discard_undelivered_attachment(self, message, *, on_dispatch_attempted=None):
+        """Close a rejected photo or caption before dispatch, not a deferred replay."""
+        request = message.get(AttachmentRequest)
+        if message.get("input_type") in _IMAGE_INPUT_TYPES:
+            # A direct Core call can hit the silence guard before pairing.
+            if request is None:
+                request = self.pair_visual_input(message.copy())
+            if request is not None:
+                request.retired = True
+        elif request is not None and message.get("input_type") == "text":
+            if callable(on_dispatch_attempted):
+                on_dispatch_attempted()
+            await self._abandon_photo_caption(message)
+
+    async def _auto_start_stream_session(self, message, *, check_socket=False, on_dispatch_attempted=None):
+        """Start for live or replayed input. Only the dispatch path checks the socket."""
+        # A preceding picture may have been dropped while its caption waited
+        # for the same cache lock. Check before starting another session.
+        request = message.get(AttachmentRequest)
+        if request is not None and not request.matches(self):
+            return False
+        input_type = message.get("input_type")
+        if input_type in _LIVE_VISION_STREAM_INPUT_TYPES:
+            return False
+        if self._emit_cooldown_turn_end_if_needed() or self._session_start_circuit_open:
+            return False
+        socket = self.websocket
+        if check_socket:
+            state = getattr(socket, "client_state", None)
+            if socket is None or (state is not None and state != state.CONNECTED):
+                logger.error("WebSocket 未连接，无法自动启动会话")
+                self.sync_message_queue.put({"type": "system", "data": "websocket disconnected"})
+                return False
+
+        mode = "text" if input_type in _TEXT_SESSION_INPUT_TYPES else "audio"
+        logger.info(f"Session 不可用，根据输入类型 {input_type} 自动创建 session")
+        try:
+            await self.start_session(socket, new=False, input_mode=mode)
+        except asyncio.CancelledError as exc:
+            if self._consume_start_retirement_cancellation(exc):
+                return False
+            # An interrupted replay puts the current item back at the head.
+            if not callable(on_dispatch_attempted) and input_type in _IMAGE_INPUT_TYPES:
+                await self._discard_undelivered_attachment(message)
+            raise
+        except Exception:
+            # A failed replay drops the attempted item rather than retrying it.
+            if request is not None and input_type in _IMAGE_INPUT_TYPES:
+                request.retired = True
+            raise
+        if not self.session or not self.is_active:
+            logger.warning("⚠️ Session启动失败，放弃本次数据流")
+            return False
+        return True
+
     async def stream_data(self, message: dict):  # Send media data to Core API.
         input_type = message.get("input_type")
         if self._should_drop_live_vision_stream(input_type):
+            await self._discard_undelivered_attachment(message)
             return
         if input_type == "audio":
             await self._enqueue_audio_stream_data(message)
@@ -797,6 +853,7 @@ class StreamingMixin:
     async def _stream_data_now(self, message: dict):
         input_type = message.get("input_type")
         if self._should_drop_live_vision_stream(input_type):
+            await self._discard_undelivered_attachment(message)
             return
         if input_type in _TEXT_SESSION_INPUT_TYPES:
             # Preserve when the user action reached the server. Session startup,
@@ -876,15 +933,9 @@ class StreamingMixin:
         # Check whether a new session is needed outside the lock (creating under lock risks deadlock).
         if not self.session_ready and self._starting_session_count == 0:
             if not self.session or not self.is_active:
-                if input_type in _LIVE_VISION_STREAM_INPUT_TYPES:
-                    return
-                # Determine mode from input type.
-                mode = 'text' if input_type in _TEXT_SESSION_INPUT_TYPES else 'audio'
-                # External routers may claim automatic voice-session creation (the voice entry bypassing websocket_router's
-                # start_session branch); create normally if unclaimed.
-                # Ask routers before the ordinary-session-only cooldown / breaker checks below; a router claiming
-                # this startup does not create an ordinary session and must not be blocked by those checks.
-                if mode == 'audio':
+                # External audio routes have first refusal, before the normal
+                # session cooldown. Manual screenshots never start a session.
+                if input_type not in _TEXT_SESSION_INPUT_TYPES and input_type not in _LIVE_VISION_STREAM_INPUT_TYPES:
                     # A route replaced while deciding is re-asked inside the
                     # registry; an owner that keeps changing drops this frame.
                     claim, _route = await _core_facade.route_external_start_session(
@@ -900,29 +951,10 @@ class StreamingMixin:
                     if self.session_ready or (self.session and self.is_active):
                         await self._process_stream_data_internal(message)
                         return
-                # Memory Server-specific cooldown check.
-                if self._emit_cooldown_turn_end_if_needed():
-                    return
-                # Breaker early return: start_session also guards internally, but this extra layer avoids
-                # an 'automatically create session' info log for every audio packet, preventing log flooding.
-                if self._session_start_circuit_open:
-                    return
-                logger.info(f"Session未就绪且不存在，根据输入类型 {input_type} 自动创建 session")
-                try:
-                    await self.start_session(self.websocket, new=False, input_mode=mode)
-                except asyncio.CancelledError as exc:
-                    # A concurrent end/reset revoked this auto-start. The
-                    # websocket receive loop remains owned by the caller.
-                    if not self._consume_start_retirement_cancellation(exc):
-                        raise
-                    logger.info("Session auto-start cancelled; dropping this input")
+                if not await self._auto_start_stream_session(message):
+                    await self._discard_undelivered_attachment(message)
                     return
 
-                # Check whether startup succeeded.
-                if not self.session or not self.is_active:
-                    logger.warning("⚠️ Session启动失败，放弃本次数据流")
-                    return
-        
         # Only the private live copy carries a reservation into dispatch.
         if text_order is not None:
             message["_text_input_order"] = text_order
@@ -1127,6 +1159,7 @@ class StreamingMixin:
             # microphone lease guards decide whether new audio is admissible.
             return
         if self._should_drop_live_vision_stream(input_type):
+            await self._discard_undelivered_attachment(message)
             return
         # Check for fatal session errors (e.g. 1011, Response timeout).
         if (
@@ -1136,6 +1169,7 @@ class StreamingMixin:
         ):
             if hasattr(self.session, '_fatal_error_occurred') and self.session._fatal_error_occurred:
                 logger.warning("⚠️ Session已发生致命错误，忽略新的输入数据")
+                await self._discard_undelivered_attachment(message, on_dispatch_attempted=on_dispatch_attempted)
                 return
         
         # A new start can be reserved while the previous client is still ready.
@@ -1154,61 +1188,16 @@ class StreamingMixin:
                 logger.debug("Session正在启动中，跳过...")
                 if callable(on_dispatch_attempted):
                     return INPUT_DISPATCH_DEFERRED
-                # Live input will not be replayed, even if the start aborts
-                # and the original client stays active.
-                if request is not None:
-                    if input_type in _IMAGE_INPUT_TYPES:
-                        request.retired = True
-                    elif input_type == "text":
-                        await self._abandon_photo_caption(message)
+                await self._discard_undelivered_attachment(message)
                 return
 
-        # If session is missing/inactive, check whether it can rebuild automatically.
         if not self.session or not self.is_active:
-            if input_type in _LIVE_VISION_STREAM_INPUT_TYPES:
-                return
-            # Memory Server-specific cooldown check.
-            if self._emit_cooldown_turn_end_if_needed():
-                return
-            # Failure-limit protection: start_session's internal breaker returns early; this extra guard
-            # avoids a 'Session missing' info log for every streaming packet, reducing logging cost.
-            if self._session_start_circuit_open:
+            if not await self._auto_start_stream_session(
+                message, check_socket=True, on_dispatch_attempted=on_dispatch_attempted,
+            ):
+                await self._discard_undelivered_attachment(message, on_dispatch_attempted=on_dispatch_attempted)
                 return
 
-            logger.info(f"Session 不存在或未激活，根据输入类型 {input_type} 自动创建 session")
-            # Check WebSocket state.
-            ws_exists = self.websocket is not None
-            if ws_exists:
-                has_state = hasattr(self.websocket, 'client_state')
-                if has_state:
-                    logger.info(f"  └─ WebSocket状态: exists=True, state={self.websocket.client_state}")
-                    # Further check connection state.
-                    if self.websocket.client_state != self.websocket.client_state.CONNECTED:
-                        logger.error(f"  └─ WebSocket未连接，状态: {self.websocket.client_state}")
-                        self.sync_message_queue.put({'type': 'system', 'data': 'websocket disconnected'})
-                        return
-                else:
-                    logger.warning("  └─ WebSocket状态: exists=True, 但没有client_state属性!")
-            else:
-                logger.error("  └─ WebSocket状态: exists=False! 连接可能已断开，请刷新页面")
-                # Send error notification through sync_message_queue.
-                self.sync_message_queue.put({'type': 'system', 'data': 'websocket disconnected'})
-                return
-            
-            # Determine mode from input type.
-            mode = 'text' if input_type in _TEXT_SESSION_INPUT_TYPES else 'audio'
-            try:
-                await self.start_session(self.websocket, new=False, input_mode=mode)
-            except asyncio.CancelledError as exc:
-                if not self._consume_start_retirement_cancellation(exc):
-                    raise
-                return
-            
-            # Check whether startup succeeded.
-            if not self.session or not self.is_active:
-                logger.warning("⚠️ Session启动失败，放弃本次数据流")
-                return
-        
         defer_pending_flush = False
         # The pending-input flush restores a cancelled item until dispatch.
         replay_on_cancel = callable(on_dispatch_attempted)
