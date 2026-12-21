@@ -183,11 +183,13 @@ N.E.K.O 的界面站在「工具」和「二次元游戏」之间，偏游戏那
 --nk-cat-3: #256b59;   /* 松石 */
 --nk-cat-4: #4c5f7a;   /* 青灰 */
 --nk-cat-5: #7a4a86;   /* 莓紫 */
+--nk-on-cat: #ffffff;   /* 实心牌子上的字 */
 --nk-code-word: #5a58a6;  --nk-code-text: #256b59;  --nk-code-num: #7a4a86;    /* 关键字、字符串、数字 */
 --nk-code-name: #215f97;  --nk-code-type: #2e6f93;  --nk-code-note: #55677d;   /* 名字、类型、注释 */
 
 /* 星辉 */
 --nk-cat-1: #8fc3e0;  --nk-cat-2: #b3b0ef;  --nk-cat-3: #86d3bd;  --nk-cat-4: #b4c2d6;  --nk-cat-5: #d3a6df;
+--nk-on-cat: #14132f;
 --nk-code-word: #b3b0ef;  --nk-code-text: #86d3bd;  --nk-code-num: #d3a6df;
 --nk-code-name: #8fc3e0;  --nk-code-type: #b4c2d6;  --nk-code-note: #9d96bd;
 ```
@@ -235,12 +237,12 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 2. **在样式库里加一组变量**（`static/css/neko-ui.css`，排在已有的配色后面）：
    - 建在夜间上的：`[data-theme="dark"][data-nk-palette="名字"] { … }`
    - 建在日间上的：`:root:not([data-theme="dark"])[data-nk-palette="名字"] { … }`
-   - 2.3 节列的变量逐个过一遍：点亮（`--nk-lit-a`、`--nk-lit-b`、`--nk-on-lit`、`--nk-on-lit-mark`、`--nk-on-lit-mark-shadow`、`--nk-lit-shadow`、`--nk-lit-glow`。其中 `--nk-on-lit-mark-shadow` 是勾选格里肉垫底下垫的那点投影的颜色：肉垫是浅色、压在浅色的点亮上时给一个深色，把边托出来；肉垫是深色的配色给 `transparent`。投影的形状 `--nk-paw-shadow-mask` 是公用的，不用每套配色各写）、主色（`--nk-primary`、`--nk-primary-ink`、`--nk-icon`、`--nk-primary-soft`）、粉和星（`--nk-pink`、`--nk-star`、`--nk-star-corner`）、玻璃和卡片（`--nk-sky-a`、`--nk-sky-b`、`--nk-glass-ice`、`--nk-refract`、`--nk-refract-opacity`、`--nk-card`、`--nk-card-edge`、`--nk-card-shadow`）、线和边（`--nk-line`、`--nk-line-strong`、`--nk-orb-edge`、`--nk-shadow-1`）、字（`--nk-ink`、`--nk-ink-2`、`--nk-ink-3`，和它们在冰晶、卡片里实际用的那一份 `--nk-ink-ice`、`--nk-ink-ice-2`、`--nk-ink-ice-3`，这两组要一起改；晴空上的 `--nk-ink-sky`、`--nk-ink-sky-2`）。和默认一样的不用写。
+   - 2.3 节列的变量逐个过一遍：点亮（`--nk-lit-a`、`--nk-lit-b`、`--nk-on-lit`、`--nk-on-lit-mark`、`--nk-on-lit-mark-shadow`、`--nk-lit-shadow`、`--nk-lit-glow`。其中 `--nk-on-lit-mark-shadow` 是勾选格里肉垫底下垫的那点投影的颜色：肉垫是浅色、压在浅色的点亮上时给一个深色，把边托出来；肉垫是深色的配色给 `transparent`。投影的形状 `--nk-paw-shadow-mask` 是公用的，不用每套配色各写）、主色（`--nk-primary`、`--nk-primary-ink`、`--nk-icon`、`--nk-primary-soft`）、粉和星（`--nk-pink`、`--nk-star`、`--nk-star-corner`）、玻璃和卡片（`--nk-sky-a`、`--nk-sky-b`、`--nk-glass-ice`、`--nk-refract`、`--nk-refract-opacity`、`--nk-card`、`--nk-card-edge`、`--nk-card-shadow`）、线和边（`--nk-line`、`--nk-line-strong`、`--nk-orb-edge`、`--nk-shadow-1`）、字（`--nk-ink`、`--nk-ink-2`、`--nk-ink-3`，和它们在冰晶、卡片里实际用的那一份 `--nk-ink-ice`、`--nk-ink-ice-2`、`--nk-ink-ice-3`，这两组要一起改；晴空上的 `--nk-ink-sky`、`--nk-ink-sky-2`）、分类色和代码色（`--nk-cat-1` 到 `--nk-cat-5`、`--nk-on-cat`、六个 `--nk-code-*`，改动块的 `--nk-add-ink`）。和默认一样的不用写。
    - 带引用的变量（`--nk-lit`、`--nk-glass-sky`、`--nk-edge` 这种是拿别的变量拼出来的）要在这一组里重写一遍，照黑金那一组的写法，这样把两个属性挂在某个子元素上也成立。
    - 状态色（成功、警告、危险、增强区）、滑钮、旧界面还在用的 `--nk-surface-*`、`--nk-bg*` 也看一遍：点亮是金的配色里，警告色要和金拉开。
 3. **设置窗口样式文件里带主题值的那几个变量也给值**（`static/css/neko-avatar-menu.css` 开头：圆钮、小面板的玻璃、设置窗口导航栏的那几组）。和这种底的默认一样就不用写。
 4. **登记**：`static/theme-manager.js` 里加一行 `registerPalette({ id, base, labelKey, label, released: false })`；名字加进八种语言的 `avatarMenu.settings.appearance.palette.<id>`。
-5. **跑 `node docs/design/ui-overhaul/tools/palette-check.cjs`**：它逐套检查必备的变量有没有值、字和记号对比度够不够（正文和说明 4.5，图标、勾选格里的记号、控件的边 3，点亮上的字 4.5），以及这一套是不是真的盖了变量。晴窗的已知例外（见 5.2）只属于晴窗，别的配色不适用。
+5. **跑 `node docs/design/ui-overhaul/tools/palette-check.cjs`**：它逐套检查必备的变量有没有值、字和记号对比度够不够（正文和说明 4.5，分类色、代码色、改动块里的加号和行号 4.5，图标、勾选格里的记号、控件的边 3，点亮上的字 4.5），以及这一套是不是真的盖了变量。晴窗的已知例外（见 5.2）只属于晴窗，别的配色不适用。
 6. **日夜截图过一遍**：体验页（顶栏会自动多出这一套，标「未启用」）和真页面的快捷面板、设置窗口，和已有的配色并排看；再跑一遍别的检查。
 7. **启用**：评审通过以后，把登记那一行的 `released` 改成 `true`，设置里「主题」那一行自己多出一项，不用改界面代码。桌面壳只保存日夜、不保存配色名，窗口之间同步的也只有日夜；如果这种底上已经有一套启用的配色，启用第二套之前要让壳同时保存配色名并在窗口之间同步，接入点见 `static/app/app-settings-desktop-keys.js` 里 `palette` 那一项的注释。
 
@@ -628,7 +630,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
   - `createStatePill`：状态胶囊，回答首屏那一个问题，一屏一条。从左到右是圆记号、一句大的状态（`title`）、小状态点加短句（`statusKind` 是 `ok`、`warn`、`error` 或者不给，和下面的 `kind` 不是一套；`statusText`）、右端一个动作（`action`，可以没有）。圆记号的样子由 `kind` 定：`ok` 点亮，`idle` 还不知道好不好，`wait` 等用户做一件事，`error` 出了错。不写 `kind` 就是 `ok`，所以没测过的东西要写明 `idle`，不许点亮。状态长的时候给 `stack: true`，短句另起一行。状态变了调返回的 `update()`，只写要改的那几项；换 `kind` 时，自己定的 `icon` 要一起再给，不然图标回到默认的对勾或钥匙。
   - `createPlanCard`：大方案卡，几条路里选一条，图标、名字、一行小字（`icon`、`title`、`hint`）。几张并排放进 `.nk-plancards`，默认一行三张（`--nk-plancards-cols`）。现在走的那一条给 `current: true`，卡片是选中的样子；几张卡只是几个去处、不是几选一时都不给。之后用 `setCurrent()`、`setHint()` 改。
   - `createScreenHead`：一步一屏的页里，每一屏最上面那一行：返回的圆钮（给了 `onBack` 才有，读屏的名字是 `backLabel`）、这一屏的名字、名字后面可以跟一个小标签（`extra`）。放在滚动区外面，首屏不用它。换屏时用 `setTitle()` 换名字。
-  - `createQuietLink`：安静的文字入口，一屏一两个。两种去处：通往一般不用进去的地方（「进阶」），带下划线和一个小箭头；去另一个窗口（喵能力控制台里的「打开事务所」），小箭头换成前面一个开新窗口的图标，可以放在页头那一行、主按钮旁边，这样那一行上仍然只有一颗胶囊。两种都看得出能点，所以和上面的幽灵按钮不是一回事。
+  - `createQuietLink`：安静的文字入口，一屏一两个。两种去处：通往一般不用进去的地方（「进阶」），带下划线和一个小箭头；去另一个窗口（喵能力控制台里的「打开事务所」），给 `opensWindow: true`，小箭头换成前面一个开新窗口的图标，可以放在页头那一行、主按钮旁边（这时加小号的类 `nk-quietlink--sm`），这样那一行上仍然只有一颗胶囊。两种都看得出能点，所以和上面的幽灵按钮不是一回事。
   - `createGuide`：她的 Q 版小人加一句气泡。开头那句是 `say`，之后用返回的 `say(字, 文案键, 动作)` 换，一次一句；要带用户去做一件事时给「动作」，气泡里多一颗小按钮。给了 `onPoke`，她就能点。`compactQuery` 是一条媒体查询，窗口小到满足它时只留气泡里的那句话，她和小按钮都不出，所以小按钮做的事页面上要另有入口。她的图只在 `NekoUI.guideImage` 一处定，站在哪由页面摆。
   - `createChip`：小标签（「一般不用改」），只用来看，不能点。
 - `icon(name, options)`：登记表里的图标（2.11），颜色跟随文字色；入口图标传 `{ entry: true }`。
