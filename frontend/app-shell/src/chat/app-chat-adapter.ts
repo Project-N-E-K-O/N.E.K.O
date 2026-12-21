@@ -2356,7 +2356,7 @@ export function init(): void {
             }
         }
 
-        // Reached only by a assistant_response frame carrying `blocks`, which
+        // Reached only by an assistant_response frame carrying `blocks`, which
         // today is emitted solely by LLMSessionManager.passthrough_to_chat_bubble
         // — a helper with no production caller (see main_logic/core/turn.py).
         // Plugin chat pushes render through chat_blocks / appendReactChatBlocks

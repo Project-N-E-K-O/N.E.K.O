@@ -3322,7 +3322,7 @@ class TurnMixin:
            delete it together with the frontend branch above; leaving one
            half is worse than either.
 
-        Returns ``True`` iff a ``assistant_response`` frame was actually
+        Returns ``True`` iff an ``assistant_response`` frame was actually
         handed to ``send_json`` without raising. ``False`` covers every
         no-op path: no visible text or structured blocks, websocket missing
         or disconnected, and ``send_json`` failures swallowed below. Callers

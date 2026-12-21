@@ -878,7 +878,7 @@ async def test_hud_notice_marks_only_what_is_seen_nowhere_else(monkeypatch, chan
 # NO turn-end after a plugin chat render (was codex P2 — PR #1128)
 # ──────────────────────────────────────────────────────────────────────
 #
-# History: ``passthrough_to_chat_bubble`` sends a ``assistant_response``
+# History: ``passthrough_to_chat_bubble`` sends an ``assistant_response``
 # frame, which on the frontend opens an assistant turn lifecycle via
 # ``ensureAssistantTurnStarted``. Without a matching ``turn end`` /
 # ``turn end agent_callback`` system event, the assistant bubble stayed
