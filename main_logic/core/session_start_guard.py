@@ -33,6 +33,7 @@ from main_logic.provider_failure_signals import classify_provider_failure_text, 
 from main_logic.session_state import set_manager_session_ready
 
 from ._shared import FRONTEND_START_SESSION_TIMEOUT_SECONDS, logger
+from .session_records import discard_buffered_inputs
 
 
 class SessionStartGuardHost(Protocol):
@@ -332,7 +333,7 @@ class ManagerSessionStartGuardHost:
     def clear_failed_start_input_state(self) -> None:
         """Reset readiness and clear buffered inputs/context appends after start failure."""
         set_manager_session_ready(self._manager, False)
-        self._manager.pending_input_data.clear()
+        discard_buffered_inputs(self._manager.pending_input_data)
         self._manager._clear_pending_context_appends()
 
     def get_stage2_lifecycle(self) -> Any:
