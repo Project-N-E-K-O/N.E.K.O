@@ -397,6 +397,15 @@ async def test_preset_history_keeps_the_gender_of_a_renamed_character(monkeypatc
     await service.add_preset_change_genders(changes)
     assert [item.get("target_gender") for item in changes] == ["male", "female", "", "", None]
 
+    # A damaged characters file does not take the history down with it.
+    async def damaged():
+        return {"猫娘": ["Ren"]}
+
+    monkeypatch.setattr(service, "_get_config_manager", lambda: SimpleNamespace(aload_characters=damaged))
+    changes = [change("u1")]
+    await service.add_preset_change_genders(changes)
+    assert changes[0]["target_gender"] == ""
+
 
 def test_visit_prompts_are_worded_for_the_visiting_character(ren_next_to_selected_yui):
     from config.prompts import prompts_visit as visit

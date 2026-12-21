@@ -849,8 +849,12 @@ async def add_preset_change_genders(changes: list[dict[str, Any]]) -> None:
     changes = [change for change in changes if change["setting_key"] == "character.persona_preset"]
     if not changes:
         return
-    cards_by_name = (await _get_config_manager().aload_characters()).get(_CHARACTER_CATGIRL_KEY) or {}
-    genders = {_read_character_uid(card): get_character_gender_kind(card) for card in cards_by_name.values()}
+    cards_by_name = (await _get_config_manager().aload_characters()).get(_CHARACTER_CATGIRL_KEY)
+    genders = {
+        _read_character_uid(card): get_character_gender_kind(card)
+        for card in (cards_by_name.values() if isinstance(cards_by_name, dict) else ())
+        if isinstance(card, dict)
+    }
     for change in changes:
         uid = (change.get("metadata") or {}).get("character_uid")
         change["target_gender"] = genders.get(uid, "") if uid else ""
