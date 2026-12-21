@@ -30,7 +30,7 @@ from main_logic.voice_turn.contracts import AsrSubmitResult, AsrSubmitStatus
 from main_logic.voice_turn.audio_input import ProcessedVoiceFrame
 from tests.support.asr_fakes import _CoreActivationFactory, _Runtime
 from tests.unit.test_websocket_binary_audio import (
-    _EventWebSocket, _ProtocolManager, _install_protocol_endpoint,
+    _EventWebSocket, _ProtocolManager, _LEASE_SYNC_MESSAGE, _drain_until, _install_protocol_endpoint,
 )
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.runtime]
@@ -1010,6 +1010,91 @@ async def test_actual_websocket_json_and_binary_pcm_are_blocked_after_owner_prev
         value.session.stream_audio.assert_not_awaited()
         value._asr_runtime.submit.assert_not_awaited()
     finally:
+        await cleanup(value)
+
+
+@pytest.mark.parametrize("change", [
+    "missing", "duplicate", "rebuild", "other_manager", "other_window", "new_ticket",
+    "cancel_reply", "second_preview",
+])
+async def test_fixed_preview_disconnect_releases_only_its_own_ticket(registry, monkeypatch, change):
+    from main_routers import terminal_control
+    from tests.unit.test_terminal_control import _LiveSocket
+
+    monkeypatch.setattr(terminal_control, "_rosters", {})
+    monkeypatch.setattr(router, "_voice_connection_sockets", {})
+    uid = "a" * 32
+    value = EndpointRuntime("native")
+    value.lanlan_name = "Lan"
+    value.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
+    value.cleanup = AsyncMock()
+    socket = _LiveSocket("fixed", "preview")
+    socket.query_params["character_uid"] = uid
+    replies = []
+    resume = asyncio.Event()
+    send = socket.send_text
+
+    async def send_text(raw):
+        if "VOICE_IDENTITY_CONTROL_RESULT" in raw:
+            replies.append(json.loads(json.loads(raw)["message"])["details"])
+            if len(replies) == 1 and change in {"cancel_reply", "second_preview"}:
+                await resume.wait()
+        await send(raw)
+
+    socket.send_text = send_text
+    ids, _ = _install_protocol_endpoint(monkeypatch, manager=value, websocket=socket)
+    managers = {"Lan": value}
+    monkeypatch.setattr(router, "get_session_manager", lambda: managers)
+    task = asyncio.create_task(router.websocket_endpoint(socket, "Lan"))
+    replacement = None
+    try:
+        socket.push(_LEASE_SYNC_MESSAGE)
+        socket.push({"action": "voice_identity_control", "event": "preview_begin", "request_id": "trial"})
+        await _drain_until(lambda: bool(replies))
+        assert replies[0]["ok"] and registry.is_manager_isolated(value)
+        connection = str(ids["Lan"])
+        if change in {"rebuild", "other_manager"}:
+            successor = managers["Lan"] = _ProtocolManager()
+            successor.lanlan_name = "Lan"
+            successor.character_basic_config = value.character_basic_config
+        if change == "second_preview":
+            # HTTP finishes first. The recorder now uses the superseded
+            # voice path while a newer window owns the display.
+            assert registry.release(replies[0]["token"])
+            ids["Lan"] = "display"
+            socket.push({"action": "voice_identity_control", "event": "preview_begin", "request_id": "second"})
+            await _drain_until(lambda: len(replies) == 2)
+            assert replies[1]["ok"] and registry.is_manager_isolated(value)
+            resume.set()
+            await _drain_until(lambda: sum("VOICE_IDENTITY_CONTROL_RESULT" in s for s in socket.sent_text) == 2)
+        elif change in {"other_window", "other_manager", "new_ticket"}:
+            assert registry.release(replies[0]["token"])
+            replacement = registry.begin(
+                managers["Lan"], "later", noise_reduction_enabled=True, current=lambda: True,
+                connection_id="new-window" if change == "other_window" else connection,
+            )
+            registry.mark_ready(replacement)
+        if change in {"missing", "duplicate"}:
+            if change == "duplicate":
+                value.character_basic_config["Duplicate"] = value.character_basic_config["Lan"]
+            else:
+                value.character_basic_config["Lan"] = {}
+            assert terminal_control.expire_mismatched_windows("Lan", value)
+        else:
+            socket.hang_up()
+        await asyncio.wait_for(task, 2)
+        if change in {"missing", "duplicate"}:
+            assert socket.close_code == 4409
+        if replacement is not None:
+            replacement.validate_current()
+        else:
+            assert not registry.is_manager_isolated(value)
+    finally:
+        resume.set()
+        socket.hang_up()
+        await asyncio.gather(task, return_exceptions=True)
+        if replacement is not None:
+            registry.release(replacement)
         await cleanup(value)
 
 

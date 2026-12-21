@@ -363,7 +363,7 @@ def _is_voice_path_message(message: dict) -> bool:
 
 
 async def _dispatch_voice_identity_control(manager, websocket, message: dict, *,
-                                           connection_id: str, owns_voice) -> None:
+                                           connection_id: str, owns_voice, remember_preview=None) -> None:
     """Reply only to the requesting producer, never the display socket."""
     details = {"event": message.get("event"), "request_id": message.get("request_id"),
                "ok": False, "reason": "preview_owner_changed"}
@@ -385,6 +385,10 @@ async def _dispatch_voice_identity_control(manager, websocket, message: dict, *,
             preview_isolation_registry.release(token)
         details = {"event": message.get("event"), "request_id": message.get("request_id"),
                    "ok": False, "reason": "preview_owner_changed"}
+    elif remember_preview is not None and details.get("token"):
+        # A disconnect can cancel the acknowledgement, or it can resume
+        # after another preview was granted. Record the grant before sending.
+        remember_preview(details["token"])
     try:
         await websocket.send_text(json.dumps(WsEventType.STATUS.frame(message=json.dumps({
             "code": "VOICE_IDENTITY_CONTROL_RESULT", "details": details}))))
@@ -1214,7 +1218,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         if not voice_input_claimed:
             return False
         lease_connection_id = getattr(
-            session_manager[lanlan_name],
+            session_manager.get(lanlan_name),
             "_voice_lease_connection_id",
             None,
         )
@@ -1236,6 +1240,21 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         )
         return lease_connection_id == ""
 
+    preview_token = None
+
+    def _remember_preview(token):
+        nonlocal preview_token
+        preview_token = token
+
+    async def _start_voice_identity_control(manager, message):
+        task = _fire_task(_dispatch_voice_identity_control(
+            manager, websocket, message, connection_id=str(this_session_id),
+            owns_voice=_owns_voice_connection, remember_preview=_remember_preview if pinned else None,
+        ))
+        voice_control_tasks.add(task)
+        task.add_done_callback(voice_control_tasks.discard)
+        await asyncio.sleep(0)  # Install the PCM fence before the next buffered frame.
+
     async def _dispatch_voice_message_while_superseded(message: dict) -> None:
         """Dispatch one voice-path message for the superseded voice socket.
 
@@ -1254,11 +1273,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         """
         voice_mgr = session_manager[lanlan_name]
         if message.get("action") == "voice_identity_control":
-            task = _fire_task(_dispatch_voice_identity_control(voice_mgr, websocket, message,
-                connection_id=str(this_session_id), owns_voice=_owns_voice_connection))
-            voice_control_tasks.add(task)
-            task.add_done_callback(voice_control_tasks.discard)
-            await asyncio.sleep(0)  # Install the PCM fence before the next buffered frame.
+            await _start_voice_identity_control(voice_mgr, message)
             return
         if message.get("action") == "pause_session":
             # Codex P2. Lease ownership alone does not prove the live session is
@@ -1548,12 +1563,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
 
             if action == "voice_identity_control":
-                task = _fire_task(_dispatch_voice_identity_control(session_manager[lanlan_name],
-                    websocket, message, connection_id=str(this_session_id),
-                    owns_voice=_owns_voice_connection))
-                voice_control_tasks.add(task)
-                task.add_done_callback(voice_control_tasks.discard)
-                await asyncio.sleep(0)
+                await _start_voice_identity_control(session_manager[lanlan_name], message)
                 continue
 
             # Handle language settings, which may accompany any message.
@@ -2414,7 +2424,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             await _settle_voice_tasks(*voice_control_tasks, *voice_retirements)
         except asyncio.CancelledError as exc:
             control_cancellation = exc
-        if lanlan_name in session_manager:
+        if preview_token is not None:
+            # FixedSessions can now hide the original manager. Release only
+            # this producer's exact grant, even if the same UID was rebuilt.
+            from main_logic.voice_input.preview import preview_isolation_registry
+            preview_isolation_registry.release(preview_token)
+        elif not pinned and lanlan_name in session_manager:
             from main_logic.voice_input.preview import preview_isolation_registry
             preview_isolation_registry.release_connection(session_manager[lanlan_name], str(this_session_id))
         # Telemetry: connection lifecycle. reason is a low-cardinality enum; duration enters a histogram
