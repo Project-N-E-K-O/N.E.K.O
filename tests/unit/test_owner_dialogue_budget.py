@@ -148,7 +148,11 @@ def test_long_saved_context_does_not_erase_recent_conversation(persona_chars, me
 
 
 @pytest.mark.parametrize("window", [None, 2048, 4096, 32768, 0, -1, True, "4096", 4096.5])
-@pytest.mark.parametrize("enabled,provider", [(False, "custom"), (True, "custom"), (True, "follow_assist")])
+@pytest.mark.parametrize("enabled,provider", [
+    (False, "custom"), (False, " custom "),
+    (True, "custom"), (True, " custom "),
+    (True, "follow_assist"), (True, " follow_assist "),
+])
 async def test_real_custom_config_window_reaches_dialogue_budget(tmp_path, monkeypatch, window, enabled, provider):
     import json
     from utils import config_manager
@@ -170,13 +174,15 @@ async def test_real_custom_config_window_reaches_dialogue_budget(tmp_path, monke
     monkeypatch.setattr(config_manager, "get_config_manager", lambda **kwargs: manager)
     resolved = await manager.aget_model_api_config("conversation")
     projected = await configured_character_model()
-    if enabled and provider == "custom" and window is not None:
+    if enabled and provider.strip() == "custom" and window is not None:
         assert resolved["context_window"] == projected["context_window"] == window
         if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
             with pytest.raises(ValueError, match="invalid_dialogue_context_window"):
                 dialogue_context_window(projected)
         else:
             assert dialogue_context_window(projected) == window
+            if window == 2048:
+                assert dialogue_output_tokens(dialogue_context_window(projected)) == 512
     else:
         assert "context_window" not in resolved and "context_window" not in projected
         assert dialogue_context_window(projected) == limits.DIALOGUE_CONTEXT_WINDOW_TOKENS

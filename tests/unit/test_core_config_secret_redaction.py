@@ -1524,8 +1524,9 @@ def test_a_draft_url_with_surrounding_blanks_keeps_its_key(config_manager, core_
     ({"memoryModelId": "different-memory"}, False),
 ])
 @pytest.mark.parametrize("concurrent_window", [False, True])
+@pytest.mark.parametrize("padded_identity", [False, True])
 async def test_model_switch_invalidates_only_its_old_window(
-    config_manager, core_config_router, monkeypatch, changes, cleared, concurrent_window,
+    config_manager, core_config_router, monkeypatch, changes, cleared, concurrent_window, padded_identity,
 ):
     from unittest.mock import AsyncMock
     from services.owner_dialogue.budget import dialogue_context_window
@@ -1535,6 +1536,11 @@ async def test_model_switch_invalidates_only_its_old_window(
         "conversationModelId": "local", "conversationModelUrl": "http://localhost:1234/v1",
         "conversationModelApiKey": "test-key", "conversationModelContextWindow": 32768,
     })
+    if padded_identity:
+        saved = config_manager.load_json_config("core_config.json", {})
+        for key in ("conversationModelProvider", "conversationModelId", "conversationModelUrl"):
+            saved[key] = f" {saved[key]} "
+        _write_core_config(config_manager, saved)
     monkeypatch.setattr(config_manager, "aensure_region_resolved", AsyncMock())
     if concurrent_window:
         async def resolve_urls(*args):

@@ -671,7 +671,7 @@ class TierResolver:
         # Keep the dialogue window tied to the effective custom conversation slot.
         # Snapshot loading preserves its raw value for dialogue admission to validate.
         if (model_type == 'conversation' and treat_as_custom and result.get('is_custom')
-                and self.snapshot.get('conversationModelProvider') == 'custom'
+                and str(self.snapshot.get('conversationModelProvider') or '').strip() == 'custom'
                 and 'CONVERSATION_MODEL_CONTEXT_WINDOW' in self.snapshot):
             result = {**result, 'context_window': self.snapshot['CONVERSATION_MODEL_CONTEXT_WINDOW']}
         if model_type != 'decision':

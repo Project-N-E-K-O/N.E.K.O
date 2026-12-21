@@ -200,3 +200,19 @@ def test_resolver_representation_omits_the_snapshot(manager):
     assert resolver.resolve("image") == {"enabled": False}
     with pytest.raises(ValueError, match="Unknown model_type"):
         resolver.resolve("not_a_tier")
+
+
+@pytest.mark.parametrize("provider", ["custom", " custom "])
+@pytest.mark.parametrize("missing", ["CONVERSATION_MODEL", "CONVERSATION_MODEL_URL"])
+@pytest.mark.parametrize("window", [2048, -1, "4096"])
+def test_incomplete_custom_conversation_fallback_does_not_inherit_window(manager, provider, missing, window):
+    snapshot = _snapshot(
+        ENABLE_CUSTOM_API=True, conversationModelProvider=provider,
+        CONVERSATION_MODEL="local-test", CONVERSATION_MODEL_URL="http://localhost:1234/v1",
+        CONVERSATION_MODEL_CONTEXT_WINDOW=window,
+    )
+    snapshot[missing] = ""
+    resolved = manager.get_model_api_config("conversation", _core_config=snapshot)
+    assert resolved["is_custom"] is False
+    assert resolved["base_url"] == snapshot["OPENROUTER_URL"]
+    assert "context_window" not in resolved
