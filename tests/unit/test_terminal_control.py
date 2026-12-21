@@ -1375,6 +1375,95 @@ async def test_lapsed_reservation_hands_control_to_the_earliest_readonly(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["failed", "succeeded", "invalid", "reconnected", "cancelled", "left"])
+async def test_reservation_lapsing_during_switch_keeps_only_the_original_waiter(monkeypatch, outcome) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager = _Manager()
+    manager.lanlan_name = "Lan"
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    ids = _install(monkeypatch, manager)
+    holder = _LiveSocket("holder", "holder")
+    first = _connect(holder)
+    await _until(lambda: manager.websocket is holder)
+    original, waiter = _LiveSocket("b", "b"), _LiveSocket("c", "c")
+    original.query_params["character_uid"] = "a" * 32
+    if outcome == "invalid":
+        waiter.query_params["character_uid"] = "a" * 32
+    pairs = [(holder, first)]
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_voice_end(*_args, **_kwargs):
+        entered.set()
+        await release.wait()
+        return "ok"
+
+    monkeypatch.setattr(terminal_control, "_end_old_voice_session", slow_voice_end)
+    pending = []
+    try:
+        for page in (original, waiter):
+            pairs.append((page, _connect(page)))
+            await _until(lambda: page.control("role"))
+        roster = terminal_control._rosters["Lan"]
+        if outcome == "cancelled":
+            # The final check can time out and start a switch in its own
+            # task. B then cancels, so C can queue before the switch exits.
+            monkeypatch.setattr(terminal_control, "CHECK_REPLY_TIMEOUT_S", 0.05)
+            _request(original)
+            await _until(lambda: holder.control("check"))
+            _answer(holder, "ok", holder.control("check")[-1])
+            await asyncio.wait_for(entered.wait(), 2)
+            _request(original, "cancel")
+            await _until(lambda: not roster.waiting)
+        else:
+            pending.append(asyncio.create_task(terminal_control._switch(
+                roster, roster.readers()[0], old=roster.holder,
+            )))
+            await asyncio.wait_for(entered.wait(), 2)
+
+        _request(waiter)
+        await _until(lambda: waiter.control("queue"))
+        await _close((holder, first))
+        reservation = roster.reservation
+        assert reservation is not None and reservation.value == "c"
+        roster.reservation_timer.cancel()
+        reservation.expires_at = time.monotonic() - 1
+        pending.append(asyncio.create_task(terminal_control._reservation_lapsed(roster, reservation)))
+        await _settle()
+        assert roster.switching and roster.reservation is None and roster.holder is None
+        if outcome == "left":
+            await _close(pairs[-1])
+        elif outcome == "reconnected":
+            again = _LiveSocket("c", "c")
+            pairs.append((again, _connect(again)))
+            await _until(lambda: again.control("role"))
+        if outcome not in ("succeeded", "cancelled"):
+            manager._window_registry_uid = "b" * 32
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*pending), 2)
+        await _until(lambda: not roster.switching)
+        await _settle()
+        if outcome in ("invalid", "reconnected", "left"):
+            assert roster.holder is None and manager.websocket is None
+            assert not waiter.control("action_scope")
+            if outcome == "invalid":
+                assert waiter.close_code == 4409 and not roster.readers()
+            if outcome == "reconnected":
+                assert not again.control("action_scope") and not again.closed
+                assert [t.websocket for t in roster.readers()] == [again]
+        else:
+            winner = original if outcome == "succeeded" else waiter
+            loser = waiter if winner is original else original
+            assert manager.websocket is winner and roster.holder.websocket is winner
+            assert ids["Lan"] == roster.holder.session_uuid
+            assert winner.control("action_scope") == [_scope_frame(winner)]
+            assert not loser.control("action_scope")
+    finally:
+        release.set()
+        await asyncio.gather(*pending, return_exceptions=True)
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
 async def test_page_joining_as_the_reservation_lapses_does_not_cancel_the_handover(monkeypatch) -> None:
     # The controller left and B waits for its reservation to lapse. A page
     # that connects after the deadline but before the lapse has run joins
@@ -2357,6 +2446,91 @@ class _SlowCleanupManager(_Manager):
     async def cleanup(self, expected_websocket=None, **kwargs) -> None:
         await self.cleanup_gate.wait()
         await super().cleanup(expected_websocket=expected_websocket, **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", ["cancel", "cancel_then_lapse", "new_reservation", "new_reservation_under_lock"])
+async def test_old_disconnect_cannot_replay_a_cancelled_or_replaced_grant(monkeypatch, interrupt) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager, _ids, holder, first, waiter, second = await _two_terminals(monkeypatch, _SlowCleanupManager())
+    next_page = _LiveSocket("tid-d", "pid-d")
+    third = _connect(next_page)
+    try:
+        await _until(lambda: next_page.control("role"))
+        _request(waiter)
+        await _until(lambda: holder.control("check"))
+        holder.hang_up()
+        roster = terminal_control._rosters["Lan"]
+        await _until(lambda: roster.holder is None)
+        old = roster.reservation
+        assert old and old.matches(roster.waiting[0])
+        async with manager.websocket_lock:
+            if interrupt == "new_reservation_under_lock":
+                manager.cleanup_gate.set()
+                await _until(lambda: roster.switching)
+            if interrupt.startswith("cancel"):
+                _request(waiter, "cancel")
+                await _until(lambda: waiter.control("queue")[-1]["state"] == "cancelled")
+            else:
+                terminal_control._set_reservation(roster, "pid", "pid-d", strict=True)
+                successor = roster.reservation
+        if interrupt == "cancel_then_lapse":
+            await terminal_control._reservation_lapsed(roster, old)
+        manager.cleanup_gate.set()
+        await asyncio.wait_for(first, 2)
+        await _settle()
+        assert roster.holder is None and not waiter.control("action_scope")
+        if interrupt.startswith("cancel"):
+            assert roster.reservation is None
+            _request(next_page)
+            await _until(lambda: manager.websocket is next_page)
+        else:
+            assert roster.reservation is successor
+    finally:
+        manager.cleanup_gate.set()
+        await _close((holder, first), (waiter, second), (next_page, third))
+
+
+@pytest.mark.asyncio
+async def test_new_character_reservation_supersedes_a_lapsed_grant_even_when_both_lapse(monkeypatch) -> None:
+    manager, _ids, holder, first, waiter, second = await _two_terminals(monkeypatch, _SlowCleanupManager())
+    source = websocket_router.get_session_manager()["Mia"] = _Manager()
+    switching = _LiveSocket("tid-d", "pid-d")
+    arriving = _LiveSocket("tid-d", "pid-d")
+    pairs = [(holder, first), (waiter, second), (switching, _connect(switching, "Mia")),
+             (arriving, _connect(arriving))]
+    roster = terminal_control._rosters["Lan"]
+    timers = []
+
+    def lapse():
+        reservation = roster.reservation
+        roster.reservation_timer.cancel()
+        reservation.expires_at = time.monotonic() - 1
+        timers.append(asyncio.create_task(terminal_control._reservation_lapsed(roster, reservation)))
+
+    try:
+        await _until(lambda: source.websocket is switching and arriving.control("role"))
+        _request(waiter)
+        await _until(lambda: holder.control("check"))
+        holder.hang_up()
+        await _until(lambda: roster.holder is None)
+        async with manager.websocket_lock:
+            lapse()
+            await _until(lambda: roster.switching)
+            terminal_control._on_character_switch(terminal_control._rosters["Mia"], {"new_catgirl": "Lan"})
+            assert roster.reservation.strict and roster.reservation.value == "pid-d"
+            lapse()
+            await _settle()
+            assert roster.reservation is None and roster.holder is None
+        await asyncio.wait_for(asyncio.gather(*timers), 2)
+        manager.cleanup_gate.set()
+        await asyncio.wait_for(first, 2)
+        assert manager.websocket is arriving and roster.holder.websocket is arriving
+        assert not waiter.control("action_scope")
+    finally:
+        manager.cleanup_gate.set()
+        await asyncio.gather(*timers, return_exceptions=True)
+        await _close(*pairs)
 
 
 @pytest.mark.asyncio

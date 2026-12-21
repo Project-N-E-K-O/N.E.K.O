@@ -2400,6 +2400,94 @@ async def test_fixed_page_text_disconnect_after_recorder_rebuild(monkeypatch, ch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    "pending", "published", "finished", "other_page", "other_start", "other_session", "other_manager",
+    "other_record", "new_display", "new_microphone", "reconnected",
+])
+async def test_fixed_page_disconnect_during_rebuilt_text_start(monkeypatch, change):
+    from dataclasses import replace
+    from tests.unit.session_handoff_harness import ProviderClient, make_full_manager
+
+    monkeypatch.setattr(websocket_router, "_voice_connection_sockets", {})
+    uid = "a" * 32
+    page = _TwoPhaseWebSocket([_LEASE_SYNC_MESSAGE, _PCM_MESSAGE], [])
+    page.query_params = {"character_uid": uid, "tid": "fixed", "pid": "page"}
+    original = _ProtocolManager()
+    original.cleanup = AsyncMock()
+    original.lanlan_name = "Lan"
+    original.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
+    ids, _ = _install_protocol_endpoint(monkeypatch, manager=original, websocket=page)
+    sessions = {"Lan": original}
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
+    text, _, _ = await make_full_manager(monkeypatch)
+    text.lanlan_name = "Lan"
+    text.character_basic_config = original.character_basic_config
+    text._window_initial_uid = uid
+    # Exercise real start ownership, revocation and unbinding. Physical
+    # retirement is outside this routing test.
+    text.end_session = AsyncMock()
+    task = asyncio.create_task(websocket_router.websocket_endpoint(page, "Lan"))
+    operation = None
+    try:
+        await _drain_until(lambda: any(action == "stream_data" for action, _ in original.calls))
+        assert original._voice_lease_connection_id == str(ids["Lan"])
+        original.websocket = None
+        sessions["Lan"] = text
+        text.websocket = page
+        text.input_mode = "text"
+        operation, token = text._claim_start_operation(
+            object() if change == "other_page" else page, "start", "text", asyncio.get_running_loop().time() + 15,
+        )
+        assert text.session is None
+        connecting = ProviderClient()
+        record = text._register_connection(connecting)
+        assert record.operation is operation
+        revoke = original._revoke_voice_input_connection
+
+        async def during_release(connection_id):
+            released = await revoke(connection_id)
+            await asyncio.sleep(0)
+            if change in {"published", "finished", "other_record"}:
+                text.session = connecting
+                if change == "finished":
+                    operation.finished.set()
+                elif change == "other_record":
+                    record.operation = replace(operation, request_id="other")
+            elif change == "other_start":
+                text._start_operation = replace(operation, request_id="new")
+            elif change == "other_session":
+                text.session = object()
+            elif change == "other_manager":
+                sessions["Lan"] = original
+            elif change == "new_display":
+                text.websocket = object()
+            elif change == "new_microphone":
+                text._voice_lease_connection_id = "other"
+            elif change == "reconnected":
+                ids["Lan"] = "new"
+            return released
+
+        original._revoke_voice_input_connection = during_release
+        page.release.set()
+        await asyncio.wait_for(task, 2)
+        assert not original._voice_lease_connection_id
+        if change in {"pending", "published", "finished"}:
+            assert text.websocket is None
+            assert operation.finished.is_set() or not operation.valid
+            text.end_session.assert_awaited_once_with(
+                by_server=True, expected_session=None if change == "pending" else connecting, reset_starting_count=True,
+            )
+        else:
+            text.end_session.assert_not_awaited()
+            assert text._start_operation.valid and text.websocket is not None
+    finally:
+        if operation is not None:
+            text._finish_start_operation(operation, token)
+        page.release.set()
+        await asyncio.wait_for(task, 2)
+
+
+@pytest.mark.asyncio
 async def test_chat_close_after_recorder_left_still_tears_down(
     monkeypatch,
 ) -> None:

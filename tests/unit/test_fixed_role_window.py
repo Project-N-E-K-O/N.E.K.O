@@ -9,7 +9,7 @@ import pytest
 from main_routers import terminal_control, websocket_router
 from main_routers.config_router import page_config
 from tests.unit.test_terminal_control import (
-    _LiveSocket, _Manager, _approved_and_switching, _close, _connect, _install, _settle, _until,
+    _LiveSocket, _Manager, _approved_and_switching, _close, _connect, _hand_over, _install, _settle, _until,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -166,14 +166,16 @@ async def test_prewarm_rejecting_a_reused_name_retires_the_live_session_once(hos
         await drain_manager(manager, clients, prep, listener)
 
 
-async def test_same_character_reconnect_during_profile_read_finishes_prewarm(host, monkeypatch):
+@pytest.mark.parametrize("change", ["reconnect", "fixed_to_ordinary", "ordinary_to_fixed"])
+async def test_same_character_controller_change_finishes_prewarm(host, monkeypatch, change):
     from tests.unit.session_handoff_harness import MemoryConfig, ProviderClient, drain_manager, make_full_manager
 
     monkeypatch.setattr(MemoryConfig, "get_character_data", lambda _: _profile(FIRST))
     manager, _, clients = await make_full_manager(monkeypatch)
     sessions, _ = host
     sessions["cat"] = manager
-    first, second = _fixed(), _fixed()
+    first = _LiveSocket("ordinary", "ordinary") if change == "ordinary_to_fixed" else _fixed()
+    second = _LiveSocket("ordinary", "ordinary") if change == "fixed_to_ordinary" else _fixed()
     sockets = [(first, _connect(first, "cat"))]
     await _until(lambda: manager.websocket is first)
     manager.input_mode = "text"
@@ -184,43 +186,63 @@ async def test_same_character_reconnect_during_profile_read_finishes_prewarm(hos
     pending = ProviderClient()
     pending.allow_connect.set()
     manager._create_offline_vlm_client = lambda **_: pending
-    memory = AsyncMock(return_value=SimpleNamespace(is_success=True, text=""))
+    manager._wait_queued_memory_writes = AsyncMock(return_value=True)
+    pending.prime_context = AsyncMock()
+
+    async def memory_read(*_, **kwargs):
+        if change != "reconnect":
+            sockets.append((second, _connect(second, "cat")))
+            await _until(lambda: second.control("role"))
+            await _hand_over(first, second)
+        return SimpleNamespace(is_success=True, text="")
+
+    memory = AsyncMock(side_effect=memory_read)
     monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(get=memory))
 
     async def reconnect():
-        sockets.append((second, _connect(second, "cat")))
-        await _until(lambda: manager.websocket is second)
+        if change == "reconnect":
+            sockets.append((second, _connect(second, "cat")))
+            await _until(lambda: manager.websocket is second)
         return _profile(FIRST)
 
     manager._config_manager.aget_character_data = reconnect
-    prep = manager.background_preparation_task = asyncio.create_task(manager._background_prepare_pending_session())
     try:
-        await asyncio.wait_for(prep, 3)
+        if change == "reconnect":
+            prep = manager.background_preparation_task = asyncio.create_task(manager._background_prepare_pending_session())
+            await asyncio.wait_for(prep, 3)
+            assert manager.session is live and not live.closed.is_set()
+            assert manager.pending_session is pending and manager.pending_session_warmed_up_event.is_set()
+        else:
+            assert await manager.renew_session_now(wait_seconds=3)
+            assert manager.session is pending and live.closed.is_set()
         assert manager.websocket is second and not second.closed
-        assert manager.session is live and not live.closed.is_set()
-        assert manager.pending_session is pending and pending.connect_entered.is_set()
-        assert manager.pending_session_warmed_up_event.is_set()
+        assert pending.connect_entered.is_set()
         memory.assert_awaited_once()
     finally:
         await _close(*sockets)
-        await drain_manager(manager, clients, prep)
+        await drain_manager(manager, clients)
 
 
 @pytest.mark.parametrize("change", [
     "session", "fixed_page", "ordinary_reconnect", "different_uid", "duplicate_uid",
-    "registry_changed", "reload_pending", "reloaded",
+    "registry_changed", "reload_pending", "reloaded", "ordinary_to_fixed_stale", "fixed_to_ordinary_stale",
+    "legacy_no_uid", "cross_role",
 ])
 async def test_prewarm_rechecks_ownership_after_reading_profiles(monkeypatch, change):
     from tests.unit.session_handoff_harness import MemoryConfig, drain_manager, make_full_manager
 
     monkeypatch.setattr(MemoryConfig, "get_character_data", lambda _: _profile(FIRST))
     manager, _, clients = await make_full_manager(monkeypatch)
-    ordinary = change == "ordinary_reconnect"
-    manager.websocket = _LiveSocket() if ordinary else _fixed()
+    ordinary = change in ("ordinary_reconnect", "legacy_no_uid")
+    if change == "legacy_no_uid":
+        # An ordinary legacy manager can have read a backfilled card without
+        # ever acquiring a stable identity at startup.
+        manager._window_initial_uid = None
+    manager.websocket = _LiveSocket() if ordinary or change == "ordinary_to_fixed_stale" else _fixed()
     manager.session = SimpleNamespace(close=AsyncMock())
     if change == "session":
         controller = manager.websocket
-    elif ordinary:
+    elif ordinary or change == "fixed_to_ordinary_stale":
         controller = _LiveSocket()
     else:
         controller = _fixed(SECOND if change == "different_uid" else FIRST, tab="next")
@@ -228,11 +250,16 @@ async def test_prewarm_rechecks_ownership_after_reading_profiles(monkeypatch, ch
 
     async def read_then_replace():
         manager.websocket, manager.session = controller, session
-        profile = _profile(SECOND if change in ("session", "fixed_page", "different_uid") else FIRST)
+        stale = change in (
+            "session", "fixed_page", "different_uid", "ordinary_to_fixed_stale", "fixed_to_ordinary_stale",
+        )
+        profile = _profile(SECOND if stale else FIRST)
         if change == "duplicate_uid":
             profile[3]["other"] = profile[3]["cat"]
         elif change == "registry_changed":
             manager._window_registry_uid = SECOND
+        elif change == "cross_role":
+            manager.lanlan_name = "other"
         elif change == "reload_pending":
             manager._reload_pending = True
         elif change == "reloaded":
@@ -248,6 +275,7 @@ async def test_prewarm_rechecks_ownership_after_reading_profiles(monkeypatch, ch
         assert manager.websocket is controller and not controller.closed
         assert manager.session is session and manager.pending_session is None
         session.close.assert_not_called()
+        assert manager.character_basic_config["cat"]["_reserved"]["character_uid"] == FIRST
         assert manager.asettings_voice_over_default.await_count == int(ordinary)
     finally:
         await drain_manager(manager, clients, prep)

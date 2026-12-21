@@ -816,13 +816,40 @@ def _voice_owner_ref(manager):
         return lambda: manager
 
 
-def _bound_text_session(manager, websocket):
-    """A replacement may have inherited this display without taking its microphone."""
-    if (getattr(manager, "websocket", None) is websocket
-            and getattr(manager, "input_mode", None) == "text"
-            and not getattr(manager, "_voice_lease_connection_id", None)):
-        return getattr(manager, "session", None)
-    return None
+def _bound_text_target(manager, websocket):
+    """Capture the session and its startup slot before releasing an old recorder."""
+    if (getattr(manager, "websocket", None) is not websocket
+            or getattr(manager, "input_mode", None) != "text"
+            or getattr(manager, "_voice_lease_connection_id", None)):
+        return None
+    session = getattr(manager, "session", None)
+    start = getattr(manager, "_start_operation", None)
+    if start is not None and not start.finished.is_set():
+        if (not start.valid or start.manager is not manager or start.websocket is not websocket
+                or start.input_mode != "text" or start.generation != manager._session_generation):
+            return None
+    elif session is None:
+        return None
+    return session, start
+
+
+def _same_text_target(manager, websocket, captured):
+    current = _bound_text_target(manager, websocket)
+    if current is None:
+        return False
+    session, start = current
+    previous, operation = captured
+    if start is not operation:
+        return False
+    if session is previous:
+        return True
+    # A previously empty slot may have been filled while revoking the
+    # microphone. Only the original startup's registered client may follow it.
+    if previous is not None or start is None or not start.valid or start.generation != manager._session_generation:
+        return False
+    lookup = getattr(manager, "_connection_record", None)
+    record = lookup(session) if callable(lookup) else None
+    return record is not None and record.operation is start and not record.retired and not record.closed
 
 
 @router.websocket("/ws/{lanlan_name}")
@@ -2381,7 +2408,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             # A previous manager may still own the microphone while this page
             # already has a text session on the replacement. Capture it before
             # releasing the old lease can yield to another start or reconnect.
-            bound_text = _bound_text_session(routed, websocket) if detached and is_current else None
+            bound_text = _bound_text_target(routed, websocket) if detached and is_current else None
             # Drop this socket's own voice registration first: teardown must
             # never be deferred to the very socket that is disconnecting.
             registered_voice = _voice_connection_sockets.get(lanlan_name)
@@ -2496,9 +2523,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 bound_text is not None
                 and get_session_id().get(lanlan_name) is None
                 and session_manager.get(lanlan_name) is routed
-                and _bound_text_session(routed, websocket) is bound_text
+                and _same_text_target(routed, websocket, bound_text)
             ):
-                expected = {"expected_session": bound_text} if detached else {}
+                expected = {"expected_session": routed.session} if detached else {}
                 await routed.cleanup(expected_websocket=websocket, **expected)
         try:
             # The controller left while another terminal was queued: hand it

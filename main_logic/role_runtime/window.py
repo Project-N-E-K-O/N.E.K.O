@@ -37,8 +37,10 @@ def pin(socket) -> str | None:
 
 def matches(socket, name: str, manager) -> bool:
     uid = pin(socket)
-    if uid is None:
-        return True
+    return uid is None or owns_uid(manager, name, uid)
+
+
+def owns_uid(manager, name: str, uid: str) -> bool:
     # Reloading the same manager is allowed. It is the identity, not the
     # readiness of the runtime, that matters when a reconnect ends a reload.
     if (not uid or getattr(manager, "lanlan_name", None) != name
@@ -59,17 +61,20 @@ def same_character(manager, uid: str | None) -> bool:
     return uid is None or not isinstance(original, str) or original == uid
 
 
-async def refresh_profiles(manager, profiles, socket, *, prewarming_session=None) -> None:
+async def refresh_profiles(manager, profiles, socket, *, prewarming_session=None, prewarming_uid=None) -> None:
     """Validate a newly read snapshot before using any prompt or voice from it."""
     name = getattr(manager, "lanlan_name", None)
     uid = unique_uid(profiles, name)
-    expected = pin(socket)
-    if expected is None or (expected == uid and matches(socket, name, manager)):
+    # A prewarm follows its character even when the original page was
+    # unpinned and a fixed page took over during the read.
+    pinned = pin(socket)
+    expected = prewarming_uid if pinned is None else pinned
+    if expected is None or (expected == uid and owns_uid(manager, name, expected)):
         manager.character_basic_config = profiles
         return
 
     # Do not detach a newer controller if the initiating socket was superseded.
-    if manager.websocket is socket:
+    if manager.websocket is socket and pinned is not None:
         manager.websocket = None
         manager._window_registry_uid = uid
         if prewarming_session is not None:
