@@ -58,6 +58,17 @@ class ToolDispatchCoordinator(SessionCollaborator):
         from . import tool_calling as bridge
 
         host = self._host
+        # A registration can have changed before dispatch even starts.
+        # Reject stale targets before booking work or lighting a wait bubble.
+        # ToolRegistry.execute still rechecks after any intervening awaits.
+        matches = getattr(call, "matches_definition", None)
+        if matches is not None:
+            target = host.tool_registry.get(call.name)
+            if target is None or not matches(target):
+                call.mark_never_ran()
+                return ToolResult(
+                    call.call_id, call.name, {"error": "tool_unavailable", "retry": False}, is_error=True,
+                )
         # Only the built-in toolkit's ``screen`` component (on offline sessions)
         # gets screen-capture gates and tracking: realtime sessions do not offer
         # ``screen``, and other toolkit components (e.g. ``music``) or a plugin

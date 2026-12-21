@@ -47,6 +47,7 @@ class RealtimeTransportKind(str, Enum):
     WEBSOCKET = "websocket"
     GEMINI_LIVE = "gemini_live"
     OPENAI_LIVE = "openai_live"
+    GEMINI_DUPLEX = "gemini_duplex"
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +327,10 @@ GEMINI_LIVE_TRANSPORT_ADAPTER = GeminiLiveRealtimeTransportAdapter()
 def resolve_realtime_transport_adapter(client: Any) -> RealtimeTransportAdapter:
     """Resolve the active transport adapter from ``client`` without stale caching."""
 
+    if getattr(client, "_is_gemini_duplex", False) is True:
+        from ._gemini_duplex import GEMINI_DUPLEX_TRANSPORT_ADAPTER
+
+        return GEMINI_DUPLEX_TRANSPORT_ADAPTER
     if getattr(client, "_is_gemini", False):
         return GEMINI_LIVE_TRANSPORT_ADAPTER
     if getattr(client, "_is_openai_live", False) is True:

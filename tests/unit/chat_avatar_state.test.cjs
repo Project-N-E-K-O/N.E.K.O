@@ -397,6 +397,15 @@ test('failed character bootstrap is unavailable and focus retries without deleti
     h.pending[2].resolve(response(row(A))); await h.settle(); assert.equal(h.api.getIdentity().uid, A);
 });
 
+test('pinned avatar bootstrap never publishes a replacement between snapshot and lookup', async () => {
+    const h = harness();
+    h.window.nekoWindowRole = { pinnedName: 'Alice', pinnedUid: A };
+    h.api.initialize(); await h.settle();
+    h.pending[0].resolve(response({ '猫娘': { Alice: { _reserved: { character_uid: B } } } })); await h.settle();
+    assert.equal(h.api.getIdentity(), null);
+    assert.equal(h.pending.length, 1);
+});
+
 test('bootstrap role name missing never reuses another role UID', async () => {
     const h = harness(); h.api.initialize(); await h.settle();
     h.pending[0].resolve(response({ '猫娘': { Bob: { _reserved: { character_uid: B } } } })); await h.settle();

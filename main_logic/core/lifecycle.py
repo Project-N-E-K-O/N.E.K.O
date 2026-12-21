@@ -31,6 +31,7 @@ from fastapi import WebSocket
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.toolkit.turn_check import carry_user_turn_serial
+from main_logic.role_runtime import window
 from main_logic.turn_context import with_task_note
 from main_logic.session_state import (
     rotate_manager_speech_id,
@@ -58,6 +59,7 @@ from ._shared import (
     FRONTEND_START_SESSION_TIMEOUT_SECONDS,
     _HANDSHAKE_OVERRIDE_UNSET,
     _START_LLM_CONCURRENT_ABORTED,
+    _START_LLM_INCOMPATIBLE_ASR,
     _PASSIVE_MEDIA_SESSION_UPDATE_ACK_TIMEOUT_S,
     _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
     _MEMORY_FLUSH_WAIT_S,
@@ -539,7 +541,8 @@ class LifecycleMixin:
                 tts_result, llm_result = await asyncio.gather(
                     self._start_session_start_tts_if_needed(),
                     self._start_session_start_llm(input_mode, core_config, realtime_config,
-                                                  new_dialog_task, mem_start),
+                                                  new_dialog_task, mem_start,
+                                                  handshake_override=session_handshake_override),
                     return_exceptions=True,
                 )
                 self._check_start_operation()
@@ -557,14 +560,30 @@ class LifecycleMixin:
                     raise llm_result
                 if llm_result is _START_LLM_CONCURRENT_ABORTED:
                     return
+                if llm_result is _START_LLM_INCOMPATIBLE_ASR:
+                    from .asr_pipeline import notify_duplex_asr_conflict
+
+                    await notify_duplex_asr_conflict(
+                        self, still_current=lambda: operation.valid and self._start_operation is operation,
+                    )
+                    self._check_start_operation()
+                    await LifecycleMixin._ensure_session_start_guard_coordinator(self).reject_start(
+                        input_mode, request_id=request_id, also_notify=websocket,
+                    )
+                    return
                 if self.session is None:
                     raise RuntimeError('Session not initialized')
-                await self._start_session_activate(
+                activated = await self._start_session_activate(
                     input_mode, llm_result, diag_start, request_id=request_id,
                     handshake_override=session_handshake_override,
                     resource_optimization_override=session_resource_override,
                     provider_preference_override=session_provider_preference_handshake_override,
                 )
+                if activated is False:
+                    await LifecycleMixin._ensure_session_start_guard_coordinator(self).reject_start(
+                        input_mode, request_id=request_id, also_notify=websocket,
+                    )
+                    return
                 if (isinstance(tts_result, BaseException) and self.use_tts
                         and not (self._tts_runtime_is_current(self._snapshot_tts_runtime())
                                  and self.is_tts_pipeline_ready)):
@@ -687,6 +706,7 @@ class LifecycleMixin:
         if (
             getattr(self, "_reload_pending", False)
             or getattr(self, "_reload_generation", 0) != expected_reload_gen
+            or not window.matches(websocket, getattr(self, "lanlan_name", None), self)
         ):
             logger.info(
                 "[%s] start_session aborted before binding websocket: reload_page pending or superseded",
@@ -780,8 +800,9 @@ class LifecycleMixin:
             logger.warning(f"⚠️ start_session 绑定默认 YUI 音色失败，继续启动会话: {e}")
 
         # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-        master, _, _, self.character_basic_config, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
+        master, _, _, profiles, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
         self._check_start_operation()
+        await window.refresh_profiles(self, profiles, websocket)
         # Snapshot the selected role rules at session start, including any authored prompt.
         from utils.config_manager import get_reserved
         name = self.lanlan_name
@@ -1561,7 +1582,7 @@ class LifecycleMixin:
     @start_phase
     async def _start_session_start_llm(self, input_mode, core_config_snapshot,
                                        prepared_realtime_config,
-                                       new_dialog_task, mem_start):
+                                       new_dialog_task, mem_start, *, handshake_override=None):
         """Asynchronously create and connect the LLM Session.
 
         Uses connect-then-assign: a local new_session is created and connected
@@ -1571,7 +1592,7 @@ class LifecycleMixin:
         Returns the number of next-session context messages folded into the
         start prompt (consumed after activation), or
         ``_START_LLM_CONCURRENT_ABORTED`` when the CAS loses to a concurrent
-        start_session.
+        start_session, or ``_START_LLM_INCOMPATIBLE_ASR`` before opening a Duplex connection.
         """
         next_context_count = 0
         # Strong CAS semantics: assign only when self.session is None (start_session cleared it)
@@ -1700,7 +1721,8 @@ class LifecycleMixin:
                     "（%s → %s），本场音色可能落到服务端默认",
                     _prev_realtime_base, realtime_config.get('base_url'),
                 )
-            nr_enabled = (await _core_facade.aload_global_conversation_settings()).get('noiseReductionEnabled', True)
+            settings = await _core_facade.aload_global_conversation_settings()
+            nr_enabled = settings.get('noiseReductionEnabled', True)
             self._check_start_operation()
             new_session = ClientBootstrapCoordinator.for_manager(self).create_realtime_client(
                 OmniRealtimeClient,
@@ -1708,7 +1730,17 @@ class LifecycleMixin:
                 tool_definitions=_initial_tool_defs,
                 noise_reduction_enabled=nr_enabled,
             )
-            self._queue_music_record_for_voice()
+            operation = self._current_start_request()
+            if operation is not None:
+                operation.select_voice_target(new_session)
+            self._queue_music_record_for_voice(starting_session=new_session)
+            if getattr(new_session, "_is_gemini_duplex", False) is True:
+                from .asr_pipeline import duplex_asr_conflict
+
+                if await duplex_asr_conflict(self, handshake_override, settings):
+                    await new_session.close()
+                    return _START_LLM_INCOMPATIBLE_ASR
+                self._check_start_operation()
             # Apply user's noise reduction preference to the AudioProcessor
             if hasattr(new_session, '_audio_processor') and new_session._audio_processor:
                 await new_session.set_audio_noise_reduction_enabled(nr_enabled)
@@ -1872,13 +1904,15 @@ class LifecycleMixin:
         # Resolve the microphone route before session_started opens the frontend
         # input path. When independent ASR is required, failure is non-fatal to
         # the Core session but keeps microphone input blocked instead of using Omni.
-        await self._start_independent_asr_if_enabled(
+        routed = await self._start_independent_asr_if_enabled(
             input_mode,
             handshake_override=handshake_override,
             resource_optimization_override=resource_optimization_override,
             provider_preference_override=provider_preference_override,
         )
         self._check_start_operation()
+        if routed is False:
+            return False
 
         # Startup succeeded: reset failure counter and circuit breaker.
         self.session_start_failure_count = 0
@@ -1895,6 +1929,10 @@ class LifecycleMixin:
             await self._drain_pending_context_appends_before_ready()
             self._check_start_operation()
             set_manager_session_ready(self, True)
+            if getattr(self.session, "_is_gemini_duplex", False) is True:
+                # ASR can reject even after connect. Include player updates
+                # through activation, with no yield between readiness and read.
+                self._queue_music_record_for_voice()
             flush_reservation = object()
             self._pending_input_flush_scheduled = flush_reservation
 
@@ -1919,21 +1957,45 @@ class LifecycleMixin:
 
             schedule_passive_delivery(self)
             self._fire_task(self.trigger_agent_callbacks())
+        return None
 
 
     async def _background_prepare_pending_session(self):
         """[Hot-swap related] Prewarm the pending session in the background"""
 
         live_session = self.session
+        # Duplex renews the socket on the same Interactions session. A second
+        # billable model cannot be primed with incremental text.
+        if getattr(live_session, "_is_gemini_duplex", False) is True:
+            if self.background_preparation_task in (None, asyncio.current_task()):
+                await self._reset_preparation_state(clear_main_cache=True)
+            return
+        live_socket = getattr(self, "websocket", None)
+        pinned_uid = window.pin(live_socket)
+        role_name = getattr(self, "lanlan_name", None)
+        role_uid = getattr(self, "_window_initial_uid", None)
+        reload_generation = getattr(self, "_reload_generation", 0)
         if getattr(live_session, "waiting_for_voice_activation", False) is True:
             return
         boundary_id = getattr(self, "_memory_summary_boundary_id", None)
 
         def still_current():
+            if (self.session is not live_session
+                    or getattr(self, "_memory_summary_boundary_id", None) != boundary_id
+                    or self.background_preparation_task not in (None, asyncio.current_task())):
+                return False
+            # A fixed page and an ordinary page can share the same character.
+            # Check both pins against the manager's original identity.
+            controller = getattr(self, "websocket", None)
+            current_pin = window.pin(controller)
+            if role_uid is None:
+                return pinned_uid is None and current_pin is None  # legacy unpinned call
             return (
-                self.session is live_session
-                and getattr(self, "_memory_summary_boundary_id", None) == boundary_id
-                and self.background_preparation_task in (None, asyncio.current_task())
+                (controller is not None or pinned_uid is None)
+                and pinned_uid in (None, role_uid) and current_pin in (None, role_uid)
+                and not getattr(self, "_reload_pending", False)
+                and getattr(self, "_reload_generation", 0) == reload_generation
+                and window.owns_uid(self, role_name, role_uid)
             )
 
         # Release previous pending sessions to prevent a third-instance leak.
@@ -1961,6 +2023,8 @@ class LifecycleMixin:
             realtime_config = await self._config_manager.aget_model_api_config(
                 'realtime', core_config=core_config_snapshot
             )
+            if not still_current():
+                return
             self.core_api_type = realtime_config.get('api_type', '') or core_config_snapshot.get('CORE_API_TYPE', '')
             self.audio_api_key = core_config_snapshot['AUDIO_API_KEY']
 
@@ -1981,10 +2045,19 @@ class LifecycleMixin:
                 logger.warning(f"⚠️ 热切换准备: 绑定默认 YUI 音色失败，继续准备会话: {e}")
 
             # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-            _, _, _, self.character_basic_config, _, _, _, _, _ = await self._config_manager.aget_character_data()
+            _, _, _, profiles, _, _, _, _, _ = await self._config_manager.aget_character_data()
+            if not still_current():
+                return
+            # The original socket owns this read. A matching reconnect can
+            # reuse it, but a stale profile can never evict the new socket.
+            await window.refresh_profiles(
+                self, profiles, live_socket, prewarming_session=live_session, prewarming_uid=role_uid,
+            )
             settings_voice_id = await self.asettings_voice_over_default(
                 self._get_voice_id(), core_config_snapshot,
             )
+            if not still_current():
+                return
             old_voice_id = self.voice_id
             self._apply_voice_id_for_route(settings_voice_id)
 
@@ -2035,6 +2108,8 @@ class LifecycleMixin:
                 # Mirror main-session construction: character-data awaits separate the initial snapshot from here,
                 # so read a fresh snapshot shared by conversation / vision to avoid torn configuration.
                 _fresh_core_config = await self._config_manager.aget_core_config()
+                if not still_current():
+                    return
                 # Mirror main-session construction: region may flip during cleanup / character reads
                 # above because Steam fallback at preparation does not finalize _region_cache.
                 # self.voice_id came from the old region; apply the same fail-safe, clearing free
@@ -2370,10 +2445,10 @@ class LifecycleMixin:
                 return True
         return getattr(self, "input_mode", None) == "audio"
 
-    def _queue_music_record_for_voice(self) -> None:
-        """A new realtime session has no listening tools: queue the track this
-        character is playing as passive background, delivered on the next
-        hot-swap prime like any routine player receipt."""
+    def _queue_music_record_for_voice(self, *, starting_session=None) -> None:
+        """Queue the latest track on construction, or at activation for Duplex."""
+        if getattr(starting_session, "_is_gemini_duplex", False) is True:
+            return
         try:
             from main_logic.music_playback import queue_live_record_for_voice
 

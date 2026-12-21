@@ -29,6 +29,7 @@ class SpeechTimeline:
         self._soft_from_ms = None
         self.output_samples = 0
         self.caption_sample = 0
+        self.shared_media_clock = True
 
     def _advance_source(self):
         self._source_generation += 1
@@ -168,6 +169,12 @@ class SpeechTimeline:
         end = max(t for _, t, _ in parts)
         start = min(t for t, _, _ in parts)
         span = self.at(start, end)
+        if not self.shared_media_clock:
+            # Duplex timestamps are local uplink positions, not downlink
+            # offsets. Only media received since the caption proves a pause.
+            if span is not None and end + 100 < span.end:
+                return True
+            return self.output_samples >= 2400 and self.output_samples - self.caption_sample < self.quiet_ms * 24
         # A caption timestamp is on the server clock, which can be ahead
         # of the locally sent speech (model startup, queued uplink). Do not
         # infer silence until the continuous output has caught up to it.

@@ -788,6 +788,7 @@
         "ERROR_1007_ARREARS": "备注：检测到1007错误。该错误大概率是欠费导致。",
         "IMAGE_BLOCKED": "图片内容被审查系统拦截，请尝试更换图片或内容。",
         "TURN_IMAGES_TRIMMED": "这一轮附带的图片太多，部分图片已被压缩或省略（{{original_count}} 张 → 实际发送 {{final_count}} 张）。",
+        "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Gemini Live Duplex 需要原生语音输入。请关闭独立语音识别并清空语音识别槽位，或切换到其他语音模型。",
         "LIVE_PLAINTEXT_CONNECTION": "GPT-Live 正在使用未加密的 ws://，密钥、语音和查询结果可能被他人读取。建议使用 wss://。",
         "SERVER_BUSY_THROTTLE": "服务器繁忙，正在自动调节发送速率...",
         "ASR_INGRESS_BACKPRESSURE": "语音处理繁忙，请再说一遍。",
@@ -3968,6 +3969,7 @@
         "useRecommended": "使用推荐路径"
     },
     "character": {
+        "pinnedRoleUnavailable": "无法确认这个窗口原来绑定的角色，请从角色卡重新选择。",
         "openInNewWindow": "在新窗口打开",
         "moliliMasterTitle":  "我的身份",
         "moliliMasterDetected": "Molili 中的你：{{fields}}",

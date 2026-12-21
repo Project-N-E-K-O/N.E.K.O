@@ -20,6 +20,7 @@ import ast
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -29,6 +30,7 @@ from config.prompts import prompts_memory
 from config.prompts._gender import gender_variants, prompt_character, record_character_genders
 from config.prompts.prompts_memory import CHAT_GAP_LONG_HINT, REFLECTION_PROMPT
 from config.prompts.prompts_sys import _loc
+from utils.llm_client import SystemMessage
 
 pytestmark = pytest.mark.unit
 
@@ -201,6 +203,25 @@ async def test_session_context_words_the_named_character(_selected, monkeypatch)
     monkeypatch.setattr(routes, "_new_dialog", _hint)
     # The name in the path is normalized before the card is looked up.
     assert await asyncio.gather(*(routes.new_dialog(name) for name in (" Ren ", "Yui", "Ren"))) == BOTH
+
+
+@pytest.mark.asyncio
+async def test_recent_history_words_the_named_character(_selected, monkeypatch):
+    """Served to a game before it starts; the theater line in it is worded for the card."""
+    played = SystemMessage(content="...", metadata={
+        "source": "theater_numeric_v2", "story_id": "s", "session_id": "1", "story_title": "Дождь",
+    })
+    mapping = {"human": "M", "system": "S"}
+    monkeypatch.setattr(routes.runtime, "_config_manager", SimpleNamespace(
+        aload_characters=AsyncMock(return_value={"猫娘": {"Ren": {}, "Yui": {}}}),
+        aget_character_data=AsyncMock(side_effect=lambda: ("M", "", {}, {}, dict(mapping), {}, {}, {}, {})),
+    ))
+    monkeypatch.setattr(routes.runtime, "recent_history_manager", SimpleNamespace(
+        aget_recent_history=AsyncMock(return_value=[played]),
+    ))
+    texts = await asyncio.gather(*(routes.get_recent_history(name, language="ru") for name in ("Ren", "Yui")))
+    assert "Ren помнит, как разыгрывал с M" in texts[0]
+    assert "Yui помнит, как разыгрывала с M" in texts[1]
 
 
 # ── wording that must not follow the card ───────────────────────────────────

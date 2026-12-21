@@ -776,6 +776,8 @@ class _ResponseExternalTurnsMixin:
         stable_turn_id = str(turn_id or "").strip()
         if not stable_turn_id:
             raise ValueError("external voice turn_id must not be empty")
+        if getattr(self, "_is_gemini_duplex", False) is True:
+            raise RuntimeError("Gemini Duplex requires native microphone input")
         if getattr(self, "_is_openai_live", False) is True:
             await self.cancel_response()
             return False
@@ -1048,6 +1050,8 @@ class _ResponseExternalTurnsMixin:
     async def submit_external_voice_turn(self, text: str, *, turn_id: str) -> None:
         """Submit external ASR text through the Provider-appropriate path."""
 
+        if getattr(self, "_is_gemini_duplex", False) is True:
+            raise RuntimeError("Gemini Duplex requires native microphone input")
         if getattr(self, "_is_openai_live", False) is True:
             connection = self.ws
             epoch = self._turn_epoch

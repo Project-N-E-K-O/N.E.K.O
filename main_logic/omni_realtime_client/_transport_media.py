@@ -685,6 +685,12 @@ class _TransportMediaMixin:
         """
         from . import _transport as _transport_facade
 
+        if getattr(self, "_is_gemini_duplex", False) is True:
+            return ImageStageResult(
+                accepted=False, mode=VisualDeliveryMode.NATIVE.value,
+                generation=getattr(self, "_latest_image_generation", 0),
+                rejection_reason="duplex_audio_only",
+            )
         rejection_event_id: str | None = None
         try:
             callback_owned_raw_image = bool(
