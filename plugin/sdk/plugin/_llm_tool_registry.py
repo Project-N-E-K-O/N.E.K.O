@@ -26,6 +26,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Mapping
+from dataclasses import replace
 from typing import Any, cast
 
 from plugin.sdk.shared.models.exceptions import EntryConflictError, PermissionDeniedError
@@ -33,6 +34,7 @@ from plugin.sdk.shared.permissions.narrowing import normalize_narrowing, with_pe
 from plugin.utils.cross_loop_lock import CrossLoopLock
 
 from .llm_tool import (
+    LLM_TOOL_ENTRY_PREFIX,
     LlmToolMeta,
     LlmToolRegisterResult,
     LlmToolUnregisterResult,
@@ -241,16 +243,35 @@ class LlmToolRegistry:
             timeout=meta.timeout_seconds,
             permissions=meta.permissions,
         )
+        handler_id = None
         with self._plugin._dynamic_entries_lock:
             entry_item = self._plugin._dynamic_entries.get(entry_id)
+            if entry_item and entry_item.get("handler") is handler:
+                handler_id = entry_item["live_handler_id"] = uuid.uuid4().hex
         entry_meta = entry_item.get("meta") if isinstance(entry_item, dict) else None
         resolved_permissions = (
             entry_meta.permissions if entry_meta is not None else meta.permissions
         )
-        claimed = cast(LlmToolMeta, with_permissions(meta, resolved_permissions))
+        claimed = replace(
+            cast(LlmToolMeta, with_permissions(meta, resolved_permissions)),
+            live_handler_id=handler_id,
+        )
         with self._tools_lock:
             self._tools[claimed.name] = claimed
         return claimed
+
+    def matches_live_handler(self, entry_id: str, handler_id: str, method: Any) -> bool:
+        """Bind a queued confirmation to the exact dynamic entry just resolved."""
+        if not entry_id.startswith(LLM_TOOL_ENTRY_PREFIX) or not handler_id:
+            return False
+        with self._tools_lock:
+            claim = self._tools.get(entry_id.removeprefix(LLM_TOOL_ENTRY_PREFIX))
+            item = self._plugin._dynamic_entries.get(entry_id)
+            return bool(
+                claim and claim.live_handler_id == handler_id
+                and item and item.get("enabled") and item.get("live_handler_id") == handler_id
+                and item.get("handler") is method
+            )
 
     def holds_locally(self, name: str) -> bool:
         """Whether a handler for ``name`` is registered locally right now."""

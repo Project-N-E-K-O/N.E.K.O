@@ -81,6 +81,7 @@ class LiveConnection:
         self.closing = False
         self.closed = asyncio.Event()
         self.receiver = None
+        self._reader_released = asyncio.Event()
         self.pending = set()
         self.delegations = set()
         self.seconds = 0.0
@@ -294,6 +295,7 @@ class LiveConnection:
                 raise RuntimeError("Live already has an event consumer")
             if not self.current():
                 return
+            self._reader_released.clear()
             self.receiver = asyncio.current_task()
         try:
             while self.current():
@@ -322,6 +324,7 @@ class LiveConnection:
         finally:
             self.updates.disconnected()
             self.receiver = None
+            self._reader_released.set()
         if self.client.ws is self and not self.closing:
             self.dialogue.close_observation("unknown")
             await self.client._recover_receive_loop_disconnect(
@@ -344,15 +347,21 @@ class LiveConnection:
                     # A detached reader can be draining its last recv. It owns
                     # that event until it returns or the host cancels it.
                     if self.receiver and self.receiver is not asyncio.current_task():
-                        await asyncio.wait({self.receiver})
+                        # The host can do more work after run(), including
+                        # waiting for our close. Only wait for the recv owner.
+                        await self._reader_released.wait()
                     async with self.updates.prime_lock:
                         while not self.closed.is_set():
                             await self.handle(json.loads(await self.socket.recv()))
-        except (TimeoutError, OSError, ValueError, ConnectionClosed):
-            # Never turn partial usage into a confirmed final bill.
-            pass
+        except (TimeoutError, OSError, ValueError, ConnectionClosed) as exc:
+            # Do not conflate incomplete session shutdown with a later
+            # WebSocket close-handshake failure or log provider payloads.
+            if not self.closed.is_set():
+                logger.info("GPT-Live close unconfirmed (%s)", type(exc).__name__)
         finally:
             await self.socket.close()
+            if self.closed.is_set() and getattr(self.socket, "close_code", None) == 1006:
+                logger.info("GPT-Live session ended before abnormal WebSocket shutdown")
 
 
 class OpenAILiveTransportAdapter(WebSocketRealtimeTransportAdapter):
