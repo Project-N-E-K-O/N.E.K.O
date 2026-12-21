@@ -52,9 +52,11 @@ const consoleApi = vi.hoisted(() => ({
   getRuntime: vi.fn(async () => ({
     dsh: {
       version: '0.2.1', supported: true, installed: false, downloading: false,
-      last_error: null, last_error_code: null, preference: 'auto', sessions: 0,
+      last_error: null, last_error_code: null, preference: 'builtin', sessions: 0,
     },
     plugins: [],
+    default: 'builtin',
+    runtimes: [],
   })),
   consoleErrorCode: (error: unknown) => {
     const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail

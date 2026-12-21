@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 import httpx2 as httpx
+from config.prompts._gender import gendered, prompt_character
 from config.prompts.prompts_watch_together import (
     LAUGH_TEXT,
     LAUGH_TEXT_BY_LANGUAGE,
@@ -605,9 +606,10 @@ class Engine:
     def __init__(self, cache: Path, synthesize, character: str, language="en", persona=""):
         self.cache, self.synthesize, self.character = cache, synthesize, character
         self.language = language
-        self.director_prompt = WATCH_TOGETHER_DIRECTOR_PROMPT.format(
-            character=character, persona=persona, language=language,
-        )
+        with prompt_character(character):
+            self.director_prompt = gendered(WATCH_TOGETHER_DIRECTOR_PROMPT).format(
+                character=character, persona=persona, language=language,
+            )
         self.laugh_text = LAUGH_TEXT_BY_LANGUAGE.get(language, LAUGH_TEXT_BY_LANGUAGE["en"])
         self.cache.mkdir(parents=True, exist_ok=True)
         self._cm = None

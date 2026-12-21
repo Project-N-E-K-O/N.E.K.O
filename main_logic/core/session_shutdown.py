@@ -37,7 +37,7 @@ from main_logic.session_state import (
 
 from ._collaborator import SessionCollaborator
 from ._shared import _ORPHAN_SESSION_REAPER_TASKS, logger
-from .session_records import Retirement, SessionIdentity
+from .session_records import Retirement, SessionIdentity, discard_buffered_inputs
 
 
 class SessionShutdownCoordinator(SessionCollaborator):
@@ -1085,10 +1085,9 @@ class SessionShutdownCoordinator(SessionCollaborator):
                             # Inputs queued for a waiting successor arrived
                             # after this end was accepted and belong to it.
                             retired_input_ids = {id(item) for item in record.pending_inputs}
-                            host.pending_input_data[:] = [
-                                item for item in host.pending_input_data
-                                if id(item) not in retired_input_ids
-                            ]
+                            discard_buffered_inputs(
+                                host.pending_input_data, discard_if=lambda item: id(item) in retired_input_ids,
+                            )
                         host._clear_pending_context_appends()
             async with host.lock:
                 if reset_starting_count and host._start_operation is operation:

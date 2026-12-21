@@ -646,18 +646,14 @@ def get_visit_your_turn_notice(lang: str | None) -> str:
 
 def get_visit_scene_block(side: str, lang: str | None) -> str:
     """Return the scene block for ``side`` (``guest`` or ``host``)."""
-    table = VISIT_SCENE_BLOCK_GUEST if _check_side(side) == "guest" else VISIT_SCENE_BLOCK_HOST
-    return _loc(table, lang)
+    return _loc(VISIT_SCENE_BLOCK_GUEST if _check_side(side) == "guest" else VISIT_SCENE_BLOCK_HOST, lang)
 
 
 def get_visit_arrival_notice(side: str, lang: str | None) -> str:
     """Return the arrival notice: ``ARRIVED`` for the guest, ``PEER_ARRIVED`` for the host."""
-    table = (
-        VISIT_SYSTEM_NOTICE_ARRIVED
-        if _check_side(side) == "guest"
-        else VISIT_SYSTEM_NOTICE_PEER_ARRIVED
+    return _loc(
+        VISIT_SYSTEM_NOTICE_ARRIVED if _check_side(side) == "guest" else VISIT_SYSTEM_NOTICE_PEER_ARRIVED, lang,
     )
-    return _loc(table, lang)
 
 
 # =====================================================================
@@ -869,12 +865,10 @@ def get_visit_goodbye_fallback(side: str, lang: str | None) -> str:
 
 def get_visit_back_home_notice(side: str, lang: str | None) -> str:
     """Return the home-coming notice of a naturally ended visit (guest: back home; host: guest left)."""
-    table = (
-        VISIT_SYSTEM_NOTICE_BACK_HOME_GUEST
-        if _check_side(side) == "guest"
-        else VISIT_SYSTEM_NOTICE_BACK_HOME_HOST
+    return _loc(
+        VISIT_SYSTEM_NOTICE_BACK_HOME_GUEST if _check_side(side) == "guest" else VISIT_SYSTEM_NOTICE_BACK_HOME_HOST,
+        lang,
     )
-    return _loc(table, lang)
 
 
 def build_wrap_up_prompt(
@@ -898,15 +892,13 @@ def build_wrap_up_prompt(
     """
     side = _check_side(side)
     try:
-        hint_table = VISIT_WRAP_UP_REASON_HINT[reason]
+        # The visitor in "recall" is the other side for a host, whose gender is not known.
+        hint_table = gendered(VISIT_WRAP_UP_REASON_HINT[reason], "" if side == "host" else None)
     except KeyError:
         raise ValueError(f"unknown wrap-up reason: {reason!r}") from None
     template = (
         VISIT_SYSTEM_NOTICE_WRAP_UP_GUEST if side == "guest" else VISIT_SYSTEM_NOTICE_WRAP_UP_HOST
     )
-    if side == "host":
-        # The visitor in "recall" is the other side here, whose gender is not known.
-        hint_table = gendered(hint_table, "")
     notice = _fill(_loc(template, lang), reason_hint=_loc(hint_table, lang))
     if side == "host":
         goodbye = escape_visit_block_text(peer_goodbye).strip()

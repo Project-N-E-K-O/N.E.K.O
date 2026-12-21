@@ -38,6 +38,8 @@ ROOT = Path(__file__).resolve().parents[2]
 LANGS = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
 SOURCES = [
     *sorted((ROOT / "config" / "prompts").glob("prompts_*.py")),
+    ROOT / "services" / "theater" / "_numeric_v2_evaluator_prompts.py",
+    ROOT / "services" / "theater" / "stage_media" / "scene_media.py",
     ROOT / "utils" / "persona_presets.py",
     ROOT / "utils" / "legacy_persona_presets.py",
 ]
@@ -57,6 +59,11 @@ WHOLE_PROMPT_BUILDERS = {
     ("persona_presets.py", "get_persona_preset"),
     ("persona_presets.py", "persona_override_for_gender"),
     ("legacy_persona_presets.py", "_build_persona_prompt"),
+}
+# Functions that only look at which keys a marked table has.
+KEY_READERS = {
+    ("mini_game_invite.py", "_pick_mini_game_type"),
+    ("mini_game_invite.py", "_attempt_mini_game_invite_delivery"),
 }
 # Tables that are matched against text instead of being shown to a model.
 DATA_TABLES = {
@@ -151,11 +158,6 @@ def test_fixed_text_is_still_there():
     assert [fixed for fixed in FIXED_TEXT if fixed not in everything] == []
 
 
-def _assigned_names(node: ast.AST) -> set[str]:
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-    return {target.id for target in targets if isinstance(target, ast.Name)}
-
-
 def _marked_names(tree: ast.Module) -> set[str]:
     """Module-level names that hold a span, directly or by being built from another such name."""
     assignments = [
@@ -185,6 +187,23 @@ def test_a_table_built_from_marked_text_counts_as_marked(source, names):
     assert _marked_names(ast.parse(source)) == names
 
 
+def unresolved_local_text(tree: ast.Module, filename: str) -> list[str]:
+    """Functions that write a span themselves and never call a resolver."""
+    return [
+        f"{filename}:{node.lineno}: {node.name} returns its own marked text unresolved"
+        for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        if any(_marked(text) for _, text in _strings(node)) and not _calls(node) & RESOLVERS
+        and (filename, node.name) not in WHOLE_PROMPT_BUILDERS
+    ]
+
+
+def test_marked_text_inside_a_function_is_resolved_there():
+    assert unresolved_local_text(ast.parse("def f(): return '⟦she|he⟧'"), "x.py")
+    assert not unresolved_local_text(ast.parse("def f(): return gendered('⟦she|he⟧')"), "x.py")
+    problems = [problem for path in SOURCES for problem in unresolved_local_text(_tree(path), path.name)]
+    assert not problems, "\n".join(problems)
+
+
 def _resolving_functions() -> set[str]:
     """Names of the helpers that pass their own first argument on to a resolver."""
     known = set(RESOLVERS)
@@ -204,45 +223,14 @@ def _resolving_functions() -> set[str]:
         known |= more
 
 
-def _picks_table(node: ast.AST, tables: set[str]) -> bool:
-    """``TABLE``, ``TABLE[key]`` or ``TABLE if x else OTHER``."""
-    if isinstance(node, ast.IfExp):
-        return _picks_table(node.body, tables) or _picks_table(node.orelse, tables)
-    if isinstance(node, ast.Subscript):
-        return _picks_table(node.value, tables)
-    return isinstance(node, ast.Name) and node.id in tables
-
-
-def _key_containers(node: ast.AST) -> list[ast.AST]:
-    """``TABLE`` where only its keys are read: ``key in TABLE``, ``TABLE.keys()``."""
-    if isinstance(node, ast.Compare):
-        pairs = zip(node.ops, node.comparators)
-        return [item for op, item in pairs if isinstance(op, (ast.In, ast.NotIn)) and isinstance(item, ast.Name)]
-    if isinstance(node, ast.Attribute) and node.attr == "keys" and isinstance(node.value, ast.Name):
-        return [node.value]
-    return []
-
-
-def _local_tables(function: ast.AST, tables: set[str]) -> set[str]:
-    """Names in ``function`` that stand for one of ``tables``, or for a name that does."""
-    names = set(tables)
-    while True:
-        more = {
-            name for node in ast.walk(function)
-            if isinstance(node, ast.Assign) and _picks_table(node.value, names) for name in _assigned_names(node)
-        }
-        if more <= names:
-            return names
-        names |= more
-
-
 def unresolved_reads(
     tree: ast.Module, filename: str, names: set[str], resolvers: set[str], own: set[str] = frozenset(),
 ) -> list[str]:
     """Reads of a marked table that no resolver call encloses, and cached functions that read one.
 
     ``own`` are the marked tables this file defines; other files reach ``names`` by importing them.
-    A cached function may keep both wordings, never the one of whoever called first.
+    A cached function may keep both wordings, never the one of whoever called first. Hand a table to the
+    resolver where it is named, as in ``_loc(A if guest else B, lang)``: local names are not followed.
     """
     problems = []
     local = own | {
@@ -251,31 +239,27 @@ def unresolved_reads(
         for alias in node.names if alias.name in names
     }
 
-    def visit(node: ast.AST, function: str, resolved: bool, cached: bool, local: set[str]) -> None:
-        if not function and _assigned_names(node) & own:
-            return  # one marked table put together from others; reads of it are checked
-        if isinstance(node, ast.Assign) and function and not cached and _picks_table(node.value, local):
-            return  # likewise: from here on the local name is checked in its place
+    def visit(node: ast.AST, function: str, resolver: str, cached: bool) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             function = function or node.name
-            local = _local_tables(node, local)
             cached = cached or any("cache" in ast.unparse(item).lower() for item in node.decorator_list)
         if isinstance(node, ast.Call):
             callee = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
-            resolved = resolved or callee in resolvers
-            cached = cached and callee != "gender_variants"
+            resolver = callee if callee in resolvers else resolver
         name = getattr(node, "id", None) or getattr(node, "attr", None)
         if name in (local if isinstance(node, ast.Name) else names) and not isinstance(node.ctx, ast.Store):
-            if cached:
+            if cached and resolver != "gender_variants":
                 problems.append(f"{filename}:{node.lineno}: cached function reads {name}")
-            elif not resolved and (filename, function) not in WHOLE_PROMPT_BUILDERS:
+            elif not resolver and (filename, function) not in WHOLE_PROMPT_BUILDERS | KEY_READERS:
                 problems.append(f"{filename}:{node.lineno}: {name} read without a resolver")
-        keys = _key_containers(node)
         for child in ast.iter_child_nodes(node):
-            if child not in keys:
-                visit(child, function, resolved, cached, local)
+            visit(child, function, resolver, cached)
 
-    visit(tree, "", False, False, local)
+    for node in tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+        # A table put together from marked ones is itself in ``own``, so its reads are checked instead.
+        composed = all(isinstance(target, ast.Name) and target.id in own for target in targets)
+        visit(node, "", "composed" if composed else "", False)
     return problems
 
 
@@ -284,7 +268,7 @@ def test_marked_text_is_read_through_a_resolver():
     own = {path: _marked_names(_tree(path)) for path in SOURCES}
     names = set().union(*own.values())
     mentions = re.compile("|".join(map(re.escape, sorted(names))))
-    assert {"BLOCK_A_V2", "PERSONA_V2_BODIES", "_PRESETS", "_PERSONA_L10N"} <= names
+    assert {"BLOCK_A_V2", "PERSONA_V2_BODIES", "_PRESETS", "_PERSONA_L10N", "SOCCER_SYSTEM_PROMPTS", "CG_SYSTEM"} <= names
     problems = []
     for top in ("app", "config", "main_logic", "main_routers", "memory", "nekopower", "services", "utils"):
         for path in (ROOT / top).rglob("*.py"):
@@ -299,25 +283,19 @@ def test_marked_text_is_read_through_a_resolver():
     ("def f(lang): return prompts.TABLE[lang]", False),
     ("def f(lang): return TABLE.get(lang)", False),
     ("from config.prompts.prompts_x import TABLE\ndef f(lang): return TABLE[lang]", False),
+    ("ALIAS = gendered(TABLE)", True),
+    ("ALIAS = gendered(TABLE) + TABLE", False),
     ("@lru_cache\ndef f(lang): return _loc(TABLE, lang)", False),
     ("@functools.cache\ndef f(): return gendered(TABLE)", False),
     ("@cache\ndef f(): return max(map(len, gender_variants(TABLE)))", True),
-    ("ALL = {'x': TABLE}\ndef f(lang): return _loc(ALL['x'], lang)", True),
-    ("ALL = {'x': TABLE}\ndef f(lang): return ALL['x'][lang]", False),
-    ("def f(side, lang):\n    table = TABLE if side else OTHER\n    return _loc(table, lang)", True),
-    ("def f(side, lang):\n    table = TABLE if side else OTHER\n    return table[lang]", False),
-    ("def f(lang):\n    text = TABLE[lang]\n    return text.format(name=1)", False),
-    ("@cache\ndef f(lang):\n    table = TABLE['x']\n    return _loc(table, lang)", False),
-    ("def f(lang):\n    table = TABLE\n    text = table[lang]\n    return text", False),
-    ("def f(key): return key in TABLE or list(TABLE.keys())", True),
-    ("def f(lang, allowed): return TABLE[lang] in allowed", False),
-    ("def f(lang): return TABLE.get(lang) in TABLE", False),
-    ("def f(lang): return 'she' in TABLE[lang]", False),
+    ("@cache\ndef f(): return gender_variants(gendered(TABLE))", False),
+    ("def f(guest, lang): return _loc(TABLE if guest else OTHER, lang)", True),
+    ("def f(lang):\n    text = TABLE[lang]\n    return _loc(text, lang)", False),
+    ("def f(out, lang): out.text = TABLE[lang]", False),
+    ("def f(key): return key in TABLE", False),
 ])
 def test_unresolved_reads_are_reported(source, ok):
-    tree = ast.parse('TABLE = {"en": "⟦she|he⟧"}\n' + source)
-    own = _marked_names(tree)
-    assert (unresolved_reads(tree, "x.py", own, RESOLVERS, own) == []) is ok
+    assert (unresolved_reads(ast.parse(source), "x.py", {"TABLE"}, RESOLVERS, {"TABLE"}) == []) is ok
 
 
 def test_matching_data_carries_no_span():
