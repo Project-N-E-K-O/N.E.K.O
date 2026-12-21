@@ -112,13 +112,13 @@
 
 ### 文本、音频与恢复
 
-#### `gemini_response`（正在改名为 `assistant_response`）
+#### `assistant_response`
 
-名称是历史遗留：它承载所有 provider 的流式助手文本，与 Google Gemini 无关。改名分两步。第一步（当前）：服务端继续发 `gemini_response`，网页端和桌面壳通过同一个处理函数同时认 `gemini_response` 和 `assistant_response`。第二步（下一个桌面版本发出后）：服务端改发 `assistant_response`，回合开始的来源标签 `gemini_response_first_chunk` / `gemini_response_visible_bubble` 改成 `assistant_response_first_chunk` / `assistant_response_visible_bubble`。客户端应两个名字都认。
+所有 provider 的流式助手文本。
 
 ```json
 {
-  "type": "gemini_response",
+  "type": "assistant_response",
   "text": "你好",
   "isNewMessage": true,
   "turn_id": "server-turn-id",

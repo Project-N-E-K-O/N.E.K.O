@@ -140,7 +140,7 @@ def test_the_primed_cache_without_a_registry_cuts_prefixed_markup_only():
 # ── Write side: a reply is cleaned before it is handed to memory ────────────
 
 def _assistant_frame(text):
-    return {"type": "json", "data": {"type": "gemini_response", "text": text, "isNewMessage": False}}
+    return {"type": "json", "data": {"type": "assistant_response", "text": text, "isNewMessage": False}}
 
 
 async def _stored_replies(monkeypatch, chunks, tool_names_provider=None):

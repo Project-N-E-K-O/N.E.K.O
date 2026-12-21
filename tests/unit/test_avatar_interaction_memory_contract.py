@@ -415,7 +415,7 @@ def test_avatar_instruction_rapid_fist_reward_keeps_repeated_touch_fact():
 @pytest.mark.unit
 def test_game_route_auto_assistant_lines_are_game_only_for_ordinary_memory():
     assert is_mirror_assistant_message({
-        "type": "gemini_response",
+        "type": "assistant_response",
         "text": "嘿嘿，这球归我啦",
         "metadata": {
             "source": "game-llm-result",
@@ -432,7 +432,7 @@ def test_game_route_auto_assistant_lines_are_game_only_for_ordinary_memory():
     }) is True
 
     assert is_mirror_assistant_message({
-        "type": "gemini_response",
+        "type": "assistant_response",
         "text": "看我这一脚",
         "metadata": {
             "source": "game-llm-result",
@@ -448,7 +448,7 @@ def test_game_route_auto_assistant_lines_are_game_only_for_ordinary_memory():
 @pytest.mark.unit
 def test_game_route_user_reply_assistant_lines_stay_in_ordinary_memory():
     assert is_mirror_assistant_message({
-        "type": "gemini_response",
+        "type": "assistant_response",
         "text": "好啦，我听见你说难了。",
         "metadata": {
             "source": "game-llm-result",
@@ -464,7 +464,7 @@ def test_game_route_user_reply_assistant_lines_stay_in_ordinary_memory():
     }) is False
 
     assert is_mirror_assistant_message({
-        "type": "gemini_response",
+        "type": "assistant_response",
         "text": "普通回复",
         "metadata": {"source": "normal_chat"},
     }) is False
@@ -473,7 +473,7 @@ def test_game_route_user_reply_assistant_lines_stay_in_ordinary_memory():
 @pytest.mark.unit
 def test_game_route_memory_disabled_user_reply_lines_are_game_only():
     assert is_mirror_assistant_message({
-        "type": "gemini_response",
+        "type": "assistant_response",
         "text": "我听到你说难了，但这局不进记忆。",
         "metadata": {
             "source": "game-llm-result",

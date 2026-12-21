@@ -650,7 +650,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
 
     function renderLine(entry: LineEntry) {
         if (!isUiWindow()) return;
-        // 实时的自家猫娘台词已由后端提交到标准 gemini_response 链路，不再画第二个
+        // 实时的自家猫娘台词已由后端提交到标准 assistant_response 链路，不再画第二个
         // 专用气泡。页面重载时普通助手消息不会恢复，必须用 transcript 快照补回历史台词。
         if (!entry.fromSnapshot && entry.speaker
                 && entry.speaker.self === true && entry.speaker.kind === 'cat') return;
