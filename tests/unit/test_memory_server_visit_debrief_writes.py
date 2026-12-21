@@ -1119,3 +1119,62 @@ def test_store_conversation_inserts_timestamp_atomically_in_one_transaction(tmp_
     assert len(shared_rows) == 2
     assert shared_rows[0][2].startswith("2026-11-01")
     assert shared_rows[1][2].startswith("2026-11-02")
+
+
+@pytest.mark.parametrize("grant,account,status", [
+    ("global", "qq:owner", 200), ("global", None, 403),
+    ("global", "qq:ordinary", 403), ("dm_only", "qq:owner", 403),
+    ("unloaded", "qq:owner", 503),
+])
+async def test_owner_memo_cache_requires_live_global_account(env, monkeypatch, grant, account, status):
+    if grant == "unloaded":
+        monkeypatch.setattr(trust_store, "trust_snapshot", lambda: SimpleNamespace(loaded=False))
+    else:
+        await trust_store.aload_pool()
+        await trust_store.adeclare_platform_identity_scope(
+            "qq", channel="test", actor_scope="global", conversation_scope="global", asserted_by="test")
+        bind = trust_store.abind_owner_account if grant == "global" else trust_store.abind_dm_owner_account
+        await bind("qq:owner")
+        owner = trust_store.trust_snapshot().entity_of("qq:owner")
+        await trust_store.abind_account("qq:ordinary", owner, bound_by="test")
+    key = "owner-dm-memo:abc123def456-99"
+    request = _diary_request(key=key)
+    request.owner_dm_account_id = account
+    code, body = await _cache(env, request)
+    assert code == status
+    if status != 200:
+        assert env.tsdb.stores == 0
+        assert _recent_entries(env) == []
+        assert await _key_record(key) is None
+    else:
+        assert body == {"status": "cached", "count": 1}
+        assert env.tsdb.stores == 1
+        assert len(_recent_entries(env)) == 1
+        code, body = await _cache(env, request)
+        assert code == 200 and body["duplicate"] is True
+        assert env.tsdb.stores == 1
+    env.spawn.assert_not_awaited()
+
+
+@pytest.mark.parametrize("boundary", ["settle_lock", "time_lookup"])
+async def test_owner_memo_checks_authorization_after_awaited_preparation(env, monkeypatch, boundary):
+    profile = {"is_owner": True}
+    monkeypatch.setattr(trust_store, "trust_snapshot", lambda: SimpleNamespace(
+        loaded=True, profile=lambda _: profile))
+    async def denied_keyed_state(*_):
+        profile["is_owner"] = False
+        return "absent"
+    async def denied_lookup(*_):
+        profile["is_owner"] = False
+        return False
+    if boundary == "settle_lock":
+        monkeypatch.setattr(env.recent, "keyed_state", denied_keyed_state)
+    else:
+        monkeypatch.setattr(env.tsdb, "ahas_conversation", denied_lookup)
+    request = _diary_request(key="owner-dm-memo:abc123def456-99")
+    request.owner_dm_account_id = "qq:owner"
+    code, body = await _cache(env, request)
+    assert code == 403 and body["reason"] == "not_verified_owner"
+    assert env.tsdb.stores == 0
+    assert _recent_entries(env) == []
+    env.spawn.assert_not_awaited()

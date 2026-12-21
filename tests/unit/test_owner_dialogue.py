@@ -17,7 +17,8 @@ pytestmark = pytest.mark.unit
 
 
 def memory():
-    return SimpleNamespace(is_owner=AsyncMock(return_value=True),
+    return SimpleNamespace(profile=AsyncMock(return_value={
+        "loaded": True, "is_owner_dm": True, "entity_id": "owner", "generation": 0}),
         context=AsyncMock(return_value="saved memory"), recall=AsyncMock(return_value="remembered"),
         cache=AsyncMock(return_value={"status": "cached"}))
 
@@ -50,14 +51,14 @@ async def test_persona_model_memory_but_only_explicit_conversation_history():
 async def test_revocation_prevents_reply(boundary):
     mem = memory()
     if boundary == "before":
-        mem.is_owner.return_value = False
+        mem.profile.return_value = {"loaded": True, "is_owner_dm": False}
     if boundary == "context":
         async def context(_):
-            mem.is_owner.return_value = False
+            mem.profile.return_value = {"loaded": True, "is_owner_dm": False}
             return "secret"
         mem.context.side_effect = context
     async def generate(config, messages, *, recall, check):
-        mem.is_owner.return_value = False
+        mem.profile.return_value = {"loaded": True, "is_owner_dm": False}
         if boundary == "recall":
             await recall("private")
         return "must not publish"
@@ -582,3 +583,70 @@ async def test_history_caps_never_send_a_leading_orphan_answer(cap):
 
     assert await dialogue(memory(), generate).reply(
         OwnerRequest("cat", "example:owner", "hello", tuple(history))) == "reply"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("loaded", False), ("generation", None), ("generation", True),
+    ("generation", -1), ("generation", "0"), ("entity_id", None),
+])
+async def test_dialogue_requires_complete_authorization_snapshot(field, value):
+    mem = memory()
+    mem.profile.return_value = {**mem.profile.return_value, field: value}
+    generate = AsyncMock(return_value="reply")
+    with pytest.raises(OwnerAccessDenied):
+        await dialogue(mem, generate).reply(OwnerRequest("cat", "example:owner", "hello"))
+    mem.context.assert_not_awaited()
+    generate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("field,value", [("generation", 1), ("entity_id", "new-owner")])
+@pytest.mark.parametrize("boundary", ["context", "recall", "generation", "live_check"])
+async def test_dialogue_rejects_changed_authorization_snapshot(field, value, boundary):
+    mem = memory()
+    def replace_snapshot():
+        mem.profile.return_value = {**mem.profile.return_value, field: value}
+
+    async def read_context(_):
+        replace_snapshot()
+        return "saved memory"
+
+    async def read_recall(*_):
+        replace_snapshot()
+        return "remembered"
+
+    async def generate_reply(config, messages, *, recall, check):
+        if boundary == "recall":
+            await recall("query")
+        else:
+            replace_snapshot()
+        return "reply"
+
+    generate = AsyncMock(side_effect=generate_reply)
+    if boundary == "context":
+        mem.context.side_effect = read_context
+    if boundary == "recall":
+        mem.recall.side_effect = read_recall
+    gate = AsyncMock(side_effect=replace_snapshot) if boundary == "live_check" else None
+    with pytest.raises(OwnerAccessDenied, match="owner_authorization_changed"):
+        await dialogue(mem, generate).reply(
+            OwnerRequest("cat", "example:owner", "hello"), live_check=gate)
+    if boundary in {"context", "live_check"}:
+        generate.assert_not_awaited()
+    mem.cache.assert_not_awaited()
+
+
+async def test_profile_exposes_durable_account_generation(identity_pool):
+    await trust_store.aload_pool()
+    await trust_store.abind_dm_owner_account("another:anchor")
+    await trust_store.abind_dm_owner_account("example:owner")
+    before = trust_store.trust_snapshot().profile("example:owner")
+    assert before["generation"] == 0
+    await trust_store.aunbind_owner_account("example:owner")
+    await trust_store.abind_dm_owner_account("example:owner")
+    after = trust_store.trust_snapshot().profile("example:owner")
+    assert after["is_owner_dm"] is True
+    assert after["entity_id"] == before["entity_id"]
+    assert after["generation"] > before["generation"]
+    trust_store.reset_for_tests()
+    await trust_store.aload_pool()
+    assert trust_store.trust_snapshot().profile("example:owner")["generation"] == after["generation"]

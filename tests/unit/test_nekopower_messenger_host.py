@@ -3699,3 +3699,16 @@ async def test_cancelled_prompt_taken_callback_resets_flag_for_later_taken(tmp_p
         assert completed == [attempts[0]]
     finally:
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_owner_memo_bridge_passes_account_to_cache() -> None:
+    from app.agent_server.nekopower_mount import HttpMemoryBridge
+
+    client = _FakeAsyncHttpClient({("POST", "/cache/Xiao8"): _FakeResponse(200, {"status": "cached"})})
+    bridge = HttpMemoryBridge(base_url="http://127.0.0.1:48912", client_provider=lambda: client)
+    result = await bridge.write_owner_dm_memo(
+        "Xiao8", platform="qq", sender_id="owner1",
+        idempotency_key="owner-dm-memo:abc123def456-99", memo_text="memo")
+    assert result["ok"] is True
+    assert client.calls[-1][2]["owner_dm_account_id"] == "qq:owner1"

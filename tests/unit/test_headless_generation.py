@@ -201,7 +201,8 @@ async def test_dialogue_only_caches_successful_sanitized_reply(monkeypatch, text
     client = Client([[chunk(text), chunk(finish_reason=status)]])
     monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     memory = SimpleNamespace(
-        is_owner=AsyncMock(return_value=True), context=AsyncMock(return_value=""),
+        profile=AsyncMock(return_value={"loaded": True, "is_owner_dm": True,
+            "entity_id": "owner", "generation": 0}), context=AsyncMock(return_value=""),
         recall=AsyncMock(), cache=AsyncMock(return_value={"status": "cached"}),
     )
     engine = OwnerDialogue(memory, persona=AsyncMock(return_value="persona"),
@@ -437,3 +438,36 @@ async def test_dialogue_cancel_during_construction_closes_late_client(monkeypatc
     assert not client.requests
     recall.assert_not_awaited()
     check.assert_not_awaited()
+
+
+@pytest.mark.parametrize("turn", [0, 1])
+async def test_dialogue_generation_checks_snapshot_after_budgeting(monkeypatch, turn):
+    from services.owner_dialogue import OwnerAccessDenied, OwnerDialogue, OwnerRequest
+
+    client = Client([[chunk(calls=[call()])], [chunk("answer")]])
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
+    memory = SimpleNamespace(
+        profile=AsyncMock(return_value={"loaded": True, "is_owner_dm": True,
+            "entity_id": "owner", "generation": 0}),
+        context=AsyncMock(return_value="saved memory"),
+        recall=AsyncMock(return_value="remembered"), cache=AsyncMock(),
+    )
+    budget = generation.budget_dialogue_messages
+    rounds = 0
+    def budget_with_new_snapshot(*args):
+        nonlocal rounds
+        result = budget(*args)
+        if rounds == turn:
+            memory.profile.return_value = {**memory.profile.return_value, "generation": 1}
+        rounds += 1
+        return result
+    monkeypatch.setattr(generation, "budget_dialogue_messages", budget_with_new_snapshot)
+    engine = OwnerDialogue(memory, persona=AsyncMock(return_value="persona"),
+                           model=AsyncMock(return_value={"model": "test"}))
+    with pytest.raises(OwnerAccessDenied, match="owner_authorization_changed"):
+        await engine.reply(OwnerRequest("cat", "example:owner", "question"))
+    assert len(client.requests) == turn
+    assert client.closed_streams == turn
+    assert memory.recall.await_count == turn
+    memory.cache.assert_not_awaited()
+    client.aclose.assert_awaited_once()

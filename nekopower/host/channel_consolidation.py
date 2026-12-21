@@ -793,6 +793,8 @@ class ChannelConsolidator:
                     )
                 memo_res = await self._memory_bridge.write_owner_dm_memo(
                     lanlan_name,
+                    platform=platform,
+                    sender_id=dm_peer_id,
                     idempotency_key=idem_key,
                     memo_text=bounded_memo,
                 )

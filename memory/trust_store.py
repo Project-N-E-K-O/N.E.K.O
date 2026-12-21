@@ -967,6 +967,8 @@ class TrustSnapshot:
             "is_owner": self.is_owner_account(normalized),
             "is_owner_dm": self.is_owner_dm_account(normalized),
             "entity_id": entity_id,
+            # Account generations survive re-linking into the same owner entity.
+            "generation": record.get("generation", 0) if record else None,
             "platform": account_platform(normalized),
             "barrier_pending": self.barrier_pending(
                 account_platform(normalized)

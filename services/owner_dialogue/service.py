@@ -25,18 +25,29 @@ class OwnerDialogue:
         self.model = model
         self.generate = generate
 
-    async def authorize(self, account_id):
-        if await self.memory.is_owner(account_id) is not True:
+    async def authorize(self, account_id) -> tuple[str, int]:
+        profile = await self.memory.profile(account_id)
+        if not isinstance(profile, dict) or profile.get("is_owner_dm") is not True:
             raise OwnerAccessDenied("owner_not_authorized")
+        entity_id, generation = profile.get("entity_id"), profile.get("generation")
+        if (profile.get("loaded") is not True or not isinstance(entity_id, str)
+                or not entity_id or type(generation) is not int or generation < 0):
+            raise OwnerAccessDenied("owner_authorization_unavailable")
+        return entity_id, generation
 
     async def reply(self, request: OwnerRequest, *, live_check=None) -> str:
         if not request.text.strip() or len(request.text) > limits.DIALOGUE_MAX_TEXT_CHARS:
             raise ValueError("invalid_dialogue_text")
         async with asyncio.timeout(limits.DIALOGUE_TIMEOUT_SECONDS):
+            authorization = await self.authorize(request.account_id)
+
             async def check():
-                await self.authorize(request.account_id)
                 if live_check is not None:
                     await live_check()
+                # A new grant cannot authorize context read under the old grant,
+                # even when the account has returned to the same owner entity.
+                if await self.authorize(request.account_id) != authorization:
+                    raise OwnerAccessDenied("owner_authorization_changed")
 
             await check()
             persona = await self.persona(request.character)
