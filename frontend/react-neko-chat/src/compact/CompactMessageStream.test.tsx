@@ -1347,7 +1347,7 @@ describe('compact speech and captions', () => {
         window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
           detail: {
             turnId: 'badminton-exit-turn',
-            source: 'visible_gemini_bubble',
+            source: 'visible_assistant_bubble',
             meta: {
               source: 'game_route',
               kind: 'badminton',

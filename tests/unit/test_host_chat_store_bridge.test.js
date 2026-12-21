@@ -8,7 +8,7 @@ const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
  * 2. Smooth fallback to legacy NekoChatWindow.mount() / mountChatWindow().
  * 3. Deep-frozen ReadonlyChatMessage isolation between store snapshots and host I.state.messages.
  * 4. Preservation of yui-guide-* undefined turnId and baseAvatarUrl contracts.
- * 5. Replacement of 100ms _realisticGeminiQueue setInterval polling with
+ * 5. Replacement of 100ms _assistantReplyQueue setInterval polling with
  *    AssistantTurnPipeline.whenDrained() (normal drain, cancel on reset, timeout,
  *    and safe fallback without AssistantTurnPipeline).
  */
@@ -1068,7 +1068,7 @@ test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() wi
 
   // 1) Normal drain: enqueue realistic bubble -> wait -> flushNow -> resolves drained:true with 0 leaked timers & 0 setInterval.
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-drain-1' });
-  h.window._realisticGeminiQueue.push({ text: 'First sentence.', turnId: 'turn-drain-1' });
+  h.window._assistantReplyQueue.push({ text: 'First sentence.', turnId: 'turn-drain-1' });
   const timeoutsBeforeNormal = h.timeouts.size;
   let resolvedNormal = null;
   const normalWait = h.I.waitForAssistantBubblesFlushed(4000).then((res) => {
@@ -1096,7 +1096,7 @@ test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() wi
   h.overlayEl.hidden = true;
 
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cancel-1' });
-  h.window._realisticGeminiQueue.push({ text: 'About to be interrupted.', turnId: 'turn-cancel-1' });
+  h.window._assistantReplyQueue.push({ text: 'About to be interrupted.', turnId: 'turn-cancel-1' });
 
   const timeoutsBeforeCancel = h.timeouts.size;
   const seqBeforeReveal = h.I.state._galgameRequestSeq;
@@ -1138,7 +1138,7 @@ test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() wi
   h.I.compactSurfacePendingModelOpen = true;
   h.overlayEl.hidden = true;
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-reveal-ok' });
-  h.window._realisticGeminiQueue.push({ text: 'Completed cleanly.', turnId: 'turn-reveal-ok' });
+  h.window._assistantReplyQueue.push({ text: 'Completed cleanly.', turnId: 'turn-reveal-ok' });
   assert.equal(h.I.revealPendingCompactSurfaceOpen(), true);
   h.window.AssistantTurnPipeline.flushNow();
   await flushMicrotasks();
@@ -1194,13 +1194,13 @@ test('waitForAssistantBubblesFlushed falls back safely without setInterval when 
   assert.equal(h.setIntervalCalls, 0);
 
   // 2) Busy legacy queue wakes on neko-realistic-queue-idle without polling and clears timers/listeners.
-  h.window._realisticGeminiQueue = [{ text: 'pending' }];
+  h.window._assistantReplyQueue = [{ text: 'pending' }];
   h.window._isProcessingRealisticQueue = true;
   const idleWait = h.I.waitForAssistantBubblesFlushed(2000);
   assert.equal(h.setIntervalCalls, 0);
   assert.equal(h.timeouts.size, 1);
 
-  h.window._realisticGeminiQueue = [];
+  h.window._assistantReplyQueue = [];
   h.window._isProcessingRealisticQueue = false;
   h.window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
   const idleResult = await idleWait;
@@ -1209,7 +1209,7 @@ test('waitForAssistantBubblesFlushed falls back safely without setInterval when 
   assert.equal((h.listeners.get('neko-realistic-queue-idle') || []).length, 0, 'idle listener must be removed');
 
   // 3) Busy legacy queue without idle event settles on maxWaitMs timeout and cleans up listener.
-  h.window._realisticGeminiQueue = [{ text: 'stuck' }];
+  h.window._assistantReplyQueue = [{ text: 'stuck' }];
   const timeoutWait = h.I.waitForAssistantBubblesFlushed(1000);
   assert.equal(h.setIntervalCalls, 0);
   assert.equal(h.timeouts.size, 1);
@@ -1261,7 +1261,7 @@ test('clearMessages, rollbackDraft drift, and cancelled wait with visible galgam
   assert.equal(store.getSnapshot().extensions.galgameOptionsLoading, true);
 
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cancel-loading' });
-  h.window._realisticGeminiQueue.push({ text: 'Mid-turn', turnId: 'turn-cancel-loading' });
+  h.window._assistantReplyQueue.push({ text: 'Mid-turn', turnId: 'turn-cancel-loading' });
   const extBeforeCancel = store.counts.patchExtensions;
   const seqBeforePureCancel = h.I.state._galgameRequestSeq;
   const cancelledWait = h.I.waitForAssistantBubblesFlushed(4000);
@@ -1823,7 +1823,7 @@ test('#4958 #2: explicit caller cancellation stays resilient even if renderWindo
   };
 
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cancel-throw' });
-  h.window._realisticGeminiQueue.push({ text: 'Pending', turnId: 'turn-cancel-throw' });
+  h.window._assistantReplyQueue.push({ text: 'Pending', turnId: 'turn-cancel-throw' });
   const waitPromise = h.I.waitForAssistantBubblesFlushed(4000);
 
   h.window.AssistantTurnPipeline.reset('character-switch');
@@ -2058,7 +2058,7 @@ test('#4958 #1, #3 & #4918 B5: timeout cancels pipeline waiter, rollback resched
 
   // 1) Timeout on waitForAssistantBubblesFlushed immediately cancels the underlying whenDrained waiter (zero leak)
   pipeline.beginTurn({ turnId: 'turn-timeout-cancel' });
-  h.window._realisticGeminiQueue.push({ text: 'Slow queued item.', turnId: 'turn-timeout-cancel' });
+  h.window._assistantReplyQueue.push({ text: 'Slow queued item.', turnId: 'turn-timeout-cancel' });
   const existingTimers = new Set(h.timeouts.keys());
   const timedWait = h.I.waitForAssistantBubblesFlushed(1500, 'turn-timeout-cancel');
   assert.equal(pipeline.getPendingDrainWaiterCount(), 1, 'waiter should be registered while waiting');
@@ -2078,7 +2078,7 @@ test('#4958 #1, #3 & #4918 B5: timeout cancels pipeline waiter, rollback resched
 
   // 2) #4918 B5: adapter emitCompactCaptionUpdate pushes directly into store.setCaption; clearMessages resets it to null
   pipeline.beginTurn({ turnId: 'turn-caption-store' });
-  h.window.appendMessage('这是推送到 store 的字幕。', 'gemini', true, {
+  h.window.appendMessage('这是推送到 store 的字幕。', 'assistant', true, {
     ui_enabled: false,
     tts_enabled: true,
     turn_id: 'turn-caption-store',
@@ -2305,7 +2305,7 @@ test('CR Arch #2: GalGame options fetch re-verifies terminal control at submit t
   h.host.clearMessages();
 
   pipeline.beginTurn({ turnId: 'turn-gal-ro-1' });
-  h.window._realisticGeminiQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
+  h.window._assistantReplyQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
   pipeline.sealTurnEnd('turn-gal-ro-1');
   h.host.restoreSwitchSnapshot(snap, { rescheduleGalgame: true });
   await flushMicrotasks();
@@ -2325,7 +2325,7 @@ test('CR Arch #2: GalGame options fetch re-verifies terminal control at submit t
   isReadonly = false;
   h.host.clearMessages();
   pipeline.beginTurn({ turnId: 'turn-gal-ro-1' });
-  h.window._realisticGeminiQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
+  h.window._assistantReplyQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
   pipeline.sealTurnEnd('turn-gal-ro-1');
   h.host.restoreSwitchSnapshot(snap, { rescheduleGalgame: true });
   await flushMicrotasks();
@@ -2576,7 +2576,7 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
 
   // Extract real response_discarded handler through production discardCurrentTurn() cleanup
   const discardAnchor = '            if (!response.will_retry) {';
-  const discardEndAnchor = '            window.realisticGeminiCurrentTurnId = null;';
+  const discardEndAnchor = '            window.assistantReplyCurrentTurnId = null;';
   const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
   const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
   assert.ok(discardStart >= 0 && discardEnd > discardStart, 'failed to slice response_discarded cleanup block');
@@ -2638,7 +2638,7 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
     detail: { turnId: 'turn-discarded-1', meta: { source: 'chat' } },
   });
   pipeline.beginTurn({ turnId: 'turn-discarded-1' });
-  h.window.appendMessage('部分输出被安全策略拦截', 'gemini', true, { turn_id: 'turn-discarded-1' });
+  h.window.appendMessage('部分输出被安全策略拦截', 'assistant', true, { turn_id: 'turn-discarded-1' });
   pipeline.flushNow();
   assert.equal(h.I.isLiveAssistantTurnInProgress(), true);
   assert.equal(store.getSnapshot().turnLifecycle.acceptStreaming, true);
@@ -2669,7 +2669,7 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
     detail: { turnId: 'turn-retry-1', meta: { source: 'chat' } },
   });
   pipeline.beginTurn({ turnId: 'turn-retry-1' });
-  h.window.appendMessage('重试前输出', 'gemini', true, { turn_id: 'turn-retry-1' });
+  h.window.appendMessage('重试前输出', 'assistant', true, { turn_id: 'turn-retry-1' });
   pipeline.flushNow();
 
   runRealResponseDiscarded(wsState, {
@@ -2880,7 +2880,7 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
     detail: { turnId: 'turn-p2-disconnect', meta: { source: 'chat' } },
   });
   pipeline.beginTurn({ turnId: 'turn-p2-disconnect' });
-  h.window.appendMessage('## 断连前正在流式输出的回复\n- 第一条', 'gemini', true, { turn_id: 'turn-p2-disconnect' });
+  h.window.appendMessage('## 断连前正在流式输出的回复\n- 第一条', 'assistant', true, { turn_id: 'turn-p2-disconnect' });
   await flushMicrotasks();
   assert.equal(h.host.getState().messages.length, 1);
   assert.equal(h.host.getState().messages[0].status, 'streaming', 'precondition: live bubble is streaming');
@@ -3072,7 +3072,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   };
   h.window.appState = wsState1;
   pipeline.beginTurn({ turnId: 'turn-realistic-post-end' });
-  h.window.appendMessage('第一句已经显示。第二句正在队列等待。第三句也在队列等待。', 'gemini', true, {
+  h.window.appendMessage('第一句已经显示。第二句正在队列等待。第三句也在队列等待。', 'assistant', true, {
     turn_id: 'turn-realistic-post-end',
   });
   pipeline.sealTurnEnd('turn-realistic-post-end');
@@ -3140,11 +3140,11 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
     detail: { turnId: 'turn-realistic-mid-stream', meta: { source: 'chat' } },
   });
   pipeline.beginTurn({ turnId: 'turn-realistic-mid-stream' });
-  h.window.appendMessage('中段第一句。中段第二句。尚未带句号的尾巴', 'gemini', true, {
+  h.window.appendMessage('中段第一句。中段第二句。尚未带句号的尾巴', 'assistant', true, {
     turn_id: 'turn-realistic-mid-stream',
   });
   // Also inject a null-turnId queued item to verify suppressTurnStart prevents fabricating a new turn on disconnect
-  h.window._realisticGeminiQueue.push({ text: '匿名尾句。', turnId: null });
+  h.window._assistantReplyQueue.push({ text: '匿名尾句。', turnId: null });
   await flushMicrotasks();
   assert.equal(h.host.getState().messages.length, 1);
   assert.equal(h.host.getState().messages[0].status, 'streaming', 'precondition: bubble 1 is streaming before turn_end');
@@ -3171,7 +3171,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
 
   // Reconnect resumes streaming cleanly for a brand new turn
   pipeline.beginTurn({ turnId: 'turn-after-reconnect' });
-  h.window.appendMessage('重连后的新回复。', 'gemini', false, { turn_id: 'turn-after-reconnect' });
+  h.window.appendMessage('重连后的新回复。', 'assistant', false, { turn_id: 'turn-after-reconnect' });
   pipeline.sealTurnEnd('turn-after-reconnect');
   await flushMicrotasks();
   assert.equal(h.host.getState().messages.length, 5);
@@ -3194,7 +3194,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
     pendingAudioChunkMetaQueue: [],
   };
   h.window.appState = wsState3;
-  h.window._realisticGeminiQueue.push({ text: '无轮次标识的队列句。', turnId: null });
+  h.window._assistantReplyQueue.push({ text: '无轮次标识的队列句。', turnId: null });
   turnStartSpuriousCalls = 0;
   runDisconnect(wsState3);
   await flushMicrotasks();
@@ -3298,7 +3298,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
   const restoreFnSlice = APP_CHAR_SRC.slice(restoreStart, restoreEnd);
 
   const discardAnchor = '            if (!response.will_retry) {';
-  const discardEndAnchor = '            window.realisticGeminiCurrentTurnId = null;';
+  const discardEndAnchor = '            window.assistantReplyCurrentTurnId = null;';
   const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
   const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
   assert.ok(discardStart >= 0 && discardEnd > discardStart);
@@ -3507,7 +3507,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
       detail: { turnId: 'turn-2', meta: { source: 'chat' } },
     });
     pipeline.beginTurn({ turnId: 'turn-2' });
-    h.window.appendMessage('## 新回合正在流式输出\n- 第一段', 'gemini', true, { turn_id: 'turn-2' });
+    h.window.appendMessage('## 新回合正在流式输出\n- 第一段', 'assistant', true, { turn_id: 'turn-2' });
     await flushMicrotasks();
     assert.equal(h.host.getState().messages[0].status, 'streaming');
 
@@ -3547,7 +3547,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
       detail: { turnId: 'turn-b2', meta: { source: 'chat' } },
     });
     pipeline.beginTurn({ turnId: 'turn-b2' });
-    h.window.appendMessage('完整的新回合回复。', 'gemini', true, { turn_id: 'turn-b2' });
+    h.window.appendMessage('完整的新回合回复。', 'assistant', true, { turn_id: 'turn-b2' });
     pipeline.flushAndSealTurnEnd('turn-b2');
     h.I.setTurnLifecycle({ turnId: 'turn-b2', acceptStreaming: false, turnEnded: true });
     await flushMicrotasks();
@@ -3581,7 +3581,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
       detail: { turnId: 'turn-2-dropped', meta: { source: 'chat' } },
     });
     pipeline.beginTurn({ turnId: 'turn-2-dropped' });
-    h.window.appendMessage('## 退役期间结束的新回合\n- 段落', 'gemini', true, { turn_id: 'turn-2-dropped' });
+    h.window.appendMessage('## 退役期间结束的新回合\n- 段落', 'assistant', true, { turn_id: 'turn-2-dropped' });
     await flushMicrotasks();
 
     runBackfillAndRollback(h, S, oldSock, { assistantTurnId: 'turn-1' }, { dropPhase2TurnEnd: true });

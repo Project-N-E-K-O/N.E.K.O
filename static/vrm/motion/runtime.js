@@ -755,7 +755,7 @@
 
     function scanTurnText() {
         if (!core || !player || !vrmReady()) return;
-        const localText = typeof window._geminiTurnFullText === 'string' ? window._geminiTurnFullText : '';
+        const localText = typeof window._assistantTurnFullText === 'string' ? window._assistantTurnFullText : '';
         const useBridgeText = activeTurn && String(activeTurn.source || '').startsWith('bridge');
         const text = useBridgeText ? bridgedText : localText;
         if (!text) return;
@@ -774,7 +774,7 @@
         if (activeTurn.structured) return;
         if (text === activeTurn.lastText) {
             if (activeTurn.source === 'buffer'
-                && window._geminiTurnEndSealed === true
+                && window._assistantTurnEndSealed === true
                 && Date.now() - activeTurn.lastTextAt >= BUFFER_SEAL_GRACE_MS
                 && !activeTurn.ended) {
                 finishTurn(activeTurn, 'buffer-sealed');
@@ -922,7 +922,7 @@
             console.info('[NekoMotion] ignored assistant turn because avatar mode is', mode);
             return;
         }
-        const localText = typeof window._geminiTurnFullText === 'string' ? window._geminiTurnFullText : '';
+        const localText = typeof window._assistantTurnFullText === 'string' ? window._assistantTurnFullText : '';
         const candidateText = bridgeEvent ? bridgedText : localText;
         const duplicateId = turnId && lastFinishedTurn && String(turnId) === lastFinishedTurn.id;
         const duplicateStaleBuffer = (!turnId || duplicateId) && candidateText && lastFinishedTurn
@@ -1005,8 +1005,8 @@
             turn.lastTextAt = Date.now();
             if (String(source || '').startsWith('bridge')) bridgedText = payload.text;
         } else {
-            const localText = typeof window._geminiTurnFullText === 'string'
-                ? window._geminiTurnFullText : '';
+            const localText = typeof window._assistantTurnFullText === 'string'
+                ? window._assistantTurnFullText : '';
             if (localText) {
                 turn.capturedText = localText;
                 turn.lastText = localText;

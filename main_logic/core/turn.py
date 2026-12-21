@@ -628,7 +628,7 @@ class TurnMixin:
         if not text_clean:
             return False
         effective_turn_id = turn_id or self.current_speech_id
-        payload: dict[str, Any] = WsEventType.GEMINI_RESPONSE.frame(
+        payload: dict[str, Any] = WsEventType.ASSISTANT_RESPONSE.frame(
             text=text_clean,
             isNewMessage=False,
             turn_id=effective_turn_id,
@@ -2879,7 +2879,7 @@ class TurnMixin:
             if request_id is _REQUEST_ID_UNSET
             else request_id
         )
-        message = WsEventType.GEMINI_RESPONSE.frame(
+        message = WsEventType.ASSISTANT_RESPONSE.frame(
             text=text_clean,
             isNewMessage=is_first_chunk,
             turn_id=effective_turn_id,
@@ -3234,7 +3234,7 @@ class TurnMixin:
         if (not raw or not raw.strip()) and not structured_blocks:
             return False
         effective_turn_id = turn_id or request_id or str(uuid4())
-        message = WsEventType.GEMINI_RESPONSE.frame(
+        message = WsEventType.ASSISTANT_RESPONSE.frame(
             text=raw,
             isNewMessage=True,
             turn_id=effective_turn_id,

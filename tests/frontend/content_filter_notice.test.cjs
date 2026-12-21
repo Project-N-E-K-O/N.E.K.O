@@ -55,9 +55,9 @@ function buildWebsocketStatusHarness(locale) {
     const resolveReqEnd = wsSource.indexOf('    function isVisitAssistantMirrorResponse(response) {', resolveReqStart);
     assert.ok(resolveReqStart >= 0 && resolveReqEnd > resolveReqStart, 'Failed to slice assistant requestId resolvers');
 
-    const geminiReqTrackStart = wsSource.indexOf('            var assistantResponseRequestId = resolveAssistantRequestId(');
-    const geminiReqTrackEnd = wsSource.indexOf('            if (!S.assistantTurnId', geminiReqTrackStart);
-    assert.ok(geminiReqTrackStart >= 0 && geminiReqTrackEnd > geminiReqTrackStart, 'Failed to slice gemini_response requestId tracking');
+    const assistantReqTrackStart = wsSource.indexOf('            var assistantResponseRequestId = resolveAssistantRequestId(');
+    const assistantReqTrackEnd = wsSource.indexOf('            if (!S.assistantTurnId', assistantReqTrackStart);
+    assert.ok(assistantReqTrackStart >= 0 && assistantReqTrackEnd > assistantReqTrackStart, 'Failed to slice gemini_response requestId tracking');
 
     const toasts = [];
     const appendedStatus = [];
@@ -72,9 +72,9 @@ function buildWebsocketStatusHarness(locale) {
     };
     const listeners = {};
     const window = {
-        _realisticGeminiVersion: 1,
-        _realisticGeminiQueue: [],
-        _realisticGeminiBuffer: '',
+        _assistantReplyVersion: 1,
+        _assistantReplyQueue: [],
+        _assistantReplyBuffer: '',
         _isProcessingRealisticQueue: false,
         addEventListener(name, fn) {
             listeners[name] = listeners[name] || [];
@@ -136,8 +136,8 @@ function buildWebsocketStatusHarness(locale) {
         document: { getElementById() { return null; } },
     };
     window.processRealisticQueue = function () {
-        while (Array.isArray(window._realisticGeminiQueue) && window._realisticGeminiQueue.length > 0) {
-            const item = window._realisticGeminiQueue.shift();
+        while (Array.isArray(window._assistantReplyQueue) && window._assistantReplyQueue.length > 0) {
+            const item = window._assistantReplyQueue.shift();
             if (item && item.text) outputTimeline.push(item.text);
         }
         window._isProcessingRealisticQueue = false;
@@ -145,24 +145,24 @@ function buildWebsocketStatusHarness(locale) {
     };
     window.AssistantTurnPipeline = {
         getVersion() {
-            return Number(window._realisticGeminiVersion) || 0;
+            return Number(window._assistantReplyVersion) || 0;
         },
         hasPendingOutputBacklog() {
             return (
                 !!window._isProcessingRealisticQueue
-                || (Array.isArray(window._realisticGeminiQueue) && window._realisticGeminiQueue.length > 0)
-                || Boolean(window._realisticGeminiBuffer && window._realisticGeminiBuffer.trim())
+                || (Array.isArray(window._assistantReplyQueue) && window._assistantReplyQueue.length > 0)
+                || Boolean(window._assistantReplyBuffer && window._assistantReplyBuffer.trim())
             );
         },
         flushAndSealTurnEnd(endingTurnId) {
-            if (window._realisticGeminiBuffer && window._realisticGeminiBuffer.trim()) {
-                window._realisticGeminiQueue.push({
-                    text: window._realisticGeminiBuffer.trim(),
+            if (window._assistantReplyBuffer && window._assistantReplyBuffer.trim()) {
+                window._assistantReplyQueue.push({
+                    text: window._assistantReplyBuffer.trim(),
                     turnId: endingTurnId || null,
                 });
-                window._realisticGeminiBuffer = '';
+                window._assistantReplyBuffer = '';
             }
-            if (window._realisticGeminiQueue.length > 0 && !window._isProcessingRealisticQueue) {
+            if (window._assistantReplyQueue.length > 0 && !window._isProcessingRealisticQueue) {
                 window.processRealisticQueue();
             }
         },
@@ -213,10 +213,10 @@ function buildWebsocketStatusHarness(locale) {
         },
     );
 
-    const geminiReqTrackRunner = vm.runInNewContext(
+    const assistantReqTrackRunner = vm.runInNewContext(
         `${wsSource.slice(resolveReqStart, resolveReqEnd)}
         (function(response, assistantResponseMeta, isNewMessage, sealedContinuation, S) {
-            ${wsSource.slice(geminiReqTrackStart, geminiReqTrackEnd)}
+            ${wsSource.slice(assistantReqTrackStart, assistantReqTrackEnd)}
         })`,
         {
             window,
@@ -281,8 +281,8 @@ function buildWebsocketStatusHarness(locale) {
                 helperFns.clearPendingPartialPolicyStatusForRequest,
             );
         },
-        runGeminiChunkMeta({ requestId = undefined, meta = undefined, turnId = 'turn-1', isNewMessage = true, sealedContinuation = false } = {}) {
-            geminiReqTrackRunner(
+        runAssistantChunkMeta({ requestId = undefined, meta = undefined, turnId = 'turn-1', isNewMessage = true, sealedContinuation = false } = {}) {
+            assistantReqTrackRunner(
                 {
                     type: 'gemini_response',
                     request_id: requestId,
@@ -350,7 +350,7 @@ for (const locale of LOCALES) {
 test('API_POLICY_VIOLATION_PARTIAL defers bubble until realistic queue finishes draining', () => {
     const h = buildWebsocketStatusHarness('zh-CN');
     h.window._isProcessingRealisticQueue = true;
-    h.window._realisticGeminiQueue = [{ text: '后半句' }];
+    h.window._assistantReplyQueue = [{ text: '后半句' }];
 
     h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-partial');
 
@@ -360,7 +360,7 @@ test('API_POLICY_VIOLATION_PARTIAL defers bubble until realistic queue finishes 
     assert.equal(h.appendedStatus.length, 0, 'must wait for realistic queue to drain before appending bubble');
 
     h.window._isProcessingRealisticQueue = false;
-    h.window._realisticGeminiQueue = [];
+    h.window._assistantReplyQueue = [];
     h.window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
 
     assert.equal(h.appendedStatus.length, 1);
@@ -371,7 +371,7 @@ test('API_POLICY_VIOLATION_PARTIAL timer skips stale version and waits for long 
     // 1) Long queue (>30s): 30s timer sees active processing + matching version -> defers instead of premature append.
     const h = buildWebsocketStatusHarness('en');
     h.window._isProcessingRealisticQueue = true;
-    h.window._realisticGeminiQueue = [{ text: 'still playing after 30s' }];
+    h.window._assistantReplyQueue = [{ text: 'still playing after 30s' }];
 
     h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-long');
     assert.equal(h.scheduledTimers.length, 1);
@@ -385,18 +385,18 @@ test('API_POLICY_VIOLATION_PARTIAL timer skips stale version and waits for long 
 
     // Once queue finishes draining, neko-realistic-queue-idle appends after final sentence.
     h.window._isProcessingRealisticQueue = false;
-    h.window._realisticGeminiQueue = [];
+    h.window._assistantReplyQueue = [];
     h.window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
     assert.equal(h.appendedStatus.length, 1);
 
-    // 2) Stale version: if _realisticGeminiVersion advanced while timer was pending, timer drops notice cleanly.
+    // 2) Stale version: if _assistantReplyVersion advanced while timer was pending, timer drops notice cleanly.
     const h2 = buildWebsocketStatusHarness('en');
     h2.window._isProcessingRealisticQueue = true;
-    h2.window._realisticGeminiQueue = [{ text: 'old session line' }];
+    h2.window._assistantReplyQueue = [{ text: 'old session line' }];
     h2.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-old');
-    h2.window._realisticGeminiVersion += 1;
+    h2.window._assistantReplyVersion += 1;
     h2.window._isProcessingRealisticQueue = false;
-    h2.window._realisticGeminiQueue = [];
+    h2.window._assistantReplyQueue = [];
     h2.scheduledTimers[0].fn();
     assert.equal(h2.appendedStatus.length, 0);
     assert.equal(h2.S._pendingPartialPolicyNotice, null);
@@ -404,7 +404,7 @@ test('API_POLICY_VIOLATION_PARTIAL timer skips stale version and waits for long 
 
 test('turn abandoned clears pending partial policy notice for its request even when buffer has leftover text', () => {
     const h = buildWebsocketStatusHarness('zh-CN');
-    h.window._realisticGeminiBuffer = '半句残留';
+    h.window._assistantReplyBuffer = '半句残留';
     h.window._isProcessingRealisticQueue = false;
 
     h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-abandoned');
@@ -425,12 +425,12 @@ test('turn abandoned clears pending partial policy notice for its request even w
 test('turn abandoned resolves owner from assistantTurnRequestId when status omits request_id and ignores other requests', () => {
     // 1) Real backend send_status omits request_id; owner is captured via gemini_response -> S.assistantTurnRequestId.
     const h = buildWebsocketStatusHarness('zh-CN');
-    h.runGeminiChunkMeta({ requestId: 'req-new', isNewMessage: true });
+    h.runAssistantChunkMeta({ requestId: 'req-new', isNewMessage: true });
     assert.equal(h.S.assistantTurnRequestId, 'req-new');
     // Subsequent chunk without request_id preserves the active turn's requestId.
-    h.runGeminiChunkMeta({ requestId: undefined, isNewMessage: false });
+    h.runAssistantChunkMeta({ requestId: undefined, isNewMessage: false });
     assert.equal(h.S.assistantTurnRequestId, 'req-new');
-    h.window._realisticGeminiBuffer = '半句残留';
+    h.window._assistantReplyBuffer = '半句残留';
     h.window._isProcessingRealisticQueue = false;
 
     h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, undefined);
@@ -456,11 +456,11 @@ test('turn abandoned resolves owner from assistantTurnRequestId when status omit
 
     // 2) An unbound voice/proactive turn resets assistantTurnRequestId to null and is NOT cleared by a text turn abandoned.
     const hUnbound = buildWebsocketStatusHarness('en');
-    hUnbound.runGeminiChunkMeta({ requestId: 'req-old', isNewMessage: true });
+    hUnbound.runAssistantChunkMeta({ requestId: 'req-old', isNewMessage: true });
     assert.equal(hUnbound.S.assistantTurnRequestId, 'req-old');
-    hUnbound.runGeminiChunkMeta({ requestId: null, isNewMessage: true });
+    hUnbound.runAssistantChunkMeta({ requestId: null, isNewMessage: true });
     assert.equal(hUnbound.S.assistantTurnRequestId, null);
-    hUnbound.window._realisticGeminiBuffer = 'voice fragment';
+    hUnbound.window._assistantReplyBuffer = 'voice fragment';
     hUnbound.window._isProcessingRealisticQueue = false;
 
     hUnbound.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, undefined);
@@ -474,7 +474,7 @@ test('turn abandoned resolves owner from assistantTurnRequestId when status omit
 
 test('API_POLICY_VIOLATION_PARTIAL 30s timer waits while buffer holds un-flushed fragment and appends only after turn-end flush', () => {
     const h = buildWebsocketStatusHarness('en');
-    h.window._realisticGeminiBuffer = 'trailing fragment without punctuation';
+    h.window._assistantReplyBuffer = 'trailing fragment without punctuation';
     h.window._isProcessingRealisticQueue = false;
 
     h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-frag');

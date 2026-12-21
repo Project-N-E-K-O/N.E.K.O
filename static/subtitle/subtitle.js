@@ -1532,7 +1532,7 @@ window.subtitleBridge = {
     },
     /** 供 app-chat.js / app-chat-adapter.js 在 isNewMessage 分支首个 chunk 前调用 */
     beginTurn: beginSubtitleTurn,
-    /** 供 app-chat.js 在 _geminiTurnFullText 累积时调用 */
+    /** 供 app-chat.js 在 _assistantTurnFullText 累积时调用 */
     updateStreamingText: updateSubtitleStreamingText,
     /** 供 app-chat.js / app-chat-adapter.js 命中结构化富文本检测时调用 */
     markStructured: markSubtitleStructured,
