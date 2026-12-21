@@ -119,7 +119,7 @@ export function createSystemTurnHandlers(services: WebSocketServices) {
                 //
                 // 破冰 mirror TTS 的 turn_end 只表示语音播报链路结束；破冰文案
                 // 已在 icebreaker runtime 用 subtitleBridge 精确 finalize。这里
-                // 若再走普通聊天 finalizeAssistantTurn，会用 Gemini buffer /
+                // 若再走普通聊天 finalizeAssistantTurn，会用助手回复 buffer /
                 // 当前聊天气泡的旧文本二次翻译，覆盖破冰字幕。
                 if (!isNewUserIcebreakerMirrorTurnEnd(response)) {
                     finalizeAssistantTurn(assistantTurnId);

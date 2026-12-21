@@ -1060,11 +1060,11 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
     });
     vm.runInContext(flatDomainScript('static/app/app-chat-text-utils.js'), ctx);
     vm.runInContext(flatDomainScript('static/app/app-chat-adapter.js'), ctx);
-    win.currentGeminiMessage = { id: 'g1' };
-    win._geminiTurnFullText = 'partial reply';
-    win._geminiTurnEndSealed = true;
-    win.currentTurnGeminiBubbles = ['b1'];
-    win.currentTurnGeminiAttachments = ['att1'];
+    win.currentAssistantMessage = { id: 'g1' };
+    win._assistantTurnFullText = 'partial reply';
+    win._assistantTurnEndSealed = true;
+    win.currentTurnAssistantBubbles = ['b1'];
+    win.currentTurnAssistantAttachments = ['att1'];
     const code = flatDomainScript('static/app/app-character.js');
     vm.runInContext(code, ctx);
 
@@ -1074,8 +1074,8 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
     assert.equal(doc.title, 'CatA Terminal - Project N.E.K.O.');
     assert.deepEqual(reactMessages.map(m => m.id), ['m1', 'm2']);
-    assert.equal(win._geminiTurnFullText, 'partial reply');
-    assert.deepEqual(win.currentTurnGeminiBubbles, ['b1']);
+    assert.equal(win._assistantTurnFullText, 'partial reply');
+    assert.deepEqual(win.currentTurnAssistantBubbles, ['b1']);
 
     // Case 2: 45s watchdog timeout BEFORE connectWebSocket -> rolls back to CatA
     shouldFailAudioClear = false;
@@ -1328,7 +1328,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
                 role: 'assistant',
                 blocks: [{ type: 'text', text: 'post-clear greeting' }],
             });
-            win._geminiTurnFullText = 'post-clear live turn';
+            win._assistantTurnFullText = 'post-clear live turn';
             throw new Error('audio clear failed before socket switch');
         },
         connectWebSocket() {
@@ -1431,11 +1431,11 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
     vm.runInContext(flatDomainScript('static/app/app-chat-text-utils.js'), ctx);
     vm.runInContext(flatDomainScript('static/app/app-chat-adapter.js'), ctx);
-    win.currentGeminiMessage = { id: 'old-g1' };
-    win._geminiTurnFullText = 'old partial';
-    win._geminiTurnEndSealed = true;
-    win.currentTurnGeminiBubbles = ['old-b1'];
-    win.currentTurnGeminiAttachments = ['old-att1'];
+    win.currentAssistantMessage = { id: 'old-g1' };
+    win._assistantTurnFullText = 'old partial';
+    win._assistantTurnEndSealed = true;
+    win.currentTurnAssistantBubbles = ['old-b1'];
+    win.currentTurnAssistantAttachments = ['old-att1'];
     const reactParts = chatHostContext(ctx);
     const realState = reactParts.state;
     reactParts.renderWindow = () => {};
@@ -1471,7 +1471,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     assert.ok(activeRevealTimers.length >= 1, '#9a: reveal timer must be re-armed on rollback');
     activeRevealTimers[activeRevealTimers.length - 1].fn();
     assert.ok(reactParts.getRevealedChoicePrompt(), '#9a: firing re-armed timer reveals restored choicePrompt');
-    assert.equal(win._geminiTurnFullText, 'post-clear live turn', '#9b: active post-clear turn text must NOT be clobbered by old partial');
+    assert.equal(win._assistantTurnFullText, 'post-clear live turn', '#9b: active post-clear turn text must NOT be clobbered by old partial');
     assert.equal(appState.socket, oldSocket, '#9b: pre-connection rollback restores oldSocket');
 });
 

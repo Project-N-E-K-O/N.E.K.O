@@ -2186,7 +2186,7 @@ export function init(): void {
      */
     function _showProactiveSourceCards(otherLinks: Attachment[], targetTurnId: TurnId, localOnly: boolean) {
         try {
-            if (window.realisticGeminiCurrentTurnId !== targetTurnId) return;
+            if (window.assistantReplyCurrentTurnId !== targetTurnId) return;
             var host = window.reactChatWindowHost;
             if (!host || typeof host.appendMessage !== 'function' || !otherLinks.length) return;
             var message: AttachmentMessage = {
@@ -2260,7 +2260,7 @@ export function init(): void {
     mod._appendReactImageBubble = _appendReactImageBubble;
 
     function _showMemeBubbles(memeLinks: Attachment[], targetTurnId: TurnId) {
-        if (window.realisticGeminiCurrentTurnId !== targetTurnId) return;
+        if (window.assistantReplyCurrentTurnId !== targetTurnId) return;
         // [优化] 不再此处手动 addToHistory，因为正向的对话流(response_text) 已经由 finish_proactive_delivery 记录。
         // 表情包作为 UI 侧挂件展示，无需单独污染 LLM 上下文。
         if (!memeLinks || !Array.isArray(memeLinks) || memeLinks.length === 0) {
@@ -2268,7 +2268,7 @@ export function init(): void {
         }
 
         // 表情包绑定它所属主动搭话轮的 turn_id（与同轮台词共享同一个值：flush 条件是
-        // realisticGeminiCurrentTurnId === captureTurnId，而台词的 turnId 也是 String(turn_id)）。
+        // assistantReplyCurrentTurnId === captureTurnId，而台词的 turnId 也是 String(turn_id)）。
         // compact overlay 靠它判定「新一轮发言才换场、同轮台词不顶掉」。turn_id 缺失（'fallback'/空）
         // 时留 undefined，React 侧回退到旧的「只有用户开口才收起」逻辑。
         var memeTurnId = (targetTurnId !== undefined && targetTurnId !== null

@@ -110,6 +110,9 @@ class LlmToolMeta:
     # forwarded to the host via IPC so the host can resolve and report a
     # read-only permission summary to ``main_server``.
     permissions: tuple[str, ...] | None = None
+    # Local handler identity, including sync/decorated tools without a remote
+    # registration_id. Set on the claimed copy, never on the decorator.
+    live_handler_id: str | None = None
 
     def to_ipc_payload(self, *, plugin_id: str) -> dict[str, Any]:
         """Build the LLM_TOOL_REGISTER IPC message payload.
@@ -127,6 +130,7 @@ class LlmToolMeta:
             "role": self.role,
             **({"reply_tail": True} if self.reply_tail else {}),
             **({"registration_id": self.registration_id} if self.registration_id else {}),
+            **({"live_handler_id": self.live_handler_id} if self.live_handler_id else {}),
             **({"permissions": list(self.permissions)} if self.permissions is not None else {}),
         }
 

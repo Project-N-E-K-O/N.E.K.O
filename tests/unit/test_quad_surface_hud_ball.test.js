@@ -1350,7 +1350,7 @@ test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routi
     assert.match(WS_SOURCE, /tts_cutover:\s*response\.tts_cutover/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(notifMsg\)/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(response\.error_message\)/);
-    assert.equal(WS_SOURCE.includes('window._geminiTurnSpokenSplit = false;'), false);
+    assert.equal(WS_SOURCE.includes('window._assistantTurnSpokenSplit = false;'), false);
 });
 
 test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSplit via AssistantTurnPipeline.clearSpokenState()', () => {
@@ -1436,7 +1436,7 @@ test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSpli
 
     const pipeline = win.AssistantTurnPipeline;
     pipeline.beginTurn({ turnId: 'turn-ws-reconnect' });
-    win.appendMessage('断线前的口播摘要。', 'gemini', true, {
+    win.appendMessage('断线前的口播摘要。', 'assistant', true, {
         turn_id: 'turn-ws-reconnect',
         ui_enabled: false,
         tts_enabled: true,
@@ -1507,7 +1507,7 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     // Case A: spoken-split turn -> subtitle gets short spoken summary, music/emotion still get full UI text
     pipelineState.fullText = '完整长汇报内容非常详细[play_music:bgm]还有代码与表格。';
     pipelineState.spokenSplit = true;
-    win.getGeminiTurnSpokenText = () => '汇报写好了，重点已经发给你啦。';
+    win.getAssistantTurnSpokenText = () => '汇报写好了，重点已经发给你啦。';
     finalizeAssistantTurn('turn-1');
     for (const fn of timers.splice(0)) await fn();
     await new Promise((r) => setImmediate(r));
@@ -1520,21 +1520,21 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     subtitles.length = 0;
     pipelineState.fullText = '纯界面超长内容，完全没有口播摘要。';
     pipelineState.spokenSplit = true;
-    win.getGeminiTurnSpokenText = () => '';
+    win.getAssistantTurnSpokenText = () => '';
     pipelineState.spokenText = '';
     finalizeAssistantTurn('turn-2');
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, []);
 
     // Case C: normal non-split turn -> subtitle receives fullText as before
-    delete win.getGeminiTurnSpokenText;
+    delete win.getAssistantTurnSpokenText;
     pipelineState.fullText = '普通回复内容。';
     pipelineState.spokenSplit = false;
     finalizeAssistantTurn('turn-3');
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, ['普通回复内容。']);
 
-    // Case D (Nitpick #1): spoken-split turn without getGeminiTurnSpokenText falls back to pipeline snapshot.spokenText
+    // Case D (Nitpick #1): spoken-split turn without getAssistantTurnSpokenText falls back to pipeline snapshot.spokenText
     timers.length = 0;
     subtitles.length = 0;
     emotions.length = 0;

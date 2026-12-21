@@ -438,7 +438,7 @@
             }
 
             if (typeof window.appendMessage === 'function') {
-                window.appendMessage(content, 'gemini', true);
+                window.appendMessage(content, 'assistant', true);
                 this.scrollChatToBottom();
             }
 

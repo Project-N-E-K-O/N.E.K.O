@@ -53,7 +53,7 @@ Important JSON message types include:
 | Type | Purpose |
 |---|---|
 | `session_preparing`, `session_started`, `session_failed` | Session startup state with `input_mode` |
-| `gemini_response` | Streaming assistant text; the historical name is retained across providers |
+| `gemini_response` | Streaming assistant text from every provider (historical name). Clients also accept `assistant_response`; the server switches to sending it after the next desktop release |
 | `user_transcript` | Recognized user speech |
 | `audio_chunk` | Header containing `speech_id`; the next WebSocket frame is binary PCM |
 | `system` with `turn end` or `turn end agent_callback` | Turn completion |

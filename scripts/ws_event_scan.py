@@ -17,6 +17,18 @@ from pathlib import Path
 from typing import Iterator
 
 
+# Registry members whose Python name differs from their wire value. Every
+# other member is named after its value in upper case. ASSISTANT_RESPONSE still
+# sends the historical "gemini_response"; step 2 of that rename changes the
+# value to "assistant_response" and removes this entry.
+RENAMED_WIRE_MEMBERS = {"ASSISTANT_RESPONSE": "gemini_response"}
+
+
+def wire_name(member: str) -> str:
+    """Return the wire value of a registry member name."""
+    return RENAMED_WIRE_MEMBERS.get(member, member.lower())
+
+
 @dataclass(frozen=True)
 class Event:
     protocol: str
@@ -1502,7 +1514,7 @@ class _Flow(ast.NodeVisitor):
             if isinstance(source, ast.Attribute):
                 member = source.value if source.attr == "value" else source
                 if isinstance(member, ast.Attribute) and "WsEventType" in self._names(member.value):
-                    yield member.attr.lower()
+                    yield wire_name(member.attr)
                     continue
                 if source.attr == "CONTROL_TYPE" and _name(source.value) in {"_terminals", "terminal_control"}:
                     yield "terminal_control"
@@ -2045,7 +2057,7 @@ class _Flow(ast.NodeVisitor):
                     for member in self.origins(target.value):
                         if isinstance(member, ast.Attribute) and "WsEventType" in self._names(member.value):
                             keywords = {kw.arg for kw in node.keywords}
-                            yield Event(protocol, member.attr.lower(), node.lineno,
+                            yield Event(protocol, wire_name(member.attr), node.lineno,
                                         None if None in keywords else frozenset(keywords))
 
     def _actions(self) -> Iterator[Event]:

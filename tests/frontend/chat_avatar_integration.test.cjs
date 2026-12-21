@@ -961,9 +961,43 @@ test('session-end suppression still renders authenticated visit assistant messag
     assert.deepEqual(appended.map(item => item.text), [
         '迟到的串门过程台词', '要去串门吗？', '我回来啦。', '这次串门很开心。'
     ]);
-    assert.ok(appended.every(item => item.role === 'gemini' && item.isNewMessage === true));
+    assert.ok(appended.every(item => item.role === 'assistant' && item.isNewMessage === true));
     assert.equal(h.window.appState.suppressAssistantStreamUntilNextSession, true,
         'allowing homecoming messages must not reopen the ended voice session');
+});
+
+
+test('assistant_response and the historical gemini_response share one reply handler', () => {
+    const h = harness(); const appended = [];
+    h.window.t = key => key;
+    h.window.location.protocol = 'http:'; h.window.location.host = 'fixture.test';
+    h.window.appConst = { HEARTBEAT_INTERVAL: 30000 };
+    h.window.appendMessage = (text, role, isNewMessage, options) => {
+        appended.push({ text, role, isNewMessage, turnId: options && options.turn_id });
+        return true;
+    };
+    h.context.Blob = Blob;
+    h.context.WebSocket = class {
+        static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+        constructor(url) { this.url = url; this.readyState = 0; }
+        send() {}
+        close() { this.readyState = 3; }
+    };
+    initWebSocketInContext(h.context);
+    h.window.connectWebSocket();
+    const socket = h.window.appState.socket;
+    const send = response => socket.onmessage({ data: JSON.stringify(response) });
+
+    send({ type: 'gemini_response', text: '旧名第一句', isNewMessage: true, turn_id: 'turn-old', ui_enabled: true });
+    send({ type: 'assistant_response', text: '新名第一句', isNewMessage: true, turn_id: 'turn-new', ui_enabled: true });
+    send({ type: 'assistant_response', text: '新名续写', isNewMessage: false, turn_id: 'turn-new', ui_enabled: true });
+    send({ type: 'assistant_responses', text: '拼错的类型不该被认', isNewMessage: true });
+
+    assert.deepEqual(appended, [
+        { text: '旧名第一句', role: 'assistant', isNewMessage: true, turnId: 'turn-old' },
+        { text: '新名第一句', role: 'assistant', isNewMessage: true, turnId: 'turn-new' },
+        { text: '新名续写', role: 'assistant', isNewMessage: false, turnId: 'turn-new' },
+    ]);
 });
 
 

@@ -215,10 +215,10 @@ export interface MessageWindow extends Pick<Window, 'document' | 'innerWidth' | 
         getTurnBubbles?(): LiveBubble[];
         getActiveBubble?(): LiveBubble | null;
     };
-    currentTurnGeminiBubbles?: LiveBubble[];
-    currentGeminiMessage?: LiveBubble | null;
+    currentTurnAssistantBubbles?: LiveBubble[];
+    currentAssistantMessage?: LiveBubble | null;
     _lastSubmittedRequestId?: string | null;
-    _realisticGeminiQueue?: QueueItem[];
+    _assistantReplyQueue?: QueueItem[];
     _isProcessingRealisticQueue?: boolean;
     __NEKO_MULTI_WINDOW__?: boolean;
     __nekoGoodbyeChatComposerHidden?: { hidden: boolean; reason: string; timestamp: number };

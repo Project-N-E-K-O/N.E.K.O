@@ -188,10 +188,10 @@ export function createAssistantTurn(
     }
 
     // turn-end / turn end agent_callback 两条路径共用的 realistic/structured
-    // buffer 收尾：标 bubble 为 sent、设 _geminiTurnEndSealed 让 adapter 在
+    // buffer 收尾：标 bubble 为 sent、设 _assistantTurnEndSealed 让 adapter 在
     // 后续 chunk 来时新建气泡而非追加到封口气泡（封口气泡的 React
     // StreamingText 在 status sent→streaming 切换时重 mount，追加文字会视觉
-    // 丢失，详见 adapter 里的 _geminiTurnEndSealed 注释）、清 pending music、
+    // 丢失，详见 adapter 里的 _assistantTurnEndSealed 注释）、清 pending music、
     // structured 流 drop 掉残余 buffer（自己有 renderer），realistic 流把
     // 残余 trim 后 enqueue。
     // 之前两边各写一份导致这次 PR 修 agent_callback `return` 时才发现行为不
@@ -419,8 +419,8 @@ export function createAssistantTurn(
         fullText = fullText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
 
         var isSpokenSplit = !!(turnSnap && turnSnap.spokenSplit === true);
-        var rawSpokenText = typeof window.getGeminiTurnSpokenText === 'function'
-            ? window.getGeminiTurnSpokenText()
+        var rawSpokenText = typeof window.getAssistantTurnSpokenText === 'function'
+            ? window.getAssistantTurnSpokenText()
             : ((turnSnap && typeof turnSnap.spokenText === 'string')
                 ? turnSnap.spokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
                 : '');
@@ -516,14 +516,14 @@ export function createAssistantTurn(
             }
             clearPendingAssistantTurnStart();
             logAssistantLifecycle('ensureAssistantTurnStarted:reuse_existing', {
-                source: source || 'visible_gemini_bubble',
+                source: source || 'visible_assistant_bubble',
                 serverTurnId: normalizeAssistantTurnId(serverTurnId)
             });
             return S.assistantTurnId;
         }
         if (!S.assistantTurnAwaitingBubble && serverTurnId === undefined) {
             logAssistantLifecycle('ensureAssistantTurnStarted:skip', {
-                source: source || 'visible_gemini_bubble'
+                source: source || 'visible_assistant_bubble'
             });
             return null;
         }
@@ -543,11 +543,11 @@ export function createAssistantTurn(
         emitAssistantLifecycleEvent('neko-assistant-turn-start', {
             turnId: S.assistantTurnId,
             requestId: resolveAssistantRequestId(requestId, responseMeta),
-            source: source || 'visible_gemini_bubble',
+            source: source || 'visible_assistant_bubble',
             meta: responseMeta
         });
         logAssistantLifecycle('ensureAssistantTurnStarted:emitted', {
-            source: source || 'visible_gemini_bubble',
+            source: source || 'visible_assistant_bubble',
             serverTurnId: normalizeAssistantTurnId(serverTurnId),
             turnId: S.assistantTurnId
         });
@@ -706,7 +706,7 @@ export function createAssistantTurn(
         if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.setTurnId === 'function') {
             window.AssistantTurnPipeline.setTurnId(null);
         }
-        window.realisticGeminiCurrentTurnId = null;
+        window.assistantReplyCurrentTurnId = null;
         S.assistantTurnRequestId = null;
         S.assistantTurnCompletedId = null;
         S.assistantTurnSettledId = null;
@@ -732,7 +732,7 @@ export function createAssistantTurn(
         if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.stopOutputOnSessionEnd === 'function') {
             window.AssistantTurnPipeline.stopOutputOnSessionEnd(source || 'session_end');
         }
-        window.realisticGeminiCurrentTurnId = null;
+        window.assistantReplyCurrentTurnId = null;
         S.assistantTurnRequestId = null;
         clearPendingPartialPolicyStatus();
         logAssistantLifecycle('stopAssistantTextOutputOnSessionEnd', {

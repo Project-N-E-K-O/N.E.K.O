@@ -2282,7 +2282,7 @@ body.react-chat-window-dragging {
     border-bottom-right-radius: 4px;
 }
 
-.message.gemini {
+.message.assistant {
     align-self: flex-start;
     background: rgba(68, 183, 254, 0.12);
     /* 与主色调协调的浅蓝背景 */

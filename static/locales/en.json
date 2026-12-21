@@ -788,7 +788,7 @@
         "ERROR_1007_ARREARS": "Note: Error 1007 detected. This is most likely caused by insufficient balance.",
         "IMAGE_BLOCKED": "Image content blocked by review system. Please try a different image or content.",
         "TURN_IMAGES_TRIMMED": "Too many images in this message, so some were shrunk or left out ({{original_count}} → {{final_count}} sent).",
-        "LIVE_PLAINTEXT_CONNECTION": "GPT-Live is using unencrypted ws://. Your API key and audio may be exposed. Use wss:// when possible.",
+        "LIVE_PLAINTEXT_CONNECTION": "GPT-Live is using unencrypted ws://. Your API key, audio and query results may be exposed. Use wss:// when possible.",
         "SERVER_BUSY_THROTTLE": "Server busy, automatically adjusting send rate...",
         "ASR_INGRESS_BACKPRESSURE": "Voice processing is busy. Please say that again.",
         "ASR_MULTIMODAL_TURN_FAILED": "Couldn't send that voice message together with its images. Please say it again.",

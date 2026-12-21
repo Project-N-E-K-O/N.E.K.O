@@ -53,7 +53,7 @@
 | 类型 | 用途 |
 |---|---|
 | `session_preparing`、`session_started`、`session_failed` | 带 `input_mode` 的启动状态 |
-| `gemini_response` | 流式助手文本；历史名称在不同 provider 下继续沿用 |
+| `gemini_response` | 所有 provider 的流式助手文本（历史名称）。客户端也认 `assistant_response`；下一个桌面版本发出后服务端改发它 |
 | `user_transcript` | 识别出的用户语音 |
 | `audio_chunk` | 包含 `speech_id` 的头；下一帧是二进制 PCM |
 | `system` + `turn end` 或 `turn end agent_callback` | 轮次完成 |
