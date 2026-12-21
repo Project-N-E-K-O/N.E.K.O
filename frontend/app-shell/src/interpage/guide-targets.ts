@@ -460,7 +460,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
                 || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y) || !Number.isFinite(anchor.at)
                 || anchor.at < previousPlacement || anchor.at > now || now - anchor.at > 30_000
                 || (typeof options.timestamp === 'number' && anchor.at > options.timestamp)
-                || (anchor.lanlan_name && anchor.lanlan_name !== rt.getCurrentLanlanName())
+                || (anchor.lanlan_name && anchor.lanlan_name !== rt.getCurrentCharacterName())
                 || window.nekoTerminalControl?.fromOtherTerminal?.(anchor)) return 0;
 
             const run = rt.getYuiGuidePcOverlayLifecycleRunId();

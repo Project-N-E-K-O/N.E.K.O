@@ -60,27 +60,27 @@ _legacy_sessions: dict[str, tuple[str, str, int]] = _lease_registry._theater_leg
 _ended_sessions: dict[tuple[str, str], tuple[int, float]] = _lease_registry._theater_ended_sessions
 
 
-def _key(lanlan_name: Any) -> str:
-    return str(lanlan_name or "").strip()
+def _key(character_name: Any) -> str:
+    return str(character_name or "").strip()
 
 
-def mark_theater_activity(lanlan_name: Any, *, now: float | None = None, activity_claim_id: str = "") -> bool:
+def mark_theater_activity(character_name: Any, *, now: float | None = None, activity_claim_id: str = "") -> bool:
     """Record that a client is currently driving ``lanlan_name``'s theater session."""
 
     current = time.monotonic() if now is None else now
     return _lease_registry.mark_theater_activity(
-        lanlan_name,
+        character_name,
         now=current,
         activity_claim_id=activity_claim_id,
         ttl_seconds=THEATER_ACTIVITY_TTL_SECONDS,
     )
 
 
-def clear_theater_activity(lanlan_name: Any, *, activity_claim_id: str = "") -> None:
+def clear_theater_activity(character_name: Any, *, activity_claim_id: str = "") -> None:
     """Release one owner, or the legacy unowned signal; preserve peer owners."""
 
     _lease_registry.clear_theater_activity(
-        lanlan_name,
+        character_name,
         activity_claim_id=activity_claim_id,
         now=time.monotonic(),
         ttl_seconds=THEATER_ACTIVITY_TTL_SECONDS,
@@ -93,12 +93,12 @@ def clear_all_theater_activity() -> None:
     _lease_registry.clear_all_theater_activity()
 
 
-def is_theater_active(lanlan_name: Any, *, now: float | None = None) -> bool:
+def is_theater_active(character_name: Any, *, now: float | None = None) -> bool:
     """Return True while ``lanlan_name`` had theater activity within the TTL."""
 
     current = time.monotonic() if now is None else now
     return _lease_registry.is_theater_active(
-        lanlan_name,
+        character_name,
         now=current,
         ttl_seconds=THEATER_ACTIVITY_TTL_SECONDS,
     )

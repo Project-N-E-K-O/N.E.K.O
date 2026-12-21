@@ -19,7 +19,7 @@
 # Analyze only the user's own words immediately with the emotion-tier small model, producing instantaneous valence-arousal
 # readings (valence -1..+1, arousal 0..1). Independent infrastructure and the sole authority: FocusScorer's
 # emotion signal is its first consumer; later memory/UI/proactive reactions can share the state. Never reuse
-# lanlan avatar outward-emotion, which represents the character's face rather than the user's feelings. Privacy-
+# character avatar outward-emotion, which represents the character's face rather than the user's feelings. Privacy-
 # independent: input is conversation, not screen content, so privacy mode does not gate it, as with focus (developer-notes rule 6).
 MASTER_EMOTION_ENABLED = True
 """Master emotion-profile toggle, enabled by default.

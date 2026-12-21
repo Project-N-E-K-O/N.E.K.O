@@ -281,7 +281,7 @@ async def _deliver_postgame_text_bubble(
 async def _deliver_game_postgame(
     game_type: str,
     session_id: str,
-    lanlan_name: str,
+    character_name: str,
     archive: dict,
     options: dict,
     *,
@@ -292,7 +292,7 @@ async def _deliver_game_postgame(
     return await _svc._deliver_game_postgame(
         game_type,
         session_id,
-        lanlan_name,
+        character_name,
         archive,
         options,
         postgame_snapshot=postgame_snapshot,

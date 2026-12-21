@@ -119,7 +119,7 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
         output = await generation._run_phase2_generation(
             dispatch=dispatch, round_is_current=dispatch.current, mgr=mgr, proactive_sid="s",
             model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None),
-            lanlan_name="Yui", proactive_lang="en", master_name="Local", system_prompt="test",
+            character_name="Yui", proactive_lang="en", master_name="Local", system_prompt="test",
             dynamic_context="", screenshot_b64=None, focus_thinking=False, expects_source_tag=True,
             active_channels=[], selected_music_link=None, selected_meme_link=None, music_content=None,
             meme_content=None, is_playing_music=False, music_cooldown=False,
@@ -179,7 +179,7 @@ async def test_plain_delivery_rechecks_opening_after_last_wait(monkeypatch, case
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     mgr = text_manager()
     mgr.lanlan_name = "Yui"
-    mgr.lanlan_basic_config = _manager().lanlan_basic_config
+    mgr.character_basic_config = _manager().character_basic_config
     mgr.current_speech_id = "s"
     mgr.use_tts = fallback
     mgr.session = SimpleNamespace(_conversation_history=[])
@@ -225,10 +225,10 @@ async def test_plain_delivery_rechecks_opening_after_last_wait(monkeypatch, case
         published.append(_text)
         return True
 
-    mgr.send_lanlan_response = before_first_output
+    mgr.send_character_response = before_first_output
     task = asyncio.create_task(_commit_proactive_delivery(
         dispatch=dispatch,
-        mgr=mgr, proactive_sid="s", lanlan_name="Yui", response_text="A synthetic thought.",
+        mgr=mgr, proactive_sid="s", character_name="Yui", response_text="A synthetic thought.",
         source_tag="CHAT", active_channels=[], selected_web_link=None, selected_music_link=None,
         selected_meme_link=None, music_content=None, is_music_used=False, is_playing_music=False,
         music_cooldown=False, vision_content=None, phase2_use_vision=False, screenshot_b64=None,
@@ -318,7 +318,7 @@ async def test_first_output_rechecks_opening_inside_lock(monkeypatch, case):
         async with mgr.tts_cache_lock:
             task = asyncio.create_task(_commit_proactive_delivery(
                 dispatch=dispatch,
-                mgr=mgr, proactive_sid="s", lanlan_name="Yui", response_text="A synthetic thought.",
+                mgr=mgr, proactive_sid="s", character_name="Yui", response_text="A synthetic thought.",
                 source_tag="CHAT", active_channels=[], selected_web_link=None, selected_music_link=None,
                 selected_meme_link=None, music_content=None, is_music_used=False, is_playing_music=False,
                 music_cooldown=False, vision_content=None, phase2_use_vision=False, screenshot_b64=None,
@@ -375,7 +375,7 @@ async def test_expired_draft_skips_dedup_at_guard_entry(monkeypatch):
         work.revision += 1
         assert not opening.current() and lifecycle.owns_round()
         output = await generation._guard_phase2_output(
-            current=opening.current, mgr=mgr, proactive_sid="s", lanlan_name="Yui",
+            current=opening.current, mgr=mgr, proactive_sid="s", character_name="Yui",
             response_text=text, full_text="[CHAT]" + text, source_tag="CHAT", active_channels=[],
             selected_music_link=None, selected_meme_link=None, music_content=None, meme_content=None,
             is_playing_music=False, music_cooldown=False, expects_source_tag=True, make_llm=model,

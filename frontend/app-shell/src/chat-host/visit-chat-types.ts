@@ -328,14 +328,14 @@ export interface TextSubmission {
 export interface AudioSubmission {
     text?: unknown;
     requestId?: unknown;
-    expectedLanlanName?: unknown;
+    expectedCharacterName?: unknown;
 }
 export interface SendOptions {
     source: `neko_visit:${Recipient}`;
     visitId: string;
     requestId: string;
     submitMethod?: string;
-    expectedLanlanName?: string;
+    expectedCharacterName?: string;
     ignoreComposerAttachments: true;
     visitLine: true;
     skipAvatarInteractionDeferral: true;

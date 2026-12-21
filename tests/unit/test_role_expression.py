@@ -21,7 +21,7 @@ def _owner(monkeypatch, manager=None):
         manager = SimpleNamespace(lanlan_name="test")
     profile = {}
     assign_new_character_uid(profile)
-    manager.lanlan_basic_config = {manager.lanlan_name: profile}
+    manager.character_basic_config = {manager.lanlan_name: profile}
     owner = runtime.get_runtime(manager)
     assert owner is not None
     return owner
@@ -166,7 +166,7 @@ def test_combined_budget_preserves_recall_and_never_truncates(monkeypatch):
 
 async def test_real_typed_entry_projects_after_recall_and_drops_on_replacement(monkeypatch):
     from tests.unit import test_core_game_route_memory_contract as fixtures
-    from tests.unit.test_turn_context_providers import _drive_text_turn
+    from tests.unit.test_turn_context_providers import _assert_text_superseded, _drive_text_turn, _sent_text_kwargs
 
     factory = fixtures._make_callback_media_manager
     turns, openings = [], []
@@ -188,7 +188,7 @@ async def test_real_typed_entry_projects_after_recall_and_drops_on_replacement(m
         return manager
 
     monkeypatch.setattr(fixtures, "_make_callback_media_manager", manager_with_role)
-    seen = await _drive_text_turn(monkeypatch)
+    seen = _sent_text_kwargs(await _drive_text_turn(monkeypatch))
     assert len(turns) == 1 and turns[0].source == "text"
     assert turns[0].can_read_advice
     assert turns[0].text == "芙宁娜是谁"
@@ -205,8 +205,14 @@ async def test_real_typed_entry_projects_after_recall_and_drops_on_replacement(m
     turns[0].owner.manager.session = object()
     assert context.request_ephemeral() is context.ephemeral
     assert context.resident_ids == ("pack/芙宁娜",)
-    seen = await _drive_text_turn(monkeypatch, before_send=lambda mgr: setattr(mgr, "current_speech_id", "new"))
-    assert "turn_context" not in seen
+    _assert_text_superseded(await _drive_text_turn(monkeypatch, rotate_at="before_send"))
+    assert len(turns) == 2
+
+    # Carrying the same reply permits submission but neither the original
+    # speech's recall nor its role advice may follow the rotated ID.
+    carried = await _drive_text_turn(monkeypatch, rotate_at="before_send", carry=True)
+    assert len(turns) == 3
+    assert "turn_context" not in _sent_text_kwargs(carried)
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
@@ -495,11 +501,11 @@ async def test_user_correction_during_a_tool_call_keeps_only_the_original_contex
 
 
 async def test_default_off_typed_turn_is_unchanged(monkeypatch):
-    from tests.unit.test_turn_context_providers import _drive_text_turn
+    from tests.unit.test_turn_context_providers import _drive_text_turn, _sent_text_kwargs
 
     monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
     monkeypatch.setattr(expression, "begin", lambda *_: pytest.fail("unexpected role input"))
-    context = (await _drive_text_turn(monkeypatch))["turn_context"]
+    context = _sent_text_kwargs(await _drive_text_turn(monkeypatch))["turn_context"]
     assert context.read_advice is None
     assert context.request_ephemeral() is context.ephemeral
 

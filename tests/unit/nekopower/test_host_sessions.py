@@ -2379,7 +2379,7 @@ def test_apply_role_placeholders_expands_ui_notice_leaves() -> None:
             }
         ],
     }
-    expanded = _apply_role_placeholders_to_ui_notice(raw, lanlan_name="Lan", master_name="Alice")
+    expanded = _apply_role_placeholders_to_ui_notice(raw, character_name="Lan", master_name="Alice")
     assert expanded["prefix_text"] == "Done for Alice by Lan."
     part = expanded["parts"][0]
     assert part["key"] == "agent.hudNotice.treeLanded.pendingKept"

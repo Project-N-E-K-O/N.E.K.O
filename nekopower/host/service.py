@@ -67,7 +67,7 @@ from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
 from nekopower.host.channel import ChannelService, DialogueTurnResult
 from nekopower.host.channel_adapter import (
-    DefaultLanlanProvider,
+    DefaultCharacterProvider,
     DownlinkPusher,
     ExternalChannelAdapter,
     PrefilterFn,
@@ -210,7 +210,7 @@ class NekoPowerHost:
         memory_bridge: MemoryBridge | None = None,
         downlink_pusher: DownlinkPusher | None = None,
         channel_prefilter: PrefilterFn | None = None,
-        default_lanlan_provider: DefaultLanlanProvider | None = None,
+        default_character_provider: DefaultCharacterProvider | None = None,
     ) -> None:
         self.paths = HostPaths(root)
         # What she and the user said lately, from which a commission that
@@ -471,7 +471,7 @@ class NekoPowerHost:
             memory_bridge=self.memory_bridge,
             downlink_pusher=downlink_pusher,
             prefilter_fn=channel_prefilter,
-            default_lanlan_provider=default_lanlan_provider,
+            default_character_provider=default_character_provider,
             governance=self.governance,
             shared_artifacts=self.shared_artifacts,
         )

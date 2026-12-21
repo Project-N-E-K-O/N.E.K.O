@@ -138,7 +138,7 @@ export function createMediaAndGameHandlers(services: WebSocketServices) {
                     pruneRecentlyEndedGameRouteIdentities();
                     S.gameRouteActive = true;
                     S.gameRouteGameType = detail.gameType || '';
-                    S.gameRouteLanlanName = detail.lanlanName || '';
+                    S.gameRouteCharacterName = detail.lanlanName || '';
                     S.gameRouteSessionId = incomingGameSessionId || '';
                     S.gameRouteInstanceId = incomingGameRouteInstanceId || '';
                     if (typeof window.stopProactiveChatSchedule === 'function') {
@@ -155,7 +155,7 @@ export function createMediaAndGameHandlers(services: WebSocketServices) {
                     );
                     S.gameRouteActive = false;
                     S.gameRouteGameType = '';
-                    S.gameRouteLanlanName = '';
+                    S.gameRouteCharacterName = '';
                     S.gameRouteSessionId = '';
                     S.gameRouteInstanceId = '';
                     if ((wasGameRouteActive || S.proactiveChatWasStoppedByGameRoute)

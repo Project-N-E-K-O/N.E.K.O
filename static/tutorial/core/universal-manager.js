@@ -2114,8 +2114,8 @@ class UniversalTutorialManager {
         return this.tutorialNonEmptyString(data && data.lanlan_name);
     }
 
-    async saveTutorialModelPayload(lanlanName, payload) {
-        const response = await fetch(`/api/characters/catgirl/l2d/${encodeURIComponent(lanlanName)}`, {
+    async saveTutorialModelPayload(characterName, payload) {
+        const response = await fetch(`/api/characters/catgirl/l2d/${encodeURIComponent(characterName)}`, {
             method: 'PUT',
             credentials: 'same-origin',
             headers: {
@@ -2147,7 +2147,7 @@ class UniversalTutorialManager {
         };
     }
 
-    syncTutorialLanlanModelMode(payload) {
+    syncTutorialCharacterModelMode(payload) {
         if (!window.lanlan_config || !payload) {
             return;
         }
@@ -2165,7 +2165,7 @@ class UniversalTutorialManager {
         const modelPath = tempConfig.model_path;
         window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
         window.__nekoTemporaryAvatarOverrideActive = true;
-        this.syncTutorialLanlanModelMode({
+        this.syncTutorialCharacterModelMode({
             model_type: 'live2d'
         });
 
@@ -2465,7 +2465,7 @@ class UniversalTutorialManager {
         return true;
     }
 
-    async reloadTutorialModel(lanlanName, payload, options = {}) {
+    async reloadTutorialModel(characterName, payload, options = {}) {
         const useTemporaryConfig = options && options.temporary === true;
         const deferRevealPrepared = options && options.deferRevealPrepared === true;
         if (typeof window.handleModelReload === 'function') {
@@ -2481,7 +2481,7 @@ class UniversalTutorialManager {
             }
             try {
                 await this.waitForLive2dModelLoadIdleOrThrow('before-handle-model-reload');
-                const reloadResult = await window.handleModelReload(lanlanName, reloadOptions);
+                const reloadResult = await window.handleModelReload(characterName, reloadOptions);
                 if (reloadResult === false) {
                     if (useTemporaryConfig) {
                         const supersededErr = new Error('tutorial_temporary_model_reload_superseded');
@@ -2515,7 +2515,7 @@ class UniversalTutorialManager {
             });
             return;
         }
-        this.syncTutorialLanlanModelMode(payload);
+        this.syncTutorialCharacterModelMode(payload);
         if (typeof window.showCurrentModel === 'function') {
             await window.showCurrentModel();
         }

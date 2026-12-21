@@ -1817,10 +1817,10 @@ async def test_failed_accept_leaves_no_dead_controller_behind(monkeypatch) -> No
     real_card = websocket_router._show_waiting_enable_card
     failures = iter([True])
 
-    async def card_once_failing(websocket, lanlan_name):
+    async def card_once_failing(websocket, character_name):
         if next(failures, False):
             raise RuntimeError("accept failed")
-        await real_card(websocket, lanlan_name)
+        await real_card(websocket, character_name)
 
     monkeypatch.setattr(websocket_router, "_show_waiting_enable_card", card_once_failing)
     dead = _LiveSocket("tid-a", "pid-a")

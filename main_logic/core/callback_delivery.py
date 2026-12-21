@@ -829,7 +829,7 @@ class CallbackDelivery:
         instruction = bridge._build_callback_instruction(
             active_callbacks,
             lang=_lang,
-            lanlan_name=host.lanlan_name,
+            character_name=host.lanlan_name,
             master_name=host.master_name,
             passive=False,
             spoken=bridge.ProactiveMixin._is_spoken_callback_delivery(host),

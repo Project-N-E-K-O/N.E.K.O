@@ -747,7 +747,7 @@ async def test_a_prefilter_pass_that_cannot_be_written_is_retried_with_its_usage
         )
         pf_calls: list[int] = []
 
-        async def _yes(_lanlan: str, batch: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
+        async def _yes(_character: str, batch: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
             pf_calls.append(len(batch))
             if usage_sink is not None:
                 usage_sink.update({"invoked": True, "tokens_used": 7, "duration_seconds": 0.2})
@@ -882,7 +882,7 @@ async def test_a_prefilter_whose_settlement_keeps_failing_keeps_its_reservation_
             respond_mode="prefilter",
         )
 
-        async def _yes(_lanlan: str, batch: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
+        async def _yes(_character: str, batch: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
             if usage_sink is not None:
                 usage_sink.update({"invoked": True, "tokens_used": 7, "duration_seconds": 0.2})
             return True

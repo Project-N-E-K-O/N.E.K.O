@@ -1365,7 +1365,7 @@ function observeTemporaryModelManager(form, receipt, popup) {
     if (!receipt || receipt.popup !== popup) return;
     try {
         // 关闭可能早于下一次轮询。只查这一笔创建时打开的窗口，保存或归属不明都保留。
-        const owner = popup._modelManagerLanlanName;
+        const owner = popup._modelManagerCharacterName;
         if (popup._modelManagerHasSaved || (owner && owner !== receipt.name)) {
             form._temporaryCatgirls.delete(receipt);
         }

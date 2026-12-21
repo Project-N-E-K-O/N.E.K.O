@@ -42,7 +42,7 @@ async def test_first_reply_chunk_retries_retired_live_tts_worker(monkeypatch, ca
     manager.use_tts = True
     manager.tts_ready = False
     manager.current_speech_id = "new reply"
-    manager.send_lanlan_response = AsyncMock()
+    manager.send_character_response = AsyncMock()
     manager._respawn_tts_worker = Mock()
     try:
         await getattr(manager, callback)("kept text", is_first_chunk=True)

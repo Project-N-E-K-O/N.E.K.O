@@ -675,7 +675,7 @@ def test_parameter_save_treats_preferences_as_authoritative_and_sends_one_refres
     assert "if (prefSuccess)" in save_source
     assert "if (fileSuccess)" in save_source
     assert save_source.count("sendMessageToMainPage('reload_model_parameters'") == 1
-    assert "lanlan_name: getParameterEditorLanlanName()" in save_source
+    assert "lanlan_name: getParameterEditorCharacterName()" in save_source
     assert "model_name: targetModelInfo.name" in save_source
     assert "model_path: targetModelInfo.path" in save_source
 

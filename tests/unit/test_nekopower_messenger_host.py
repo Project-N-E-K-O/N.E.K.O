@@ -928,7 +928,7 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
             output_format_section="",
         )
         payload1 = build_messenger_turn_payload(
-            lanlan_name="Xiao8",
+            character_name="Xiao8",
             master_name="User",
             proactive_lang="en",
             full_locale="en-US",

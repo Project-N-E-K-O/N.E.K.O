@@ -263,7 +263,7 @@ async def test_drawing_guess_facade_late_binding_sentinels(monkeypatch) -> None:
     mem_res = await gr_dg._maybe_write_drawing_guess_memory_summary(
         session=mem_session,
         locale="en",
-        lanlan_name="Lan",
+        character_name="Lan",
         correct=True,
         answer=gr_dg._WORD_BY_ID["cat"],
         guessed_word=gr_dg._WORD_BY_ID["cat"],
@@ -717,7 +717,7 @@ async def test_drawing_guess_svg_service_sanitize_plan_and_memory_summary() -> N
         text = svc_dg_svg.build_drawing_guess_memory_summary(
             session=summary_session,
             locale=locale,
-            lanlan_name="Lan",
+            character_name="Lan",
             correct=False,
             answer=svc_dg_words._WORD_BY_ID["cat"],
             guessed_word=svc_dg_words._WORD_BY_ID["dog"],

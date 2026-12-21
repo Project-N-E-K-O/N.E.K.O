@@ -444,9 +444,9 @@ def _normalize_locale(value: Any) -> str:
     return "en"
 
 
-def _session_key(lanlan_name: str, session_id: str) -> str:
+def _session_key(character_name: str, session_id: str) -> str:
     """Build the canonical Drawing Guess session dictionary key."""
-    return f"{lanlan_name}:{session_id}"
+    return f"{character_name}:{session_id}"
 
 
 def _word_label(word: DrawingGuessWord, locale: str) -> str:
@@ -1134,7 +1134,7 @@ def _drawing_guess_route_identity_error(
     mismatch_reason_fn: Callable[..., str | None] = game_route_identity_mismatch_reason,
 ) -> str | None:
     """Validate a direct round request against its session and active route."""
-    lanlan_name = str(data.get("lanlan_name") or "").strip()
+    character_name = str(data.get("lanlan_name") or "").strip()
     session_id = str(data.get("session_id") or "").strip()
     requested_generation = str(data.get("sdk_route_instance_id") or "").strip()
 
@@ -1151,8 +1151,8 @@ def _drawing_guess_route_identity_error(
             return mismatch
 
     route_state = (
-        get_active_route_state_fn(lanlan_name, "drawing_guess")
-        if lanlan_name
+        get_active_route_state_fn(character_name, "drawing_guess")
+        if character_name
         else None
     )
     if isinstance(route_state, dict):
@@ -1180,9 +1180,9 @@ def _drawing_guess_session_identity_error(
     if identity_error:
         return identity_error
     store = _drawing_guess_sessions if sessions is None else sessions
-    lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "").strip()
+    character_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "").strip()
     session_id = str(session.get("session_id") or data.get("session_id") or "").strip()
-    if store.get(_session_key(lanlan_name, session_id)) is not session:
+    if store.get(_session_key(character_name, session_id)) is not session:
         if str(
             session.get("_sdk_route_instance_id")
             or data.get("sdk_route_instance_id")
@@ -1221,14 +1221,14 @@ def _require_session(
     touch_fn: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Look up, validate, and touch a Drawing Guess round session."""
-    lanlan_name = str(data.get("lanlan_name") or "").strip()
+    character_name = str(data.get("lanlan_name") or "").strip()
     session_id = str(data.get("session_id") or "").strip()
-    if not lanlan_name:
+    if not character_name:
         return None, "missing_lanlan_name"
     if not session_id:
         return None, "missing_session_id"
     store = _drawing_guess_sessions if sessions is None else sessions
-    session = store.get(_session_key(lanlan_name, session_id))
+    session = store.get(_session_key(character_name, session_id))
     if session is None:
         return None, "session_not_found"
     check_session_identity = (

@@ -362,29 +362,29 @@ def _patch_cloudsave(monkeypatch):
 class _FakeConfig:
     """Only supplies the character recent path that update_history needs."""
 
-    def __init__(self, lanlan_name: str, recent_path: str):
-        self._lanlan_name = lanlan_name
+    def __init__(self, character_name: str, recent_path: str):
+        self._character_name = character_name
         self._recent_path = recent_path
 
     async def aget_character_data(self):
         return (None, None, None, None, {}, None, None, None,
-                {self._lanlan_name: self._recent_path})
+                {self._character_name: self._recent_path})
 
     def get_character_data(self):
         return (None, None, None, None, {}, None, None, None,
-                {self._lanlan_name: self._recent_path})
+                {self._character_name: self._recent_path})
 
 
-def _make_manager(tmp_path: Path, lanlan_name: str = "Xiaoba", *, path: str | None = None):
+def _make_manager(tmp_path: Path, character_name: str = "Xiaoba", *, path: str | None = None):
     recent_path = path or str(tmp_path / "recent.json")
     mgr = object.__new__(CompressedRecentHistoryManager)
-    mgr._config_manager = _FakeConfig(lanlan_name, recent_path)
+    mgr._config_manager = _FakeConfig(character_name, recent_path)
     mgr.max_history_length = 4
     mgr.compress_threshold = 5
-    mgr.log_file_path = {lanlan_name: recent_path}
-    mgr.name_mapping = {"human": "Master", "ai": lanlan_name, "system": "SYSTEM_MESSAGE"}
+    mgr.log_file_path = {character_name: recent_path}
+    mgr.name_mapping = {"human": "Master", "ai": character_name, "system": "SYSTEM_MESSAGE"}
     mgr.user_histories = {}
-    return mgr, lanlan_name, recent_path
+    return mgr, character_name, recent_path
 
 
 def _write_disk(path: str, messages: list) -> None:
@@ -949,7 +949,7 @@ def test_compression_splice_keeps_messages_appended_during_compression(tmp_path)
     compressing = asyncio.Event()
     memo = SystemMessage(content="先前对话的备忘录: compressed")
 
-    async def _blocking_compress(messages, lanlan_name, detailed=False):
+    async def _blocking_compress(messages, character_name, detailed=False):
         compressing.set()
         await gate.wait()
         return (memo, "compressed")
@@ -1777,12 +1777,12 @@ def test_compress_callback_runs_with_no_file_lock_held(tmp_path, monkeypatch):
 
     setattr(mgr, "compress_history", _failed_compress)
 
-    async def _callback(lanlan_name, snapshot, ok, detailed, admission_generation):
+    async def _callback(character_name, snapshot, ok, detailed, admission_generation):
         observed["ok"] = ok
         observed["admission_generation"] = admission_generation
         observed["locked"] = recent_file.recent_file_lock(path).locked()
         # Exercise the actual dead-letter behavior: acquire the same lock and persist.
-        await mgr.enforce_hard_cap(lanlan_name)
+        await mgr.enforce_hard_cap(character_name)
 
     # Lower the hard cap to force trimming, making callback enforce_hard_cap actually write disk.
     import memory.recent as recent_mod

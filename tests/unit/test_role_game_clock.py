@@ -47,7 +47,7 @@ async def test_server_guess_window_with_one_timed_break(monkeypatch, case):
 
     monkeypatch.setattr(composition, "install", install)
     manager = SimpleNamespace(lanlan_name="A", user_language="zh-CN",
-                              lanlan_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}})
+                              character_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}})
     monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"A": manager})
     base = {"lanlan_name": "A", "session_id": "match", "_sdk_route_instance_id": "match-a"}
     route = dict(base, game_type="drawing_guess", _route_activation_id="live", game_route_active=True,

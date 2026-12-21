@@ -318,7 +318,7 @@
             return null;
         }
 
-        resolveLanlanName() {
+        resolveCharacterName() {
             const appStateName = this.window && this.window.appState && this.window.appState.lanlan_name;
             if (typeof appStateName === 'string' && appStateName) {
                 return appStateName;
@@ -367,8 +367,8 @@
                 message.timestamp = Date.now();
             }
             if (!message.lanlan_name) {
-                const lanlanName = this.resolveLanlanName();
-                message.lanlan_name = lanlanName;
+                const characterName = this.resolveCharacterName();
+                message.lanlan_name = characterName;
             }
             const tutorialRunId = this.getExternalizedChatTutorialRunId();
             if (tutorialRunId && !message.tutorialRunId) {

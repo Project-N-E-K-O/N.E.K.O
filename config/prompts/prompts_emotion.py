@@ -219,9 +219,6 @@ def get_outward_emotion_analysis_prompt(lang: str = 'zh') -> str:
     )
 
 
-outward_emotion_analysis_prompt = get_outward_emotion_analysis_prompt('zh')
-
-
 # The avatar emotion as one decision question for vendors with a native decision
 # model (owner decision D21): the emotion only, read with neutral as the baseline.
 # English for every language (D9).

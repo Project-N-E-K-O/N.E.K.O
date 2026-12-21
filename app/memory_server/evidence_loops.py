@@ -49,7 +49,7 @@ from .locale_state import (
     run_with_character_prompt_locale,
 )
 from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger, validate_character_name_param
 from .task_registry import CharacterTaskKind
 from .gates import (
     IDLE_CHECK_INTERVAL,
@@ -960,7 +960,7 @@ def _migration_seed_from_reflection_status(status: str) -> tuple[float, float]:
     return 0.0, 0.0
 
 
-async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
+async def _aone_shot_migration_if_needed(character_name: str) -> None:
     """Seed evidence fields on legacy reflection / persona entries.
 
     Marker-based guard: we inject a synthetic `__meta__.__evidence_migration_v1__`
@@ -973,9 +973,9 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
     the first seed event) and are skipped on resume.
     """
     try:
-        persona = await runtime.persona_manager.aensure_persona(lanlan_name)
+        persona = await runtime.persona_manager.aensure_persona(character_name)
     except Exception as e:
-        logger.debug(f"[Migration] {lanlan_name}: 读取 persona 失败: {e}")
+        logger.debug(f"[Migration] {character_name}: 读取 persona 失败: {e}")
         return
 
     marker_section = persona.get(_MIGRATION_MARKER_ENTITY)
@@ -984,13 +984,13 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
             if isinstance(entry, dict) and entry.get('id') == _MIGRATION_MARKER_ENTRY:
                 return  # Already migrated on a prior boot
 
-    logger.info(f"[Migration] {lanlan_name}: 触发 evidence 字段一次性种子迁移")
+    logger.info(f"[Migration] {character_name}: 触发 evidence 字段一次性种子迁移")
 
     # Seed reflections
     try:
-        reflections = await runtime.reflection_engine._aload_reflections_full(lanlan_name)
+        reflections = await runtime.reflection_engine._aload_reflections_full(character_name)
     except Exception as e:
-        logger.warning(f"[Migration] {lanlan_name}: 读取 reflections 失败: {e}")
+        logger.warning(f"[Migration] {character_name}: 读取 reflections 失败: {e}")
         reflections = []
 
     seeded_reflection = 0
@@ -1010,13 +1010,13 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
         delta = {'reinforcement': rein, 'disputation': disp}
         try:
             ok = await runtime.reflection_engine.aapply_signal(
-                lanlan_name, rid, delta, source=EVIDENCE_SOURCE_MIGRATION_SEED,
+                character_name, rid, delta, source=EVIDENCE_SOURCE_MIGRATION_SEED,
             )
             if ok:
                 seeded_reflection += 1
         except Exception as e:
             seed_failures += 1
-            logger.warning(f"[Migration] {lanlan_name}: seed reflection {rid} 失败: {e}")
+            logger.warning(f"[Migration] {character_name}: seed reflection {rid} 失败: {e}")
 
     # Persona entries: non-protected with no prior signal timestamps get a
     # zero-seed event so they carry the evidence schema keys consistently
@@ -1042,7 +1042,7 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
             # but run record_and_save once to ensure the view has the complete schema.
             try:
                 ok = await runtime.persona_manager.aapply_signal(
-                    lanlan_name, entity_key, entry_id,
+                    character_name, entity_key, entry_id,
                     delta={'reinforcement': 0.0, 'disputation': 0.0},
                     source=EVIDENCE_SOURCE_MIGRATION_SEED,
                 )
@@ -1051,7 +1051,7 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
             except Exception as e:
                 seed_failures += 1
                 logger.warning(
-                    f"[Migration] {lanlan_name}: seed persona {entity_key}/{entry_id} 失败: {e}"
+                    f"[Migration] {character_name}: seed persona {entity_key}/{entry_id} 失败: {e}"
                 )
 
     # CodeRabbit PR #929 fix: do not write the marker if any seed failed this round;
@@ -1059,7 +1059,7 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
     # failures from leaving entries permanently unseeded.
     if seed_failures > 0:
         logger.warning(
-            f"[Migration] {lanlan_name}: 本轮 {seed_failures} 条 seed 失败 "
+            f"[Migration] {character_name}: 本轮 {seed_failures} 条 seed 失败 "
             f"（reflection={seeded_reflection} persona={seeded_persona}），"
             f"marker 暂不写入，下次启动继续补"
         )
@@ -1069,8 +1069,8 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
     # synthetic "fact" under a synthetic entity — it never surfaces in
     # render (protected-free path for it is also skipped; render loops
     # over the known entity keys and the sync_character_card path).
-    async with runtime.persona_manager._get_alock(lanlan_name):
-        persona = await runtime.persona_manager._aensure_persona_locked(lanlan_name)
+    async with runtime.persona_manager._get_alock(character_name):
+        persona = await runtime.persona_manager._aensure_persona_locked(character_name)
         marker_section = persona.setdefault(_MIGRATION_MARKER_ENTITY, {})
         facts = marker_section.setdefault('facts', [])
         if not any(
@@ -1085,10 +1085,10 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
                 'protected': True,  # Exempt arbitrary render/archive scans.
                 'migrated_at': datetime.now().isoformat(),
             })
-            await runtime.persona_manager.asave_persona(lanlan_name, persona)
+            await runtime.persona_manager.asave_persona(character_name, persona)
 
     logger.info(
-        f"[Migration] {lanlan_name}: seed 完成 "
+        f"[Migration] {character_name}: seed 完成 "
         f"reflection={seeded_reflection} persona={seeded_persona}"
     )
 
@@ -1096,25 +1096,25 @@ async def _aone_shot_migration_if_needed(lanlan_name: str) -> None:
 # ── memory-evidence-rfc §3.5.5: one-shot archive migration ──────────
 
 
-async def _aone_shot_archive_migration_if_needed(lanlan_name: str) -> None:
+async def _aone_shot_archive_migration_if_needed(character_name: str) -> None:
     """Migrate legacy flat ``reflections_archive.json`` and ``facts_archive.json`` into sharded dirs.
 
     Idempotent: a sentinel file inside each sharded dir guards re-runs.
     Persona had no flat archive predecessor.
     """
     try:
-        await runtime.reflection_engine.aone_shot_archive_migration(lanlan_name)
+        await runtime.reflection_engine.aone_shot_archive_migration(character_name)
     except Exception as e:
         # NEVER let archive migration block boot — RFC §3.5.5 explicitly
         # allows the legacy file to remain as fallback if migration fails.
         logger.warning(
-            f"[Migration] {lanlan_name}: 旧 reflections_archive 分片迁移失败 (非致命): {e}"
+            f"[Migration] {character_name}: 旧 reflections_archive 分片迁移失败 (非致命): {e}"
         )
     try:
-        await runtime.fact_store.aone_shot_archive_migration(lanlan_name)
+        await runtime.fact_store.aone_shot_archive_migration(character_name)
     except Exception as e:
         logger.warning(
-            f"[Migration] {lanlan_name}: 旧 facts_archive 分片迁移失败 (非致命): {e}"
+            f"[Migration] {character_name}: 旧 facts_archive 分片迁移失败 (非致命): {e}"
         )
 
 
@@ -1625,7 +1625,7 @@ async def _acompact_event_log_one(raw_name: str) -> None:
     the cloud save write transaction.
     """
     try:
-        name = validate_lanlan_name(raw_name)
+        name = validate_character_name_param(raw_name)
     except Exception:
         return
     if name != raw_name:

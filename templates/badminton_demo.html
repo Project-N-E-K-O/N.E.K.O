@@ -16,15 +16,15 @@
   (function () {
     var params = null;
     try { params = new URLSearchParams(window.location.search); } catch (_) { params = null; }
-    var queryLanlan = (params && params.get('lanlan_name')) || '';
+    var queryCharacterName = (params && params.get('lanlan_name')) || '';
     var querySession = (params && params.get('session_id')) || '';
-    window.__nekoBadmintonQueryLanlanName = queryLanlan || '';
+    window.__nekoBadmintonQueryCharacterName = queryCharacterName || '';
     window.lanlan_config = window.lanlan_config || {
-      lanlan_name: queryLanlan || '',
+      lanlan_name: queryCharacterName || '',
       master_name: '', master_profile_name: '', master_nickname: '', master_display_name: '',
       model_type: 'live2d', live3d_sub_type: ''
     };
-    if (queryLanlan && !window.lanlan_config.lanlan_name) window.lanlan_config.lanlan_name = queryLanlan;
+    if (queryCharacterName && !window.lanlan_config.lanlan_name) window.lanlan_config.lanlan_name = queryCharacterName;
     window.__nekoMiniGameInviteSessionId = querySession || '';
   })();
   window.LanLan1 = window.LanLan1 || {};
@@ -1198,7 +1198,7 @@
     return 'badminton-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
   }
   var sessionId = window.__nekoMiniGameInviteSessionId || createBadmintonSessionId();
-  var lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+  var pageCharacterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
   var routeActive = false;
   var endedRoute = false;
   var routeStartPromise = null;
@@ -2589,7 +2589,7 @@
       try {
         if (typeof window.getExplicitConversationLanguagePreference === 'function') {
           var explicitLanguage = normalizeBadmintonExplicitLanguage(
-            window.getExplicitConversationLanguagePreference(getRouteLanlanName())
+            window.getExplicitConversationLanguagePreference(getRouteCharacterName())
           );
           if (explicitLanguage) badmintonCharacterExplicitLanguage = explicitLanguage;
         }
@@ -2603,7 +2603,7 @@
   function updateBadmintonCharacterExplicitLanguage(event, cleared) {
     var detail = event && event.detail || {};
     var eventCharacterName = String(detail.character_name || '').trim();
-    var currentCharacterName = getRouteLanlanName();
+    var currentCharacterName = getRouteCharacterName();
     if (!currentCharacterName) {
       if (eventCharacterName) badmintonCharacterLanguageRevision += 1;
       return;
@@ -2622,7 +2622,7 @@
     updateBadmintonCharacterExplicitLanguage(event, true);
   });
   window.addEventListener('storage', function (event) {
-    var characterName = getRouteLanlanName();
+    var characterName = getRouteCharacterName();
     var storageKey = String(event && event.key || '');
     if (storageKey.indexOf('nekoConversationLanguage:') !== 0) return;
     if (!characterName) {
@@ -3108,7 +3108,7 @@
       var quickLinesRequestLanguage = getRequestLanguage();
       var quickLinesRequestPrimary = normalizeRequestLanguagePrimary(quickLinesRequestLanguage);
       return post('/quick-lines', Object.assign({
-        lanlan_name: lanlanName,
+        lanlan_name: pageCharacterName,
         session_id: sessionId,
         mode: currentMode
       }, getConversationLanguagePayload(quickLinesRequestLanguage)), 5000).then(function (res) {
@@ -3213,17 +3213,17 @@
   function _mirrorAndSpeak(entry) {
     if (debugMode && debugVoiceMuted && !debugVoiceMode && !(entry.event && entry.event.force_voice_in_debug)) return Promise.resolve();
     var entrySessionId = entry.sessionId || sessionId;
-    var entryLanlanName = entry.lanlanName || lanlanName;
+    var entryCharacterName = entry.lanlanName || pageCharacterName;
     var entryMode = entry.mode || currentMode;
     var payloadEvent = Object.assign({}, entry.event || {}, {
       session_id: entrySessionId,
-      lanlan_name: entryLanlanName,
+      lanlan_name: entryCharacterName,
       mode: entryMode
     }, getConversationLanguagePayload());
     var mirrorPayload = {
       source: 'game-llm-result',
       session_id: entrySessionId,
-      lanlan_name: entryLanlanName,
+      lanlan_name: entryCharacterName,
       request_id: 'bd-' + entry.id,
       turn_id: 'bd-turn-' + entry.id,
       finalize_turn: false,
@@ -3234,7 +3234,7 @@
     var speakPayload = {
       source: 'game-llm-result',
       session_id: entrySessionId,
-      lanlan_name: entryLanlanName,
+      lanlan_name: entryCharacterName,
       request_id: 'bd-' + entry.id,
       mirror_text: false,
       emit_turn_end: false,
@@ -3528,14 +3528,14 @@
     lastVoiceMutedReason = '';
     var isUserReply = !!(event && (event.kind === 'user_reply' || event.isUserReply || event.source === 'user_reply'));
     var entrySessionId = String((event && event.session_id) || sessionId || '');
-    var entryLanlanName = String((event && (event.lanlan_name || event.lanlanName)) || getRouteLanlanName() || lanlanName || '');
+    var entryCharacterName = String((event && (event.lanlan_name || event.lanlanName)) || getRouteCharacterName() || pageCharacterName || '');
     var entry = {
       id: ++voiceArbiter.seq,
       line: line,
       control: control || {},
       event: event || {},
       sessionId: entrySessionId,
-      lanlanName: entryLanlanName,
+      lanlanName: entryCharacterName,
       mode: String((event && event.mode) || currentMode || ''),
       priority: _voicePriorityForEvent(event),
       tailWaitMs: VOICE_ARBITER_DEFAULTS.tailWaitMs,
@@ -4298,15 +4298,15 @@
     window.badmintonMmdManager = null;
     showAvatarFallback('MMD audience embed is waiting for a safe independent manager API; not loading Live2D fallback for MMD');
   }
-  function applyResolvedLanlanName(resolvedName) {
+  function applyResolvedCharacterName(resolvedName) {
     resolvedName = String(resolvedName || '').trim();
     if (!resolvedName) return;
-    lanlanName = resolvedName;
+    pageCharacterName = resolvedName;
     window.lanlan_config = window.lanlan_config || {};
     window.lanlan_config.lanlan_name = resolvedName;
   }
   function applyCharacterIdentity(charData, languageRevision) {
-    applyResolvedLanlanName(charData && charData.lanlan_name);
+    applyResolvedCharacterName(charData && charData.lanlan_name);
     if (badmintonCharacterLanguageRevision === languageRevision
         && charData && charData.language_preference_resolved === true) {
       badmintonCharacterExplicitLanguage = normalizeBadmintonExplicitLanguage(
@@ -4316,7 +4316,7 @@
     }
   }
   function applyRouteIdentity(state) {
-    applyResolvedLanlanName(state && (state.lanlan_name || state.lanlanName));
+    applyResolvedCharacterName(state && (state.lanlan_name || state.lanlanName));
   }
   var badmintonCharacterPromise = null;
   async function loadBadmintonCharacter() {
@@ -4326,9 +4326,9 @@
         var charData = {};
         try {
           var characterPath = api('/character');
-          var requestedLanlanName = String(window.__nekoBadmintonQueryLanlanName || '').trim();
-          if (requestedLanlanName) {
-            characterPath += '?lanlan_name=' + encodeURIComponent(requestedLanlanName);
+          var requestedCharacterName = String(window.__nekoBadmintonQueryCharacterName || '').trim();
+          if (requestedCharacterName) {
+            characterPath += '?lanlan_name=' + encodeURIComponent(requestedCharacterName);
           }
           var charResp = await fetch(characterPath);
           if (charResp.ok) charData = await charResp.json();
@@ -4449,7 +4449,7 @@
     var chatClientTimeoutMs = 6500;
     post('/chat', Object.assign({
       session_id: sessionId,
-      lanlan_name: lanlanName
+      lanlan_name: pageCharacterName
     }, getConversationLanguagePayload(), _badmintonGameMemoryPolicyPayload(), {
       event: Object.assign({}, event, _badmintonGameMemoryPolicyPayload(), {
         client_timeout_ms: chatClientTimeoutMs
@@ -4570,7 +4570,7 @@
   function fetchGlobalLeaderboard() {
     var params = new URLSearchParams();
     if (sessionId) params.set('session_id', sessionId);
-    if (lanlanName) params.set('lanlan_name', lanlanName);
+    if (pageCharacterName) params.set('lanlan_name', pageCharacterName);
     var query = params.toString();
     return fetch(api('/leaderboard' + (query ? ('?' + query) : '')))
       .then(function (r) { return r.json(); })
@@ -4578,14 +4578,14 @@
   }
   function submitScore(entry) {
     var completedSessionId = sessionId;
-    var completedLanlanName = getRouteLanlanName();
+    var completedCharacterName = getRouteCharacterName();
     var routeEndReady = endedRoute && routeEndPromise ? routeEndPromise.catch(function () {}) : Promise.resolve();
     return routeEndReady.then(function (routeEndResult) {
       if (routeEndResult && routeEndResult.state) applyRouteIdentity(routeEndResult.state);
-      var scoreLanlanName = completedLanlanName || getRouteLanlanName();
+      var scoreCharacterName = completedCharacterName || getRouteCharacterName();
       return post('/leaderboard', {
         session_id: completedSessionId,
-        lanlan_name: scoreLanlanName,
+        lanlan_name: scoreCharacterName,
         score: entry.score,
         streak: entry.streak,
         max_distance_px: entry.maxDistancePx,
@@ -6757,7 +6757,7 @@
     game.duel.pendingVoiceControl = null;
     post('/chat', Object.assign({
       session_id: sessionId,
-      lanlan_name: lanlanName
+      lanlan_name: pageCharacterName
     }, getConversationLanguagePayload(), _badmintonGameMemoryPolicyPayload(), {
       event: Object.assign({}, buildNekoDuelTurnEvent(), _badmintonGameMemoryPolicyPayload())
     }), 2200).then(function (res) {
@@ -9834,21 +9834,21 @@
     badmintonFrameRequestId = requestAnimationFrame(loop);
   }
 
-  function getRouteLanlanName() {
-    var name = String(lanlanName || '').trim();
+  function getRouteCharacterName() {
+    var name = String(pageCharacterName || '').trim();
     return name === 'badminton_demo' ? '' : name;
   }
   function startRoute() {
     if (badmintonGameDisposed) return Promise.resolve({ ok: false, reason: 'disposed' });
     var localLeaderboard = loadLocalLeaderboard();
-    var routeLanlanName = getRouteLanlanName();
+    var routeLanlanName = getRouteCharacterName();
     var routeSessionId = sessionId;
     routeStartPromise = loadBadmintonCharacter().then(function () {
       if (badmintonGameDisposed || sessionId !== routeSessionId
           || endedRoute || game.state === 'game_over') {
         return { ok: false, reason: 'inactive' };
       }
-      routeLanlanName = getRouteLanlanName();
+      routeLanlanName = getRouteCharacterName();
       return post('/route/start', Object.assign({
         session_id: sessionId, lanlan_name: routeLanlanName, source: 'badminton_demo',
         game_type: 'badminton', game_theme: 'badminton', mode: currentMode,
@@ -9879,7 +9879,7 @@
         var pageVisible = !document.hidden;
         post('/route/heartbeat', Object.assign({
           session_id: sessionId,
-          lanlan_name: getRouteLanlanName(),
+          lanlan_name: getRouteCharacterName(),
           visible: pageVisible,
           pageVisible: pageVisible,
           visibilityState: document.visibilityState || (pageVisible ? 'visible' : 'hidden'),
@@ -9892,10 +9892,10 @@
       drainTimer = setInterval(function () {
         var drainSessionId = sessionId;
         var drainMode = currentMode;
-        var drainLanlanName = getRouteLanlanName();
+        var drainCharacterName = getRouteCharacterName();
         post('/route/drain', Object.assign({
           session_id: drainSessionId,
-          lanlan_name: drainLanlanName,
+          lanlan_name: drainCharacterName,
           mode: drainMode
         }, getConversationLanguagePayload(), _badmintonGameMemoryPolicyPayload()), 2500).then(function (res) {
           if (sessionId !== drainSessionId || currentMode !== drainMode) return;
@@ -9912,7 +9912,7 @@
                   source: 'user_reply',
                   label: 'route_drain',
                   session_id: drainSessionId,
-                  lanlan_name: drainLanlanName,
+                  lanlan_name: drainCharacterName,
                   mode: drainMode,
                   voice_deadline_ms: 900
                 }, event));
@@ -9949,7 +9949,7 @@
     var routeEndSessionId = (options && options.sessionId) || sessionId;
     var roundCompleted = game.state === 'game_over';
     var payloadObj = {
-      session_id: routeEndSessionId, lanlan_name: getRouteLanlanName(),
+      session_id: routeEndSessionId, lanlan_name: getRouteCharacterName(),
       reason: roundCompleted ? 'badminton_game_over' : 'badminton_abandoned',
       mode: currentMode,
       gameStarted: true,

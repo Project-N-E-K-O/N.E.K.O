@@ -1869,8 +1869,8 @@ def test_voice_clone_provider_prefix_validation_and_nk_button_motion(page: Page)
     page.route("**/api/characters/catgirl/voice_id/*", track_apply_voice)
     preview_geo = page.evaluate(
         """() => {
-            const lanlanInput = document.getElementById('lanlan_name');
-            if (lanlanInput) lanlanInput.value = 'TestCatgirl';
+            const characterNameInput = document.getElementById('lanlan_name');
+            if (characterNameInput) characterNameInput.value = 'TestCatgirl';
             const btn = document.querySelector('.voice-preview-btn');
             const item = btn.closest('.voice-list-item');
             const info = item.querySelector('.voice-info');

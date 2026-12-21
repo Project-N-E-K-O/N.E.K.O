@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 from dataclasses import dataclass, field
 from functools import wraps
+from weakref import ref
 
 
 _start_context = contextvars.ContextVar("session_start_operation", default=None)
@@ -53,6 +54,34 @@ class SessionIdentity:
             and self.generation == getattr(manager, "_session_generation", None)
             and self.connection_generation == getattr(self.session, "_connection_generation", None)
         )
+
+
+@dataclass(slots=True, eq=False)
+class AttachmentRequest:
+    """Shared by pictures and their caption, including during startup replay."""
+
+    client: ref | None = None
+    generation: int | None = None
+    connection_generation: int | None = None
+    retired: bool = False
+    scheduled: bool = False
+
+    def bind(self, owner: SessionIdentity, *, scheduled=False) -> None:
+        # An uncaptioned upload must not keep a retired provider alive.
+        self.scheduled = scheduled
+        self.client = ref(owner.session)
+        self.generation = owner.generation
+        self.connection_generation = owner.connection_generation
+
+    def matches(self, manager) -> bool:
+        if self.retired:
+            return False
+        if self.client is None:
+            return True  # Queued for startup, no client has handled the photo yet.
+        session = self.client()
+        return session is not None and SessionIdentity(
+            session, self.generation, self.connection_generation,
+        ).is_current(manager)
 
 
 @dataclass(eq=False)

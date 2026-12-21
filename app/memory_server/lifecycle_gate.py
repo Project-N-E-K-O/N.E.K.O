@@ -41,7 +41,7 @@ from typing import Any, TypeVar
 from fastapi import HTTPException, routing as fastapi_routing
 from starlette.routing import Mount, compile_path
 
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger, validate_character_name_param
 from .task_registry import (
     CharacterTaskRegistry,
     SlotBinding,
@@ -416,7 +416,7 @@ class CharacterLifecycleGate:
         return cls(
             app_binding=SlotBinding(runtime_module, "app"),
             validate_name_binding=SlotBinding(
-                runtime_module, "validate_lanlan_name",
+                runtime_module, "validate_character_name_param",
             ),
             task_registry_binding=SlotBinding(
                 review_module, "task_registry", import_if_missing=True,
@@ -469,7 +469,7 @@ class CharacterLifecycleGate:
         validator = (
             self._validate_name_binding.get()
             if self._validate_name_binding is not None
-            else validate_lanlan_name
+            else validate_character_name_param
         )
         return validator(raw_name)
 
@@ -634,7 +634,7 @@ class CharacterLifecycleGate:
             raw_name = match.groupdict().get(path_rule.param)
             if not raw_name:
                 return None
-            # Endpoints normalize via validate_lanlan_name before character I/O;
+            # Endpoints normalize via validate_character_name_param before character I/O;
             # admission must key on the exact same normalized name.
             try:
                 return self._validate_character_name(raw_name)
@@ -735,33 +735,33 @@ class CharacterLifecycleGate:
 
     # ── Lifecycle phase & admission predicates ───────────────────────────
 
-    def is_publication_held(self, lanlan_name: str) -> bool:
+    def is_publication_held(self, character_name: str) -> bool:
         """Return whether ``lanlan_name`` is currently under a publication hold."""
         if self._publication_held_binding is not None:
             checker = self._publication_held_binding.get()
-            return bool(checker(lanlan_name))
-        return self._get_task_registry().is_publication_held(lanlan_name)
+            return bool(checker(character_name))
+        return self._get_task_registry().is_publication_held(character_name)
 
-    def is_retired(self, lanlan_name: str) -> bool:
+    def is_retired(self, character_name: str) -> bool:
         """Return whether ``lanlan_name`` is currently retired from derived tasks."""
-        return self._get_task_registry().is_retired(lanlan_name)
+        return self._get_task_registry().is_retired(character_name)
 
-    def is_publication_admitted(self, lanlan_name: str) -> bool:
+    def is_publication_admitted(self, character_name: str) -> bool:
         """Return whether new writes may open storage for ``lanlan_name``."""
-        return not self.is_publication_held(lanlan_name)
+        return not self.is_publication_held(character_name)
 
-    def _check_publication_admitted(self, lanlan_name: str) -> bool:
+    def _check_publication_admitted(self, character_name: str) -> bool:
         if self._publication_admitted_binding is not None:
             checker = self._publication_admitted_binding.get()
-            return bool(checker(lanlan_name))
-        return self.is_publication_admitted(lanlan_name)
+            return bool(checker(character_name))
+        return self.is_publication_admitted(character_name)
 
-    def is_periodic_write_admitted(self, lanlan_name: str) -> bool:
+    def is_periodic_write_admitted(self, character_name: str) -> bool:
         """Return whether optional/periodic writes are admitted for ``lanlan_name``."""
         if self._periodic_write_admitted_binding is not None:
             checker = self._periodic_write_admitted_binding.get()
-            return bool(checker(lanlan_name))
-        return self._get_task_registry().is_periodic_write_admitted(lanlan_name)
+            return bool(checker(character_name))
+        return self._get_task_registry().is_periodic_write_admitted(character_name)
 
     @contextmanager
     def periodic_write(self, name: str) -> Iterator[bool]:
@@ -797,88 +797,88 @@ class CharacterLifecycleGate:
         _, unfinished = await asyncio.wait(tuple(pending), timeout=remaining)
         return not unfinished
 
-    def is_in_admitted_context(self, lanlan_name: str) -> bool:
+    def is_in_admitted_context(self, character_name: str) -> bool:
         """Return whether the current task holds an active admission lease."""
-        return lanlan_name in self._admitted_context().get()
+        return character_name in self._admitted_context().get()
 
-    def is_engine_admitted(self, lanlan_name: str) -> bool:
+    def is_engine_admitted(self, character_name: str) -> bool:
         """Allow a request admitted before a publication hold to finish."""
         return (
-            self.is_in_admitted_context(lanlan_name)
-            or self._check_publication_admitted(lanlan_name)
+            self.is_in_admitted_context(character_name)
+            or self._check_publication_admitted(character_name)
         )
 
-    def phase_of(self, lanlan_name: str) -> CharacterLifecyclePhase:
+    def phase_of(self, character_name: str) -> CharacterLifecyclePhase:
         """Return the current lifecycle phase derived from live gate state."""
-        if self._releasing_counts.get(lanlan_name, 0) > 0:
+        if self._releasing_counts.get(character_name, 0) > 0:
             return CharacterLifecyclePhase.RELEASING
-        if self.is_publication_held(lanlan_name):
+        if self.is_publication_held(character_name):
             return CharacterLifecyclePhase.PUBLICATION_HELD
-        if self.is_retired(lanlan_name):
+        if self.is_retired(character_name):
             return CharacterLifecyclePhase.RETIRED
         return CharacterLifecyclePhase.LIVE
 
     @contextmanager
-    def releasing_character(self, lanlan_name: str) -> Iterator[None]:
+    def releasing_character(self, character_name: str) -> Iterator[None]:
         """Mark ``lanlan_name`` as actively draining/releasing within this block."""
-        self._releasing_counts[lanlan_name] = (
-            self._releasing_counts.get(lanlan_name, 0) + 1
+        self._releasing_counts[character_name] = (
+            self._releasing_counts.get(character_name, 0) + 1
         )
         try:
             yield
         finally:
-            remaining = self._releasing_counts.get(lanlan_name, 0) - 1
+            remaining = self._releasing_counts.get(character_name, 0) - 1
             if remaining > 0:
-                self._releasing_counts[lanlan_name] = remaining
+                self._releasing_counts[character_name] = remaining
             else:
-                self._releasing_counts.pop(lanlan_name, None)
+                self._releasing_counts.pop(character_name, None)
 
     # ── Foreground request admission & race-free drain ───────────────────
 
     def begin_foreground_request(
         self,
-        lanlan_name: str,
+        character_name: str,
     ) -> Token[frozenset[str]] | None:
         """Atomically admit one foreground request before its first await."""
-        if not self._check_publication_admitted(lanlan_name):
+        if not self._check_publication_admitted(character_name):
             return None
         active = self._active_requests()
-        active[lanlan_name] = active.get(lanlan_name, 0) + 1
+        active[character_name] = active.get(character_name, 0) + 1
         ctx_var = self._admitted_context()
-        return ctx_var.set(ctx_var.get() | {lanlan_name})
+        return ctx_var.set(ctx_var.get() | {character_name})
 
     def end_foreground_request(
         self,
-        lanlan_name: str,
+        character_name: str,
         context_token: Token[frozenset[str]],
     ) -> None:
         """Release one admitted foreground request and wake drain waiters on zero."""
         self._admitted_context().reset(context_token)
-        self.finish_foreground_request(lanlan_name)
+        self.finish_foreground_request(character_name)
 
-    def finish_foreground_request(self, lanlan_name: str) -> None:
+    def finish_foreground_request(self, character_name: str) -> None:
         """Decrement active foreground writes; atomically pop and set event on 1->0."""
         active = self._active_requests()
-        remaining = active.get(lanlan_name, 0) - 1
+        remaining = active.get(character_name, 0) - 1
         if remaining > 0:
-            active[lanlan_name] = remaining
+            active[character_name] = remaining
             return
-        active.pop(lanlan_name, None)
-        event = self._request_events().pop(lanlan_name, None)
+        active.pop(character_name, None)
+        event = self._request_events().pop(character_name, None)
         if event is not None:
             event.set()
 
     @contextmanager
-    def admit_foreground_write(self, lanlan_name: str) -> Iterator[bool]:
+    def admit_foreground_write(self, character_name: str) -> Iterator[bool]:
         """Context manager admitting one foreground write request."""
-        context_token = self.begin_foreground_request(lanlan_name)
+        context_token = self.begin_foreground_request(character_name)
         if context_token is None:
             yield False
             return
         try:
             yield True
         finally:
-            self.end_foreground_request(lanlan_name, context_token)
+            self.end_foreground_request(character_name, context_token)
 
     @contextmanager
     def optional_character_write(self, name: str) -> Iterator[bool]:
@@ -914,7 +914,7 @@ class CharacterLifecycleGate:
 
     async def wait_for_foreground_requests(
         self,
-        lanlan_name: str,
+        character_name: str,
         deadline: float | None = None,
     ) -> bool:
         """Drain admitted foreground writes without calling ``event.clear()``.
@@ -923,7 +923,7 @@ class CharacterLifecycleGate:
         requests remain positive, and are popped and signaled atomically in
         ``finish_foreground_request`` when the count transitions ``1 -> 0``.
         """
-        if self._active_requests().get(lanlan_name, 0) <= 0:
+        if self._active_requests().get(character_name, 0) <= 0:
             return True
         loop = asyncio.get_running_loop()
         if deadline is None:
@@ -932,9 +932,9 @@ class CharacterLifecycleGate:
             return False
         try:
             async with asyncio.timeout_at(deadline):
-                while self._active_requests().get(lanlan_name, 0) > 0:
+                while self._active_requests().get(character_name, 0) > 0:
                     events = self._request_events()
-                    event = events.get(lanlan_name)
+                    event = events.get(character_name)
                     event_loop = getattr(event, "_loop", None)
                     if (
                         event is None
@@ -942,8 +942,8 @@ class CharacterLifecycleGate:
                         or (event_loop is not None and event_loop is not loop)
                     ):
                         event = asyncio.Event()
-                        events[lanlan_name] = event
-                    if self._active_requests().get(lanlan_name, 0) <= 0:
+                        events[character_name] = event
+                    if self._active_requests().get(character_name, 0) <= 0:
                         break
                     await event.wait()
         except TimeoutError:
@@ -1054,7 +1054,7 @@ class CharacterLifecycleGate:
 
     def dispose_character_engines_across_generations(
         self,
-        lanlan_name: str,
+        character_name: str,
     ) -> tuple[int, int]:
         """Dispose one character's SQLite engines across current and deferred managers.
 
@@ -1081,7 +1081,7 @@ class CharacterLifecycleGate:
         try:
             for index, manager in enumerate(managers):
                 try:
-                    if manager.dispose_engine(lanlan_name, retain_on_failure=True):
+                    if manager.dispose_engine(character_name, retain_on_failure=True):
                         released_count += 1
                 except Exception as exc:
                     errors.append((index, exc))

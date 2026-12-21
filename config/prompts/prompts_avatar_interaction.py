@@ -1022,7 +1022,7 @@ def _sanitize_avatar_interaction_text_context(
 
 def _build_avatar_interaction_instruction(
     language: str | None,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
     payload: dict,
     local_record: dict | None = None,
@@ -1041,7 +1041,7 @@ def _build_avatar_interaction_instruction(
             locale, _AVATAR_INTERACTION_RPS_PROMPT_PROFILES["en"]
         )
         actor = _avatar_interaction_prompt_actor(locale, master_name)
-        avatar = str(lanlan_name or "").strip()
+        avatar = str(character_name or "").strip()
         result = str(profile["results"][round_result]).format(
             actor=actor, avatar=avatar
         )
@@ -1077,7 +1077,7 @@ def _build_avatar_interaction_instruction(
 
     actor = _avatar_interaction_prompt_actor(locale, master_name)
     return str(reaction_profile["reaction_focus"]).format(
-        lanlan_name=lanlan_name, master_name=actor, actor=actor
+        lanlan_name=character_name, master_name=actor, actor=actor
     )
 
 

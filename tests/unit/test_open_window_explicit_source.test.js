@@ -88,7 +88,7 @@ test('C4 runtime: theater/curtain/mirror.js show() calls openWindow({ source: "t
     postMessage() {}
   }
   const win = {
-    __LANLAN_IS_ELECTRON_PET__: true,
+    __NEKO_IS_ELECTRON_PET__: true,
     BroadcastChannel: FakeBroadcastChannel,
     nekoGalCurtain: { enabled: () => true, state: () => ({ active: true, sessionId: 'sess-1' }) },
     reactChatWindowHost: {

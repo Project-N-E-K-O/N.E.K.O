@@ -69,12 +69,12 @@ async def _handle_drawing_guess_input_payload_locked(
     vision_turn_fn: Callable[..., Awaitable[dict]],
 ) -> dict[str, Any]:
     if data.get("summary_chat_only"):
-        lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
+        character_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
         _append_game_chat(session, "user", text, kind="summary_chat")
         line = await chat_line_fn(
             session=session,
             locale=locale,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             user_text=text,
             event="summary_chat",
         )
@@ -93,13 +93,13 @@ async def _handle_drawing_guess_input_payload_locked(
     if session.get("phase") != "user_guessing":
         _adopt_pending_ai_drawing_review(session, reason="round_input_after_phase_advanced")
         phase = str(session.get("phase") or "")
-        lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
+        character_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
         feedback_intent: dict[str, Any] | None = None
         if phase == "ai_guess_feedback" and not _is_ai_retry_hint(text):
             feedback_intent = await classify_intent_fn(
                 session=session,
                 locale=locale,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 user_text=text,
                 phase=phase,
             )
@@ -114,7 +114,7 @@ async def _handle_drawing_guess_input_payload_locked(
             return await vision_turn_fn(
                 session=session,
                 locale=locale,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 image_data_url=str(data.get("image_data_url") or ""),
                 user_hint=text,
             )
@@ -126,7 +126,7 @@ async def _handle_drawing_guess_input_payload_locked(
             return await vision_turn_fn(
                 session=session,
                 locale=locale,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 image_data_url=str(data.get("image_data_url") or ""),
                 user_hint=text,
                 live_preview=True,
@@ -143,7 +143,7 @@ async def _handle_drawing_guess_input_payload_locked(
             line = await chat_line_fn(
                 session=session,
                 locale=locale,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 user_text=text,
                 event=event,
             )
@@ -155,7 +155,7 @@ async def _handle_drawing_guess_input_payload_locked(
                     return await vision_turn_fn(
                         session=session,
                         locale=locale,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         image_data_url="",
                         user_hint="",
                         proposed_guess={
@@ -185,11 +185,11 @@ async def _handle_drawing_guess_input_payload_locked(
     guessed_word = extract_guess_fn(text)
     input_intent: dict[str, Any] | None = None
     if guessed_word is None and not _is_hint_request(text):
-        lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
+        character_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
         input_intent = await classify_intent_fn(
             session=session,
             locale=locale,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             user_text=text,
             phase="user_guessing",
         )
@@ -226,7 +226,7 @@ async def _handle_drawing_guess_input_payload_locked(
                 line, line_source = await game_line_fn(
                     session=session,
                     locale=locale,
-                    lanlan_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
+                    character_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
                     event="user_guess_correct",
                     fallback=fallback_line,
                     details={
@@ -253,7 +253,7 @@ async def _handle_drawing_guess_input_payload_locked(
         line, line_source = await game_line_fn(
             session=session,
             locale=locale,
-            lanlan_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
+            character_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
             event="user_guess_wrong",
             fallback=_localized_line(locale, "user_wrong"),
             details={
@@ -306,7 +306,7 @@ async def _handle_drawing_guess_input_payload_locked(
             line, line_source = await game_line_fn(
                 session=session,
                 locale=locale,
-                lanlan_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
+                character_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
                 event="hint_request",
                 fallback=fallback_line,
                 details={
@@ -340,7 +340,7 @@ async def _handle_drawing_guess_input_payload_locked(
         line, line_source = await game_line_fn(
             session=session,
             locale=locale,
-            lanlan_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
+            character_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
             event="hint_request",
             fallback=_localized_line(locale, "chat_fallback"),
             details=hint_details,
@@ -357,11 +357,11 @@ async def _handle_drawing_guess_input_payload_locked(
         }
 
     _append_game_chat(session, "user", text, kind="chat")
-    lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
+    character_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
     line = await chat_line_fn(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         user_text=text,
         event="guessing_chat",
     )
@@ -448,7 +448,7 @@ async def _handle_drawing_guess_timeout_payload(
             line, line_source = await game_line_fn(
                 session=session,
                 locale=locale,
-                lanlan_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
+                character_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
                 event="user_guess_timeout",
                 fallback=fallback_line,
                 details={
@@ -484,7 +484,7 @@ async def _settle_drawing_guess_ai_timeout(
     answer = _WORD_BY_ID[str(session["user_word_id"])]
     session["phase"] = "summary"
     attempts = int(session.get("ai_guess_attempts") or 0)
-    lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
+    character_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
     fallback_line = _localized_line(locale, "ai_wrong")
     result = {
         "ok": True,
@@ -506,7 +506,7 @@ async def _settle_drawing_guess_ai_timeout(
         evaluate_fn(
             session=session,
             locale=locale,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             correct=False,
             answer=answer,
             guessed_word=None,
@@ -517,7 +517,7 @@ async def _settle_drawing_guess_ai_timeout(
         line, line_source = await game_line_fn(
             session=session,
             locale=locale,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             event="ai_guess_final_miss",
             fallback=fallback_line,
             details={
@@ -535,7 +535,7 @@ async def _settle_drawing_guess_ai_timeout(
         result["memory"] = await write_memory_fn(
             session=session,
             locale=locale,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             correct=False,
             answer=answer,
             guessed_word=None,
@@ -556,7 +556,7 @@ async def _run_drawing_guess_vision_turn(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     image_data_url: str,
     user_hint: str,
     settle_on_miss: bool = False,
@@ -600,7 +600,7 @@ async def _run_drawing_guess_vision_turn(
                 model_guess = await vision_guess_fn(
                     session=guess_session,
                     locale=locale,
-                    lanlan_name=lanlan_name,
+                    character_name=character_name,
                     image_data_url=image_data_url,
                     user_hint=user_hint,
                     is_current=vision_is_current,
@@ -609,13 +609,13 @@ async def _run_drawing_guess_vision_turn(
                     model_guess = await text_guess_fn(
                         session=guess_session,
                         locale=locale,
-                        lanlan_name=lanlan_name,
+                        character_name=character_name,
                         user_hint=user_hint,
                     )
         except TimeoutError:
             log.info(
                 "drawing_guess combined guess budget exhausted: lanlan=%s session=%s",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
             )
     source = str(model_guess.get("source") or "model_guess") if model_guess else "fallback_static"
@@ -642,7 +642,7 @@ async def _run_drawing_guess_vision_turn(
         if answer_blocked:
             log.info(
                 "drawing_guess visual guess line rejected: lanlan=%s session=%s source=%s reason=hidden_answer_alias",
-                lanlan_name,
+                character_name,
                 session.get("session_id") or "",
                 source,
             )
@@ -671,7 +671,7 @@ async def _run_drawing_guess_vision_turn(
         message, message_source = await game_line_fn(
             session=guess_session,
             locale=locale,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             event=event,
             fallback=_localized_line(locale, "ai_correct" if correct else "ai_wrong"),
             details=line_details,
@@ -723,7 +723,7 @@ async def _run_drawing_guess_vision_turn(
             evaluation, evaluation_source = await evaluate_fn(
                 session=session,
                 locale=locale,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 correct=correct,
                 answer=answer,
                 guessed_word=guessed_word,
@@ -734,7 +734,7 @@ async def _run_drawing_guess_vision_turn(
             result["memory"] = await write_memory_fn(
                 session=session,
                 locale=locale,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 correct=correct,
                 answer=answer,
                 guessed_word=guessed_word,
@@ -747,7 +747,7 @@ async def _run_drawing_guess_vision_turn(
     _append_game_chat(session, "assistant", message, kind="vision_guess")
     log.info(
         "drawing_guess AI vision result: lanlan=%s session=%s source=%s attempt=%s correct=%s",
-        lanlan_name,
+        character_name,
         session.get("session_id") or "",
         source,
         attempts,

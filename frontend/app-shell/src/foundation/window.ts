@@ -59,7 +59,7 @@ interface PageState {
     gameRouteStateRevision: number;
     gameRouteAppliedQueryGeneration?: number;
     gameRouteQueryGeneration?: number;
-    gameRouteQueryGenerationLanlanName?: string;
+    gameRouteQueryGenerationCharacterName?: string;
 }
 interface SessionGlobals {
     appState: PageState;

@@ -181,18 +181,18 @@ def _remove_callback_from_manager(mgr: Any, callback: Mapping[str, Any]) -> None
         ]
 
 
-def _resolve_topic_manager(lanlan_name: str) -> Any:
+def _resolve_topic_manager(character_name: str) -> Any:
     """Resolve the live session manager, logging why when it is unavailable."""
     if _session_manager_getter is None:
-        logger.info("[%s] topic hook delivery skipped: no session manager getter", lanlan_name)
+        logger.info("[%s] topic hook delivery skipped: no session manager getter", character_name)
         return None
-    mgr = _session_manager_getter(lanlan_name)
+    mgr = _session_manager_getter(character_name)
     if mgr is None:
-        logger.info("[%s] topic hook delivery skipped: no session manager", lanlan_name)
+        logger.info("[%s] topic hook delivery skipped: no session manager", character_name)
     return mgr
 
 
-def _topic_activity_gate_open(mgr: Any, lanlan_name: str) -> bool:
+def _topic_activity_gate_open(mgr: Any, character_name: str) -> bool:
     """Whether the activity propensity gate allows interrupting right now.
 
     Deep topic hooks are fresh text openers, so they respect the same gate as
@@ -211,12 +211,12 @@ def _topic_activity_gate_open(mgr: Any, lanlan_name: str) -> bool:
     if not allowed:
         logger.info(
             "[%s] topic hook delivery skipped: activity propensity restricts proactive interruption",
-            lanlan_name,
+            character_name,
         )
     return allowed
 
 
-def _topic_manager_release_gate_open(mgr: Any, lanlan_name: str) -> bool:
+def _topic_manager_release_gate_open(mgr: Any, character_name: str) -> bool:
     """Whether the proactive manager would release a submitted callback now."""
     gate = getattr(mgr, "_can_release_proactive", None)
     if not callable(gate):
@@ -224,38 +224,38 @@ def _topic_manager_release_gate_open(mgr: Any, lanlan_name: str) -> bool:
     try:
         allowed = bool(gate())
     except Exception as exc:
-        logger.debug("[%s] topic hook manager release preflight failed: %s", lanlan_name, exc)
+        logger.debug("[%s] topic hook manager release preflight failed: %s", character_name, exc)
         return False
     if not allowed:
         logger.info(
             "[%s] topic hook delivery skipped: proactive manager cannot release yet",
-            lanlan_name,
+            character_name,
         )
     return allowed
 
 
-def _topic_proactive_switch_open(lanlan_name: str) -> bool:
+def _topic_proactive_switch_open(character_name: str) -> bool:
     try:
         from utils.preferences import load_global_conversation_settings
         enabled = bool(load_global_conversation_settings().get("proactiveChatEnabled", True))
     except Exception as exc:
-        logger.debug("[%s] topic hook proactive switch check failed closed: %s", lanlan_name, exc)
+        logger.debug("[%s] topic hook proactive switch check failed closed: %s", character_name, exc)
         return False
     if not enabled:
-        logger.debug("[%s] topic hook delivery skipped: proactive chat is disabled", lanlan_name)
+        logger.debug("[%s] topic hook delivery skipped: proactive chat is disabled", character_name)
     return enabled
 
 
 def topic_hook_delivery_available(
-    lanlan_name: str,
+    character_name: str,
     *,
     include_manager_release: bool = True,
 ) -> bool:
     """Preflight whether a topic hook could be delivered right now."""
-    mgr = _resolve_topic_manager(lanlan_name)
+    mgr = _resolve_topic_manager(character_name)
     if mgr is None:
         return False
-    if not _topic_proactive_switch_open(lanlan_name):
+    if not _topic_proactive_switch_open(character_name):
         return False
     is_goodbye_silent = getattr(mgr, "is_goodbye_silent", None)
     has_silent_gate = (
@@ -267,18 +267,18 @@ def topic_hook_delivery_available(
             if bool(is_goodbye_silent()):
                 logger.info(
                     "[%s] topic hook delivery skipped: goodbye silence is active",
-                    lanlan_name,
+                    character_name,
                 )
                 return False
         except Exception as exc:
             logger.warning(
                 "[%s] topic hook goodbye-silent preflight failed open: %s",
-                lanlan_name,
+                character_name,
                 exc,
             )
-    if not _topic_activity_gate_open(mgr, lanlan_name):
+    if not _topic_activity_gate_open(mgr, character_name):
         return False
-    if include_manager_release and not _topic_manager_release_gate_open(mgr, lanlan_name):
+    if include_manager_release and not _topic_manager_release_gate_open(mgr, character_name):
         return False
     if callable(getattr(mgr, "submit_proactive_callback", None)):
         return True
@@ -305,7 +305,7 @@ def _live_topic_lang(mgr: Any, captured_lang: str) -> str:
     return live_lang if isinstance(live_lang, str) and live_lang else captured_lang
 
 
-async def _deliver_via_proactive_manager(mgr: Any, callback: dict, lanlan_name: str) -> bool:
+async def _deliver_via_proactive_manager(mgr: Any, callback: dict, character_name: str) -> bool:
     """Submit through the proactive manager and wait for the delivery ack."""
     future = asyncio.get_running_loop().create_future()
     callback[DELIVERY_ACK_FUTURE_KEY] = future
@@ -323,18 +323,18 @@ async def _deliver_via_proactive_manager(mgr: Any, callback: dict, lanlan_name: 
             return True
         raise
     except asyncio.TimeoutError:
-        logger.info("[%s] topic hook delivery timed out waiting for proactive ack", lanlan_name)
+        logger.info("[%s] topic hook delivery timed out waiting for proactive ack", character_name)
         return False
     finally:
         callback.pop(DELIVERY_ACK_FUTURE_KEY, None)
 
 
-async def _deliver_via_agent_callbacks(mgr: Any, callback: dict, lanlan_name: str) -> bool:
+async def _deliver_via_agent_callbacks(mgr: Any, callback: dict, character_name: str) -> bool:
     """Fallback delivery for managers without the proactive manager front stage."""
     enqueue = getattr(mgr, "enqueue_agent_callback", None)
     trigger = getattr(mgr, "trigger_agent_callbacks", None)
     if not callable(enqueue) or not callable(trigger):
-        logger.info("[%s] topic hook delivery skipped: manager cannot deliver callbacks", lanlan_name)
+        logger.info("[%s] topic hook delivery skipped: manager cannot deliver callbacks", character_name)
         return False
     enqueue(callback)
     return bool(await trigger())
@@ -342,7 +342,7 @@ async def _deliver_via_agent_callbacks(mgr: Any, callback: dict, lanlan_name: st
 
 async def trigger_topic_hook_once(
     *,
-    lanlan_name: str,
+    character_name: str,
     material: Mapping[str, Any],
     lang: str,
 ) -> bool:
@@ -354,11 +354,11 @@ async def trigger_topic_hook_once(
     pool may retry and mark used / burn quota.
     """
     if not topic_hook_delivery_available(
-        lanlan_name,
+        character_name,
         include_manager_release=False,
     ):
         return False
-    mgr = _resolve_topic_manager(lanlan_name)
+    mgr = _resolve_topic_manager(character_name)
     if mgr is None:
         return False
 
@@ -367,9 +367,9 @@ async def trigger_topic_hook_once(
 
     try:
         if callable(getattr(mgr, "submit_proactive_callback", None)):
-            delivered = await _deliver_via_proactive_manager(mgr, callback, lanlan_name)
+            delivered = await _deliver_via_proactive_manager(mgr, callback, character_name)
         else:
-            delivered = await _deliver_via_agent_callbacks(mgr, callback, lanlan_name)
+            delivered = await _deliver_via_agent_callbacks(mgr, callback, character_name)
     except BaseException:
         # Cancellation or a delivery error: drop the queued copy before
         # propagating so it cannot surface outside the pool's bookkeeping.

@@ -33,7 +33,7 @@ def chat(monkeypatch, tmp_path):
     manager = _make_callback_media_manager(session)
     profile = {}
     assign_new_character_uid(profile)
-    manager.lanlan_basic_config = {manager.lanlan_name: profile}
+    manager.character_basic_config = {manager.lanlan_name: profile}
     manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
     manager._start_turn_context = Mock(return_value=None)
     manager._collect_turn_context = AsyncMock(return_value=None)
@@ -300,7 +300,7 @@ async def test_accepted_read_cannot_finish_a_newer_input_or_call(chat, monkeypat
         return True
 
     if case == "cleanup":
-        manager._clear_tts_pipeline = AsyncMock(side_effect=lambda: runtime.interrupt(manager))
+        manager._clear_tts_pipeline = AsyncMock(side_effect=lambda *, still_owned: runtime.interrupt(manager))
         manager.send_user_activity = AsyncMock()
 
     monkeypatch.setattr(install_life, "try_local_read", accepted)

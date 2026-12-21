@@ -123,7 +123,7 @@ def _creds(side: str = "guest") -> VisitCredentials:
 class FakeSession(tw.VisitTransportSession):
     def __init__(self, side: str = "guest") -> None:
         self.log: list = []
-        super().__init__(visit_id=VISIT_ID, side=side, lanlan_name=LANLAN, liveness=_Liveness(),
+        super().__init__(visit_id=VISIT_ID, side=side, character_name=LANLAN, liveness=_Liveness(),
                          outbox=_Outbox(self.log))
         self.preflights: list[dict] = []
         self.sdk: list[dict] = []
