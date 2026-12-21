@@ -21,7 +21,7 @@
  *   NekoUI.createStatePill({ kind, title, statusText })   状态胶囊：一屏只回答「现在是好的吗」（圆记号、一句大的状态、小状态点、右端一个动作）
  *   NekoUI.createPlanCard({ icon, title, hint, current }) 大方案卡：几条路里选一条，并排放进 .nk-plancards
  *   NekoUI.createScreenHead({ title, onBack, extra })     屏标题那一行：返回圆钮、这一屏的名字、名字后面一个小标签
- *   NekoUI.createQuietLink({ label, onClick })            安静的文字入口：一般不用进去的地方（「进阶」）
+ *   NekoUI.createQuietLink({ label, onClick, opensWindow })  安静的文字入口：一般不用进去的地方（「进阶」）；去另一个窗口的给 opensWindow
  *   NekoUI.createGuide({ say, onPoke })                   她和气泡：页面角落里的她，加一句她说的话；图从哪来在 NekoUI.guideImage 一处定
  *   NekoUI.createChip({ label })                          小胶囊标签（「一般不用改」），只用来看
  *   NekoUI.attachMarquee(text, row)                       一行放不下的文字：省略号，鼠标移上去滚动着看全
@@ -3432,6 +3432,8 @@
 
     // 安静的文字入口：一般不用进去的地方（「进阶」）。一行带下划线的字加一个小箭头，是一颗按钮。一屏一两个。
     // label / labelKey：字；onClick：点了做什么。返回元素本身。
+    // opensWindow：点了会打开另一个窗口（「打开事务所」）。字前面放开新窗口的图标，后面不再有小箭头。
+    // 和页面标题、一颗按钮排在同一条上时用小号：className: 'nk-quietlink--sm'。
     function createQuietLink(options) {
         const opts = options || {};
         const root = document.createElement('button');
@@ -3441,8 +3443,8 @@
         if (opts.id) root.id = opts.id;
         const text = document.createElement('span');
         setText(text, opts.labelKey, opts.label);
-        root.appendChild(text);
-        root.appendChild(icon('chev-right'));
+        if (opts.opensWindow) root.append(icon('external'), text);
+        else root.append(text, icon('chev-right'));
         if (typeof opts.onClick === 'function') root.addEventListener('click', opts.onClick);
         return root;
     }
