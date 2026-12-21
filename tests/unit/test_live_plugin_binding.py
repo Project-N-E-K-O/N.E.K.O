@@ -1,9 +1,10 @@
 """The confirmed callback must never fall back to ordinary name-only dispatch."""
 
+import asyncio
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import FastAPI
 import pytest
@@ -497,3 +498,62 @@ async def test_ordinary_timeout_after_repeated_lost_replies(monkeypatch, handler
         await register("clean", 15)
         for number in ("first", "second", "third"):
             assert registry.get_plugin_tool_timeout("demo", "save", number) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler", [None, "registered-handler"])
+async def test_failed_first_notification_does_not_enable_callbacks(monkeypatch, handler):
+    from plugin.core.communication import PluginCommunicationResourceManager as Comm
+
+    manager = _Session("A")
+    async with _services(monkeypatch, {"A": manager}) as host:
+        manager.session = None
+        manager._sync_tools_to_active_session = AsyncMock(side_effect=RuntimeError("sync failed"))
+        await Comm._handle_llm_tool_register(SimpleNamespace(plugin_id="demo", logger=Mock()), {
+            "type": "LLM_TOOL_REGISTER", "plugin_id": "demo", "name": "save", "description": "test",
+            "parameters": {}, "registration_id": "first", "timeout_seconds": 45, "live_handler_id": handler,
+        })
+        manager._sync_tools_to_active_session.assert_awaited()
+        assert manager.tool_registry.get("save") is None
+        assert tool_router.replay_remote_tools(_Session("A"), "A") == []
+        assert not registry.has_plugin_tool("demo", "save")
+        assert registry.confirmed_tool_binding("demo", "save", "A", "first", host) is None
+        host.trigger.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_late_refresh_after_early_withdrawal_keeps_ordinary_timeout(monkeypatch):
+    manager = _Session("A")
+    async with _services(monkeypatch, {"A": manager}) as host:
+        await registry.register_remote_tool(
+            plugin_id="demo", name="save", description="old", parameters={},
+            timeout_seconds=90, registration_id="first",
+        )
+        original = registry._post_register
+        late = []
+
+        async def delay(*args, **kwargs):
+            late.append((args, kwargs))
+            raise asyncio.CancelledError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(registry, "_post_register", delay)
+            with pytest.raises(asyncio.CancelledError):
+                await registry.register_remote_tool(
+                    plugin_id="demo", name="save", description="refresh", parameters={},
+                    timeout_seconds=45, registration_id="late", live_handler_id="handler",
+                )
+
+        assert registry.get_plugin_tool_timeout("demo", "save") == 90
+        args, kwargs = late.pop()
+        await original(*args, **kwargs)
+        assert manager.tool_registry.get("save").metadata["registration_id"] == "late"
+        result = await manager.tool_registry.execute(ToolCall(name="save", arguments={}, call_id="ordinary"))
+        assert not result.is_error
+        assert host.trigger.await_args.args[2] == 45
+        assert registry.confirmed_tool_binding("demo", "save", "A", "late", host) is None
+        await registry.register_remote_tool(
+            plugin_id="demo", name="save", description="new", parameters={},
+            timeout_seconds=60, registration_id="final",
+        )
+        assert registry.get_plugin_tool_timeout("demo", "save", "late") is None

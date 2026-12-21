@@ -808,13 +808,21 @@ async def _register_remote_tool_locked(
         if host is not None and isinstance(exc, RemoteToolError) and exc.code == "rejected":
             failures = exc.body.get("failed_roles") or ()
             if any(isinstance(f, dict) and f.get("registration_id") == registration_id for f in failures):
-                async with _lock:
-                    if not stopped():
-                        _track_registration(plugin_id, name, role, {
-                            "timeout_seconds": float(timeout_seconds),
-                            "registration_id": registration_id,
-                            **live_binding,
-                        }, failures)
+                if not tracked:
+                    # A definitive failure cannot turn a new name into a callable
+                    # tool, even if main wrote before synchronization failed.
+                    await _remove_registration(
+                        plugin_id=plugin_id, name=name, role=role, registration_id=registration_id,
+                        why="first registration rejected",
+                    )
+                else:
+                    async with _lock:
+                        if not stopped():
+                            _track_registration(plugin_id, name, role, {
+                                "timeout_seconds": float(timeout_seconds),
+                                "registration_id": registration_id,
+                                **live_binding,
+                            }, failures)
         # The plugin runs. A definite failure (nothing sent, an error status,
         # ``rejected``) is raised as it is. A lost or unreadable answer leaves
         # the outcome unknown: main_server may hold the tool while nothing
@@ -1281,6 +1289,15 @@ async def _apply_unregister_answer(
             r for r in (refused_roles or [])
             if isinstance(r, dict) and r.get("reason") == "different registration"
         ]
+        # A withdrawal may reach main before the cancelled refresh. Keep
+        # just its local budget with the existing registrations, without
+        # making the refresh current or inheriting a Live handler.
+        pending = entry.get("pending_timeout")
+        if pending and drop_tracking_only_of == pending[0] and body.get("removed") is False:
+            records = entry.get("scopes", {None: entry}).values() if role is None else [_registration(entry, role)]
+            for record in records:
+                if record:
+                    record.setdefault("unsettled_timeouts", {})[pending[0]] = pending[1]
         # A late response for a different ID must not remove a sibling.
         _forget_registration(
             plugin_id, name, role, expected if _uses_registration_ids(entry) else drop_tracking_only_of,
