@@ -186,6 +186,36 @@ async def test_expired_id_is_dropped_and_the_tool_fact_is_sent_once(monkeypatch)
         await client.close()
 
 
+def _cut_off_sends(monkeypatch, live):
+    """Hand each result to the transport, then cancel while its buffer drains."""
+    send = live.socket.send
+
+    async def congested(raw):
+        await send(raw)
+        if json.loads(raw)["type"] == "session.commentary.append":
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(live.socket, "send", congested)
+
+
+@pytest.mark.asyncio
+async def test_a_write_cut_off_by_the_timeout_is_not_delivered_twice(monkeypatch):
+    host, client, sock = await _ready(monkeypatch, "memory", "recall_memory", AsyncMock(return_value="blue"))
+    client.on_live_delegation = AsyncMock(return_value=None)
+    live = client.ws
+    _cut_off_sends(monkeypatch, live)
+    try:
+        await live.handle(caption("question"))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending, return_exceptions=True)
+        await live.handle(delegation("late"))
+        await asyncio.gather(*live.pending, return_exceptions=True)
+        writes = [item for item in sock.sent if item["type"] == "session.commentary.append"]
+        assert len(writes) == 1
+    finally:
+        await client.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["id_expires", "window_closes", "speech"])
 async def test_id_expiring_behind_a_queued_frame_still_leaves_the_lookup_window(monkeypatch, case):
@@ -355,7 +385,7 @@ async def test_knowledge_hits_reach_live_within_its_update_limit(monkeypatch, li
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("other", [None, "before", "during", "next_turn"])
-@pytest.mark.parametrize("case", ["sent", "oversize", "error", "timeout", "unsent"])
+@pytest.mark.parametrize("case", ["sent", "oversize", "error", "timeout", "unsent", "cut_off"])
 async def test_waiting_bubble_goes_out_with_a_lookup_that_sent_nothing(monkeypatch, case, other):
     """Only the lookup's own bubble; one shared with or taken by another tool stays."""
     from main_logic.core.focus import FocusMixin
@@ -400,6 +430,8 @@ async def test_waiting_bubble_goes_out_with_a_lookup_that_sent_nothing(monkeypat
         from main_logic.omni_realtime_client import _live_judgment
 
         monkeypatch.setattr(_live_judgment.asyncio, "timeout", lambda _: window(0.2))
+    if case == "cut_off":  # Whether it arrived is unknown, so do not wait for her.
+        _cut_off_sends(monkeypatch, live)
     try:
         if other == "before":
             await dispatch(another)
@@ -420,7 +452,7 @@ async def test_waiting_bubble_goes_out_with_a_lookup_that_sent_nothing(monkeypat
             finish.set()
         await asyncio.gather(*live.pending, return_exceptions=True)
         await asyncio.gather(*fired)
-        assert len(sock.sent) == 1 + (case == "sent")
+        assert len(sock.sent) == 1 + (case in ("sent", "cut_off"))
         lit = case == "sent" or other is not None
         assert host._focus_thinking_active is lit
         assert host._tool_wait_bubble is lit

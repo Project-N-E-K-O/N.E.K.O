@@ -181,6 +181,7 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
 @pytest.mark.parametrize("case, checks", [
     ("none", 1), ("error", 1), ("open", 1), ("card", 0), ("acted", 0), ("new_input", 0), ("speaking", 0),
     ("continued", 1), ("continued_acted", 0), ("continued_renewed", 1),
+    ("card_lost", 1), ("card_lost_first", 1),
 ])
 async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkeypatch, case, checks, agent_enabled):
     """The turn check skipped for a possible card runs once when no card comes."""
@@ -223,7 +224,7 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
         await finish.wait()
         if case == "error":
             raise RuntimeError("no model")
-        return (item, '{"title":"blue"}', "plugin:notes / save") if case == "card" else None
+        return (item, '{"title":"blue"}', "plugin:notes / save") if case.startswith("card") else None
 
     monkeypatch.setattr(live_plugin, "_select", choose)
     client.on_live_intent = AsyncMock(return_value="plugin")
@@ -243,18 +244,26 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
         await live.handle(caption("帮我打开悬浮字幕"))
         await live.dialogue.commit_input()
         await asyncio.wait_for(entered.wait(), 1)
+        if case.startswith("card_lost"):
+            async def refuse(frame):
+                if frame.get("question"):
+                    raise ConnectionError("window gone")
+
+            host.websocket.send_json.side_effect = refuse
         queue.put({"type": "user", "data": {"data": "帮我打开悬浮字幕", "input_type": "transcript"}})
         queue.put({"type": "json", "data": {
             "type": "assistant_response", "text": "好，这就开", "isNewMessage": True,
         }})
-        if case == "open":
+        early = case in ("open", "card_lost_first")
+        if early:
             finish.set()
             await asyncio.gather(*live.pending)
+            await asyncio.sleep(0.05)
         host._turn_acted_through_tools = case == "acted"
         host._queue_turn_end(None)
         await drained()
         check = publish if agent_enabled else local
-        assert check.await_count == int(case == "open")
+        assert check.await_count == int(early)
         if case.startswith("continued"):
             # A short pause splits her reply to the same request into two turn ends.
             if case == "continued_renewed":
@@ -279,7 +288,7 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
             if agent_enabled:
                 assert said["user_turn_serial"] == 1
                 assert "这就开" in json.dumps(said["messages"], ensure_ascii=False)
-                assert ("马上就好" in json.dumps(said["messages"], ensure_ascii=False)) is (case == "continued")
+                assert ("马上就好" in json.dumps(said["messages"], ensure_ascii=False)) is (case != "none" and case.startswith("continued"))
             else:
                 assert "好，这就开" in said["reply_text"]
         # Settled for good: nothing later checks the turn again.
@@ -289,12 +298,32 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
         await drained()
         assert check.await_count == checks
         cards = [c for c in host.websocket.send_json.await_args_list if c.args[0].get("question")]
-        assert len(cards) == int(case == "card")
+        if not case.startswith("card_lost"):
+            assert len(cards) == int(case == "card")
     finally:
         finish.set()
         connector.cancel()
         await client.close()
         await runtime.close_all([host])
+
+
+def test_what_she_goes_on_to_say_joins_the_held_check():
+    from main_logic.cross_server import _continue_held_turn
+
+    def her(text):
+        return {"role": "assistant", "content": text}
+
+    asked = {"role": "user", "content": "open it", "attachments": ["image"]}
+    # Images are only attached to the first part.
+    held, messages = _continue_held_turn(
+        [asked, her("one")], [{"role": "user", "content": "open it"}, her("one"), her("two")],
+    )
+    assert messages == [asked, her("one"), her("two")]
+    # After a renewal every later part repeats what she said since.
+    held, messages = _continue_held_turn(held, [her("three")])
+    assert messages == [asked, her("one"), her("two"), her("three")]
+    _, messages = _continue_held_turn(held, [her("three, four")])
+    assert messages == [asked, her("one"), her("two"), her("three, four")]
 
 
 @pytest.mark.asyncio

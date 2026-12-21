@@ -13,6 +13,7 @@ class _FactWrite:
     # Each batch has its own marker. A late error cannot undo a newer write.
     delegated: bool
     started: bool = False
+    sent: bool = False
     rejected: bool = False
 
 
@@ -113,15 +114,21 @@ class LiveJudgment:
                 return
             write = _FactWrite(delegated=self.request is not None)
             while await self._ready_for_read(deadline):
-                if await self._submit(
-                    result.content,
-                    fact_write=write,
-                    deadline=deadline,
-                    valid=result.valid,
-                    delegation_id=self.request.request_id if self.request else None,
-                    announce=result.announce and (request is not None or result is self._tool_result),
-                ):
-                    self._last_fact = write
+                try:
+                    write.sent = await self._submit(
+                        result.content,
+                        fact_write=write,
+                        deadline=deadline,
+                        valid=result.valid,
+                        delegation_id=self.request.request_id if self.request else None,
+                        announce=result.announce and (request is not None or result is self._tool_result),
+                    )
+                finally:
+                    # A timeout can cancel the wait after the frame was handed
+                    # over. A later request must not deliver it again.
+                    if write.started:
+                        self._last_fact = write
+                if write.sent:
                     return True
                 # A frame can arrive while queued for the send lock. Wait
                 # outside that lock and reuse the result only before part 1.
@@ -141,7 +148,9 @@ class LiveJudgment:
             try:
                 await self._send_tool_result(result, window.when())
             finally:
-                if result.unsent is not None and (self._tool_result is not result or self._last_fact is None):
+                if result.unsent is not None and (
+                    self._tool_result is not result or self._last_fact is None or not self._last_fact.sent
+                ):
                     result.unsent()
 
     async def _send_tool_result(self, result, window_end):

@@ -897,6 +897,24 @@ def _build_recent_analyze_messages(
     return [msg for msg in recent if msg.get('content') or msg.get('attachments')]
 
 
+def _continue_held_turn(held: list[dict], recent: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Add what she went on to say to a turn whose check is held back.
+
+    Returns the exchange to hold from now on and the messages to check. Images
+    only come with the first part, so its user message stays. A session
+    renewal clears the history: her words since then follow the held exchange,
+    which itself stays as it was, since later parts repeat them.
+    """
+    def after_user(messages):
+        return next((i for i in range(len(messages), 0, -1) if messages[i - 1].get("role") == "user"), 0)
+
+    said_from = after_user(recent)
+    if not said_from:
+        return held, held + recent
+    held = held[:after_user(held)] + recent[said_from:]
+    return held, held
+
+
 async def _safe_close(target) -> None:
     """Unified fallback for closing ws / session. We are already in the cleanup phase, so a failed close must not affect the rest of the flow."""
     if target is None:
@@ -1466,6 +1484,7 @@ async def run_sync_connector(
     # The latest ended turn whose check was skipped because she acted. GPT-Live
     # may report afterwards that no action was offered ('turn check').
     skipped_turn_check: dict[str, Any] | None = None
+    held_turn: list[dict] = []
 
     def _normalized_reply(text: str) -> str:
         tool_names = None
@@ -2524,19 +2543,15 @@ async def run_sync_connector(
                                         elif acted_through_tools:
                                             _cancel_local_turn_check()
                                             if checkable:
-                                                skipped_turn_check = turn_check
+                                                skipped_turn_check, held_turn = turn_check, recent
                                         elif (
                                             skipped_turn_check is not None and recent
                                             and not is_agent_callback_turn_end
                                             and turn_user_serial == skipped_turn_check["user_turn_serial"]
                                         ):
-                                            # Check what she went on to say too. Keep the first
-                                            # part when it has the images, or when a session
-                                            # renewal has since cleared the user's words.
-                                            if has_user and not any(
-                                                m.get("attachments") for m in skipped_turn_check["messages"]
-                                            ):
-                                                skipped_turn_check["messages"] = recent
+                                            held_turn, skipped_turn_check["messages"] = (
+                                                _continue_held_turn(held_turn, recent)
+                                            )
                                             skipped_turn_check["toolkit_called"] |= turn_toolkit_called
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{character_name}] 发送轮次核对请求超时")
