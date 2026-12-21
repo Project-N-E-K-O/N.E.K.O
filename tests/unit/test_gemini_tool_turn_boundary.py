@@ -147,6 +147,60 @@ async def test_gemini_notification_abandons_delivery_not_user_work(gemini, monke
     assert not client._tool_batch_entries_by_task()
 
 
+@pytest.mark.parametrize("changed", [False, True], ids=["current", "game_input"])
+async def test_gemini_plugin_batch_with_one_ready_and_one_running(gemini, monkeypatch, changed):
+    from main_logic.role_runtime.runtime import get_runtime
+    from main_logic.tool_calling import ToolDefinition
+    from tests.unit.test_role_native_query_input import _game_message
+    from tests.unit.test_role_query_voice_order import _voice_query_manager
+
+    client, session, _ = gemini
+    started, release, ready = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    manager = _voice_query_manager(monkeypatch, started, release, None)
+    manager.session = client
+
+    async def forecast(_):
+        started.set()
+        await release.wait()
+        return {"tomorrow": "rain"}
+
+    weather, outlook = AsyncMock(return_value={"now": "sun"}), AsyncMock(side_effect=forecast)
+    for name, handler in (("weather", weather), ("forecast", outlook)):
+        manager.tool_registry.register(ToolDefinition(
+            name=name, description="Fixture", handler=handler, metadata={"source": "plugin:fixture"},
+        ))
+    owner = get_runtime(manager)
+    run = manager._make_tool_call_handler(client)
+
+    async def handle(call):
+        result = await run(call)
+        if call.name == "weather":
+            ready.set()
+        return result
+
+    client.on_tool_call = handle
+    try:
+        await client._process_gemini_response(
+            _gemini_response(calls=(("a", "weather"), ("b", "forecast"))),
+            provider_session=session, connection_generation=client._connection_generation,
+        )
+        await asyncio.wait_for(asyncio.gather(ready.wait(), started.wait()), timeout=2)
+        assert not session.tool_responses
+        await _game_message(monkeypatch, manager, {"data": "Let's play!"} if changed else None)
+    finally:
+        release.set()
+        await _wait_for_tool_tasks(client)
+        await owner.aclose()
+
+    weather.assert_awaited_once()
+    outlook.assert_awaited_once()
+    if changed:
+        assert not session.tool_responses
+    else:
+        [batch] = session.tool_responses
+        assert [(r.id, r.response) for r in batch] == [("a", {"now": "sun"}), ("b", {"tomorrow": "rain"})]
+
+
 @pytest.mark.parametrize("boundary", ["local", "expired", "sos", "activity", "tool_only"])
 async def test_gemini_old_terminal_does_not_retire_successor_tool(gemini, boundary):
     from google.genai import types

@@ -242,6 +242,58 @@ async def _wait_for_socket_sends(socket: _QueueSocket, count: int) -> None:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case, expected", [
+    ("paired", ["a", "b"]), ("missing", []), ("duplicate", []),
+    ("reassigned", []), ("reassigned_after_first", ["a"]),
+])
+async def test_silent_batch_needs_original_calls_and_live_targets(case, expected):
+    from config.api_profiles import DEFAULT_CORE_API_PROFILES
+
+    ready = asyncio.Event()
+    calls = []
+    unknown = {"error": "plugin_outcome_unknown", "retry": False}
+
+    async def handler(call):
+        def recheck():
+            paired = case != "reassigned" and not (case == "reassigned_after_first" and socket.sent)
+            return ToolResult(call.call_id, call.name, unknown, is_error=True,
+                              silent_receipt=call.call_id == "a" or paired)
+
+        calls.append(call.call_id)
+        if len(calls) == 2:
+            ready.set()
+        await ready.wait()
+        return ToolResult(call.call_id, call.name, "old body", delivery_check=recheck)
+
+    preset = DEFAULT_CORE_API_PROFILES["openai"]
+    client = OmniRealtimeClient(
+        preset["CORE_URL"], "test-key", model=preset["CORE_MODEL"], api_type="openai",
+        on_tool_call=handler, on_response_done=AsyncMock(),
+    )
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    receive = asyncio.create_task(client.handle_messages())
+    try:
+        async with asyncio.timeout(3):
+            socket.feed({"type": "response.created", "response": {"id": "r1"}})
+            socket.feed(_raw_tool_event("a", "r1"))
+            socket.feed(_raw_tool_event({"missing": "", "duplicate": "a"}.get(case, "b"), "r1"))
+            socket.feed({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+            await ready.wait()
+            await _wait_for_tool_tasks(client)
+            await client._response_arbiter.wait_until_idle(timeout=1)
+    finally:
+        socket.finish()
+        await asyncio.wait_for(receive, 2)
+        await client.close()
+    assert len(calls) == 2
+    assert [event["type"] for event in socket.sent] == ["conversation.item.create"] * len(expected)
+    assert [event["item"]["call_id"] for event in socket.sent] == expected
+    assert all(json.loads(event["item"]["output"]) == unknown for event in socket.sent)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("api_type", ["gpt", "gemini"])
 async def test_proactive_inject_does_not_cancel_current_turn_tool_task(
     api_type: str,

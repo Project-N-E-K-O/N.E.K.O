@@ -89,6 +89,16 @@ class _ToolBatch:
     reply_cancelled: bool = False
     waiting_for_first_item: bool = False
 
+    def has_wire_calls(self, results: List[ToolResult]) -> bool:
+        """Every receipt must map to one original, unambiguous provider call."""
+        wire_ids = [entry.call.provider_meta.get("wire_call_id") for entry in self.entries]
+        return (
+            len(wire_ids) == len(results)
+            and all(isinstance(key, str) and key.strip() for key in wire_ids)
+            and len(set(wire_ids)) == len(wire_ids)
+            and all(key == result.call_id for key, result in zip(wire_ids, results))
+        )
+
 
 # Payload of the ``function_call_output`` sent for a call the client gave up
 # on. English on purpose: it goes to the model, not to the user.
@@ -1014,24 +1024,46 @@ class _ToolingMixin:
             if result.delivery_check is not None
         }
         pair_remaining = False
+        receipts_only = False
         origin = ("tool_result", owner.scope_generation) if announced_voice and owner is not None else None
 
         def prepare_output(event: Dict[str, Any]) -> None:
             # Only pre_send can say definitively that no transport write was
             # attempted. The ownership guard also runs *after* a failed send.
-            pairing = pair_remaining and event.get("type") == "conversation.item.create"
-            if not pairing and len(guarded) == len(results) and all(
-                result.for_delivery() is not result for result in guarded.values()
-            ):
-                raise _EventExpiredBeforeWrite("tool output expired before dispatch")
+            nonlocal receipts_only
+            is_item = event.get("type") == "conversation.item.create"
             result = guarded.get(id(event))
-            if result is not None and (current := result.for_delivery()) is not result:
+            current = result.for_delivery() if result is not None else None
+            if receipts_only:
+                # Another write can yield. Recheck the original target of
+                # each remaining receipt without ever restoring its body.
+                if current is result or not current.silent_receipt:
+                    raise _EventExpiredBeforeWrite("receipt target changed")
+            elif not (pair_remaining and is_item) and len(guarded) == len(results):
+                # A live sibling still needs its answer. A fully stale batch
+                # can only pair actions that are all safe to acknowledge.
+                silent = True
+                for old in results:
+                    checked = current if old is result else old.for_delivery()
+                    if checked is old:
+                        break
+                    silent = silent and checked.silent_receipt
+                else:
+                    caps = self._realtime_protocol_capabilities
+                    if not (
+                        silent and is_item and owner is not None and batch is not None
+                        and caps.supports_silent_tool_receipts and not caps.responds_to_conversation_items
+                        and batch.has_wire_calls(results)
+                    ):
+                        raise _EventExpiredBeforeWrite("tool output expired before dispatch")
+                    receipts_only = True
+            if current is not result:
                 event["item"]["output"] = current.output_as_json_string()
             # Mark only after acquiring the send semaphore and rechecking
             # ownership. An item-driven reply can start before send_event returns.
             if batch is not None:
                 batch.waiting_for_first_item = False
-            if owner is not None and owner.scope_generation == self._identified_voice_scope:
+            if not receipts_only and owner is not None and owner.scope_generation == self._identified_voice_scope:
                 self._pending_voice_origin = origin
 
         def check_cancel(_event: Dict[str, Any]) -> None:
@@ -1053,6 +1085,8 @@ class _ToolingMixin:
                     # The ticket lost ownership before any cancel was written.
                     return
                 return
+            if receipts_only and event.get("type") == "response.create":
+                raise _EventExpiredBeforeWrite("receipts do not request a continuation")
             is_item = event.get("type") == "conversation.item.create"
             if batch is not None and event is item_events[0]:
                 batch.waiting_for_first_item = True

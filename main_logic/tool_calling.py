@@ -242,6 +242,10 @@ class ToolResult:
         default=None, repr=False, compare=False, kw_only=True,
     )
 
+    # Host-only. An expired action may still need a no-retry receipt for
+    # its original call. Never infer this from plugin-controlled output.
+    silent_receipt: bool = field(default=False, repr=False, compare=False, kw_only=True)
+
     def for_delivery(self) -> ToolResult:
         """Use the accepted result or its current replacement, never rerun the tool."""
         if self.delivery_check is None:

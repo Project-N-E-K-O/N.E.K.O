@@ -1350,6 +1350,8 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                                 ),
                                 call_id=call_id,
                                 raw_arguments=raw_args,
+                                # A locally synthesized ID cannot pair a late receipt.
+                                provider_meta={"wire_call_id": event.get("call_id")},
                             ),
                             owner,
                             # Groups this call with the parallel siblings the

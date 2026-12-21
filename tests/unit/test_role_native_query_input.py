@@ -7,16 +7,31 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from config.api_profiles import DEFAULT_CORE_API_PROFILES
 from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
 from main_logic.omni_realtime_client import OmniRealtimeClient, _gemini_support
 from main_logic.role_runtime.runtime import get_runtime
 from main_logic.tool_calling import ToolDefinition, ToolResult
 from main_routers.game_router import runtime as game
+from tests.support.task_sets import wait_task_set_empty
 from tests.unit.game_route_test_helpers import gr_patch_all
 from tests.unit.test_realtime_tool_ownership import (
     _GeminiSession, _QueueSocket, _SendGate, _no_server_vad_client, _raw_tool_event, _wait_for_tool_tasks,
 )
 from tests.unit.test_role_query_voice_order import _voice_query_manager
+
+
+def _native_tool_client(provider, **callbacks):
+    if provider == "proxy":
+        return _no_server_vad_client(**callbacks)
+    if provider == "raw":
+        return OmniRealtimeClient(
+            "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt", **callbacks,
+        )
+    profile = DEFAULT_CORE_API_PROFILES[provider]
+    return OmniRealtimeClient(
+        profile["CORE_URL"], "test-key", model=profile["CORE_MODEL"], api_type=provider, **callbacks,
+    )
 
 
 async def _game_message(monkeypatch, manager, message):
@@ -112,6 +127,7 @@ async def test_game_input_during_native_query(monkeypatch, phase, message, super
 @pytest.mark.parametrize("provider, phase, mode, changed", [
     ("raw", "queued", None, True), ("raw", "item", None, True), ("raw", "continuation", None, True),
     ("proxy", "item", None, True), ("raw", "item", "1", True),
+    ("openai", "item", None, True), ("qwen", "item", None, True),
     ("raw", "mixed", None, True), ("proxy", "mixed", None, True),
     ("raw", "second", None, True), ("proxy", "second", None, True),
     ("raw", "second", "1", True), ("raw", "second", "0", True),
@@ -121,9 +137,7 @@ async def test_game_input_during_native_query(monkeypatch, phase, message, super
 async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode, changed):
     started, release = asyncio.Event(), asyncio.Event()
     manager = _voice_query_manager(monkeypatch, started, release, mode)
-    client = manager.session = _no_server_vad_client() if provider == "proxy" else OmniRealtimeClient(
-        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt",
-    )
+    client = manager.session = _native_tool_client(provider)
     owner = get_runtime(manager)
     client.on_tool_call = manager._make_tool_call_handler(client)
     socket = client.ws = _QueueSocket()
@@ -220,7 +234,7 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
     else:
         [item] = [event["item"] for event in socket.sent if "item" in event]
         assert item["call_id"] == "lookup-b" and item["output"] == "progress on task B"
-    expect_create = provider == "raw" and (not stale or phase == "mixed")
+    expect_create = provider != "proxy" and (not stale or phase == "mixed")
     assert sum(e["type"] == "response.create" for e in socket.sent) == int(expect_create)
     assert manager._post_to_task_system.await_count == (2 if two_queries else 1)
 
@@ -585,7 +599,7 @@ async def test_game_input_expires_ready_live_progress(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["raw", "proxy"])
+@pytest.mark.parametrize("provider", ["raw", "proxy", "openai", "qwen"])
 @pytest.mark.parametrize("mode, event, kept", [
     (None, "late_transcript", True), ("0", "late_transcript", True), ("1", "late_transcript", False),
     (None, "typed_in_game", False), ("0", "typed_in_game", True), ("1", "typed_in_game", False),
@@ -594,6 +608,16 @@ async def test_game_input_expires_ready_live_progress(monkeypatch):
 @pytest.mark.parametrize("queued", [False, True], ids=["executing", "waiting_to_send"])
 async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, event, kept, queued):
     """The words that asked for the plugin may be transcribed only while it runs."""
+    await _plugin_voice_turn(monkeypatch, provider, mode, event, kept, queued)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_duplicate_plugin_call_id_superseded_by_game_input(monkeypatch):
+    await _plugin_voice_turn(monkeypatch, "openai", None, "typed_in_game", kept=False, queued=True, duplicate=True)
+
+
+async def _plugin_voice_turn(monkeypatch, provider, mode, event, kept, queued, *, duplicate=False):
     started, release = asyncio.Event(), asyncio.Event()
     manager = _voice_query_manager(monkeypatch, started, release, mode)
     manager._clear_tts_pipeline = AsyncMock()
@@ -610,10 +634,7 @@ async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, ev
         on_input_transcript=accept, on_new_message=manager.handle_new_message,
         on_sid_rotate=manager.rotate_speech_id_for_response_done,
     )
-    client = manager.session = _no_server_vad_client(**callbacks) if provider == "proxy" else OmniRealtimeClient(
-        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt",
-        on_response_done=AsyncMock(), **callbacks,
-    )
+    client = manager.session = _native_tool_client(provider, on_response_done=AsyncMock(), **callbacks)
     runs = []
 
     async def weather(_):
@@ -644,10 +665,13 @@ async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, ev
             socket.feed({"type": "input_audio_buffer.speech_started", "item_id": "A"})
             socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "A"})
             socket.feed({"type": "response.created", "response": {"id": "r1"}})
-            socket.feed({**_raw_tool_event("c1", "r1"), "name": "weather", "arguments": "{}"})
+            call = {**_raw_tool_event("c1", "r1"), "name": "weather", "arguments": "{}"}
+            socket.feed(call)
+            if duplicate:
+                socket.feed(dict(call))
             await started.wait()
+            socket.feed({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
             if queued:
-                socket.feed({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
                 release.set()
                 await gate.entered.wait()
                 assert not socket.sent
@@ -664,16 +688,37 @@ async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, ev
             else:
                 manager.session = object()
             release.set()
-            if queued:
-                gate.release.set()
-                await _wait_for_tool_tasks(client)
-                if socket.sent:
-                    socket.feed({"type": "response.created", "response": {"id": "r2"}})
-                    socket.feed({"type": "response.done", "response": {"id": "r2"}})
-                await client._response_arbiter.wait_until_idle(timeout=1)
+            gate.release.set()
+            # A failed collector must not pass as an intentional zero-write.
+            await wait_task_set_empty(client._tool_tasks)
+            assert runs == [1]
+            unknown = {"error": "plugin_outcome_unknown", "retry": False}
+            arbiter = client._response_arbiter
+            if kept:
+                [item] = [e["item"] for e in socket.sent if "item" in e]
+                assert item["call_id"] == "c1" and json.loads(item["output"]) == {"weather": "SUNNY"}
+                assert sum(e["type"] == "response.create" for e in socket.sent) == int(provider != "proxy")
+                socket.feed({"type": "response.created", "response": {"id": "r2"}})
+                socket.feed({"type": "response.done", "response": {"id": "r2"}})
+            elif event == "typed_in_game" and not duplicate and provider in ("openai", "qwen"):
+                assert [e["type"] for e in socket.sent] == ["conversation.item.create"]
+                item = socket.sent[0]["item"]
+                assert item["type"] == "function_call_output" and item["call_id"] == "c1"
+                assert json.loads(item["output"]) == unknown
+                assert "SUNNY" not in json.dumps(socket.sent)
+                # No response is announced for a silent receipt. A new ticket
+                # must be able to start without a synthetic terminal for c1.
+                await arbiter.wait_until_idle(timeout=1)
+                successor = await arbiter.enqueue(source="proactive")
+                await successor.sent
+                assert [e["type"] for e in socket.sent] == ["conversation.item.create", "response.create"]
+                assert not successor.started.done()
+                socket.feed({"type": "response.created", "response": {"id": "next"}})
+                socket.feed({"type": "response.done", "response": {"id": "next"}})
+                await successor.done
             else:
-                while not results:
-                    await asyncio.sleep(0)
+                assert not socket.sent
+            await arbiter.wait_until_idle(timeout=1)
     finally:
         gate.release.set()
         release.set()
@@ -681,13 +726,8 @@ async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, ev
         await asyncio.wait_for(receive, 2)
         if owner is not None:
             await owner.aclose()
-    assert runs == [1]
-    expected = {"weather": "SUNNY"} if kept or queued else {"error": "plugin_outcome_unknown", "retry": False}
-    assert results[0].output == expected
-    if queued:
-        if not kept:
-            assert not socket.sent
-        else:
-            [item] = [e["item"] for e in socket.sent if "item" in e]
-            assert item["call_id"] == "c1" and json.loads(item["output"]) == expected
-            assert sum(e["type"] == "response.create" for e in socket.sent) == int(provider == "raw")
+    if duplicate:
+        assert sum(result.output == {"weather": "SUNNY"} for result in results) == 1
+    else:
+        expected = {"weather": "SUNNY"} if kept or queued else unknown
+        assert results[0].output == expected

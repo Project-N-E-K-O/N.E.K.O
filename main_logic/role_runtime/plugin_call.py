@@ -18,6 +18,10 @@ _PLUGIN_CALL = Partition("plugin_call", priority=65, ttl=3600, max_bytes=64, con
 def unavailable(call, *, attempted=False):
     if not attempted:
         call.mark_never_ran()
+    return _failure_receipt(call, attempted)
+
+
+def _failure_receipt(call, attempted):
     # A missing receipt cannot tell us whether the plugin performed its action.
     return ToolResult(
         call_id=call.call_id, name=call.name, is_error=True,
@@ -56,34 +60,46 @@ def capture(manager, session, call, *, native=False):
     input_revision, generation = host.input_revision, host.reload_generation
     scope = SessionScope(host) if native else None
 
-    def bound():
+    def same_target():
         return (
-            host.direct_input_revision == direct_input
-            and host.root is parent and getattr(manager, "session", None) is session
+            host.root is parent and getattr(manager, "session", None) is session
             and manager.tool_registry.get(call.name) is tool
         )
 
     def current():
-        return ticket.current() and bound()
+        return ticket.current() and host.direct_input_revision == direct_input and same_target()
 
-    def check_delivery():
+    def check_delivery(attempted=True):
         # The action and its branch are closed before the transport can write.
         # Recheck only delivery ownership, never claim or run the plugin again.
-        expected = host.input_revision if allow_transcript else input_revision
-        if scope is not None and scope.current(host, expected, generation) and bound():
+        same_session = scope is not None and scope.current(host, host.input_revision, generation) and same_target()
+        superseded = host.direct_input_revision != direct_input
+        if same_session and not superseded and (allow_transcript or host.input_revision == input_revision):
             return None
-        return unavailable(call, attempted=True)
+        receipt = _failure_receipt(call, attempted)
+        # Direct text can replace the topic without replacing the voice call.
+        # A different session, role generation or tool must receive nothing.
+        receipt.silent_receipt = attempted and same_session and superseded
+        return receipt
+
+    def failed(attempted):
+        # A rejected sibling (e.g. duplicate ID) can expire too. It must
+        # neither keep an expired batch alive nor report an attempted action.
+        result = unavailable(call, attempted=attempted)
+        if native:
+            result.delivery_check = lambda: check_delivery(attempted)
+        return result
 
     async def invoke(*, on_attempt=None):
         attempted = claimed = False
         outcome = "failed"
         try:
             if not current():
-                return unavailable(call)
+                return failed(False)
             with _PLUGIN_CALL.work(host) as branch:
                 claimed = ticket.claim(key)
                 if not claimed:
-                    return unavailable(call)
+                    return failed(False)
                 if on_attempt is not None:
                     on_attempt()
                 attempted = True
@@ -92,7 +108,7 @@ def capture(manager, session, call, *, native=False):
                 if not result.is_error:
                     outcome = "done"
                 if not current():
-                    return unavailable(call, attempted=True)
+                    return failed(True)
                 receipt = {"ok": not result.is_error}
                 revision = host.kernel.publish(branch, receipt, ttl=_PLUGIN_CALL.ttl, expected_revision=0)
 
@@ -103,16 +119,16 @@ def capture(manager, session, call, *, native=False):
                         return True
 
                 if abandoned():
-                    return unavailable(call, attempted=True)
+                    return failed(True)
                 if result.images:
                     await manager._route_tool_images(result, invoking_session=session, abandon_if=abandoned)
                     if abandoned():
-                        return unavailable(call, attempted=True)
+                        return failed(True)
                 if native:
                     result.delivery_check = check_delivery
                 return result
         except SessionError:
-            return unavailable(call, attempted=attempted)
+            return failed(attempted)
         finally:
             if claimed:
                 ticket.finish(outcome)
