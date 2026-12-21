@@ -898,6 +898,8 @@ EMOTION_KEYWORD_FALSE_FRIENDS_BY_LANG = {
               '學生', '陌生', '發生', '產生', '天生', '衛生',
               '花生', '養生', '野生', '出生', '終生', '畢生',
               '語氣', '口氣', '天氣', '空氣'),
+    # `был бы рад помочь` (would be glad to help) is a polite conditional, mostly before a refusal.
+    'ru': ('бы рада', 'бы рады', 'бы рад'),
 }
 
 
