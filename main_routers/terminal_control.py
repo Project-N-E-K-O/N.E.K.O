@@ -13,14 +13,14 @@ This module keeps the roster per character name in a module-level dict (like
 saving character settings rebuilds the manager and carries over only its
 ``websocket`` field.
 
-Single-terminal guarantee: with one connection nothing here sends a message,
-installs a send hook or starts a task. The router keeps its historical
-behaviour byte for byte (a same-page reconnect still takes over at once).
+A single terminal keeps the original path by default. With role actions
+enabled, each grant of input control sends one private action_scope frame
+on the controlling socket. No mirror or polling is needed for this.
 
-Wire protocol (all new frames appear only with two or more terminals):
+Wire protocol (other control frames require two or more terminals):
 
 * server -> terminal: ``{"type": "terminal_control", "event": ...}`` with
-  ``event`` one of ``role`` (``role``: ``readonly`` / ``controller``, optional
+  ``event`` one of ``action_scope`` (controller only), ``role`` (``role``: ``readonly`` / ``controller``, optional
   ``tid``), ``check`` (``check_id``, ``phase``: ``request`` / ``final``),
   ``check_cancel``, ``handover_pending``, ``handover_cleared``, ``queue``
   (``state``: ``queued`` / ``confirming``) and ``denied`` (``reason``:
@@ -50,6 +50,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from config.session_settings import role_runtime_enabled
+from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -81,6 +83,7 @@ ROLE_CLOSING = "closing"
 UNMIRRORED_TYPES = frozenset({
     # Already sent to every connection, read-only pages included.
     "chat_avatar_changed",
+    "user_avatar_changed",
     "conversation_settings_changed",
     # Copied by its own path (emotion.py calls mirror_emotion).
     "emotion",
@@ -285,11 +288,11 @@ class _Roster:
 _rosters: dict[str, _Roster] = {}
 
 
-def _roster(lanlan_name: str) -> _Roster:
-    roster = _rosters.get(lanlan_name)
+def _roster(character_name: str) -> _Roster:
+    roster = _rosters.get(character_name)
     if roster is None:
-        roster = _Roster(lanlan_name=lanlan_name)
-        _rosters[lanlan_name] = roster
+        roster = _Roster(lanlan_name=character_name)
+        _rosters[character_name] = roster
     return roster
 
 
@@ -319,7 +322,7 @@ def reset_for_tests() -> None:
 
 
 def _control_frame(event: str, **fields: Any) -> str:
-    return json.dumps({"type": CONTROL_TYPE, "event": event, **fields}, ensure_ascii=False)
+    return json.dumps(WsEventType.TERMINAL_CONTROL.frame(event=event, **fields), ensure_ascii=False)
 
 
 def _enqueue(terminal: Terminal, text: str) -> None:
@@ -350,6 +353,21 @@ def _send_control(terminal: Terminal | None, event: str, **fields: Any) -> None:
         _enqueue(terminal, _control_frame(event, **fields))
 
 
+def _grant_action_scope(terminal: Terminal) -> None:
+    # Page stamps are public routing data. Keep the confirmation scope on
+    # the controlling connection only, rotating even on same-page handover.
+    if not role_runtime_enabled():
+        return
+    scope = uuid.uuid4().hex
+    terminal.websocket._neko_action_scope = scope
+    _send_control(terminal, "action_scope", action_scope=scope)
+
+
+def _end_action_scope(terminal: Terminal) -> None:
+    if getattr(terminal.websocket, "_neko_action_scope", None):
+        terminal.websocket._neko_action_scope = ""
+
+
 async def _pump(terminal: Terminal) -> None:
     _in_pump.set(True)
     queue = terminal.queue
@@ -359,6 +377,10 @@ async def _pump(terminal: Terminal) -> None:
             return
         try:
             await asyncio.wait_for(terminal.websocket.send_text(text), SEND_TIMEOUT_S)
+            # A one-off grant needs no idle sender on a single window.
+            if terminal.role == ROLE_CONTROLLER and queue.empty() and role_runtime_enabled():
+                _drop_queue(terminal, queue)
+                return
         except asyncio.TimeoutError:
             if terminal.role == ROLE_READONLY:
                 _kick(terminal, "send timeout")
@@ -441,7 +463,7 @@ def _install_mirror(roster: _Roster, websocket: Any) -> None:
     """
     if getattr(websocket, "_neko_terminal_mirror", False):
         return
-    lanlan_name = roster.lanlan_name
+    character_name = roster.lanlan_name
     try:
         from starlette.websockets import WebSocket as _StarletteWebSocket
     except Exception:  # pragma: no cover - starlette is a hard dependency
@@ -455,7 +477,7 @@ def _install_mirror(roster: _Roster, websocket: Any) -> None:
                 if isinstance(message, dict) and message.get("type") == "websocket.send":
                     text = message.get("text")
                     if isinstance(text, str):
-                        _mirror_text(lanlan_name, websocket, text)
+                        _mirror_text(character_name, websocket, text)
 
             websocket.send = send
         else:
@@ -466,7 +488,7 @@ def _install_mirror(roster: _Roster, websocket: Any) -> None:
                 async def send_text(data, *args, **kwargs):
                     result = await original_text(data, *args, **kwargs)
                     if isinstance(data, str):
-                        _mirror_text(lanlan_name, websocket, data)
+                        _mirror_text(character_name, websocket, data)
                     return result
 
                 websocket.send_text = send_text
@@ -474,20 +496,20 @@ def _install_mirror(roster: _Roster, websocket: Any) -> None:
                 async def send_json(data, *args, **kwargs):
                     result = await original_json(data, *args, **kwargs)
                     if isinstance(data, dict):
-                        _mirror_text(lanlan_name, websocket, json.dumps(data, ensure_ascii=False))
+                        _mirror_text(character_name, websocket, json.dumps(data, ensure_ascii=False))
                     return result
 
                 websocket.send_json = send_json
         websocket._neko_terminal_mirror = True
     except Exception as exc:
-        logger.warning("[%s] could not hook controller socket for read-only copies: %s", lanlan_name, exc)
+        logger.warning("[%s] could not hook controller socket for read-only copies: %s", character_name, exc)
 
 
-def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
+def _mirror_text(character_name: str, websocket: Any, text: str) -> None:
     if _in_pump.get():
         return  # a copy or control frame from this socket's own queue
     try:
-        roster = _rosters.get(lanlan_name)
+        roster = _rosters.get(character_name)
         if roster is None or roster.holder is None or roster.holder.websocket is not websocket:
             return
         readers = roster.readers()
@@ -502,6 +524,11 @@ def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
         message_type = payload.get("type")
         if not _is_mirrored_type(message_type):
             return
+        if message_type == "nekopower_question":
+            from main_logic.role_runtime import action_confirm
+
+            if action_confirm.is_task_id(payload.get("task_id")):
+                return  # A turn-local role decision belongs to the controller alone.
         if message_type == "catgirl_switched":
             _on_character_switch(roster, payload)
         elif message_type == "reload_page":
@@ -516,7 +543,7 @@ def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
         for reader in readers:
             _enqueue(reader, text)
     except Exception as exc:
-        logger.debug("[%s] read-only copy failed: %s", lanlan_name, exc)
+        logger.debug("[%s] read-only copy failed: %s", character_name, exc)
 
 
 def _visit_write() -> bool:
@@ -546,24 +573,24 @@ def _run_on_loop(roster: _Roster, callback: Callable[[], None]) -> None:
         roster.loop.call_soon_threadsafe(callback)
 
 
-def mirror_user_text(lanlan_name: str, websocket: Any, text: str) -> None:
+def mirror_user_text(character_name: str, websocket: Any, text: str) -> None:
     """Show text typed on the controller on every read-only terminal.
 
     The backend never echoes typed text to the page (the page shows it
     itself), so the main copy path cannot see it; the router calls this when it
     accepts a typed ``stream_data`` from the controller.
     """
-    roster = _rosters.get(lanlan_name)
+    roster = _rosters.get(character_name)
     if roster is None or roster.holder is None or roster.holder.websocket is not websocket:
         return
     if not roster.readers() or not isinstance(text, str) or not text.strip():
         return
-    frame = json.dumps({"type": "user_transcript", "text": text.strip()}, ensure_ascii=False)
+    frame = json.dumps(WsEventType.USER_TRANSCRIPT.frame(text=text.strip()), ensure_ascii=False)
     for reader in roster.readers():
         _enqueue(reader, frame)
 
 
-def mirror_emotion(lanlan_name: str, emotion: Any, confidence: Any) -> None:
+def mirror_emotion(character_name: str, emotion: Any, confidence: Any) -> None:
     """Copy an emotion result to read-only terminals.
 
     The controller gets its emotion over HTTP and applies it locally, so it
@@ -571,11 +598,11 @@ def mirror_emotion(lanlan_name: str, emotion: Any, confidence: Any) -> None:
     queues the emotion. Read-only terminals skip their own emotion request.
     """
     try:
-        roster = _rosters.get(lanlan_name)
+        roster = _rosters.get(character_name)
         if roster is None or not roster.readers():
             return
         frame = json.dumps(
-            {"type": "emotion", "emotion": emotion, "confidence": confidence},
+            WsEventType.EMOTION.frame(emotion=emotion, confidence=confidence),
             ensure_ascii=False,
         )
 
@@ -585,7 +612,7 @@ def mirror_emotion(lanlan_name: str, emotion: Any, confidence: Any) -> None:
 
         _run_on_loop(roster, deliver)
     except Exception as exc:
-        logger.debug("[%s] emotion copy failed: %s", lanlan_name, exc)
+        logger.debug("[%s] emotion copy failed: %s", character_name, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -685,7 +712,7 @@ def _remember_tid(roster: _Roster, tid: str) -> None:
 
 
 def admit(
-    lanlan_name: str,
+    character_name: str,
     websocket: Any,
     session_uuid: uuid.UUID,
     *,
@@ -699,15 +726,17 @@ def admit(
     Synchronous on purpose: the router calls it between its own synchronous
     ``session_id`` bookkeeping, so no other connection can interleave.
     """
-    roster = _roster(lanlan_name)
+    roster = _roster(character_name)
     roster.session_id_map = session_id_map
     roster.session_manager = session_manager
     try:
-        roster.loop = asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
     except RuntimeError:
-        pass
+        loop = None
+    else:
+        roster.loop = loop
     tid, pid = read_identity(websocket)
-    terminal = Terminal(lanlan_name, websocket, session_uuid, tid, pid, ROLE_READONLY, next(_connect_seq),
+    terminal = Terminal(character_name, websocket, session_uuid, tid, pid, ROLE_READONLY, next(_connect_seq),
                         on_demoted=on_demoted, on_promoted=on_promoted)
     active = roster.active()
     holder = roster.holder
@@ -763,6 +792,7 @@ def admit(
 
     if terminal.role == ROLE_CONTROLLER:
         if takeover_from is not None:
+            _end_action_scope(takeover_from)
             takeover_from.role = ROLE_SUPERSEDED
             _stop_pump(takeover_from)
             if takeover_from in roster.terminals:
@@ -774,6 +804,14 @@ def admit(
             _clear_opening(roster)
         roster.holder = terminal
         _cancel_reservation(roster)
+
+    # Synchronous hosts can register ownership without a live transport.
+    # Only a connection on a running loop can receive a grant or start a pump.
+    if loop is None:
+        return terminal
+
+    if terminal.role == ROLE_CONTROLLER:
+        _grant_action_scope(terminal)
         if roster.readers():
             _install_mirror(roster, websocket)
         if takeover_from is not None and (roster.check is not None or roster.approved):
@@ -834,6 +872,7 @@ def depart(terminal: Terminal | None) -> Departure | None:
         return None
     roster = _rosters.get(terminal.lanlan_name)
     was_role = terminal.role
+    _end_action_scope(terminal)
     if roster is None:
         terminal.role = ROLE_GONE
         return Departure(terminal, was_readonly=(was_role in (ROLE_READONLY, ROLE_CLOSING, ROLE_GONE)
@@ -1002,8 +1041,8 @@ def _clear_opening(roster: _Roster) -> None:
     roster.opening_pid = ""
 
 
-def readonly_count(lanlan_name: str) -> int:
-    roster = _rosters.get(lanlan_name)
+def readonly_count(character_name: str) -> int:
+    roster = _rosters.get(character_name)
     return len(roster.readers()) if roster is not None else 0
 
 
@@ -1578,6 +1617,7 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
         _install_mirror(roster, new.websocket)
         demoted = previous is not None and previous.role == ROLE_CONTROLLER
         if demoted:
+            _end_action_scope(previous)
             previous.role = ROLE_READONLY
             _send_control(previous, "role", role=ROLE_READONLY)
             # The demoted page stops its audio, but its voice_play_end is now
@@ -1586,6 +1626,7 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
             # and played nothing, so this only ends the old page's playback.
             _end_playback(roster, manager)
         _send_control(new, "role", role=ROLE_CONTROLLER)
+        _grant_action_scope(new)
         for terminal in dropped:
             _send_control(terminal, "denied", reason="another_request")
         logger.info("[%s] input control handed to another terminal (%d read-only)",

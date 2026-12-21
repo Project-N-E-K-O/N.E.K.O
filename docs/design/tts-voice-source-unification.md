@@ -8,6 +8,13 @@
 
 原生/平台声音还有 `utils/tts/native_voice_registry.py` 及 `utils/tts/providers/`。配置的持久化和 legacy 迁移位于 `utils/config_manager/voice_storage.py` 与相关 config manager 模块。
 
+### 默认 worker 的分派顺序
+
+1. 关闭 TTS 时直接静音。导入音色必须先验证所属账号和运行时，验证失败时禁止改用其他服务。
+2. `resolve_selected()` 按已有优先级处理配置指定的服务和已保存的克隆音色。导入音色未命中时到此停止。
+3. 无自定义音色时，先用 `get_native_tts_worker()` 解析明确选中的原生音色。自定义音色中，免费预设仍走默认 worker，尚未被认领的克隆仍走 CosyVoice。无本地元数据的 ID 只有通过对应服务的 `accepts_unstored_voice` 判断，才会交给核心服务。
+4. `resolve_default_core_worker()` 按核心 API 名查询单独登记的 `DefaultCoreWorker`。新默认 worker 在 `tts_client` 中通过 `register_default_core_worker()` 注册，按需读取密钥，避免进入设置页或预设音色目录。Qwen 两个地区共用 worker，故障回退时分别读取对应地区的 Key。Grok 缺少 Key 时以空字符串阻止继承其他服务的凭证，OpenAI 默认分支则保留原有的 `None` 回退语义。
+
 ## 当前合同
 
 - provider id、voice id 和“声音来源”是不同维度，不能仅凭 voice id 猜 provider；
@@ -38,7 +45,7 @@ Voice design 也必须先定义生成资产的所有权、删除/迁移、隐私
 ## 验证
 
 ```bash
-uv run pytest tests/unit/test_native_voice_registry.py tests/unit/test_voice_config.py tests/unit/test_voice_lazy_migration.py tests/unit/test_tts_module_compatibility.py -q
+uv run pytest tests/unit/test_native_voice_registry.py tests/unit/test_voice_config.py tests/unit/test_voice_lazy_migration.py tests/unit/test_tts_module_compatibility.py tests/unit/test_tts_default_core_dispatch.py -q
 ```
 
 新增 provider 时还要运行该 provider 的专用声音与 worker 测试。

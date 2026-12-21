@@ -25,10 +25,12 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { getChatHostContext, resolveChatHostContext, type ChatHostContext } from './context';
+
 export interface GameLeaseBridgeConfig {
     window?: any;
     document?: any;
-    parts?: Record<string, any>;
+    parts?: ChatHostContext;
     surfaceProtocol?: any;
     shellStateMachine?: any;
     legacyDesktopShim?: any;
@@ -61,17 +63,6 @@ function getDefaultDocument(targetWindow: any): any {
     return null;
 }
 
-function getPartsBag(targetWindow: any, explicitParts?: Record<string, any>): Record<string, any> {
-    if (explicitParts && typeof explicitParts === 'object') return explicitParts;
-    if (targetWindow && typeof targetWindow === 'object') {
-        if (!targetWindow.__appReactChatWindowParts) {
-            targetWindow.__appReactChatWindowParts = {};
-        }
-        return targetWindow.__appReactChatWindowParts;
-    }
-    return {};
-}
-
 function normalizeGameType(detail: any): string {
     const raw = detail && (detail.gameType || detail.game_type) ? String(detail.gameType || detail.game_type) : '';
     return raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -90,7 +81,7 @@ export function createGameLeaseBridge(config?: GameLeaseBridgeConfig): GameLease
     const opts = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
     const targetDocument: any = opts.document || getDefaultDocument(targetWindow);
-    const I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    const I = resolveChatHostContext(targetWindow, opts.parts);
 
     let initialized = false;
     let destroyed = false;
@@ -373,7 +364,7 @@ export function createGameLeaseBridge(config?: GameLeaseBridgeConfig): GameLease
 
     function isElectronPetHost(): boolean {
         try {
-            if (targetWindow && targetWindow.__LANLAN_IS_ELECTRON_PET__ === true) {
+            if (targetWindow && targetWindow.__NEKO_IS_ELECTRON_PET__ === true) {
                 const body = targetDocument && targetDocument.body;
                 if (!body || !body.classList || !body.classList.contains('electron-chat-window')) {
                     return true;
@@ -478,7 +469,7 @@ export function initGameLeaseBridge(
     const w = targetWindow || getDefaultWindow();
     const doc = targetDocument || getDefaultDocument(w);
     w.reactChatWindowHost = w.reactChatWindowHost || {};
-    const I = getPartsBag(w);
+    const I = getChatHostContext(w);
 
     const boundCreate = function (config?: GameLeaseBridgeConfig): GameLeaseBridgeApi {
         const merged: GameLeaseBridgeConfig = Object.assign(

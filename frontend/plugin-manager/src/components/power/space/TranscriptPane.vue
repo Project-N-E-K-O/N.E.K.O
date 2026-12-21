@@ -29,7 +29,7 @@
             <span class="who">{{ who({ role: hit.role, tool: hit.tool, failed: false }) }}</span>
             <time v-if="hit.time" class="muted">{{ clockTime(hit.time, true) }}</time>
             <span class="grow" />
-            <el-button size="small" :loading="opening === hit.at" :data-hit-open="hit.at" @click="openHit(hit.at)">
+            <el-button size="small" :disabled="searching" :loading="openingHit === hit.at" :data-hit-open="hit.at" @click="openHit(hit.at)">
               {{ shownHit === hit.at ? t('power.transcript.hitClose') : t('power.transcript.hitOpen') }}
             </el-button>
           </header>
@@ -42,7 +42,7 @@
             </template>
             <p v-if="hitEntry.text" class="text">{{ hitEntry.text }}</p>
             <details v-for="(call, index) in hitEntry.calls" :key="index" class="call">
-              <summary>{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
+              <summary><NekoIcon :icon="iconChevDown" class="call__chev" />{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
               <pre>{{ call.arguments }}</pre>
             </details>
           </template>
@@ -61,7 +61,7 @@
       <article v-for="entry in entries" :key="entry.at" class="entry" :class="`entry--${entry.role}`" :data-entry="entry.at" :data-role="entry.role">
         <!-- What the host told it by itself is part of the record, and folded: it is not what anyone said. -->
         <details v-if="entry.role === 'notice'" class="call">
-          <summary>{{ who(entry) }}<template v-if="entry.tool"> · {{ entry.tool }}</template></summary>
+          <summary><NekoIcon :icon="iconChevDown" class="call__chev" />{{ who(entry) }}<template v-if="entry.tool"> · {{ entry.tool }}</template></summary>
           <pre>{{ entry.text }}</pre>
         </details>
         <template v-else>
@@ -73,12 +73,12 @@
         </template>
         <p v-if="entry.pictures" class="muted">{{ t('power.transcript.pictures', { count: entry.pictures }) }}</p>
         <details v-for="(call, index) in entry.calls" :key="index" class="call">
-          <summary>{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
+          <summary><NekoIcon :icon="iconChevDown" class="call__chev" />{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
           <pre>{{ call.arguments }}</pre>
         </details>
         <el-button
           v-if="entry.cut || entry.calls.some(call => call.cut)"
-          size="small" :loading="opening === entry.at" :data-whole="entry.at" @click="open(entry)"
+          size="small" :disabled="loading || searching" :loading="openingEntries.has(entry.at)" :data-whole="entry.at" @click="open(entry)"
         >{{ t('power.transcript.whole') }}</el-button>
       </article>
       </template>
@@ -87,10 +87,12 @@
 </template>
 
 <script setup lang="ts">
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTranscript, searchTranscript } from '@/api/console'
-import type { TranscriptEntry, TranscriptSearch } from '@/api/console'
+import type { TranscriptEntry, TranscriptPage, TranscriptSearch } from '@/api/console'
 import { clockTime } from '../colony/activity'
 import { describeConsoleError } from '../powerFormat'
 
@@ -101,7 +103,8 @@ const entries = ref<TranscriptEntry[]>([])
 const before = ref<number | null>(null)
 const loaded = ref(false)
 const loading = ref(false)
-const opening = ref<number | null>(null)
+const openingEntries = ref(new Set<number>())
+const openingHit = ref<number | null>(null)
 const unreadable = ref('')
 const error = ref('')
 let turn = 0
@@ -112,9 +115,21 @@ const searching = ref(false)
 const found = ref<TranscriptSearch | null>(null)
 const shownHit = ref<number | null>(null)
 const hitEntry = ref<TranscriptEntry | null>(null)
-let searchTurn = 0
-// Which place was asked to be opened whole last: an answer for an earlier one is not shown.
-let hitTurn = 0
+let openTurn = 0
+
+function cancelOpening() {
+  ++openTurn
+  openingEntries.value.clear()
+  openingHit.value = null
+}
+
+// Both operations replace the view. A page and a search can be in flight together.
+function beginView(kind: 'page' | 'search') {
+  cancelOpening()
+  loading.value = kind === 'page'
+  searching.value = kind === 'search'
+  return ++turn
+}
 
 function who(entry: Pick<TranscriptEntry, 'role' | 'tool' | 'failed'>): string {
   if (entry.role === 'tool_result') {
@@ -124,23 +139,28 @@ function who(entry: Pick<TranscriptEntry, 'role' | 'tool' | 'failed'>): string {
   return te(key) ? t(key) : entry.role
 }
 
+// The record can move or be cleared between a page, a search and opening one result.
+function showUnavailable(page: Pick<TranscriptPage, 'readable' | 'reason'>): boolean {
+  if (page.readable !== false) return false
+  endSearch()
+  unreadable.value = page.reason === 'dsh' ? 'inDsh' : page.reason === 'other_runtime' ? 'inOtherRuntime' : 'empty'
+  entries.value = []
+  before.value = null
+  error.value = ''
+  return true
+}
+
 async function read(from: number | null): Promise<void> {
-  const mine = ++turn
-  loading.value = true
+  const mine = beginView('page')
   try {
     const page = await getTranscript(props.sessionId, { before: from })
     if (mine !== turn) return
     error.value = ''
-    if (!page.readable) {
-      unreadable.value = page.reason === 'dsh' ? 'inDsh' : 'empty'
-      entries.value = []
-      before.value = null
-    } else {
-      unreadable.value = ''
-      // The page before the ones shown goes above them.
-      entries.value = from === null ? page.entries : [...page.entries, ...entries.value]
-      before.value = page.before
-    }
+    if (showUnavailable(page)) return
+    unreadable.value = ''
+    // The page before the ones shown goes above them.
+    entries.value = from === null ? page.entries : [...page.entries, ...entries.value]
+    before.value = page.before
   } catch (failure) {
     if (mine !== turn) return
     error.value = describeConsoleError(failure, t, te)
@@ -156,50 +176,49 @@ const earlier = () => (before.value === null ? Promise.resolve() : read(before.v
 
 /** Read one entry whole and put it in the place of the cut one. */
 async function open(entry: TranscriptEntry) {
-  // Asked of this familiar: places are counted in each conversation from its own beginning, so
-  // an answer that comes after another familiar was opened has a place there too, and is not its.
-  const session = props.sessionId
-  opening.value = entry.at
+  if (loading.value || searching.value || openingEntries.value.has(entry.at)) return
+  const view = turn
+  const mine = ++openTurn
+  openingEntries.value.add(entry.at)
   try {
-    const page = await getTranscript(session, { at: entry.at })
-    if (session !== props.sessionId) return
-    const whole = page.entries[0]
-    if (whole) entries.value = entries.value.map(item => (item.at === entry.at ? whole : item))
-    error.value = ''
+    const page = await getTranscript(props.sessionId, { at: entry.at })
+    if (view !== turn) return
+    // Distinct entries can finish independently. Only the latest may change pane-wide state.
+    if (mine === openTurn) {
+      if (showUnavailable(page)) return
+      error.value = ''
+    }
+    const whole = page.readable && page.entries[0]
+    if (whole) entries.value = entries.value.map(item => (item === entry ? whole : item))
   } catch (failure) {
-    if (session === props.sessionId) error.value = describeConsoleError(failure, t, te)
+    if (mine === openTurn) error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (session === props.sessionId) opening.value = null
+    if (view === turn) openingEntries.value.delete(entry.at)
   }
 }
 
 async function search() {
   const words = query.value.trim()
   if (!words) return
-  // Another search, or another familiar (which ends this one), makes what this one finds stale;
-  // so does it what was asked to be opened of what was found before.
-  const mine = ++searchTurn
-  ++hitTurn
-  opening.value = null
-  searching.value = true
+  const mine = beginView('search')
   try {
     const answer = await searchTranscript(props.sessionId, words)
-    if (mine !== searchTurn) return
+    if (mine !== turn || showUnavailable(answer)) return
     found.value = answer
     shownHit.value = null
     hitEntry.value = null
     error.value = ''
   } catch (failure) {
-    if (mine === searchTurn) error.value = describeConsoleError(failure, t, te)
+    if (mine === turn) error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === searchTurn) searching.value = false
+    if (mine === turn) searching.value = false
   }
 }
 
 function endSearch() {
-  ++searchTurn
-  ++hitTurn
-  opening.value = null
+  // Clearing typed text alone must not cancel a page that is still loading.
+  if (searching.value) ++turn
+  if (searching.value || found.value) cancelOpening()
   searching.value = false
   found.value = null
   shownHit.value = null
@@ -209,24 +228,26 @@ function endSearch() {
 
 /** Show one place found whole, where it was said; asked again, fold it back to its line. */
 async function openHit(at: number) {
+  if (searching.value) return
   if (shownHit.value === at) {
+    cancelOpening()
     shownHit.value = null
     hitEntry.value = null
     return
   }
   // Another familiar ends the search, and what it found with it.
-  const mine = ++hitTurn
-  opening.value = at
+  const mine = ++openTurn
+  openingHit.value = at
   try {
     const page = await getTranscript(props.sessionId, { at })
-    if (mine !== hitTurn) return
+    if (mine !== openTurn || showUnavailable(page)) return
     hitEntry.value = page.entries[0] ?? null
     shownHit.value = hitEntry.value ? at : null
     error.value = ''
   } catch (failure) {
-    if (mine === hitTurn) error.value = describeConsoleError(failure, t, te)
+    if (mine === openTurn) error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === hitTurn) opening.value = null
+    if (mine === openTurn) openingHit.value = null
   }
 }
 
@@ -236,7 +257,6 @@ watch(() => props.sessionId, () => {
   entries.value = []
   before.value = null
   loaded.value = false
-  opening.value = null
   unreadable.value = ''
   error.value = ''
   void latest()
@@ -382,19 +402,17 @@ time.muted {
   display: none;
 }
 
-.call summary::before {
-  content: "";
+.call__chev {
   width: 12px;
   height: 12px;
   flex: none;
-  background: var(--nk-ink-3);
-  mask: var(--nk-caret-mask) center / contain no-repeat;
+  color: var(--nk-ink-3);
   transform: rotate(-90deg);
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.call[open] summary::before {
-  transform: rotate(0deg);
+.call[open] > summary > .call__chev {
+  transform: none;
 }
 
 .call summary:hover {
@@ -429,7 +447,7 @@ time.muted {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .call summary::before {
+  .call__chev {
     transition: none;
   }
 }

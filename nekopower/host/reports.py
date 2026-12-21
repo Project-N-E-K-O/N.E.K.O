@@ -146,12 +146,13 @@ def _wording(question: dict[str, Any]) -> str:
     if category == "managed_delivery" and detail.get("direction") in ("arguments", "result", "value", "content"):
         return f"{category}_{detail['direction']}"
     if category == "run_command":
-        from nekopower.dsh.plugin_command import adds_plugin
+        from nekopower.runtime_drivers import plugin_permission_category
 
         # Told when a plugin is added, never asked about when it is used: the
         # question says what a plugin may do, around the whole command.
-        if adds_plugin(str(detail.get("command") or "")):
-            return "dsh_plugin_add"
+        wording = plugin_permission_category(str(detail.get("command") or ""))
+        if wording is not None:
+            return wording
     if category == "staffing":
         # A change to who works on a project, by what is to be changed (``permissions.STAFFING``).
         return f"staffing_{detail.get('action')}"
@@ -890,6 +891,7 @@ class Reporter:
         text: str,
         delivery_mode: str = "proactive",
         commission: Commission | None = None,
+        filed_task: dict[str, str] | None = None,
     ) -> int:
         """Report what the turn check found: something she said does not match what was done.
 
@@ -898,6 +900,10 @@ class Reporter:
         (the same, right after an answer told her what is done), ``filed`` (she
         agreed; it was dispatched for her) or ``promised_failed`` (she agreed;
         it could not be dispatched).
+
+        ``filed_task`` (``turn_key``, ``task``, ``receipt``) comes with a task
+        handed over for her. Main puts it into the turn it belongs to, and
+        tells her by this notice only where that turn is not in front of her.
         """
         payload = {
             "lanlan_name": lanlan_name,
@@ -908,6 +914,8 @@ class Reporter:
             "text": text,
             "delivery_mode": delivery_mode,
         }
+        if filed_task:
+            payload["filed_task"] = dict(filed_task)
         return await self._add(commission, KIND_CORRECTION, payload)
 
     async def builtin_turn_check(

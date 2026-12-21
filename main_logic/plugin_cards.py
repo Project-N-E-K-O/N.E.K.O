@@ -6,6 +6,7 @@ from typing import Any
 
 from starlette.websockets import WebSocketState
 
+from config.ws_events import WsEventType
 from utils.plugin_card_fields import card_fields
 
 logger = logging.getLogger(__name__)
@@ -91,9 +92,9 @@ async def _deliver_plugin_card(event: dict, managers: dict[str, Any], default_ta
         if getattr(websocket, "client_state", None) != WebSocketState.CONNECTED:
             return False
         try:
-            await websocket.send_json({"type": "plugin_view", "view": {
+            await websocket.send_json(WsEventType.PLUGIN_VIEW.frame(view={
                 **block, "presentation": "agent",
-            }})
+            }))
         except Exception as error:
             logger.warning("Plugin view WebSocket send failed for %s: %s", target, error)
             return False

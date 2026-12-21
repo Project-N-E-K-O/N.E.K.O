@@ -36,7 +36,7 @@
         type="danger"
         class="authoring-publish-task__cancel"
         size="small"
-        :icon="CircleClose"
+        :icon="XIcon"
         :loading="canceling"
         @click="emit('cancel')"
       >
@@ -49,7 +49,7 @@
       class="authoring-publish-task__details"
       :open="task.status === 'failed' && watched"
     >
-      <summary class="authoring-publish-task__summary">{{ t('authoring.publishTaskLog') }}</summary>
+      <summary class="authoring-publish-task__summary"><NekoIcon :icon="iconChevDown" class="fold-chev" />{{ t('authoring.publishTaskLog') }}</summary>
       <pre class="authoring-publish-task__log">{{ task.log.join('\n') }}</pre>
     </details>
   </section>
@@ -58,10 +58,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { CircleClose } from '@element-plus/icons-vue'
+import { iconChevDown, iconX } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { publishTaskActive, type PublishTask, type PublishTaskStatus } from '@/api/pluginProjects'
 import { openExternalUrl } from '@/utils/openExternal'
 import { formatRunTimestamp } from '@/utils/runDisplay'
+const XIcon = nekoElIcon(iconX)
 
 const TASK_TAG_TYPES: Record<PublishTaskStatus, 'success' | 'danger' | 'warning' | 'info'> = {
   queued: 'info',
@@ -206,20 +209,19 @@ const finishedAt = computed(() =>
   display: none;
 }
 
-.authoring-publish-task__summary::before {
-  content: '';
-  width: 0;
-  height: 0;
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
+.authoring-publish-task__summary > .fold-chev {
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
-  border-top: 4px solid transparent;
-  border-bottom: 4px solid transparent;
-  border-left: 5px solid var(--nk-ink-3);
-  transition: transform var(--nk-t-fast) var(--nk-ease), border-left-color var(--nk-t-fast) var(--nk-ease);
+  color: var(--nk-ink-3);
+  transform: rotate(-90deg);
+  transition: transform var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease);
 }
 
-.authoring-publish-task__details[open] > .authoring-publish-task__summary::before {
-  transform: rotate(90deg);
-  border-left-color: var(--nk-primary-ink);
+.authoring-publish-task__details[open] > .authoring-publish-task__summary > .fold-chev {
+  transform: none;
+  color: var(--nk-primary-ink);
 }
 
 .authoring-publish-task__summary:hover {
@@ -249,7 +251,7 @@ const finishedAt = computed(() =>
 
 @media (prefers-reduced-motion: reduce) {
   .authoring-publish-task__summary,
-  .authoring-publish-task__summary::before {
+  .authoring-publish-task__summary > .fold-chev {
     transition: none;
   }
 }

@@ -31,6 +31,6 @@ def test_common_ui_drops_legacy_chat_container_and_preserves_hotkeys_and_react_c
     assert "isNekoGoodbyeModeActive" in script
 
     assert "#chat-container.minimized {" not in css
-    minimized_block = css.split("body.subtitle-web-host #react-chat-window-shell.is-minimized {", 1)[1].split("}", 1)[0]
+    minimized_block = css.split("body.subtitle-web-host #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) {", 1)[1].split("}", 1)[0]
     assert "width: 51px !important;" in minimized_block
     assert "height: 51px !important;" in minimized_block

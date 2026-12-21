@@ -1,19 +1,19 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // 同窗（桌面端把聊天页叠在形象窗里）时的聊天页。把 chat.html 的聊天窗那部分页面、它引用的
 // app-react-chat-window 各脚本和「独立窗口」那段脚本原样放进 jsdom 里跑，用真实的事件驱动；
 // 桌面端的接口、时钟和排版尺寸是替身（jsdom 不排版）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
-const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { initChatHostInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
 const CHAT = read('templates/chat.html');
-const SURFACE_SCRIPTS = [...CHAT.matchAll(/<script src="\/(static\/app\/app-react-chat-window\/[^"?]+)/g)].map((match) => match[1]);
-const GAME_ROUTE_SYNC_SCRIPT = 'static/app/game-route-sync.js';
 const PAGE_STYLE = CHAT.match(/<style>([\s\S]*?)<\/style>/)[1];
 
 const BALL = 58;
@@ -171,7 +171,8 @@ function installWindowApi(w, page) {
 // adapter: true 时连 app-chat-adapter.js 一起加载：它在页面加载完 100 毫秒后自己打开聊天。
 async function createPage(t, { flag = { enabled: true }, web = false, host = true, adapter = false, barrier = null } = {}) {
   const dom = new JSDOM(`<!doctype html><head><style>
-      .neko-minimized-message-frame { padding: 12px 0; border: 1px solid; --message-max-block-size: 280px; }
+      .neko-minimized-message-frame { --message-max-block-size: 280px; }
+      .neko-minimized-card { padding: 12px 0; border: 1px solid; }
       .neko-minimized-message-frame button { margin: 0; }
     </style></head><body class="${web ? '' : 'electron-chat-window'}">${OVERLAY}</body>`, {
     url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only', pretendToBeVisual: true,
@@ -209,19 +210,15 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
   w.addEventListener('react-chat-window:opened', () => { page.opened += 1; });
   w.addEventListener('react-chat-window:chat-surface-mode-change', (event) => page.modes.push(event.detail.mode));
 
-  // 最后一个脚本会删掉内部对象，这里先留一份：测试要用它送气泡内容。
-  page.parts = w.__appReactChatWindowParts = {};
   page.start = async (startOpts = {}) => {
-    if (adapter) w.eval(read('static/app/app-chat-adapter.js'));
-    if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
+    if (adapter) w.eval(flatDomainScript('static/app/app-chat-adapter.js'));
+    if (!web) w.eval(foundationScript('game-route-sync'));
     if (startOpts && startOpts.flushAfterRouteSync) {
       await flush();
     }
     if (host) {
       const vmContext = dom.getInternalVMContext();
-      runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext).initChatHostCoreDomain();
-      runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext).initChatHostSurfaceDomain();
-      for (const file of SURFACE_SCRIPTS) w.eval(read(file));
+      page.parts = initChatHostInContext(vmContext);
     }
     await flush();
   };
@@ -884,6 +881,44 @@ test('the bubble opens once the viewport has caught up, then the view is tighten
   assert.ok(page.view.height < 324, 'the view only covers the ball and the bubble');
   await page.resizeContent({});
   assert.deepEqual(page.fits, [], 'same size: the view is not opened up for nothing');
+});
+
+test('a short message over a ball near the top asks for no room outside the work area', async (t) => {
+  for (const ballY of [150, 760]) {
+    const page = await openChat(t);
+    const rooms = [];
+    const fit = page.w.__nekoSameWindowChat.fitMinimized;
+    page.w.__nekoSameWindowChat.fitMinimized = (options) => {
+      for (const rect of options.extraRects || []) rooms.push({ top: page.view.y + rect.top, bottom: page.view.y + rect.top + rect.height });
+      return fit(options);
+    };
+    await openBubbleOn(page, { text: { width: 200, height: 26 }, ballY });
+    const ballTop = ballY + VIEW_PAD;
+    assert.equal(rooms.length, 1);
+    assert.ok(rooms[0].bottom < ballTop + BALL / 2, 'above the ball: the message fits there');
+    assert.ok(rooms[0].top >= page.workArea.y, JSON.stringify(rooms));
+    assert.ok(rooms[0].bottom - rooms[0].top >= 26 + 28, 'and still holds the bubble');
+  }
+});
+
+test('a short message goes above the ball as soon as it fits there', async (t) => {
+  for (let ballY = 30; ballY <= 130; ballY += 5) {
+    const page = await openChat(t);
+    let room = null;
+    const fit = page.w.__nekoSameWindowChat.fitMinimized;
+    page.w.__nekoSameWindowChat.fitMinimized = (options) => {
+      if (options.reason === 'preview-room') room = page.view.y + options.extraRects[0].top;
+      return fit(options);
+    };
+    await openBubbleOn(page, { text: { width: 200, height: 26 }, ballY });
+    await page.quiet();
+    assert.equal(page.isOpen(), true);
+    const ball = page.parts.getMinimizedBallAnchorRect(page.w.document.getElementById('react-chat-window-drag-handle'));
+    const free = page.view.y + ball.top - page.workArea.y - 16;      // 8 px of air on either side
+    const side = free >= parseFloat(page.bubble().style.height) ? 'above' : 'below';
+    assert.equal(page.bubble().dataset.previewSide, side, `ball at ${ballY}, ${free} px free`);
+    assert.equal(room < ballY + VIEW_PAD ? 'above' : 'below', side, `room for a ball at ${ballY}`);
+  }
 });
 
 test('the bubble still opens at the 150ms safety fallback when the viewport never reports, whatever the refresh rate', async (t) => {

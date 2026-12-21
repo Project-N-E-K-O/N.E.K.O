@@ -3,7 +3,6 @@
 import asyncio
 import re
 import unicodedata
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -60,8 +59,8 @@ _AUTOMATIC_HINTS = {
 class _Choice:
     match: tuple
     disabled: bool | None = None
+    saved: bool = False
     pending: asyncio.Task | None = None
-    on_failure: Callable[[], Awaitable[None]] | None = None
 
 
 # Only in-flight writes survive a match. A quick restart must observe the
@@ -69,7 +68,7 @@ class _Choice:
 _WRITES: dict[tuple, asyncio.Task] = {}
 
 
-def choice(owner, state, *, change: bool | None = None) -> _Choice | None:
+def choice(owner, state, *, change: bool | None = None, current=None) -> _Choice | None:
     """One lazy value per match. No file access in frame or input handlers."""
     from main_logic import game_hint_preferences
     from .install_life import profile
@@ -97,19 +96,23 @@ def choice(owner, state, *, change: bool | None = None) -> _Choice | None:
         try:
             if previous is not None:
                 await asyncio.shield(previous)
-            if change is None:
-                result.disabled = await asyncio.to_thread(game_hint_preferences.read, identity, game)
-            elif await asyncio.to_thread(game_hint_preferences.set, identity, game, change):
+            saved = None
+            if change is not None and current():
+                # A worker can spend time queued even after the preceding write finished.
+                saved = await asyncio.to_thread(game_hint_preferences.set, identity, game, change, authorized=current)
+            if saved is True:
                 result.disabled = change
+                result.saved = True
+            elif saved is None and games.choice is result:
+                # An initial read or a superseded request. A real write failure
+                # keeps the preference unknown rather than enabling a tutorial.
+                result.disabled = await asyncio.to_thread(game_hint_preferences.read, identity, game)
         except Exception:
             pass  # Unavailable storage cannot opt the player into a tutorial.
         finally:
             if _WRITES.get(key) is result.pending:
                 _WRITES.pop(key)
             result.pending = None
-            report, result.on_failure = result.on_failure, None
-        if result.disabled is None and report is not None:
-            await report()
 
     result.pending = loop.create_task(resolve())
     if change is not None:
@@ -146,25 +149,34 @@ _RESUME_HINTS = {
 }
 
 
-def apply(owner, state, line: str) -> Literal["match", "persistent"] | None:
-    """Return the scope of an accepted command, not the outcome of a pending write."""
+def action(state, line: str) -> Literal["pause", "resume", "disable", "default"] | None:
+    """A persistent choice is only a proposal. Do not touch the preference here."""
     if (state["game_type"] != "badminton" or line.splitlines() != [line]
             or re.search("[?¿]", unicodedata.normalize("NFKC", line))):
         return None
+    phrase = normalize(line)
+    if phrase in _AUTOMATIC_HINTS:
+        return "disable" if _AUTOMATIC_HINTS[phrase] else "default"
+    if phrase in _PAUSE_HINTS:
+        return "pause"
+    if phrase in _RESUME_HINTS:
+        return "resume"
+    return None
+
+
+def apply(owner, state, command, current) -> _Choice | None:
+    """Apply a local pause, or a confirmed preference, to the original match."""
     games = owner.component("games")
     activation = state["_route_activation_id"]
-    phrase = normalize(line)
-    change = _AUTOMATIC_HINTS.get(phrase)
-    if change is None and phrase not in _PAUSE_HINTS and phrase not in _RESUME_HINTS:
-        return None
     marker = activation, owner.input_revision
     if games.command != marker:
         games.command = marker
-        if change is not None:
-            if choice(owner, state, change=change) is None:
+        if command in ("pause", "resume"):
+            games.paused = activation if command == "pause" else None
+        elif command in ("disable", "default"):
+            disable = command == "disable"
+            if choice(owner, state, change=disable, current=current) is None:
                 games.choice = None
-                if change:
+                if disable:
                     games.paused = activation
-        else:
-            games.paused = activation if phrase in _PAUSE_HINTS else None
-    return "persistent" if change is not None else "match"
+    return games.choice

@@ -551,13 +551,7 @@
     text-overflow: ellipsis;
 }
 
-.cluster-page-prev::before {
-    content: '‹';
-}
-
-.cluster-page-next::after {
-    content: '›';
-}
+/* 上一团、下一团的箭头是脚本放进去的登记表 chev-left / chev-right（16px） */
 
 /* 记忆还不到门槛：没有星团可列，右页放进度那几行。 */
 .cluster-page-body > .starmap-coldstart-info {

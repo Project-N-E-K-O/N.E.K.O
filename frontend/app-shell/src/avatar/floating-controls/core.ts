@@ -1,13 +1,8 @@
-/**
- * frontend/app-shell/src/avatar/floating-controls/core.ts
- * Migrated 1:1 from static/avatar/avatar-ui-buttons/core.js (Track 1B-C4b).
- * Strictly zero top-level side effects: runtime initialization runs only when
- * `initCore()` executes via `window.__NEKO_APP_SHELL__.initDomain('avatar-ui-buttons-base')`.
- */
+/** Floating button mixin, entrance effects, resource initialization and teardown. */
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
-import { avatarBaseState, getCatResourceRegistry } from './state';
+import { getShellAssetVersion } from '../../runtime-registry';
+import { _cancelNekoIdleCat1Journey } from '../cat-playground/drag/journey-state';
+import { _forEachNekoIdleReturnButton } from '../cat-playground/drag/return-controls';
 import {
     _cancelNekoIdleCat1EatAction,
     _cancelNekoIdleCat1PlayAction,
@@ -18,25 +13,29 @@ import {
     _syncNekoIdleCat1AmbientSoundForTier,
     _syncNekoIdleSleepSoundForTier,
 } from '../cat-playground/idle-actions-and-audio';
+import { _finishNekoIdleReturnDragAction } from '../cat-playground/idle-drag-and-subactions';
+import { _stopNekoIdleSoundAudio } from '../cat-playground/interaction/assets-and-sound';
+import { _clearNekoIdleCat1PlaygroundQuestionBlockClone } from '../cat-playground/interaction/question-mark';
+import { _getActiveNekoIdleReturnTier } from '../cat-playground/interaction/runtime-gates';
+import { _releaseNekoIdleCat1PlaygroundDropLifecycle } from '../cat-playground/playground/runtime';
+import { _cancelNekoIdleCat1PlaygroundPendingEntry } from '../cat-playground/playground/scene';
 import {
-    _clearNekoIdleCat1PlaygroundQuestionBlockClone,
-    _getNekoGoodbyeIdleAppearance,
-    _normalizeNekoIdleReturnTier,
-    _stopNekoIdleSoundAudio,
-} from '../cat-playground/idle-assets-and-question';
-import { _cancelNekoIdleCat1Journey, _finishNekoIdleReturnDragAction, _forEachNekoIdleReturnButton } from '../cat-playground/idle-drag-and-subactions';
-import { _readNekoAutoGoodbyeVisualTier } from '../cat-playground/idle-journey-and-presentation';
-import { _cancelNekoIdleCat1PlaygroundPendingEntry, _releaseNekoIdleCat1PlaygroundDropLifecycle } from '../cat-playground/idle-playground';
+    _getNekoCatAppearanceUrl,
+    _getNekoCatAppearanceUrls,
+    _getNekoCatVoiceUrls,
+    _nekoIdleCat1DragSoundState,
+    _nekoIdleCat1RapidDragSoundState,
+    writeIdleCatAudioPreference,
+} from './cat-resources';
 import {
     NEKO_YUI_GUIDE_LOCK_SPOTLIGHT_DEFAULT_BOTTOM_PX,
-    _NEKO_GOODBYE_IDLE_APPEARANCE_BALL,
-    _NEKO_IDLE_CAT_AUDIO_ENABLED_STORAGE_KEY,
     _NEKO_IDLE_SLEEP_SOUND_VOLUME,
     _NEKO_IDLE_TIER_CAT1,
     _NEKO_IDLE_TIER_CAT2,
     _NEKO_IDLE_TIER_CAT3,
-    _NEKO_IDLE_TIER_NONE,
 } from './constants';
+import { avatarBaseState } from './state';
+
 /**
  * Avatar UI Buttons Mixin - 统一的浮动按钮系统
  * 为 Live2D/VRM/MMD 提供通用的按钮逻辑
@@ -55,14 +54,12 @@ export function isNekoYuiGuideFloatingToolbarSuppressed() {
     );
 }
 
-
 export function isNekoYuiGuideLockSpotlightSafeAreaActive() {
     return !!(
         typeof window !== 'undefined'
         && window.nekoYuiGuideLockSpotlightSafeAreaActive === true
     );
 }
-
 
 export function getNekoYuiGuideLockSpotlightBottomPx() {
     if (typeof window === 'undefined') {
@@ -73,7 +70,6 @@ export function getNekoYuiGuideLockSpotlightBottomPx() {
         ? configured
         : NEKO_YUI_GUIDE_LOCK_SPOTLIGHT_DEFAULT_BOTTOM_PX;
 }
-
 
 export function getNekoYuiGuideLockIconMaxTop(defaultMaxTop?: any, iconSize?: any) {
     const fallbackMaxTop = Number(defaultMaxTop);
@@ -94,141 +90,6 @@ export function getNekoYuiGuideLockIconMaxTop(defaultMaxTop?: any, iconSize?: an
     );
     return Math.min(normalizedDefault, safeMaxTop);
 }
-
-
-export function _getNekoDesktopVirtualViewportOrigin() {
-    const fallbackX = Number.isFinite(Number(window.screenX)) ? Number(window.screenX) : 0;
-    const fallbackY = Number.isFinite(Number(window.screenY)) ? Number(window.screenY) : 0;
-    try {
-        const cropApi = window.__nekoNiriPetPhysicalCrop;
-        const cropState = cropApi && typeof cropApi.getState === 'function'
-            ? cropApi.getState()
-            : null;
-        const virtualBounds = cropState && cropState.enabled === true
-            ? cropState.virtualBounds
-            : null;
-        const virtualX = virtualBounds && virtualBounds.x != null
-            ? Number(virtualBounds.x)
-            : NaN;
-        const virtualY = virtualBounds && virtualBounds.y != null
-            ? Number(virtualBounds.y)
-            : NaN;
-        if (virtualBounds && Number.isFinite(virtualX) && Number.isFinite(virtualY)) {
-            return { x: virtualX, y: virtualY };
-        }
-        const offsetX = cropState && cropState.offsetX != null
-            ? Number(cropState.offsetX)
-            : NaN;
-        const offsetY = cropState && cropState.offsetY != null
-            ? Number(cropState.offsetY)
-            : NaN;
-        if (
-            cropState
-            && (cropState.active === true || cropState.enabled === true)
-            && Number.isFinite(offsetX)
-            && Number.isFinite(offsetY)
-        ) {
-            return { x: fallbackX - offsetX, y: fallbackY - offsetY };
-        }
-    } catch (_: any) {}
-    return { x: fallbackX, y: fallbackY };
-}
-
-
-export function _getNekoDesktopVirtualViewportSize() {
-    const fallbackWidth = Math.max(1, Number(window.innerWidth) || 1);
-    const fallbackHeight = Math.max(1, Number(window.innerHeight) || 1);
-    try {
-        const cropApi = window.__nekoNiriPetPhysicalCrop;
-        const cropState = cropApi && typeof cropApi.getState === 'function'
-            ? cropApi.getState()
-            : null;
-        const virtualBounds = cropState && cropState.enabled === true
-            ? cropState.virtualBounds
-            : null;
-        const width = Number(virtualBounds && virtualBounds.width);
-        const height = Number(virtualBounds && virtualBounds.height);
-        if (Number.isFinite(width) && width > 0 &&
-            Number.isFinite(height) && height > 0) {
-            return { width, height };
-        }
-    } catch (_: any) {}
-    return { width: fallbackWidth, height: fallbackHeight };
-}
-
-
-export function _getNekoDesktopVirtualRect(rect?: any) {
-    if (!rect || typeof rect !== 'object') return null;
-    const left = Number.isFinite(Number(rect.left)) ? Number(rect.left) : Number(rect.x);
-    const top = Number.isFinite(Number(rect.top)) ? Number(rect.top) : Number(rect.y);
-    const width = Number(rect.width);
-    const height = Number(rect.height);
-    if (!Number.isFinite(left) || !Number.isFinite(top) ||
-        !Number.isFinite(width) || !Number.isFinite(height) ||
-        width <= 0 || height <= 0) {
-        return null;
-    }
-
-    let virtualRect: any = null;
-    let fallbackOffsetX = 0;
-    let fallbackOffsetY = 0;
-    try {
-        const cropApi = window.__nekoNiriPetPhysicalCrop;
-        const cropState = cropApi && typeof cropApi.getState === 'function'
-            ? cropApi.getState()
-            : null;
-        const offsetX = cropState && cropState.offsetX != null
-            ? Number(cropState.offsetX)
-            : NaN;
-        const offsetY = cropState && cropState.offsetY != null
-            ? Number(cropState.offsetY)
-            : NaN;
-        if (
-            cropState
-            && (cropState.active === true || cropState.enabled === true)
-            && Number.isFinite(offsetX)
-            && Number.isFinite(offsetY)
-        ) {
-            fallbackOffsetX = offsetX;
-            fallbackOffsetY = offsetY;
-        }
-        virtualRect = cropApi && typeof cropApi.toVirtualRect === 'function'
-            ? cropApi.toVirtualRect({ x: left, y: top, width, height })
-            : null;
-    } catch (_: any) {
-        virtualRect = null;
-    }
-
-    const virtualLeft = virtualRect && virtualRect.x != null
-        ? Number(virtualRect.x)
-        : NaN;
-    const virtualTop = virtualRect && virtualRect.y != null
-        ? Number(virtualRect.y)
-        : NaN;
-    const normalizedLeft = Number.isFinite(virtualLeft) ? virtualLeft : left + fallbackOffsetX;
-    const normalizedTop = Number.isFinite(virtualTop) ? virtualTop : top + fallbackOffsetY;
-    return {
-        x: normalizedLeft,
-        y: normalizedTop,
-        left: normalizedLeft,
-        top: normalizedTop,
-        width,
-        height,
-        right: normalizedLeft + width,
-        bottom: normalizedTop + height
-    };
-}
-
-
-export function _getNekoDesktopVirtualElementRect(element?: any) {
-    if (!element || typeof element.getBoundingClientRect !== 'function') return null;
-    try {
-        return _getNekoDesktopVirtualRect(element.getBoundingClientRect());
-    } catch (_: any) {
-        return null;
-    }
-}
-
 
 export function _ensureFloatingButtonsAnimationStyles() {
     if (document.getElementById('neko-floating-buttons-animation-styles')) return;
@@ -274,7 +135,6 @@ export function _ensureFloatingButtonsAnimationStyles() {
     document.head.appendChild(style);
 }
 
-
 export function _cleanupFloatingButtonsEntrance(container?: any) {
     if (!container) return;
     if (container._nekoEntranceTimer) {
@@ -289,7 +149,6 @@ export function _cleanupFloatingButtonsEntrance(container?: any) {
     container.removeAttribute('data-anim-state');
     container._nekoPlayEntrance = null;
 }
-
 
 export function _removeFloatingButtonsElement(el?: any) {
     if (!el) return;
@@ -316,7 +175,6 @@ export function _removeFloatingButtonsElement(el?: any) {
     }
     el.remove();
 }
-
 
 export function _setupFloatingButtonsEntranceHooks(container?: any) {
     _ensureFloatingButtonsAnimationStyles();
@@ -498,100 +356,9 @@ export function _setupFloatingButtonsEntranceHooks(container?: any) {
     };
 }
 
-export const _NEKO_IDLE_RETURN_GIF_DURATION_CACHE: any = new Map();
-
-export const _NEKO_IDLE_RETURN_GIF_PLAYBACK_SOURCE_CACHE: any = new Map();
-
-export function _getNekoCatAppearanceUrl(slot?: any, options?: any) {
-    const result = getCatResourceRegistry() && getCatResourceRegistry().getAppearance(slot, options);
-    return result && result.available ? result.url : '';
-}
-
-export function _getNekoCatVoiceUrl(slot?: any, options?: any) {
-    const result = getCatResourceRegistry() && getCatResourceRegistry().getVoice(slot, options);
-    return result && result.available ? result.url : '';
-}
-
-export function _getNekoCatAppearanceUrls(slot?: any) {
-    const result = getCatResourceRegistry() && getCatResourceRegistry().getAppearance(slot, { random: false });
-    return result && result.available ? result.urls : [];
-}
-
-export function _getNekoCatAppearanceDurationMs(assetUrl?: any) {
-    if (!getCatResourceRegistry() ||
-        typeof getCatResourceRegistry().getAppearanceDurationMs !== 'function') return 0;
-    const durationMs = Number(getCatResourceRegistry().getAppearanceDurationMs(assetUrl));
-    return Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
-}
-
-export function _getNekoCatVoiceUrls(slot?: any) {
-    const result = getCatResourceRegistry() && getCatResourceRegistry().getVoice(slot, { random: false });
-    return result && result.available ? result.urls : [];
-}
-
-export function _isNekoCatAppearanceWideArtUrl(slot?: any, assetUrl?: any) {
-    const normalizedAssetUrl = String(assetUrl || '').split(/[?#]/, 1)[0];
-    if (!normalizedAssetUrl) return false;
-    const result = getCatResourceRegistry() && getCatResourceRegistry().getAppearance(slot, { random: false });
-    if (!result || !result.available || !result.metadata || result.metadata.wideArt !== true) return false;
-    const urls = Array.isArray(result.urls) ? result.urls : [];
-    return urls.some((url?: any) => String(url || '').split(/[?#]/, 1)[0] === normalizedAssetUrl);
-}
-
-export const _nekoIdleSleepSoundState: any = {
-    tier: _NEKO_IDLE_TIER_NONE,
-    timer: 0,
-    token: 0,
-    intervalStartedAt: 0,
-    audio: null
-};
-
-export const _nekoIdleCat1AmbientSoundState: any = {
-    active: false,
-    timer: 0,
-    token: 0,
-    intervalStartedAt: 0,
-    audio: null
-};
-
-export const _nekoIdleCat1QuestionMarkKeyboardState: any = {
-    button: null,
-    progress: 0,
-    listening: false
-};
-
-export const _nekoIdleCat1DragSoundState: any = {
-    audio: null,
-    fadeFrame: 0,
-    fadeToken: 0
-};
-
-export const _nekoIdleCat1RapidDragSoundState: any = {
-    audio: null,
-    fadeFrame: 0,
-    fadeToken: 0
-};
-
-let _nekoIdleCatAudioEnabledMemory = true;
-
-
-export function isNekoIdleCatAudioEnabled() {
-    try {
-        const enabled = window.localStorage.getItem(_NEKO_IDLE_CAT_AUDIO_ENABLED_STORAGE_KEY) !== 'false';
-        _nekoIdleCatAudioEnabledMemory = enabled;
-        return enabled;
-    } catch (_: any) {
-        return _nekoIdleCatAudioEnabledMemory;
-    }
-}
-
-
 export function setNekoIdleCatAudioEnabled(enabled?: any) {
     const next = enabled !== false;
-    _nekoIdleCatAudioEnabledMemory = next;
-    try {
-        window.localStorage.setItem(_NEKO_IDLE_CAT_AUDIO_ENABLED_STORAGE_KEY, next ? 'true' : 'false');
-    } catch (_: any) {}
+    writeIdleCatAudioPreference(next);
 
     if (!next) {
         _stopNekoIdleSleepSound();
@@ -605,22 +372,6 @@ export function setNekoIdleCatAudioEnabled(enabled?: any) {
     }
 }
 
-
-export function _getActiveNekoIdleReturnTier() {
-    // 球形态下按钮 tier 被强制为 none，此处不能再 fallback 到 visualTier，
-    // 否则重新打开猫音频开关会在呼吸球上排猫叫/睡觉声
-    if (_getNekoGoodbyeIdleAppearance() === _NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {
-        return _NEKO_IDLE_TIER_NONE;
-    }
-    let activeTier = _NEKO_IDLE_TIER_NONE;
-    _forEachNekoIdleReturnButton((button?: any) => {
-        if (activeTier !== _NEKO_IDLE_TIER_NONE) return;
-        activeTier = _normalizeNekoIdleReturnTier(button && button.getAttribute('data-neko-idle-tier'));
-    });
-    return activeTier !== _NEKO_IDLE_TIER_NONE ? activeTier : _readNekoAutoGoodbyeVisualTier();
-}
-
-
 export function _stopNekoIdleCat1ActionSounds() {
     _forEachNekoIdleReturnButton((button?: any) => {
         _stopNekoIdleSoundAudio(button.__nekoIdleCat1EatActionState);
@@ -631,9 +382,6 @@ export function _stopNekoIdleCat1ActionSounds() {
         }
     });
 }
-
-
-
 
 export const AvatarButtonMixin: any = {
     methods: {},
@@ -708,23 +456,8 @@ export function initCore(): void {
 
     avatarBaseState.returnAssetVersion = (() => {
 
-        try {
-
-            const currentScript = document.currentScript as HTMLScriptElement | null;
-
-            if (currentScript && currentScript.src) {
-
-                const version = new URL(currentScript.src, window.location.href).searchParams.get('v');
-
-                if (version) {
-
-                    return version;
-
-                }
-
-            }
-
-        } catch (_) {}
+        const version = getShellAssetVersion();
+        if (version) return version;
 
         try {
 

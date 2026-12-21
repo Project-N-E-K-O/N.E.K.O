@@ -130,7 +130,7 @@ def _get_or_create_game_session_debug_log(
     game_type: Any,
     session_id: Any,
     *,
-    lanlan_name: str = "",
+    character_name: str = "",
     activate: bool = False,
     create: bool = True,
 ) -> dict | None:
@@ -148,7 +148,7 @@ def _get_or_create_game_session_debug_log(
             "key": key,
             "game_type": game_type_s,
             "session_id": session_id_s,
-            "lanlan_name": str(lanlan_name or ""),
+            "lanlan_name": str(character_name or ""),
             "status": "active" if activate else "open",
             "created_at": now,
             "created_time": _game_debug_log_time(now),
@@ -166,8 +166,8 @@ def _get_or_create_game_session_debug_log(
     else:
         _game_session_debug_logs.move_to_end(key)
         entry["updated_at"] = now
-        if lanlan_name and not entry.get("lanlan_name"):
-            entry["lanlan_name"] = str(lanlan_name)
+        if character_name and not entry.get("lanlan_name"):
+            entry["lanlan_name"] = str(character_name)
         if activate:
             entry["status"] = "active"
             entry["ended_at"] = None
@@ -176,22 +176,22 @@ def _get_or_create_game_session_debug_log(
     return entry
 
 
-def enable_game_session_debug_log(game_type: Any, session_id: Any, *, lanlan_name: str = "") -> dict | None:
+def enable_game_session_debug_log(game_type: Any, session_id: Any, *, character_name: str = "") -> dict | None:
     return _get_or_create_game_session_debug_log(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         activate=True,
         create=True,
     )
 
 
-def touch_game_session_debug_log(game_type: Any, session_id: Any, *, lanlan_name: str = "") -> bool:
+def touch_game_session_debug_log(game_type: Any, session_id: Any, *, character_name: str = "") -> bool:
     cleanup_game_session_debug_logs()
     entry = _get_or_create_game_session_debug_log(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         activate=False,
         create=False,
     )
@@ -242,7 +242,7 @@ def append_game_session_debug_log(
     game_type: Any,
     session_id: Any,
     *,
-    lanlan_name: str = "",
+    character_name: str = "",
     level: str = "info",
     category: str = "backend",
     event: str = "",
@@ -267,7 +267,7 @@ def append_game_session_debug_log(
         entry = _get_or_create_game_session_debug_log(
             game_type,
             session_id,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             create=False,
         )
         if entry is None:
@@ -303,11 +303,11 @@ def append_game_session_debug_log(
         return None
 
 
-def mark_game_session_debug_log_active(game_type: Any, session_id: Any, *, lanlan_name: str = "") -> None:
+def mark_game_session_debug_log_active(game_type: Any, session_id: Any, *, character_name: str = "") -> None:
     entry = _get_or_create_game_session_debug_log(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         activate=True,
         create=False,
     )
@@ -316,15 +316,15 @@ def mark_game_session_debug_log_active(game_type: Any, session_id: Any, *, lanla
     append_game_session_debug_log(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         category="route",
         event="session_active",
         message="小游戏场次日志已激活",
     )
 
 
-def mark_game_session_debug_log_ended(game_type: Any, session_id: Any, *, lanlan_name: str = "", reason: str = "") -> None:
-    entry = _get_or_create_game_session_debug_log(game_type, session_id, lanlan_name=lanlan_name, create=False)
+def mark_game_session_debug_log_ended(game_type: Any, session_id: Any, *, character_name: str = "", reason: str = "") -> None:
+    entry = _get_or_create_game_session_debug_log(game_type, session_id, character_name=character_name, create=False)
     if entry is None:
         return
     if entry.get("status") == "ended":
@@ -333,7 +333,7 @@ def mark_game_session_debug_log_ended(game_type: Any, session_id: Any, *, lanlan
         append_game_session_debug_log(
             game_type,
             session_id,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             category="route",
             event="session_ended",
             message="小游戏场次已结束，日志进入保留窗口",

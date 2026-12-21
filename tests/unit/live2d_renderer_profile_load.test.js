@@ -9,8 +9,8 @@ const runtimePromise = loadRuntime();
 async function configureWithRenderer({ pet }) {
     const runtime = await runtimePromise;
     const f = createMao(runtime);
-    const previousPet = runtime.context.__LANLAN_IS_ELECTRON_PET__;
-    runtime.context.__LANLAN_IS_ELECTRON_PET__ = pet;
+    const previousPet = runtime.context.__NEKO_IS_ELECTRON_PET__;
+    runtime.context.__NEKO_IS_ELECTRON_PET__ = pet;
     const calls = { save: 0, restore: 0 };
     const renderer = {
         saveProfile() { calls.save++; },
@@ -35,7 +35,7 @@ async function configureWithRenderer({ pet }) {
         renderer.drawModel();
         return { calls, manager: f.manager };
     } finally {
-        runtime.context.__LANLAN_IS_ELECTRON_PET__ = previousPet;
+        runtime.context.__NEKO_IS_ELECTRON_PET__ = previousPet;
         f.release();
     }
 }

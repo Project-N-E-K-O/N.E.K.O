@@ -92,7 +92,10 @@
                     oldInspection = child.__nekoClickGuideWindowInspection;
                     child.__nekoClickGuideWindowInspection = true;
                     child.dispatchEvent(new child.CustomEvent('neko:click-guide-window-inspection'));
-                    for (const file of ['/static/css/yui-guide.css', '/static/tutorial/click-guide/click-guide.css']) {
+                    const styles = ['/static/css/yui-guide.css', '/static/tutorial/click-guide/click-guide.css'];
+                    // 卡片用样式库的零件画；被打开的页面多半自己就加载了样式库，没有才补
+                    if (!doc.querySelector('link[href*="/static/css/neko-ui.css"]')) styles.unshift('/static/css/neko-ui.css');
+                    for (const file of styles) {
                         const link = doc.createElement('link'); link.rel = 'stylesheet';
                         link.href = new URL(file, root.location.href).href; doc.head.append(link); links.push(link);
                     }
@@ -102,16 +105,22 @@
                     }
                     mask = api.createMask(layer); highlight = api.createHighlight(layer);
                     card = doc.createElement('section');
-                    card.className = 'click-guide-card click-guide-window-return';
+                    card.className = 'click-guide-card click-guide-window-return nk-popup nk-popup--sm nk-glass--sky';
                     card.setAttribute('role', 'dialog');
-                    const title = doc.createElement('h2'); title.textContent = copy.title;
+                    const head = doc.createElement('header'); head.className = 'nk-popup__head';
+                    const star = doc.createElement('i'); star.className = 'nk-star nk-star--mark';
+                    star.setAttribute('aria-hidden', 'true');
+                    const title = doc.createElement('h2'); title.className = 'nk-popup__title'; title.textContent = copy.title;
+                    const content = doc.createElement('div'); content.className = 'nk-card nk-popup__body';
                     const body = doc.createElement('p'); body.textContent = copy.body;
-                    const actions = doc.createElement('div'); actions.className = 'click-guide-actions';
-                    const close = doc.createElement('button'); close.className = 'click-guide-next';
+                    const actions = doc.createElement('div'); actions.className = 'click-guide-actions nk-popup__foot';
+                    const close = doc.createElement('button'); close.className = 'nk-btn nk-btn--primary nk-btn--sm click-guide-next';
                     close.textContent = copy.nextLabel; close.onclick = requestClose;
                     const skip = doc.createElement('button'); skip.textContent = labels.skip;
+                    skip.className = 'nk-btn nk-btn--ghost nk-btn--sm click-guide-skip';
                     skip.onclick = () => root.dispatchEvent(new CustomEvent('neko:click-guide-window-skip'));
-                    actions.append(skip, close); card.append(title, body, actions); layer.append(card); doc.body.append(layer);
+                    head.append(star, title); content.append(body); actions.append(skip, close);
+                    card.append(head, content, actions); layer.append(card); doc.body.append(layer);
                     const observeClose = event => {
                         const button = api.resolveTarget(copy.closeSelector, doc);
                         if (button?.contains(event.target)) allowCloseConfirmation();

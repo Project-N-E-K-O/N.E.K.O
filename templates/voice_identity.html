@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/voice_identity.css?v={{ static_asset_version }}-qingchuang-xinghui-v4">
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
@@ -35,7 +36,7 @@
                     aria-label="置顶窗口"
                     aria-pressed="false"
                     hidden>
-                    <span class="neko-window-pin-icon" aria-hidden="true"></span>
+                    <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
                 </button>
                 <button type="button" class="neko-window-control-btn"
                     data-neko-window-control="minimize"
@@ -43,7 +44,7 @@
                     data-i18n-aria="common.minimize"
                     title="最小化"
                     aria-label="最小化">
-                    <span class="neko-window-minimize-icon"></span>
+                    <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
                 </button>
                 <button type="button" class="neko-window-control-btn"
                     data-neko-window-control="maximize"
@@ -51,7 +52,7 @@
                     data-i18n-aria="common.maximize"
                     title="最大化"
                     aria-label="最大化">
-                    <span class="neko-window-maximize-icon"></span>
+                    <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
                 </button>
                 <button type="button" class="close-page-btn"
                     data-neko-window-control="close"
@@ -59,8 +60,7 @@
                     data-i18n-aria="common.close"
                     title="关闭"
                     aria-label="关闭">
-                    <img src="/static/icons/close_button.png" alt=""
-                        data-i18n-alt="common.close" draggable="false">
+                    <svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg>
                 </button>
             </div>
         </header>
@@ -216,7 +216,7 @@
                         <div id="voice-identity-result" class="verification-result" hidden
                             aria-labelledby="voice-identity-result-title">
                             <div class="verification-result-summary" role="status" aria-live="polite" aria-atomic="true">
-                                <div class="verification-success-icon" aria-hidden="true">✓</div>
+                                <div class="verification-success-icon" aria-hidden="true"><svg class="nk-icon" data-nk-icon="check"></svg></div>
                                 <h2 id="voice-identity-result-title"
                                     data-i18n="voiceIdentity.verificationResultTitle">声纹验证通过</h2>
                                 <p class="verification-score-label"
@@ -274,7 +274,7 @@
     <dialog class="resource-complete-dialog" id="voice-identity-resource-complete"
         aria-labelledby="voice-identity-resource-complete-title" aria-describedby="voice-identity-resource-complete-help">
         <div class="resource-complete-icon" aria-hidden="true">
-            <svg viewBox="0 0 32 32" focusable="false"><path class="resource-complete-check" d="m8 16 5 5 11-11" /><path class="resource-complete-warning" d="M16 8v11m0 5h.01" /></svg>
+            <svg class="nk-icon resource-complete-check" data-nk-icon="check"></svg><svg class="nk-icon resource-complete-warning" data-nk-icon="warning"></svg>
         </div>
         <h2 id="voice-identity-resource-complete-title" data-i18n="voiceIdentity.resourceCheckComplete">检查完成</h2>
         <p id="voice-identity-resource-complete-help" data-i18n="voiceIdentity.resourcesReadyForInput">资源已就绪，请在下方选择麦克风并完成试录</p>
@@ -286,7 +286,7 @@
         <div class="voice-identity-guide-header">
             <h2 id="voice-identity-guide-title" data-i18n="voiceIdentity.setupGuideTitle">使用说明</h2>
             <button type="button" class="voice-identity-guide-close" id="voice-identity-guide-close"
-                data-i18n-aria="common.close" aria-label="关闭"><span aria-hidden="true">×</span></button>
+                data-i18n-aria="common.close" aria-label="关闭"><svg class="nk-icon" data-nk-icon="x"></svg></button>
         </div>
         <div class="voice-identity-guide-body" tabindex="0">
             <p class="voice-identity-guide-lead" data-i18n="voiceIdentity.privacyBody">

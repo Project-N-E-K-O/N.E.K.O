@@ -437,7 +437,7 @@ class PromotionMergeMixin:
 
     async def _allm_call_promotion_merge(
         self, R: dict, persona_pool: list[tuple[str, dict]],
-        reflection_pool: list[dict], lanlan_name: str, master_name: str,
+        reflection_pool: list[dict], character_name: str, master_name: str,
     ) -> dict:
         """LLM call producing the merge decision JSON (RFC §3.9.7 prompt).
 
@@ -483,12 +483,12 @@ class PromotionMergeMixin:
         subject_label = get_promotion_merge_subject_label(
             R.get('entity'),
             prompt_lang,
-            ai_name=lanlan_name,
+            ai_name=character_name,
             master_name="" if r_subject is not None else master_name,
             subject_key=(r_subject.key if r_subject is not None else None),
         )
         prompt = get_promotion_merge_prompt(prompt_lang).format(
-            AI_NAME=lanlan_name,
+            AI_NAME=character_name,
             SUBJECT_LABEL=fence_safe(subject_label),
             R_TEXT=fence_safe(R.get('text', '')),
             R_SCORE=f"{evidence_score(R, now):.2f}",
@@ -509,7 +509,7 @@ class PromotionMergeMixin:
         from memory.thinking_llm import ainvoke_thinking
         resp, _ = await ainvoke_thinking(
             api_config, prompt, timeout=90,
-            call_label=f"{lanlan_name} memory_promote_merge",
+            call_label=f"{character_name} memory_promote_merge",
         )
         raw = resp.content.strip()
         if raw.startswith("```"):
@@ -522,7 +522,7 @@ class PromotionMergeMixin:
         return decision
 
     async def _apromote_with_merge(
-        self, lanlan_name: str, R: dict,
+        self, character_name: str, R: dict,
     ) -> str:
         """Score-driven confirmed → promoted via LLM merge decision
         (RFC §3.9.3).
@@ -570,35 +570,35 @@ class PromotionMergeMixin:
         from memory.scopes import subject_from_entry
         break_for_already_applied = False
         break_for_blocked = False
-        async with self._get_alock(lanlan_name):
-            current_list = await self._aload_reflections_full(lanlan_name)
+        async with self._get_alock(character_name):
+            current_list = await self._aload_reflections_full(character_name)
             current = self._find_reflection_in_list(current_list, R['id'])
             if current is None or current.get('status') != 'confirmed':
                 logger.info(
-                    f"[Promote] {lanlan_name}/{R['id']}: no longer eligible "
+                    f"[Promote] {character_name}/{R['id']}: no longer eligible "
                     f"(current status={current.get('status') if current else 'gone'!r}); "
                     f"skip"
                 )
                 return 'no_longer_eligible'
-            if (await self._aretired_from_promotion(lanlan_name))(current):
+            if (await self._aretired_from_promotion(character_name))(current):
                 # Promoting it would write its text back into persona as a
                 # fresh, unflagged entry — undoing the suppression.
                 logger.info(
-                    f"[Promote] {lanlan_name}/{R['id']}: retired by "
+                    f"[Promote] {character_name}/{R['id']}: retired by "
                     f"introspection (itself or its persona line); skip"
                 )
                 return 'no_longer_eligible'
             current_subject = subject_from_entry(current)
             if (
                 current_subject is not None
-                and self._subject_forget_is_active(lanlan_name, current_subject)
+                and self._subject_forget_is_active(character_name, current_subject)
             ):
                 return 'no_longer_eligible'
             current_rid = current.get('id')
             if (
                 current_rid
                 and await self._ascoped_promotion_already_applied(
-                    lanlan_name, current_rid, current_subject,
+                    character_name, current_rid, current_subject,
                 )
             ):
                 # Persona entry already persisted on an earlier attempt whose
@@ -608,7 +608,7 @@ class PromotionMergeMixin:
                 break_for_already_applied = True
             elif evidence_score(current, now) < EVIDENCE_PROMOTED_THRESHOLD:
                 logger.info(
-                    f"[Promote] {lanlan_name}/{R['id']}: evidence_score "
+                    f"[Promote] {character_name}/{R['id']}: evidence_score "
                     f"dropped below threshold under lock; skip"
                 )
                 return 'no_longer_eligible'
@@ -618,7 +618,7 @@ class PromotionMergeMixin:
                     # reading clarification files so reflections still inside
                     # backoff skip without extra disk IO.
                     logger.info(
-                        f"[Promote] {lanlan_name}/{R['id']}: another attempt "
+                        f"[Promote] {character_name}/{R['id']}: another attempt "
                         f"recorded during lock wait; skip_retry_pending"
                     )
                     return 'skip_retry_pending'
@@ -631,7 +631,7 @@ class PromotionMergeMixin:
                 if current_rid and inspect.iscoroutinefunction(clarification_check):
                     awaiting_clarification = (
                         await clarification_check(
-                            lanlan_name,
+                            character_name,
                             source='reflection',
                             source_id=current_rid,
                             initial_evidence=current,
@@ -640,7 +640,7 @@ class PromotionMergeMixin:
                     ) is True
                 if awaiting_clarification:
                     logger.debug(
-                        f"[Promote] {lanlan_name}/{R['id']}: awaiting user "
+                        f"[Promote] {character_name}/{R['id']}: awaiting user "
                         f"clarification with no new positive evidence; "
                         f"pausing retry without consuming attempt budget"
                     )
@@ -660,18 +660,18 @@ class PromotionMergeMixin:
                     # to hold the lock — we do.
                     now_iso = datetime.now().isoformat()
                     await self._arecord_promote_attempt_locked(
-                        lanlan_name, R['id'], now_iso,
+                        character_name, R['id'], now_iso,
                     )
 
         if break_for_already_applied:
             await self._arecord_state_change(
-                lanlan_name, R['id'], 'confirmed', 'promoted',
+                character_name, R['id'], 'confirmed', 'promoted',
             )
             return 'promote_fresh'
 
         if break_for_blocked:
             await self._amark_promote_blocked(
-                lanlan_name, R, self._promote_blocked_reason(R),
+                character_name, R, self._promote_blocked_reason(R),
             )
             return 'blocked'
 
@@ -679,12 +679,12 @@ class PromotionMergeMixin:
         # because same_entity_persona / same_entity_reflections are
         # advisory inputs to the LLM; stale reads cost at most a
         # suboptimal merge decision, not correctness.
-        persona_view = await self._persona_manager.aget_persona(lanlan_name)
+        persona_view = await self._persona_manager.aget_persona(character_name)
         target_entity = R.get('entity')
         from memory.scopes import entry_matches_subject, subject_from_entry
         memory_subject = subject_from_entry(R)
         promotion_forget_epoch = (
-            self._subject_forget_epoch(lanlan_name, memory_subject)
+            self._subject_forget_epoch(character_name, memory_subject)
             if memory_subject is not None else None
         )
         target_section = (
@@ -721,7 +721,7 @@ class PromotionMergeMixin:
                                 len(vh) if isinstance(vh, list) else 0,
                                 last_ts,
                             )
-        all_reflections = await self._aload_reflections_full(lanlan_name)
+        all_reflections = await self._aload_reflections_full(character_name)
         same_entity_reflections = [
             r for r in all_reflections
             if r.get('entity') == target_entity
@@ -743,7 +743,7 @@ class PromotionMergeMixin:
                 master_name = str((name_mapping or {}).get('human') or '').strip()
             decision = await self._allm_call_promotion_merge(
                 R, same_entity_persona, same_entity_reflections,
-                lanlan_name, master_name,
+                character_name, master_name,
             )
         except Exception as e:  # noqa: BLE001
             # RFC §3.9.4: LLM failure does NOT downgrade to promote_fresh.
@@ -751,7 +751,7 @@ class PromotionMergeMixin:
             # above. Next cycle (after backoff) will retry; max-retries
             # tips the reflection into promote_blocked dead-letter.
             logger.warning(
-                f"[Promote] {lanlan_name}/{R['id']}: LLM merge call failed: "
+                f"[Promote] {character_name}/{R['id']}: LLM merge call failed: "
                 f"{e}; reflection stays confirmed for retry"
             )
             return 'skip_retry_pending'
@@ -768,23 +768,23 @@ class PromotionMergeMixin:
         # guard refuse the status flip — leaving persona polluted with a
         # fact whose source reflection is no longer eligible. Re-read the
         # status under the lock; bail out cleanly if the gate has closed.
-        async with self._get_alock(lanlan_name):
-            current_list2 = await self._aload_reflections_full(lanlan_name)
+        async with self._get_alock(character_name):
+            current_list2 = await self._aload_reflections_full(character_name)
             current2 = self._find_reflection_in_list(current_list2, R['id'])
             if current2 is None or current2.get('status') != 'confirmed':
                 logger.info(
-                    f"[Promote] {lanlan_name}/{R['id']}: status changed "
+                    f"[Promote] {character_name}/{R['id']}: status changed "
                     f"during LLM await (now "
                     f"{current2.get('status') if current2 else 'gone'!r}); "
                     f"discarding LLM decision={action!r} without persona write"
                 )
                 return 'no_longer_eligible'
-            if (await self._aretired_from_promotion(lanlan_name))(current2):
+            if (await self._aretired_from_promotion(character_name))(current2):
                 # Introspection retired it (or its persona line) during the
                 # LLM await; suppression changes neither status nor score,
                 # so the checks around this one cannot see it.
                 logger.info(
-                    f"[Promote] {lanlan_name}/{R['id']}: retired by "
+                    f"[Promote] {character_name}/{R['id']}: retired by "
                     f"introspection during LLM await; discarding LLM "
                     f"decision={action!r}"
                 )
@@ -793,21 +793,21 @@ class PromotionMergeMixin:
                 memory_subject is not None
                 and (
                     self._subject_forget_is_active(
-                        lanlan_name, memory_subject,
+                        character_name, memory_subject,
                     )
                     or self._subject_forget_epoch(
-                        lanlan_name, memory_subject,
+                        character_name, memory_subject,
                     ) != promotion_forget_epoch
                 )
             ):
                 logger.info(
-                    f"[Promote] {lanlan_name}/{R['id']}: scoped forget "
+                    f"[Promote] {character_name}/{R['id']}: scoped forget "
                     "overlapped promotion; discarding LLM decision"
                 )
                 return 'no_longer_eligible'
             if evidence_score(current2, datetime.now()) < EVIDENCE_PROMOTED_THRESHOLD:
                 logger.info(
-                    f"[Promote] {lanlan_name}/{R['id']}: evidence_score "
+                    f"[Promote] {character_name}/{R['id']}: evidence_score "
                     f"dropped below threshold during LLM await; "
                     f"discarding LLM decision={action!r}"
                 )
@@ -828,23 +828,23 @@ class PromotionMergeMixin:
             # it either deletes this write afterwards or makes us reject it;
             # there is no gap in which the route can return before a stale
             # promotion recreates persona data.
-            async with self._get_alock(lanlan_name):
-                current_list3 = await self._aload_reflections_full(lanlan_name)
+            async with self._get_alock(character_name):
+                current_list3 = await self._aload_reflections_full(character_name)
                 current3 = self._find_reflection_in_list(current_list3, R['id'])
                 if (
                     current3 is None
                     or current3.get('status') != 'confirmed'
                     # Introspection may retire it (or its persona line) while
                     # the LLM was thinking; neither status nor score changes.
-                    or (await self._aretired_from_promotion(lanlan_name))(current3)
+                    or (await self._aretired_from_promotion(character_name))(current3)
                     or (
                         memory_subject is not None
                         and (
                             self._subject_forget_is_active(
-                                lanlan_name, memory_subject,
+                                character_name, memory_subject,
                             )
                             or self._subject_forget_epoch(
-                                lanlan_name, memory_subject,
+                                character_name, memory_subject,
                             ) != promotion_forget_epoch
                         )
                     )
@@ -859,7 +859,7 @@ class PromotionMergeMixin:
                 if rid and inspect.iscoroutinefunction(clarification_check):
                     if (
                         await clarification_check(
-                            lanlan_name,
+                            character_name,
                             source='reflection',
                             source_id=rid,
                             initial_evidence=current3,
@@ -867,7 +867,7 @@ class PromotionMergeMixin:
                         )
                     ) is True:
                         logger.debug(
-                            f"[Promote] {lanlan_name}/{R['id']}: clarification became "
+                            f"[Promote] {character_name}/{R['id']}: clarification became "
                             f"pending during LLM await; skipping promote_fresh write "
                             f"(attempt already recorded)"
                         )
@@ -875,7 +875,7 @@ class PromotionMergeMixin:
                 already_applied = bool(
                     rid
                     and await self._ascoped_promotion_already_applied(
-                        lanlan_name, rid, promote_subject,
+                        character_name, rid, promote_subject,
                     )
                 )
                 if already_applied:
@@ -887,7 +887,7 @@ class PromotionMergeMixin:
                         else {}
                     )
                     result = await self._persona_manager.aadd_fact(
-                        lanlan_name, current3.get('text', ''),
+                        character_name, current3.get('text', ''),
                         entity=target_entity or 'master',
                         source='reflection', source_id=current3['id'],
                         speaker_provenance=current3,
@@ -899,20 +899,20 @@ class PromotionMergeMixin:
                         result == self._persona_manager.FACT_QUEUED_CORRECTION
                         and rid
                         and await self._ascoped_promotion_already_applied(
-                            lanlan_name, rid, promote_subject,
+                            character_name, rid, promote_subject,
                         )
                     ):
                         result = self._persona_manager.FACT_ADDED
             if result == self._persona_manager.FACT_ADDED:
                 await self._arecord_state_change(
-                    lanlan_name, R['id'], 'confirmed', 'promoted',
+                    character_name, R['id'], 'confirmed', 'promoted',
                 )
                 return 'promote_fresh'
             # FACT_REJECTED_CARD: contradicts character_card → reflection
             # is permanently denied (no recovery path; the card is fixed).
             if result == self._persona_manager.FACT_REJECTED_CARD:
                 await self._arecord_state_change(
-                    lanlan_name, R['id'], 'confirmed', 'denied',
+                    character_name, R['id'], 'confirmed', 'denied',
                     reason=f'rejected_by_persona_add:{result}',
                 )
                 return 'reject_by_persona'
@@ -926,7 +926,7 @@ class PromotionMergeMixin:
             # throttle counter we already bumped this round prevents a
             # tight retry loop.
             logger.info(
-                f"[Promote] {lanlan_name}/{R['id']}: aadd_fact returned "
+                f"[Promote] {character_name}/{R['id']}: aadd_fact returned "
                 f"{result} (correction queued); reflection stays confirmed "
                 f"for retry after correction resolves"
             )
@@ -942,7 +942,7 @@ class PromotionMergeMixin:
                 # LLM returned malformed merge_into — RFC §3.9.7 constrains
                 # target_id to persona.* prefix; reject silently as parse fail.
                 logger.warning(
-                    f"[Promote] {lanlan_name}/{R['id']}: invalid merge_into "
+                    f"[Promote] {character_name}/{R['id']}: invalid merge_into "
                     f"target_id={target_id!r} merged_text empty/non-str; "
                     f"treating as skip_retry_pending"
                 )
@@ -955,7 +955,7 @@ class PromotionMergeMixin:
             parts = target_id.split('.', 2)
             if len(parts) < 3:
                 logger.warning(
-                    f"[Promote] {lanlan_name}/{R['id']}: target_id "
+                    f"[Promote] {character_name}/{R['id']}: target_id "
                     f"{target_id!r} missing entity/entry segments"
                 )
                 return 'invalid_target'
@@ -970,7 +970,7 @@ class PromotionMergeMixin:
             # locked target entry's current evidence so a concurrent
             # `aapply_signal` (or another merge) cannot be rolled back
             # by a stale snapshot computed up here.
-            persona_view2 = await self._persona_manager.aget_persona(lanlan_name)
+            persona_view2 = await self._persona_manager.aget_persona(character_name)
             target_entity_key, target_entry = (
                 self._persona_manager._find_entry_with_section(
                     persona_view2, target_entry_id,
@@ -978,14 +978,14 @@ class PromotionMergeMixin:
             )
             if target_entry is None:
                 logger.warning(
-                    f"[Promote] {lanlan_name}/{R['id']}: merge target "
+                    f"[Promote] {character_name}/{R['id']}: merge target "
                     f"{target_entry_id} not found in persona; skip"
                 )
                 return 'invalid_target'
             if is_permanently_suppressed(target_entry):
                 # Merging into a retired entry would hide R's content with it.
                 logger.warning(
-                    f"[Promote] {lanlan_name}/{R['id']}: merge target "
+                    f"[Promote] {character_name}/{R['id']}: merge target "
                     f"{target_entry_id} is permanently suppressed; refuse"
                 )
                 return 'invalid_target'
@@ -993,29 +993,29 @@ class PromotionMergeMixin:
                 # The LLM may hallucinate an entry ID in another domain because global lookup is unbounded; merging
                 # would overwrite that entry with this domain's text across isolation boundaries, so revalidate and reject it.
                 logger.warning(
-                    f"[Promote] {lanlan_name}/{R['id']}: merge target "
+                    f"[Promote] {character_name}/{R['id']}: merge target "
                     f"{target_entry_id} belongs to a different isolation "
                     f"domain; refuse"
                 )
                 return 'invalid_target'
 
-            async with self._get_alock(lanlan_name):
-                current_list3 = await self._aload_reflections_full(lanlan_name)
+            async with self._get_alock(character_name):
+                current_list3 = await self._aload_reflections_full(character_name)
                 current3 = self._find_reflection_in_list(current_list3, R['id'])
                 if (
                     current3 is None
                     or current3.get('status') != 'confirmed'
                     # Introspection may retire it (or its persona line) while
                     # the LLM was thinking; neither status nor score changes.
-                    or (await self._aretired_from_promotion(lanlan_name))(current3)
+                    or (await self._aretired_from_promotion(character_name))(current3)
                     or (
                         memory_subject is not None
                         and (
                             self._subject_forget_is_active(
-                                lanlan_name, memory_subject,
+                                character_name, memory_subject,
                             )
                             or self._subject_forget_epoch(
-                                lanlan_name, memory_subject,
+                                character_name, memory_subject,
                             ) != promotion_forget_epoch
                         )
                     )
@@ -1029,7 +1029,7 @@ class PromotionMergeMixin:
                 if current3.get('id') and inspect.iscoroutinefunction(clarification_check):
                     if (
                         await clarification_check(
-                            lanlan_name,
+                            character_name,
                             source='reflection',
                             source_id=current3['id'],
                             initial_evidence=current3,
@@ -1037,7 +1037,7 @@ class PromotionMergeMixin:
                         )
                     ) is True:
                         logger.debug(
-                            f"[Promote] {lanlan_name}/{R['id']}: clarification became "
+                            f"[Promote] {character_name}/{R['id']}: clarification became "
                             f"pending during LLM await; skipping merge_into write "
                             f"(attempt already recorded)"
                         )
@@ -1046,7 +1046,7 @@ class PromotionMergeMixin:
                     str(target_entry.get('id') or target_entry_id)
                 )
                 merge_outcome = await self._persona_manager.amerge_into(
-                    lanlan_name, target_entry_id, merged_text,
+                    character_name, target_entry_id, merged_text,
                     reflection_evidence={
                         'reinforcement': float(
                             current3.get('reinforcement', 0.0) or 0.0
@@ -1075,42 +1075,42 @@ class PromotionMergeMixin:
                 # failing to write it must not fail the cycle.
                 try:
                     await self._arecord_promote_failure(
-                        lanlan_name, R['id'], 'target_changed',
+                        character_name, R['id'], 'target_changed',
                         attempt_at=now_iso,
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
-                        f"[Promote] {lanlan_name}/{R['id']}: could not record "
+                        f"[Promote] {character_name}/{R['id']}: could not record "
                         f"target_changed cause: {exc}"
                     )
                 logger.info(
-                    f"[Promote] {lanlan_name}/{R['id']}: merge target "
+                    f"[Promote] {character_name}/{R['id']}: merge target "
                     f"{target_entry_id} changed during LLM await; discarding "
                     f"stale merge_into for retry"
                 )
                 return 'skip_retry_pending'
             if merge_outcome == 'not_found':
                 logger.warning(
-                    f"[Promote] {lanlan_name}/{R['id']}: amerge_into reported "
+                    f"[Promote] {character_name}/{R['id']}: amerge_into reported "
                     f"not_found mid-flight; treating as invalid_target"
                 )
                 return 'invalid_target'
             # 'merged' or 'noop' → both leave the persona in the desired
             # post-merge state, so reflection should flip to merged either way.
             await self._arecord_state_change(
-                lanlan_name, R['id'], 'confirmed', 'merged',
+                character_name, R['id'], 'confirmed', 'merged',
                 absorbed_into=target_entry_id,
             )
             # Surface tracking: treat merge as a confirm-equivalent terminal
-            async with self._get_alock(lanlan_name):
+            async with self._get_alock(character_name):
                 await self._abatch_mark_surfaced_handled(
-                    lanlan_name, [R['id']], 'confirmed',
+                    character_name, [R['id']], 'confirmed',
                 )
             return 'merge_into'
 
         if action == 'reject':
             await self._arecord_state_change(
-                lanlan_name, R['id'], 'confirmed', 'denied',
+                character_name, R['id'], 'confirmed', 'denied',
                 reason='llm_merge_rejected',
                 reject_explanation=decision.get('reason'),
             )
@@ -1119,7 +1119,7 @@ class PromotionMergeMixin:
         # Unknown action — treat as parse failure per §3.9.4 (do NOT
         # downgrade to promote_fresh). Throttle counter already bumped.
         logger.warning(
-            f"[Promote] {lanlan_name}/{R['id']}: LLM returned unknown action "
+            f"[Promote] {character_name}/{R['id']}: LLM returned unknown action "
             f"{action!r}; skip_retry_pending"
         )
         return 'skip_retry_pending'

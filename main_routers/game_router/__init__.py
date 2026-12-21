@@ -16,18 +16,20 @@
 """
 Game Router package.
 
-Formerly the monolithic ``main_routers/game_router.py``; now split into pure
-helper domains plus a layered state-machine core (clean DAG):
-``runtime`` (endpoints + ``_run_game_chat``) -> ``postgame`` (delivery +
-finalize) -> ``session_pool`` (``_game_sessions`` lifecycle) ->
-``route_lifecycle`` (route-state transitions, heartbeat, organizer glue).
-Mutable containers are module-level singletons shared across the layers by
-reference (from-imports never copy them).
+The HTTP surfaces and WebSocket adapters live here. ``services.game.runtime``
+owns chat, external input, route transitions, context organization, archive
+and pregame policies. ``services.game.drawing_guess`` owns Drawing Guess
+rounds and inference. ``services.game.postgame`` owns delivery and finalization.
 
-Note for tests: ``monkeypatch.setattr`` must target the submodule that
-*consumes* a helper, not this package facade -- re-exports are snapshots.
-Use ``tests/unit/game_route_test_helpers.gr_patch_all`` to hit every
-submodule holding a binding.
+``session_pool`` and ``utils.game_route_state`` remain the owners of the
+mutable session and route registries. Adapters resolve callbacks at invocation
+and share containers by reference. The package keeps the old endpoint and
+helper names for compatibility.
+
+Tests should target the consuming facade or use
+``tests.unit.game_route_test_helpers.gr_patch_all`` for a shared binding.
+A service implementation can share its adapter's name but accepts additional
+dependencies, so those distinct functions must remain separate.
 
 URL convention: routes declared WITHOUT trailing slash; enforced by
 ``scripts/check_api_trailing_slash.py``.
@@ -378,7 +380,7 @@ from .runtime import (  # noqa: F401
     _public_route_state,
     _game_route_stale_session_response,
     _game_route_closed_session_response,
-    _resolve_lanlan_name,
+    _resolve_character_name,
     _parse_control_instructions,
     _strip_ssml_like_tags,
     _check_badminton_chat_rate,
@@ -426,7 +428,7 @@ from utils.external_route_registry import (  # noqa: E402
 )
 
 
-def _game_route_instance(lanlan_name: str) -> str | None:
+def _game_route_instance(character_name: str) -> str | None:
     """Opaque id of the active game route activation.
 
     Read from the same state ``is_game_route_active`` sees, so an active route
@@ -437,7 +439,7 @@ def _game_route_instance(lanlan_name: str) -> str | None:
     session is a new owner. The fallback below only serves states built by
     hand (tests); production states always carry the activation id.
     """
-    state = _get_active_game_route_state(lanlan_name)
+    state = _get_active_game_route_state(character_name)
     if state is None:
         return None
     activation_id = state.get("_route_activation_id")

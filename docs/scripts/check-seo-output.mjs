@@ -431,6 +431,15 @@ for (const page of pages.values()) {
   }
 }
 
+// Vue takes {{ }} in inline code for an expression unless the code is v-pre
+// (markdown.config in .vitepress/config.ts), and the text disappears.
+for (const locale of ['', 'zh-CN/', 'ja/']) {
+  const file = `${locale}plugins/push-message.html`
+  if (!readFileSync(resolve(DIST_DIR, file), 'utf8').includes('>{{MASTER_NAME}}</code>')) {
+    fail(file, 'double braces in inline code are missing')
+  }
+}
+
 if (errors.length) {
   console.error(`SEO validation failed with ${errors.length} error(s):`)
   for (const error of errors.slice(0, 200)) console.error(`- ${error}`)

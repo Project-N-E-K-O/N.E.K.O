@@ -7,10 +7,12 @@
  * - Owns window open/close/minimize/drag state
  * - Owns chat view props + messages state
  * - Exposes a stable bridge for host code / IPC adapters
- * Load all parts in filename order; this is a classic global script (no import/export).
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import type { HostMessage, IncomingMessage } from './host-contracts';
+import { getChatHostContext, requireBinding, requireHostFields } from './context';
 
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
@@ -27,15 +29,15 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I = getChatHostContext(window);
     function getCompactSurfaceDesktopWindowY() {
-        var windowBounds = I.getCompactSurfaceDesktopWindowBounds();
+        var windowBounds = requireBinding(I, 'getCompactSurfaceDesktopWindowBounds')();
         var y = Number(windowBounds && windowBounds.y);
         return Number.isFinite(y) ? y : 0;
     }
 
     function getCompactSurfaceDesktopScreenRect() {
-        var layoutOverride = I.getElectronCompactLayoutOverride();
+        var layoutOverride = requireBinding(I, 'getElectronCompactLayoutOverride')();
         return layoutOverride && layoutOverride.surfaceScreenRect
             ? layoutOverride.surfaceScreenRect
             : null;
@@ -57,11 +59,12 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     function clampCompactSurfaceResizeWidthForSide(side: any, desiredWidth: any, currentRect: any) {
+        requireHostFields(I, 'COMPACT_SURFACE_VIEWPORT_PAD_X');
         var width = Number(desiredWidth);
         if (!Number.isFinite(width) || width <= 0) {
             width = currentRect && currentRect.width ? currentRect.width : I.COMPACT_SURFACE_MAX_WIDTH;
         }
-        var layoutOverride = I.getElectronCompactLayoutOverride();
+        var layoutOverride = requireBinding(I, 'getElectronCompactLayoutOverride')();
         var sideMax;
         if (layoutOverride && layoutOverride.windowBounds && layoutOverride.workArea) {
             var windowBounds = layoutOverride.windowBounds;
@@ -81,27 +84,27 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
                 sideMax = currentRect && currentRect.width ? currentRect.width : I.COMPACT_SURFACE_MAX_WIDTH;
             }
         } else {
-            var minLeft = I.isMobileWidth() ? 8 : I.COMPACT_SURFACE_VIEWPORT_PAD_X;
+            var minLeft = requireBinding(I, 'isMobileWidth')() ? 8 : I.COMPACT_SURFACE_VIEWPORT_PAD_X;
             var maxRight = window.innerWidth - minLeft;
             sideMax = side === 'left'
                 ? (currentRect.left + currentRect.width) - minLeft
                 : maxRight - currentRect.left;
         }
-        var minWidth = I.isMobileWidth()
-            ? I.getCompactSurfaceMobileWidthBounds().minWidth
-            : I.COMPACT_SURFACE_DESKTOP_MIN_WIDTH;
+        var minWidth = requireBinding(I, 'isMobileWidth')()
+            ? requireBinding(I, 'getCompactSurfaceMobileWidthBounds')().minWidth
+            : requireBinding(I, 'COMPACT_SURFACE_DESKTOP_MIN_WIDTH');
         var maxWidth = Math.max(
             minWidth,
-            Math.min(I.getCompactSurfaceResizeMaxWidth(), sideMax)
+            Math.min(requireBinding(I, 'getCompactSurfaceResizeMaxWidth')(), sideMax)
         );
         return Math.round(Math.max(minWidth, Math.min(width, maxWidth)));
     }
 
     I.applyCompactSurfaceResizeRequest = function applyCompactSurfaceResizeRequest(detail: any) {
-        if (!I.isHomeCompactSurfaceRoute() && !I.isDesktopHomeCompactSurfaceRoute()) return;
-        var side = detail && detail.side === 'left' ? 'left' : 'right';
+        if (!requireBinding(I, 'isHomeCompactSurfaceRoute')() && !requireBinding(I, 'isDesktopHomeCompactSurfaceRoute')()) return;
+        const side = detail && detail.side === 'left' ? 'left' : 'right';
         var phase = detail && detail.phase;
-        if (I.isElectronChatWindow() && detail && detail.screenRect) {
+        if (requireBinding(I, 'isElectronChatWindow')() && detail && detail.screenRect) {
             I.compactSurfaceDesktopResizeActive = phase !== 'end';
             if (phase === 'end') {
                 I.compactSurfaceResizeSession = null;
@@ -116,9 +119,9 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             }));
             return;
         }
-        var currentRect = I.getCurrentCompactSurfaceRect();
+        var currentRect = requireBinding(I, 'getCurrentCompactSurfaceRect')();
         if (!currentRect) return;
-        var windowX = I.getCompactSurfaceDesktopWindowX();
+        var windowX = requireBinding(I, 'getCompactSurfaceDesktopWindowX')();
         var desktopSurfaceRect = getCompactSurfaceDesktopScreenRect();
         if (phase === 'start' || !I.compactSurfaceResizeSession || I.compactSurfaceResizeSession.side !== side) {
             I.compactSurfaceResizeSession = {
@@ -138,28 +141,29 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         var left = side === 'left'
             ? I.compactSurfaceResizeSession.anchorRightScreen - windowX - width
             : I.compactSurfaceResizeSession.anchorLeftScreen - windowX;
-        var appliedRect = I.applyCompactSurfaceRect(left, currentRect.top, width, currentRect.height, {
+        var appliedRect = requireBinding(I, 'applyCompactSurfaceRect')(left, currentRect.top, width, currentRect.height, {
             persist: phase === 'end',
             preserveBottom: I.compactSurfaceAnchorLocked
         });
         if (appliedRect && detail && typeof detail === 'object') {
             try {
-                detail.screenRect = I.getCompactSurfaceResizeScreenRect(appliedRect);
+                detail.screenRect = requireBinding(I, 'getCompactSurfaceResizeScreenRect')(appliedRect);
             } catch (_) {}
         }
-        if (phase === 'end' && I.isElectronChatWindow()) {
-            I.saveCompactSurfaceWidth(width);
+        if (phase === 'end' && requireBinding(I, 'isElectronChatWindow')()) {
+            requireBinding(I, 'saveCompactSurfaceWidth')(width);
         }
         if (phase === 'end') {
             I.compactSurfaceResizeSession = null;
         }
     }
 
-    I.getCompactSurfaceTarget = function getCompactSurfaceTarget(layoutOverride: any) {
-        layoutOverride = layoutOverride || I.getElectronCompactLayoutOverride();
+    I.getCompactSurfaceTarget = function getCompactSurfaceTarget(layoutOverride) {
+        requireHostFields(I, 'COMPACT_SURFACE_VIEWPORT_PAD_BOTTOM', 'COMPACT_SURFACE_VIEWPORT_PAD_TOP', 'COMPACT_SURFACE_VIEWPORT_PAD_X', 'COMPACT_SURFACE_AVATAR_VERTICAL_RATIO', 'COMPACT_SURFACE_SINGLE_LINE_HEIGHT');
+        layoutOverride = layoutOverride || requireBinding(I, 'getElectronCompactLayoutOverride')();
         if (layoutOverride && layoutOverride.surface) {
             var surface = layoutOverride.surface;
-            var overrideMetrics = I.getCompactSurfaceMetrics();
+            var overrideMetrics = requireBinding(I, 'getCompactSurfaceMetrics')();
             return {
                 width: surface.width,
                 height: overrideMetrics.height,
@@ -168,10 +172,11 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             };
         }
 
-        var metrics = I.getCompactSurfaceMetrics();
+        var metrics = requireBinding(I, 'getCompactSurfaceMetrics')();
         var viewportWidth = window.innerWidth;
         var viewportHeight = window.innerHeight;
-        var fallbackBottomGap = I.isCompactOnlyElectronRuntimeChatHost()
+        requireHostFields(I, 'COMPACT_SURFACE_ELECTRON_DEFAULT_BOTTOM_GAP');
+        var fallbackBottomGap = requireBinding(I, 'isCompactOnlyElectronRuntimeChatHost')()
             ? Math.max(I.COMPACT_SURFACE_VIEWPORT_PAD_BOTTOM, I.COMPACT_SURFACE_ELECTRON_DEFAULT_BOTTOM_GAP)
             : I.COMPACT_SURFACE_VIEWPORT_PAD_BOTTOM;
         var fallbackTop = Math.max(
@@ -179,7 +184,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             viewportHeight - metrics.height - fallbackBottomGap
         );
 
-        if (I.isElectronChatWindow()) {
+        if (requireBinding(I, 'isElectronChatWindow')()) {
             return {
                 width: metrics.width,
                 height: metrics.height,
@@ -194,7 +199,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             };
         }
 
-        var storedPosition = I.loadCompactSurfacePosition(metrics);
+        var storedPosition = requireBinding(I, 'loadCompactSurfacePosition')(metrics);
         if (storedPosition) {
             return {
                 width: metrics.width,
@@ -204,12 +209,12 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             };
         }
 
-        var avatarBounds = I.getCompactMinimizeBallAvatarBounds();
-        if (!I.isMobileWidth() && avatarBounds) {
+        var avatarBounds = requireBinding(I, 'getCompactMinimizeBallAvatarBounds')();
+        if (!requireBinding(I, 'isMobileWidth')() && avatarBounds) {
             var avatarLeft = avatarBounds.left + avatarBounds.width / 2 - metrics.width / 2;
             var avatarBottom = avatarBounds.top + avatarBounds.height * I.COMPACT_SURFACE_AVATAR_VERTICAL_RATIO
                 + I.COMPACT_SURFACE_SINGLE_LINE_HEIGHT / 2;
-            var avatarClamped = I.clampCompactSurfacePosition(
+            var avatarClamped = requireBinding(I, 'clampCompactSurfacePosition')(
                 Math.round(avatarLeft),
                 Math.round(avatarBottom - metrics.height),
                 metrics
@@ -222,7 +227,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             };
         }
 
-        if (I.isMobileWidth()) {
+        if (requireBinding(I, 'isMobileWidth')()) {
             return {
                 width: metrics.width,
                 height: metrics.height,
@@ -266,10 +271,10 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     I.getCompactSurfaceBaseRect = function getCompactSurfaceBaseRect() {
-        var root = I.getRoot();
+        var root = requireBinding(I, 'getRoot')();
         var compactSurfaceShell = root ? root.querySelector('.compact-chat-surface-shell') : null;
         if (compactSurfaceShell && shouldIncludeCompactGeometryElement(compactSurfaceShell)) {
-            var shellRect = I.normalizeCompactDomRect(compactSurfaceShell.getBoundingClientRect());
+            var shellRect = requireBinding(I, 'normalizeCompactDomRect')(compactSurfaceShell.getBoundingClientRect());
             if (shellRect) return shellRect;
         }
         var candidates = [
@@ -280,7 +285,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             var element = document.querySelector(candidates[i]);
             if (!element || (root && !root.contains(element))) continue;
             if (!shouldIncludeCompactGeometryElement(element)) continue;
-            var rect = I.normalizeCompactDomRect(element.getBoundingClientRect());
+            var rect = requireBinding(I, 'normalizeCompactDomRect')(element.getBoundingClientRect());
             if (rect) return rect;
         }
         return null;
@@ -304,8 +309,8 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     function getIdleCat1CompactMirrorNativeReserveRect(mirrorRect: any, surfaceRect: any) {
-        var mirror = I.normalizeCompactDomRect(mirrorRect);
-        var surface = I.normalizeCompactDomRect(surfaceRect);
+        var mirror = requireBinding(I, 'normalizeCompactDomRect')(mirrorRect);
+        var surface = requireBinding(I, 'normalizeCompactDomRect')(surfaceRect);
         if (!mirror) return null;
         if (!surface) return mirror;
         var horizontalPad = Math.ceil(mirror.width / 2);
@@ -313,7 +318,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         var right = Math.round(surface.right + horizontalPad);
         var top = Math.round(Math.min(mirror.top, surface.top));
         var bottom = Math.round(Math.max(mirror.bottom, surface.top));
-        return I.normalizeCompactDomRect({
+        return requireBinding(I, 'normalizeCompactDomRect')({
             left: left,
             top: top,
             width: Math.max(1, right - left),
@@ -322,8 +327,8 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     function intersectCompactRects(a: any, b: any) {
-        var leftRect = I.normalizeCompactDomRect(a);
-        var rightRect = I.normalizeCompactDomRect(b);
+        var leftRect = requireBinding(I, 'normalizeCompactDomRect')(a);
+        var rightRect = requireBinding(I, 'normalizeCompactDomRect')(b);
         if (!leftRect || !rightRect) return null;
         var left = Math.max(leftRect.left, rightRect.left);
         var top = Math.max(leftRect.top, rightRect.top);
@@ -360,19 +365,19 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
                 .map(function (child) {
                     var style = window.getComputedStyle ? window.getComputedStyle(child) : null;
                     if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
-                    return I.normalizeCompactDomRect(child.getBoundingClientRect());
+                    return requireBinding(I, 'normalizeCompactDomRect')(child.getBoundingClientRect());
                 })
                 .filter(Boolean);
             return unionCompactRects(choiceRects);
         }
-        var ownRect = I.normalizeCompactDomRect(element.getBoundingClientRect());
+        var ownRect = requireBinding(I, 'normalizeCompactDomRect')(element.getBoundingClientRect());
         if (ownRect) return ownRect;
 
         var childRects = Array.prototype.slice.call(element.querySelectorAll('button'))
             .map(function (child) {
                 var style = window.getComputedStyle ? window.getComputedStyle(child) : null;
                 if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
-                return I.normalizeCompactDomRect(child.getBoundingClientRect());
+                return requireBinding(I, 'normalizeCompactDomRect')(child.getBoundingClientRect());
             })
             .filter(Boolean);
         return unionCompactRects(childRects);
@@ -468,7 +473,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
                 if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
                 if (style && Number(style.opacity) <= 0.01) return null;
                 if (style && style.pointerEvents === 'none') return null;
-                var rect = I.normalizeCompactDomRect(child.getBoundingClientRect());
+                var rect = requireBinding(I, 'normalizeCompactDomRect')(child.getBoundingClientRect());
                 if (!rect) return null;
                 var clippedRect = parentRect ? intersectCompactRects(rect, parentRect) : rect;
                 if (!clippedRect) return null;
@@ -487,7 +492,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     function collectCompactVisitGeometryItems(element: any) {
-        var visualRect = I.normalizeCompactDomRect(element.getBoundingClientRect());
+        var visualRect = requireBinding(I, 'normalizeCompactDomRect')(element.getBoundingClientRect());
         var items: any[] = [];
         if (visualRect) {
             items.push({
@@ -506,7 +511,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
                 if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
                 if (style && Number(style.opacity) <= 0.01) return null;
                 if (style && style.pointerEvents === 'none') return null;
-                var rect = I.normalizeCompactDomRect(child.getBoundingClientRect());
+                var rect = requireBinding(I, 'normalizeCompactDomRect')(child.getBoundingClientRect());
                 if (!rect) return null;
                 return {
                     id: child.getAttribute('data-visit-bar-action') || ('visit:action:' + index),
@@ -555,7 +560,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
                 var style = window.getComputedStyle ? window.getComputedStyle(child) : null;
                 if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
                 if (style && Number(style.opacity) <= 0.01) return null;
-                var rect = I.normalizeCompactDomRect(child.getBoundingClientRect());
+                var rect = requireBinding(I, 'normalizeCompactDomRect')(child.getBoundingClientRect());
                 if (!rect) return null;
                 var clippedRect = kind === 'musicPlayer'
                     ? rect
@@ -579,11 +584,11 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     function collectCompactSurfaceGeometryItems() {
-        var root = I.getRoot();
+        const root = requireBinding(I, 'getRoot')();
         if (!root) return [];
         var compactSurfaceShell = root.querySelector('.compact-chat-surface-shell');
         var shellRect = compactSurfaceShell
-            ? I.normalizeCompactDomRect(compactSurfaceShell.getBoundingClientRect())
+            ? requireBinding(I, 'normalizeCompactDomRect')(compactSurfaceShell.getBoundingClientRect())
             : null;
         var elements = Array.prototype.slice.call(document.querySelectorAll('[data-compact-geometry-owner="surface"]'));
         var initialItems = [];
@@ -670,9 +675,9 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     function getCompactInteractionGeometrySnapshot() {
-        if (!I.isHomeCompactMinimizeBallRoute()) return null;
-        var layoutOverride = I.getElectronCompactLayoutOverride();
-        var surfaceItems = I.isCompactHomeMinimizeBallEnabled() ? collectCompactSurfaceGeometryItems() : [];
+        if (!requireBinding(I, 'isHomeCompactMinimizeBallRoute')()) return null;
+        var layoutOverride = requireBinding(I, 'getElectronCompactLayoutOverride')();
+        var surfaceItems = requireBinding(I, 'isCompactHomeMinimizeBallEnabled')() ? collectCompactSurfaceGeometryItems() : [];
         var baseSurfaceItems = surfaceItems.filter(function (item: any) {
             return item && item.geometryRole === 'baseAnchor';
         });
@@ -692,8 +697,8 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         // 避免 Electron 桌面壳为一个不可见的球保留点击区域（externalBall 仍走桌面外部球）。
         var ballRect = null;
         return {
-            mode: I.getCurrentChatSurfaceMode(),
-            compactChatState: I.getCurrentCompactChatState(),
+            mode: requireBinding(I, 'getCurrentChatSurfaceMode')(),
+            compactChatState: requireBinding(I, 'getCurrentCompactChatState')(),
             viewport: {
                 width: window.innerWidth,
                 height: window.innerHeight
@@ -713,8 +718,8 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             surfaceNativeRects: surfaceItems.map(function (item: any) { return item.nativeRect; }).filter(Boolean),
             compactChoicePlacement: layoutOverride ? layoutOverride.compactChoicePlacement : null,
             ballRect: ballRect,
-            externalBall: I.isElectronCompactExternalBallEnabled()
-                ? (layoutOverride && layoutOverride.ball) || I.normalizeCompactDomRect(window.__nekoDesktopCompactBallScreenRect)
+            externalBall: requireBinding(I, 'isElectronCompactExternalBallEnabled')()
+                ? (layoutOverride && layoutOverride.ball) || requireBinding(I, 'normalizeCompactDomRect')(window.__nekoDesktopCompactBallScreenRect)
                 : null
         };
     }
@@ -737,7 +742,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     function clearCompactSurfaceAnchor() {
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return;
         shell.style.removeProperty('--compact-surface-left');
         shell.style.removeProperty('--compact-surface-top');
@@ -762,29 +767,29 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         I.compactSurfaceAnchorLocked = false;
         I.compactSurfaceBottom = null;
         I.compactSurfaceLegacyBottom = null;
-        I.dispatchCompactSurfaceLayoutChange(null);
-        I.syncCompactInteractionGeometry();
+        requireBinding(I, 'dispatchCompactSurfaceLayoutChange')(null);
+        requireBinding(I, 'syncCompactInteractionGeometry')();
     }
 
     I.syncCompactSurfaceAnchor = function syncCompactSurfaceAnchor() {
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return;
-        if (!I.isCompactHomeMinimizeBallEnabled()) {
+        if (!requireBinding(I, 'isCompactHomeMinimizeBallEnabled')()) {
             clearCompactSurfaceAnchor();
             return;
         }
         if (I.compactSurfaceAnchorLocked) {
             return;
         }
-        if (I.compactSurfaceDesktopResizeActive && I.isElectronChatWindow()) {
+        if (I.compactSurfaceDesktopResizeActive && requireBinding(I, 'isElectronChatWindow')()) {
             return;
         }
-        if (I.compactSurfaceResizeSession && !I.isElectronChatWindow()) {
+        if (I.compactSurfaceResizeSession && !requireBinding(I, 'isElectronChatWindow')()) {
             return;
         }
 
-        var layoutOverride = I.getElectronCompactLayoutOverride();
-        var target = I.getCompactSurfaceTarget(layoutOverride);
+        var layoutOverride = requireBinding(I, 'getElectronCompactLayoutOverride')();
+        var target = requireBinding(I, 'getCompactSurfaceTarget')(layoutOverride);
         if (!target) {
             clearCompactSurfaceAnchor();
             return;
@@ -793,7 +798,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             Math.round(target.left),
             Math.round(target.top),
             Math.round(target.width),
-            Math.round(target.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT),
+            Math.round(target.height || requireBinding(I, 'COMPACT_SURFACE_DEFAULT_HEIGHT')),
             (!!(I.dragState && I.dragState.compactSurface) || I.compactSurfaceDesktopDragActive) ? 'dragging' : 'idle'
         ].join(':');
         if (snapshot === I.compactSurfaceAnchorSnapshot) {
@@ -804,23 +809,23 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         shell.style.setProperty('--compact-surface-left', Math.round(target.left) + 'px');
         shell.style.setProperty('--compact-surface-top', Math.round(target.top) + 'px');
         shell.style.setProperty('--compact-surface-width', Math.round(target.width) + 'px');
-        shell.style.setProperty('--compact-surface-height', Math.round(target.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT) + 'px');
+        shell.style.setProperty('--compact-surface-height', Math.round(target.height || requireBinding(I, 'COMPACT_SURFACE_DEFAULT_HEIGHT')) + 'px');
         document.documentElement.style.setProperty('--compact-surface-left', Math.round(target.left) + 'px');
         document.documentElement.style.setProperty('--compact-surface-top', Math.round(target.top) + 'px');
         document.documentElement.style.setProperty('--compact-surface-width', Math.round(target.width) + 'px');
-        document.documentElement.style.setProperty('--compact-surface-height', Math.round(target.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT) + 'px');
+        document.documentElement.style.setProperty('--compact-surface-height', Math.round(target.height || requireBinding(I, 'COMPACT_SURFACE_DEFAULT_HEIGHT')) + 'px');
         // 桌面聊天窗里 --desktop-compact-surface-* 这一组也跟着更新，条件和 seedCompactSurfaceAnchorForRender 一样。
         // 那边在没有壳给的布局时也会写这一组（开头那一次）；这里要是只在有壳的布局时才写，聊天条之后长高、
         // 变矮，这一组就停在开头的值上，样式里它又排在 --compact-surface-* 前面，按它摆的东西（历史把手等）就留在原处
-        if (I.isElectronChatWindow() || (layoutOverride && layoutOverride.surface)) {
+        if (requireBinding(I, 'isElectronChatWindow')() || (layoutOverride && layoutOverride.surface)) {
             shell.style.setProperty('--desktop-compact-surface-left', Math.round(target.left) + 'px');
             shell.style.setProperty('--desktop-compact-surface-top', Math.round(target.top) + 'px');
             shell.style.setProperty('--desktop-compact-surface-width', Math.round(target.width) + 'px');
-            shell.style.setProperty('--desktop-compact-surface-height', Math.round(target.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT) + 'px');
+            shell.style.setProperty('--desktop-compact-surface-height', Math.round(target.height || requireBinding(I, 'COMPACT_SURFACE_DEFAULT_HEIGHT')) + 'px');
             document.documentElement.style.setProperty('--desktop-compact-surface-left', Math.round(target.left) + 'px');
             document.documentElement.style.setProperty('--desktop-compact-surface-top', Math.round(target.top) + 'px');
             document.documentElement.style.setProperty('--desktop-compact-surface-width', Math.round(target.width) + 'px');
-            document.documentElement.style.setProperty('--desktop-compact-surface-height', Math.round(target.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT) + 'px');
+            document.documentElement.style.setProperty('--desktop-compact-surface-height', Math.round(target.height || requireBinding(I, 'COMPACT_SURFACE_DEFAULT_HEIGHT')) + 'px');
         }
         if (layoutOverride && layoutOverride.workArea) {
             document.documentElement.style.setProperty('--compact-desktop-workarea-width', Math.round(layoutOverride.workArea.width) + 'px');
@@ -830,20 +835,20 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             document.documentElement.style.removeProperty('--compact-desktop-workarea-height');
         }
         shell.setAttribute('data-compact-surface-anchor-ready', 'true');
-        I.dispatchCompactSurfaceLayoutChange({
+        requireBinding(I, 'dispatchCompactSurfaceLayoutChange')({
             left: Math.round(target.left),
             top: Math.round(target.top),
             width: Math.round(target.width),
-            height: Math.round(target.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT)
+            height: Math.round(target.height || requireBinding(I, 'COMPACT_SURFACE_DEFAULT_HEIGHT'))
         });
-        I.syncCompactInteractionGeometry();
+        requireBinding(I, 'syncCompactInteractionGeometry')();
     }
 
     I.republishCompactSurfaceLayoutChange = function republishCompactSurfaceLayoutChange(reason: any) {
-        if (!I.isCompactHomeMinimizeBallEnabled()) return false;
-        var currentRect = I.getCurrentCompactSurfaceRect();
+        if (!requireBinding(I, 'isCompactHomeMinimizeBallEnabled')()) return false;
+        var currentRect = requireBinding(I, 'getCurrentCompactSurfaceRect')();
         if (!currentRect) return false;
-        I.dispatchCompactSurfaceLayoutChange(Object.assign({}, currentRect, {
+        requireBinding(I, 'dispatchCompactSurfaceLayoutChange')(Object.assign({}, currentRect, {
             reason: reason || 'lifecycle-visible'
         }));
         return true;
@@ -869,8 +874,8 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     I.scheduleCompactMinimizeBallTracking = function scheduleCompactMinimizeBallTracking() {
-        if (!I.isCompactHomeMinimizeBallEnabled()) {
-            I.stopCompactMinimizeBallTracking();
+        if (!requireBinding(I, 'isCompactHomeMinimizeBallEnabled')()) {
+            requireBinding(I, 'stopCompactMinimizeBallTracking')();
             return;
         }
         I.compactSurfaceTrackingSettleFramesRemaining = I.COMPACT_SURFACE_IDLE_SETTLE_FRAME_COUNT;
@@ -880,33 +885,35 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
 
         var loop = function () {
             I.compactMinimizeBallFrame = 0;
-            if (!I.isCompactHomeMinimizeBallEnabled()) {
-                I.stopCompactMinimizeBallTracking();
+            if (!requireBinding(I, 'isCompactHomeMinimizeBallEnabled')()) {
+                requireBinding(I, 'stopCompactMinimizeBallTracking')();
                 return;
             }
             var trackingActive = isCompactSurfaceTrackingActive();
-            if (!trackingActive && I.compactSurfaceTrackingSettleFramesRemaining <= 0) {
+            if (!trackingActive && requireBinding(I, 'compactSurfaceTrackingSettleFramesRemaining') <= 0) {
                 return;
             }
-            I.syncCompactSurfaceAnchor();
-            I.syncCompactInteractionGeometry();
+            requireBinding(I, 'syncCompactSurfaceAnchor')();
+            requireBinding(I, 'syncCompactInteractionGeometry')();
             if (trackingActive) {
                 I.compactSurfaceTrackingSettleFramesRemaining = I.COMPACT_SURFACE_IDLE_SETTLE_FRAME_COUNT;
             } else {
+                requireHostFields(I, 'compactSurfaceTrackingSettleFramesRemaining');
                 I.compactSurfaceTrackingSettleFramesRemaining -= 1;
             }
             I.compactMinimizeBallFrame = window.requestAnimationFrame(loop);
         };
 
-        I.syncCompactSurfaceAnchor();
-        I.syncCompactInteractionGeometry();
+        requireBinding(I, 'syncCompactSurfaceAnchor')();
+        requireBinding(I, 'syncCompactInteractionGeometry')();
         I.compactMinimizeBallFrame = window.requestAnimationFrame(loop);
     }
 
     I.revealPendingCompactSurfaceOpen = function revealPendingCompactSurfaceOpen() {
+        requireHostFields(I, 'state');
         if (!I.compactSurfacePendingModelOpen) return false;
-        if (I.shouldDelayCompactSurfaceOpenForModel()) return false;
-        var overlay = I.getOverlay();
+        if (requireBinding(I, 'shouldDelayCompactSurfaceOpenForModel')()) return false;
+        var overlay = requireBinding(I, 'getOverlay')();
         if (!overlay) return false;
         I.compactSurfacePendingModelOpen = false;
         overlay.hidden = false;
@@ -917,12 +924,13 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         if (I.launchCoordinator && typeof I.launchCoordinator.notifyDeferredModelReveal === 'function') {
             I.launchCoordinator.notifyDeferredModelReveal();
         }
-        I.syncCompactSurfaceAnchor();
-        I.scheduleCompactMinimizeBallTracking();
-        I.scheduleMobileContentLayout();
+        requireBinding(I, 'syncCompactSurfaceAnchor')();
+        requireBinding(I, 'scheduleCompactMinimizeBallTracking')();
+        requireBinding(I, 'scheduleMobileContentLayout')();
         if (I.state.galgameModeEnabled) {
             var seqAtReveal = I.state._galgameRequestSeq;
-            I.waitForAssistantBubblesFlushed(2000).then(function (drainResult: any) {
+            requireBinding(I, 'waitForAssistantBubblesFlushed')(2000).then(function (drainResult: any) {
+                requireHostFields(I, 'state');
                 if (drainResult && drainResult.cancelled === true) {
                     if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
                         I.handleCancelledGalgameBubbleWait(seqAtReveal);
@@ -931,9 +939,9 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
                 }
                 if (!I.state.galgameModeEnabled) return;
                 if (I.state._galgameRequestSeq !== seqAtReveal) return;
-                var overlayNow = I.getOverlay();
+                var overlayNow = requireBinding(I, 'getOverlay')();
                 if (!overlayNow || overlayNow.hidden) return;
-                I.fetchPendingIcebreakerGalgameHandoffOrLatest();
+                requireBinding(I, 'fetchPendingIcebreakerGalgameHandoffOrLatest')();
             });
         }
         return true;
@@ -944,21 +952,22 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             window.clearTimeout(I.mobileExpandVisualGuardTimer);
             I.mobileExpandVisualGuardTimer = 0;
         }
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (shell) {
             shell.classList.remove('is-mobile-expand-guarding');
         }
     }
 
     I.armMobileExpandClickGuard = function armMobileExpandClickGuard(clientX: any, clientY: any) {
-        if (!I.isMobileWidth()) return;
+        requireHostFields(I, 'MOBILE_EXPAND_CLICK_GUARD_MS');
+        if (!requireBinding(I, 'isMobileWidth')()) return;
         if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
         I.mobileExpandClickGuard = {
             clientX: clientX,
             clientY: clientY,
             expiresAt: Date.now() + I.MOBILE_EXPAND_CLICK_GUARD_MS
         };
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (shell) {
             shell.classList.add('is-mobile-expand-guarding');
         }
@@ -969,6 +978,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     function shouldBlockMobileExpandClick(event: any) {
+        requireHostFields(I, 'MOBILE_EXPAND_CLICK_GUARD_RADIUS');
         if (!I.mobileExpandClickGuard) return false;
         var guard = I.mobileExpandClickGuard;
         if (Date.now() > guard.expiresAt) {
@@ -976,7 +986,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             clearMobileExpandVisualGuard();
             return false;
         }
-        if (!I.isMobileWidth()) {
+        if (!requireBinding(I, 'isMobileWidth')()) {
             I.mobileExpandClickGuard = null;
             clearMobileExpandVisualGuard();
             return false;
@@ -986,7 +996,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         var withinGuardRadius = Math.sqrt(dx * dx + dy * dy) <= I.MOBILE_EXPAND_CLICK_GUARD_RADIUS;
         if (!withinGuardRadius) return false;
 
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (shell && !shell.contains(event.target)) return false;
         if (event.type === 'click') {
             I.mobileExpandClickGuard = null;
@@ -1028,15 +1038,15 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     I.getOverlay = function getOverlay() {
-        return I.$('react-chat-window-overlay');
+        return requireBinding(I, '$')('react-chat-window-overlay');
     }
 
     I.getShell = function getShell() {
-        return I.$('react-chat-window-shell');
+        return requireBinding(I, '$')('react-chat-window-shell');
     }
 
     I.getHeader = function getHeader() {
-        return I.$('react-chat-window-drag-handle');
+        return requireBinding(I, '$')('react-chat-window-drag-handle');
     }
 
     I.isYuiGuideDragLocked = function isYuiGuideDragLocked() {
@@ -1049,19 +1059,20 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     I.getMinimizeButton = function getMinimizeButton() {
-        return I.$('reactChatWindowMinimizeButton');
+        return requireBinding(I, '$')('reactChatWindowMinimizeButton');
     }
 
     I.getMinimizeIcon = function getMinimizeIcon() {
-        return I.$('reactChatWindowMinimizeIcon');
+        const icon = requireBinding(I, '$')('reactChatWindowMinimizeIcon');
+        return icon && typeof HTMLImageElement !== 'undefined' && icon instanceof HTMLImageElement ? icon : null;
     }
 
     I.getRoot = function getRoot() {
-        return I.$('react-chat-window-root');
+        return requireBinding(I, '$')('react-chat-window-root');
     }
 
     I.clearMobileContentCap = function clearMobileContentCap() {
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return;
 
         shell.classList.remove('is-mobile-content-capped');
@@ -1090,11 +1101,12 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     function syncMobileContentLayout() {
-        var overlay = I.getOverlay();
-        var shell = I.getShell();
-        var root = I.getRoot();
-        if (!overlay || overlay.hidden || !shell || !root || I.getCurrentChatSurfaceMode() === 'minimized' || !I.isMobileWidth()) {
-            I.clearMobileContentCap();
+        requireHostFields(I, 'MOBILE_MESSAGE_MIN_HEIGHT');
+        var overlay = requireBinding(I, 'getOverlay')();
+        var shell = requireBinding(I, 'getShell')();
+        var root = requireBinding(I, 'getRoot')();
+        if (!overlay || overlay.hidden || !shell || !root || requireBinding(I, 'getCurrentChatSurfaceMode')() === 'minimized' || !requireBinding(I, 'isMobileWidth')()) {
+            requireBinding(I, 'clearMobileContentCap')();
             return;
         }
 
@@ -1102,8 +1114,8 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         if (I.resizeState) return;
 
         // 如果用户手动设置了高度，使用用户高度，不自动计算
-        if (I.mobileUserHeight > 0) {
-            var h = Math.min(I.mobileUserHeight, I.getMobileMaxHeight());
+        if (I.mobileUserHeight != null && I.mobileUserHeight > 0) {
+            var h = Math.min(I.mobileUserHeight, requireBinding(I, 'getMobileMaxHeight')());
             shell.style.height = h + 'px';
             shell.dataset.mobileAutoHeight = 'false';
             shell.classList.remove('is-mobile-content-capped');
@@ -1115,7 +1127,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         var messageList = root.querySelector('.message-list');
         var compactStage = root.querySelector('.chat-body-compact-surface');
         var contentNode = messageList;
-        if (!contentNode && I.getCurrentChatSurfaceMode() === 'compact') {
+        if (!contentNode && requireBinding(I, 'getCurrentChatSurfaceMode')() === 'compact') {
             contentNode = compactStage || root.querySelector('.compact-chat-stage') || root.querySelector('.compact-chat-surface-shell');
         }
         if (!topbar || !composer || !contentNode) {
@@ -1123,12 +1135,12 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             return;
         }
 
-        var maxHeight = I.getMobileMaxHeight();
+        var maxHeight = requireBinding(I, 'getMobileMaxHeight')();
         if (!maxHeight) return;
 
-        var desiredMessageHeight = I.getCurrentChatSurfaceMode() === 'compact'
+        var desiredMessageHeight = requireBinding(I, 'getCurrentChatSurfaceMode')() === 'compact'
             ? Math.max(0, Math.ceil(contentNode.getBoundingClientRect().height))
-            : Math.max(I.MOBILE_MESSAGE_MIN_HEIGHT, messageList.scrollHeight);
+            : Math.max(I.MOBILE_MESSAGE_MIN_HEIGHT, contentNode.scrollHeight);
         var desiredHeight = Math.ceil(
             topbar.getBoundingClientRect().height
             + composer.getBoundingClientRect().height
@@ -1225,27 +1237,28 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     }
 
     function getConfiguredUserName() {
-        var currentUserName = I.getCurrentUserName();
+        var currentUserName = requireBinding(I, 'getCurrentUserName')();
         return currentUserName && currentUserName !== 'You' ? currentUserName : '';
     }
 
     function getDefaultAuthorByRole(role: any) {
-        return role === 'user' ? I.getCurrentUserName() : getCurrentAssistantName();
+        return role === 'user' ? requireBinding(I, 'getCurrentUserName')() : getCurrentAssistantName();
     }
 
     I.createBaseViewProps = function createBaseViewProps() {
-        var titleNode = I.$('chat-title');
-        var textSendButton = I.$('textSendButton');
+        requireHostFields(I, 'state');
+        var titleNode = requireBinding(I, '$')('chat-title');
+        var textSendButton = requireBinding(I, '$')('textSendButton');
         var sendButtonLabelNode = textSendButton ? textSendButton.querySelector('[data-i18n="chat.send"]') : null;
         var title = getTextContent(titleNode)
-            || I.getI18nText('chat.title', '对话')
+            || requireBinding(I, 'getI18nText')('chat.title', '对话')
             || '对话';
-        var inputPlaceholder = I.getI18nText('chat.textInputPlaceholderCompact', '')
-            || I.getI18nText('chat.textInputPlaceholderShort', '')
-            || I.getI18nText('chat.textInputPlaceholder', '')
+        var inputPlaceholder = requireBinding(I, 'getI18nText')('chat.textInputPlaceholderCompact', '')
+            || requireBinding(I, 'getI18nText')('chat.textInputPlaceholderShort', '')
+            || requireBinding(I, 'getI18nText')('chat.textInputPlaceholder', '')
             || '输入消息...';
         var sendButtonLabel = getTextContent(sendButtonLabelNode)
-            || I.getI18nText('chat.send', '发送')
+            || requireBinding(I, 'getI18nText')('chat.send', '发送')
             || '发送';
 
         return {
@@ -1255,51 +1268,53 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             assistantName: getConfiguredAssistantName() || undefined,
             inputPlaceholder: inputPlaceholder,
             sendButtonLabel: sendButtonLabel,
-            emptyText: I.getI18nText('chat.emptyState', '聊天内容接入后会显示在这里。'),
-            chatWindowAriaLabel: I.getI18nText('chat.reactWindowAriaLabel', 'Neko chat window'),
-            messageListAriaLabel: I.getI18nText('chat.messageListAriaLabel', 'Chat messages'),
-            composerToolsAriaLabel: I.getI18nText('chat.composerToolsAriaLabel', 'Composer tools'),
-            composerAttachmentsAriaLabel: I.getI18nText('chat.pendingImagesAriaLabel', 'Pending attachments'),
-            importImageButtonLabel: I.getI18nText('chat.importImage', '导入图片'),
-            screenshotButtonLabel: I.isMobileWidth()
-                ? I.getI18nText('chat.takePhoto', '拍照')
-                : I.getI18nText('chat.screenshot', '截图'),
-            importImageButtonAriaLabel: I.getI18nText('chat.importImageAriaLabel', '导入图片'),
-            screenshotButtonAriaLabel: I.isMobileWidth()
-                ? I.getI18nText('chat.takePhotoAriaLabel', '拍照')
-                : I.getI18nText('chat.screenshotAriaLabel', '截图'),
-            removeAttachmentButtonAriaLabel: I.getI18nText('chat.removePendingImage', '移除图片'),
-            failedStatusLabel: I.getI18nText('chat.messageFailed', '发送失败'),
-            inputHint: I.getI18nText('chat.reactWindowInputHint', 'Enter 发送，Shift + Enter 换行'),
-            jukeboxButtonLabel: I.getI18nText('chat.jukeboxLabel', '点歌台'),
-            jukeboxButtonAriaLabel: I.getI18nText('chat.jukebox', '点歌台'),
-            avatarGeneratorButtonLabel: I.getI18nText('chat.avatarPreviewLabel', '头像'),
-            avatarGeneratorButtonAriaLabel: I.getI18nText('chat.avatarPreview', '生成头像'),
-            exportConversationButtonLabel: I.getI18nText('chat.exportConversation', '导出对话'),
-            exportConversationButtonAriaLabel: I.getI18nText('chat.exportConversation', '导出对话'),
-            chatSurfaceMode: I.getCurrentChatSurfaceMode(),
-            compactChatState: I.getCurrentCompactChatState(),
+            emptyText: requireBinding(I, 'getI18nText')('chat.emptyState', '聊天内容接入后会显示在这里。'),
+            chatWindowAriaLabel: requireBinding(I, 'getI18nText')('chat.reactWindowAriaLabel', 'Neko chat window'),
+            messageListAriaLabel: requireBinding(I, 'getI18nText')('chat.messageListAriaLabel', 'Chat messages'),
+            composerToolsAriaLabel: requireBinding(I, 'getI18nText')('chat.composerToolsAriaLabel', 'Composer tools'),
+            composerAttachmentsAriaLabel: requireBinding(I, 'getI18nText')('chat.pendingImagesAriaLabel', 'Pending attachments'),
+            importImageButtonLabel: requireBinding(I, 'getI18nText')('chat.importImage', '导入图片'),
+            screenshotButtonLabel: requireBinding(I, 'isMobileWidth')()
+                ? requireBinding(I, 'getI18nText')('chat.takePhoto', '拍照')
+                : requireBinding(I, 'getI18nText')('chat.screenshot', '截图'),
+            importImageButtonAriaLabel: requireBinding(I, 'getI18nText')('chat.importImageAriaLabel', '导入图片'),
+            screenshotButtonAriaLabel: requireBinding(I, 'isMobileWidth')()
+                ? requireBinding(I, 'getI18nText')('chat.takePhotoAriaLabel', '拍照')
+                : requireBinding(I, 'getI18nText')('chat.screenshotAriaLabel', '截图'),
+            removeAttachmentButtonAriaLabel: requireBinding(I, 'getI18nText')('chat.removePendingImage', '移除图片'),
+            failedStatusLabel: requireBinding(I, 'getI18nText')('chat.messageFailed', '发送失败'),
+            inputHint: requireBinding(I, 'getI18nText')('chat.reactWindowInputHint', 'Enter 发送，Shift + Enter 换行'),
+            jukeboxButtonLabel: requireBinding(I, 'getI18nText')('chat.jukeboxLabel', '点歌台'),
+            jukeboxButtonAriaLabel: requireBinding(I, 'getI18nText')('chat.jukebox', '点歌台'),
+            avatarGeneratorButtonLabel: requireBinding(I, 'getI18nText')('chat.avatarPreviewLabel', '头像'),
+            avatarGeneratorButtonAriaLabel: requireBinding(I, 'getI18nText')('chat.avatarPreview', '生成头像'),
+            exportConversationButtonLabel: requireBinding(I, 'getI18nText')('chat.exportConversation', '导出对话'),
+            exportConversationButtonAriaLabel: requireBinding(I, 'getI18nText')('chat.exportConversation', '导出对话'),
+            chatSurfaceMode: requireBinding(I, 'getCurrentChatSurfaceMode')(),
+            compactChatState: requireBinding(I, 'getCurrentCompactChatState')(),
             translateEnabled: (window.appState && typeof window.appState.subtitleEnabled !== 'undefined')
                 ? !!window.appState.subtitleEnabled
                 : localStorage.getItem('subtitleEnabled') === 'true',
-            translateButtonLabel: I.getI18nText('subtitle.enable', '字幕翻译'),
-            translateButtonAriaLabel: I.getI18nText('subtitle.enableAriaLabel', '字幕翻译开关'),
-            galgameToggleButtonLabel: I.getI18nText('chat.galgameToggle', 'GalGame 模式'),
-            galgameToggleButtonAriaLabel: I.getI18nText('chat.galgameToggleAriaLabel', '切换 GalGame 选项模式'),
-            galgameLoadingLabel: I.getI18nText('chat.galgameLoading', '生成回复选项中…'),
+            translateButtonLabel: requireBinding(I, 'getI18nText')('subtitle.enable', '字幕翻译'),
+            translateButtonAriaLabel: requireBinding(I, 'getI18nText')('subtitle.enableAriaLabel', '字幕翻译开关'),
+            galgameToggleButtonLabel: requireBinding(I, 'getI18nText')('chat.galgameToggle', 'GalGame 模式'),
+            galgameToggleButtonAriaLabel: requireBinding(I, 'getI18nText')('chat.galgameToggleAriaLabel', '切换 GalGame 选项模式'),
+            galgameLoadingLabel: requireBinding(I, 'getI18nText')('chat.galgameLoading', '生成回复选项中…'),
             composerDisabled: !!I.state.homeTutorialInteractionLocked,
             compactInputLocked: !!I.state.homeTutorialInputLocked
         };
     }
 
     I.ensureViewProps = function ensureViewProps() {
+        requireHostFields(I, 'state');
         if (!I.state.viewProps) {
-            I.state.viewProps = I.createBaseViewProps();
+            I.state.viewProps = requireBinding(I, 'createBaseViewProps')();
         }
         return I.state.viewProps;
     }
 
     function createTutorialChatRequest(payload: any) {
+        requireHostFields(I, 'tutorialChatRequestSeq');
         I.tutorialChatRequestSeq += 1;
         return Object.assign({
             id: 'tutorial-chat-' + Date.now() + '-' + I.tutorialChatRequestSeq
@@ -1308,17 +1323,16 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
 
     var AVATAR_TOOL_REQUEST_PROP_NAMES = {
         avatarToolMenuOpenRequest: true,
-        compactToolFanOpenRequest: true,
-        compactHistoryOpenRequest: true,
-        compactToolWheelRotateRequest: true,
-        compactToolWheelIndexRequest: true
+        compactToolDrawerOpenRequest: true,
+        compactHistoryOpenRequest: true
     };
 
     I.setTutorialChatRequest = function setTutorialChatRequest(propName: any, payload: any) {
-        I.state.viewProps = Object.assign({}, I.ensureViewProps(), {
+        requireHostFields(I, 'state');
+        I.state.viewProps = Object.assign({}, requireBinding(I, 'ensureViewProps')(), {
             [propName]: createTutorialChatRequest(payload)
         });
-        I.renderWindow(
+        requireBinding(I, 'renderWindow')(
             Object.prototype.hasOwnProperty.call(AVATAR_TOOL_REQUEST_PROP_NAMES, propName)
                 ? { type: 'patchSlices', slices: ['extensions'] }
                 : undefined
@@ -1326,7 +1340,9 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         return true;
     }
 
-    I.cloneMessage = function cloneMessage(message: any) {
+    function cloneMessage(message: HostMessage): HostMessage;
+    function cloneMessage(message?: IncomingMessage): IncomingMessage | null;
+    function cloneMessage(message?: IncomingMessage): IncomingMessage | null {
         if (!message || typeof message !== 'object') return null;
         return {
             id: message.id,
@@ -1368,7 +1384,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
                     disabled: !!action.disabled,
                     payload: action.payload || undefined
                 };
-            }).filter(Boolean) : undefined,
+            }).filter(action => action !== null) : undefined,
             reaction: message.reaction ? Object.assign({}, message.reaction) : undefined,
             spokenStreamText: typeof message.spokenStreamText === 'string' ? message.spokenStreamText : undefined,
             status: message.status,
@@ -1376,8 +1392,10 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         };
     }
 
+    I.cloneMessage = cloneMessage;
+
     I.normalizeMessage = function normalizeMessage(rawMessage: any, fallbackSortKey: any) {
-        var message = I.cloneMessage(rawMessage);
+        var message = requireBinding(I, 'cloneMessage')(rawMessage);
         if (!message || !message.id) return null;
 
         var now = Date.now();
@@ -1402,7 +1420,9 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             turnId: message.turnId ? String(message.turnId) : undefined,
             avatarLabel: message.avatarLabel,
             baseAvatarUrl: baseAvatarUrl,
-            avatarUrl: resolveCurrentAssistantAvatarUrl(message.role, baseAvatarUrl),
+            avatarUrl: message.role === 'user'
+                ? resolveCurrentUserAvatarUrl(baseAvatarUrl)
+                : resolveCurrentAssistantAvatarUrl(message.role, baseAvatarUrl),
             blocks: Array.isArray(message.blocks) ? message.blocks : [],
             actions: Array.isArray(message.actions) ? message.actions : undefined,
             reaction: message.reaction ? Object.assign({}, message.reaction) : undefined,
@@ -1436,7 +1456,32 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         return baseAvatarUrl || undefined;
     }
 
+    // Only the user's own lines carry the role "user" (a visiting household speaks as "tool"), so all of
+    // them show the same picture. Until it has been read once, a message keeps the one it came with.
+    function resolveCurrentUserAvatarUrl(baseAvatarUrl: any) {
+        var current = window.appUserAvatar ? window.appUserAvatar.getUrl() : null;
+        return (current === null ? baseAvatarUrl : current) || undefined;
+    }
+
+    I.refreshUserAvatarUrls = function refreshUserAvatarUrls(_event?: any) {
+        requireHostFields(I, 'state');
+        var changed = false;
+        I.state.messages = I.state.messages.map(function (message: any) {
+            if (!message || message.role !== 'user') return message;
+            var avatarUrl = resolveCurrentUserAvatarUrl(message.baseAvatarUrl);
+            if (message.avatarUrl === avatarUrl) return message;
+            changed = true;
+            return Object.assign({}, message, { avatarUrl: avatarUrl });
+        });
+        // Lines of the local cat chat live outside state.messages and are rebuilt by a render.
+        if (!changed && typeof I.getCatLocalDisplayMessages === 'function') {
+            changed = I.getCatLocalDisplayMessages().length > 0;
+        }
+        if (changed) requireBinding(I, 'renderWindow')({ type: 'replaceMessages' });
+    }
+
     I.refreshAssistantAvatarUrls = function refreshAssistantAvatarUrls(_event?: any) {
+        requireHostFields(I, 'state');
         var changed = false;
         I.state.messages = I.state.messages.map(function (message: any) {
             if (!message || message.role !== 'assistant') return message;
@@ -1449,7 +1494,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
                 avatarUrl: avatarUrl
             });
         });
-        if (changed) I.renderWindow({ type: 'replaceMessages' });
+        if (changed) requireBinding(I, 'renderWindow')({ type: 'replaceMessages' });
     }
 
     I.sortMessages = function sortMessages(messages: any) {
@@ -1472,6 +1517,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     };
 
     I.buildRenderProps = function buildRenderProps() {
+        requireHostFields(I, 'state');
         if (I.state.rollbackDraft) {
             console.log('[ROLLBACK] buildRenderProps: rollbackDraftPresent=true length=' + I.state.rollbackDraft.length + ' key=' + I.state._rollbackKey);
         }
@@ -1486,7 +1532,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
         if (visitView && visitView.inputPlaceholder) visitOverrides.inputPlaceholder = visitView.inputPlaceholder;
         // 串门接管输入框时不出 GalGame 选项：那是给普通聊天生成的，点了会被当成串门台词发给客人
         var visitOwnsComposer = typeof I.isVisitChatActive === 'function' && I.isVisitChatActive();
-        return Object.assign({}, I.ensureViewProps(), visitOverrides, {
+        return Object.assign({}, requireBinding(I, 'ensureViewProps')(), visitOverrides, {
             messages: I.state.messages.concat(catMessages),
             userName: getConfiguredUserName() || undefined,
             assistantName: getConfiguredAssistantName() || undefined,
@@ -1494,16 +1540,16 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             rollbackDraft: I.state.rollbackDraft || undefined,
             _rollbackKey: I.state._rollbackKey || undefined,
             _avatarToolDeactivationKey: I.state._avatarToolDeactivationKey || undefined,
-            composerHidden: I.getEffectiveComposerHidden(),
+            composerHidden: requireBinding(I, 'getEffectiveComposerHidden')(),
             goodbyeComposerHidden: I.state.goodbyeComposerHidden,
             catLocalTextOnly: catLocalTextOnly,
-            chatSurfaceMode: I.getCurrentChatSurfaceMode(),
+            chatSurfaceMode: requireBinding(I, 'getCurrentChatSurfaceMode')(),
             compactMinimizeCancelSeq: I.compactMinimizeCancelSeq,
-            compactChatState: I.getCurrentCompactChatState(),
+            compactChatState: requireBinding(I, 'getCurrentCompactChatState')(),
             galgameModeEnabled: !!I.state.galgameModeEnabled,
             galgameOptions: !visitOwnsComposer && Array.isArray(I.state.galgameOptions) ? I.state.galgameOptions : [],
             galgameOptionsLoading: !visitOwnsComposer && !!I.state.galgameOptionsLoading,
-            choicePrompt: I.getRevealedChoicePrompt(),
+            choicePrompt: requireBinding(I, 'getRevealedChoicePrompt')(),
             onMessageAction: I.handleMessageAction,
             onComposerImportImage: I.handleComposerImportImage,
             onComposerScreenshot: I.handleComposerScreenshot,
@@ -1547,11 +1593,11 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             onCompactMinimizeRequest: I.handleCompactMinimizeRequest,
             compactUnfoldFrom: I.compactUnfoldFrom || null,
             onCompactUnfoldPainted: I.handleCompactUnfoldPainted,
-            avatarToolMenuOpenRequest: I.state.viewProps.avatarToolMenuOpenRequest || null,
-            compactToolFanOpenRequest: I.state.viewProps.compactToolFanOpenRequest || null,
-            compactToolWheelRotateRequest: I.state.viewProps.compactToolWheelRotateRequest || null,
-            compactToolWheelIndexRequest: I.state.viewProps.compactToolWheelIndexRequest || null,
-            compactHistoryOpenRequest: I.state.viewProps.compactHistoryOpenRequest || null
+            avatarToolMenuOpenRequest: I.state.viewProps?.avatarToolMenuOpenRequest || null,
+            compactToolDrawerOpenRequest: I.state.viewProps?.compactToolDrawerOpenRequest || null,
+            // A cached React IIFE may still read the former prop.
+            compactToolFanOpenRequest: I.state.viewProps?.compactToolDrawerOpenRequest || null,
+            compactHistoryOpenRequest: I.state.viewProps?.compactHistoryOpenRequest || null
         });
     }
 
@@ -1581,7 +1627,8 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     };
 
     I.buildSurfaceSlice = function buildSurfaceSlice() {
-        var viewProps = I.ensureViewProps();
+        requireHostFields(I, 'state');
+        var viewProps = requireBinding(I, 'ensureViewProps')();
         var cancelSeq = (typeof I.compactMinimizeCancelSeq === 'number'
             && Number.isFinite(I.compactMinimizeCancelSeq)
             && I.compactMinimizeCancelSeq >= 0)
@@ -1602,7 +1649,8 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     };
 
     I.buildComposerSlice = function buildComposerSlice(visitViewArg: any) {
-        var viewProps = I.ensureViewProps();
+        requireHostFields(I, 'state');
+        var viewProps = requireBinding(I, 'ensureViewProps')();
         var visitView = visitViewArg !== undefined
             ? visitViewArg
             : (typeof I.getVisitChatView === 'function' ? I.getVisitChatView() : null);
@@ -1633,7 +1681,8 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     };
 
     I.buildExtensionsSlice = function buildExtensionsSlice(visitViewArg: any) {
-        var viewProps = I.ensureViewProps();
+        requireHostFields(I, 'state');
+        var viewProps = requireBinding(I, 'ensureViewProps')();
         var visitView = visitViewArg !== undefined
             ? visitViewArg
             : (typeof I.getVisitChatView === 'function' ? I.getVisitChatView() : null);
@@ -1652,16 +1701,15 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
             visitBar: visitView ? visitView.bar : null,
             avatarToolRequests: {
                 avatarToolMenuOpenRequest: viewProps.avatarToolMenuOpenRequest || null,
-                compactToolFanOpenRequest: viewProps.compactToolFanOpenRequest || null,
-                compactHistoryOpenRequest: viewProps.compactHistoryOpenRequest || null,
-                compactToolWheelRotateRequest: viewProps.compactToolWheelRotateRequest || null,
-                compactToolWheelIndexRequest: viewProps.compactToolWheelIndexRequest || null
+                compactToolDrawerOpenRequest: viewProps.compactToolDrawerOpenRequest || null,
+                compactToolFanOpenRequest: viewProps.compactToolDrawerOpenRequest || null,
+                compactHistoryOpenRequest: viewProps.compactHistoryOpenRequest || null
             }
         };
     };
 
     I.buildChromeSlice = function buildChromeSlice() {
-        var viewProps = I.ensureViewProps();
+        var viewProps = requireBinding(I, 'ensureViewProps')();
         return {
             title: viewProps.title,
             iconSrc: viewProps.iconSrc,
@@ -1693,7 +1741,8 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     };
 
     I.buildHandlersSlice = function buildHandlersSlice() {
-        var viewProps = I.ensureViewProps();
+        requireHostFields(I, 'state');
+        var viewProps = requireBinding(I, 'ensureViewProps')();
         return {
             onComposerAudioMessage: typeof I.state.onComposerAudioMessage === 'function'
                 ? I.handleComposerAudioMessage

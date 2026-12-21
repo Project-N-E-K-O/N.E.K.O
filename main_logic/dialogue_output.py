@@ -10,6 +10,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
+from config.ws_events import WsEventType
+
 
 class DialogueOutput(Protocol):
     """A session-owned delivery target. False means not delivered, not fallback.
@@ -103,11 +105,10 @@ class WebSocketDialogueOutput:
         if desktop_payload is not None:
             payload = dict(desktop_payload)
         elif message["data"] == "turn end":
-            payload = {
-                "type": "system",
-                "data": "turn end",
-                "request_id": message.get("request_id"),
-            }
+            payload = WsEventType.SYSTEM.frame(
+                data="turn end",
+                request_id=message.get("request_id"),
+            )
             if "meta" in message:
                 payload["meta"] = message["meta"]
         else:

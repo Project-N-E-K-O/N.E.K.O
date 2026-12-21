@@ -721,8 +721,8 @@ export const addMember = (project: string, form: { preset?: string; title?: stri
     lanlan_name: form.lanlan_name || undefined,
   })
 /** Give a project its leader; `made` false when it had one. */
-export const giveLeader = (project: string, lanlanName?: string | null) =>
-  send<{ session_id: string; made: boolean }>('post', '/console/space/projects/leader', { project, lanlan_name: lanlanName || undefined })
+export const giveLeader = (project: string, characterName?: string | null) =>
+  send<{ session_id: string; made: boolean }>('post', '/console/space/projects/leader', { project, lanlan_name: characterName || undefined })
 
 // -- the git worktrees familiars work in, and landing what they changed ------------------
 
@@ -882,9 +882,9 @@ export interface TranscriptEntry {
 }
 
 export interface TranscriptPage {
-  /** False for a session dsh holds (`reason` "dsh") or one nothing was said in (`reason` "empty"). */
+  /** A missing local record is either empty or held by a separate runtime. */
   readable: boolean
-  reason?: 'dsh' | 'empty' | (string & {})
+  reason?: 'dsh' | 'other_runtime' | 'empty' | (string & {})
   entries: TranscriptEntry[]
   /** What to pass as `before` for the page before this one; null at the beginning. */
   before: number | null
@@ -934,7 +934,7 @@ export interface TranscriptHit {
 
 export interface TranscriptSearch {
   readable: boolean
-  reason?: 'dsh' | 'empty' | (string & {})
+  reason?: TranscriptPage['reason']
   /** The latest first. */
   hits: TranscriptHit[]
   /** How many places there are in all. */
@@ -1598,8 +1598,8 @@ export interface CronJobUpdate {
   expires_at?: number | null
 }
 
-export const listCronJobs = (lanlanName?: string | null) =>
-  get<{ jobs: CronJob[] }>('/console/cron/jobs', lanlanName ? { lanlan_name: lanlanName } : undefined)
+export const listCronJobs = (characterName?: string | null) =>
+  get<{ jobs: CronJob[] }>('/console/cron/jobs', characterName ? { lanlan_name: characterName } : undefined)
 export const createCronJob = (payload: CronJobCreate) =>
   send<{ job: CronJob }>('post', '/console/cron/jobs', payload)
 export const updateCronJob = (jobId: string, payload: CronJobUpdate) =>

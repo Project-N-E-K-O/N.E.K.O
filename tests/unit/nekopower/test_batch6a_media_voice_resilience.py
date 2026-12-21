@@ -169,10 +169,10 @@ def test_callback_render_applies_spoken_dejargon_only_for_voice_task_results():
         "detail": "Full log:\n```\nline1\nline2\nline3\n``` and extra technical traceback details here.",
     }
     text_rendered = _build_callback_instruction(
-        [cb], lang="en", lanlan_name="Lan", master_name="Master", passive=False, spoken=False
+        [cb], lang="en", character_name="Lan", master_name="Master", passive=False, spoken=False
     )
     voice_rendered = _build_callback_instruction(
-        [cb], lang="en", lanlan_name="Lan", master_name="Master", passive=False, spoken=True
+        [cb], lang="en", character_name="Lan", master_name="Master", passive=False, spoken=True
     )
     assert "C:\\Users\\alice\\work\\out\\summary.md" in text_rendered
     assert "Full log:" in text_rendered
@@ -180,7 +180,7 @@ def test_callback_render_applies_spoken_dejargon_only_for_voice_task_results():
     assert "C:\\Users\\alice" not in voice_rendered
     assert "Full log:" not in voice_rendered
 
-    swap_item = _format_voice_swap_item(cb, "en", lanlan_name="Lan", master_name="Master")
+    swap_item = _format_voice_swap_item(cb, "en", character_name="Lan", master_name="Master")
     assert "summary.md" in swap_item
     assert "C:\\Users\\alice" not in swap_item
 
@@ -794,7 +794,7 @@ def test_spoken_delivery_handles_nested_fences_and_preserves_substantive_detail(
         "detail": "明天北京有雨，最低气温五度",
     }
     voice_rendered = _build_callback_instruction(
-        [weather_cb], lang="zh", lanlan_name="Lan", master_name="Master", passive=False, spoken=True
+        [weather_cb], lang="zh", character_name="Lan", master_name="Master", passive=False, spoken=True
     )
     assert "已完成天气查询" in voice_rendered
     assert "明天北京有雨，最低气温五度" in voice_rendered
@@ -809,7 +809,7 @@ def test_spoken_delivery_handles_nested_fences_and_preserves_substantive_detail(
         "detail": "```\nTomorrow Beijing: rain, 5 to 12 degrees.\n```",
     }
     fenced_voice = _build_callback_instruction(
-        [fenced_weather_cb], lang="en", lanlan_name="Lan", master_name="Master", passive=False, spoken=True
+        [fenced_weather_cb], lang="en", character_name="Lan", master_name="Master", passive=False, spoken=True
     )
     assert "Weather checked" in fenced_voice
     assert "Tomorrow Beijing: rain, 5 to 12 degrees." in fenced_voice
@@ -825,7 +825,7 @@ def test_spoken_delivery_handles_nested_fences_and_preserves_substantive_detail(
         "detail": "```\nC:\\Users\\alice\\Documents\\reports\\report.pdf\n```",
     }
     shortened_voice = _build_callback_instruction(
-        [shortened_path_cb], lang="en", lanlan_name="Lan", master_name="Master", passive=False, spoken=True
+        [shortened_path_cb], lang="en", character_name="Lan", master_name="Master", passive=False, spoken=True
     )
     assert "The requested report has been saved." in shortened_voice
     assert "report.pdf" in shortened_voice
@@ -838,7 +838,7 @@ def test_spoken_delivery_handles_nested_fences_and_preserves_substantive_detail(
         "detail": "明天北京有雨",
     }
     redundant_rendered = _build_callback_instruction(
-        [redundant_cb], lang="zh", lanlan_name="Lan", master_name="Master", passive=False, spoken=True
+        [redundant_cb], lang="zh", character_name="Lan", master_name="Master", passive=False, spoken=True
     )
     assert redundant_rendered.count("明天北京有雨") == 1
 

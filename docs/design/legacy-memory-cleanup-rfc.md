@@ -70,7 +70,7 @@
 
 > 注：上表活跃反思 `38` 条口径为 `pending + confirmed`（未永久压制）；另有样本 A、C 各 1 条已 `promoted` 反思不在每周自省可编辑集内。
 
-- **模型档位**：`EVIDENCE_EXTRACT_FACTS_MODEL_TIER`（现值 `memory` 档），沙箱实测绑定免计费测试模型；另在 `90` 条子集上以 `recognition` 档小模型作已拒绝备选方案对照（全部调用经 `utils/llm_client`，严格带成对水印围栏、`timeout` 与输出 token 上限，无 `temperature=`）。
+- **模型档位**：`EVIDENCE_EXTRACT_FACTS_MODEL_TIER`（现值 `memory` 档），沙箱实测绑定免计费测试模型；另在 `90` 条子集上以 `recognition` 档小模型作已拒绝备选方案对照（全部调用经 `utils/llm_client`，严格带成对围栏、`timeout` 与输出 token 上限，无 `temperature=`）。
 - **向量服务**：本地 ONNX `local-text-retrieval-v1-256d-int8-mlen1024`（仅在隔离沙箱内读取）。
 - **隔离与零污染硬验证**：实验前基准 `pristine_manifest.json` 共 **95 个** memory 文件；全部写入型沙箱实验（含 `run_new_m1`、`run_focused_combo`、`run_game_only` 及本次两道门 v4 全链路沙盒验证）复原后逐文件做 SHA-256 校验，均为 **`95/95`、0 mismatches（100% 字节级一致）**；所有实验结束并清除临时审计文件后，运行 `verify_step5.py` 对宿主机备份压缩包与两处真实记忆根目录做 SHA-256 比对，均为 **0 新增、0 删除、0 修改**。
 
@@ -219,7 +219,7 @@
 - **范围差异说明（回答评审 §4.2）**：
   - 事实侧这一期**只清理游戏**，是因为历史事实条目短、缺上下文，测试发现影视/小说剧情类精确率（约 13/15）与非游戏事件混杂度不足以支撑自动批量撤回事实；
   - 反思侧是一整段可读总结并直接占系统提示词常驻预算，因此规则 8 覆盖**游戏单局过程 + 影视/小说/动画剧情细节**，但在中文及 7 个非中文语种正文中**严禁出现 `work` 歧义词**（已全文替换为 `gameplay` / `story plot` / `software engineering debugging` 等无歧义表达），并**显式排除现实生活单次插曲与软件/AI 开发测试流程**。
-- **中文参考条款（0 具体游戏名、全 8 语种均带成对 `======以下为...======` / `======以上为...======` 水印且遵循繁体规则与禁用物化称呼）**：
+- **中文参考条款（0 具体游戏名、全 8 语种均带成对围栏且遵循繁体规则与禁用物化称呼）**：
   > `8. 游戏局内过程或作品内部细节：仅限于单局游戏内的具体操作（资源采集、合成制造、坐标装备、关卡与 Boss 打法、比分过程、掉线重登或单局邀约），或影视/小说/动画/书籍的具体剧情桥段与台词；真实生活中的单次日常插曲（如点餐配送、外出琐事）、软件/AI 开发测试流程及关于用户或{AI_NAME}性格、偏好、习惯与长期活动的概括一律保留 [ingame_or_plot_detail]`
 
 ### 4.2 子模块 B：存量游戏过程先归并经历卡再冷存（`legacy_ingame_cleanup`）
@@ -229,7 +229,7 @@
 1. **模块职责与守卫边界（回答 §2.9）**：
    - `memory/legacy_ingame_cleanup.py`：纯领域逻辑、版本与键常量（`ARCHIVE_REASON = 'legacy_ingame_cleanup'`、`EXPERIENCE_SOURCE = 'legacy_cleanup'`、`EXPERIENCE_KEY_PREFIX = 'legacy:'`、`MAINTENANCE_KEY = 'legacyIngameCleanup'`、`BACKUP_PREFIX = 'legacy-ingame-cleanup-'`、`BACKUP_RETENTION_DAYS = 30`）、候选筛选、B1 两道门 + 同日唯一作品护栏、行指纹、别名归并校验与目录备份清理。**严格禁止在该模块及 `memory/facts`、`memory/reflection`、`memory/persona`、`memory/evidence.py`、`memory/introspection.py`、`memory/long_term_sync.py` 导入 `ExperienceStore` 或读写经历文件**。
    - `app/memory_server/legacy_ingame_cleanup.py`：仅此模块登记进 `tests/unit/test_shared_experience_guards.py` 的 `EXPERIENCE_READERS`。负责在 `evidence_loops.py` 调度下串联三段执行、静态签名稳态零开销缓存、`ExperienceStore` 写卡与同步向量预热、`FactStore` / `cold_store` / `memory.archive_shards` 落盘与同事务反思退役，以及发布 `long_term_portable.json` 整数版本标记和 `/internal/memory/{lanlan_name}/legacy_ingame_cleanup/restore` 回滚入口。
-   - `config/prompts/prompts_memory.py` + `memory/legacy_ingame_cleanup.py`：前者作为 L0 纯模板层新增 8 语种「两道门存量判定提示词」、「通用别名归并提示词」及「历史经历卡归并提示词」（其中字段写法规约复用同文件 `SUMMARY_EXPERIENCE_ADDENDUM`）与 `get_*` 取词器；后者作为 L2 领域层提供经 `fence_safe` + `render_prompt_template` 单次安全渲染函数，遵守 `check_module_layering.py` 单向依赖边界；全部模板 **0 具体游戏名、带成对简化字水印围栏**；`zh-TW` 严格按台湾繁体本地化。
+   - `config/prompts/prompts_memory.py` + `memory/legacy_ingame_cleanup.py`：前者作为 L0 纯模板层新增 8 语种「两道门存量判定提示词」、「通用别名归并提示词」及「历史经历卡归并提示词」（其中字段写法规约复用同文件 `SUMMARY_EXPERIENCE_ADDENDUM`）与 `get_*` 取词器；后者作为 L2 领域层提供经 `fence_safe` + `render_prompt_template` 单次安全渲染函数，遵守 `check_module_layering.py` 单向依赖边界；全部模板 **0 具体游戏名、带成对围栏**；`zh-TW` 严格按台湾繁体本地化。
    - `config/memory_settings.py` / `config/__init__.py` §3.7：集中登记活跃常量：`LEGACY_INGAME_BATCH_SIZE = 30`、`LEGACY_INGAME_FACT_INPUT_MAX_TOKENS = 512`、`LEGACY_INGAME_JUDGE_PROMPT_MAX_TOKENS = 8000`、`LEGACY_INGAME_ALIAS_INPUT_MAX_TOKENS = 2000`、`LEGACY_INGAME_MERGE_INPUT_MAX_TOKENS = 3000`、`LEGACY_INGAME_LLM_TIMEOUT_SECONDS = 90.0`、`LEGACY_INGAME_BACKUP_RETENTION_DAYS = 30`；LLM 输出统一复用 `runtime.fact_store._allm_call_with_retries` 的 `LLM_OUTPUT_GUARD_MAX_TOKENS = 4096`（防止默认开启思考的 `memory` 档模型因过小上限在 JSON 输出前耗尽额度），满足 `scripts/check_llm_budget.py` 与 `check_no_temperature.py`。任何包含事实文本的调试/审计输出只能用 `print`，**禁止写 `logger`**。
 
 2. **「存量」可检验时间界与「每条只判一次」机制（回答 §4.3）**：
@@ -295,5 +295,5 @@
    - **双通道冲突单测（必配两条）**：① 存量写卡绝不接管正在进行中的同名 `recent_compress` 对话卡；② 30 天内新对话压缩与 `active_catalog` 严格跳过 `source="legacy_cleanup"` 卡片；外加 `user_reaction` 与 `summary` 重合去重测试及 `200` 张活跃卡溢出单测。
    - **写卡原子性、指纹、预热与恢复删卡单测**：先判全量再分块/分组写卡、写出卡后才冷存、行指纹变动跳过、写卡后触发向量预热可进 `hybrid_recall` Top-8、`restore(name)` 后卡片及 `experience_cold/` 分片清零、以新 id 恢复冷存事实并重映射复活被清理退役的 `pending` 反思且停止自动重跑（字节级磁盘一致性由 `backups/legacy-ingame-cleanup-<ts>/` 目录备份承担）。
    - **反思晋升连带影响单测（必配两条）**：部分证据冷存后重算 `current_fact_source_counts` 行为、全部证据被冷存后 `pending` 反思在同一锁事务中确定性退役（不会因计数归零漏过 `awaits_user_signal` 而晋升）。
-   - **多语种与同步单测**：全部 8 语种两道门/归并/规则 8 模板非空、无具体游戏名、成对水印完整、无 `\bwork\b` 歧义、无物化称呼，以及 `long_term_sync` `retracted` 往返导入导出验证。
+   - **多语种与同步单测**：全部 8 语种两道门/归并/规则 8 模板非空、无具体游戏名、成对围栏完整、无 `\bwork\b` 歧义、无物化称呼，以及 `long_term_sync` `retracted` 往返导入导出验证。
    - **静态守卫全通**：`check_no_temperature.py`、`check_llm_budget.py`、`check_prompt_hygiene.py`、`check_prompt_zh_tw.py`、`check_async_blocking.py`、`check_docs_no_relative_paths.py` 全部返回 0。

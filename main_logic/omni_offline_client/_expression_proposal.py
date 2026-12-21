@@ -46,6 +46,8 @@ class ExpressionProposal:
         self._instruction = self._pending = ""
         self.redacted = self._finished = False
         self._digest = hashlib.sha256()
+        self._leading = hashlib.sha256()
+        self._trailing = ""
 
     def claim(self) -> bool:
         if self._claimed:
@@ -160,10 +162,18 @@ class ExpressionProposal:
         elif hold and len(hold.group()) > 1:
             self.invalidate()
             text = text[:hold.start()]
-        if text.strip():
-            self._body = True
-            self._digest.update(text.encode("utf-8", errors="replace"))
+        self._body = self._body or bool(text.strip())
+        self._digest.update(text.encode("utf-8", errors="replace"))
         return text
+
+    def discard_blank(self, text: str, *, trailing: bool) -> None:
+        """Account only for blank chunks the display actually discarded."""
+        if not text.isspace():
+            self.invalidate()
+        elif trailing:
+            self._trailing = text
+        else:
+            self._leading.update(text.encode("utf-8", errors="replace"))
 
     def end(self, reason, block=None) -> str:
         self._finished = True
@@ -182,11 +192,15 @@ class ExpressionProposal:
         return tail + self._separate_instruction("", final=True)
 
     def confirm(self, visible: str):
-        # A discarded tool/think fragment or truncated reply cannot opt in.
+        # Restore only the two discarded edges. A removed label, tool/think
+        # fragment or truncated reply must still differ from the raw stream.
+        displayed = self._leading.copy()
+        displayed.update(visible.encode("utf-8", errors="replace"))
+        displayed.update(self._trailing.encode("utf-8", errors="replace"))
         confirmed = bool(
             self._claimed and self._offered and self._seen and self._body and self._finished
             and not self._invalid and self.hint() == self._offered
-            and self._digest.digest() == hashlib.sha256(visible.encode("utf-8", errors="replace")).digest()
+            and self._digest.digest() == displayed.digest()
             and not re.search(r"(?m)^[ \t]*(?:>|~~~)|`", visible)
         )
         self._offered = None

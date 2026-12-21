@@ -195,7 +195,7 @@ async def reconcile_trust_from_facts(req: TrustReconcileRequest):
         character_data = await _routes.runtime._config_manager.aload_characters()
         names = list(character_data.get("猫娘", {}).keys())
     return await trust_store.areconcile_from_facts(
-        _routes.runtime.fact_store, [_routes.validate_lanlan_name(name) for name in names],
+        _routes.runtime.fact_store, [_routes.validate_character_name_param(name) for name in names],
     )
 
 

@@ -77,7 +77,7 @@ async def _tls() -> Any:
     """
     global _TLS
     if _TLS is None:
-        import httpx
+        import httpx2 as httpx
 
         _TLS = await asyncio.to_thread(httpx.create_ssl_context, trust_env=False)
     return _TLS
@@ -150,7 +150,7 @@ class GatewayClient:
             return self._client
         async with self._client_lock:
             if self._client is None:
-                import httpx
+                import httpx2 as httpx
 
                 # The gateway is on the loopback address: no proxy, no environment.
                 self._client = httpx.AsyncClient(
@@ -189,7 +189,7 @@ class GatewayClient:
         read_timeout: float | None,
         retry_on_transport: bool = False,
     ) -> Any:
-        import httpx
+        import httpx2 as httpx
 
         timeout = httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT_SECONDS)
         payload = json.dumps(message)

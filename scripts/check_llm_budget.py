@@ -81,9 +81,15 @@ from __future__ import annotations
 import argparse
 import ast
 import re
+import symtable
 import sys
 from pathlib import Path
 from typing import Iterable, Iterator
+
+try:
+    from scripts.source_words import may_name
+except ImportError:  # run as a file: only its own directory is on the path
+    from source_words import may_name
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -135,6 +141,10 @@ LLM_CALL_ATTRS = {"ainvoke", "invoke", "astream", "ainvoke_raw", "invoke_raw"}
 # (their own call site carries a noqa). The rule is applied at the caller
 # instead, with the prompt at this positional index (or ``prompt=``).
 LLM_PROMPT_FORWARDERS = {"ainvoke_thinking": 1, "GenerationStream": 1}
+
+# Every callee name either rule matches contains one of these, so a file
+# without any of them has nothing to check.
+CALLEE_WORDS = (*FACTORY_NAMES, CHAT_CLASS_SUFFIX, *LLM_CALL_ATTRS, *LLM_PROMPT_FORWARDERS)
 
 # Names whose presence anywhere in the enclosing function marks it as
 # "budget-aware". The tokenize helpers do real truncation; a ``*_MAX_TOKENS``
@@ -409,11 +419,31 @@ def _iter_python_files(paths: Iterable[Path]) -> Iterator[Path]:
                     yield f
 
 
+def _parses(source: str, filename: str) -> bool:
+    """Whether ``source`` is valid Python, without building a tree.
+
+    ``symtable`` runs the same parser in a fraction of the time. It also
+    rejects a little code that does parse, so False means "ask ``ast.parse``".
+    """
+    try:
+        symtable.symtable(source, filename, "exec")
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return True
+
+
 def _parse_file(path: Path) -> tuple[ast.Module | None, list[str]]:
+    """The tree and lines of ``path``; the tree is None when there is nothing to check.
+
+    A file that cannot be read or parsed is reported. One that names none of
+    ``CALLEE_WORDS`` needs no tree.
+    """
     try:
         source = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
         print(f"{path}: skipped — {e}", file=sys.stderr)
+        return None, []
+    if not may_name(source, *CALLEE_WORDS) and _parses(source, str(path)):
         return None, []
     try:
         tree = ast.parse(source, filename=str(path))

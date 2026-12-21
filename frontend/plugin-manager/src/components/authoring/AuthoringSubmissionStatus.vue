@@ -74,13 +74,13 @@
     </div>
 
     <div class="authoring-precheck-actions">
-      <el-button v-if="revisable && !revising" :icon="EditPen" :disabled="acting" @click="startRevision">
+      <el-button v-if="revisable && !revising" :icon="EditIcon" :disabled="acting" @click="startRevision">
         {{ t('authoring.submissionNewRevision') }}
       </el-button>
       <template v-if="revising">
         <el-button
           type="primary"
-          :icon="Promotion"
+          :icon="SendIcon"
           :loading="acting"
           :disabled="!canSendRevision"
           @click="sendRevision"
@@ -93,7 +93,7 @@
         v-if="withdrawable"
         type="danger"
         class="authoring-submission-withdraw"
-        :icon="CircleClose"
+        :icon="UndoIcon"
         :disabled="acting"
         @click="confirmWithdraw"
       >
@@ -108,7 +108,8 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useLocalizedError } from '@/composables/useLocalizedError'
 import { ElMessageBox } from 'element-plus'
-import { CircleClose, EditPen, Promotion } from '@element-plus/icons-vue'
+import { iconEdit, iconSend, iconUndo } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import AuthoringSubmissionMetadata from '@/components/authoring/AuthoringSubmissionMetadata.vue'
 import { describeSubmissionError, isStaleSubmission } from '@/components/authoring/submissionErrors'
 import {
@@ -126,6 +127,9 @@ import {
 } from '@/api/marketSubmissions'
 import type { AuthoringMessageKey } from '@/i18n/authoring'
 import { openExternalUrl } from '@/utils/openExternal'
+const EditIcon = nekoElIcon(iconEdit)
+const SendIcon = nekoElIcon(iconSend)
+const UndoIcon = nekoElIcon(iconUndo)
 
 /** One submission's state on the Market and the author's actions on it. */
 const props = defineProps<{

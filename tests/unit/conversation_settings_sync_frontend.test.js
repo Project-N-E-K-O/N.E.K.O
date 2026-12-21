@@ -1,14 +1,16 @@
 'use strict';
 
+const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
 const APP_SETTINGS_PATH = path.join(ROOT, 'static', 'app', 'app-settings.js');
-const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const POPUP_CONFIG_PATH = path.join(ROOT, 'static', 'avatar', 'avatar-ui-popup-config.js');
 const I18N_PATH = path.join(ROOT, 'static', 'i18n-i18next.js');
 const SUBTITLE_PATH = path.join(ROOT, 'static', 'subtitle', 'subtitle.js');
@@ -126,7 +128,7 @@ function createSettingsEnv(serverQueue) {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   return {
     S: sandbox.window.appState,
     win: sandbox.window,
@@ -299,7 +301,7 @@ test('app-settings refreshFromServer uses bounded timeout so hung GET never stal
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -384,7 +386,7 @@ test('app-settings refreshFromServer preserves pre-GET unconfirmed cross-window 
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -475,7 +477,7 @@ test('app-settings refreshFromServer adopts newer server value over superseded c
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -518,23 +520,15 @@ test('app-settings refreshFromServer adopts newer server value over superseded c
 });
 
 test('app-websocket handles conversation_settings_changed before turn gates with strict > ui_language_revision tracking', () => {
-  const wsSource = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
+  const wsSource = readWebSocketSource();
   assert.match(wsSource, /let _lastAppliedUiLanguageRevision = null;/);
   assert.match(wsSource, /let _lastAppliedUiLanguageFallbackRevision = null;/);
 
-  const avatarIdx = wsSource.indexOf("if (response.type === 'chat_avatar_changed')");
-  const settingsIdx = wsSource.indexOf("if (response.type === 'conversation_settings_changed')");
-  const gateIdx = wsSource.indexOf('suppressAssistantStreamUntilNextSession', avatarIdx);
-  assert.ok(avatarIdx > 0, 'chat_avatar_changed handler must exist');
-  assert.ok(settingsIdx > avatarIdx, 'conversation_settings_changed should sit right after chat_avatar_changed');
-  assert.ok(gateIdx > settingsIdx, 'conversation_settings_changed must run before turn gates');
-
-  // Preserve #4374 quad-surface handlers on main.
-  assert.ok(wsSource.includes("if (response.type === 'task_outcome_stage')"), 'quad-surface task_outcome_stage must remain intact');
-  assert.ok(wsSource.includes("if (response.type === 'task_outcome_commit')"), 'quad-surface task_outcome_commit must remain intact');
-
-  const returnIdx = wsSource.indexOf('return;', settingsIdx);
-  const block = wsSource.slice(settingsIdx, wsSource.indexOf('}', returnIdx) + 1);
+  // Settings and display resources must bypass stream suppression on every window.
+  for (const name of ['chat_avatar_changed', 'user_avatar_changed', 'conversation_settings_changed', 'task_outcome_stage', 'task_outcome_commit']) {
+    assert.doesNotMatch(handlerBody(wsSource, name), /S\.suppressAssistantStreamUntilNextSession/);
+  }
+  const block = handlerBody(wsSource, 'conversation_settings_changed');
   assert.match(block, /Number\.isInteger\(response\.ui_language_revision\)/);
   assert.match(block, /incomingUiLangRev > _lastAppliedUiLanguageRevision/);
 
@@ -674,18 +668,23 @@ test('avatar-ui-popup-config re-syncs open settings popup controls on hydrated e
   assert.equal(checkboxes['#live2d-merge-messages'].checked, false);
 });
 
-function createI18nEnv({ isEditorPage = false, changeImpl } = {}) {
+function createI18nEnv({ isEditorPage = false, changeImpl, initImpl, observeTimer, serverPreferences = {}, configureWindow } = {}) {
   const store = new Map();
   const listeners = new Map();
   const i18nEvents = new Map();
   const startedLoads = [];
   const committedLoads = [];
+  const events = [];
 
   const mockI18next = {
     language: 'zh-CN',
     isInitialized: true,
     use() { return this; },
-    init(_opts, cb) { cb(null, (k) => k); },
+    init(options, cb) {
+      this.language = options.lng;
+      if (initImpl) initImpl(options, cb);
+      else cb(null, (k) => k);
+    },
     hasResourceBundle() { return true; },
     getResourceBundle() { return {}; },
     t(k) { return k; },
@@ -712,10 +711,15 @@ function createI18nEnv({ isEditorPage = false, changeImpl } = {}) {
 
   const sandbox = {
     console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
-    CustomEvent: class { constructor(type) { this.type = type; } },
+    CustomEvent: class extends Event {
+      constructor(type, options = {}) { super(type, options); this.detail = options.detail; }
+    },
+    AbortSignal,
+    URLSearchParams,
     HTMLImageElement: class {},
     MutationObserver: class { observe() {} disconnect() {} },
     setTimeout(fn, ms) {
+      observeTimer?.(fn, ms);
       const t = setTimeout(fn, ms);
       if (t && typeof t.unref === 'function') t.unref();
       return t;
@@ -727,7 +731,7 @@ function createI18nEnv({ isEditorPage = false, changeImpl } = {}) {
       removeItem(k) { store.delete(k); },
     },
     navigator: { language: 'zh-CN' },
-    fetch: () => Promise.resolve({ ok: true, json: async () => ({}) }),
+    fetch: () => Promise.resolve({ ok: true, json: async () => serverPreferences }),
     i18next: mockI18next,
     i18nextHttpBackend: {},
     i18nextBrowserLanguageDetector: {},
@@ -752,13 +756,243 @@ function createI18nEnv({ isEditorPage = false, changeImpl } = {}) {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type).add(fn);
     },
-    removeEventListener() {},
-    dispatchEvent() { return true; },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    dispatchEvent(event) {
+      events.push(event);
+      for (const handler of (listeners.get(event.type) || [])) handler(event);
+      return !event.defaultPrevented;
+    },
   };
+  configureWindow?.(sandbox.window, sandbox.CustomEvent);
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(I18N_PATH, 'utf8'), sandbox);
-  return { sandbox, mockI18next, store, listeners, startedLoads, committedLoads };
+  const dispatchLanguage = (detail, cancelable = true) => sandbox.window.dispatchEvent(
+    new sandbox.CustomEvent('neko:interface-language', { detail, cancelable }),
+  );
+  const send = (language, characterName) => dispatchLanguage(JSON.stringify({ language, characterName }));
+  return { sandbox, mockI18next, store, listeners, startedLoads, committedLoads, events, dispatchLanguage, send };
 }
+
+const flushI18n = () => new Promise(resolve => setImmediate(resolve));
+
+function languagePage({ opener = null, bridge = false, url = '/chat', ...options } = {}) {
+  return createI18nEnv({
+    ...options,
+    configureWindow(win, CustomEvent) {
+      win.location = new URL(url, 'https://desktop.invalid');
+      win.CustomEvent = CustomEvent;
+      win.top = win;
+      win.opener = opener;
+      if (bridge) win.addEventListener('neko:has-interface-language-bridge', event => event.preventDefault());
+    },
+  });
+}
+
+test('a desktop opener relays only the newest interface language to its unbridged game', async () => {
+  let finish;
+  const chat = languagePage({ bridge: true, url: '/chat_full' });
+  const game = languagePage({
+    opener: chat.sandbox.window, url: '/watch_together',
+    initImpl(_opts, done) { finish = () => done(null); },
+    serverPreferences: { uiLanguage: 'en' },
+  });
+  await flushI18n();
+  assert.equal(chat.send('ja', 'Parent only'), false);
+  assert.equal(chat.send('zh-TW', 'Parent only'), false);
+  assert.equal(chat.send('zh-TW', 'Parent only'), false);
+  assert.deepEqual(game.startedLoads, []);
+  finish();
+  await flushI18n();
+  assert.deepEqual(game.committedLoads, ['zh-TW']);
+  assert.equal(game.sandbox.window.getExplicitConversationLanguagePreference('Parent only'), '');
+  assert.deepEqual(chat.events.filter(e => e.type === 'neko:opener-interface-language').map(e => e.detail),
+    ['ja', 'zh-TW', 'zh-TW']);
+  assert.equal(game.events.some(e => e.type === 'neko:opener-interface-language'), false);
+
+  chat.send('zh-TW');
+  chat.send('es');
+  chat.send('es');
+  await flushI18n();
+  assert.deepEqual(game.committedLoads, ['zh-TW', 'es']);
+  await chat.sandbox.window.changeLanguage('ko');
+  assert.deepEqual(game.committedLoads, ['zh-TW', 'es'], 'local language edits never relay');
+});
+
+test('ordinary web, cross-origin, feed and directly bridged children never subscribe to the opener', async () => {
+  const owner = languagePage({ bridge: true });
+  const browser = languagePage();
+  const feed = languagePage({ bridge: true, url: '/feed/friends' });
+  const pages = [
+    languagePage({ opener: browser.sandbox.window }),
+    languagePage({ opener: owner.sandbox.window, url: 'https://other.invalid/game' }),
+    languagePage({ opener: owner.sandbox.window, url: '/feed' }),
+    languagePage({ opener: feed.sandbox.window }),
+    languagePage({ opener: owner.sandbox.window, bridge: true }),
+    languagePage({ opener: { get top() { throw new Error('cross-origin'); } } }),
+  ];
+  await flushI18n();
+  for (const env of [owner, browser, feed]) assert.equal(env.listeners.has('neko:opener-interface-language'), false);
+  owner.send('pt');
+  browser.send('pt');
+  assert.equal(feed.send('pt'), true);
+  await flushI18n();
+  for (const page of pages) assert.deepEqual(page.startedLoads, []);
+});
+
+test('the game detaches on pagehide, rebinds once and rejects a changed opener or invalid detail', async () => {
+  const owner = languagePage({ bridge: true });
+  const win = owner.sandbox.window;
+  const game = languagePage({ opener: win, url: '/soccer_demo' });
+  await flushI18n();
+  const listeners = owner.listeners.get('neko:opener-interface-language');
+  assert.equal(listeners.size, 1);
+  game.sandbox.window.dispatchEvent(new Event('pagehide'));
+  assert.equal(listeners.size, 0);
+  owner.send('ru');
+  game.sandbox.window.dispatchEvent(new Event('pageshow'));
+  game.sandbox.window.dispatchEvent(new Event('pageshow'));
+  assert.equal(listeners.size, 1);
+  for (const detail of ['unsupported', { language: 'pt', characterName: 'Other' }]) {
+    win.dispatchEvent(new win.CustomEvent('neko:opener-interface-language', { detail }));
+  }
+  owner.send('ko');
+  await flushI18n();
+  assert.deepEqual(game.committedLoads, ['ko']);
+  win.location = new URL('https://other.invalid/');
+  owner.send('ja');
+  await flushI18n();
+  assert.deepEqual(game.committedLoads, ['ko']);
+});
+
+test('desktop interface events acknowledge only supported JSON and update just the named conversation', async () => {
+  const env = createI18nEnv();
+  const win = env.sandbox.window;
+  win.lanlan_config = { lanlan_name: 'Current' };
+  env.store.set('userLanguage', 'en');
+  env.store.set('subtitleEnabled', 'true');
+  await flushI18n();
+  for (const detail of [
+    null, { language: 'ko' }, '{', 'null', '[]', '{}',
+    '{"language":"en-US"}', '{"language":"ja","characterName":7}',
+    '{"language":"ja","handler":"other"}', '{"language":"xx"}',
+  ]) {
+    assert.equal(env.dispatchLanguage(detail), true);
+  }
+  assert.equal(env.dispatchLanguage('{"language":"ja"}', false), true);
+  assert.deepEqual(env.startedLoads, []);
+  assert.equal(env.store.has('i18nextLng'), false);
+
+  const name = 'Other / 猫';
+  assert.equal(env.send('ja', name), false, 'synchronous acknowledgement suppresses preload fallback');
+  assert.equal(win.getExplicitConversationLanguagePreference(name), 'ja');
+  const changed = env.events.filter(event => event.type === 'neko:conversation-language-changed');
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0].detail.character_name, name);
+  assert.equal(changed[0].detail.source, 'interface-language');
+  await flushI18n();
+  assert.deepEqual(env.committedLoads, ['ja']);
+  assert.equal(env.sandbox.document.documentElement.lang, 'ja');
+  for (const language of ['zh-CN', 'zh-TW', 'en', 'ko', 'ru', 'es', 'pt']) {
+    assert.equal(env.send(language, null), false);
+    await flushI18n();
+  }
+  assert.equal(win.getExplicitConversationLanguagePreference('Current'), '');
+  assert.equal(win.getExplicitConversationLanguagePreference(name), 'ja');
+  assert.equal(env.store.get('i18nextLng'), 'pt');
+  assert.equal(env.store.get('userLanguage'), 'en');
+  assert.equal(env.store.get('subtitleEnabled'), 'true');
+});
+
+test('a selection during startup supersedes old server preferences and waits for resources once', async () => {
+  let finish;
+  const env = createI18nEnv({
+    serverPreferences: { uiLanguage: 'ja' },
+    initImpl(options, cb) { finish = () => cb(null); },
+  });
+  assert.equal(env.send('en', 'First'), false);
+  assert.equal(env.send('ko', 'Second'), false);
+  await flushI18n();
+  assert.equal(env.mockI18next.language, 'ko');
+  assert.equal(env.send('es'), false);
+  assert.equal(env.send('pt'), false);
+  assert.deepEqual(env.startedLoads, []);
+  assert.equal(env.events.some(event => event.type === 'localechange'), false);
+  finish();
+  await flushI18n();
+  assert.deepEqual(env.committedLoads, ['pt']);
+  assert.equal(env.store.get('i18nextLng'), 'pt');
+  assert.equal(env.store.get('nekoConversationLanguage:First'), 'en');
+  assert.equal(env.store.get('nekoConversationLanguage:Second'), 'ko');
+  assert.equal(env.events.filter(event => event.type === 'localechange').length, 1);
+});
+
+test('desktop and manual language requests share one queue, including rejection and manual supersession', async () => {
+  let release;
+  const env = createI18nEnv({ changeImpl: async (language) => {
+    if (language === 'ja') {
+      await new Promise(resolve => { release = resolve; });
+      throw new Error('resource load failed');
+    }
+  } });
+  await flushI18n();
+  const win = env.sandbox.window;
+  assert.equal(env.send('ja'), false);
+  assert.equal(env.send('ko'), false);
+  const manual = win.changeLanguage('es');
+  assert.deepEqual(env.startedLoads, ['ja']);
+  release();
+  await manual;
+  assert.deepEqual(env.startedLoads, ['ja', 'es']);
+  assert.deepEqual(env.committedLoads, ['es']);
+  assert.equal(env.store.get('i18nextLng'), 'es');
+  env.sandbox.localStorage.setItem = () => { throw new Error('storage disabled'); };
+  assert.equal(env.send('ru', 'Other'), false);
+  await flushI18n();
+  assert.equal(win.getExplicitConversationLanguagePreference('Other'), 'ru');
+  assert.equal(env.sandbox.document.documentElement.lang, 'ru');
+});
+
+test('a slow language swap cannot suppress the normal startup deadline or discard the working bundle', async () => {
+  let finish, release, deadline;
+  const env = createI18nEnv({
+    initImpl(options, cb) { finish = () => cb(null); },
+    observeTimer(fn, ms) { if (ms === 30000) deadline = fn; },
+    changeImpl: () => new Promise(resolve => { release = resolve; }),
+  });
+  await flushI18n();
+  assert.equal(env.send('ja'), false);
+  finish();
+  assert.equal(env.events.filter(event => event.type === 'localechange').length, 0);
+  deadline();
+  assert.equal(env.events.filter(event => event.type === 'localechange').length, 1);
+  assert.equal(env.sandbox.window.i18n, env.mockI18next);
+  release();
+  await flushI18n();
+  assert.equal(env.mockI18next.language, 'ja');
+  assert.equal(env.events.filter(event => event.type === 'localechange').length, 2);
+});
+
+test('desktop updates remain observable after failed initialization and rejected startup changes', async () => {
+  const fallback = createI18nEnv({ initImpl(options, cb) { cb(new Error('unavailable')); } });
+  await flushI18n();
+  assert.equal(fallback.send('zh-TW'), false);
+  assert.equal(fallback.sandbox.window.i18n.language, 'zh-TW');
+  assert.equal(fallback.events.at(-1).type, 'localechange');
+  assert.equal(fallback.events.at(-1).detail.source, 'interface-language');
+  assert.deepEqual(fallback.startedLoads, []);
+
+  let finish;
+  const pending = createI18nEnv({
+    initImpl(options, cb) { finish = () => cb(null); },
+    changeImpl: async () => { throw new Error('resource load failed'); },
+  });
+  await flushI18n();
+  assert.equal(pending.send('ru'), false);
+  finish();
+  await flushI18n();
+  assert.equal(pending.events.filter(event => event.type === 'localechange').length, 1);
+  assert.deepEqual(pending.committedLoads, []);
+});
 
 test('i18n-i18next serializes overlapping changeLanguage calls so latest requested language always wins once', async () => {
   let releaseFirstLoad = null;
@@ -1068,7 +1302,7 @@ test('app-settings stale initial boot GET does not trigger first-launch A/B proa
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   assert.equal(getCount, 1);
   assert.equal(typeof resolveInitialGet, 'function');
@@ -1247,7 +1481,7 @@ test('app-settings deletes periodic setInterval blind sync and coalesces change-
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -1336,7 +1570,7 @@ test('app-settings retries failed pending POSTs with bounded backoff and on onli
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -1468,7 +1702,7 @@ test('app-settings protects queued debounced user edits from in-flight boot GET 
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
 
   // Part 1: User edits mergeMessagesEnabled=true and queues a debounced save BEFORE boot GET lands.
   sandbox.window.appState.mergeMessagesEnabled = true;
@@ -1557,7 +1791,7 @@ test('cross-window storage listener enforces per-key hydration barrier so an unh
       dispatchEvent() { return true; },
     };
     vm.createContext(sandbox);
-    vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+    vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
     return {
       win: sandbox.window,
       S: sandbox.window.appState,
@@ -1676,7 +1910,7 @@ test('scheduleDebouncedSave merges queued options without losing explicitSharedK
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -1763,7 +1997,7 @@ test('debounced save preserves pre-edit baseline for fresh optimization/vision c
       dispatchEvent() { return true; },
     };
     vm.createContext(sandbox);
-    vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+    vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
 
@@ -1846,7 +2080,7 @@ test('debounced save preserves pre-edit baseline for fresh optimization/vision c
       dispatchEvent() { return true; },
     };
     vm.createContext(sandbox);
-    vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+    vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
 
     sandbox.window.appState.independentAsrEnabled = true;
     sandbox.window.appSettings.saveSettings({ debounce: true, debounceMs: 250 });
@@ -1948,7 +2182,7 @@ test('failed retry state clears on cross-window supersede, never races debounced
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -2105,7 +2339,7 @@ function createTutorialRetryEnv({ initialSettings, postHandler } = {}) {
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
 
   const flush = async () => {
     await new Promise((r) => setImmediate(r));
@@ -2599,10 +2833,10 @@ test('app-settings keeps recovery active when an older retry POST succeeds while
 });
 
 test('1B-B1c CrossWindowBus syncs conversation settings across isolated /chat_full partition, mirrors localStorage without echo, and deduplicates same-partition dual transports', async () => {
-  const busSrc = fs.readFileSync(path.join(ROOT, 'static', 'app', 'cross-window-bus.js'), 'utf8');
-  const storeSrc = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-settings-store.js'), 'utf8');
-  const stateSrc = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-state.js'), 'utf8');
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const busSrc = foundationScript('cross-window-bus');
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
+  const stateSrc = foundationScript('app-state');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
 
   const peers = new Map();
   const busPublishes = [];
@@ -2792,7 +3026,7 @@ test('1B-B1c CrossWindowBus syncs conversation settings across isolated /chat_fu
 });
 
 test('1B-B1c C9 deferred reconciliation in app-settings.js replays remote updates gated by store.isPending once pending settles', async () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
 
   function createPendingEnv() {
     const storage = new Map();
@@ -2974,7 +3208,7 @@ test('1B-B1c C9 deferred reconciliation in app-settings.js replays remote update
 });
 
 test('1B-B1c #706 #1: pending ASR/optimization/providerPreference holds side effects until adoption and replays cleanly after unrelated higher writeId', async () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
   const storage = new Map();
   const listeners = new Map();
   const pendingKeys = new Set();
@@ -3122,7 +3356,7 @@ test('1B-B1c #706 #1: pending ASR/optimization/providerPreference holds side eff
 });
 
 test('1B-B1c #706 #2: _deferPendingSharedSnapshot preserves higher-priority provenance and drops metadata-less legacy snapshot on ok:true settle', async () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
   function makeEnv() {
     const storage = new Map();
     const listeners = new Map();
@@ -3251,7 +3485,7 @@ test('1B-B1c #706 #2: _deferPendingSharedSnapshot preserves higher-priority prov
 });
 
 test('1B-B1c #706 #3 & #709 #2: Bus mirror merges per-key metadata monotonically without rolling back shared localStorage or emitting redundant writes', async () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
   function createBusMirrorEnv(initialStorageObj) {
     const storage = new Map();
     if (initialStorageObj) {
@@ -3476,7 +3710,7 @@ test('1B-B1c #706 #3 & #709 #2: Bus mirror merges per-key metadata monotonically
 });
 
 test('1B-B1c #706 #5a: isolated partition conversation-snapshot updates window.nekoSubtitleShared without Bus echo loop', () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
   const subtitleSharedSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'), 'utf8');
   const storage = new Map();
   const listeners = new Map();
@@ -3567,8 +3801,8 @@ test('1B-B1c #706 #5a: isolated partition conversation-snapshot updates window.n
 });
 
 test('1B-B1c #731 #2a & #732 #1/#2: subtitle/settings dual-channel bidirectional monotonicity, zero split-brain, and server-authoritative mirror idempotency', () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
-  const storeSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'), 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const subtitleSharedSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'), 'utf8');
 
   function createFullDualChannelEnv(initialEntries = []) {
@@ -3845,18 +4079,12 @@ test('1B-B1c #731 #2a & #732 #1/#2: subtitle/settings dual-channel bidirectional
 });
 
 test('1B-B1c Round 4 regression (#759 P1 #1): shared writeId floor prevents 50% tie split-brain, keeps same-ms total order, and propagates reverse saveNEKOSettings', async () => {
-  const storeSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'),
-    'utf8'
-  );
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const subtitleSharedSrc = fs.readFileSync(
     path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'),
     'utf8'
   );
-  const settingsSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings.js'),
-    'utf8'
-  );
+  const settingsSrc = flatDomainScript('static/app/app-settings.js');
 
   function createIsolatedCluster(fixedNow, randomSeqByWin) {
     const windows = new Map();
@@ -4095,18 +4323,12 @@ test('1B-B1c Round 4 regression (#759 P1 #1): shared writeId floor prevents 50% 
 });
 
 test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments cross-window mutation versions, clears confirmedRevision, cancels stale retry backoff, and boot GET gates subtitleBridge on acceptedSharedSettings', async () => {
-  const storeSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'),
-    'utf8'
-  );
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const subtitleSharedSrc = fs.readFileSync(
     path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'),
     'utf8'
   );
-  const settingsSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings.js'),
-    'utf8'
-  );
+  const settingsSrc = flatDomainScript('static/app/app-settings.js');
 
   function createServerSyncEnv(initialStorageEntries, fetchHandler) {
     const storage = new Map(initialStorageEntries || []);
@@ -5259,18 +5481,12 @@ test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments 
 });
 
 test('1B-B1c Round 10 (#4950 CodeRabbit R2 #5/#6/Outside-diff & cloud-pr-review #2): failed localStorage write skips Bus publish, same-value token refresh preserves pending POST retry, partially-filtered peer snapshot does not suppress same-revision GET, and legacy meta-less snapshot respects subtitle token floor', async () => {
-  const storeSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'),
-    'utf8'
-  );
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const subtitleSharedSrc = fs.readFileSync(
     path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'),
     'utf8'
   );
-  const settingsSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings.js'),
-    'utf8'
-  );
+  const settingsSrc = flatDomainScript('static/app/app-settings.js');
 
   function makeJsonResponse(status, body, etag) {
     return {
@@ -5735,18 +5951,12 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #5/#6/Outside-diff & cloud-pr-review 
 });
 
 test('1B-B1c Round 15 (#4950 cloud-pr-review pc=4955518168 & CodeRabbit R3 pc=4955564258): subtitleBridge IPC persistence after cross-window baseline roll AND pre-pending subtitle token filtering', async () => {
-  const storeSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'),
-    'utf8',
-  );
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const subtitleSharedSrc = fs.readFileSync(
     path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'),
     'utf8',
   );
-  const settingsSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings.js'),
-    'utf8',
-  );
+  const settingsSrc = flatDomainScript('static/app/app-settings.js');
   const subtitleSrc = fs.readFileSync(
     path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle.js'),
     'utf8',

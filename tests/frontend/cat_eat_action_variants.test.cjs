@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
-const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
+const { extractAvatarFunctions, extractFunctionSource, readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
 
 const CONSTANTS_PATH = 'frontend/app-shell/src/avatar/floating-controls/constants.ts';
 const ACTIONS_PATH = 'idle-actions-and-audio.js';
@@ -9,10 +9,23 @@ const DRAG_PATH = 'idle-drag-and-subactions.js';
 const PRESENTATION_PATH = 'idle-journey-and-presentation.js';
 const ACTIONS_SOURCE = readAvatarPartSource(ACTIONS_PATH);
 const CORE_SOURCE = readAvatarPartSource(CONSTANTS_PATH);
-const EAT_SOURCE = ACTIONS_SOURCE.slice(
-  0,
-  ACTIONS_SOURCE.indexOf('const _NEKO_IDLE_CAT1_VISUAL_ACTION_PROFILES'),
-);
+const EAT_SOURCE = [
+  extractAvatarFunctions(ACTIONS_SOURCE, [
+    '_pickNekoIdleCat1EatActionAssetUrl',
+    '_getNekoIdleCat1EatActionState',
+    '_shouldResumeNekoIdleJourneyAfterActionTakeover',
+    '_getNekoIdleCat1EatActionAssetUrl',
+    '_isNekoIdleCat1EatActionActive',
+    '_isAnyNekoIdleCat1EatActionActive',
+    '_clearNekoIdleCat1EatActionTimers',
+    '_setNekoIdleCat1EatActionClass',
+    '_restoreNekoIdleCat1EatActionArt',
+    '_cancelNekoIdleCat1EatAction',
+    '_finishNekoIdleCat1EatAction',
+    '_playNekoIdleCat1EatAction',
+  ]),
+  extractFunctionSource(readAvatarPartSource(PRESENTATION_PATH), '_setNekoIdleCat1ActionArtForPlayback'),
+].join('\n');
 const EAT_SLOTS = Object.freeze([
   'action.cat1.eat',
   'action.cat1.eat_2',
@@ -83,6 +96,7 @@ function harness(randomAt = () => 0, options = {}) {
   const timers = [];
   const results = [];
   const context = {
+    window: new EventTarget(),
     Math: math,
     Date,
     Number,

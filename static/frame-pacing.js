@@ -54,7 +54,7 @@
     let startTimer = null;
 
     function isElectronPet() {
-        return window.__LANLAN_IS_ELECTRON_PET__ === true;
+        return window.__NEKO_IS_ELECTRON_PET__ === true;
     }
 
     // User-configured target frame rate; 0 = uncapped (follow VSync). Same parsing rules as live2d-core.

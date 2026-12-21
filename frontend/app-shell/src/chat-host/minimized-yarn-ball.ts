@@ -8,10 +8,12 @@
  * Desktop builds show their own native ball window, so nothing here runs in the Electron chat window,
  * except the same-window desktop chat page (the bar and the ball share one page on top of the avatar
  * window): there this ball is the only one, and it plays the appear motion below when it lands.
- * Classic global script, loaded after minimize-and-idle-dock.js and before resize-drag-and-api.js.
+ * Installed between the idle dock and the public host API.
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { getChatHostContext, requireBinding } from './context';
 
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
@@ -27,7 +29,7 @@ function getDefaultDocument(targetWindow: any): any {
 export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any): void {
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
-    var I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I = getChatHostContext(window);
     var Y = window.NekoYarnBall;
     if (!Y) return;
 
@@ -88,12 +90,18 @@ export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any):
         appear: null        // { t0, ms }: the tail flicks out of a tail-less ball
     };
 
-    function webBallActive() {
+    // The page draws the ball and it is on screen right now, whatever the chat mode already says:
+    // when the desktop decides to unfold, the mode is 'compact' before the page has redrawn anything.
+    function webBallDrawn() {
         if (typeof I.usesPageMinimizedBall === 'function'
             ? !I.usesPageMinimizedBall()
             : (typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow())) return false;
         var shell = I.getShell && I.getShell();
-        return !!(shell && I.minimized && shell.classList.contains('is-minimized'));
+        return !!(shell && shell.classList.contains('is-minimized'));
+    }
+
+    function webBallActive() {
+        return !!I.minimized && webBallDrawn();
     }
 
     function skinOf(shell: any) {
@@ -395,13 +403,13 @@ export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any):
         if (wasMinimized) armEnterGuard();
         new MutationObserver(function () {
             var unread = shell.hasAttribute('data-minimized-message-unread');
-            if (unread && !wasUnread && webBallActive()) I.pingMinimizedYarnBall();
+            if (unread && !wasUnread && webBallActive()) requireBinding(I, 'pingMinimizedYarnBall')();
             wasUnread = unread;
             var minimized = shell.classList.contains('is-minimized');
             if (minimized && !wasMinimized) {
                 armEnterGuard();
                 // Same-window desktop page: the bar folded into a tail-less ball right here, so the tail flicks out.
-                if (typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()) I.playMinimizedYarnAppear();
+                if (typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()) requireBinding(I, 'playMinimizedYarnAppear')();
             }
             if (!minimized) st.appear = null;
             wasMinimized = minimized;
@@ -446,7 +454,7 @@ export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any):
 
     /* ---------- press: squeezed a little while held ---------- */
     function bindPress() {
-        var header = I.getHeader && I.getHeader();
+        const header: (HTMLElement & { __nekoYarnPress?: boolean }) | null | undefined = I.getHeader && I.getHeader();
         if (!header || header.__nekoYarnPress) return;
         header.__nekoYarnPress = true;
         var release = function () {
@@ -471,8 +479,8 @@ export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any):
     var ghost: any = null;
     var ghostTimer = 0;
     I.pinMinimizedYarnGhost = function pinMinimizedYarnGhost() {
-        I.releaseMinimizedYarnGhost();
-        if (!webBallActive() || !st.parts || skinOf(st.parts.shell) !== 'yarn') return null;
+        requireBinding(I, 'releaseMinimizedYarnGhost')();
+        if (!webBallDrawn() || !st.parts || skinOf(st.parts.shell) !== 'yarn') return null;
         var host = st.parts.icon.parentNode;
         var rect = host && host.getBoundingClientRect();
         if (!rect || rect.width <= 0) return null;

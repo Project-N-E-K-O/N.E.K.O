@@ -18,6 +18,7 @@ Manages config file storage locations and migration. Formerly the monolithic
 ``utils/config_manager.py`` (5.3k lines); now split by domain:
 
 - ``_shared``: package logger, ``LocalStateDirectoryError``, ``_as_bool``
+- ``tier_resolver``: read-only slot descriptors and model routing for one snapshot
 - ``mutation_service``: unified ``ConfigMutationService`` for atomic JSON
   writes, lock ordering, write-fence checks, cache invalidation, and
   cancellation-safe ``save_*`` / ``asave_*`` async duals
@@ -78,7 +79,7 @@ from config import (  # noqa: F401
     GEOIP_FORCE_NON_MAINLAND,
     RESERVED_FIELD_SCHEMA,
 )
-from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt  # noqa: F401
+from config.prompts.prompts_chara import get_character_prompt, is_default_prompt  # noqa: F401
 from utils.api_config_loader import (  # noqa: F401
     get_core_api_profiles,
     get_assist_api_profiles,

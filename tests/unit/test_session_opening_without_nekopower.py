@@ -49,7 +49,7 @@ class _Session(NotifyMixin):
     def __init__(self, flags, user_language="zh-CN"):
         self.user_language = user_language
         self.lanlan_name = NAME
-        self.lanlan_prompt = PERSONA
+        self.character_prompt = PERSONA
         self.agent_flags = dict(flags)
 
 
@@ -256,7 +256,9 @@ async def test_desktop_uses_shared_prefix_without_reinterpreting_rendered_card(m
     session = _Session(_flags(enabled), user_language=locale)
     # This is already-rendered character text. Literal examples are not templates.
     card = 'literal {MASTER_NAME} / {LANLAN_NAME} / {"key": 1}'
-    session.lanlan_prompt = card
+    session.character_prompt = card
+    # Match the real manager after the internal rename, without a legacy alias.
+    assert not hasattr(session, "lanlan_prompt")
     parts = await session._build_initial_prompt_parts()
     expected = (SESSION_INIT_PROMPT_AGENT[locale] if enabled else SESSION_INIT_PROMPT[locale]).format(name=NAME)
     if not enabled:

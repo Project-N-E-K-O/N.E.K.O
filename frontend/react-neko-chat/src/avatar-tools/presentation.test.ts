@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AVAILABLE_COMPACT_AVATAR_TOOLS } from '../avatarTools';
+import { AVAILABLE_COMPACT_AVATAR_TOOLS } from './selection';
 import {
   AVATAR_TOOL_DEFINITIONS,
   FIST_REWARD_DROP_EFFECT_RECIPE,

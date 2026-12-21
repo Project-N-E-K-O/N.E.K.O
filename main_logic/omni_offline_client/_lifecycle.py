@@ -20,6 +20,7 @@ import functools
 import inspect
 import time
 import uuid
+from collections import Counter
 
 from main_logic.agent_event_bus import (
     conversation_reply_observation,
@@ -46,6 +47,7 @@ from ._shared import (
     _is_safety_violation_signal,
 )
 from ._media import _FRAME_SOURCE_PROACTIVE
+from ._reply_lines import ReplyLineScreen
 
 # Callers that already record anti-repeat themselves using published-chunk text
 # (currently ``trigger_greeting``) set this task-local flag around
@@ -290,10 +292,10 @@ class _LifecycleMixin:
             return False
         # __new__-built instances (tests, legacy callers) never ran __init__,
         # read the name the same defensive way the media helpers read it.
-        lanlan_name = str(getattr(self, "lanlan_name", "") or "") or None
+        character_name = str(getattr(self, "lanlan_name", "") or "") or None
         try:
             published = bool(await publish_conversation_turn_observed_best_effort(
-                lanlan_name,
+                character_name,
                 content=text,
                 turn_type=turn_type,
                 conversation_id=conversation_id,
@@ -643,6 +645,8 @@ class _LifecycleMixin:
         completion_mode: str = "proactive",
         persist_response: bool = True,
         allow_tools: bool = True,
+        may_call: Optional[Callable[[str], bool]] = None,
+        lookup_tools: frozenset = frozenset(),
         on_committed: Optional[Callable[[], None]] = None,
         on_committed_text: Optional[Callable[[str], None]] = None,
         response_done_callback: Optional[Callable[[], Awaitable[None]]] = None,
@@ -685,6 +689,16 @@ class _LifecycleMixin:
         - ``on_committed_text``:
           Called at the same commit boundary with the sanitized visible text
           (nonverbal directives removed). Callback failures never fail the turn.
+
+        ``may_call`` limits the turn to the tools it answers True for, by name.
+        It is asked again as each call runs, as the name can change hands.
+        The request still declares every tool, so the prompt cache stays valid
+        (which ``allow_tools=False`` gives up), but any other call the model
+        makes is neither run nor saved: no result is sent back, and later turns
+        have no call to imitate. A reply that held such calls and no speech is
+        asked for once more; if none comes then either, the turn still counts
+        as delivered. It is not asked for again once a tool ran, as that is what
+        came of the turn, except for ``lookup_tools``, which only fetch.
 
         Returns True if any user-visible text was generated, False if aborted
         or only nonverbal directives were emitted.
@@ -744,12 +758,36 @@ class _LifecycleMixin:
                 "started": False,
             }
 
-        async def _emit_observed_text(*args, **kwargs):
+        async def _emit_observed_text(text, first):
+            nonlocal assistant_message, assistant_message_total
+            # A proactive writer can veto a delta inside the transport await.
+            # Keep the model's original text only if that delta was published.
+            # A cancelled send may already have crossed the sync-queue boundary.
+            published = (
+                _ephemeral_published_text_chunks.get()
+                if completion_mode == "proactive" and self.on_text_delta else None
+            )
+            before = len(published) if published is not None else 0
+            legacy_accepted = False
+            if _observation is not None:
+                _observation["_tracks_publication"] = False
             token = conversation_reply_observation.set(_observation)
             try:
-                return await self.on_text_delta(*args, **kwargs)
+                if self.on_text_delta:
+                    await self.on_text_delta(text, first)
+                    delivered_delta_chunks.append(text)
+                    # Callback delivery binds a list even for legacy sinks that
+                    # acknowledge by returning normally. A writer that tracks
+                    # publication (or already reported a chunk) needs a receipt.
+                    legacy_accepted = (
+                        not published and _observation is not None
+                        and not _observation["_tracks_publication"]
+                    )
             finally:
                 conversation_reply_observation.reset(token)
+                if published is None or len(published) > before or legacy_accepted:
+                    assistant_message += text
+                    assistant_message_total += text
 
         # Frames actually attached after budget reduction. Initialize outside if images: text-only proactive
         # turns skip that branch while publishing below unconditionally reads it.
@@ -964,6 +1002,21 @@ class _LifecycleMixin:
         # last sentinel reported (see stream_text).
         _turn_tool_rounds: list = []
         segment_round = None
+        # Names of the calls ``may_call`` turned away, per attempt.
+        _dropped_tool_calls: list = []
+        # Names of those it let through that never ran: the tool had gone when
+        # their turn came. They stay in history, answered with that.
+        _never_ran: list = []
+        _asked_again_for_speech = False
+
+        def _acted() -> bool:
+            """Whether a tool ran that did more than look something up."""
+            called = Counter(
+                call["function"]["name"]
+                for round_ in _turn_tool_rounds for call in round_.get("tool_calls") or ()
+            )
+            called.subtract(_never_ran)
+            return any(times > 0 and name not in lookup_tools for name, times in called.items())
 
         # A non-user reply never begins over another reply that is live,
         # guard-paused or waiting on its completion: it would displace (cut)
@@ -1038,21 +1091,17 @@ class _LifecycleMixin:
                 return
             prefix_checked = True
             master_match = self._match_name_prefix(prefix_buffer, self.master_name)
-            lanlan_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
+            character_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
             if master_match:
                 logger.info("OmniOfflineClient.prompt_ephemeral: 段末剥离主人名前缀")
                 flush_text = prefix_buffer[master_match:]
-            elif lanlan_match:
+            elif character_match:
                 logger.info("OmniOfflineClient.prompt_ephemeral: 段末剥离角色名前缀")
-                flush_text = prefix_buffer[lanlan_match:]
+                flush_text = prefix_buffer[character_match:]
             else:
                 flush_text = prefix_buffer
             if flush_text and flush_text.strip():
-                assistant_message += flush_text
-                assistant_message_total += flush_text
-                if self.on_text_delta:
-                    await _emit_observed_text(flush_text, is_first_chunk)
-                    delivered_delta_chunks.append(flush_text)
+                await _emit_observed_text(flush_text, is_first_chunk)
                 is_first_chunk = False
                 emitted_any = True
                 # Replies shorter than prefix-buffer thresholds entirely use this path without entering chunk handling;
@@ -1081,8 +1130,12 @@ class _LifecycleMixin:
                 is_first_chunk = True
                 prefix_buffer = ""
                 prefix_checked = not bool(self._prefix_buffer_size)
+                # Nameless: only joins blank chunks (line breaks) to the text after them.
+                line_screen = ReplyLineScreen()
                 emitted_any = False  # Whether this attempt already emitted frontend text.
                 delivered_delta_chunks = []
+                _dropped_tool_calls.clear()
+                rounds_before = len(_turn_tool_rounds)
 
                 # close() alone sets self.llm to None. If it occurs during retry sleep after
                 # APIConnectionError (mode switch / disconnection / session circuit breaking),
@@ -1108,7 +1161,14 @@ class _LifecycleMixin:
                         _turn_messages,
                         _instruction=_ephemeral_msg,
                         _allow_tools=allow_tools,
-                        **({"_before_request": _before_request} if _before_request is not None else {}),
+                        **({"_call_gate": (may_call, _dropped_tool_calls, _never_ran)} if may_call is not None else {}),
+                        **({
+                            # Before the attempt, not between its tool rounds, and
+                            # not any more once a tool acted.
+                            "_before_request": lambda: (
+                                len(_turn_tool_rounds) > rounds_before or _acted() or _before_request()
+                            ),
+                        } if _before_request is not None else {}),
                         _tool_rounds=_turn_tool_rounds,
                         # Like stream_text, survive across attempts and release centrally in finally
                         # below.
@@ -1174,13 +1234,15 @@ class _LifecycleMixin:
                             assistant_message = ""
                             segment_round = self._last_tool_round_of(_turn_tool_rounds)
                             # Next segment is a new semantic unit; detect name prefixes again.
+                            line_screen.reset()
                             prefix_buffer = ""
                             prefix_checked = not bool(self._prefix_buffer_size)
                             continue
                         if not self._response_generation_is_active(response_generation):
                             break
                         content = chunk.content if hasattr(chunk, "content") else str(chunk)
-                        if content and content.strip():
+                        # A blank before the first text would hide a name prefix.
+                        if content and (prefix_checked or prefix_buffer or content.strip()):
                             emit_content = content
 
                             # ── Prefix detection: buffer initial output and strip character-name prefixes ──
@@ -1189,25 +1251,23 @@ class _LifecycleMixin:
                                 if len(prefix_buffer) >= self._prefix_buffer_size:
                                     prefix_checked = True
                                     master_match = self._match_name_prefix(prefix_buffer, self.master_name)
-                                    lanlan_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
+                                    character_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
                                     if master_match:
                                         logger.info(f"OmniOfflineClient.prompt_ephemeral: 剥离主人名前缀 '{prefix_buffer[:master_match]}'")
                                         emit_content = prefix_buffer[master_match:]
-                                    elif lanlan_match:
-                                        logger.info(f"OmniOfflineClient.prompt_ephemeral: 剥离角色名前缀 '{prefix_buffer[:lanlan_match]}'")
-                                        emit_content = prefix_buffer[lanlan_match:]
+                                    elif character_match:
+                                        logger.info(f"OmniOfflineClient.prompt_ephemeral: 剥离角色名前缀 '{prefix_buffer[:character_match]}'")
+                                        emit_content = prefix_buffer[character_match:]
                                     else:
                                         emit_content = prefix_buffer
-                                    if not (emit_content and emit_content.strip()):
-                                        continue
                                 else:
                                     continue  # Buffer not full; await more chunks.
 
-                            assistant_message += emit_content
-                            assistant_message_total += emit_content
-                            if self.on_text_delta:
-                                await _emit_observed_text(emit_content, is_first_chunk)
-                                delivered_delta_chunks.append(emit_content)
+                            emit_content = line_screen.feed(emit_content)
+                            if not emit_content:
+                                continue
+
+                            await _emit_observed_text(emit_content, is_first_chunk)
                             is_first_chunk = False
                             emitted_any = True
                             # This turn actually spoke; show suspended image-reduction notices now.
@@ -1228,6 +1288,20 @@ class _LifecycleMixin:
                     ):
                         observation_failed = True
                         break
+                    if (
+                        _dropped_tool_calls
+                        and not _acted()
+                        and not emitted_any
+                        and observation_completed
+                        and not _asked_again_for_speech
+                        and attempt < max_retries - 1
+                    ):
+                        # Only calls, no speech. Nothing of that answer was
+                        # saved, so the same request is asked once more. Not
+                        # after any output, a lone [play_music:...] included:
+                        # it already took effect and would run twice.
+                        _asked_again_for_speech = True
+                        continue
                     break  # Stream ended normally; leave retry loop.
 
                 except _llm_retry_error_types() as e:
@@ -1378,6 +1452,22 @@ class _LifecycleMixin:
                 _find_by_identity(_turn_messages, -1, round_) >= 0
                 for round_ in _turn_tool_rounds
             )
+            # So is a push answered to the end with nothing but dropped calls,
+            # or with a directive beside them. The plugin asked for a line and
+            # none came; asked again on every later trigger, the model would
+            # mostly call again, and a [play_music:...] it sent would run twice.
+            # (The second answer may hold neither: it did come, unlike one whose
+            # request was held back because the push had expired meanwhile.)
+            only_dropped_calls = (
+                bool(
+                    _dropped_tool_calls
+                    or (_asked_again_for_speech and getattr(self, "_last_finish_reason", None))
+                )
+                and observation_completed
+                and not observation_failed
+                and not response_cancelled
+                and not task_cancelled
+            )
             # Visible ephemeral replies (greeting / agent callbacks / avatar quips) constitute
             # new AI turns users answer next, invalidating screenshots staged for the prior next-user
             # reply. Clear them. persist_response=False replies, e.g. avatar quips, never enter
@@ -1425,7 +1515,7 @@ class _LifecycleMixin:
                         "block_reason": block_reason,
                         "prompt_tokens": getattr(self, "_last_prompt_tokens", None),
                     }
-            if (content_committed or tool_round_kept) and on_committed:
+            if (content_committed or tool_round_kept or only_dropped_calls) and on_committed:
                 try:
                     on_committed()
                 except Exception:
@@ -1559,7 +1649,7 @@ class _LifecycleMixin:
                 # completion (the avatar path's turn meta) check it themselves.
                 # Error paths fall through to here too, their text dropped: a tool
                 # round that already ran still makes the turn count as delivered.
-                reported_committed = (content_committed or tool_round_kept) and not (
+                reported_committed = (content_committed or tool_round_kept or only_dropped_calls) and not (
                     completion_mode == "response" and response_cancelled
                 )
                 if task_cancelled or response_cancelled:
@@ -1818,7 +1908,10 @@ class _LifecycleMixin:
         # client.
         self._cancel_response_generation()
         self._conversation_history = []
+        self._spoken_turns().clear()
         self._pending_images.clear()
+        if hasattr(self, "_request_staged_images"):
+            self._request_staged_images.clear()
         self.set_proactive_screenshot(None)
         if self.llm:
             try:

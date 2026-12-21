@@ -528,7 +528,7 @@ def test_knowing_where_dsh_is_installed_does_not_bring_the_driver_in() -> None:
         "import nekopower.dsh.install\n"
         "from nekopower.dsh import DshInstallation, DshLaunch, DshUnavailable\n"
         "heavy = [name for name in ('nekopower.dsh.driver', 'nekopower.dsh.forward', 'nekopower.dsh.endpoint',"
-        " 'nekopower.dsh.host_tools', 'nekopower.dsh.acp', 'nekopower.runtime', 'httpx', 'uvicorn', 'pydantic')"
+        " 'nekopower.dsh.host_tools', 'nekopower.dsh.acp', 'nekopower.runtime', 'httpx', 'httpx2', 'uvicorn', 'pydantic')"
         " if name in sys.modules]\n"
         "print(','.join(heavy))\n"
     )

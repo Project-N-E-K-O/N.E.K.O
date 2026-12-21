@@ -8,13 +8,14 @@ a model call is decided over there.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
 from queue import Queue
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from config import TOOL_SERVER_PORT
@@ -855,6 +856,80 @@ def test_a_reply_cut_off_before_it_said_anything_leaves_nothing_for_the_next_tur
     assert manager.sync_message_queue.empty()
 
 
+def _turn_end_data(item: ast.AST) -> str | None:
+    # Both the connector-only dictionary and the shared WebSocket frame
+    # carry the connector command in the same "data" field.
+    if isinstance(item, ast.Dict):
+        fields = ((key.value, value) for key, value in zip(item.keys, item.values) if isinstance(key, ast.Constant))
+    elif (
+        isinstance(item, ast.Call)
+        and isinstance(item.func, ast.Attribute)
+        and item.func.attr == "frame"
+        and ast.unparse(item.func) == "WsEventType.SYSTEM.frame"
+    ):
+        fields = ((kw.arg, kw.value) for kw in item.keywords)
+    else:
+        return None
+    for key, value in fields:
+        if key == "data" and isinstance(value, ast.Constant) and isinstance(value.value, str):
+            if value.value.startswith("turn end"):
+                return value.value
+    return None
+
+
+def _queued_turn_end_checks(node: ast.AST) -> tuple[bool, bool] | None:
+    items = list(ast.walk(node))
+    kinds = {data for item in items if (data := _turn_end_data(item))}
+    if not kinds or not any(
+        isinstance(item, ast.Call)
+        and isinstance(item.func, ast.Attribute) and item.func.attr in {"put", "put_nowait"}
+        and isinstance(item.func.value, ast.Attribute) and item.func.value.attr == "sync_message_queue"
+        for item in items
+    ):
+        # A copy for the websocket alone ends no turn for the connector.
+        return None
+
+    def closes_tool_state(item: ast.AST) -> bool:
+        return (
+            isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute)
+            and item.func.attr == "_close_turn_tool_state"
+        )
+
+    # Plain turn ends may be checked by cross_server. Closing is not enough:
+    # the branch on its result must also carry the acted-through-tools mark.
+    carries = any(
+        isinstance(item, ast.If) and closes_tool_state(item.test)
+        and any(
+            isinstance(stmt.value, ast.Constant) and stmt.value.value is True
+            and isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
+            and target.slice.value == "acted_through_tools"
+            for stmt in item.body if isinstance(stmt, ast.Assign)
+            for target in stmt.targets
+        )
+        for item in items
+    )
+    return any(map(closes_tool_state, items)), "turn end" not in kinds or carries
+
+
+@pytest.mark.parametrize(("frame", "close", "expected"), [
+    ("{'type': 'system', 'data': 'turn end'}", "pass", (False, False)),
+    ("WsEventType.SYSTEM.frame(data='turn end')", "pass", (False, False)),
+    (
+        "WsEventType.SYSTEM.frame(data='turn end')",
+        "if self._close_turn_tool_state(): msg['acted_through_tools'] = True",
+        (True, True),
+    ),
+    ("WsEventType.SYSTEM.frame(data='turn end')", "self._close_turn_tool_state()", (True, False)),
+    ("WsEventType.SYSTEM.frame(data='turn end')", "if self._close_turn_tool_state(): pass", (True, False)),
+    ("WsEventType.SYSTEM.frame(data='turn end agent_callback')", "pass", (False, True)),
+    ("WsEventType.SYSTEM.frame(data='turn abandoned')", "pass", None),
+    ("other.frame(data='turn end')", "pass", None),
+])
+def test_turn_end_guard_detects_unclosed_or_unmarked_system_frames(frame, close, expected):
+    body = ast.parse(f"msg = {frame}\n{close}\nself.sync_message_queue.put(msg)")
+    assert _queued_turn_end_checks(body) == expected
+
+
 def test_every_turn_end_put_on_the_queue_closes_what_the_turn_noted():
     """No turn end may leave the tool state of its turn for the next one.
 
@@ -862,12 +937,11 @@ def test_every_turn_end_put_on_the_queue_closes_what_the_turn_noted():
     builds a ``turn end`` message also closes the turn's tool state (or is
     the one builder the others call).
     """
-    import ast
     from pathlib import Path
 
     # From this file, not from wherever the tests were started.
     sources = sorted((Path(__file__).resolve().parents[2] / "main_logic" / "core").glob("*.py"))
-    assert {"turn.py", "proactive.py", "streaming.py"} <= {path.name for path in sources}
+    assert {"turn.py", "proactive_stream.py", "streaming.py"} <= {path.name for path in sources}
     offenders: list[str] = []
     dropped: list[str] = []
     found: list[str] = []
@@ -876,52 +950,19 @@ def test_every_turn_end_put_on_the_queue_closes_what_the_turn_noted():
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            builds_turn_end = any(
-                isinstance(item, ast.Dict)
-                and any(
-                    isinstance(key, ast.Constant) and key.value == "data"
-                    and isinstance(value, ast.Constant) and isinstance(value.value, str)
-                    and value.value.startswith("turn end")
-                    for key, value in zip(item.keys, item.values)
-                )
-                for item in ast.walk(node)
-            )
-            puts_on_the_queue = any(
-                isinstance(item, ast.Attribute) and item.attr == "sync_message_queue" for item in ast.walk(node)
-            )
-            if not builds_turn_end or not puts_on_the_queue:
-                # A copy for the websocket alone ends no turn for the connector.
+            checks = _queued_turn_end_checks(node)
+            if checks is None:
                 continue
             found.append(f"{path.name}:{node.name}")
-            closes = any(
-                isinstance(item, ast.Attribute) and item.attr == "_close_turn_tool_state" for item in ast.walk(node)
-            )
+            closes, carries = checks
             if not closes:
                 offenders.append(f"{path.name}:{node.name}")
-            # A plain ``turn end`` is one cross_server may check the turn
-            # for, so it must also carry whether she acted: the close is
-            # called as the test of an ``if`` (that sets the mark).
-            plain = any(
-                isinstance(item, ast.Dict)
-                and any(
-                    isinstance(key, ast.Constant) and key.value == "data"
-                    and isinstance(value, ast.Constant) and value.value == "turn end"
-                    for key, value in zip(item.keys, item.values)
-                )
-                for item in ast.walk(node)
-            )
-            carries = any(
-                isinstance(item, ast.If)
-                and isinstance(item.test, ast.Call)
-                and isinstance(item.test.func, ast.Attribute)
-                and item.test.func.attr == "_close_turn_tool_state"
-                for item in ast.walk(node)
-            )
-            if plain and not carries:
+            if not carries:
                 dropped.append(f"{path.name}:{node.name}")
 
     # The search found what it is about; an empty one would pass for nothing.
-    assert "turn.py:_queue_turn_end" in found and "proactive.py:finish_proactive_delivery" in found
+    assert "turn.py:_queue_turn_end" in found and "proactive_stream.py:finish_proactive_delivery" in found
+    assert "turn.py:_queue_agent_callback_turn_end" in found
     assert "turn.py:emit_mirror_turn_end" in found and "streaming.py:_emit_cooldown_turn_end_if_needed" in found
     assert offenders == []
     assert dropped == []
@@ -991,7 +1032,7 @@ def connector(monkeypatch):
         triggers: list[str] = []
 
         async def turn_check(
-            lanlan_name,
+            character_name,
             trigger,
             messages,
             *,
@@ -1185,7 +1226,7 @@ async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
     assert sent is True
     assert calls == [
         {
-            "lanlan_name": "Lan",
+            "character_name": "Lan",
             "user_text": "帮我订个闹钟",
             "reply_text": "好，我去订",
             "ack_timeout_s": 0.8,
@@ -1250,7 +1291,7 @@ async def test_publish_analyze_reliably_cleans_up_ack_waiter_on_cancellation(mon
         bus._publish_analyze_reliably(
             event_id,
             {"event_type": "turn_check_request", "event_id": event_id},
-            lanlan_name="Lan",
+            character_name="Lan",
             label="turn_check_request",
             ack_timeout_s=5.0,
             retries=1,
@@ -1336,7 +1377,7 @@ async def test_only_text_that_was_published_counts_as_having_spoken(published):
         checks.append(1)
         return len(checks) == 1 or published
 
-    result = await TurnMixin.send_lanlan_response(manager, "好的", is_first_chunk=True, publish_if=still_ours)
+    result = await TurnMixin.send_character_response(manager, "好的", is_first_chunk=True, publish_if=still_ours)
 
     assert (result is None) is (not published)
     assert manager._turn_has_spoken is published
@@ -1444,7 +1485,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
     allow_finish = asyncio.Event()
 
     async def fake_on(
-        lanlan_name,
+        character_name,
         trigger,
         messages,
         *,
@@ -1457,7 +1498,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         return True
 
     async def fake_off(
-        lanlan_name,
+        character_name,
         *,
         user_text,
         reply_text,
@@ -1583,12 +1624,12 @@ async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(m
     off_cancelled: list[asyncio.Event] = []
     allow_finish = asyncio.Event()
 
-    async def fake_on(lanlan_name, trigger, messages, *, conversation_id=None, language=None,
+    async def fake_on(character_name, trigger, messages, *, conversation_id=None, language=None,
                       settings_write_generation=None, user_turn_serial=None):
         on_calls.append({"trigger": trigger, "user_turn_serial": user_turn_serial})
         return True
 
-    async def fake_off(lanlan_name, *, user_text, reply_text, conversation_id=None, language=None,
+    async def fake_off(character_name, *, user_text, reply_text, conversation_id=None, language=None,
                        source_message_ref=None, initial_write_generation=None, builtin_turn_serial=None,
                        settings_gate=True):
         started, cancelled = asyncio.Event(), asyncio.Event()
@@ -1693,7 +1734,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
     conv_seq = [1]
 
     async def fake_on(
-        lanlan_name,
+        character_name,
         trigger,
         messages,
         *,
@@ -1707,13 +1748,13 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
                 "trigger": trigger,
                 "conversation_id": conversation_id,
                 "settings_write_generation": settings_write_generation,
-                "current_gen": ss_service.get_settings_write_generation(lanlan_name),
+                "current_gen": ss_service.get_settings_write_generation(character_name),
             }
         )
         return True
 
     async def fake_off(
-        lanlan_name,
+        character_name,
         *,
         user_text,
         reply_text,
@@ -1727,7 +1768,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
             {
                 "conversation_id": conversation_id,
                 "initial_write_generation": initial_write_generation,
-                "current_gen": ss_service.get_settings_write_generation(lanlan_name),
+                "current_gen": ss_service.get_settings_write_generation(character_name),
             }
         )
         off_done.set()
@@ -1791,7 +1832,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
                 raise AssertionError("stale local turn check must abort before Stage 1 LLM")
 
         stale_out = await ss_turn_check.run_local_self_settings_turn_check(
-            lanlan_name="Lan",
+            character_name="Lan",
             user_text="帮我打开悬浮字幕",
             reply_text="好的",
             lang="zh",

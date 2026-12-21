@@ -92,6 +92,8 @@ Content-Type: application/json
 
 When the character has an active session and `force` is not true, the endpoint returns HTTP `409`, code `ACTIVE_SESSION_BLOCKED`, and `can_force: true`. With `force: true`, the server terminates the session and releases the memory-server handle before importing.
 
+Before applying the download, the server checks that the same local character still owns the name. A conflicting creation, deletion or replacement returns HTTP `409` with `LOCAL_CHARACTER_CHANGED`. A new active session also blocks the import. If another session takes over during forced disconnection, the server preserves it and returns HTTP `503` with `SESSION_TERMINATE_FAILED`. Refresh the list before retrying.
+
 After import, the server reloads character configuration and asks the memory server to reload. If that reload fails, the server attempts to restore the operation backup and returns HTTP `500` with code `LOCAL_RELOAD_FAILED_ROLLED_BACK` and rollback fields. A successful response includes `detail`, `backup_path`, `sync_backend`, and `steam_autocloud`.
 
 ## Errors

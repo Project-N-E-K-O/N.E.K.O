@@ -349,7 +349,7 @@ async def _fetch_source(
     mode: str,
     *,
     command: ProactiveChatCommand,
-    lanlan_name: str,
+    character_name: str,
     log: Any,
     community_locale: str | None = None,
 ) -> tuple[str, dict]:
@@ -384,21 +384,21 @@ async def _fetch_source(
                         overlay_avatar_annotation,
                         compressed_b64,
                         command.avatar_position,
-                        lanlan_name,
+                        character_name,
                         get_global_language_full(),
                     )
                 except Exception as ann_err:
                     log.warning(
-                        f"[{lanlan_name}] Phase 1 avatar annotation failed: {ann_err}"
+                        f"[{character_name}] Phase 1 avatar annotation failed: {ann_err}"
                     )
             jpg_size_kb = len(compressed_b64) * 3 // 4 // 1024
             print(
-                f"[{lanlan_name}] Vision 通道: 截图压缩完成 {jpg_size_kb}KB "
+                f"[{character_name}] Vision 通道: 截图压缩完成 {jpg_size_kb}KB "
                 "(Phase 2 将直接分析)"
             )
         except Exception as compress_err:
             log.warning(
-                f"[{lanlan_name}] 截图压缩失败（Phase 2 将无法使用截图）: "
+                f"[{character_name}] 截图压缩失败（Phase 2 将无法使用截图）: "
                 f"{compress_err}"
             )
         return mode, {
@@ -412,7 +412,7 @@ async def _fetch_source(
         )
         if not content["success"]:
             raise ValueError(f"获取新闻失败: {content.get('error')}")
-        _log_news_content(lanlan_name, content)
+        _log_news_content(character_name, content)
         return mode, {
             "formatted_content": format_news_content(content),
             "raw_data": content,
@@ -428,7 +428,7 @@ async def _fetch_source(
         )
         if not content["success"]:
             raise ValueError(f"获取喵宇宙社区失败: {content.get('error')}")
-        _log_neko_community_content(lanlan_name, content)
+        _log_neko_community_content(character_name, content)
         return mode, {
             "formatted_content": format_neko_community_feed(content.get("posts", [])),
             "raw_data": content,
@@ -441,7 +441,7 @@ async def _fetch_source(
         )
         if not content["success"]:
             raise ValueError(f"获取视频失败: {content.get('error')}")
-        _log_video_content(lanlan_name, content)
+        _log_video_content(character_name, content)
         return mode, {
             "formatted_content": format_video_content(content),
             "raw_data": content,
@@ -454,7 +454,7 @@ async def _fetch_source(
             raise ValueError(f"获取窗口上下文失败: {content.get('error')}")
         raw_title = content.get("window_title", "")
         sanitized_title = raw_title[:30] + "..." if len(raw_title) > 30 else raw_title
-        print(f"[{lanlan_name}] 成功获取窗口上下文: {sanitized_title}")
+        print(f"[{character_name}] 成功获取窗口上下文: {sanitized_title}")
         return mode, {
             "formatted_content": format_window_context_content(content),
             "raw_data": content,
@@ -468,7 +468,7 @@ async def _fetch_source(
         )
         if not content["success"]:
             raise ValueError(f"获取首页推荐失败: {content.get('error')}")
-        _log_trending_content(lanlan_name, content)
+        _log_trending_content(character_name, content)
         return mode, {
             "formatted_content": format_trending_content(content),
             "raw_data": content,
@@ -481,7 +481,7 @@ async def _fetch_source(
         )
         if not content["success"]:
             raise ValueError(f"获取个人动态失败: {content.get('error')}")
-        _log_personal_dynamics(lanlan_name, content)
+        _log_personal_dynamics(character_name, content)
         return mode, {
             "formatted_content": format_personal_dynamics(content),
             "raw_data": content,
@@ -507,7 +507,7 @@ async def collect_proactive_sources(
     *,
     command: ProactiveChatCommand,
     enabled_modes: list[str],
-    lanlan_name: str,
+    character_name: str,
     log: Any,
     community_locale: str | None = None,
 ) -> dict[str, dict]:
@@ -517,7 +517,7 @@ async def collect_proactive_sources(
             _fetch_source(
                 mode,
                 command=command,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 log=log,
                 community_locale=community_locale,
             )
@@ -531,7 +531,7 @@ async def collect_proactive_sources(
         if isinstance(result, Exception):
             failed_mode = enabled_modes[index]
             log.warning(
-                f"[{lanlan_name}] 信息源 [{failed_mode}] 获取失败: {result}"
+                f"[{character_name}] 信息源 [{failed_mode}] 获取失败: {result}"
             )
             continue
         mode, content = result

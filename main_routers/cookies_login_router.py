@@ -33,7 +33,7 @@ from typing import Dict, Optional
 from urllib.parse import parse_qsl, urlparse
 
 import qrcode
-import httpx
+import httpx2 as httpx
 from fastapi import APIRouter, Request, HTTPException, status, Depends, Body
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
@@ -216,7 +216,7 @@ async def save_cookie(data: CookieSubmit):
         if success:
             return {
                 "success": True,
-                "message": f"✅ {data.platform.capitalize()} 凭证已安全保存！",
+                "message": f"{data.platform.capitalize()} 凭证已安全保存！",
                 "data": {"platform": data.platform, "count": len(cookies), "encrypted": encrypt}
             }
         raise HTTPException(status_code=500, detail="保存失败，请检查服务器 IO 权限")
@@ -299,7 +299,7 @@ async def delete_platform_cookies(platform: str):
     if not existed:
         return {"success": True, "message": f"{platform} 凭证本就不存在"}
 
-    return {"success": True, "message": f"✅ {platform.capitalize()} 凭证已删除"}
+    return {"success": True, "message": f"{platform.capitalize()} 凭证已删除"}
 
 # ============ 4. Compatibility adapters ============
 
@@ -314,11 +314,11 @@ async def api_save_cookie_legacy(data: CookieSubmit):
     except HTTPException as e:
         logger.warning(f"❌ 兼容版cookies保存失败 | 平台: {data.platform} | 错误: {e.detail}")
         logger.debug(f"详细错误: {e}")  # Record details at DEBUG level.
-        return {"success": False, "msg": f"❌ {e.detail}"}
+        return {"success": False, "msg": e.detail}
     except Exception as e:
         logger.error(f"❌ 兼容性cookies保存失败 | 平台: {data.platform} | 错误: {type(e).__name__}")
         logger.debug(f"详细错误: {e}")  # Record details at DEBUG level.
-        return {"success": False, "msg": "❌ 系统异常,请稍后尝试"}
+        return {"success": False, "msg": "系统异常,请稍后尝试"}
 
 
 

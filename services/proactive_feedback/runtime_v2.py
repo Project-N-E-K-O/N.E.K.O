@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 
-import httpx
+import httpx2 as httpx
 
 from services.proactive_feedback import host
 from services.proactive_feedback.protocol import canonical_bytes, valid_receipt

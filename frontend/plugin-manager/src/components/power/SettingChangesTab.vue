@@ -77,7 +77,7 @@
           <p class="change__name">{{ settingKeyLabel(item.setting_key, t, te) }}</p>
           <p class="change__diff" :class="{ 'change__diff--cut': isLong(item) && !whole.has(item.change_id) }" data-testid="setting-diff-preview">
             <span class="val-old">{{ formatValuePreview(item.old_value, item.setting_key) }}</span>
-            <span class="arrow" aria-hidden="true">→</span>
+            <NekoIcon :icon="iconArrowRight" class="arrow" />
             <span class="val-new">{{ formatValuePreview(item.new_value, item.setting_key) }}</span>
           </p>
           <button v-if="isLong(item)" type="button" class="older" :aria-expanded="whole.has(item.change_id)" :data-setting-whole="item.change_id" @click="showWhole(item)">
@@ -254,6 +254,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { iconArrowRight } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import {
   extractSettingDrift, isSelfSettingsTaskId, listConsoleQuestions, listSettingChanges, rollbackSettingChange,
   retryBackupCleanup, selfSettingsErrorCode,
@@ -549,6 +551,7 @@ onBeforeUnmount(() => {
 .val-old, .val-new { white-space: pre-wrap; }
 .change__diff--cut > :is(.val-old, .val-new) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .val-old, .arrow { color: var(--nk-ink-2); }
+.arrow { align-self: center; width: 14px; height: 14px; }
 .val-new { color: var(--nk-ink); font-weight: 500; }
 .change__meta { display: flex; flex-wrap: wrap; margin: 4px 0 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .change__meta > span:not(:last-child)::after { content: "·"; margin: 0 8px; color: var(--nk-ink-3); }

@@ -12,8 +12,8 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import FastAPI
-import httpcore
-import httpx
+import httpcore2 as httpcore
+import httpx2 as httpx
 import pytest
 
 from plugin.server.routes import knowledge_publish as publish
@@ -353,17 +353,21 @@ def test_direct_market_hops_keep_the_users_certificate_configuration(tmp_path, m
     monkeypatch.setenv(variable, str(ca if variable == "SSL_CERT_FILE" else ca.parent))
     if variable == "SSL_CERT_DIR":
         monkeypatch.delenv("SSL_CERT_FILE")
-    options = market_bridge.market_client_options("https://192.168.1.20")
+    import ssl
+    from unittest.mock import patch
+
+    with patch.object(ssl, "create_default_context", wraps=ssl.create_default_context) as created:
+        options = market_bridge.market_client_options("https://192.168.1.20")
     assert options["trust_env"] is False
     if variable == "SSL_CERT_FILE":
         subjects = [dict(item[0] for item in row["subject"]) for row in options["verify"].get_ca_certs()]
         assert {"commonName": "Synthetic LAN Market CA"} in subjects
     else:
-        import httpx
-
-        default = httpx.create_ssl_context(trust_env=False)
-        # A capath context starts empty instead of loading the certifi bundle.
-        assert len(options["verify"].get_ca_certs()) < len(default.get_ca_certs())
+        # OpenSSL loads a capath lazily. The default OS trust store on Windows
+        # and macOS does not support get_ca_certs(), so check the chosen path
+        # directly instead of comparing certificate counts with that store.
+        assert created.call_args.kwargs["capath"] == str(ca.parent)
+        assert options["verify"].get_ca_certs() == []
 
 
 async def test_publication_confirmation_precedes_account_or_artifact_reads(setup):

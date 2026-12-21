@@ -4,10 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCALES_DIR = REPO_ROOT / "static" / "locales"
-STORAGE_LOCATION_JS = REPO_ROOT / "static" / "app" / "app-storage-location.js"
+STORAGE_LOCATION_JS = resolve_migrated_part_path(REPO_ROOT / "static" / "app" / "app-storage-location.js")
 STORAGE_KEY_RE = re.compile(r"""['"]storage\.([A-Za-z0-9_.-]+)['"]""")
 
 

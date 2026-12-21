@@ -47,7 +47,7 @@ async def test_server_guess_window_with_one_timed_break(monkeypatch, case):
 
     monkeypatch.setattr(composition, "install", install)
     manager = SimpleNamespace(lanlan_name="A", user_language="zh-CN",
-                              lanlan_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}})
+                              character_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}})
     monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"A": manager})
     base = {"lanlan_name": "A", "session_id": "match", "_sdk_route_instance_id": "match-a"}
     route = dict(base, game_type="drawing_guess", _route_activation_id="live", game_route_active=True,
@@ -72,10 +72,14 @@ async def test_server_guess_window_with_one_timed_break(monkeypatch, case):
         # elapsed by the time the player reaches the timed server phase.
         from main_logic.role_runtime import game_clock, game_issue
 
-        now = time.monotonic()
+        # Whole seconds keep the subtraction exact. From the machine's own uptime,
+        # (now + 300) - (now + 60) can land just above 240 and round up to 241.
+        now = 1000.0
         clock = SimpleNamespace(monotonic=lambda: now, time=time.time)
         monkeypatch.setattr(game_clock, "time", clock)
         monkeypatch.setattr(game_issue, "time", clock)
+        # The desk arms its alarm from the same clock as its timer.
+        monkeypatch.setattr(work, "clock", clock.monotonic)
         monkeypatch.setattr(work.timer, "_clock", clock.monotonic)
         if case != "not_running":
             say("/neko rest")

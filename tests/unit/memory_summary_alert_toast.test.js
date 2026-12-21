@@ -1,5 +1,6 @@
 'use strict';
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,10 +9,9 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { readMigratedPartSource } = require(path.join(ROOT, 'static', 'app-part-test-utils.cjs'));
-const WS_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const EN_LOCALE_PATH = path.join(ROOT, 'static', 'locales', 'en.json');
 
-const WS_SOURCE = fs.readFileSync(WS_PATH, 'utf8');
+const WS_SOURCE = readWebSocketSource();
 const TOAST_SOURCE = readMigratedPartSource(
     'static/app/app-ui/bootstrap-goodbye-and-toasts.js',
     { repoRoot: ROOT, transpile: true },
@@ -93,6 +93,7 @@ function loadRealShowStatusToast() {
     };
     const ctx = vm.createContext({
         rt,
+        setNoticeMark() {},
         window: { t: (k) => k },
         document: {
             activeElement: null,

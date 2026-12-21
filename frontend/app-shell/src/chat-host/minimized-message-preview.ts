@@ -6,6 +6,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { getChatHostContext, requireBinding } from './context';
+
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
     return globalThis as any;
@@ -20,15 +22,16 @@ function getDefaultDocument(targetWindow: any): any {
 export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?: any): void {
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
-    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I = getChatHostContext(window);
     const LONG_PRESS_MS = 500;
     const MOVE_TOLERANCE = 8;
-    const HOVER_EXIT_MS = 100;
+    // 球和玻璃之间隔着一截毛线，鼠标斜着移过去会有一小会儿两边都不在。
+    const HOVER_EXIT_MS = 160;
     const READ_KEY_LIMIT = 20;
     // 气泡最大的外框（static/css/minimized-chat-message.css 的 --message-bubble-max-inline-size 和
     // --message-max-block-size，再加两边影子）；同窗时打开前先按这么大给它腾地方。
-    const SAME_WINDOW_PREVIEW_MAX_WIDTH = 328 + 28;
-    const SAME_WINDOW_PREVIEW_MAX_HEIGHT = 280 + 28;
+    const SAME_WINDOW_PREVIEW_MAX_WIDTH = 352 + 28;
+    const SAME_WINDOW_PREVIEW_MAX_HEIGHT = 440 + 28;
     // 同窗：视图改大小是同步的，本页视口异步跟上。进入等待后由 ResizeObserver +
     // visualViewport.resize + window.resize 事件驱动就绪，配单一 150ms 安全兜底。
     const SAME_WINDOW_VIEWPORT_FALLBACK_MS = 150;
@@ -60,7 +63,28 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
     let hovering = false;
     let desktopRequested = false;
     let desktopPinned = false;
-    const previewShownTerminalKeys = new Set();
+    const previewShownTerminalKeys = new Set<string>();
+    // 她正在头边说这一轮的话（static/avatar/avatar-speech-words.js）：球上的未读小星先不亮，等她说完、那颗星落到球上再亮。
+    // 那一页隔一两秒报一次；报信断了（页面关了、换了角色）到点就照平常亮。
+    const HEAD_WORDS_STALE_MS = 8000;
+    let headWordsTurnId: string | null = null;
+    let headWordsTimer: any = 0;
+
+    function setHeadWords(turnId: string | null) {
+        window.clearTimeout(headWordsTimer);
+        headWordsTimer = turnId === null ? 0 : window.setTimeout(() => setHeadWords(null), HEAD_WORDS_STALE_MS);
+        if (turnId === headWordsTurnId) return;
+        headWordsTurnId = turnId;
+        // 只有球上的未读标记变了，气泡的内容和大小没变，不用重摆。
+        requireBinding(I, 'syncMinimizedChatMessage')({ relayout: false });
+    }
+
+    function handleHeadWords(detail: any) {
+        if (!detail || typeof detail !== 'object') return;
+        const turnId = detail.turnId ? String(detail.turnId) : '';
+        if (detail.phase === 'speaking') setHeadWords(turnId);
+        else if (detail.phase === 'end' && (headWordsTurnId === null || turnId === headWordsTurnId)) setHeadWords(null);
+    }
 
     function recordPreviewShownTasks(list: any) {
         if (!Array.isArray(list)) return;
@@ -215,7 +239,7 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
     }
 
     function isYarnBall() {
-        return I.minimized && !I.getShell()?.classList.contains('is-legacy-full-ball');
+        return I.minimized && !requireBinding(I, 'getShell')()?.classList.contains('is-legacy-full-ball');
     }
 
     function isAuthoritativeSurfaceHidden() {
@@ -236,9 +260,9 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         return isYarnBall()
             && !isHostDragActive()
             && !isAuthoritativeSurfaceHidden()
-            && !I.getOverlay()?.hidden
-            && I.getShell()?.dataset.nekoCat1PlayHidden !== 'true'
-            && !I.isYuiGuideDragLocked();
+            && !requireBinding(I, 'getOverlay')()?.hidden
+            && requireBinding(I, 'getShell')()?.dataset.nekoCat1PlayHidden !== 'true'
+            && !requireBinding(I, 'isYuiGuideDragLocked')();
     }
 
     function getTasksPreview() {
@@ -257,19 +281,19 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
 
     function getPreviewLabels() {
         return {
-            chatLabel: I.getI18nText('chat.title', 'Chat'),
-            closeLabel: I.getI18nText('common.close', 'Close'),
-            replyLabel: I.getI18nText('chat.minimizedTaskReply', '回复'),
-            detailLabel: I.getI18nText('agent.taskHud.openDetailShort', '详文'),
-            tasksLabel: I.getI18nText('chat.minimizedTasksHeading', '使魔动态'),
+            chatLabel: requireBinding(I, 'getI18nText')('chat.title', 'Chat'),
+            closeLabel: requireBinding(I, 'getI18nText')('common.close', 'Close'),
+            replyLabel: requireBinding(I, 'getI18nText')('chat.minimizedTaskReply', '回复'),
+            detailLabel: requireBinding(I, 'getI18nText')('agent.taskHud.openDetailShort', '详文'),
+            tasksLabel: requireBinding(I, 'getI18nText')('chat.minimizedTasksHeading', '使魔动态'),
             statusLabels: {
-                waiting_user: I.getI18nText('agent.taskHud.statusWaitingUser', '等你回话'),
-                running: I.getI18nText('agent.taskHud.statusRunning', '运行中'),
-                queued: I.getI18nText('agent.taskHud.statusQueued', '队列中'),
-                completed: I.getI18nText('agent.taskHud.statusCompleted', '已完成'),
-                failed: I.getI18nText('agent.taskHud.statusFailed', '失败'),
-                blocked: I.getI18nText('agent.taskHud.statusBlocked', '卡住了'),
-                cancelled: I.getI18nText('agent.taskHud.statusCancelled', '已取消'),
+                waiting_user: requireBinding(I, 'getI18nText')('agent.taskHud.statusWaitingUser', '等你回话'),
+                running: requireBinding(I, 'getI18nText')('agent.taskHud.statusRunning', '运行中'),
+                queued: requireBinding(I, 'getI18nText')('agent.taskHud.statusQueued', '队列中'),
+                completed: requireBinding(I, 'getI18nText')('agent.taskHud.statusCompleted', '已完成'),
+                failed: requireBinding(I, 'getI18nText')('agent.taskHud.statusFailed', '失败'),
+                blocked: requireBinding(I, 'getI18nText')('agent.taskHud.statusBlocked', '卡住了'),
+                cancelled: requireBinding(I, 'getI18nText')('agent.taskHud.statusCancelled', '已取消'),
             },
         };
     }
@@ -299,7 +323,7 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
 
     function sendGesture(gesture: any) {
         const rect = window.__nekoMinimizedChatBallScreenRect;
-        I.dispatchHostEvent('minimized-message-preview-gesture', { gesture, anchor: rect });
+        requireBinding(I, 'dispatchHostEvent')('minimized-message-preview-gesture', { gesture, anchor: rect });
     }
 
     // 气泡在显示：已经打开，或者同窗时正等视口跟上要打开。
@@ -443,8 +467,9 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         const wasOpen = Boolean(view?.isOpen() || desktopRequested);
         if (view?.isOpen()) {
             const closingGeneration = previewOpenGeneration;
-            void view.setOpen(false).then((finished: any) => {
-                if (!finished || view.isOpen() || closingGeneration !== previewOpenGeneration) return;
+            // 收到一半被重摆打断也算收完了（动作停在收好的样子）；只有又打开了才不收尾。
+            void view.setOpen(false).then(() => {
+                if (view.isOpen() || closingGeneration !== previewOpenGeneration) return;
                 panel.hidden = true;
                 // 同窗：气泡收完，视图缩回只包着球。
                 requestPreviewClosedShrink();
@@ -489,7 +514,7 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         if (message?.key !== key || readKeys.has(key)) return;
         rememberRead(key);
         // 只有球上的未读标记变了，气泡的内容和大小没变，不用重摆。
-        I.syncMinimizedChatMessage({ relayout: false });
+        requireBinding(I, 'syncMinimizedChatMessage')({ relayout: false });
     }
 
     function collectMinimizedCssRects(api: any, extraRects: any) {
@@ -676,6 +701,21 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         };
     }
 
+    // 现在的内容有多高。还没打开时面板是藏着的，先放出来排一次版再藏回去，都在这一拍里，不会画到屏幕上。
+    function measureContentHeight() {
+        if (!panel || !view) return SAME_WINDOW_PREVIEW_MAX_HEIGHT;
+        const wasHidden = panel.hidden;
+        if (wasHidden) {
+            panel.style.setProperty('--message-available-inline-size', SAME_WINDOW_PREVIEW_MAX_WIDTH + 'px');
+            // 上一条收成的宽度不算数：按它折行会多折几行，量高了。摆的时候会重新收（fitWidth）。
+            panel.style.removeProperty('--message-fit-inline-size');
+            panel.hidden = false;
+        }
+        const height = view.preferredHeight();
+        if (wasHidden) panel.hidden = true;
+        return Number.isFinite(height) && height > 0 ? height : SAME_WINDOW_PREVIEW_MAX_HEIGHT;
+    }
+
     // 返回同窗腾地方后的几何与视口变化状态（含 DIP bounds / zoomFactor / viewportRevision）。
     function reserveSameWindowPreviewRoom() {
         if (!isSameWindowHost() || !handle || !I.minimized) {
@@ -706,13 +746,16 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         const below = workArea && viewBounds
             ? (workArea.y + workArea.height - viewBounds.y) / zoomFactor - ball.bottom
             : 0;
-        const showAbove = above >= height || above >= below;
+        // 内容没有最大的样子那么高时，上方放得下它就放上方。和 placePreview 同一个算法，不然腾的是下方，摆的时候也只能摆下方。
+        const showAbove = above - 2 * gap >= Math.min(height - 2 * gap, measureContentHeight()) || above >= below;
         const ballCenter = (ball.left + ball.right) / 2;
+        // 这一边没有最大的样子那么高时，只要到工作区边上为止（最少留多少和 placePreview 一样）。
+        const roomHeight = Math.min(height, Math.max(80, showAbove ? above : below));
         const room = {
             left: ballCenter - width / 2,
-            top: showAbove ? ball.top - height : ball.bottom,
+            top: showAbove ? ball.top - roomHeight : ball.bottom,
             width,
-            height,
+            height: roomHeight,
         };
         return fitSameWindowView('preview-room', [room]);
     }
@@ -1096,7 +1139,7 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
             }
             return;
         }
-        I.resumeDeferredMinimizedPreviewShrink();
+        requireBinding(I, 'resumeDeferredMinimizedPreviewShrink')();
     }
 
     // 气泡里的内容自己变了大小（字体晚到、换行变了）。
@@ -1174,7 +1217,7 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         placedPreferredHeight = view.preferredHeight();
         const naturalHeight = Math.min(Math.max(1, height - 2 * gap), placedPreferredHeight);
         const showAbove = above >= naturalHeight || above >= below;
-        panel.style.height = Math.min(naturalHeight, Math.max(72, showAbove ? above : below)) + 'px';
+        panel.style.height = Math.min(naturalHeight, Math.max(80, showAbove ? above : below)) + 'px';
         const panelWidth = panel.offsetWidth;
         placedPanelWidth = panelWidth;
         const panelHeight = panel.offsetHeight;
@@ -1183,7 +1226,12 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         const top = showAbove ? ball.top - panelHeight - gap : ball.bottom + gap;
         panel.style.left = x + 'px';
         panel.style.top = Math.max(topEdge + gap, Math.min(top, topEdge + height - panelHeight - gap)) + 'px';
-        view.setPlacement(showAbove ? 'above' : 'below', ballCenter - x);
+        const panelTop = parseFloat(panel.style.top);
+        view.setPlacement(showAbove ? 'above' : 'below', ballCenter - x, {
+            ballX: ballCenter - x,
+            ballY: (ball.top + ball.bottom) / 2 - panelTop,
+            ballRadius: (ball.right - ball.left) / 2,
+        });
         view.syncCopyOverflow();
     }
 
@@ -1208,12 +1256,22 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
                     else if (action === 'leave' && view.isOpen() && panel.dataset.pinned !== 'true' && !hovering) scheduleClose();
                 },
                 onAction: handlePreviewAction,
+                // 球由本页画：开合时球跟着转一圈放线、收线；没看过的小星就是飞出去的那一颗；有记号时线从另一边出来。
+                getBall: () => {
+                    const shell = requireBinding(I, 'getShell')();
+                    const yarnBall = shell?.getAttribute?.('data-neko-yarn-skin') === 'yarn';
+                    return {
+                        picture: yarnBall ? shell.querySelector('.react-chat-minimized-icon') : null,
+                        unread: yarnBall && shell.hasAttribute('data-minimized-message-unread'),
+                        marked: Boolean(shell?.getAttribute?.('data-neko-ball-badge-mode')),
+                    };
+                },
             });
             panel = view.frame;
             // 摆好之前先藏着：等视口期间桌面端重量视图时，不把还没摆的气泡算进去。
             panel.hidden = true;
             panel.setAttribute('data-neko-capture-mask', 'history');
-            I.getOverlay().appendChild(panel);
+            requireBinding(I, 'getOverlay')()?.appendChild(panel);
             view.observeLayout(onPreviewContentResize);
         }
         window.clearTimeout(dismissTimer);
@@ -1333,7 +1391,7 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         handle.addEventListener('keydown', (event: any) => {
             if (!canPreview() || !['Enter', ' '].includes(event.key)) return;
             event.preventDefault();
-            I.toggleMinimized();
+            requireBinding(I, 'toggleMinimized')();
         });
     }
 
@@ -1408,7 +1466,7 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
                 hovering = false;
                 closePreview();
             } else if (!document.hidden) {
-                I.resumeDeferredMinimizedPreviewShrink();
+                requireBinding(I, 'resumeDeferredMinimizedPreviewShrink')();
             }
         });
     }
@@ -1426,8 +1484,16 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         restoredReplyKeys = null;
         readKeys.clear();
     });
-    window.addEventListener('localechange', () => I.syncMinimizedChatMessage());
-    window.addEventListener('neko-theme-changed', () => I.syncMinimizedChatMessage());
+    // 网页里她和聊天在同一页；桌面端她在另一页，走广播。
+    window.addEventListener('neko-head-words', (event: any) => handleHeadWords(event.detail));
+    if (window.__NEKO_MULTI_WINDOW__ === true && typeof window.BroadcastChannel === 'function') {
+        try {
+            const channel = new window.BroadcastChannel('neko_head_words');
+            channel.onmessage = (event: any) => handleHeadWords(event.data);
+        } catch (_) { /* 没有广播就照平常亮 */ }
+    }
+    window.addEventListener('localechange', () => requireBinding(I, 'syncMinimizedChatMessage')());
+    window.addEventListener('neko-theme-changed', () => requireBinding(I, 'syncMinimizedChatMessage')());
 
     I.reopenMinimizedMessageAfterDrag = function (clientX: any, clientY: any) {
         hovering = handle?.contains(document.elementFromPoint(clientX, clientY)) === true;
@@ -1436,7 +1502,7 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
 
     // relayout：气泡的内容可能变了，开着的要重摆。
     I.syncMinimizedChatMessage = function ({ relayout = true } = {}) {
-        const shell = I.getShell();
+        const shell = requireBinding(I, 'getShell')();
         if (!shell) return;
         const minimized = isYarnBall();
         if (!minimized) {
@@ -1446,11 +1512,13 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
             hovering = false;
             clearTouch();
         } else {
-            bindBall(I.getHeader());
+            bindBall(requireBinding(I, 'getHeader')());
         }
         const tasksPreview = getTasksPreview();
         const hasContent = Boolean(message) || tasksPreview.length > 0;
-        const unread = minimized && !!message && !readKeys.has(message.key);
+        // 只压住正在头边说的这一轮：上一条没看过的、没有轮次的，照平常亮（键的写法见 MinimizedChatMessageReport.tsx）
+        const beingSaid = headWordsTurnId !== null && message?.key === 'turn:' + headWordsTurnId;
+        const unread = minimized && !!message && !readKeys.has(message.key) && !beingSaid;
         shell.toggleAttribute('data-minimized-message-unread', unread);
         shell.toggleAttribute('data-minimized-message-available', minimized && hasContent);
         if (handle) {
@@ -1458,8 +1526,8 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
                 handle.removeAttribute('aria-hidden');
                 handle.tabIndex = 0;
                 handle.setAttribute('role', 'button');
-                const restore = I.getI18nText('chat.reactWindowRestore', 'Restore chat window');
-                const newMessage = I.getI18nText('chat.minimizedNewMessage', 'New message');
+                const restore = requireBinding(I, 'getI18nText')('chat.reactWindowRestore', 'Restore chat window');
+                const newMessage = requireBinding(I, 'getI18nText')('chat.minimizedNewMessage', 'New message');
                 handle.setAttribute('aria-label', unread ? newMessage + '. ' + restore : restore);
             } else {
                 handle.setAttribute('aria-hidden', 'true');
@@ -1488,23 +1556,23 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
             ...getPreviewLabels(),
             tasks_preview: tasksPreview,
             unread,
-            newMessageLabel: I.getI18nText('chat.minimizedNewMessage', 'New message'),
+            newMessageLabel: requireBinding(I, 'getI18nText')('chat.minimizedNewMessage', 'New message'),
             dark: document.documentElement.dataset.theme === 'dark',
         } : null;
         if (!next && !published) return;
         if (next && published && JSON.stringify(next) === JSON.stringify(published)) return;
         published = next;
-        I.dispatchHostEvent('minimized-message-preview-change', { message: next });
+        requireBinding(I, 'dispatchHostEvent')('minimized-message-preview-change', { message: next });
     };
 
-    I.handleMinimizedChatMessageChange = function (next: any) {
+    I.handleMinimizedChatMessageChange = function (next) {
         message = next;
         if (message && restoredReplyKeys?.has(message.key)) {
             rememberRead(message.key);
             // Keep the other restored keys: a withdrawn reply can bring an older restored one back.
             restoredReplyKeys.delete(message.key);
         }
-        I.syncMinimizedChatMessage();
+        requireBinding(I, 'syncMinimizedChatMessage')();
         if (!hasPreviewContent()) {
             if (desktopRequested || isPreviewShowing()) closePreview();
         } else if (isPreviewShowing()) {

@@ -1,3 +1,4 @@
+import type { ChatSurfaceMode } from '@neko/shared-contracts';
 /**
  * frontend/app-shell/src/chat-host/minimize-and-idle-dock.ts
  * Host-side controller for the exported React chat window.
@@ -7,10 +8,11 @@
  * - Owns window open/close/minimize/drag state
  * - Owns chat view props + messages state
  * - Exposes a stable bridge for host code / IPC adapters
- * Load all parts in filename order; this is a classic global script (no import/export).
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { getChatHostContext, requireBinding, requireHostFields } from './context';
 
 declare const _isAnyNekoIdleCat1PlaygroundDropActive: (() => boolean) | undefined;
 
@@ -29,7 +31,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I = getChatHostContext(window);
     // 网页/手机：毛线球直径 51；同窗的桌面聊天页和条里那颗一样大（58，不再按屏幕缩放）。
     I.MINIMIZED_SIZE = (typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()) ? 58 : 51;
     var ELECTRON_CHAT_MINIMIZED_FALLBACK_WINDOW_SIZE = 83; // chat.html BALL fallback: 51px visible ball + transparent carrier
@@ -112,17 +114,17 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         // old dock's observers and restore coordinates, without moving or
         // expanding the chat or cancelling the shared minimize transition.
         var wasActive = I.idleDockActive;
-        I.clearIdleDockState();
+        requireBinding(I, 'clearIdleDockState')();
         I.idleDockParkedRestore = null;
-        if (I.isElectronChatWindow()) {
+        if (requireBinding(I, 'isElectronChatWindow')()) {
             clearElectronIdleDockState();
             I.electronIdleDockParkedRestoreBounds = null;
             // Discard this collapse's rollback even if its promise completes
             // after Playground has already exited.
-            electronIdleDockPlaygroundGeneration = I.electronIdleDockGeneration;
+            electronIdleDockPlaygroundGeneration = requireBinding(I, 'electronIdleDockGeneration');
         }
         if (!wasActive) return;
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (shell) shell.classList.remove('is-idle-docked');
     }
 
@@ -141,14 +143,14 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             if (window.nekoAutoGoodbye && typeof window.nekoAutoGoodbye.getState === 'function') {
                 var state = window.nekoAutoGoodbye.getState();
                 var tier = state && state.visualTier;
-                return typeof tier === 'string' ? tier : I.IDLE_DOCK_TIER_NONE;
+                if (tier === 'cat1' || tier === 'cat2' || tier === 'cat3') return tier;
             }
         } catch (_) {}
-        return I.IDLE_DOCK_TIER_NONE;
+        return I.IDLE_DOCK_TIER_NONE ?? 'none';
     }
 
     function getVisibleReturnButtonContainer() {
-        if (I.isElectronChatWindow()) return null;
+        if (requireBinding(I, 'isElectronChatWindow')()) return null;
         return document.querySelector('[id$="-return-button-container"][data-neko-return-visible="true"]');
     }
 
@@ -156,8 +158,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         // The revived legacy full never docks its minimized orb to the idle cat —
         // it collapses in place and stays put (pre-deletion behavior). Compact's
         // CAT2/CAT3 return-cat dock is untouched.
+        requireHostFields(I, 'MINIMIZED_SIZE', 'HOME_IDLE_DOCK_GAP');
         if (isLegacyFullMinimizedBall()) return null;
-        if (!I.idleDockActive || !I.isIdleDockTierActive() || I.isIdleDockPlaygroundBlocked()) return null;
+        if (!I.idleDockActive || !requireBinding(I, 'isIdleDockTierActive')() || requireBinding(I, 'isIdleDockPlaygroundBlocked')()) return null;
         var container = getVisibleReturnButtonContainer();
         if (!container || typeof container.getBoundingClientRect !== 'function') return null;
         var rect = container.getBoundingClientRect();
@@ -189,8 +192,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     function applyIdleDockPosition() {
-        if (!isSurfaceMinimized() || I.isElectronChatWindow()) return;
-        var shell = I.getShell();
+        if (!isSurfaceMinimized() || requireBinding(I, 'isElectronChatWindow')()) return;
+        var shell = requireBinding(I, 'getShell')();
         var target = getIdleDockTarget();
         if (!shell || !target) return;
         shell.style.left = target.left + 'px';
@@ -203,17 +206,17 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     function isAudioMessageActive() {
         // 以聊天窗报告的状态为准：迷你窗折叠后录音控件已卸载，但草稿仍在
         if (I.state && I.state.audioMessageActive) return true;
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         return !!(shell && shell.querySelector('.audio-message-composer[data-audio-message-active="true"]'));
     }
     I.isAudioMessageActive = isAudioMessageActive;
 
     function finishIdleDockMinimize(shell: any) {
-        if (I.isIdleDockPlaygroundBlocked()) {
-            I.suspendIdleDockForPlayground();
+        if (requireBinding(I, 'isIdleDockPlaygroundBlocked')()) {
+            requireBinding(I, 'suspendIdleDockForPlayground')();
             return;
         }
-        if (!shell || !I.isIdleDockTierActive() || I.idleDockActive) return;
+        if (!shell || !requireBinding(I, 'isIdleDockTierActive')() || I.idleDockActive) return;
         stopIdleDockMinimizeObserver();
         var rect = shell.getBoundingClientRect();
         I.idleDockSavedPosition = { left: rect.left, top: rect.top };
@@ -226,12 +229,12 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         var observer = I.idleDockMinimizeObserver;
         window.setTimeout(function () {
             if (I.idleDockMinimizeObserver !== observer) return;
-            if (I.isIdleDockPlaygroundBlocked()) {
-                I.suspendIdleDockForPlayground();
+            if (requireBinding(I, 'isIdleDockPlaygroundBlocked')()) {
+                requireBinding(I, 'suspendIdleDockForPlayground')();
                 return;
             }
-            if (!I.idleDockTriggeredMinimize || I.idleDockActive || !I.isIdleDockTierActive()) return;
-            var latestShell = I.getShell();
+            if (!I.idleDockTriggeredMinimize || I.idleDockActive || !requireBinding(I, 'isIdleDockTierActive')()) return;
+            var latestShell = requireBinding(I, 'getShell')();
             if (!latestShell) return;
             if (I.isMinimizeTransitioning) {
                 var pendingSurfaceMode = I.pendingChatSurfaceMode;
@@ -252,24 +255,24 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             latestShell.style.removeProperty('right');
             latestShell.style.removeProperty('bottom');
             latestShell.classList.add('is-minimized');
-            I.syncChatSurfaceModeUI();
+            requireBinding(I, 'syncChatSurfaceModeUI')();
             commitPendingMinimizedSurfaceMode();
             flushPendingChatSurfaceModeIfNeeded();
             commitPendingMinimizedSurfaceMode();
-            if (!isSurfaceMinimized() || I.getCurrentChatSurfaceMode() !== 'minimized') {
+            if (!isSurfaceMinimized() || requireBinding(I, 'getCurrentChatSurfaceMode')() !== 'minimized') {
                 shellMinimizedApplied = false;
                 latestShell.classList.remove('is-minimized');
                 if (prevWidth) latestShell.style.width = prevWidth;
                 if (prevHeight) latestShell.style.height = prevHeight;
                 if (prevRight) latestShell.style.right = prevRight;
                 if (prevBottom) latestShell.style.bottom = prevBottom;
-                if (I.getCurrentChatSurfaceMode() === 'compact' && typeof I.syncCompactSurfaceAnchor === 'function') {
+                if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'compact' && typeof I.syncCompactSurfaceAnchor === 'function') {
                     I.syncCompactSurfaceAnchor();
-                } else if (I.getCurrentChatSurfaceMode() === 'full' && typeof I.restoreFullPosition === 'function') {
+                } else if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'full' && typeof I.restoreFullPosition === 'function') {
                     I.restoreFullPosition();
                 }
-                I.syncChatSurfaceModeUI();
-                I.clearIdleDockState();
+                requireBinding(I, 'syncChatSurfaceModeUI')();
+                requireBinding(I, 'clearIdleDockState')();
                 return;
             }
             finishIdleDockMinimize(latestShell);
@@ -277,7 +280,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     function getElectronIdleDockBridge() {
-        if (!I.isElectronChatWindow()) return null;
+        if (!requireBinding(I, 'isElectronChatWindow')()) return null;
         var bridge = window.nekoChatWindow;
         if (!bridge || typeof bridge.getBounds !== 'function' || typeof bridge.setBounds !== 'function') {
             return null;
@@ -474,6 +477,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     function getElectronChatMinimizedScreenRect(windowRect: any) {
         // GNOME Wayland 的 Chat 是工作区大小的透明载体；真实毛球位置由 preload 发布。
+        requireHostFields(I, 'MINIMIZED_SIZE');
         var renderedBallRect = normalizeElectronWindowBoundsRect(
             window.__nekoMinimizedChatBallScreenRect
         );
@@ -493,7 +497,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     function dispatchElectronChatMinimizedState(reason: any) {
-        if (!I.isElectronChatWindow()) return;
+        requireHostFields(I, 'ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS');
+        if (!requireBinding(I, 'isElectronChatWindow')()) return;
         var bridge = window.nekoChatWindow;
         if (!bridge || typeof bridge.getBounds !== 'function') return;
 
@@ -520,7 +525,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 var directSig = getElectronChatMinimizedStateSignature(true, directRect);
                 if (directSig === I.electronChatMinimizedStateSignature &&
                     reason === 'poll' &&
-                    now - I.electronChatMinimizedStatePublishedAt < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
+                    now - requireBinding(I, 'electronChatMinimizedStatePublishedAt') < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
                     return;
                 }
                 I.electronChatMinimizedStateSignature = directSig;
@@ -543,7 +548,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (!collapsed) {
             if (I.electronChatMinimizedStateSignature === '0' &&
                 reason === 'poll' &&
-                now - I.electronChatMinimizedStatePublishedAt < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
+                now - requireBinding(I, 'electronChatMinimizedStatePublishedAt') < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
                 return;
             }
             I.electronChatMinimizedStateSignature = '0';
@@ -573,7 +578,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 var authSig = getElectronChatMinimizedStateSignature(true, authYarnRect);
                 if (authSig === I.electronChatMinimizedStateSignature &&
                     reason === 'poll' &&
-                    now - I.electronChatMinimizedStatePublishedAt < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
+                    now - requireBinding(I, 'electronChatMinimizedStatePublishedAt') < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
                     return;
                 }
                 I.electronChatMinimizedStateSignature = authSig;
@@ -598,6 +603,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         bridge.getBounds().then(function (bounds: any) {
             // getBounds 是异步 IPC。托盘关闭或展开可能发生在请求与回调之间；
             // 回调必须复核实时状态，否则这条迟到消息会用更新的 timestamp 复活旧毛线球。
+            requireHostFields(I, 'ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS');
             if (!noteElectronChatIdleTargetAvailability(isElectronChatIdleTargetAvailable(bridge), false)) {
                 dispatchElectronChatIdleTargetUnavailable(reason || 'bounds-window-hidden');
                 return;
@@ -619,7 +625,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             var signature = getElectronChatMinimizedStateSignature(true, yarnRect);
             if (signature === I.electronChatMinimizedStateSignature &&
                 reason === 'poll' &&
-                now - I.electronChatMinimizedStatePublishedAt < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
+                now - requireBinding(I, 'electronChatMinimizedStatePublishedAt') < I.ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS) {
                 return;
             }
             I.electronChatMinimizedStateSignature = signature;
@@ -640,7 +646,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     function scheduleElectronChatMinimizedState(reason: any) {
-        if (!I.isElectronChatWindow()) return;
+        if (!requireBinding(I, 'isElectronChatWindow')()) return;
         // 非 poll 触发（pointer/resize/init/sync）说明状态可能真的在变：
         // 接下来 ~3s 保持 500ms 满频轮询，覆盖拖拽后主进程 snap 动画收尾。
         // 必须在 pending 帧早退之前设置——否则恰逢 poll 帧待发时，真实触发
@@ -656,7 +662,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     I.ensureElectronChatMinimizedStateBridge = function ensureElectronChatMinimizedStateBridge() {
-        if (!I.isElectronChatWindow() || I.electronChatMinimizedStateTimer) return;
+        if (!requireBinding(I, 'isElectronChatWindow')() || I.electronChatMinimizedStateTimer) return;
         scheduleElectronChatMinimizedState('init');
         I.electronChatMinimizedStatePollTick = 0;
         I.electronChatMinimizedStateTimer = window.setInterval(function () {
@@ -742,17 +748,17 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             ? options.reason
             : 'cat1-pair-move';
         if (isHostDragActive()) return;
-        if (I.isElectronLinuxRuntime() && !force) return;
+        if (requireBinding(I, 'isElectronLinuxRuntime')() && !force) return;
         var bridge = getElectronIdleDockBridge();
         if (!bridge || !isElectronChatWindowCollapsed(bridge)) return;
-        if (I.hasElectronIdleDockPendingOrActive()) return;
+        if (requireBinding(I, 'hasElectronIdleDockPendingOrActive')()) return;
         var authGeo = readAuthoritativeSurfaceGeometry();
         var carrierBounds = authGeo && authGeo.bounds ? authGeo.bounds : null;
         if (!carrierBounds) {
             try {
                 carrierBounds = await bridge.getBounds();
             } catch (_) {}
-            if (isHostDragActive() || !isElectronChatWindowCollapsed(bridge) || I.hasElectronIdleDockPendingOrActive()) {
+            if (isHostDragActive() || !isElectronChatWindowCollapsed(bridge) || requireBinding(I, 'hasElectronIdleDockPendingOrActive')()) {
                 return;
             }
         }
@@ -775,8 +781,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         var reason = options && typeof options.reason === 'string' && options.reason
             ? options.reason
             : (options && typeof options.source === 'string' && options.source ? options.source : 'cat1-pair-move');
-        if (!I.isElectronChatWindow()) return;
-        if (I.isElectronLinuxRuntime() && !force) return;
+        if (!requireBinding(I, 'isElectronChatWindow')()) return;
+        if (requireBinding(I, 'isElectronLinuxRuntime')() && !force) return;
         I.electronCat1PairMovePendingBounds = normalizeElectronRect({
             left: bounds && Number.isFinite(Number(bounds.left)) ? bounds.left : bounds && bounds.x,
             top: bounds && Number.isFinite(Number(bounds.top)) ? bounds.top : bounds && bounds.y,
@@ -802,8 +808,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     function isElectronIdleDockCurrent(generation: any) {
-        if (I.isIdleDockPlaygroundBlocked()) {
-            I.suspendIdleDockForPlayground();
+        if (requireBinding(I, 'isIdleDockPlaygroundBlocked')()) {
+            requireBinding(I, 'suspendIdleDockForPlayground')();
             return false;
         }
         return I.electronIdleDockDesired && generation === I.electronIdleDockGeneration;
@@ -811,7 +817,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     function clearElectronIdleDockState() {
         I.electronIdleDockDesired = false;
-        I.electronIdleDockGeneration += 1;
+        I.electronIdleDockGeneration = (I.electronIdleDockGeneration ?? 0) + 1;
         I.electronIdleDockActive = false;
         I.electronIdleDockTriggeredCollapse = false;
         I.electronIdleDockSavedBounds = null;
@@ -822,20 +828,20 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         I.electronIdleDockDeferredByHostDrag = false;
         clearElectronIdleDockRetry();
         clearElectronIdleDockPositionFrame();
-        I.electronIdleDockPositionSeq += 1;
+        I.electronIdleDockPositionSeq = (I.electronIdleDockPositionSeq ?? 0) + 1;
     }
 
     function isElectronIdleDockPositionCurrent(positionSeq: any) {
-        if (I.isIdleDockPlaygroundBlocked()) {
-            I.suspendIdleDockForPlayground();
+        if (requireBinding(I, 'isIdleDockPlaygroundBlocked')()) {
+            requireBinding(I, 'suspendIdleDockForPlayground')();
             return false;
         }
         return positionSeq === I.electronIdleDockPositionSeq && I.electronIdleDockActive && I.electronIdleDockDesired;
     }
 
     function isElectronIdleDockExitCurrent(generation: any) {
-        if (I.isIdleDockPlaygroundBlocked()) {
-            I.suspendIdleDockForPlayground();
+        if (requireBinding(I, 'isIdleDockPlaygroundBlocked')()) {
+            requireBinding(I, 'suspendIdleDockForPlayground')();
             return false;
         }
         return generation === I.electronIdleDockGeneration && !I.electronIdleDockDesired;
@@ -850,7 +856,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     function setElectronIdleDockTargetRect(targetRect: any) {
         I.electronIdleDockLastScreenRect = targetRect;
-        I.electronIdleDockPositionSeq += 1;
+        I.electronIdleDockPositionSeq = (I.electronIdleDockPositionSeq ?? 0) + 1;
     }
 
     function scheduleElectronIdleDockPosition() {
@@ -862,6 +868,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     async function applyElectronIdleDockPosition() {
+        requireHostFields(I, 'HOME_IDLE_DOCK_GAP');
         var bridge = getElectronIdleDockBridge();
         var targetRect = normalizeElectronRect(I.electronIdleDockLastScreenRect);
         var positionSeq = I.electronIdleDockPositionSeq;
@@ -966,7 +973,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     I.hasElectronIdleDockPendingOrActive = function hasElectronIdleDockPendingOrActive() {
-        return I.electronIdleDockActive || I.electronIdleDockEntering || I.electronIdleDockDesired || I.electronIdleDockRetryTimer;
+        return !!(I.electronIdleDockActive || I.electronIdleDockEntering || I.electronIdleDockDesired || I.electronIdleDockRetryTimer);
     }
 
     function shouldIgnoreElectronIdleDockInactiveViewportResize(detail: any, activeTier: any) {
@@ -1015,15 +1022,15 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     async function enterElectronIdleDock(screenRect: any) {
-        if (I.isIdleDockPlaygroundBlocked()) {
-            I.suspendIdleDockForPlayground();
+        if (requireBinding(I, 'isIdleDockPlaygroundBlocked')()) {
+            requireBinding(I, 'suspendIdleDockForPlayground')();
             return;
         }
         if (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive()) return;
         // full 独立窗口（Electron part B）完全避开 idle-dock —— 与 web 路径 enterIdleDock 的
         // full 守卫对偶：CAT2/CAT3 idle tier 不应把展开的 full 窗口自动折叠/贴猫。full 用旧版
         // 独立窗口折叠机制（preload 物理缩窗），不参与 idle-dock。
-        if (I.getCurrentChatSurfaceMode() === 'full' || isLegacyFullMinimizedBall()) return;
+        if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'full' || isLegacyFullMinimizedBall()) return;
         // 隐藏的聊天窗口不 idle-dock：full 激活时 compact 窗口被 .hide()（document.hidden=true）
         // 仍会收到 idle 事件，若不挡会在后台折叠并 spawn 出与当前可见 surface 无关的毛线球。
         // 正常 minimized 态用 dimReactChatForMinimize(setOpacity 0) 而非 hide，document.hidden
@@ -1034,9 +1041,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (!bridge || !targetRect) return;
         if (!I.electronIdleDockDesired) {
             I.electronIdleDockDesired = true;
-            I.electronIdleDockGeneration += 1;
+            I.electronIdleDockGeneration = (I.electronIdleDockGeneration ?? 0) + 1;
         }
-        var generation = I.electronIdleDockGeneration;
+        var generation = requireBinding(I, 'electronIdleDockGeneration');
         setElectronIdleDockTargetRect(targetRect);
 
         if (I.electronIdleDockActive) {
@@ -1139,8 +1146,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     I.exitElectronIdleDock = async function exitElectronIdleDock(options: any) {
-        if (I.isIdleDockPlaygroundBlocked()) {
-            I.suspendIdleDockForPlayground();
+        requireHostFields(I, 'HOME_IDLE_DOCK_GAP');
+        if (requireBinding(I, 'isIdleDockPlaygroundBlocked')()) {
+            requireBinding(I, 'suspendIdleDockForPlayground')();
             return;
         }
         var preserveCurrentPosition = !!(options && options.preserveCurrentPosition);
@@ -1235,33 +1243,33 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     I.handleElectronIdleReturnBallState = function handleElectronIdleReturnBallState(detail: any) {
-        if (!I.isElectronChatWindow()) return;
-        if (I.isIdleDockPlaygroundBlocked()) {
-            I.suspendIdleDockForPlayground();
+        if (!requireBinding(I, 'isElectronChatWindow')()) return;
+        if (requireBinding(I, 'isIdleDockPlaygroundBlocked')()) {
+            requireBinding(I, 'suspendIdleDockForPlayground')();
             return;
         }
         var tier = detail && detail.tier;
         var activeTier = tier === I.IDLE_DOCK_TIER_CAT2 || tier === I.IDLE_DOCK_TIER_CAT3;
         if (detail && detail.visible && activeTier && detail.screenRect) {
-            if (!I.hasElectronIdleDockPendingOrActive()) {
+            if (!requireBinding(I, 'hasElectronIdleDockPendingOrActive')()) {
                 enterElectronIdleDock(detail.screenRect);
             }
             return;
         }
-        if (!I.hasElectronIdleDockPendingOrActive()) {
+        if (!requireBinding(I, 'hasElectronIdleDockPendingOrActive')()) {
             // The cat woke up on its own earlier and the window stayed collapsed.
             // Only the return ball going away (the user brought her back) reopens it.
             if (I.electronIdleDockParkedRestoreBounds && detail && !detail.visible &&
                 !shouldIgnoreElectronIdleDockTransientDragHide(detail) &&
                 !shouldIgnoreElectronIdleDockInactiveViewportResize(detail, activeTier)) {
-                I.exitElectronIdleDock({});
+                requireBinding(I, 'exitElectronIdleDock')({});
             }
             return;
         }
         if (detail && detail.reason === 'cat-sleep-wake-demotion') {
             // Waking up is not the user coming back: leave the yarn ball collapsed
             // where it is, and keep the reopen for the real return.
-            I.exitElectronIdleDock({
+            requireBinding(I, 'exitElectronIdleDock')({
                 preserveCurrentPosition: true,
                 parkRestoreForReturn: true,
             });
@@ -1281,7 +1289,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             detail.reason === 'return-ball-drag-demotion'
             || detail.reason === 'return-ball-drag-end'
         );
-        I.exitElectronIdleDock({
+        requireBinding(I, 'exitElectronIdleDock')({
             preserveCurrentPosition: shouldPreserveCurrentPosition,
             preserveScreenRect: shouldPreserveCurrentPosition ? detail.screenRect : null,
         });
@@ -1290,17 +1298,17 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     // Enter idle-dock: minimize if needed, then position next to return-ball.
     // Enters through chatSurfaceMode so compact/full/minimized state stays in sync.
     I.enterIdleDock = function enterIdleDock() {
-        if (I.isIdleDockPlaygroundBlocked()) {
-            I.suspendIdleDockForPlayground();
+        if (requireBinding(I, 'isIdleDockPlaygroundBlocked')()) {
+            requireBinding(I, 'suspendIdleDockForPlayground')();
             return;
         }
         if (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive()) return;
-        if (I.isElectronChatWindow()) return;
+        if (requireBinding(I, 'isElectronChatWindow')()) return;
         // full 完全避开 idle-dock：CAT2/CAT3 视觉层级不应把展开的 full 窗口自动
         // 最小化成球。这个检查必须在触发最小化之前，而不只在算 dock 位置时
         // （getIdleDockTarget 的 isLegacyFullMinimizedBall 守卫只能阻止 dock 定位，
         // 阻止不了 setChatSurfaceMode('minimized') 本身）。
-        if (I.getCurrentChatSurfaceMode() === 'full' || isLegacyFullMinimizedBall()) return;
+        if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'full' || isLegacyFullMinimizedBall()) return;
         // setChatSurfaceMode would reject this minimize, but the fallback below
         // would still force the shell into its minimized look.
         if (!isSurfaceMinimized() && (I.shellStateMachine && typeof I.shellStateMachine.canOwnerCollapse === 'function'
@@ -1311,7 +1319,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         I.idleDockParkedRestore = null;
         if (isSurfaceMinimized()) {
             // Already minimized — save current position and dock immediately.
-            var shell = I.getShell();
+            var shell = requireBinding(I, 'getShell')();
             if (shell) {
                 var rect = shell.getBoundingClientRect();
                 I.idleDockSavedPosition = { left: rect.left, top: rect.top };
@@ -1328,7 +1336,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             // Not minimized — trigger normal minimize, observe for completion.
             I.idleDockTriggeredMinimize = true;
             stopIdleDockMinimizeObserver();
-            var shell = I.getShell();
+            const shell = requireBinding(I, 'getShell')();
             if (!shell) return;
 
             var observer = new MutationObserver(function () {
@@ -1340,6 +1348,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             I.idleDockMinimizeObserver = observer;
             I.idleDockMinimizeObserver.observe(shell, { attributes: true, attributeFilter: ['class'] });
 
+            requireHostFields(I, 'setChatSurfaceMode');
             I.setChatSurfaceMode('minimized', { owner: 'idle-dock' });
             scheduleIdleDockMinimizeFallback(shell);
         }
@@ -1347,8 +1356,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     // Exit idle-dock: restore position and un-minimize if idle-dock triggered it.
     I.exitIdleDock = function exitIdleDock(options: any) {
-        if (I.isIdleDockPlaygroundBlocked()) {
-            I.suspendIdleDockForPlayground();
+        if (requireBinding(I, 'isIdleDockPlaygroundBlocked')()) {
+            requireBinding(I, 'suspendIdleDockForPlayground')();
             return;
         }
         var preserveCurrentPosition = !!(options && options.preserveCurrentPosition);
@@ -1358,9 +1367,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         var triggered = I.idleDockTriggeredMinimize;
         var wasTransitioning = I.isMinimizeTransitioning;
         var saved = I.idleDockSavedPosition;
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
 
-        I.clearIdleDockState();
+        requireBinding(I, 'clearIdleDockState')();
         // A wake-up only ever hands the reopen on: it keeps the one already owed
         // here, and takes over an active dock's duty further down.
         I.idleDockParkedRestore = parkRestoreForReturn && !wasActive ? parkedRestore : null;
@@ -1373,7 +1382,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                     shell.style.left = parkedRestore.position.left + 'px';
                     shell.style.top = parkedRestore.position.top + 'px';
                 }
-                I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
+                requireHostFields(I, 'setChatSurfaceMode');
+                I.setChatSurfaceMode(requireBinding(I, 'coerceChatSurfaceModeForHost')(I.lastRestorableChatSurfaceMode));
             }
             return;
         }
@@ -1403,13 +1413,13 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             }
             I.savedShellSize = null;
             I.savedShellPosition = null;
-            commitSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode), {
+            commitSurfaceMode(requireBinding(I, 'coerceChatSurfaceModeForHost')(I.lastRestorableChatSurfaceMode), {
                 source: 'idle-dock-cancel',
                 preserveRestorable: true
             });
-            I.renderWindow();
+            requireBinding(I, 'renderWindow')();
             syncMinimizeUI();
-            I.syncChatSurfaceModeUI();
+            requireBinding(I, 'syncChatSurfaceModeUI')();
             return;
         }
 
@@ -1417,23 +1427,25 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             if (parkRestoreForReturn) {
                 I.idleDockParkedRestore = { position: saved || null };
             }
-            I.syncChatSurfaceModeUI();
+            requireBinding(I, 'syncChatSurfaceModeUI')();
             return;
         }
 
         if (wasActive && triggered && isSurfaceMinimized()) {
-            I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
+            requireHostFields(I, 'setChatSurfaceMode');
+            I.setChatSurfaceMode(requireBinding(I, 'coerceChatSurfaceModeForHost')(I.lastRestorableChatSurfaceMode));
         }
     }
 
     // ── End idle-dock ────────────────────────────────────────────
 
     function getCompactMinimizeBallTargetRect() {
-        var root = I.getRoot();
+        requireHostFields(I, 'MINIMIZED_SIZE');
+        var root = requireBinding(I, 'getRoot')();
         if (!root || typeof root.querySelector !== 'function') return null;
         var button = root.querySelector('.compact-chat-minimize-ball');
         if (!button || typeof button.getBoundingClientRect !== 'function') return null;
-        var buttonRect = I.normalizeCompactDomRect(button.getBoundingClientRect());
+        var buttonRect = requireBinding(I, 'normalizeCompactDomRect')(button.getBoundingClientRect());
         if (!buttonRect) return null;
         return {
             width: I.MINIMIZED_SIZE,
@@ -1445,19 +1457,20 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     I.rememberCompactMinimizeBallTargetAnchor = function rememberCompactMinimizeBallTargetAnchor() {
         I.compactMinimizeBallTargetAnchor = null;
-        if (I.getCurrentChatSurfaceMode() !== 'compact') return null;
+        if (requireBinding(I, 'getCurrentChatSurfaceMode')() !== 'compact') return null;
         I.compactMinimizeBallTargetAnchor = getCompactMinimizeBallTargetRect();
         return I.compactMinimizeBallTargetAnchor;
     }
 
     function consumeCompactMinimizeBallTargetAnchor() {
-        var targetRect = I.normalizeCompactDomRect(I.compactMinimizeBallTargetAnchor);
+        var targetRect = requireBinding(I, 'normalizeCompactDomRect')(I.compactMinimizeBallTargetAnchor);
         I.compactMinimizeBallTargetAnchor = null;
         return targetRect;
     }
 
     function getMinimizedTargetFromCompactAnchor(anchorRect: any) {
-        anchorRect = I.normalizeCompactDomRect(anchorRect);
+        requireHostFields(I, 'MINIMIZED_SIZE');
+        anchorRect = requireBinding(I, 'normalizeCompactDomRect')(anchorRect);
         if (!anchorRect) return null;
         return {
             width: I.MINIMIZED_SIZE,
@@ -1485,6 +1498,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     // shell 左下角 fallback。
     function getMinimizedTarget(rect: any) {
         // 同窗页面重载后按状态直接画球：落点由 openWindow 指定（视图正中）。
+        requireHostFields(I, 'MINIMIZED_SIZE');
         var sameWindowTarget = I.sameWindowMinimizedTargetOverride;
         I.sameWindowMinimizedTargetOverride = null;
         if (sameWindowTarget) return sameWindowTarget;
@@ -1505,9 +1519,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     function getExpandedTargetFromSavedState() {
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return null;
-        if (I.isMobileWidth()) return null;
+        if (requireBinding(I, 'isMobileWidth')()) return null;
 
         var width = I.savedShellSize ? parseFloat(I.savedShellSize.width) : NaN;
         var height = I.savedShellSize ? parseFloat(I.savedShellSize.height) : NaN;
@@ -1517,8 +1531,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             height = rect.height;
         }
 
-        if (I.getCurrentChatSurfaceMode() === 'compact') {
-            var compactTarget = I.getCompactSurfaceTarget();
+        if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'compact') {
+            var compactTarget = requireBinding(I, 'getCompactSurfaceTarget')();
             if (compactTarget) {
                 return {
                     width: width,
@@ -1540,7 +1554,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         }
 
         var expandedTargetPosition = I.savedExpandedShellPosition
-            || I.getStoredPosition()
+            || requireBinding(I, 'getStoredPosition')()
             || (I.savedShellPosition
                 ? {
                     left: I.savedShellPosition.left,
@@ -1564,14 +1578,14 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         I.isMinimizeTransitioning = false;
         // 取消进行中的折叠/展开时一并清掉挂起的「按下挤压→瞬时折叠」延时（closeWindow
         // 也走这里），避免该回调在窗口关闭/重开后幽灵触发 setChatSurfaceMode('minimized')。
-        I.clearCompactMinimizePressTimer();
+        requireBinding(I, 'clearCompactMinimizePressTimer')();
         I.pendingChatSurfaceMode = null;
         pendingMinimizedSurfaceCommit = null;
     }
 
     // 最小化球皮肤跟随可恢复形态；紧凑 Electron 宿主会把历史 full 规整回 compact。
     function isLegacyFullMinimizedBall() {
-        return I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode) === 'full';
+        return requireBinding(I, 'coerceChatSurfaceModeForHost')(I.lastRestorableChatSurfaceMode) === 'full';
     }
 
     I.applyMinimizedBallSkin = function applyMinimizedBallSkin(ballIcon: any) {
@@ -1587,7 +1601,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 ballIcon.srcset = legacyFull ? '' : I.CHAT_MINIMIZED_BALL_ICON_SRCSET;
             }
         }
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (shell) {
             // Glow only renders together with .is-minimized (see
             // full-chat-minimize.css); harmless while full is expanded.
@@ -1600,11 +1614,14 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     function ensureMinimizedBallIcon() {
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return null;
-        var icon = shell.querySelector('.react-chat-minimized-icon');
+        let icon = shell.querySelector<HTMLImageElement>('.react-chat-minimized-icon');
         if (!icon) {
-            icon = document.createElement('img');
+            requireHostFields(I, 'CHAT_MINIMIZED_BALL_PLAYGROUND_ICON_SRC', 'CHAT_MINIMIZED_BALL_LEGACY_FULL_ICON_SRC',
+                'CHAT_MINIMIZED_BALL_ICON_SRC', 'CHAT_MINIMIZED_BALL_ICON_SRCSET');
+            const image: HTMLImageElement = document.createElement('img');
+            icon = image;
             icon.className = 'react-chat-minimized-icon';
             var legacyFullIcon = isLegacyFullMinimizedBall();
             icon.src = I.idleCatPlaygroundYarnSkinActive
@@ -1616,7 +1633,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 ? '' : I.CHAT_MINIMIZED_BALL_ICON_SRCSET;
             icon.alt = '';
             icon.draggable = false;
-            var handle = I.getHeader();
+            var handle = requireBinding(I, 'getHeader')();
             if (handle) {
                 handle.appendChild(icon);
             } else {
@@ -1655,7 +1672,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     function nekoPowerAskWaitingLabel() {
-        return I.getI18nText('chat.nekoPowerAskWaitingBadge', '喵能力在等你回话');
+        return requireBinding(I, 'getI18nText')('chat.nekoPowerAskWaitingBadge', '喵能力在等你回话');
     }
 
     function truncateBadgeLine(raw: any, maxLen: any) {
@@ -1706,16 +1723,16 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             if (famTitle) return truncateBadgeLine(famTitle, 24);
             var preset = typeof task.familiar.preset === 'string' ? task.familiar.preset.trim() : '';
             if (preset && /^[a-z_]+$/.test(preset)) {
-                var roleLabel = I.getI18nText('agent.taskHud.roles.' + preset, '');
+                var roleLabel = requireBinding(I, 'getI18nText')('agent.taskHud.roles.' + preset, '');
                 if (roleLabel) return truncateBadgeLine(roleLabel, 24);
             }
         }
         var rawType = (task && (task.type || task.source)) || '';
         if (rawType === 'user_plugin' || rawType === 'plugin_direct') {
             var params = task.params || {};
-            return truncateBadgeLine(params.plugin_name || params.plugin_id || I.getI18nText('agent.taskHud.typeUserPlugin', '用户插件'), 24);
+            return truncateBadgeLine(params.plugin_name || params.plugin_id || requireBinding(I, 'getI18nText')('agent.taskHud.typeUserPlugin', '用户插件'), 24);
         }
-        return truncateBadgeLine(I.getI18nText('agent.taskHud.typeTaskAgent', '使魔'), 24);
+        return truncateBadgeLine(requireBinding(I, 'getI18nText')('agent.taskHud.typeTaskAgent', '使魔'), 24);
     }
 
     function resolveTaskOutcomeBrief(task: any) {
@@ -1763,7 +1780,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         return truncateBadgeLine(question.line || question.question || question.plan_summary || '', 60);
     }
 
-    function readActiveLanlanFilter() {
+    function readActiveCharacterFilter() {
         return (window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string')
             ? window.lanlan_config.lanlan_name.trim()
             : '';
@@ -1817,7 +1834,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     function computeBallBadgeState(nowMs?: any) {
         var now = typeof nowMs === 'number' ? nowMs : Date.now();
-        var curLanlan = readActiveLanlanFilter();
+        var curCharacter = readActiveCharacterFilter();
         var tasks = Array.isArray(ballTrackedTasks) ? ballTrackedTasks : [];
         var waitingCount = 0;
         var failedUnreadCount = 0;
@@ -1828,7 +1845,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
         tasks.forEach(function (task) {
             if (!task || typeof task !== 'object' || !task.id) return;
-            if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
+            if (curCharacter && task.lanlan_name && task.lanlan_name !== curCharacter) return;
             var status = String(task.status || '');
             var params = task.params && typeof task.params === 'object' ? task.params : {};
             var taskTitle = truncateBadgeLine(params.description || params.instruction || task.title || '', 40);
@@ -1960,29 +1977,29 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 var parts = [];
                 if (waitingCount > 0) {
                     parts.push(interpolateBadgeText(
-                        I.getI18nText('chat.ballBadgeWaitingCount', '{{count}} 件等你回话'),
+                        requireBinding(I, 'getI18nText')('chat.ballBadgeWaitingCount', '{{count}} 件等你回话'),
                         { count: waitingCount }
                     ));
                 }
                 if (failedUnreadCount > 0) {
                     parts.push(interpolateBadgeText(
-                        I.getI18nText('chat.ballBadgeFailedCount', '{{count}} 件执行出错'),
+                        requireBinding(I, 'getI18nText')('chat.ballBadgeFailedCount', '{{count}} 件执行出错'),
                         { count: failedUnreadCount }
                     ));
                 }
                 if (runningCount > 0) {
                     parts.push(interpolateBadgeText(
-                        I.getI18nText('chat.ballBadgeRunningCount', '{{count}} 只使魔进行中'),
+                        requireBinding(I, 'getI18nText')('chat.ballBadgeRunningCount', '{{count}} 只使魔进行中'),
                         { count: runningCount }
                     ));
                 }
                 if (recentDoneCount > 0) {
                     parts.push(interpolateBadgeText(
-                        I.getI18nText('chat.ballBadgeDoneCount', '{{count}} 件任务已完成'),
+                        requireBinding(I, 'getI18nText')('chat.ballBadgeDoneCount', '{{count}} 件任务已完成'),
                         { count: recentDoneCount }
                     ));
                 }
-                var sep = I.getI18nText('chat.ballBadgeSeparator', '，');
+                var sep = requireBinding(I, 'getI18nText')('chat.ballBadgeSeparator', '，');
                 label = parts.join(sep);
             }
         }
@@ -2008,7 +2025,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         badge = document.createElement('span');
         badge.className = NEKOPOWER_ASK_BADGE_CLASS;
         badge.setAttribute('aria-hidden', 'true');
-        var handle = I.getHeader();
+        var handle = requireBinding(I, 'getHeader')();
         (handle || shell).appendChild(badge);
         return badge;
     }
@@ -2018,20 +2035,28 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     // 办完 = 点亮的圆里一个猫爪；在办的使魔不挂记号（悬浮窗里也不挂）。几件事、什么事写在预览气泡最上面，
     // 记号本身不再弹悬停提示（以前那条提示会压在气泡上）。桌面壳的小球照旧收 badge_text。
     var BALL_MARK_OF_MODE: Record<string, string> = { waiting: 'ask', failed: 'failed', done: 'done' };
-    var BALL_MARK_SVG: Record<string, string> = {
-        ask: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 6.1a2.1 2.1 0 1 1 3 1.9c-.6.3-1 .8-1 1.5v.3"/><path d="M8 12.2v.05"/></svg>',
-        failed: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.4v4.4"/><path d="M8 11.6v.05"/></svg>'
-    };
+    // 问号、感叹号走图标登记表（question、exclaim：不带圈的字形，圈和底色是记号自己的）；
+    // 有底色的小记号里线要粗，加 nk-icon--bold。办完的猫爪由样式表画
+    var BALL_MARK_ICON: Record<string, string> = { ask: 'question', failed: 'exclaim' };
+    function fillBallMark(badge: any, kind: string) {
+        badge.innerHTML = '';
+        var name = BALL_MARK_ICON[kind];
+        if (name && window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            badge.appendChild(window.NekoIcons.create(name, { className: 'nk-icon--bold' }));
+        }
+    }
 
     function applyBallBadgeDom(state: any) {
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         if (!shell) return;
         var kind = BALL_MARK_OF_MODE[state.mode] || '';
         if (state.mode !== 'none') {
             var badge = ensureNekoPowerAskBadge(shell);
-            if (badge.getAttribute('data-kind') !== kind) {
+            // 记号里该有图标却还空着的也重画：图标登记表可能比这段脚本晚加载（chat.html 里就是），
+            // 那时只写上了 data-kind、没画出字形；不补这一条，同一种状态之后的刷新都会被跳过，记号一直是空圈
+            if (badge.getAttribute('data-kind') !== kind || (BALL_MARK_ICON[kind] && !badge.firstElementChild)) {
                 badge.setAttribute('data-kind', kind);
-                badge.innerHTML = BALL_MARK_SVG[kind] || '';
+                fillBallMark(badge, kind);
             }
             shell.setAttribute('data-neko-ball-badge-mode', state.mode);
         } else {
@@ -2051,7 +2076,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     function markBallBadgeSeenInternal(seenTerminalKeys?: any) {
         var mutated = false;
-        var curLanlan = readActiveLanlanFilter();
+        var curCharacter = readActiveCharacterFilter();
         var allowedKeys: any = null;
         if (Array.isArray(seenTerminalKeys)) {
             allowedKeys = Object.create(null);
@@ -2061,7 +2086,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         }
         (Array.isArray(ballTrackedTasks) ? ballTrackedTasks : []).forEach(function (task) {
             if (!task || typeof task !== 'object' || !task.id) return;
-            if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
+            if (curCharacter && task.lanlan_name && task.lanlan_name !== curCharacter) return;
             var seenKey = terminalSeenKeyOf(task);
             if (!seenKey) return;
             if (allowedKeys && !allowedKeys[seenKey]) return;
@@ -2092,7 +2117,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (forceEmit || changed) {
             if (lastDispatchedBallBadgeSignature || state.mode !== 'none' || forceEmit) {
                 lastDispatchedBallBadgeSignature = signature;
-                I.dispatchHostEvent('nekopower-ask-waiting-change', state);
+                requireBinding(I, 'dispatchHostEvent')('nekopower-ask-waiting-change', state);
             }
         }
         syncPreviewIfItsTasksChanged();
@@ -2100,7 +2125,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     // 气泡里的使魔动态变了就让预览跟着刷新（比的是气泡实际看到的条目，含只有「喵能力在等你回话」时补的那条）
     function syncPreviewIfItsTasksChanged() {
-        var previewSig = JSON.stringify(I.getBallTasksPreview());
+        var previewSig = JSON.stringify(requireBinding(I, 'getBallTasksPreview')());
         if (previewSig === lastNotifiedPreviewSignature) return;
         lastNotifiedPreviewSignature = previewSig;
         if (typeof I.syncMinimizedChatMessage === 'function') {
@@ -2155,7 +2180,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         var signature = JSON.stringify(state);
         if (lastDispatchedBallBadgeSignature && signature !== lastDispatchedBallBadgeSignature) {
             lastDispatchedBallBadgeSignature = signature;
-            I.dispatchHostEvent('nekopower-ask-waiting-change', state);
+            requireBinding(I, 'dispatchHostEvent')('nekopower-ask-waiting-change', state);
         }
     };
 
@@ -2172,13 +2197,13 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         var signature = JSON.stringify(state);
         if (signature !== lastDispatchedBallBadgeSignature) {
             lastDispatchedBallBadgeSignature = signature;
-            I.dispatchHostEvent('nekopower-ask-waiting-change', state);
+            requireBinding(I, 'dispatchHostEvent')('nekopower-ask-waiting-change', state);
         }
     };
 
     window.addEventListener('neko:agent-tasks-updated', function (event: any) {
         var detail = event && event.detail ? event.detail : null;
-        I.syncAgentTaskBadge(detail && Array.isArray(detail.tasks) ? detail.tasks : null);
+        requireBinding(I, 'syncAgentTaskBadge')(detail && Array.isArray(detail.tasks) ? detail.tasks : null);
     });
 
     // 换了界面语言：按新语言重算角标悬停文案并通知桌面壳（空闲态不发空事件）。
@@ -2188,42 +2213,46 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     });
 
     I.setCompactChatState = function setCompactChatState(nextCompactChatState: any) {
-        var normalized = I.normalizeCompactChatState(nextCompactChatState);
-        if (normalized === 'input' && (I.state.homeTutorialInputLocked || I.isHomeTutorialInteractionLocked())) {
-            return I.getCurrentCompactChatState();
+        requireHostFields(I, 'state');
+        var normalized = requireBinding(I, 'normalizeCompactChatState')(nextCompactChatState);
+        if (normalized === 'input' && (I.state.homeTutorialInputLocked || requireBinding(I, 'isHomeTutorialInteractionLocked')())) {
+            return requireBinding(I, 'getCurrentCompactChatState')();
         }
         if (I.state.compactChatState === normalized) {
             return normalized;
         }
         I.state.compactChatState = normalized;
-        I.renderWindow();
-        I.syncChatSurfaceModeUI();
-        I.dispatchHostEvent('compact-chat-state-change', {
+        requireBinding(I, 'renderWindow')();
+        requireBinding(I, 'syncChatSurfaceModeUI')();
+        requireBinding(I, 'dispatchHostEvent')('compact-chat-state-change', {
             state: normalized
         });
         return normalized;
     }
 
     function nextTutorialChatRequestId(prefix: any) {
+        requireHostFields(I, 'tutorialChatRequestSeq');
         I.tutorialChatRequestSeq += 1;
         return prefix + '-' + Date.now() + '-' + I.tutorialChatRequestSeq;
     }
 
     function isHomeTutorialCompactOverrideActive() {
+        requireHostFields(I, 'state');
         return !!(I.state.homeTutorialInputLocked || I.state.homeTutorialInteractionLocked);
     }
 
     I.captureHomeTutorialCompactChatState = function captureHomeTutorialCompactChatState() {
         if (I.homeTutorialCompactChatStateSnapshot === null) {
-            I.homeTutorialCompactChatStateSnapshot = I.getCurrentCompactChatState();
+            I.homeTutorialCompactChatStateSnapshot = requireBinding(I, 'getCurrentCompactChatState')();
         }
     };
 
     I.restoreHomeTutorialCompactChatState = function restoreHomeTutorialCompactChatState(releaseSnapshot: any) {
+        requireHostFields(I, 'state');
         if (I.homeTutorialCompactChatStateSnapshot === null) {
             return false;
         }
-        I.state.compactChatState = I.normalizeCompactChatState(I.homeTutorialCompactChatStateSnapshot);
+        I.state.compactChatState = requireBinding(I, 'normalizeCompactChatState')(I.homeTutorialCompactChatStateSnapshot);
         if (releaseSnapshot === true) {
             I.homeTutorialCompactChatStateSnapshot = null;
         }
@@ -2234,29 +2263,30 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (!isHomeTutorialCompactOverrideActive()) {
             return false;
         }
-        var props = I.ensureViewProps();
+        var props = requireBinding(I, 'ensureViewProps')();
         var avatarMenuOpen = closingTool !== 'avatar-menu'
             && props.avatarToolMenuOpenRequest
             && props.avatarToolMenuOpenRequest.open === true;
-        var compactFanOpen = closingTool !== 'compact-fan'
-            && props.compactToolFanOpenRequest
-            && props.compactToolFanOpenRequest.open === true;
-        if (avatarMenuOpen || compactFanOpen) {
+        var compactDrawerOpen = closingTool !== 'compact-drawer'
+            && props.compactToolDrawerOpenRequest
+            && props.compactToolDrawerOpenRequest.open === true;
+        if (avatarMenuOpen || compactDrawerOpen) {
             return false;
         }
-        return I.restoreHomeTutorialCompactChatState(false);
+        return requireBinding(I, 'restoreHomeTutorialCompactChatState')(false);
     }
 
     I.setAvatarToolMenuOpen = function setAvatarToolMenuOpen(open: any, reason: any) {
-        if (open === true && I.getCurrentChatSurfaceMode() === 'compact') {
+        requireHostFields(I, 'state');
+        if (open === true && requireBinding(I, 'getCurrentChatSurfaceMode')() === 'compact') {
             if (isHomeTutorialCompactOverrideActive()) {
-                I.captureHomeTutorialCompactChatState();
+                requireBinding(I, 'captureHomeTutorialCompactChatState')();
             }
             I.state.compactChatState = 'input';
         } else if (open !== true) {
             restoreHomeTutorialCompactStateAfterToolClose('avatar-menu');
         }
-        I.setViewProps({
+        requireBinding(I, 'setViewProps')({
             avatarToolMenuOpenRequest: {
                 id: nextTutorialChatRequestId('avatar-tool-menu'),
                 open: open === true,
@@ -2266,18 +2296,19 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         return true;
     }
 
-    I.setCompactToolFanOpen = function setCompactToolFanOpen(open: any, reason: any) {
-        if (open === true && I.getCurrentChatSurfaceMode() === 'compact') {
+    I.setCompactToolDrawerOpen = function setCompactToolDrawerOpen(open: boolean, reason?: string) {
+        requireHostFields(I, 'state');
+        if (open === true && requireBinding(I, 'getCurrentChatSurfaceMode')() === 'compact') {
             if (isHomeTutorialCompactOverrideActive()) {
-                I.captureHomeTutorialCompactChatState();
+                requireBinding(I, 'captureHomeTutorialCompactChatState')();
             }
             I.state.compactChatState = 'input';
         } else if (open !== true) {
-            restoreHomeTutorialCompactStateAfterToolClose('compact-fan');
+            restoreHomeTutorialCompactStateAfterToolClose('compact-drawer');
         }
-        I.setViewProps({
-            compactToolFanOpenRequest: {
-                id: nextTutorialChatRequestId('compact-tool-fan'),
+        requireBinding(I, 'setViewProps')({
+            compactToolDrawerOpenRequest: {
+                id: nextTutorialChatRequestId('compact-tool-drawer'),
                 open: open === true,
                 reason: typeof reason === 'string' ? reason : ''
             }
@@ -2297,21 +2328,42 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             userAction: commit.userAction,
             preserveRestorable: true
         });
-        I.resetCompactChatState();
-        I.renderWindow();
-        I.syncChatSurfaceModeUI();
-        I.dispatchHostEvent('chat-surface-mode-change', {
+        requireBinding(I, 'resetCompactChatState')();
+        requireBinding(I, 'renderWindow')();
+        requireBinding(I, 'syncChatSurfaceModeUI')();
+        requireBinding(I, 'dispatchHostEvent')('chat-surface-mode-change', {
             mode: commit.mode,
             previousMode: commit.previousMode
         });
         return true;
     }
 
+    // 球还画着的时候调：同窗先让桌面端把视图同步撑回原来那条的大小（球被拖过就跟着球挪，
+    // 球在屏幕上的位置不变，视图原点变了由 view-shift 事件把页面元素挪回去），再把球钉在原地，
+    // 条从这颗球开始放线。
+    function prepareCompactExpandFromBall() {
+        I.compactUnfoldFrom = null;
+        if (isSameWindowHost()) {
+            var sameWindowApi = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            if (sameWindowApi && typeof sameWindowApi.prepareExpand === 'function') {
+                try { sameWindowApi.prepareExpand(); } catch (_) {}
+            }
+        }
+        if (usesPageBall() && !window.__NEKO_IS_ELECTRON_PET__
+            && typeof I.pinMinimizedYarnGhost === 'function') {
+            var pinnedBall = I.pinMinimizedYarnGhost();
+            if (pinnedBall) {
+                compactUnfoldSeq += 1;
+                I.compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };
+            }
+        }
+    }
+
     I.setChatSurfaceMode = function setChatSurfaceMode(nextMode: any) {
         var options = arguments.length > 1 ? arguments[1] : null;
         var transitionOptions = options && typeof options === 'object' ? options : {};
-        var normalized = I.coerceChatSurfaceModeForHost(nextMode);
-        var previousMode = I.getCurrentChatSurfaceMode();
+        var normalized = requireBinding(I, 'coerceChatSurfaceModeForHost')(nextMode);
+        var previousMode = requireBinding(I, 'getCurrentChatSurfaceMode')();
         var nextMinimized = normalized === 'minimized';
         var previousMinimized = previousMode === 'minimized';
 
@@ -2336,7 +2388,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             if (I.isMinimizeTransitioning) {
                 I.pendingChatSurfaceMode = null;
             }
-            I.syncChatSurfaceModeUI();
+            requireBinding(I, 'syncChatSurfaceModeUI')();
             return normalized;
         }
 
@@ -2357,31 +2409,31 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         // 快速跳变会让 280ms 内的陈旧折叠回调在 mode 又回到 compact 时误折叠刚恢复的表面（Codex P2，
         // 仅靠回调里 getCurrentChatSurfaceMode()==='compact' 守卫挡不住这种 hop）。timer 自身的
         // minimize 调用此时 timer 已=0，clear 为 no-op，不影响正常折叠。
-        I.clearCompactMinimizePressTimer();
+        requireBinding(I, 'clearCompactMinimizePressTimer')();
 
         if (!previousMinimized && nextMinimized && previousMode === 'compact') {
-            I.rememberCompactMinimizeBallTargetAnchor();
+            requireBinding(I, 'rememberCompactMinimizeBallTargetAnchor')();
         }
 
-        if (!nextMinimized) {
+        if (normalized !== 'minimized') {
             I.lastRestorableChatSurfaceMode = normalized;
-        } else if (!previousMinimized) {
+        } else if (previousMode !== 'minimized') {
             I.lastRestorableChatSurfaceMode = previousMode;
         }
 
         // 同窗：收着期间小剧场可能已经要求了输入态（setViewProps），放出条时照它来。其他时候展开都是默认态。
         var explicitDesiredCompactState = transitionOptions.desiredCompactState
-            ? I.normalizeCompactChatState(transitionOptions.desiredCompactState)
+            ? requireBinding(I, 'normalizeCompactChatState')(transitionOptions.desiredCompactState)
             : null;
         var requestedCompactState = explicitDesiredCompactState
-            || (previousMinimized && isSameWindowHost() && I.isTheaterPresentationActive()
-                ? I.getCurrentCompactChatState()
+            || (previousMinimized && isSameWindowHost() && requireBinding(I, 'isTheaterPresentationActive')()
+                ? requireBinding(I, 'getCurrentCompactChatState')()
                 : 'default');
-        I.resetCompactChatState();
-        I.syncGoodbyeComposerHidden('chat-surface-mode-change', { localOnly: true });
-        I.requestGoodbyeComposerHiddenState('chat-surface-mode-change');
+        requireBinding(I, 'resetCompactChatState')();
+        requireBinding(I, 'syncGoodbyeComposerHidden')('chat-surface-mode-change', { localOnly: true });
+        requireBinding(I, 'requestGoodbyeComposerHiddenState')('chat-surface-mode-change');
 
-        if (!previousMinimized && nextMinimized && previousMode === 'full' && !I.isElectronChatWindow() && I.getShell()) {
+        if (!previousMinimized && nextMinimized && previousMode === 'full' && !requireBinding(I, 'isElectronChatWindow')() && requireBinding(I, 'getShell')()) {
             pendingMinimizedSurfaceCommit = {
                 mode: normalized,
                 previousMode: previousMode,
@@ -2397,23 +2449,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         // 网页上从小球回到条：小球先钉在原地，条从这颗球开始放线（球被拖开过的话先滚回来）；
         // 条画好第一帧后回调 handleCompactUnfoldPainted 拿掉它。桌面端小球是壳的另一个窗口，不走这里。
         I.compactUnfoldFrom = null;
-        var pageMinimizedBall = usesPageBall() && !window.__LANLAN_IS_ELECTRON_PET__;
-        // 同窗：钉替身球之前先让桌面端把视图同步撑回原来那条的大小（球被拖过就跟着球挪），
-        // 球在屏幕上的位置不变（视图原点变了由 view-shift 事件把页面元素挪回去）。
-        if (previousMinimized && normalized === 'compact' && isSameWindowHost()) {
-            var sameWindowApi = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
-            if (sameWindowApi && typeof sameWindowApi.prepareExpand === 'function') {
-                try { sameWindowApi.prepareExpand(); } catch (_) {}
-            }
-        }
-        if (previousMinimized && normalized === 'compact'
-            && pageMinimizedBall
-            && typeof I.pinMinimizedYarnGhost === 'function') {
-            var pinnedBall = I.pinMinimizedYarnGhost();
-            if (pinnedBall) {
-                compactUnfoldSeq += 1;
-                I.compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };
-            }
+        var pageMinimizedBall = usesPageBall() && !window.__NEKO_IS_ELECTRON_PET__;
+        if (previousMinimized && normalized === 'compact') {
+            prepareCompactExpandFromBall();
         }
         commitSurfaceMode(normalized, {
             source: transitionOptions.source || 'set-chat-surface-mode',
@@ -2422,16 +2460,16 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             userAction: transitionOptions.userAction,
             preserveRestorable: true
         });
-        I.persistChatSurfaceModePreference(normalized);
+        requireBinding(I, 'persistChatSurfaceModePreference')(normalized);
         if (normalized === 'compact') {
-            I.seedCompactSurfaceAnchorForRender();
+            requireBinding(I, 'seedCompactSurfaceAnchorForRender')();
             if (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive()) {
-                I.setCompactChatState('input');
+                requireBinding(I, 'setCompactChatState')('input');
             } else if (requestedCompactState !== 'default') {
-                I.setCompactChatState(requestedCompactState);
+                requireBinding(I, 'setCompactChatState')(requestedCompactState);
             }
         }
-        I.renderWindow();
+        requireBinding(I, 'renderWindow')();
 
         if (nextMinimized !== previousMinimized) {
             // compact 按钮路径已在 React surface 内完成毛线球按压与右→左擦除；这里只落到最终球态。
@@ -2455,10 +2493,10 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 setMinimized(nextMinimized);
             }
         } else {
-            I.syncChatSurfaceModeUI();
+            requireBinding(I, 'syncChatSurfaceModeUI')();
         }
 
-        I.dispatchHostEvent('chat-surface-mode-change', {
+        requireBinding(I, 'dispatchHostEvent')('chat-surface-mode-change', {
             mode: normalized,
             previousMode: previousMode,
             desktopBallAlreadyTakenOver: transitionOptions.desktopBallAlreadyTakenOver === true
@@ -2471,7 +2509,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         // preload, which waits for the native transition to unlock.
         var detail = event && event.detail;
         if (window.__NEKO_DESKTOP_RUNTIME__ && detail?.via === 'broadcast-channel') return;
-        if (I.getCurrentChatSurfaceMode() === 'minimized') return;
+        if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'minimized') return;
         if (I.isMinimizeTransitioning && I.pendingChatSurfaceMode
             && I.pendingChatSurfaceMode.mode === 'minimized'
             && I.pendingChatSurfaceMode.playgroundEntry !== true) {
@@ -2479,6 +2517,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             return;
         }
         playgroundEntryMinimizeRejected = false;
+        requireHostFields(I, 'setChatSurfaceMode');
         I.setChatSurfaceMode('minimized');
         if (I.isMinimizeTransitioning && I.pendingChatSurfaceMode
             && I.pendingChatSurfaceMode.mode === 'minimized') {
@@ -2502,12 +2541,12 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 }));
             }, 0);
         };
-        if (I.getCurrentChatSurfaceMode() !== 'minimized' || I.isMinimizeTransitioning) {
+        if (requireBinding(I, 'getCurrentChatSurfaceMode')() !== 'minimized' || I.isMinimizeTransitioning) {
             acknowledge(false);
             return false;
         }
         if (activationId && window.__NEKO_IDLE_CAT1_PLAYGROUND_YARN_ACTIVATION_ID === activationId) return false;
-        var toggled = I.toggleMinimized();
+        var toggled = requireBinding(I, 'toggleMinimized')();
         if (toggled !== true) {
             acknowledge(false);
             return false;
@@ -2524,13 +2563,13 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         var wasYarnSkinActive = I.idleCatPlaygroundYarnSkinActive;
         I.idleCatPlaygroundActive = detail.active === true;
         I.idleCatPlaygroundYarnSkinActive = detail.active === true && detail.yarnEnabled === true;
-        if (detail.active === true) I.suspendIdleDockForPlayground();
-        if (I.getCurrentChatSurfaceMode() === 'minimized') {
-            I.applyMinimizedBallSkin(ensureMinimizedBallIcon());
-            if (wasYarnSkinActive && !I.idleCatPlaygroundYarnSkinActive && !I.isElectronChatWindow()) {
-                var shell = I.getShell();
+        if (detail.active === true) requireBinding(I, 'suspendIdleDockForPlayground')();
+        if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'minimized') {
+            requireBinding(I, 'applyMinimizedBallSkin')(ensureMinimizedBallIcon());
+            if (wasYarnSkinActive && !I.idleCatPlaygroundYarnSkinActive && !requireBinding(I, 'isElectronChatWindow')()) {
+                var shell = requireBinding(I, 'getShell')();
                 var rect = shell && shell.getBoundingClientRect();
-                if (rect && rect.width > 0 && rect.height > 0) I.applyPosition(rect.left, rect.top);
+                if (rect && rect.width > 0 && rect.height > 0) requireBinding(I, 'applyPosition')(rect.left, rect.top);
             }
         }
         if (detail.active === true) return;
@@ -2538,7 +2577,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             return;
         }
         if (detail.restoreChatOnExit !== true) return;
-        var restoreMode = I.getNextChatSurfaceMode('minimized');
+        var restoreMode = requireBinding(I, 'getNextChatSurfaceMode')('minimized');
         if (I.isMinimizeTransitioning) {
             if (I.pendingChatSurfaceMode && I.pendingChatSurfaceMode.playgroundEntry !== true) return;
             I.pendingChatSurfaceMode = {
@@ -2547,13 +2586,15 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             };
             return;
         }
-        if (I.getCurrentChatSurfaceMode() === 'minimized') {
+        if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'minimized') {
+            requireHostFields(I, 'setChatSurfaceMode');
             I.setChatSurfaceMode(restoreMode);
         }
     }
 
     I.cycleChatSurfaceMode = function cycleChatSurfaceMode() {
-        return I.setChatSurfaceMode(I.getNextChatSurfaceMode(I.getCurrentChatSurfaceMode()));
+        requireHostFields(I, 'setChatSurfaceMode');
+        return I.setChatSurfaceMode(requireBinding(I, 'getNextChatSurfaceMode')(requireBinding(I, 'getCurrentChatSurfaceMode')()));
     }
 
     function flushPendingChatSurfaceModeIfNeeded() {
@@ -2562,9 +2603,10 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         var pendingSurfaceMode = I.pendingChatSurfaceMode;
         I.pendingChatSurfaceMode = null;
         var targetMode = pendingSurfaceMode.mode;
-        if (targetMode === I.getCurrentChatSurfaceMode()) {
+        if (targetMode === requireBinding(I, 'getCurrentChatSurfaceMode')()) {
             return;
         }
+        requireHostFields(I, 'setChatSurfaceMode');
         I.setChatSurfaceMode(targetMode, pendingSurfaceMode.transitionOptions);
     }
 
@@ -2572,7 +2614,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     function setMinimized(nextMinimized: any) {
         var options = arguments.length > 1 ? arguments[1] : null;
         var transitionOptions = options && typeof options === 'object' ? options : {};
-        var shell = I.getShell();
+        const shell = requireBinding(I, 'getShell')();
         if (!shell) return;
 
         var wasMinimized = shellMinimizedApplied;
@@ -2583,7 +2625,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
         shellMinimizedApplied = willMinimize;
 
-        if (I.isElectronChatWindow() && !isSameWindowHost()) {
+        if (requireBinding(I, 'isElectronChatWindow')() && !isSameWindowHost()) {
             shell.classList.remove('is-collapsing', 'is-expanding', 'is-minimized');
             shell.style.removeProperty('transform');
             shell.style.removeProperty('transform-origin');
@@ -2592,7 +2634,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 shell.style.removeProperty('opacity');
             }
             I.isMinimizeTransitioning = false;
-            I.syncChatSurfaceModeUI();
+            requireBinding(I, 'syncChatSurfaceModeUI')();
             return;
         }
 
@@ -2613,9 +2655,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             shell.classList.remove('is-mobile-content-capped', 'is-minimized');
             I.savedShellSize = null;
             I.savedShellPosition = null;
-            I.syncCompactSurfaceAnchor();
-            I.scheduleMobileContentLayout();
-            I.syncChatSurfaceModeUI();
+            requireBinding(I, 'syncCompactSurfaceAnchor')();
+            requireBinding(I, 'scheduleMobileContentLayout')();
+            requireBinding(I, 'syncChatSurfaceModeUI')();
             if (previousCompactRestoreVisibility) {
                 shell.style.visibility = previousCompactRestoreVisibility;
             } else {
@@ -2689,9 +2731,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 shell.style.left = targetLeft + 'px';
                 shell.style.top = targetTop + 'px';
                 shell.classList.add('is-minimized');
-                I.applyMinimizedBallSkin(ensureMinimizedBallIcon());
+                requireBinding(I, 'applyMinimizedBallSkin')(ensureMinimizedBallIcon());
                 I.isMinimizeTransitioning = false;
-                I.syncChatSurfaceModeUI();
+                requireBinding(I, 'syncChatSurfaceModeUI')();
                 flushPendingChatSurfaceModeIfNeeded();
                 return;
             }
@@ -2772,7 +2814,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 // surface is usually compact); re-apply the skin now so a
                 // minimize from the revived legacy full shows its breathing-light
                 // orb instead of the stale compact yarn ball.
-                I.applyMinimizedBallSkin(ensureMinimizedBallIcon());
+                requireBinding(I, 'applyMinimizedBallSkin')(ensureMinimizedBallIcon());
                 commitPendingMinimizedSurfaceMode();
                 I.isMinimizeTransitioning = false;
                 flushPendingChatSurfaceModeIfNeeded();
@@ -2805,7 +2847,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             var ballLeft = curRect.left;
             var collapsedTop = curRect.top;
             // 桌面圆球的 height≈50，手机胶囊的 height≈48；curRect 直接反映真实值
-            var ballBottom = curRect.top + (curRect.height || I.MINIMIZED_SIZE);
+            var ballBottom = curRect.top + (curRect.height || requireBinding(I, 'MINIMIZED_SIZE'));
 
             // 恢复保存的尺寸
             var previousSetupVisibility = shell.style.visibility;
@@ -2827,14 +2869,14 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             shell.classList.remove('is-minimized');
             shell.style.removeProperty('right');
             shell.style.removeProperty('bottom');
-            if (I.isMobileWidth()) {
+            if (requireBinding(I, 'isMobileWidth')()) {
                 // 手机端：宽度由 CSS calc(100vw - 12px) 控制，清除内联宽度
                 shell.style.removeProperty('width');
                 // 高度：优先使用用户手动设置的高度，否则自动计算上限 85vh
-                var mobileMaxH = I.getMobileMaxHeight();
+                var mobileMaxH = requireBinding(I, 'getMobileMaxHeight')();
                 var savedHeightPx = I.savedShellSize ? parseFloat(I.savedShellSize.height) : NaN;
                 var restoreHeight;
-                if (I.mobileUserHeight > 0) {
+                if (I.mobileUserHeight != null && I.mobileUserHeight > 0) {
                     restoreHeight = Math.min(I.mobileUserHeight, mobileMaxH);
                 } else if (isFinite(savedHeightPx) && savedHeightPx > 0) {
                     restoreHeight = Math.min(savedHeightPx, mobileMaxH);
@@ -2865,8 +2907,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 if (I.savedShellPosition) {
                     shell.style.left = I.savedShellPosition.left + 'px';
                     shell.style.top = I.savedShellPosition.top + 'px';
-                } else if (!I.isMobileWidth()) {
-                    I.restorePosition();
+                } else if (!requireBinding(I, 'isMobileWidth')()) {
+                    requireBinding(I, 'restorePosition')();
                 }
                 I.savedShellSize = null;
                 I.savedShellPosition = null;
@@ -2875,9 +2917,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 restoreSetupVisibility();
                 requestAnimationFrame(function () {
                     var r = shell.getBoundingClientRect();
-                    var clamped = I.clampPosition(r.left, r.top);
+                    var clamped = requireBinding(I, 'clampPosition')(r.left, r.top);
                     if (clamped.left !== r.left || clamped.top !== r.top) {
-                        I.applyPosition(clamped.left, clamped.top);
+                        requireBinding(I, 'applyPosition')(clamped.left, clamped.top);
                     }
                 });
             } else {
@@ -2931,17 +2973,17 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 activeAnimationCleanup = null;
                 shell.classList.remove('is-expanding');
                 shell.style.transform = 'none';
-                var surfaceModeAfterExpand = I.getCurrentChatSurfaceMode();
+                var surfaceModeAfterExpand = requireBinding(I, 'getCurrentChatSurfaceMode')();
                 I.savedShellSize = null;
                 I.savedShellPosition = null;
                 I.isMinimizeTransitioning = false;
                 flushPendingChatSurfaceModeIfNeeded();
-                I.scheduleMobileContentLayout();
+                requireBinding(I, 'scheduleMobileContentLayout')();
                 // 确保位置不溢出；全屏模式（/chat）不持久化，
                 // 否则 (0,0) 会覆盖 index.html 中用户保存的窗口位置
                 requestAnimationFrame(function () {
-                    if (I.isMobileWidth()) {
-                        I.restorePosition();
+                    if (requireBinding(I, 'isMobileWidth')()) {
+                        requireBinding(I, 'restorePosition')();
                         return;
                     }
                     if (surfaceModeAfterExpand === 'minimized') {
@@ -2952,17 +2994,17 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                         // 视口顶部时这会是负值，full 大半跑出屏幕、标题栏够不着。
                         // syncCompactSurfaceAnchor 只管 compact，对 full 是 no-op，
                         // 所以这里显式 clamp 进视口（clampPosition 保留标题栏可达）。
-                        var fullShell = I.getShell();
+                        var fullShell = requireBinding(I, 'getShell')();
                         if (fullShell) {
                             var fullRect = fullShell.getBoundingClientRect();
-                            var clampedFull = I.clampPosition(fullRect.left, fullRect.top);
+                            var clampedFull = requireBinding(I, 'clampPosition')(fullRect.left, fullRect.top);
                             if (clampedFull.left !== fullRect.left || clampedFull.top !== fullRect.top) {
-                                I.applyPosition(clampedFull.left, clampedFull.top);
+                                requireBinding(I, 'applyPosition')(clampedFull.left, clampedFull.top);
                             }
                         }
                         return;
                     }
-                    I.syncCompactSurfaceAnchor();
+                    requireBinding(I, 'syncCompactSurfaceAnchor')();
                 });
             };
             var onExpandEnd = function (e: any) {
@@ -2986,29 +3028,29 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         }
 
         // 更新按钮图标和 aria
-        I.syncChatSurfaceModeUI();
+        requireBinding(I, 'syncChatSurfaceModeUI')();
     }
 
     function syncMinimizeUI() {
-        var button = I.getMinimizeButton();
-        var btnIcon = I.getMinimizeIcon();
+        var button = requireBinding(I, 'getMinimizeButton')();
+        var btnIcon = requireBinding(I, 'getMinimizeIcon')();
         var ballIcon = ensureMinimizedBallIcon();
         var minimizedNow = isSurfaceMinimized();
         if (button) {
-            button.setAttribute('aria-label', minimizedNow ? I.getI18nText('chat.reactWindowRestore', '恢复聊天框') : I.getI18nText('chat.reactWindowMinimize', '最小化聊天框'));
-            button.title = minimizedNow ? I.getI18nText('chat.reactWindowRestoreShort', '恢复') : I.getI18nText('chat.reactWindowMinimizeShort', '最小化');
+            button.setAttribute('aria-label', minimizedNow ? requireBinding(I, 'getI18nText')('chat.reactWindowRestore', '恢复聊天框') : requireBinding(I, 'getI18nText')('chat.reactWindowMinimize', '最小化聊天框'));
+            button.title = minimizedNow ? requireBinding(I, 'getI18nText')('chat.reactWindowRestoreShort', '恢复') : requireBinding(I, 'getI18nText')('chat.reactWindowMinimizeShort', '最小化');
         }
         if (btnIcon) {
             btnIcon.src = minimizedNow ? '/static/icons/expand_icon_on.png' : '/static/icons/expand_icon_off.png';
-            btnIcon.alt = minimizedNow ? I.getI18nText('chat.reactWindowRestore', '恢复聊天框') : I.getI18nText('chat.reactWindowMinimize', '最小化聊天框');
+            btnIcon.alt = minimizedNow ? requireBinding(I, 'getI18nText')('chat.reactWindowRestore', '恢复聊天框') : requireBinding(I, 'getI18nText')('chat.reactWindowMinimize', '最小化聊天框');
         }
         // 重置悬浮球图标到默认态（清除可能残留的 hover 图标），并按 restorable 形态
         // 选皮肤：compact=毛线球 / full=呼吸灯旧球。
-        I.applyMinimizedBallSkin(ballIcon);
+        requireBinding(I, 'applyMinimizedBallSkin')(ballIcon);
     }
 
     I.isShellMinimized = function isShellMinimized() {
-        var shell = I.getShell();
+        var shell = requireBinding(I, 'getShell')();
         return !!(
             shellMinimizedApplied
             || pendingMinimizedSurfaceCommit
@@ -3022,12 +3064,12 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             cancelActiveAnimation();
             I.isMinimizeTransitioning = false;
         } else if (!nextMinimized && I.isMinimizeTransitioning && pendingMinimizedSurfaceCommit) {
-            var shell = I.getShell();
+            var shell = requireBinding(I, 'getShell')();
             cancelActiveAnimation();
             I.isMinimizeTransitioning = false;
             I.pendingChatSurfaceMode = null;
             if (shell && !shell.classList.contains('is-minimized')) {
-                if (I.getCurrentChatSurfaceMode() === 'compact') {
+                if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'compact') {
                     shell.style.removeProperty('width');
                     shell.style.removeProperty('height');
                     shell.style.removeProperty('left');
@@ -3037,15 +3079,15 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                     shell.classList.remove('is-mobile-content-capped');
                     I.savedShellSize = null;
                     I.savedShellPosition = null;
-                    I.syncCompactSurfaceAnchor();
-                    I.scheduleCompactMinimizeBallTracking();
+                    requireBinding(I, 'syncCompactSurfaceAnchor')();
+                    requireBinding(I, 'scheduleCompactMinimizeBallTracking')();
                 } else {
-                    if (I.isMobileWidth()) {
+                    if (requireBinding(I, 'isMobileWidth')()) {
                         shell.style.removeProperty('width');
-                        var mobileMaxH = I.getMobileMaxHeight();
+                        var mobileMaxH = requireBinding(I, 'getMobileMaxHeight')();
                         var savedHeightPx = I.savedShellSize ? parseFloat(I.savedShellSize.height) : NaN;
                         var restoreHeight;
-                        if (I.mobileUserHeight > 0) {
+                        if (I.mobileUserHeight != null && I.mobileUserHeight > 0) {
                             restoreHeight = Math.min(I.mobileUserHeight, mobileMaxH);
                         } else if (isFinite(savedHeightPx) && savedHeightPx > 0) {
                             restoreHeight = Math.min(savedHeightPx, mobileMaxH);
@@ -3066,7 +3108,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                     I.savedShellSize = null;
                     I.savedShellPosition = null;
                 }
-                I.syncChatSurfaceModeUI();
+                requireBinding(I, 'syncChatSurfaceModeUI')();
                 return;
             }
         }
@@ -3074,20 +3116,20 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     };
 
     I.syncChatSurfaceModeUI = function syncChatSurfaceModeUI() {
-        var shell = I.getShell();
-        var button = I.getMinimizeButton();
-        var btnIcon = I.getMinimizeIcon();
+        var shell = requireBinding(I, 'getShell')();
+        var button = requireBinding(I, 'getMinimizeButton')();
+        var btnIcon = requireBinding(I, 'getMinimizeIcon')();
         var ballIcon = ensureMinimizedBallIcon();
-        var surfaceMode = I.getCurrentChatSurfaceMode();
+        var surfaceMode = requireBinding(I, 'getCurrentChatSurfaceMode')();
         var minimizedNow = surfaceMode === 'minimized';
         // full 与 compact 点头部按钮的真实动作都是「最小化」（getNextChatSurfaceMode
         // 对二者都返回 'minimized'），所以 full 态也用最小化文案，别再写「切换到紧凑」。
         var ariaLabel = minimizedNow
-            ? I.getI18nText('chat.reactWindowRestore', '恢复聊天框')
-            : I.getI18nText('chat.reactWindowMinimize', '最小化聊天框');
+            ? requireBinding(I, 'getI18nText')('chat.reactWindowRestore', '恢复聊天框')
+            : requireBinding(I, 'getI18nText')('chat.reactWindowMinimize', '最小化聊天框');
         var shortLabel = minimizedNow
-            ? I.getI18nText('chat.reactWindowRestoreShort', '恢复')
-            : I.getI18nText('chat.reactWindowMinimizeShort', '最小化');
+            ? requireBinding(I, 'getI18nText')('chat.reactWindowRestoreShort', '恢复')
+            : requireBinding(I, 'getI18nText')('chat.reactWindowMinimizeShort', '最小化');
         if (button) {
             button.setAttribute('aria-label', ariaLabel);
             button.title = shortLabel;
@@ -3096,24 +3138,24 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             btnIcon.src = minimizedNow ? '/static/icons/expand_icon_on.png' : '/static/icons/expand_icon_off.png';
             btnIcon.alt = ariaLabel;
         }
-        I.applyMinimizedBallSkin(ballIcon);
+        requireBinding(I, 'applyMinimizedBallSkin')(ballIcon);
         if (shell) {
             shell.setAttribute('data-chat-surface-mode', surfaceMode);
-            shell.setAttribute('data-compact-chat-state', I.getCurrentCompactChatState());
+            shell.setAttribute('data-compact-chat-state', requireBinding(I, 'getCurrentCompactChatState')());
         }
-        I.syncNekoPowerAskBadge();
+        requireBinding(I, 'syncNekoPowerAskBadge')();
         // Surface-mode chrome sync (including authoritative STATE_SNAPSHOT reconcile)
         // must not re-layout an already-open preview, otherwise syncBounds -> snapshot
         // reply -> reconcile -> syncMinimizedChatMessage causes a preview-room/update loop.
         I.syncMinimizedChatMessage?.({ relayout: false });
-        I.scheduleCompactMinimizeBallTracking();
+        requireBinding(I, 'scheduleCompactMinimizeBallTracking')();
     }
 
     I.toggleMinimized = function toggleMinimized() {
         if (I.isMinimizeTransitioning) return false;
         var wasMinimized = isSurfaceMinimized() || shellMinimizedApplied;
         if (wasMinimized && I.idleDockActive && I.idleDockSavedPosition) {
-            var shell = I.getShell();
+            var shell = requireBinding(I, 'getShell')();
             if (shell) {
                 shell.style.left = I.idleDockSavedPosition.left + 'px';
                 shell.style.top = I.idleDockSavedPosition.top + 'px';
@@ -3125,16 +3167,23 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             stopIdleDockMinimizeObserver();
         }
         if (wasMinimized && !isSurfaceMinimized() && shellMinimizedApplied) {
-            var compactSplitRestore = I.getCurrentChatSurfaceMode() === 'compact';
+            var compactSplitRestore = requireBinding(I, 'getCurrentChatSurfaceMode')() === 'compact';
             if (compactSplitRestore && typeof I.seedCompactSurfaceAnchorForRender === 'function') {
                 I.seedCompactSurfaceAnchorForRender();
             }
-            I.applyMinimizedShellState(false, compactSplitRestore ? { skipShellExpandAnimation: true } : null);
+            requireBinding(I, 'applyMinimizedShellState')(false, compactSplitRestore ? { skipShellExpandAnimation: true } : null);
             if (typeof I.renderWindow === 'function') I.renderWindow();
-            I.syncChatSurfaceModeUI();
+            requireBinding(I, 'syncChatSurfaceModeUI')();
             return true;
         }
-        I.cycleChatSurfaceMode();
+        if (wasMinimized && I.shellStateMachine?.isAuthoritativeSnapshotDriven()) {
+            // The drag guard and the header button both resolve a real ball click here.
+            requireBinding(I, 'setChatSurfaceMode')(requireBinding(I, 'getNextChatSurfaceMode')('minimized'), {
+                source: 'user-ball-click',
+            });
+        } else {
+            requireBinding(I, 'cycleChatSurfaceMode')();
+        }
         return wasMinimized !== isSurfaceMinimized() || I.isMinimizeTransitioning || !!I.pendingChatSurfaceMode;
     }
 
@@ -3155,9 +3204,11 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     // time the user reopens the window the queue has usually
     // already finished.
     function refetchGalgameOptionsAfterOpen() {
+        requireHostFields(I, 'state');
         if (!I.state.galgameModeEnabled) return;
         var seqAtOpen = I.state._galgameRequestSeq;
-        I.waitForAssistantBubblesFlushed(2000).then(function (drainResult: any) {
+        requireBinding(I, 'waitForAssistantBubblesFlushed')(2000).then(function (drainResult: any) {
+            requireHostFields(I, 'state');
             if (drainResult && drainResult.cancelled === true) {
                 if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
                     I.handleCancelledGalgameBubbleWait(seqAtOpen);
@@ -3167,9 +3218,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             if (!I.state.galgameModeEnabled) return;
             if (I.state._galgameRequestSeq !== seqAtOpen) return;
             if (typeof I.isLiveAssistantTurnInProgress === 'function' && I.isLiveAssistantTurnInProgress()) return;
-            var overlayNow = I.getOverlay();
+            var overlayNow = requireBinding(I, 'getOverlay')();
             if (!overlayNow || overlayNow.hidden) return;
-            I.fetchPendingIcebreakerGalgameHandoffOrLatest();
+            requireBinding(I, 'fetchPendingIcebreakerGalgameHandoffOrLatest')();
         });
     }
     I.refetchGalgameOptionsAfterOpen = refetchGalgameOptionsAfterOpen;
@@ -3184,12 +3235,12 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     }
 
     I.closeWindow = function closeWindow() {
-        var overlay = I.getOverlay();
+        var overlay = requireBinding(I, 'getOverlay')();
         if (!overlay) return;
         var closeOptions = arguments.length > 0 && arguments[0] && typeof arguments[0] === 'object'
             ? arguments[0]
             : null;
-        var closeReason = closeOptions && closeOptions.reason === 'programmatic' ? 'programmatic' : 'user';
+        const closeReason = closeOptions && closeOptions.reason === 'programmatic' ? 'programmatic' : 'user';
         var authoritative = !!(
             I.shellStateMachine
             && typeof I.shellStateMachine.isAuthoritativeSnapshotDriven === 'function'
@@ -3210,22 +3261,23 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         // clearMessages). Without this, a request that lands after close
         // still passes the seq guard and writes options into hidden state,
         // surfacing stale A/B/C the next time the user opens the window.
-        I.invalidatePendingGalgameRequest();
+        requireBinding(I, 'invalidatePendingGalgameRequest')();
         cancelActiveAnimation(); // 清理进行中的折叠/展开回调
         // 关窗只藏起聊天窗、不卸 React：让条在重开时丢掉收了一半的样子（React 也听 react-chat-window:closed）
+        requireHostFields(I, 'compactMinimizeCancelSeq');
         I.compactMinimizeCancelSeq += 1;
         if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
         I.pendingChatSurfaceMode = null;
-        I.clearIdleDockState();
+        requireBinding(I, 'clearIdleDockState')();
         I.idleDockParkedRestore = null;
         I.electronIdleDockParkedRestoreBounds = null;
-        I.deactivateAvatarTool();
-        I.hideIdleCat1CompactMirror('close-window');
+        requireBinding(I, 'deactivateAvatarTool')();
+        requireBinding(I, 'hideIdleCat1CompactMirror')('close-window');
         authoritativeCloseTeardownOwed = false;
 
         // 如果当前处于最小化状态，恢复 shell 到正常态
         if (isSurfaceMinimized() || shellMinimizedApplied) {
-            var shell = I.getShell();
+            var shell = requireBinding(I, 'getShell')();
             if (shell) {
                 shell.classList.remove('is-minimized');
                 if (I.savedShellSize) {
@@ -3239,29 +3291,29 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                 shell.style.removeProperty('right');
                 shell.style.removeProperty('bottom');
                 // 关窗会重置 minimized，重开时不会再经过 setMinimized(false) 清除毛线球接管时的隐藏样式。
-                if (I.isElectronChatWindow() && shell.style.opacity === '0') {
+                if (requireBinding(I, 'isElectronChatWindow')() && shell.style.opacity === '0') {
                     shell.style.removeProperty('opacity');
                 }
                 shell.style.transform = 'none';
             }
             shellMinimizedApplied = false;
-            commitSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode), {
+            commitSurfaceMode(requireBinding(I, 'coerceChatSurfaceModeForHost')(I.lastRestorableChatSurfaceMode), {
                 source: 'close-window',
                 preserveRestorable: true
             });
-            I.resetCompactChatState();
+            requireBinding(I, 'resetCompactChatState')();
             I.savedShellSize = null;
             I.savedShellPosition = null;
-            I.syncChatSurfaceModeUI();
+            requireBinding(I, 'syncChatSurfaceModeUI')();
         }
 
         overlay.hidden = true;
         window.dispatchEvent(new Event('react-chat-window:closed'));
-        I.resetCompactChatState();
+        requireBinding(I, 'resetCompactChatState')();
         document.body.classList.remove('react-chat-window-open');
-        I.stopCompactMinimizeBallTracking();
-        I.clearMobileContentCap();
-        I.handleAvatarToolStateChange({
+        requireBinding(I, 'stopCompactMinimizeBallTracking')();
+        requireBinding(I, 'clearMobileContentCap')();
+        requireBinding(I, 'handleAvatarToolStateChange')({
             active: false,
             toolId: null,
             tool: null,
@@ -3277,6 +3329,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     });
 
     var authoritativeMountPending = false;
+    // 上一次照快照画出来给人看的是哪种模式。
+    var authoritativeDrawnMode: ChatSurfaceMode = 'compact';
     var authoritativeCloseTeardownOwed = false;
     I.authoritativeDomReady = false;
     I.isAuthoritativeCloseTeardownOwed = function isAuthoritativeCloseTeardownOwed() {
@@ -3292,6 +3346,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (typeof I.invalidatePendingGalgameRequest === 'function') {
             I.invalidatePendingGalgameRequest();
         }
+        requireHostFields(I, 'compactMinimizeCancelSeq');
         I.compactMinimizeCancelSeq += 1;
         if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
         I.pendingChatSurfaceMode = null;
@@ -3325,7 +3380,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         // Defer DOM mount/reveal until initAfterStorageBarrier() finishes restoring
         // font presets, tutorial locks, and initial viewProps.
         if (!I.authoritativeDomReady) return;
-        var overlay = I.getOverlay();
+        var overlay = requireBinding(I, 'getOverlay')();
         var nextVisible = change.visible === true;
         var nextMode = change.mode;
         var nextMinimized = nextMode === 'minimized';
@@ -3335,7 +3390,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             cancelActiveAnimation();
             I.isMinimizeTransitioning = false;
             if (shellMinimizedApplied !== nextMinimized) {
-                I.applyMinimizedShellState(nextMinimized, {
+                requireBinding(I, 'applyMinimizedShellState')(nextMinimized, {
                     forceReconcile: true,
                     skipShellCollapseAnimation: true,
                     skipShellExpandAnimation: true
@@ -3397,8 +3452,15 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (document.body && document.body.classList) {
             document.body.classList.add('react-chat-window-open');
         }
+        // 收起还是展开由主进程定，这里照着画，但和本地切换一样要做前后的事：球落在条上毛线球按钮的位置、
+        // 展开前先把视图撑回去。
+        if (!shellMinimizedApplied && nextMinimized) {
+            I.compactMinimizeBallTargetAnchor = getCompactMinimizeBallTargetRect();
+        } else if (shellMinimizedApplied && nextMode === 'compact') {
+            prepareCompactExpandFromBall();
+        }
         if (shellMinimizedApplied !== nextMinimized || I.isMinimizeTransitioning) {
-            I.applyMinimizedShellState(nextMinimized, {
+            requireBinding(I, 'applyMinimizedShellState')(nextMinimized, {
                 forceReconcile: true,
                 skipShellCollapseAnimation: true,
                 skipShellExpandAnimation: true
@@ -3414,6 +3476,18 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (typeof I.renderWindow === 'function') I.renderWindow();
         if (typeof I.syncChatSurfaceModeUI === 'function') I.syncChatSurfaceModeUI();
         if (typeof I.scheduleMobileContentLayout === 'function') I.scheduleMobileContentLayout();
+
+        // 桌面端的桥和别的模块靠这条通知知道收起、展开了。不发的话桥以为条还开着：视图停在条那么大，
+        // 在球上按下会被它当成拖条截走，球拖不动也点不开。
+        var previousDrawnMode = authoritativeDrawnMode;
+        authoritativeDrawnMode = nextMode;
+        if ((previousDrawnMode === 'minimized') !== nextMinimized) {
+            requireBinding(I, 'dispatchHostEvent')('chat-surface-mode-change', {
+                mode: nextMode,
+                previousMode: previousDrawnMode,
+                desktopBallAlreadyTakenOver: false
+            });
+        }
 
         if (wasOverlayHidden) {
             if (I.launchCoordinator && typeof I.launchCoordinator.notifyAuthoritativeVisibleOpened === 'function') {
@@ -3463,13 +3537,13 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     if (idleDockSurfaceProto && typeof idleDockSurfaceProto.subscribe === 'function') {
         idleDockSurfaceProto.subscribe(function (snapshot: any) {
             if (snapshot && snapshot.hostDragActive === false) {
-                I.resumeDeferredElectronIdleDockPosition();
+                requireBinding(I, 'resumeDeferredElectronIdleDockPosition')();
             }
         });
     } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         window.addEventListener('neko:chat-surface-state-snapshot', function (event: any) {
             if (event && event.detail && event.detail.hostDragActive === false) {
-                I.resumeDeferredElectronIdleDockPosition();
+                requireBinding(I, 'resumeDeferredElectronIdleDockPosition')();
             }
         });
     }

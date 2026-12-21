@@ -26,6 +26,7 @@ async def test_desktop_stream_uses_shared_executor_and_preserves_request_guards(
     overrides = {"tools": [{"type": "function"}], "tool_choice": "auto", "max_completion_tokens": 32}
     before_cache_retry = AsyncMock(return_value=True)
     requests, closed = [], []
+    build_messages = Mock(return_value=messages)
     delta = SimpleNamespace(content="hello", tool_call_deltas=[{"index": 0}])
 
     async def provider(data, **kwargs):
@@ -38,13 +39,14 @@ async def test_desktop_stream_uses_shared_executor_and_preserves_request_guards(
             closed.append(True)
 
     client = session(provider)
-    stream = client._astream_declining_tools(lambda: messages, overrides,
+    stream = client._astream_declining_tools(build_messages, overrides,
                                             before_cache_retry=before_cache_retry)
     assert await anext(stream) is delta
     # A desktop turn cut must close the provider without closing the session client.
     await stream.aclose()
     assert closed == [True]
     assert requests[0][0] is messages
+    build_messages.assert_called_once_with(True)
     assert {k: v for k, v in requests[0][1].items() if k != "before_cache_retry"} == overrides
     before_cache_retry.assert_awaited_once()
     shared.assert_called_once()
@@ -63,7 +65,7 @@ async def test_desktop_cancellation_closes_parked_provider_without_polling():
             closed.set()
 
     client = session(provider)
-    stream = client._astream_declining_tools(lambda: [], {})
+    stream = client._astream_declining_tools(lambda with_tools: [], {})
     task = asyncio.create_task(anext(stream))
     async with asyncio.timeout(2):
         await entered.wait()
@@ -78,6 +80,7 @@ async def test_desktop_tools_refusal_retries_through_shared_executor(monkeypatch
     shared = Mock(wraps=GenerationStream)
     monkeypatch.setattr(desktop, "GenerationStream", shared)
     attempts, closed = [], []
+    build_messages = Mock(return_value=[])
 
     async def provider(messages, **kwargs):
         attempts.append(kwargs)
@@ -93,8 +96,9 @@ async def test_desktop_tools_refusal_retries_through_shared_executor(monkeypatch
     before_retry = AsyncMock()
     overrides = {"tools": [], "tool_choice": "auto", "max_completion_tokens": 32}
     result = [item async for item in client._astream_declining_tools(
-        lambda: [], overrides, before_retry=before_retry)]
+        build_messages, overrides, before_retry=before_retry)]
     assert result == ["reply"]
+    assert [call.args for call in build_messages.call_args_list] == [(True,), (False,)]
     assert shared.call_count == len(attempts) == len(closed) == 2
     assert "tools" not in attempts[1] and "tool_choice" not in attempts[1]
     assert attempts[1]["max_completion_tokens"] == 32
@@ -116,7 +120,7 @@ async def test_partial_provider_failure_is_not_retried_or_reclassified():
     client = session(provider)
     classify = Mock()
     client._classify_openai_tools_refusal = classify
-    stream = client._astream_declining_tools(lambda: [], {"tools": []})
+    stream = client._astream_declining_tools(lambda with_tools: [], {"tools": []})
     assert await anext(stream) == "partial"
     with pytest.raises(RuntimeError) as caught:
         await anext(stream)
@@ -132,7 +136,7 @@ async def test_request_overrides_cannot_replace_screen_consent_guard():
         yield "must not send"
 
     client = session(provider)
-    stream = client._astream_declining_tools(lambda: [],
+    stream = client._astream_declining_tools(lambda with_tools: [],
         {"before_cache_retry": AsyncMock(return_value=True)},
         before_cache_retry=AsyncMock(return_value=False))
     with pytest.raises(TypeError, match="duplicate before_cache_retry"):

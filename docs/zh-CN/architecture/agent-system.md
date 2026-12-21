@@ -11,11 +11,11 @@
 ```text
 主服务器                                      智能体服务器 (:48915)
 ┌───────────────────────────┐                 ┌──────────────────────────────────┐
-│ LLMSessionManager         │  HTTP           │ 喵能力宿主 (nekopower/host/)      │
+│ LLMSessionManager         │  ASGI / HTTP    │ 喵能力宿主 (nekopower/host/)      │
 │  工具：dispatch_task      │ ──────────────> │  ├─ 任务大脑                     │
 │        query_tasks        │ <──── 回执 ──── │  │   台账 · 决策模型             │
 │ cross_server.py           │                 │  ├─ task agent 管理              │
-│ MainServerAgentBridge     │  ZeroMQ         │  ├─ 能力网关                     │
+│ MainServerAgentBridge     │  local / ZMQ    │  ├─ 能力网关                     │
 │ pending_agent_callbacks   │ ── 事后检查 ──> │  └─ 权限                         │
 │                           │ <──── 汇报 ──── │ 内嵌插件服务 (:48916)            │
 └───────────────────────────┘                 └──────────────────────────────────┘
@@ -186,7 +186,7 @@ task agent 的工具清单里只有网关的两个工具，办哪件委托都一
 
 ## 汇报回流
 
-每条汇报先写进台账的 outbox，再经 ZeroMQ 发给主服务器。发送失败后 1 秒重试，之后每次翻倍，最长 5 分钟；上一个进程没发出去的汇报，在宿主下一次被用到时补发。
+每条汇报先写进台账的 outbox，再经事件桥发给主服务器。发送失败后 1 秒重试，之后每次翻倍，最长 5 分钟；上一个进程没发出去的汇报，在宿主下一次被用到时补发。
 
 | outbox 类型 | 含义 | 发送时的事件 |
 |---|---|---|
@@ -211,14 +211,19 @@ task agent 的工具清单里只有网关的两个工具，办哪件委托都一
 |---|---|
 | 没事，或她有意不办 | 什么都不做 |
 | 她说做不到，但本地匹配找得到办法 | 提醒她，由她自己更正 |
-| 她答应了，却没派发 | 替她派发，并告诉她 |
+| 她答应了，却没派发 | 替她派发，并如实记进她答应的那条回复（见下） |
 | 她说办完了，但她名下没有一件对得上的委托是 `done` | 提醒她，由她自己更正：还在办（对得上的委托是 `queued`、`working` 或 `waiting_user`）、没办成（以 `failed`、`blocked` 或 `cancelled` 结束），或者没有这件事的记录。只对顶层委托，不看任务代理派出的子委托；`done`、`failed`、`cancelled` 只看最近 24 小时内更新过的，`blocked` 不论多久都算没办成。如果她刚用 `query_tasks` 查过、而且查到的结果里有一件是 `done`，就改成随她下一轮问她一句 |
 
 检查本身没有执行权：只有她派发了，或口头答应了，才会立案。
 
+文字会话（打字，或独立语音识别转写）里另有两处，防止「答应了没办」越积越多。两处都只体现在发给模型的请求里，不改保存的历史。
+
+- **任务提醒。** 用户消息后面附一条简短通知（`TURN_CONTEXT_TASK_NOTE`，由 `main_logic/turn_context.py::with_task_note` 加上），要求在同一轮发出调用，只随这一轮的请求。她在这个会话里自己调用过 `dispatch_task` 之后就不再带；只有对话里最近的一件是后台替她派发并补记的，才重新带上。补记的位置之后她又自己派过，就不带。她自己发起的轮次不带。
+- **补记。** 「已替你派发」的通知会带上 `filed_task`：那一轮的标识（`utils/turn_check.py::user_turn_key`）、任务和回执。当前会话里还找得到那一轮时，她答应的那条回复此后发出时会带上这次调用和回执（`record_filed_task`），排队中的通知在这个会话接下一轮时作废；那时会话已经换了，就照常通知。那一轮认不准时（会话已替换、历史已清空、她被打断、实时语音会话）不记，通知照旧随她下一轮带上。没派出去或重复的派发一律不记。
+
 ## 传输映射
 
-HTTP 负责控制和查询，监听 `127.0.0.1:48915`；内嵌插件服务监听 `127.0.0.1:48916`。事件走同步 ZeroMQ socket，在后台线程接收，因此也兼容 Windows Proactor 事件循环。
+[合并模式](/zh-CN/architecture/three-servers)下，内部请求默认直连 ASGI，事件在共享循环上投递。多进程下，控制和查询走 `127.0.0.1:48915` 的 HTTP 服务，事件走下表的 ZeroMQ socket。后台线程负责同步接收，支持 Windows Proactor 事件循环。内嵌插件服务仍在 `127.0.0.1:48916` 监听 HTTP。
 
 | 默认地址 | 模式 | 方向 | 用途 |
 |---|---|---|---|
@@ -256,7 +261,7 @@ Manager 和智能体服务器构造时这些开关均为关闭。首次真实 `g
 |---|---|
 | 任务工具和处理函数 | `main_logic/core/tool_calling.py`、`config/prompts/prompts_task_tools.py` |
 | 轮次结束时触发事后检查 | `main_logic/cross_server.py` |
-| ZeroMQ 桥及 ACK/重试 | `main_logic/agent_event_bus.py` |
+| 事件 桥及 ACK/重试 | `main_logic/agent_event_bus.py` |
 | 派发、查询、事后检查 | `nekopower/host/task_brain.py` |
 | 插件筛选和决策模型 | `nekopower/host/selection.py`、`decision.py` |
 | 台账、outbox、汇报、等级成长 | `nekopower/host/ledger/`、`outbox.py`、`reports.py`、`growth.py` |

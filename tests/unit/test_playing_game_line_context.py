@@ -663,7 +663,7 @@ async def test_fact_extraction_prompts_zero_overhead_without_game_and_dual_tags_
     store = _make_fact_store_for_prompt_capture(tmp_path)
     captured: list[str] = []
 
-    async def _capture(prompt, lanlan_name, **_kwargs):
+    async def _capture(prompt, character_name, **_kwargs):
         captured.append(prompt)
         return []
 
@@ -1068,7 +1068,7 @@ async def test_browser_hosted_own_app_preserves_grace_while_blocking_browser_gam
 async def test_activity_signal_concurrent_throttle_and_error_rollback(monkeypatch):
     import threading
 
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
     from main_routers.system_router import _shared as system_router_shared
     from main_routers.system_router import activity_signal as system_router_module

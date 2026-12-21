@@ -64,7 +64,7 @@ let isEmotionChanging = false; // 防止快速连续点击的标志
 
 // 全局：判断是否为移动端宽度
 // Electron Pet 窗口永不进入手机模式（本文件早于 common_ui.js 加载，故用 flag 内联判断）。
-const isMobileWidth = () => !window.__LANLAN_IS_ELECTRON_PET__ && window.innerWidth <= 768;
+const isMobileWidth = () => !window.__NEKO_IS_ELECTRON_PET__ && window.innerWidth <= 768;
 
 // 运行时嘴部参数保护范围：保存外观时仍需排除嘴形，避免把动态表情固化。
 window.LIPSYNC_PARAMS = [
@@ -140,7 +140,7 @@ function isValidModelPreferences(scale, position) {
 }
 
 function isLive2DReturnBallViewportSize(width, height) {
-    if (!window.__LANLAN_IS_ELECTRON_PET__) return false;
+    if (!window.__NEKO_IS_ELECTRON_PET__) return false;
     const w = Number(width);
     const h = Number(height);
     return Number.isFinite(w) && Number.isFinite(h) &&
@@ -1228,7 +1228,7 @@ class Live2DManager {
      * 模型管理器、预览页等其他页面仍走原来的 save/restore。
      */
     _optimizeRendererProfile(model) {
-        if (!isDesktopLinuxX11Runtime() && window.__LANLAN_IS_ELECTRON_PET__ !== true) return;
+        if (!isDesktopLinuxX11Runtime() && window.__NEKO_IS_ELECTRON_PET__ !== true) return;
         const renderer = model && model.internalModel && model.internalModel.renderer;
         if (!renderer || typeof renderer.saveProfile !== 'function' || typeof renderer.restoreProfile !== 'function') return;
         if (renderer.__nekoProfileOptimized) return;
@@ -5572,11 +5572,9 @@ class Live2DManager {
         // 1. 更新状态
         this.isLocked = locked;
 
-        // 2. 更新锁图标样式（使用存储的引用，避免每次 querySelector）
-        if (this._lockIconImages) {
-            const { locked: imgLocked, unlocked: imgUnlocked } = this._lockIconImages;
-            if (imgLocked) imgLocked.style.opacity = locked ? '1' : '0';
-            if (imgUnlocked) imgUnlocked.style.opacity = locked ? '0' : '1';
+        // 2. 更新锁图标：状态写在 data-nk-locked 上，图形跟着换（见 live2d-ui-buttons.js 的 setupHTMLLockIcon）
+        if (this._lockIconElement) {
+            this._lockIconElement.dataset.nkLocked = locked ? 'true' : 'false';
         }
 
         // 3. 更新 canvas 的 pointerEvents
@@ -5619,14 +5617,7 @@ class Live2DManager {
         buttonData.button.style.background = active
             ? 'var(--neko-btn-bg-active, rgba(255, 255, 255, 0.75))'
             : 'var(--neko-btn-bg, rgba(255, 255, 255, 0.65))';
-
-        // 更新图标
-        if (buttonData.imgOff) {
-            buttonData.imgOff.style.opacity = active ? '0' : '0.75';
-        }
-        if (buttonData.imgOn) {
-            buttonData.imgOn.style.opacity = active ? '1' : '0';
-        }
+        // 图标只有一层，亮起时靠 data-active 收色（见 neko-avatar-menu.css），不再换透明度
     }
 
     /**

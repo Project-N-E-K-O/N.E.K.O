@@ -1675,7 +1675,7 @@ _EXTERNAL_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "poplib.POP3_SSL",
             *(
                 f"{module}.{name}"
-                for module in ("requests", "httpx")
+                for module in ("requests", "httpx", "httpx2")
                 for name in ("get", "post", "put", "patch", "delete", "head", "options", "request")
             ),
             "requests.Session",
@@ -1683,6 +1683,9 @@ _EXTERNAL_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "httpx.stream",
             "httpx.Client",
             "httpx.AsyncClient",
+            "httpx2.stream",
+            "httpx2.Client",
+            "httpx2.AsyncClient",
             "aiohttp.ClientSession",
             "aiohttp.request",
             "websockets.connect",
@@ -1848,6 +1851,7 @@ _IMPORT_HINTS = {
     "socket": _NETWORK,
     "requests": _NETWORK,
     "httpx": _NETWORK,
+    "httpx2": _NETWORK,
     "aiohttp": _NETWORK,
     "websockets": _NETWORK,
     "websocket": _NETWORK,

@@ -50,6 +50,8 @@ function installController(parent, manager, models, options, calls) {
         let currentModelInfo = null, animationsLoaded = true, isVrmAnimationPlaying = false,
             isVrmExpressionPlaying = false, vrmAnimationPlaybackRequestId = 0;
         const t = (_key, fallback) => fallback;
+        // 页面里的 setUploadStatusMessage 会再插一颗登记表图标；这里只关心字
+        const setUploadStatusMessage = text => { uploadStatus.textContent = text; };
         const showStatus = message => deps.calls.push({ status: message });
         const updateVRMModelSelectButtonText = () => deps.calls.push({ selectionLabel: vrmModelSelect.value });
         const stopIdleRotation = () => {},

@@ -63,6 +63,7 @@ import json
 from typing import Optional
 from fastapi import WebSocketDisconnect
 from config import TOOL_SERVER_PORT
+from config.ws_events import WsEventType
 from config.prompts.prompts_sys import (
     _loc,
     AGENT_TASKS_HEADER,
@@ -75,6 +76,7 @@ from utils.llm_client import StaticPrefixText
 from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.screen_comment_guard import screen_guard_enabled, screen_history_rewrites
 from ._shared import OpeningPromptParts, logger
+from .session_records import SessionIdentity
 
 
 class NotifyMixin:
@@ -186,10 +188,9 @@ class NotifyMixin:
             ):
                 if interrupted_speech_id is None:
                     interrupted_speech_id = self.current_speech_id
-                message = {
-                    "type": "user_activity",
-                    "interrupted_speech_id": interrupted_speech_id,  # Tell frontend which speech_id to discard.
-                }
+                message = WsEventType.USER_ACTIVITY.frame(
+                    interrupted_speech_id=interrupted_speech_id,  # Tell frontend which speech_id to discard.
+                )
                 await self.websocket.send_json(message)
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
@@ -240,7 +241,7 @@ class NotifyMixin:
                         "role": roles.get(i['role'], "system"),
                         "content": i['text'],
                         # Proactive deliveries are cached as their own
-                        # entries (send_lanlan_response); keep them apart.
+                        # entries (send_character_response); keep them apart.
                         "additional_kwargs": {"dialog_source": i['source']}
                         if i.get('source') else {},
                     }
@@ -331,7 +332,7 @@ class NotifyMixin:
         # Share only the identity prefix, not desktop state or external-channel
         # restrictions. The desktop character card has already been rendered.
         head = build_character_dialogue_prompt(
-            self.lanlan_name, self.lanlan_prompt, language=_lang,
+            self.lanlan_name, self.character_prompt, language=_lang,
             task_mode="enabled" if self._is_agent_enabled() else "disabled",
         )
         # Running tasks, bans and recent topics: the tasks come back empty
@@ -343,7 +344,7 @@ class NotifyMixin:
             volatile += active_tasks_prompt
 
         # Record/query key: empty lanlan_name uses default, matching sinks
-        # that write directives to default buckets for empty/default lanlan;
+        # that write directives to default buckets for empty/default character;
         # readers need the same key or user bans never arrive.
         # system prompt，codex P2）。
         _directives_key = self.lanlan_name or "default"
@@ -487,7 +488,7 @@ class NotifyMixin:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] manager unavailable: %s", exc)
             return
-        # Match _build_initial_prompt keys: sinks map empty/default lanlan
+        # Match _build_initial_prompt keys: sinks map empty/default character
         # to default buckets.
         key = self.lanlan_name or "default"
         try:
@@ -581,9 +582,11 @@ class NotifyMixin:
             logger.debug("[UserDirectives] mid-session inject failed: %s", exc)
             return
         if getattr(result, "appended", False):
+            targets = getattr(result, "targets", ())
             logger.info(
-                "[%s] user directives injected (lifetime=%s targets=%s)",
-                self.lanlan_name, lifetime, getattr(result, "targets", ()),
+                "[%s] user directives %s (lifetime=%s targets=%s)",
+                self.lanlan_name, "queued" if "pending_ready" in targets else "injected",
+                lifetime, targets,
             )
 
     def _is_agent_enabled(self):
@@ -633,14 +636,6 @@ class NotifyMixin:
             )
         except Exception:
             return ""
-
-    def _get_translation_service(self):
-        """Get the translation service instance (lazily initialized)"""
-        if self._translation_service is None:
-            from utils.language_utils import get_translation_service
-
-            self._translation_service = get_translation_service(self._config_manager)
-        return self._translation_service
 
     def set_user_language(self, language: str):
         """
@@ -812,7 +807,7 @@ class NotifyMixin:
                 and hasattr(self.websocket, "client_state")
                 and self.websocket.client_state == self.websocket.client_state.CONNECTED
             ):
-                payload = {"type": "status", "message": message}
+                payload = WsEventType.STATUS.frame(message=message)
                 if message_key:
                     payload["message_key"] = message_key
                 data = json.dumps(payload)
@@ -846,11 +841,7 @@ class NotifyMixin:
             return False
         try:
             await self.websocket.send_json(
-                {
-                    "type": "topic_hint",
-                    "author": self.lanlan_name,
-                    "turn_id": str(turn_id or ""),
-                }
+                WsEventType.TOPIC_HINT.frame(author=self.lanlan_name, turn_id=str(turn_id or ""))
             )
             return True
         except WebSocketDisconnect:
@@ -874,10 +865,7 @@ class NotifyMixin:
             return False
         try:
             await self.websocket.send_json(
-                {
-                    "type": "cancel_topic_hint",
-                    "turn_id": str(turn_id or ""),
-                }
+                WsEventType.CANCEL_TOPIC_HINT.frame(turn_id=str(turn_id or ""))
             )
             return True
         except WebSocketDisconnect:
@@ -908,7 +896,7 @@ class NotifyMixin:
     async def send_session_preparing(
         self, input_mode: str, *, request_id=None, also_notify=None
     ):  # Notify frontend of session preparation/silent period.
-        payload = {"type": "session_preparing", "input_mode": input_mode}
+        payload = WsEventType.SESSION_PREPARING.frame(input_mode=input_mode)
         request_id, also_notify, check = self._start_notification_context(request_id, also_notify)
         if request_id:
             payload["request_id"] = request_id
@@ -998,7 +986,7 @@ class NotifyMixin:
         # ack -- the one carrying the re-decided route -- arrives to a flow that
         # has already given up. Tagging the ack lets the frontend ignore acks
         # that are not answering its request.
-        payload = {"type": "session_started", "input_mode": input_mode}
+        payload = WsEventType.SESSION_STARTED.frame(input_mode=input_mode)
         if request_id:
             payload["request_id"] = request_id
         #
@@ -1156,7 +1144,7 @@ class NotifyMixin:
 
     async def send_session_failed(self, input_mode: str, *, request_id=None, also_notify=None, allow_retired_operation=False):  # Notify frontend session startup failed.
         """Notify the frontend that session start failed, so it hides the preparing banner and resets state"""
-        payload = {"type": "session_failed", "input_mode": input_mode}
+        payload = WsEventType.SESSION_FAILED.frame(input_mode=input_mode)
         request_id, also_notify, check = self._start_notification_context(
             request_id, also_notify, enforce_start_guard=not allow_retired_operation,
         )
@@ -1220,13 +1208,12 @@ class NotifyMixin:
                 and self.websocket.client_state == self.websocket.client_state.CONNECTED
             ):
                 await self.websocket.send_json(
-                    {
-                        "type": "avatar_interaction_ack",
-                        "interaction_id": interaction_id,
-                        "accepted": bool(accepted),
-                        "reason": str(reason or ""),
-                        "turn_id": str(turn_id or ""),
-                    }
+                    WsEventType.AVATAR_INTERACTION_ACK.frame(
+                        interaction_id=interaction_id,
+                        accepted=bool(accepted),
+                        reason=str(reason or ""),
+                        turn_id=str(turn_id or ""),
+                    )
                 )
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
@@ -1236,13 +1223,13 @@ class NotifyMixin:
 
     async def send_session_ended_by_server(self):  # Notify frontend server terminated session.
         """Notify the frontend that the session was terminated server-side (e.g. API disconnect), so it resets the session state"""
-        payload = {"type": "session_ended_by_server", "input_mode": self.input_mode}
+        payload = WsEventType.SESSION_ENDED_BY_SERVER.frame(input_mode=self.input_mode)
         try:
             # Pin the distinct recorder before the display send can yield. A
             # new lease or session must never inherit this microphone stop.
             recorder = self._voice_owner_socket()
             connection_id = getattr(self, "_voice_lease_connection_id", None)
-            generation = getattr(self, "_session_generation", None)
+            owner = SessionIdentity.capture(self)
             if (
                 self.websocket
                 and hasattr(self.websocket, "client_state")
@@ -1268,7 +1255,7 @@ class NotifyMixin:
             if (
                 recorder is not None
                 and connection_id == getattr(self, "_voice_lease_connection_id", None)
-                and generation == getattr(self, "_session_generation", None)
+                and owner.is_current(self)
                 and getattr(self, "_voice_lease_owner", "none") != "game"
             ):
                 await self._send_to_voice_owner(payload, pinned_socket=recorder)

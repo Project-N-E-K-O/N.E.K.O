@@ -12,11 +12,10 @@
 :root,
 [data-theme] {
   --titlebar-height: 60px;
-  --vc-ico-folder: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z'/%3E%3C/svg%3E");
-  --vc-ico-wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4'/%3E%3C/svg%3E");
-  --vc-ico-trash: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2'/%3E%3C/svg%3E");
-  --vc-ico-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 8h.01M12 12v4'/%3E%3C/svg%3E");
-  --vc-ico-voices: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V5l11-2v13'/%3E%3Ccircle cx='6' cy='18' r='3'/%3E%3Ccircle cx='17' cy='16' r='3'/%3E%3C/svg%3E");
+  /* 试听按钮「加载中 / 播放中」两态由 JS 把按钮内容换成纯文字，图标只能留在 ::before 蒙版里：
+     下面两条和登记表 spinner、volume 同形（线宽 1.5、圆头圆角）。其余图标都是真的 <svg>（avatar-ui-icons.js）。 */
+  --vc-ico-spinner: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.75a8.25 8.25 0 1 0 8.25 8.25'/%3E%3C/svg%3E");
+  --vc-ico-volume: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.1 10.2Q4.1 9.3 5 9.3L7.1 9.3Q7.7 9.3 8.15 8.91L11.37 6.12Q12.2 5.4 12.2 6.5L12.2 17.5Q12.2 18.6 11.37 17.88L8.15 15.09Q7.7 14.7 7.1 14.7L5 14.7Q4.1 14.7 4.1 13.8L4.1 10.2Z'/%3E%3Cpath d='M14.92 9.2A3.9 3.9 0 0 1 14.92 14.8M17.09 6.32A7.5 7.5 0 0 1 17.09 17.68'/%3E%3C/svg%3E");
 }
 
 html,
@@ -224,17 +223,17 @@ body {
   display: none;
 }
 
+/* 图标本身就是「圆角三角里一个感叹号」（登记表 warning），不再套一层圆底 */
 .vc-warn-tip-btn {
   display: inline-grid;
   place-items: center;
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--nk-warn) 48%, transparent);
+  border: 0;
   border-radius: 50%;
-  background: var(--nk-warn-soft);
+  background: transparent;
   color: var(--nk-warn);
-  font: 500 11px/1 var(--nk-font-num);
   cursor: help;
   transition: border-color var(--nk-t-fast) ease, background-color var(--nk-t-fast) ease,
     transform var(--nk-t-fast) var(--nk-ease);
@@ -242,8 +241,14 @@ body {
 
 .vc-warn-tip-btn:hover,
 .vc-warn-tip-btn:focus-visible {
-  border-color: var(--nk-warn);
+  background: var(--nk-warn-soft);
   transform: scale(1.06);
+}
+
+.vc-warn-tip-btn > .nk-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .vc-warn-tip-pop {
@@ -726,18 +731,10 @@ body {
   letter-spacing: var(--nk-type-hint-track);
 }
 
-.section-label::before {
-  content: "";
-  flex: none;
+.section-label > .section-icon {
   width: 18px;
   height: 18px;
-  background: var(--nk-primary-ink-base);
-  -webkit-mask: var(--vc-ico-info) center / contain no-repeat;
-          mask: var(--vc-ico-info) center / contain no-repeat;
-}
-
-.section-icon {
-  display: none;
+  color: var(--nk-primary-ink-base);
 }
 
 /* ---------- 选择文件（浅底次动作）与唯一主按钮「注册音色」（点亮+星角） ---------- */
@@ -763,26 +760,15 @@ body {
   cursor: pointer;
 }
 
-.file-input-label::before {
-  content: "";
-  flex: none;
-  width: 16px;
-  height: 16px;
-  background: currentColor;
-  -webkit-mask: var(--vc-ico-folder) center / contain no-repeat;
-          mask: var(--vc-ico-folder) center / contain no-repeat;
-}
-
-.file-input-label .file-icon,
-.register-voice-btn .register-icon {
-  display: none;
+.register-voice-btn > .register-icon {
+  width: 18px;
+  height: 18px;
 }
 
 .file-input-label .file-text,
 .register-voice-btn .register-text {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   color: inherit;
   font: inherit;
   letter-spacing: inherit;
@@ -803,23 +789,13 @@ body {
 }
 
 /* 唯一主按钮：直接由 neko-ui.css .nk-btn--primary 提供点亮底、星角与 is-just-lit 光效；
-   图标改挂在内部 .register-text::before，把宿主 ::before 留给星辉 nk-sparks 散星点。 */
+   图标是按钮里的 <svg>（不占宿主 ::before，那个留给星辉 nk-sparks 散星点）。 */
 .register-voice-btn {
   min-width: 184px;
   height: 44px;
   margin-top: 4px;
   padding: 0 26px;
   cursor: pointer;
-}
-
-.register-voice-btn .register-text::before {
-  content: "";
-  flex: none;
-  width: 18px;
-  height: 18px;
-  background: currentColor;
-  -webkit-mask: var(--vc-ico-wave) center / contain no-repeat;
-          mask: var(--vc-ico-wave) center / contain no-repeat;
 }
 
 /* ---------- 提交结果反馈 ---------- */
@@ -884,14 +860,8 @@ body {
   margin: 0;
 }
 
-.voice-list-header-label::before {
-  content: "";
-  flex: none;
-  width: 20px;
-  height: 20px;
-  background: var(--nk-primary-ink-base);
-  -webkit-mask: var(--vc-ico-voices) center / contain no-repeat;
-          mask: var(--vc-ico-voices) center / contain no-repeat;
+.voice-list-header-label > .section-icon {
+  color: var(--nk-primary-ink-base);
 }
 
 .voice-list-header-title {
@@ -1101,11 +1071,11 @@ body {
 .voice-preview-btn[data-preview-state="loading"]::before {
   content: "";
   flex: none;
-  width: 13px;
-  height: 13px;
-  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
-  border-top-color: currentColor;
-  border-radius: 50%;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: var(--vc-ico-spinner) center / contain no-repeat;
+          mask: var(--vc-ico-spinner) center / contain no-repeat;
   animation: vc-preview-spin .85s linear infinite;
 }
 
@@ -1134,34 +1104,16 @@ body {
   width: 14px;
   height: 14px;
   background: currentColor;
-  -webkit-mask: var(--vc-ico-wave) center / contain no-repeat;
-          mask: var(--vc-ico-wave) center / contain no-repeat;
+  -webkit-mask: var(--vc-ico-volume) center / contain no-repeat;
+          mask: var(--vc-ico-volume) center / contain no-repeat;
   animation: vc-preview-pulse 1.2s ease-in-out infinite;
 }
 
-/* 以线性矢量图标替代白/亮蓝老 PNG，仅在包含原 <img> 时展示 */
-.voice-preview-btn img,
-.voice-delete-btn img {
-  display: none;
-}
-
-.voice-preview-btn:has(> img)::before,
-.voice-delete-btn:has(> img)::before {
-  content: "";
-  flex: none;
+/* 平时：按钮里是登记表的 <svg>（volume / trash）加一段 <span> 字 */
+.voice-preview-btn > .nk-icon,
+.voice-delete-btn > .nk-icon {
   width: 14px;
   height: 14px;
-  background: currentColor;
-}
-
-.voice-preview-btn:has(> img)::before {
-  -webkit-mask: var(--vc-ico-wave) center / contain no-repeat;
-          mask: var(--vc-ico-wave) center / contain no-repeat;
-}
-
-.voice-delete-btn:has(> img)::before {
-  -webkit-mask: var(--vc-ico-trash) center / contain no-repeat;
-          mask: var(--vc-ico-trash) center / contain no-repeat;
 }
 
 /* ---------- 宽屏默认左右双栏工作台（>= 960px 生效，最大化同样双栏） ---------- */
@@ -1347,10 +1299,15 @@ body {
   border-radius: 50%;
   background: var(--nk-glass-raise);
   color: var(--nk-ink-2);
-  font-size: var(--nk-fs-xl);
-  line-height: 1;
   cursor: pointer;
   transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease;
+}
+
+.silence-modal-close > .nk-icon,
+.doubao-guide-close > .nk-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .silence-modal-close:hover {
@@ -1449,6 +1406,12 @@ body {
   font: var(--nk-type-row);
 }
 
+.silence-success-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .silence-md5 {
   font-family: var(--nk-font-mono);
   font-size: var(--nk-fs-xs);
@@ -1514,37 +1477,21 @@ body {
 }
 
 .voice-preview-notice-mark {
-  position: relative;
+  display: grid;
+  place-items: center;
   flex: 0 0 auto;
   width: 32px;
   height: 32px;
   border-radius: 50%;
   background: var(--nk-surface-solid);
   border: 1px solid color-mix(in srgb, var(--nk-danger) 35%, transparent);
+  color: var(--nk-danger);
 }
 
-.voice-preview-notice-mark::before {
-  content: "";
-  position: absolute;
-  top: 7px;
-  left: 50%;
-  width: 3px;
-  height: 11px;
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-danger);
-  transform: translateX(-50%);
-}
-
-.voice-preview-notice-mark::after {
-  content: "";
-  position: absolute;
-  bottom: 6px;
-  left: 50%;
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--nk-danger);
-  transform: translateX(-50%);
+.voice-preview-notice-mark > .nk-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .voice-preview-notice-title {
@@ -2263,8 +2210,6 @@ body {
   border-radius: 50%;
   background: var(--nk-surface-2);
   color: var(--nk-ink-2);
-  font-size: var(--nk-fs-xl);
-  line-height: 1;
   cursor: pointer;
   transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease,
     transform var(--nk-t-fast) var(--nk-ease);

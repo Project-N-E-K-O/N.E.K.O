@@ -8,6 +8,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { guideTargetCenter, measureGuideTarget, spotlightBounds } from '@neko/shared-yui-guide/geometry';
 import type {
     InterpagePoint,
     InterpageRuntime,
@@ -117,11 +118,8 @@ export function initGuideTargets(rt: InterpageRuntime): void {
     function getYuiGuideChatCapsuleTextAnchor(): { element: Element; rect: DOMRect } | null {
         const anchor = getYuiGuideChatVisibleElement('#react-chat-window-root [data-compact-hit-region-id="capsule:text"]')
             || getYuiGuideChatVisibleElement('#react-chat-window-root .compact-chat-capsule-button');
-        if (!anchor || typeof anchor.getBoundingClientRect !== 'function') {
-            return null;
-        }
-        const rect = anchor.getBoundingClientRect();
-        if (!rect || rect.width <= 0 || rect.height <= 0) {
+        const rect = measureGuideTarget(anchor);
+        if (!anchor || !rect) {
             return null;
         }
         return {
@@ -162,10 +160,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         const elements = Array.prototype.slice.call(scope.querySelectorAll(selector)) as Element[];
         for (let index = 0; index < elements.length; index += 1) {
             const element = elements[index];
-            const rect = element && typeof element.getBoundingClientRect === 'function'
-                ? element.getBoundingClientRect()
-                : null;
-            if (rect && rect.width > 0 && rect.height > 0) {
+            if (measureGuideTarget(element)) {
                 return element;
             }
         }
@@ -175,10 +170,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
     function getYuiGuideChatVisibleElements(selector: string, root?: ParentNode | null): Element[] {
         const scope: ParentNode = root || document;
         return (Array.prototype.slice.call(scope.querySelectorAll(selector)) as Element[]).filter(function (element, index, array) {
-            const rect = element && typeof element.getBoundingClientRect === 'function'
-                ? element.getBoundingClientRect()
-                : null;
-            return !!element && array.indexOf(element) === index && !!rect && rect.width > 0 && rect.height > 0;
+            return array.indexOf(element) === index && !!measureGuideTarget(element);
         });
     }
 
@@ -318,14 +310,8 @@ export function initGuideTargets(rt: InterpageRuntime): void {
 
     function getYuiGuideChatCursorTargetPoint(kind: string, options?: Record<string, any>): InterpagePoint | null {
         const target = getYuiGuideChatCursorTarget(kind, options);
-        const rect = target && typeof target.getBoundingClientRect === 'function'
-            ? target.getBoundingClientRect()
-            : null;
-        if (!rect || rect.width <= 0 || rect.height <= 0) return null;
-        return {
-            x: rect.left + rect.width / 2,
-            y: rect.top + rect.height / 2
-        };
+        const rect = measureGuideTarget(target);
+        return rect ? guideTargetCenter(rect) : null;
     }
 
     function ensureYuiGuideChatCursorElement(): HTMLElement | null {
@@ -445,6 +431,54 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         return true;
     }
 
+    // A home handoff is a single starting point, not a standing request to
+    // animate. Hiding the cursor clears its local position but must not make
+    // the same handoff eligible again. Other windows still need the shared key.
+    let lastPcCursorPlacementAt = 0;
+    const handoffsThisTick = new Set<string>();
+
+    function consumePcCursorHandoff(point: InterpagePoint, options: Record<string, unknown>): number {
+        const previousPlacement = lastPcCursorPlacementAt;
+        const now = Date.now();
+        lastPcCursorPlacementAt = now;
+        try {
+            // The director can publish another point in the same millisecond.
+            // Consume the actual snapshot even when an explicit duration wins.
+            const raw = window.localStorage.getItem(rt.YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY);
+            // Test the previous tick before rotating it. The cursor may have
+            // been hidden immediately after a placement on the anchor tick.
+            const alreadyPlaced = raw !== null && handoffsThisTick.has(raw);
+            if (now !== previousPlacement) handoffsThisTick.clear();
+            if (!raw || alreadyPlaced) return 0;
+            handoffsThisTick.add(raw);
+            if (options.durationMs !== null || rt.yuiGuideChatCursorPoint || options.freezePoint
+                || (options.effect !== 'move' && options.effect !== 'wobble')) return 0;
+            if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+                || window.nekoTerminalControl?.isReadonly?.()) return 0;
+            const anchor = JSON.parse(raw);
+            if (!anchor || anchor.source !== 'home-director-handoff'
+                || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y) || !Number.isFinite(anchor.at)
+                || anchor.at < previousPlacement || anchor.at > now || now - anchor.at > 30_000
+                || (typeof options.timestamp === 'number' && anchor.at > options.timestamp)
+                || (anchor.lanlan_name && anchor.lanlan_name !== rt.getCurrentCharacterName())
+                || window.nekoTerminalControl?.fromOtherTerminal?.(anchor)) return 0;
+
+            const run = rt.getYuiGuidePcOverlayLifecycleRunId();
+            // An older, unscoped producer can only seed an unbound first run.
+            if (anchor.tutorialRunId) {
+                if (anchor.tutorialRunId !== (run || options.pcOverlayRunId)) return 0;
+            } else if (run || rt.getYuiGuidePcOverlayLifecycleInvalidationEpoch() > 0) {
+                return 0;
+            }
+            // Keep the original cross-window timing curve and the PC overlay's 2px dead zone.
+            const distance = Math.hypot(point.x - anchor.x, point.y - anchor.y);
+            if (!Number.isFinite(distance) || distance < 2) return 0;
+            return Math.max(900, Math.min(1600, Math.round(distance * 0.86)));
+        } catch {
+            return 0;
+        }
+    }
+
     function applyYuiGuideChatCursor(kind: string, options?: Record<string, any>): boolean {
         const normalizedOptions = options || {};
         const freezePoint = normalizedOptions.freezePoint === true;
@@ -480,9 +514,13 @@ export function initGuideTargets(rt: InterpageRuntime): void {
             } else if (freezePoint) {
                 rt.yuiGuideChatCursorFrozenScreenPoints[freezeKey] = screenPoint;
             }
-            const duration = Number.isFinite(Number(normalizedOptions.durationMs))
-                ? Math.max(0, Math.floor(Number(normalizedOptions.durationMs)))
-                : 240;
+            // The relay uses null for omitted durations. Never override an explicit zero.
+            const handoffDuration = consumePcCursorHandoff(screenPoint, normalizedOptions);
+            const duration = normalizedOptions.durationMs === null
+                ? handoffDuration
+                : Number.isFinite(Number(normalizedOptions.durationMs))
+                    ? Math.max(0, Math.floor(Number(normalizedOptions.durationMs)))
+                    : 240;
             if (targetPoint) {
                 rt.yuiGuideChatCursorPoint = { x: targetPoint.x, y: targetPoint.y };
             }
@@ -652,13 +690,10 @@ export function initGuideTargets(rt: InterpageRuntime): void {
 
         const padding = kind === 'window' ? 10 : 8;
         const radius = kind === 'window' ? 26 : Math.min(34, Math.max(18, Math.round((sourceRect.height + padding * 2) / 2)));
+        const bounds = spotlightBounds(sourceRect, padding);
         if (pcOverlayAvailable) {
-            const pcRects = [rt.toYuiGuideScreenRect({
-                left: sourceRect.left - padding,
-                top: sourceRect.top - padding,
-                width: sourceRect.width + padding * 2,
-                height: sourceRect.height + padding * 2
-            }, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)].filter(Boolean) as InterpageScreenRect[];
+            const pcRects = [rt.toYuiGuideScreenRect(bounds, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)]
+                .filter(Boolean) as InterpageScreenRect[];
             rememberYuiGuideChatPcSpotlightRects(kind, pcRects, rt.yuiGuideChatSpotlightVariant);
             rt.sendYuiGuidePcOverlayPatch({ spotlights: pcRects }, false, patchOptions);
             if (spotlight) {
@@ -674,10 +709,10 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         spotlight.classList.remove('is-window', 'is-input');
         spotlight.classList.add(kind === 'window' ? 'is-window' : 'is-input');
         spotlight.classList.add('is-visible');
-        spotlight.style.left = Math.round(sourceRect.left - padding) + 'px';
-        spotlight.style.top = Math.round(sourceRect.top - padding) + 'px';
-        spotlight.style.width = Math.round(sourceRect.width + padding * 2) + 'px';
-        spotlight.style.height = Math.round(sourceRect.height + padding * 2) + 'px';
+        spotlight.style.left = Math.round(bounds.left) + 'px';
+        spotlight.style.top = Math.round(bounds.top) + 'px';
+        spotlight.style.width = Math.round(bounds.width) + 'px';
+        spotlight.style.height = Math.round(bounds.height) + 'px';
         spotlight.style.borderRadius = radius + 'px';
     }
 
@@ -751,7 +786,12 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         if (rt.isYuiGuidePcOverlayRunEnded(message.tutorialRunId)) {
             return false;
         }
-        const action = message.action || '';
+        const action = message.action;
+        // Resolving a cursor run writes shared storage. A lifecycle end must
+        // never replace the next run's ID before its own handler checks it.
+        if (action !== 'yui_guide_drag_chat_cursor' && action !== 'yui_guide_set_chat_cursor') {
+            return false;
+        }
         if (!rt.isYuiGuideMessageForCurrentLifecycle(message)) {
             return false;
         }
@@ -761,10 +801,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         if (action === 'yui_guide_drag_chat_cursor') {
             return applyYuiGuideChatCursorDrag(message.kind || '', cursorOptions);
         }
-        if (action === 'yui_guide_set_chat_cursor') {
-            return applyYuiGuideChatCursor(message.kind || '', cursorOptions);
-        }
-        return false;
+        return applyYuiGuideChatCursor(message.kind || '', cursorOptions);
     }
 
     rt.yuiGuideInterpageResources.addEventListener(window, 'neko:tutorial-overlay-relay', function (event: any) {
@@ -782,9 +819,10 @@ export function initGuideTargets(rt: InterpageRuntime): void {
 
     function clearYuiGuidePcOverlayBridgeState(reason?: string, tutorialRunId?: string): void {
         const rawReason = typeof reason === 'string' && reason ? reason : 'lifecycle-ended';
+        // Shared storage may already name the next window's run.
         const endedRunId = typeof tutorialRunId === 'string' && tutorialRunId
             ? tutorialRunId
-            : rt.getExistingYuiGuidePcOverlayRunId();
+            : rt.yuiGuidePcOverlayRunIdOverride;
         if (endedRunId) {
             rt.yuiGuidePcOverlayEndedRunId = endedRunId;
         }
@@ -797,7 +835,9 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         rt.yuiGuidePcOverlaySkipControl = null;
         clearYuiGuideChatPcSpotlightRects();
         try {
-            window.localStorage.removeItem('yuiGuidePcOverlayRunId');
+            if (endedRunId && window.localStorage.getItem('yuiGuidePcOverlayRunId') === endedRunId) {
+                window.localStorage.removeItem('yuiGuidePcOverlayRunId');
+            }
         } catch (_) {}
         rt.yuiGuideChatCursorRequestToken += 1;
         applyYuiGuideChatSpotlight('', {
@@ -815,26 +855,21 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         rt.applyYuiGuideCompactChatFixedLayout(false);
         rt.applyYuiGuideAvatarToolMenuOpen(false, rawReason);
         rt.applyYuiGuideCompactHistoryOpen(false, rawReason);
-        rt.applyYuiGuideCompactToolFanOpen(false, rawReason);
+        rt.applyYuiGuideCompactToolDrawerOpen(false, rawReason);
         rt.clearYuiGuideChatMessages();
         if (
             window.nekoTutorialOverlay
             && typeof window.nekoTutorialOverlay.clear === 'function'
         ) {
             try {
-                const clearResult = window.nekoTutorialOverlay.clear({
+                const clear = () => window.nekoTutorialOverlay?.clear?.({
                     reason: rawReason,
                     tutorialRunId: endedRunId
                 });
-                Promise.resolve(clearResult).then(function (result: any) {
-                    if (result && (result.stale === true || result.ok === false)) {
-                        window.nekoTutorialOverlay?.clear?.({ reason: rawReason });
-                    }
-                }).catch(function () {
-                    try {
-                        window.nekoTutorialOverlay?.clear?.({ reason: rawReason });
-                    } catch (_) {}
-                });
+                const retry = () => endedRunId ? clear() : undefined;
+                Promise.resolve(clear()).then((result: any) => {
+                    if (result?.ok === false && !result.stale) return retry();
+                }, retry).catch(() => {});
             } catch (_) {}
         }
     }

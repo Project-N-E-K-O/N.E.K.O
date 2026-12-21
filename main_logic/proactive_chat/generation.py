@@ -121,7 +121,7 @@ def _proactive_silence_since(mgr: Any) -> float | None:
 
 
 def _append_directives_section(
-    memory_context: str, lanlan_name: str, lang: str,
+    memory_context: str, character_name: str, lang: str,
 ) -> str:
     """Append the active ban-topic block to a Phase 2 memory context.
 
@@ -135,7 +135,7 @@ def _append_directives_section(
     try:
         from memory.user_directives import get_user_directives_manager
         block = get_user_directives_manager().render_prompt_block(
-            lanlan_name or "default", lang,
+            character_name or "default", lang,
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("[UserDirectives] proactive prompt injection skipped: %s", exc)
@@ -145,7 +145,7 @@ def _append_directives_section(
     return (memory_context or "") + block
 
 
-def _proactive_directive_hits(lanlan_name: str, draft: str) -> list[str]:
+def _proactive_directive_hits(character_name: str, draft: str) -> list[str]:
     """Active ban-topic terms that a proactive draft mentions.
 
     The matching rule (script folding, NFKC, word boundaries for spaced
@@ -166,7 +166,7 @@ def _proactive_directive_hits(lanlan_name: str, draft: str) -> list[str]:
             get_user_directives_manager,
         )
         terms = get_user_directives_manager().get_active_terms(
-            lanlan_name or "default",
+            character_name or "default",
         )
         if not terms:
             return []
@@ -186,7 +186,7 @@ def _merge_regen_avoid_terms(*term_groups: Any) -> list[str]:
 
 def _score_regenerated_draft(
     anti_repeat_corpus: Any,
-    lanlan_name: str,
+    character_name: str,
     text: str,
     *,
     exempt: bool,
@@ -200,7 +200,7 @@ def _score_regenerated_draft(
     if exempt or anti_repeat_corpus is None:
         return None, {}
     try:
-        total, terms = anti_repeat_corpus.score_draft(lanlan_name, text)
+        total, terms = anti_repeat_corpus.score_draft(character_name, text)
         return float(total), dict(terms or {})
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("[AntiRepeat] proactive regen score skipped: %s", exc)
@@ -489,7 +489,7 @@ async def _llm_call_with_retry(
     dispatch: ProactiveDispatch | None = None,
     model_config: ProactiveModelConfig,
     proactive_lang: str,
-    lanlan_name: str,
+    character_name: str,
     system_prompt: str,
     label: str,
     max_completion_tokens: int = PROACTIVE_PHASE1_UNIFIED_MAX_TOKENS,
@@ -548,13 +548,13 @@ async def _llm_call_with_retry(
         except _proactive_llm_retry_error_types() as exc:
             if attempt < 2:
                 active_logger.warning(
-                    f"[{lanlan_name}] LLM [{label}] 调用失败 "
+                    f"[{character_name}] LLM [{label}] 调用失败 "
                     f"(尝试 {attempt + 1}/3): {exc}"
                 )
                 await asyncio.sleep(retry_delays[attempt])
             else:
                 active_logger.error(
-                    f"[{lanlan_name}] LLM [{label}] 调用失败，已达最大重试: {exc}"
+                    f"[{character_name}] LLM [{label}] 调用失败，已达最大重试: {exc}"
                 )
                 raise
     raise RuntimeError("Unexpected")
@@ -606,7 +606,7 @@ async def _run_unified_phase1(
     dispatch: ProactiveDispatch | None = None,
     model_config: ProactiveModelConfig,
     proactive_lang: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
     merged_web_content: str,
     memory_context: str,
@@ -635,30 +635,30 @@ async def _run_unified_phase1(
             memory_context=memory_context,
             recent_chats_section=recent_chats_section,
             music_ctx={
-                "lanlan_name": lanlan_name,
+                "lanlan_name": character_name,
                 "master_name": master_name,
             }
             if has_music_task
             else None,
             meme_enabled=has_meme_task,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             master_name=master_name,
         )
         result_text = await _llm_call_with_retry(
             dispatch=dispatch,
             model_config=model_config,
             proactive_lang=proactive_lang,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             system_prompt=prompt,
             label="unified_phase1",
             log=active_logger,
             live_consent_check=live_consent_check,
             vision_consent_required=vision_consent_required,
         )
-        print(f"[{lanlan_name}] Phase 1 合并 LLM 结果: {result_text[:500]}")
+        print(f"[{character_name}] Phase 1 合并 LLM 结果: {result_text[:500]}")
         parsed = _parse_unified_phase1_result(result_text)
         active_logger.debug(
-            f"[{lanlan_name}] Phase 1 解析: "
+            f"[{character_name}] Phase 1 解析: "
             f"web={'有' if parsed.get('web') else '无'}, "
             f"music_kw={parsed.get('music_keyword', 'N/A')}, "
             f"meme_kw={parsed.get('meme_keyword', 'N/A')}"
@@ -668,7 +668,7 @@ async def _run_unified_phase1(
         raise
     except Exception as exc:
         active_logger.warning(
-            f"[{lanlan_name}] Phase 1 合并 LLM 调用异常: "
+            f"[{character_name}] Phase 1 合并 LLM 调用异常: "
             f"{type(exc).__name__}: {exc}，降级处理"
         )
         return empty_result
@@ -677,7 +677,7 @@ async def _run_unified_phase1(
 async def _fetch_meme_with_fallback(
     keyword: str,
     *,
-    lanlan_name: str,
+    character_name: str,
     log: logging.Logger | None = None,
 ) -> dict[str, Any] | None:
     """Fetch a keyword meme, then preserve the legacy random fallback."""
@@ -695,10 +695,10 @@ async def _fetch_meme_with_fallback(
             return raw
     except Exception as exc:
         active_logger.warning(
-            f"[{lanlan_name}] 表情包关键词 '{keyword}' 搜索异常: {exc}"
+            f"[{character_name}] 表情包关键词 '{keyword}' 搜索异常: {exc}"
         )
     active_logger.warning(
-        f"[{lanlan_name}] 表情包关键词 '{keyword}' 搜索失败，尝试随机热词"
+        f"[{character_name}] 表情包关键词 '{keyword}' 搜索失败，尝试随机热词"
     )
     try:
         raw = await asyncio.wait_for(
@@ -723,7 +723,7 @@ async def _fetch_phase1_followups(
     music_content: dict[str, Any] | None,
     meme_content: dict[str, Any] | None,
     proactive_lang: str,
-    lanlan_name: str,
+    character_name: str,
     log: logging.Logger | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Run the Phase 1 keyword-dependent music and meme fetches concurrently."""
@@ -735,7 +735,7 @@ async def _fetch_phase1_followups(
         fetch_tasks.append(
             _fetch_music_with_fallback(
                 parsed.get("music_keyword") or "",
-                lanlan_name=lanlan_name,
+                character_name=character_name,
             )
         )
         fetch_labels.append("music")
@@ -744,7 +744,7 @@ async def _fetch_phase1_followups(
         fetch_tasks.append(
             _fetch_meme_with_fallback(
                 parsed.get("meme_keyword") or "",
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 log=active_logger,
             )
         )
@@ -757,11 +757,11 @@ async def _fetch_phase1_followups(
     for label, result in zip(fetch_labels, results):
         if isinstance(result, Exception):
             active_logger.warning(
-                f"[{lanlan_name}] Phase 1 后置 fetch [{label}] 异常: {result}"
+                f"[{character_name}] Phase 1 后置 fetch [{label}] 异常: {result}"
             )
             continue
         if label == "music" and result and result.get("success"):
-            _log_music_content(lanlan_name, result)
+            _log_music_content(character_name, result)
             music_content = {
                 "formatted_content": _format_music_content(
                     result,
@@ -778,7 +778,7 @@ async def _fetch_phase1_followups(
                 "keyword": result.get("effective_keyword", ""),
             }
             print(
-                f"[{lanlan_name}] 成功获取 {len(result.get('data', []))} 个表情包 "
+                f"[{character_name}] 成功获取 {len(result.get('data', []))} 个表情包 "
                 f"(来源: {result.get('source', '?')})"
             )
     return music_content, meme_content
@@ -813,7 +813,7 @@ async def _finalize_messenger_phase2_output(
     current: Callable[[], bool] | None = None,
     mgr: Any,
     proactive_sid: Any,
-    lanlan_name: str,
+    character_name: str,
     raw_text: str,
     log: logging.Logger | None = None,
 ) -> Phase2Generation | None:
@@ -867,7 +867,7 @@ async def _finalize_messenger_phase2_output(
     if not response_text:
         active_logger.info(
             "[%s] proactive messenger output empty after tag cleanup; falling back to legacy Phase 2",
-            lanlan_name,
+            character_name,
         )
         return None
 
@@ -875,7 +875,7 @@ async def _finalize_messenger_phase2_output(
     if pipe_count >= 2:
         active_logger.info(
             "[%s] proactive messenger output rejected by pipe fence (count=%d)",
-            lanlan_name,
+            character_name,
             pipe_count,
         )
         await _release_draft(mgr, proactive_sid, current)
@@ -892,7 +892,7 @@ async def _finalize_messenger_phase2_output(
     if token_count > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS:
         active_logger.info(
             "[%s] proactive messenger output rejected by length guard (%d > %d tokens)",
-            lanlan_name,
+            character_name,
             token_count,
             PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS,
         )
@@ -918,7 +918,7 @@ async def _finalize_messenger_phase2_output(
 
 
 async def _messenger_candidate(
-    mgr, payload, *, lanlan_name, log, preempted, dispatch=None, on_model_reply=None,
+    mgr, payload, *, character_name, log, preempted, dispatch=None, on_model_reply=None,
     recheck_consent: Callable[[], Awaitable[None]] | None = None,
 ):
     from main_logic.role_runtime.settings import enabled
@@ -940,7 +940,7 @@ async def _messenger_candidate(
                 raise DispatchSkipped(PROACTIVE_REASON_PASS_PRIVACY)
         # A partition can expire before its callback starts. Charge only the actual attempt.
         with dispatch.attempt() if dispatch is not None else nullcontext():
-            outcome = await request_messenger_proactive_turn(payload, lanlan_name=lanlan_name, log=log)
+            outcome = await request_messenger_proactive_turn(payload, character_name=character_name, log=log)
         # An answer consumes the offer even if its draft is no longer
         # deliverable when the partition reads it back.
         if outcome is not None and outcome.succeeded and on_model_reply is not None:
@@ -960,7 +960,7 @@ async def _run_phase2_generation(
     mgr: Any,
     proactive_sid: Any,
     model_config: ProactiveModelConfig,
-    lanlan_name: str,
+    character_name: str,
     proactive_lang: str,
     master_name: str,
     system_prompt: str,
@@ -1125,7 +1125,7 @@ async def _run_phase2_generation(
             reason = (
                 PROACTIVE_REASON_DELIVERY_PREEMPTED if preempted else PROACTIVE_REASON_PASS_MESSENGER_UNAVAILABLE
             )
-            active_logger.info("[%s] %s", lanlan_name, message)
+            active_logger.info("[%s] %s", character_name, message)
             await _release_draft(mgr, proactive_sid, current)
             return Phase2GuardedOutput(
                 result=ProactiveChatResult(body=_proactive_pass_body(reason, message=message))
@@ -1214,7 +1214,7 @@ async def _run_phase2_generation(
         async def _skip_visual_messenger() -> Phase2GuardedOutput:
             active_logger.info(
                 "[%s] context settings changed or unavailable before proactive messenger turn",
-                lanlan_name,
+                character_name,
             )
             await _release_draft(mgr, proactive_sid, current)
             return Phase2GuardedOutput(
@@ -1238,7 +1238,7 @@ async def _run_phase2_generation(
             and live_consent_check()
         )
         messenger_payload = build_messenger_turn_payload(
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             master_name=master_name,
             proactive_lang=proactive_lang,
             full_locale=full_locale,
@@ -1270,7 +1270,7 @@ async def _run_phase2_generation(
 
         try:
             messenger_outcome = await _messenger_candidate(
-                mgr, messenger_payload, lanlan_name=lanlan_name, log=active_logger,
+                mgr, messenger_payload, character_name=character_name, log=active_logger,
                 preempted=_messenger_preempted, dispatch=dispatch, on_model_reply=_mark_messenger_reply,
                 recheck_consent=recheck_consent,
             )
@@ -1300,7 +1300,7 @@ async def _run_phase2_generation(
                 if privacy_enabled_after_messenger:
                     active_logger.info(
                         "[%s] privacy mode enabled during proactive messenger turn; suppressing reply",
-                        lanlan_name,
+                        character_name,
                     )
                     await _release_draft(mgr, proactive_sid, current)
                     return Phase2GuardedOutput(
@@ -1317,7 +1317,7 @@ async def _run_phase2_generation(
                 current=current,
                 mgr=mgr,
                 proactive_sid=proactive_sid,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 raw_text=messenger_outcome.text,
                 log=active_logger,
             )
@@ -1343,7 +1343,7 @@ async def _run_phase2_generation(
             current=current,
             mgr=mgr,
             proactive_sid=proactive_sid,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             messages=messages,
             make_llm=make_llm,
             phase2_use_vision=use_vision,
@@ -1372,7 +1372,7 @@ async def _run_phase2_generation(
     ):
         active_logger.info(
             "[%s] proactive Phase 2 abandoned after user interaction during generation",
-            lanlan_name,
+            character_name,
         )
         await _release_draft(mgr, proactive_sid, current)
         return Phase2GuardedOutput(
@@ -1388,7 +1388,7 @@ async def _run_phase2_generation(
         current=current,
         mgr=mgr,
         proactive_sid=proactive_sid,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         response_text=generated.response_text,
         full_text=generated.full_text,
         source_tag=generated.source_tag,
@@ -1473,7 +1473,7 @@ async def _generate_phase2_stream(
     current: Callable[[], bool] | None = None,
     mgr: Any,
     proactive_sid: Any,
-    lanlan_name: str,
+    character_name: str,
     messages: list[Any],
     make_llm: Any,
     phase2_use_vision: bool,
@@ -1523,7 +1523,7 @@ async def _generate_phase2_stream(
         if not text:
             return False
         if mgr.state.is_proactive_preempted(proactive_sid):
-            print(f"[{lanlan_name}] Phase 2 检测到用户接管（state 抢占），abort")
+            print(f"[{character_name}] Phase 2 检测到用户接管（state 抢占），abort")
             _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
             return True
         for char in text:
@@ -1531,7 +1531,7 @@ async def _generate_phase2_stream(
                 pipe_count += 1
                 if pipe_count >= 2:
                     print(
-                        f"[{lanlan_name}] Phase 2 fence 触发 "
+                        f"[{character_name}] Phase 2 fence 触发 "
                         f"(pipe_count={pipe_count})，abort"
                     )
                     _abort(PROACTIVE_REASON_PASS_GENERATION_EMPTY)
@@ -1539,7 +1539,7 @@ async def _generate_phase2_stream(
         token_count = count_tokens(full_text + text)
         if token_count > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS:
             print(
-                f"[{lanlan_name}] Phase 2 长度超限 "
+                f"[{character_name}] Phase 2 长度超限 "
                 f"({token_count} > {PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS} tokens)，abort"
             )
             _abort(PROACTIVE_REASON_PASS_GENERATION_EMPTY)
@@ -1573,7 +1573,7 @@ async def _generate_phase2_stream(
                             on_model_reply = None
                         if mgr.state.is_proactive_preempted(proactive_sid) or (current is not None and not current()):
                             print(
-                                f"[{lanlan_name}] Phase 2 astream chunk 前检测到抢占，abort"
+                                f"[{character_name}] Phase 2 astream chunk 前检测到抢占，abort"
                             )
                             _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
                             break
@@ -1611,7 +1611,7 @@ async def _generate_phase2_stream(
                                 or "[PASS]" in cleaned.upper()
                                 or _text_is_pass_sentinel(cleaned)
                             ):
-                                print(f"[{lanlan_name}] Phase 2 流式检测到 PASS，abort")
+                                print(f"[{character_name}] Phase 2 流式检测到 PASS，abort")
                                 _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
                                 break
 
@@ -1619,7 +1619,7 @@ async def _generate_phase2_stream(
                                 combined = pass_probe + cleaned
                                 if "[PASS]" in combined.upper():
                                     print(
-                                        f"[{lanlan_name}] Phase 2 流式检测到 [PASS]，abort"
+                                        f"[{character_name}] Phase 2 流式检测到 [PASS]，abort"
                                     )
                                     _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
                                     break
@@ -1639,7 +1639,7 @@ async def _generate_phase2_stream(
 
                         combined = pass_probe + content
                         if "[PASS]" in combined.upper():
-                            print(f"[{lanlan_name}] Phase 2 流式检测到内嵌 [PASS]，abort")
+                            print(f"[{character_name}] Phase 2 流式检测到内嵌 [PASS]，abort")
                             _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
                             break
                         safe_text = (
@@ -1659,7 +1659,7 @@ async def _generate_phase2_stream(
     except (asyncio.TimeoutError, Exception) as exc:
         active_logger.warning(
             "[%s] Phase 2 流式调用异常: %s: %s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
             exc,
         )
@@ -1706,7 +1706,7 @@ async def _generate_phase2_stream(
         fix_trigger = (
             "truncated" if truncated else "invalid_reply" if invalid_reply else "missing_tag"
         )
-        print(f"[{lanlan_name}] Phase 2 输出格式不合格（{fix_trigger}），尝试格式自救 regen")
+        print(f"[{character_name}] Phase 2 输出格式不合格（{fix_trigger}），尝试格式自救 regen")
         if mgr.state.is_proactive_preempted(proactive_sid):
             _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
         else:
@@ -1750,7 +1750,7 @@ async def _generate_phase2_stream(
             except Exception as exc:
                 active_logger.warning(
                     "[%s] Phase 2 格式自救 regen 失败: %s",
-                    lanlan_name,
+                    character_name,
                     exc,
                 )
                 fix_text = ""
@@ -1768,9 +1768,9 @@ async def _generate_phase2_stream(
             ):
                 source_tag = fix_tag
                 full_text = fixed.strip()
-                print(f"[{lanlan_name}] Phase 2 格式自救成功 tag={source_tag}")
+                print(f"[{character_name}] Phase 2 格式自救成功 tag={source_tag}")
             else:
-                print(f"[{lanlan_name}] Phase 2 格式自救仍无合法 tag，drop")
+                print(f"[{character_name}] Phase 2 格式自救仍无合法 tag，drop")
                 if (
                     fix_tag == "PASS"
                     or "[PASS]" in fixed.upper()
@@ -1792,13 +1792,13 @@ async def _generate_phase2_stream(
         final_reason = abort_reason_code or PROACTIVE_REASON_PASS_GENERATION_EMPTY
         if await _release_draft(mgr, proactive_sid, current):
             active_logger.debug(
-                "[%s] Phase 2 abort，已中断 TTS + 前端音频", lanlan_name
+                "[%s] Phase 2 abort，已中断 TTS + 前端音频", character_name
             )
         else:
             active_logger.info(
                 "[%s] Phase 2 abort，sid 未轮换（已被接管或不再归属），"
                 "不再继续清理以免误伤正常回复",
-                lanlan_name,
+                character_name,
             )
         return Phase2Generation(
             result=ProactiveChatResult(
@@ -1833,14 +1833,14 @@ async def _generate_phase2_stream(
         sum(response_text.count(mark) for mark in ("|", "｜")) >= 2
         or count_tokens(response_text) > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS
     ):
-        print(f"[{lanlan_name}] Phase 2 清理后正文未通过竖线/长度检查，drop")
+        print(f"[{character_name}] Phase 2 清理后正文未通过竖线/长度检查，drop")
         response_text = ""
     if not response_text:
         if not await _release_draft(mgr, proactive_sid, current):
             active_logger.info(
                 "[%s] cleaned proactive output is empty; sid not rotated "
                 "(taken over or no longer owned)",
-                lanlan_name,
+                character_name,
             )
         return Phase2Generation(
             result=ProactiveChatResult(
@@ -1852,7 +1852,7 @@ async def _generate_phase2_stream(
         )
     active_logger.debug(
         "[%s] Phase 2 流式完成 (vision=%s, len=%s chars)",
-        lanlan_name,
+        character_name,
         phase2_use_vision,
         len(response_text),
     )
@@ -1873,7 +1873,7 @@ async def _guard_phase2_output(
     current: Callable[[], bool] | None = None,
     mgr: Any,
     proactive_sid: Any,
-    lanlan_name: str,
+    character_name: str,
     response_text: str,
     full_text: str,
     source_tag: str,
@@ -1955,7 +1955,7 @@ async def _guard_phase2_output(
     exempt_text_dedup = (
         dedup_tag in ANTI_REPEAT_EXEMPT_SOURCE_TAGS
         and not _is_recent_proactive_material(
-            lanlan_name,
+            character_name,
             dedup_tag,
             material_key,
         )
@@ -1970,7 +1970,7 @@ async def _guard_phase2_output(
         active_logger.info(
             "[%s] proactive text-dedup exempt: tag=%s (model_tag=%s) "
             "material=%r (fresh material, skip %s)",
-            lanlan_name,
+            character_name,
             dedup_tag,
             source_tag,
             material_key or "(none)",
@@ -1998,7 +1998,7 @@ async def _guard_phase2_output(
     # persisted, worse than stdout because they survive sessions.
     # Also prerequisite for claim below that anti-repeat made no decision; later placement
     # makes that false because repetition checks already ran/recorded (CodeRabbit).
-    directive_hits = _proactive_directive_hits(lanlan_name, response_text)
+    directive_hits = _proactive_directive_hits(character_name, response_text)
     if directive_hits:
         # ⚠️ Never print term text. Banned topics are explicitly unwanted sensitive content:
         # ex-partners/illness/layoffs/deceased names. Logs persist under logs/,
@@ -2006,11 +2006,11 @@ async def _guard_phase2_output(
         # Counts alone identify ban-gate blocking without reconstructing user statements.
         active_logger.info(
             "[%s] proactive blocked by user ban-topic directive (%d term(s) matched)",
-            lanlan_name,
+            character_name,
             len(directive_hits),
         )
         print(
-            f"[{lanlan_name}] 主动搭话命中用户明确要求回避的话题，已拦截 "
+            f"[{character_name}] 主动搭话命中用户明确要求回避的话题，已拦截 "
             f"({len(directive_hits)} 项)"
         )
         await _release_draft(mgr, proactive_sid, current)
@@ -2035,20 +2035,20 @@ async def _guard_phase2_output(
     # ``state`` for its other callers.
     if literal_regen_only:
         literal_match = _find_verbatim_recent_proactive_chat(
-            lanlan_name, response_text
+            character_name, response_text
         )
     elif exempt_text_dedup:
         literal_match = ProactiveSimilarityMatch()
     else:
         literal_match = _find_similar_recent_proactive_chat(
-            lanlan_name, response_text
+            character_name, response_text
         )
     literal_regen_triggered = literal_regen_only and literal_match.is_duplicate
     is_duplicate = literal_match.is_duplicate and not literal_regen_only
     similarity_score = literal_match.best_score
     if is_duplicate:
         record_anti_repeat_decision(
-            lanlan_name,
+            character_name,
             AntiRepeatDecision(
                 source="proactive",
                 reasons=("literal_similarity",),
@@ -2065,19 +2065,19 @@ async def _guard_phase2_output(
         active_logger.info(
             "[%s] proactive repeat guard blocked Phase 2 output "
             "(similarity=%.3f threshold=%.2f)",
-            lanlan_name,
+            character_name,
             similarity_score,
             _PROACTIVE_SIMILARITY_THRESHOLD,
         )
         print(
-            f"[{lanlan_name}] 主动搭话重复度过高，已拦截 "
+            f"[{character_name}] 主动搭话重复度过高，已拦截 "
             f"(similarity={similarity_score:.3f}, "
             f"threshold={_PROACTIVE_SIMILARITY_THRESHOLD:.2f})"
         )
         if not await _release_draft(mgr, proactive_sid, current):
             active_logger.info(
                 "[%s] repeat guard hit; sid not rotated (taken over or no longer owned)",
-                lanlan_name,
+                character_name,
             )
         return _output(
             result=ProactiveChatResult(
@@ -2097,7 +2097,7 @@ async def _guard_phase2_output(
         from memory.anti_repeat import get_anti_repeat_corpus
 
         anti_repeat_corpus = get_anti_repeat_corpus()
-        await anti_repeat_corpus.apreload(lanlan_name)
+        await anti_repeat_corpus.apreload(character_name)
     except Exception as exc:  # pragma: no cover - defensive
         active_logger.debug("[AntiRepeat] corpus unavailable: %s", exc)
         anti_repeat_corpus = None
@@ -2109,7 +2109,7 @@ async def _guard_phase2_output(
         try:
             unanswered_repeat_signal = (
                 anti_repeat_corpus.score_unanswered_proactive_draft(
-                    lanlan_name,
+                    character_name,
                     response_text,
                     silence_since=silence_since,
                 )
@@ -2127,13 +2127,13 @@ async def _guard_phase2_output(
         active_logger.info(
             "[%s] proactive unanswered-repeat regen "
             "(matches=%d considered=%d best_similarity=%.3f)",
-            lanlan_name,
+            character_name,
             unanswered_repeat_signal.match_count,
             unanswered_repeat_signal.considered_count,
             unanswered_repeat_signal.best_similarity,
         )
         print(
-            f"[{lanlan_name}] 用户持续未互动且主动搭话内容反复，触发改写 "
+            f"[{character_name}] 用户持续未互动且主动搭话内容反复，触发改写 "
             f"(matches={unanswered_repeat_signal.match_count}, "
             f"similarity={unanswered_repeat_signal.best_similarity:.3f})"
         )
@@ -2143,7 +2143,7 @@ async def _guard_phase2_output(
     elif anti_repeat_corpus is not None:
         try:
             bm25_total, bm25_terms = anti_repeat_corpus.score_draft(
-                lanlan_name,
+                character_name,
                 response_text,
             )
         except Exception as exc:  # pragma: no cover - defensive
@@ -2208,7 +2208,7 @@ async def _guard_phase2_output(
             # per-candidate handling record attribute it to the wrong detector
             # and the wrong fragment.
             record_anti_repeat_decision(
-                lanlan_name,
+                character_name,
                 AntiRepeatDecision(
                     source="proactive",
                     reasons=tuple(dict.fromkeys(repeat_reasons + extra_reasons)),
@@ -2228,14 +2228,14 @@ async def _guard_phase2_output(
         active_logger.info(
             "[%s] proactive regen (bm25_score=%.2f threshold=%.2f "
             "unanswered_repeat=%s literal_similarity=%s)",
-            lanlan_name,
+            character_name,
             bm25_total,
             ANTI_REPEAT_REGEN_THRESHOLD,
             unanswered_repeat_triggered,
             f"{similarity_score:.3f}" if literal_regen_triggered else "-",
         )
         print(
-            f"[{lanlan_name}] 主动搭话触发 regen "
+            f"[{character_name}] 主动搭话触发 regen "
             f"(bm25={bm25_total:.2f}, unanswered_repeat="
             f"{unanswered_repeat_triggered}, literal_repeat="
             f"{literal_regen_triggered}, "
@@ -2264,7 +2264,7 @@ async def _guard_phase2_output(
             record_regen_effect("abandoned_user_interaction")
             active_logger.info(
                 "[%s] proactive BM25 regen aborted: user preempted before ainvoke",
-                lanlan_name,
+                character_name,
             )
             return _output(
                 result=ProactiveChatResult(
@@ -2297,7 +2297,7 @@ async def _guard_phase2_output(
         except Exception as exc:
             active_logger.warning(
                 "[%s] proactive BM25 regen LLM call failed: %s",
-                lanlan_name,
+                character_name,
                 exc,
             )
             regen_text = ""
@@ -2310,7 +2310,7 @@ async def _guard_phase2_output(
             record_regen_effect("abandoned_user_interaction")
             active_logger.info(
                 "[%s] proactive regen abandoned after user interaction",
-                lanlan_name,
+                character_name,
             )
             await _release_draft(mgr, proactive_sid, current)
             return _output(
@@ -2349,7 +2349,7 @@ async def _guard_phase2_output(
             record_regen_effect("regen_failed")
             active_logger.info(
                 "[%s] proactive BM25 regen returned empty/PASS/untagged, drop",
-                lanlan_name,
+                character_name,
             )
             await _release_draft(mgr, proactive_sid, current)
             return _output(
@@ -2377,7 +2377,7 @@ async def _guard_phase2_output(
         regen_exempt_text_dedup = (
             regen_dedup_tag in ANTI_REPEAT_EXEMPT_SOURCE_TAGS
             and not _is_recent_proactive_material(
-                lanlan_name,
+                character_name,
                 regen_dedup_tag,
                 regen_material_key,
             )
@@ -2394,7 +2394,7 @@ async def _guard_phase2_output(
         # anti_repeat_effects.json; later placement leaks banned snippets to disk
         # while only preventing delivery.
         # Passing recorded only after all gates also follows from this placement.
-        regen_directive_hits = _proactive_directive_hits(lanlan_name, cleaned)
+        regen_directive_hits = _proactive_directive_hits(character_name, cleaned)
         if regen_directive_hits:
             # ⚠️ Deliberately omit record_regen_effect here. It writes
             # ``record_anti_repeat_decision`` (#2876 local repeated-expression insights), whereas
@@ -2405,7 +2405,7 @@ async def _guard_phase2_output(
             active_logger.info(
                 "[%s] proactive regen hit user ban-topic directive "
                 "(%d term(s) matched), drop",
-                lanlan_name,
+                character_name,
                 len(regen_directive_hits),
             )
             await _release_draft(mgr, proactive_sid, current)
@@ -2421,7 +2421,7 @@ async def _guard_phase2_output(
 
         regen_total, regen_bm25_terms = _score_regenerated_draft(
             anti_repeat_corpus,
-            lanlan_name,
+            character_name,
             cleaned,
             exempt=regen_exempt_text_dedup,
         )
@@ -2445,7 +2445,7 @@ async def _guard_phase2_output(
             )
             active_logger.info(
                 "[%s] proactive BM25 regen still over drop (score=%.2f)",
-                lanlan_name,
+                character_name,
                 regen_total,
             )
             await _release_draft(mgr, proactive_sid, current)
@@ -2463,7 +2463,7 @@ async def _guard_phase2_output(
             try:
                 regen_unanswered_repeat_signal = (
                     anti_repeat_corpus.score_unanswered_proactive_draft(
-                        lanlan_name,
+                        character_name,
                         cleaned,
                         silence_since=_proactive_silence_since(mgr),
                     )
@@ -2493,7 +2493,7 @@ async def _guard_phase2_output(
             active_logger.info(
                 "[%s] proactive regen still repeats unanswered content "
                 "(matches=%d considered=%d best_similarity=%.3f), drop",
-                lanlan_name,
+                character_name,
                 regen_unanswered_repeat_signal.match_count,
                 regen_unanswered_repeat_signal.considered_count,
                 regen_unanswered_repeat_signal.best_similarity,
@@ -2514,9 +2514,9 @@ async def _guard_phase2_output(
                 )
             )
         if not regen_exempt_text_dedup:
-            regen_match = _find_similar_recent_proactive_chat(lanlan_name, cleaned)
+            regen_match = _find_similar_recent_proactive_chat(character_name, cleaned)
         elif regen_dedup_tag in ANTI_REPEAT_VERBATIM_GUARD_SOURCE_TAGS:
-            regen_match = _find_verbatim_recent_proactive_chat(lanlan_name, cleaned)
+            regen_match = _find_verbatim_recent_proactive_chat(character_name, cleaned)
         else:
             regen_match = ProactiveSimilarityMatch()
         regen_duplicate = regen_match.is_duplicate
@@ -2537,7 +2537,7 @@ async def _guard_phase2_output(
             )
             active_logger.info(
                 "[%s] proactive BM25 regen still literal-dup (similarity=%.3f)",
-                lanlan_name,
+                character_name,
                 regen_similarity,
             )
             await _release_draft(mgr, proactive_sid, current)
@@ -2558,7 +2558,7 @@ async def _guard_phase2_output(
                 active_logger.info(
                     "[%s] proactive BM25 regen final tag=%s (initial=%s); "
                     "cleared music candidate",
-                    lanlan_name,
+                    character_name,
                     source_tag,
                     initial_source_tag or "(none)",
                 )
@@ -2574,7 +2574,7 @@ async def _guard_phase2_output(
 
     if is_playing_music and ai_wants_music:
         print(
-            f"[{lanlan_name}] 数据级锁触发：播放中尝试推荐新歌，"
+            f"[{character_name}] 数据级锁触发：播放中尝试推荐新歌，"
             "已强制拦截并清空曲目列表"
         )
         is_music_used = False
@@ -2583,19 +2583,19 @@ async def _guard_phase2_output(
         if not await _release_draft(mgr, proactive_sid, current):
             active_logger.info(
                 "[%s] 降级拦截 abort，sid 未轮换（已被接管或不再归属）",
-                lanlan_name,
+                character_name,
             )
         return _output(
             result=ProactiveChatResult(
                 body=_proactive_pass_body(
                     PROACTIVE_REASON_PASS_MODEL_PASS,
-                    message=f"[{lanlan_name}] 播放中推荐拦截触发，动作已取消",
+                    message=f"[{character_name}] 播放中推荐拦截触发，动作已取消",
                 )
             ),
             is_music_used=False,
         )
     if music_cooldown and ai_wants_music:
-        print(f"[{lanlan_name}] 音乐冷却期模型输出 [MUSIC]，降级为 CHAT（不中止搭话）")
+        print(f"[{character_name}] 音乐冷却期模型输出 [MUSIC]，降级为 CHAT（不中止搭话）")
         is_music_used = False
         music_content = None
         source_tag = "CHAT"

@@ -6,6 +6,8 @@ import json
 import re
 from pathlib import Path
 
+from tests.support.shell_template import expand_init_domains
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_INTERPAGE_DIR = REPO_ROOT / "static" / "app" / "app-interpage"
 TS_INTERPAGE_DIR = REPO_ROOT / "frontend" / "app-shell" / "src" / "interpage"
@@ -31,6 +33,17 @@ EXPECTED_APP_SHELL_ARTIFACTS = (
     "static/dist/app-shell/neko-chat-shell.iife.js",
     "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
     "static/dist/app-shell/neko-minimized-preview.iife.js",
+    "static/dist/app-shell/neko-guide-core.iife.js",
+    "static/dist/app-shell/neko-chat-sync.iife.js",
+    "static/dist/app-shell/neko-drawing-guess.iife.js",
+    "static/dist/app-shell/neko-visit-persona.iife.js",
+    "static/dist/app-shell/neko-terminal-boot.iife.js",
+    "static/dist/app-shell/neko-prompt-shared.iife.js",
+    "static/dist/app-shell/neko-agent-hud.iife.js",
+    "static/dist/app-shell/neko-crop-overlay.iife.js",
+    "static/dist/app-shell/neko-screen-inspection.js",
+    "static/dist/app-shell/neko-settings-window.iife.js",
+    "static/dist/app-shell/neko-storage-location.iife.js",
     "static/dist/app-shell/init.js",
 )
 
@@ -145,13 +158,13 @@ def test_templates_use_zero_inline_app_shell_init_and_preserve_slot_order():
         'data-init-domain="interpage"></script>'
     )
     required_predecessor_tags = (
-        '/static/app/cross-window-bus.js?v={{ static_asset_version }}',
-        '/static/app/app-state.js?v={{ static_asset_version }}',
+        'data-init-domain="cross-window-bus"',
+        'data-init-domain="app-state"',
         '/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}',
     )
 
     for template_path, bundle_tag in cases:
-        html = template_path.read_text(encoding="utf-8")
+        html = expand_init_domains(template_path.read_text(encoding="utf-8"))
         assert "/static/app/app-interpage/" not in html, (
             f"Legacy app-interpage script tag still present in {template_path.name}"
         )
@@ -180,7 +193,7 @@ def test_templates_use_zero_inline_app_shell_init_and_preserve_slot_order():
 
 
 def test_pages_router_removes_legacy_interpage_glob_and_tracks_app_shell_dist():
-    """Verify pages_router drops legacy app-interpage glob and versions all 5 app-shell artifacts."""
+    """Verify pages_router drops legacy app-interpage glob and versions all app-shell artifacts."""
     router_text = PAGES_ROUTER.read_text(encoding="utf-8")
     assert "static/app/app-interpage" not in router_text
 

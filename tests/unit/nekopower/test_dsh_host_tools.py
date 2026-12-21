@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from nekopower.dsh.endpoint import MODEL_PATH, LocalEndpoint

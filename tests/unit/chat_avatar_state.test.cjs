@@ -1,5 +1,5 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
@@ -35,7 +35,7 @@ function harness() {
         fetch(url, options) { const task = deferred(); pending.push({ url, options, ...task }); return task.promise; }
     });
     const sourcePath = path.join(__dirname, '../../static/app/app-chat-avatar-state.js');
-    vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
+    vm.runInContext(flatDomainScript(sourcePath), context, { filename: sourcePath });
     const api = window.appChatAvatarState;
     async function settle() { for (let i = 0; i < 32; ++i) await Promise.resolve(); }
     async function identify(uid = A) {
@@ -378,13 +378,13 @@ test('notification for another role is ignored and current revision avoids redun
 test('initialize waits for config, resolves stable UID untranslated, and focus/pageshow supplement notifications', async () => {
     const h = harness(); const configReady = deferred(); h.window.pageConfigReady = configReady.promise;
     h.api.initialize(); h.api.initialize(); await h.settle(); assert.equal(h.pending.length, 0);
-    configReady.resolve({}); await h.settle(); assert.equal(h.pending[0].url, '/api/characters?language=zh-CN');
+    configReady.resolve({}); await h.settle(); assert.equal(h.pending[0].url, '/api/characters');
     h.pending[0].resolve(response({ '猫娘': { Alice: { _reserved: { character_uid: A } } } })); await h.settle();
     h.pending[1].resolve(response(row(A, 'saved', 'custom'))); await h.settle();
     assert.equal(h.api.getIdentity().uid, A); assert.equal(h.api.getDataUrl(), 'custom');
     h.listeners.get('focus')(); h.pending.at(-1).resolve(response(row(A, 'saved', 'custom'))); await h.settle();
     h.listeners.get('pageshow')(); h.pending.at(-1).resolve(response(row(A, 'saved', 'custom'))); await h.settle();
-    assert.equal(h.pending.filter(p => p.url === '/api/characters?language=zh-CN').length, 1);
+    assert.equal(h.pending.filter(p => p.url === '/api/characters').length, 1);
 });
 
 test('failed character bootstrap is unavailable and focus retries without deleting any avatar', async () => {
@@ -475,7 +475,7 @@ test('pending page config has a deadline and a late config still finishes the id
     assert.equal(h.timers.size, 0);
     assert.equal(h.pending.length, 0);
     configReady.resolve({}); await h.settle();
-    assert.equal(h.pending[0].url, '/api/characters?language=zh-CN');
+    assert.equal(h.pending[0].url, '/api/characters');
     h.pending[0].resolve(response({ '猫娘': { Alice: { _reserved: { character_uid: A } } } })); await h.settle();
     h.pending[1].resolve(response(row(A))); await h.settle();
     assert.equal(h.api.getIdentity().uid, A);

@@ -1,7 +1,9 @@
 # Plugin control requests and entry execution
 
-Status: implemented record. The code and tests under `plugin/core/rpc.py`,
+**Status: implemented design record.** The code and tests under `plugin/core/rpc.py`,
 `plugin/core/entry_executor.py` and `plugin/server/messaging/` are authoritative.
+For plugin authors: [cross-plugin calls](/plugins/sdk-reference) and
+[timeouts](/plugins/runtime-model#timeouts).
 
 ## Decision
 
@@ -54,7 +56,10 @@ own event coordinates while sharing lifetime and result handling.
   new requests from surviving background tasks use their own deadline and trace;
   requests already started retain their original budget. This applies to both
   plugin entry scopes and host dispatcher scopes, including failure/cancellation.
-  Call depth is bounded and malformed metadata receives an error.
+  Call depth is bounded: a request deeper than 32 fails with
+  `CALL_DEPTH_EXCEEDED`. A cross-plugin call takes two levels (plugin to host,
+  host to plugin), so 16 nested calls are the limit. Malformed depth metadata
+  receives an error.
 - Host operations from the same plugin run concurrently and can complete in any
   order; the previous router handled them one at a time. A plugin that needs
   one operation's effect before the next (write a value, then read it) must
@@ -62,7 +67,7 @@ own event coordinates while sharing lifetime and result handling.
 - Receiving requests does not wait for their handlers. Admission is fail-fast
   under saturation, including when an existing request is sending its reply.
   A child request can receive `BUSY`; it never waits indefinitely for a slot held
-  by its parent.
+  by its parent. The limits are in [Admission limits](#admission-limits).
 - Cancellation identifies both the source plugin and its request. Each hop
   propagates cancellation to the next hop. Entry cancellation cooperatively
   unwinds the running task.
@@ -86,6 +91,22 @@ own event coordinates while sharing lifetime and result handling.
 - Logs contain operation identifiers, correlation identifiers, error types and
   stack locations. Exception text and parameter/model values are excluded from
   the new RPC error logs. Error descriptions can still be returned to the caller.
+
+## Admission limits
+
+Requests from plugins to the host are limited per plugin, so that one plugin
+cannot starve the others. A request over a limit fails at once with code `BUSY`
+and has not been executed.
+
+| Limit | Default | Environment variable |
+| --- | ---: | --- |
+| Requests of one plugin waiting to start | 64 | `NEKO_PLUGIN_RPC_MAX_QUEUED_PER_PLUGIN` |
+| Requests of one plugin running | 32 | `NEKO_PLUGIN_RPC_MAX_IN_FLIGHT_PER_PLUGIN` |
+| Cross-plugin calls waiting on one target plugin, from all callers | 32 | `NEKO_PLUGIN_RPC_MAX_IN_FLIGHT_PER_TARGET_PLUGIN` |
+
+One caller may hold at most half of the last limit (at least one call). The
+values are read when the plugin server starts; zero, a negative number, or text
+means the default.
 
 ## Transport compatibility
 

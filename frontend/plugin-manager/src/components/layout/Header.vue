@@ -11,7 +11,7 @@
       data-testid="theme-switcher"
       @click="toggleDarkMode"
     >
-      <el-icon :size="16"><Sunny v-if="isDark" /><Moon v-else /></el-icon>
+      <el-icon :size="16"><SunIcon v-if="isDark" /><MoonIcon v-else /></el-icon>
     </button>
   </div>
 </template>
@@ -19,9 +19,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Sunny, Moon } from '@element-plus/icons-vue'
+import { iconMoon, iconSun } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import LanguageSwitcher from '@/components/common/LanguageSwitcher.vue'
 import { useDarkMode } from '@/composables/useDarkMode'
+const MoonIcon = nekoElIcon(iconMoon)
+const SunIcon = nekoElIcon(iconSun)
 
 const { t } = useI18n()
 const { isDark, toggleDarkMode } = useDarkMode()

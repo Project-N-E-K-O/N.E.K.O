@@ -27,7 +27,7 @@
       data-testid="installed-search"
       data-yui-guide-id="plugin-list-filter-input"
     >
-      <template #prefix><ConsoleIcon name="search" class="installed-head__search-icon" /></template>
+      <template #prefix><NekoIcon :icon="iconSearch" class="installed-head__search-icon" /></template>
     </el-input>
     <ActionMenu
       :items="items"
@@ -42,7 +42,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ActionMenu, { type ActionMenuItem } from '@/components/console/ActionMenu.vue'
-import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
+import { iconBox, iconImport, iconRefresh, iconRefreshAll, iconSearch, iconUpdate } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { usePluginStore } from '@/stores/plugin'
 import { usePluginUpdatesStore } from '@/stores/pluginUpdates'
 import { INSTALLED_FILTERS, installedView, refreshInstalled, reloadAllPlugins } from './installedView'
@@ -56,12 +57,12 @@ const updates = usePluginUpdatesStore()
 const anyRunning = computed(() => pluginStore.pluginSummariesWithStatus.some((plugin) => plugin.status === 'running'))
 
 const items = computed<ActionMenuItem[]>(() => [
-  { id: 'checkUpdates', label: updates.checking ? w('installed.menu.checking') : w('installed.menu.checkUpdates'), icon: 'update', disabled: updates.busy },
-  { id: 'import', label: installedView.importing ? w('installed.menu.importing') : w('installed.menu.import'), icon: 'import', disabled: installedView.importing },
-  { id: 'refresh', label: w('installed.menu.refresh'), icon: 'refresh', disabled: installedView.pending > 0 },
-  { id: 'reloadAll', label: w('installed.menu.reloadAll'), icon: 'reloadAll', disabled: installedView.reloadingAll || !anyRunning.value },
+  { id: 'checkUpdates', label: updates.checking ? w('installed.menu.checking') : w('installed.menu.checkUpdates'), icon: iconUpdate, disabled: updates.busy },
+  { id: 'import', label: installedView.importing ? w('installed.menu.importing') : w('installed.menu.import'), icon: iconImport, disabled: installedView.importing },
+  { id: 'refresh', label: w('installed.menu.refresh'), icon: iconRefresh, disabled: installedView.pending > 0 },
+  { id: 'reloadAll', label: w('installed.menu.reloadAll'), icon: iconRefreshAll, disabled: installedView.reloadingAll || !anyRunning.value },
   // Until the developer center takes it over: kept here so nothing is lost on the way.
-  { id: 'packages', label: w('installed.menu.packages'), icon: 'box', note: w('installed.menu.later'), divided: true },
+  { id: 'packages', label: w('installed.menu.packages'), icon: iconBox, note: w('installed.menu.later'), divided: true },
 ])
 
 function onSelect(id: string) {
@@ -96,5 +97,5 @@ function onSelect(id: string) {
 .installed-head__filter :deep(.el-select__wrapper.is-focused) { box-shadow: 0 0 0 var(--nk-stroke, 1px) var(--nk-primary) inset; background: var(--nk-surface-solid); }
 .installed-head__filter-lead { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
 .installed-head__search { flex: 0 1 240px; min-width: 150px; }
-.installed-head__search-icon { font-size: 16px; color: var(--nk-ink-3); }
+.installed-head__search-icon { width: 16px; height: 16px; color: var(--nk-ink-3); }
 </style>

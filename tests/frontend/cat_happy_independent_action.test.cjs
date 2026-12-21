@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const {
-  readAvatarPartSource,
+  extractAvatarFunctions, readAvatarPartSource,
   extractFunctionSource,
 } = require('./_avatar_base_vm_helper.cjs');
 const ACTIONS_PATH = path.join(ROOT, 'frontend/app-shell/src/avatar/cat-playground/idle-actions-and-audio.ts');
@@ -231,12 +231,12 @@ function javascriptFilesUnder(directory) {
 }
 
 function visualSource() {
-  return between(
-    ACTIONS_SOURCE,
-    'function _shouldResumeNekoIdleJourneyAfterActionTakeover',
-    'function _getNekoIdleCat1StretchActionState',
-    'visual action kernel',
-  );
+  return [
+    between(ACTIONS_SOURCE, 'function _shouldResumeNekoIdleJourneyAfterActionTakeover',
+      'function _getNekoIdleCat1StretchActionState', 'visual action state'),
+    between(ACTIONS_SOURCE, 'function _setNekoIdleCat1VisualActionClass',
+      'function _setNekoIdleCat1StretchActionClass', 'visual action runner'),
+  ].join('\n');
 }
 
 function classList(store) {
@@ -301,7 +301,7 @@ function harness(options = {}) {
   };
   const keyBySlot = Object.fromEntries(Object.entries(ALL_CASES).map(([key, entry]) => [entry.slot, key]));
   const context = {
-    window: {
+    window: Object.assign(new EventTarget(), {
       nekoAutoGoodbye: {
         demoteVisualTierToCat1(source, reason) {
           if (gates.tier !== 'cat2' && gates.tier !== 'cat3') return false;
@@ -311,7 +311,7 @@ function harness(options = {}) {
           return true;
         },
       },
-    },
+    }),
     Date: { now: () => nowMs },
     _NEKO_IDLE_TIER_NONE: 'none', _NEKO_IDLE_TIER_CAT1: 'cat1',
     _NEKO_IDLE_TIER_CAT2: 'cat2', _NEKO_IDLE_TIER_CAT3: 'cat3',
@@ -405,12 +405,7 @@ function harness(options = {}) {
      this.requestVisual = _requestNekoIdleCat1VisualActionPresentation;`,
     context,
   );
-  vm.runInContext(between(
-    PRESENTATION_SOURCE,
-    'function _applyNekoIdleReturnPresentation',
-    'function _readNekoAutoGoodbyeVisualTier',
-    'return presentation sync',
-  ), context, { filename: PRESENTATION_PATH });
+  vm.runInContext(extractFunctionSource(PRESENTATION_SOURCE, '_applyNekoIdleReturnPresentation'), context, { filename: PRESENTATION_PATH });
   return {
     context, button, container, art, journey, gates, capabilities, urls,
     attributes, buttonClasses, containerClasses, sources, mirrors, timers, terminals, cleanup, journeyCalls,
@@ -464,14 +459,13 @@ test('every visual action shares one kernel with an explicit profile and request
     return true;
   };
   h.context._requestNekoIdleCat1HissStretchPresentation = () => false;
-  vm.runInContext(between(
-    ACTIONS_SOURCE,
-    'function _requestNekoIdleCat1HappyPresentation',
-    'function _getNekoIdleCat1PlayActionState',
-    'explicit visual presentation APIs',
-  ), h.context, { filename: ACTIONS_PATH });
+  vm.runInContext(extractAvatarFunctions(ACTIONS_SOURCE, [
+    '_requestNekoIdleCat1HappyPresentation',
+    '_requestNekoIdleCat1TouchPresentation',
+    '_requestNekoIdleCat1Cosplay1Presentation',
+  ]), h.context, { filename: ACTIONS_PATH });
   vm.runInContext(
-    extractFunctionSource(ACTIONS_SOURCE, 'initIdleActionsAndAudio'),
+    extractAvatarFunctions(ACTIONS_SOURCE, ['quietAmbientAudio', 'initIdleActionsAndAudio']),
     h.context,
     { filename: ACTIONS_PATH },
   );
@@ -1026,12 +1020,7 @@ test('animation restart URLs preserve the canonical asset and version while chan
 });
 
 test('the shared fade keeps its next art until the restarted main image has loaded', async () => {
-  const source = between(
-    PRESENTATION_SOURCE,
-    'function _setNekoIdleReturnArtSource',
-    'function _playNekoIdleHoverArt',
-    'return art transition',
-  );
+  const source = extractFunctionSource(PRESENTATION_SOURCE, '_setNekoIdleReturnArtSource');
   const timers = [];
   const created = [];
   let transitionEnds = 0;
@@ -1288,12 +1277,7 @@ test('shared runner keeps hard gates and late duration resolution cannot revive 
 });
 
 test('presentation sync preserves the active visual animation instead of restarting its current cycle', () => {
-  const source = between(
-    PRESENTATION_SOURCE,
-    'function _applyNekoIdleReturnPresentation',
-    'function _readNekoAutoGoodbyeVisualTier',
-    'return presentation sync',
-  );
+  const source = extractFunctionSource(PRESENTATION_SOURCE, '_applyNekoIdleReturnPresentation');
   let currentSrc = 'touch.gif?v=1';
   let visualActionActive = true;
   let visualActionTier = 'cat1';
@@ -1678,7 +1662,7 @@ test('individual visual APIs stay presentation-only while Cat Mind uses grouped 
     entry.requestApi,
   ]).join('|'));
   for (const relative of [
-    'static/app/app-cat-mind.js',
+    'frontend/app-shell/src/features/app-cat-mind.ts',
     'static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js',
   ]) {
     const source = relative.startsWith('static/avatar/avatar-ui-buttons/')
@@ -1689,11 +1673,11 @@ test('individual visual APIs stay presentation-only while Cat Mind uses grouped 
   }
   assert.doesNotMatch(visualSource(), /_NEKO_CAT_MIND_ACTION_IDS|_notifyNekoCatMindRunner|catMindRunId/);
   assert.match(
-    fs.readFileSync(path.join(ROOT, 'static/app/app-cat-mind.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'frontend/app-shell/src/features/app-cat-mind.ts'), 'utf8'),
     /CAT1_IDLE_RANDOM:\s*'cat1_idle_random'/,
   );
   assert.doesNotMatch(
-    fs.readFileSync(path.join(ROOT, 'static/app/app-cat-mind.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'frontend/app-shell/src/features/app-cat-mind.ts'), 'utf8'),
     /CAT1_INACTIVE_SAD:\s*'cat1_inactive_sad'/,
   );
   assert.match(
@@ -1714,12 +1698,10 @@ test('all interruption paths cancel the shared owner and action CSS does not alt
     assert.match(source, /_cancelNekoIdleCat1VisualAction\s*\(/, `${relative} cancels visual owner`);
     assert.doesNotMatch(source, /_cancelNekoIdleCat1HappyAction\s*\(/, `${relative} has no happy-only cleanup`);
   }
-  const independent = between(
-    ACTIONS_SOURCE,
-    'function _isNekoIdleCat1IndependentActionActive',
-    'function _clearNekoIdleCat1PlayActionTimers',
-    'independent action gates',
-  );
+  const independent = extractAvatarFunctions(ASSETS_SOURCE, [
+    '_isNekoIdleCat1IndependentActionActive',
+    '_isAnyNekoIdleCat1IndependentActionActive',
+  ]);
   assert.match(independent, /_isNekoIdleCat1VisualActionActive\(button\)/);
   assert.match(independent, /_isAnyNekoIdleCat1VisualActionActive\(options.exceptVisualButton\)/);
 

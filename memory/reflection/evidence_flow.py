@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 
 import json
 
@@ -66,7 +67,8 @@ class EvidenceFlowMixin:
         return compute_evidence_snapshot(entry, delta, now_iso, source)
 
     async def aapply_signal(
-        self, lanlan_name: str, reflection_id: str, delta: dict, source: str,
+        self, character_name: str, reflection_id: str, delta: dict, source: str,
+        *, commit=None,
     ) -> bool:
         """Mutate one reflection's evidence via EVT_REFLECTION_EVIDENCE_UPDATED.
 
@@ -77,24 +79,25 @@ class EvidenceFlowMixin:
         at a stale id; signals are best-effort).
         """
         from memory.event_log import EVT_REFLECTION_EVIDENCE_UPDATED
+        from memory.evidence import signal_target_lock
         if self._event_log is None:
             raise RuntimeError(
                 "[Reflection.aapply_signal] event_log 未注入；"
                 "ReflectionEngine() 构造时须传入 event_log"
             )
 
-        async with self._get_alock(lanlan_name):
-            reflections_full = await self._aload_reflections_full(lanlan_name)
+        async with signal_target_lock(self._get_alock(character_name), defer_if_busy=commit is not None):
+            reflections_full = await self._aload_reflections_full(character_name)
             entry = self._find_reflection_in_list(reflections_full, reflection_id)
             if entry is None:
                 logger.warning(
-                    f"[Reflection] {lanlan_name}: aapply_signal 找不到 reflection_id={reflection_id}"
+                    f"[Reflection] {character_name}: aapply_signal 找不到 reflection_id={reflection_id}"
                 )
                 return False
 
             from memory.evidence import capture_fact_vote_sources, fact_vote_covered, fact_vote_receipt, recorded_fact_votes, remember_fact_vote
             if delta.get('source_fact_id') and 'source_message_ids' not in delta:
-                delta = await capture_fact_vote_sources(delta, os.path.join(self._config_manager.memory_dir, lanlan_name))
+                delta = await capture_fact_vote_sources(delta, os.path.join(self._config_manager.memory_dir, character_name))
             if delta.get('source_fact_id') and fact_vote_covered(recorded_fact_votes(entry), delta.get('source_fact_subject'),
                                                                 delta['source_fact_id'], delta.get('source_message_ids')):
                 return True
@@ -144,15 +147,17 @@ class EvidenceFlowMixin:
                 )
 
             await self._event_log.arecord_and_save(
-                lanlan_name, EVT_REFLECTION_EVIDENCE_UPDATED, payload,
+                character_name, EVT_REFLECTION_EVIDENCE_UPDATED, payload,
                 sync_load_view=_sync_load,
                 sync_mutate_view=_sync_mutate,
                 sync_save_view=_sync_save,
+                **({'commit': commit} if commit is not None else {}),
             )
             return True
 
     async def aincrement_sub_zero(
-        self, lanlan_name: str, reflection_id: str, now: datetime,
+        self, character_name: str, reflection_id: str, now: datetime,
+        *, view_current: Callable[[], Awaitable[bool]] | None = None,
     ) -> int | None:
         """Increment one reflection's `sub_zero_days` via EVT_REFLECTION_EVIDENCE_UPDATED.
 
@@ -171,8 +176,10 @@ class EvidenceFlowMixin:
                 "[Reflection.aincrement_sub_zero] event_log 未注入"
             )
 
-        async with self._get_alock(lanlan_name):
-            reflections_full = await self._aload_reflections_full(lanlan_name)
+        async with self._get_alock(character_name):
+            if view_current is not None and not await view_current():
+                return None
+            reflections_full = await self._aload_reflections_full(character_name)
             entry = self._find_reflection_in_list(reflections_full, reflection_id)
             if entry is None:
                 return None
@@ -224,14 +231,16 @@ class EvidenceFlowMixin:
                 )
 
             await self._event_log.arecord_and_save(
-                lanlan_name, EVT_REFLECTION_EVIDENCE_UPDATED, payload,
+                character_name, EVT_REFLECTION_EVIDENCE_UPDATED, payload,
                 sync_load_view=_sync_load,
                 sync_mutate_view=_sync_mutate,
                 sync_save_view=_sync_save,
             )
             return new_count
 
-    async def aarchive_reflection(self, lanlan_name: str, reflection_id: str) -> bool:
+    async def aarchive_reflection(
+        self, character_name: str, reflection_id: str, *, view_current: Callable[[], Awaitable[bool]] | None = None,
+    ) -> bool:
         """Move one reflection from main view to a sharded archive file.
 
         RFC §3.5.6: archiving reuses the ``EVT_REFLECTION_STATE_CHANGED`` event
@@ -262,18 +271,20 @@ class EvidenceFlowMixin:
                 "ReflectionEngine() 构造时须传入 event_log"
             )
 
-        async with self._get_alock(lanlan_name):
-            reflections_full = await self._aload_reflections_full(lanlan_name)
+        async with self._get_alock(character_name):
+            if view_current is not None and not await view_current():
+                return False
+            reflections_full = await self._aload_reflections_full(character_name)
             entry = self._find_reflection_in_list(reflections_full, reflection_id)
             if entry is None:
                 logger.warning(
-                    f"[Reflection] {lanlan_name}: aarchive_reflection 找不到 "
+                    f"[Reflection] {character_name}: aarchive_reflection 找不到 "
                     f"reflection_id={reflection_id}"
                 )
                 return False
             if entry.get('protected') or is_permanently_suppressed(entry):
                 logger.debug(
-                    f"[Reflection] {lanlan_name}: aarchive_reflection 跳过 "
+                    f"[Reflection] {character_name}: aarchive_reflection 跳过 "
                     f"protected/permanently_suppressed reflection_id={reflection_id}"
                 )
                 return False
@@ -289,7 +300,7 @@ class EvidenceFlowMixin:
             # otherwise a crash between shard-write and event-append
             # would leave `archived_at` on a still-active entry.
             from memory.archive_shards import apick_today_shard_path
-            archive_dir = self._reflections_archive_dir(lanlan_name)
+            archive_dir = self._reflections_archive_dir(character_name)
             shard_path = await apick_today_shard_path(archive_dir, now=now)
             shard_basename = os.path.basename(shard_path)
             archive_entry = dict(entry)
@@ -345,19 +356,19 @@ class EvidenceFlowMixin:
             #    the source of truth (RFC §3.11) and the snapshot
             #    keeps the data recoverable.
             await self._event_log.arecord_and_save(
-                lanlan_name, EVT_REFLECTION_STATE_CHANGED, payload,
+                character_name, EVT_REFLECTION_STATE_CHANGED, payload,
                 sync_load_view=_sync_load,
                 sync_mutate_view=_sync_mutate,
                 sync_save_view=_sync_save,
             )
             await aappend_to_shard(archive_dir, [archive_entry], now=now)
             logger.info(
-                f"[Reflection] {lanlan_name}: 归档 reflection {reflection_id} "
+                f"[Reflection] {character_name}: 归档 reflection {reflection_id} "
                 f"(score-driven, prev_status={prev_status}) → {shard_basename}"
             )
             return True
 
-    async def aone_shot_archive_migration(self, lanlan_name: str) -> bool:
+    async def aone_shot_archive_migration(self, character_name: str) -> bool:
         """Migrate legacy flat ``reflections_archive.json`` → sharded dir.
 
         RFC §3.5.5: idempotent one-shot, runs at startup. Returns True if
@@ -368,22 +379,36 @@ class EvidenceFlowMixin:
         migration. Worst case: the flat file stays in place and the next
         boot re-tries.
         """
-        from memory.archive_shards import amigrate_flat_archive_to_shards
-        flat_path = self._reflections_legacy_archive_path(lanlan_name)
-        archive_dir = self._reflections_archive_dir(lanlan_name)
+        from memory.archive_shards import migrate_flat_archive_to_shards_sync
+        from utils.cloudsave_runtime import cloudsave_writable_transaction
+
+        def _migrate() -> tuple[bool, int, int]:
+            target = f"memory/{character_name}/reflections_archive.json"
+            # An active maintenance owner can be awaiting this worker. Do
+            # not wait for its transaction when the write is already fenced.
+            assert_cloudsave_writable(self._config_manager, operation="archive", target=target)
+            source = self._reflections_legacy_archive_path(character_name)
+            if not os.path.isfile(source):
+                return False, 0, 0
+            # The cloud guard and all file operations must run on one worker.
+            with cloudsave_writable_transaction(
+                self._config_manager, operation="archive", target=target,
+            ):
+                return migrate_flat_archive_to_shards_sync(
+                    source, self._reflections_archive_dir(character_name),
+                )
+
         try:
-            migrated, n_entries, n_shards = await amigrate_flat_archive_to_shards(
-                flat_path, archive_dir,
-            )
+            migrated, n_entries, n_shards = await asyncio.to_thread(_migrate)
         except Exception as e:
             logger.warning(
-                f"[Reflection] {lanlan_name}: 旧 reflections_archive 迁移失败 "
+                f"[Reflection] {character_name}: 旧 reflections_archive 迁移失败 "
                 f"(保留原文件 fallback): {e}"
             )
             return False
         if migrated:
             logger.info(
-                f"[Reflection] {lanlan_name}: 旧 reflections_archive 迁移完成 "
+                f"[Reflection] {character_name}: 旧 reflections_archive 迁移完成 "
                 f"({n_entries} 条 → {n_shards} 分片)"
             )
         return migrated
@@ -393,8 +418,11 @@ class EvidenceFlowMixin:
         `merged` entries. Needed for aapply_signal + score-driven promote
         paths — we need to reach any non-active reflection by id as well."""
         from memory.long_term_sync import require_consistent_views, consistent_view_read
-        require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
-        path = self._reflections_path(name)
+        # The sweep can read outside a write lease. Do not recreate a retired
+        # character directory merely to check whether the file exists.
+        directory = os.path.join(self._config_manager.memory_dir, name)
+        require_consistent_views(directory)
+        path = os.path.join(directory, "reflections.json")
         if not await asyncio.to_thread(os.path.exists, path):
             return []
         try:
@@ -412,7 +440,7 @@ class EvidenceFlowMixin:
 
     async def amanual_review_reflection(
         self,
-        lanlan_name: str,
+        character_name: str,
         reflection_id: str,
         decision: str,
         *,
@@ -428,7 +456,7 @@ class EvidenceFlowMixin:
             raise ValueError(f"Unsupported reflection review decision: {decision}")
 
         if decision == "forget":
-            ok = await self.aarchive_reflection(lanlan_name, reflection_id)
+            ok = await self.aarchive_reflection(character_name, reflection_id)
             return {"id": reflection_id, "decision": "forget", "archived": ok} if ok else None
 
         cleaned = str(edited_text).strip() if edited_text is not None else None
@@ -437,8 +465,8 @@ class EvidenceFlowMixin:
         if cleaned is not None and len(cleaned) > 1000:
             raise ValueError("Reflection text too long")
 
-        async with self._get_alock(lanlan_name):
-            reflections_full = await self._aload_reflections_full(lanlan_name)
+        async with self._get_alock(character_name):
+            reflections_full = await self._aload_reflections_full(character_name)
             entry = self._find_reflection_in_list(reflections_full, reflection_id)
             if entry is None:
                 return None
@@ -503,7 +531,7 @@ class EvidenceFlowMixin:
                         )
 
                     await self._event_log.arecord_and_save(
-                        lanlan_name, EVT_REFLECTION_STATE_CHANGED, payload,
+                        character_name, EVT_REFLECTION_STATE_CHANGED, payload,
                         sync_load_view=_sync_load,
                         sync_mutate_view=_sync_mutate,
                         sync_save_view=_sync_save,
@@ -512,15 +540,15 @@ class EvidenceFlowMixin:
                     _apply_text_edit(entry)
                     entry["status"] = "confirmed"
                     entry["confirmed_at"] = now_iso
-                    await self.asave_reflections(lanlan_name, reflections_full)
+                    await self.asave_reflections(character_name, reflections_full)
             else:
                 _apply_text_edit(entry)
-                await self.asave_reflections(lanlan_name, reflections_full)
+                await self.asave_reflections(character_name, reflections_full)
 
         if decision == "confirm" and self._event_log is not None:
             from memory.evidence import MANUAL_REFLECTION_CONFIRM_POINTS
             await self.aapply_signal(
-                lanlan_name,
+                character_name,
                 reflection_id,
                 {"reinforcement": MANUAL_REFLECTION_CONFIRM_POINTS, "disputation": 0.0},
                 source=EVIDENCE_SOURCE_USER_CONFIRM,
@@ -535,7 +563,7 @@ class EvidenceFlowMixin:
 
     async def amerge_reflections(
         self,
-        lanlan_name: str,
+        character_name: str,
         keep_id: str,
         drop_id: str,
         merged_text: str,
@@ -558,8 +586,8 @@ class EvidenceFlowMixin:
 
         _INELIGIBLE_STATUSES = ("archived", "merged", "denied")
 
-        async with self._get_alock(lanlan_name):
-            reflections_full = await self._aload_reflections_full(lanlan_name)
+        async with self._get_alock(character_name):
+            reflections_full = await self._aload_reflections_full(character_name)
             keep_entry = self._find_reflection_in_list(reflections_full, keep_id)
             drop_entry = self._find_reflection_in_list(reflections_full, drop_id)
             if (
@@ -590,7 +618,7 @@ class EvidenceFlowMixin:
             # Prepare archive shard BEFORE mutating reflections.json, then commit both
             # the keep_entry rewrite and drop_id removal in a single atomic record_and_save.
             prev_status = str(drop_entry.get("status") or "pending")
-            archive_dir = self._reflections_archive_dir(lanlan_name)
+            archive_dir = self._reflections_archive_dir(character_name)
             shard_path = await apick_today_shard_path(archive_dir, now=now)
             shard_basename = os.path.basename(shard_path)
             archive_entry = dict(drop_entry)
@@ -635,7 +663,7 @@ class EvidenceFlowMixin:
                 )
 
             await self._event_log.arecord_and_save(
-                lanlan_name, EVT_REFLECTION_STATE_CHANGED, payload,
+                character_name, EVT_REFLECTION_STATE_CHANGED, payload,
                 sync_load_view=_sync_load,
                 sync_mutate_view=_sync_mutate,
                 sync_save_view=_sync_save,

@@ -315,8 +315,77 @@ def test_repo_builtin_plugins_1b_eligibility_matches_isolation_policy(tmp_path: 
     assert mcp_elig.manifest_isolation == "dedicated"
     assert mcp_elig.technically_eligible is False
     assert mcp_elig.auto_shared_eligible is False
-    assert mcp_elig.hard_blocked_reasons == ("manifest_dedicated",)
-    assert mcp_elig.findings == ()
+    assert mcp_elig.hard_blocked_reasons == ("manifest_dedicated", "asyncio_subprocess")
+    assert {(item["code"], item["file"]) for item in mcp_elig.findings} == {
+        ("asyncio_subprocess", "__init__.py")
+    }
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import asyncio\nasync def f():\n    await asyncio.create_subprocess_exec('ls')\n",
+        "import asyncio\nasync def f():\n    await asyncio.create_subprocess_shell('ls')\n",
+        "import asyncio as aio\nasync def f():\n    await aio.create_subprocess_exec('ls')\n",
+        "from asyncio import create_subprocess_exec\nasync def f():\n    await create_subprocess_exec('ls')\n",
+        "from asyncio import create_subprocess_shell as spawn\nasync def f():\n    await spawn('ls')\n",
+        "import asyncio.subprocess\nasync def f():\n    await asyncio.subprocess.create_subprocess_exec('ls')\n",
+        "from asyncio import subprocess as sp\nasync def f():\n    await sp.create_subprocess_exec('ls')\n",
+        "from asyncio.subprocess import create_subprocess_exec as spawn\nasync def f():\n    await spawn('ls')\n",
+        "from asyncio import *\nasync def f():\n    await create_subprocess_exec('ls')\n",
+        "import asyncio\nclass Runner:\n    spawn = staticmethod(asyncio.create_subprocess_exec)\n",
+        "import asyncio\nasync def f(p):\n    await asyncio.get_running_loop().subprocess_exec(p, 'ls')\n",
+        "async def f(loop, p):\n    await loop.subprocess_shell(p, 'ls')\n",
+    ],
+)
+def test_asyncio_subprocess_forces_dedicated_process(tmp_path: Path, code: str) -> None:
+    """A shared worker's selector loop cannot start child processes on Windows."""
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    cfg = _make_plugin(tmp_path, "spawner", code=code)
+    store.set_assignment("spawner", target_mode="shared", pool_id=BUILTIN_SHARED_POOL_ID, lock_assignment=True)
+
+    decision = TenantPlanner(policy_store=store).resolve_placement("spawner", cfg, install_channel="market")
+
+    assert decision.isolation_mode == "dedicated"
+    assert decision.eligibility.hard_blocked_reasons == ("asyncio_subprocess",)
+    assert [item["file"] for item in decision.eligibility.findings] == ["__init__.py"]
+
+
+@pytest.mark.parametrize("func", ["create_subprocess_exec", "create_subprocess_shell"])
+@pytest.mark.parametrize("module", ["asyncio", "asyncio.subprocess"])
+@pytest.mark.parametrize("star", [False, True])
+def test_reexported_asyncio_subprocess_forces_dedicated_process(
+    tmp_path: Path, func: str, module: str, star: bool
+) -> None:
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    cfg = _make_plugin(
+        tmp_path, "spawner", code=f"from .processes import {func}\nasync def f():\n    await {func}('ls')\n"
+    )
+    (cfg.parent / "processes.py").write_text(
+        f"from {module} import {'*' if star else func}\n", encoding="utf-8"
+    )
+    elig = evaluate_shared_host_eligibility("spawner", cfg, install_channel="market", policy_store=store)
+    assert elig.hard_blocked_reasons == ("asyncio_subprocess",)
+    assert [item["file"] for item in elig.findings] == ["processes.py"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        # Works on any event loop.
+        "import asyncio, subprocess\nasync def f():\n    await asyncio.to_thread(subprocess.run, ['ls'])\n",
+        # Same name, different function.
+        "from .asyncio import create_subprocess_exec\nasync def f():\n    await create_subprocess_exec('ls')\n",
+        "from .asyncio import *\nasync def f():\n    await create_subprocess_exec('ls')\n",
+        "from .pool import pool\nasync def f():\n    await pool.create_subprocess_exec('ls')\n",
+    ],
+)
+def test_other_subprocess_use_keeps_shared_eligibility(tmp_path: Path, code: str) -> None:
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    cfg = _make_plugin(tmp_path, "worker", code=code)
+    elig = evaluate_shared_host_eligibility("worker", cfg, install_channel="market", policy_store=store)
+    assert elig.hard_blocked_reasons == ()
+    assert elig.auto_shared_eligible is True
 
 
 def test_policy_store_preserves_empty_builtin_description_and_guards_unreadable_file(

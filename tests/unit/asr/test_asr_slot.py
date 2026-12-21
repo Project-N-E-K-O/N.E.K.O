@@ -9,7 +9,7 @@ import wave
 from functools import partial
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 import main_logic.asr_client as asr_client

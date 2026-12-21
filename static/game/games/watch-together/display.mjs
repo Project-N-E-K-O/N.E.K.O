@@ -18,7 +18,11 @@ export function initializeDisplay() {
     stage.classList.toggle('expanded',value);
     document.body.classList.toggle('watch-expanded',value);
     const key=value?'common.restore':'common.maximize';
-    size.dataset.i18n=key;size.textContent=window.i18n?.t(key) || key;
+    // The label lives in its own span so the registry icon beside it survives: expand ↔ shrink.
+    const label=size.querySelector('.wt-icon-btn__label') || size;
+    label.dataset.i18n=key;label.textContent=window.i18n?.t(key) || key;
+    const icon=size.querySelector('svg[data-nk-icon]');
+    if(icon && window.NekoIcons)window.NekoIcons.set(icon,value?'shrink':'expand');
     size.setAttribute('aria-expanded',String(value));
     wake();
   };

@@ -1,9 +1,6 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { readBuiltShell } from '../../test/built-shell';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
 import {
@@ -11,14 +8,6 @@ import {
   UI_REQUIRED_GLOBALS,
   registerUiDomain,
 } from './wrapup-final-guards';
-
-interface BuildModule {
-  buildAllEntries(options?: {
-    watch?: boolean;
-    outDir?: string;
-    logLevel?: string;
-  }): Promise<string[]>;
-}
 
 interface EventTargetLike {
   addEventListener(type: string, handler: (...args: unknown[]) => void): void;
@@ -452,28 +441,14 @@ function createUiSandbox(options?: {
 }
 
 describe('ui app-shell domain contract (1B-C2)', () => {
-  let tempOutDir = '';
   let petCode = '';
   let chatCode = '';
   let initCode = '';
 
-  beforeAll(async () => {
-    const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-    const buildScriptUrl = pathToFileURL(
-      path.resolve(scriptDir, '../../scripts/build.mjs'),
-    ).href;
-    const buildMod = (await import(buildScriptUrl)) as unknown as BuildModule;
-    tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-ui-test-'));
-    await buildMod.buildAllEntries({ outDir: tempOutDir, logLevel: 'silent' });
-    petCode = fs.readFileSync(path.join(tempOutDir, 'neko-pet-shell.iife.js'), 'utf8');
-    chatCode = fs.readFileSync(path.join(tempOutDir, 'neko-chat-shell.iife.js'), 'utf8');
-    initCode = fs.readFileSync(path.join(tempOutDir, 'init.js'), 'utf8');
-  }, 60_000);
-
-  afterAll(() => {
-    if (tempOutDir && fs.existsSync(tempOutDir)) {
-      fs.rmSync(tempOutDir, { recursive: true, force: true });
-    }
+  beforeAll(() => {
+    petCode = readBuiltShell('neko-pet-shell.iife.js');
+    chatCode = readBuiltShell('neko-chat-shell.iife.js');
+    initCode = readBuiltShell('init.js');
   });
 
   it('declares exact required globals for ui domain and rejects missing appState', () => {
@@ -785,6 +760,26 @@ describe('ui app-shell domain contract (1B-C2)', () => {
     expect(getAppearance()).toBe('ball');
     expect(env.win.__nekoGoodbyeIdleAppearance).toBe('ball');
   });
+
+  it.each([false, true])(
+    'lets the task HUD be shown again on return from goodbye, whether it was out before or not (%s)',
+    (agentHudWasVisible) => {
+      const env = createUiSandbox({ pathname: '/' });
+      vm.runInContext(petCode, env.context);
+      env.doc.currentScript = { dataset: { initDomain: 'ui' } };
+      vm.runInContext(initCode, env.context);
+
+      // No task at all: a later HUD-only notice still needs the HUD allowed.
+      let checks = 0;
+      env.win.checkAndToggleTaskHUD = () => { checks += 1; };
+      (env.win.appState as Record<string, unknown>).goodbyeResourceSuspendSnapshot = {
+        suspended: true,
+        agentHudWasVisible,
+      };
+      env.win.dispatchEvent({ type: 'neko:goodbye-state-cleared' });
+      expect(checks).toBe(1);
+    },
+  );
 
   it('resolves returnFromGoodbye immediately when idle and preserves transition active state contract', async () => {
     const env = createUiSandbox({ pathname: '/' });

@@ -1,6 +1,6 @@
 # Session Management
 
-`LLMSessionManager` is the per-character coordinator for chat transport, LLM clients, TTS, hot-swap, tool callbacks, and proactive delivery. Its class is assembled in `main_logic/core/manager.py`; domain methods live in mixins such as `lifecycle.py`, `streaming.py`, `turn.py`, `tts_runtime.py`, and `proactive.py`.
+Each character has an `LLMSessionManager` assembled in `main_logic/core/manager.py`. Its mixins retain the calling API and delegate to per-manager collaborators. A client swap keeps the same reply, tool and audio coordinators.
 
 ## Ownership model
 
@@ -23,12 +23,12 @@ start_session requested
         ├─ serialize concurrent starts / wait for cross-mode start
         ├─ reload model and voice configuration
         ├─ mark session_ready = false
-        ├─ fetch memory context and build initial prompt
-        ├─ construct the mode-specific client locally
-        ├─ connect, bind guarded callbacks, sync tools
-        ├─ compare-and-set client into self.session
-        ├─ start or reuse external TTS when required
-        └─ flush pending input; emit session_started
+        ├─ start TTS work alongside memory and LLM preparation
+        ├─ assemble the prompt and build the mode-specific client
+        ├─ bind guarded callbacks before connecting
+        ├─ promote under lock and synchronize tools
+        ├─ resolve the microphone route and install queued context
+        └─ send session_started, then process pending input
 ```
 
 The frontend first receives `session_preparing`. Success produces `session_started`; failure produces `session_failed` and closes partially created resources.
@@ -44,7 +44,7 @@ After three consecutive startup failures, the session-start circuit opens. Inter
 Input is accepted before the upstream client is fully ready:
 
 - Ordered text and image messages are held in `pending_input_data` under `input_cache_lock`, then flushed after activation.
-- Audio messages pass through an `asyncio.Queue` with a maximum of 300 entries. If it is full, the oldest entry is dropped so the event loop and microphone capture cannot grow memory without bound.
+- The microphone queue holds up to two seconds of audio and 256 frames. When full, ingress yields once and rechecks the route. If a valid retry still fails, it clears the backlog and aborts the interrupted turn.
 - Incoming 48 kHz microphone chunks are noise-reduced and converted to the 16 kHz format expected by the realtime upstream when the audio processor is active.
 - Each stream operation snapshots the session and audio epoch. Data is discarded if teardown or replacement occurs while preprocessing is in progress.
 
@@ -89,7 +89,7 @@ WebSocket disconnect calls `cleanup(expected_websocket=...)`. Server-driven sess
 
 ## Translation is a separate service
 
-Subtitle and profile translation is implemented in `utils/language_utils.py` and exposed through routes such as `/translate`; it is not an `LLMSessionManager` stage.
+Subtitle translation is implemented in `utils/language_utils.py` and exposed through routes such as `/translate`; it is not an `LLMSessionManager` stage.
 
 Fallback depends on region:
 
@@ -101,10 +101,16 @@ Fallback depends on region:
 
 | Concern | File |
 |---|---|
-| Attribute ownership and mixin assembly | `main_logic/core/manager.py` |
-| Start, hot-swap, end, cleanup | `main_logic/core/lifecycle.py` |
-| Input cache and audio streaming | `main_logic/core/streaming.py` |
-| Turn completion and interruption | `main_logic/core/turn.py` |
-| TTS worker lifecycle | `main_logic/core/tts_runtime.py` |
-| Agent/proactive callback delivery | `main_logic/core/proactive.py` |
+| Manager assembly | `main_logic/core/manager.py` |
+| Start and hot swap | `main_logic/core/lifecycle.py`, `main_logic/core/session_start_guard.py`, `main_logic/core/session_renewal.py` |
+| Client factories and reconnect | `main_logic/core/client_bootstrap.py` |
+| Shutdown and resource retirement | `main_logic/core/session_shutdown.py`, `main_logic/core/session_lifecycle.py` |
+| Input buffering and microphone ingress | `main_logic/core/streaming.py`, `main_logic/core/asr_audio_ingress.py` |
+| ASR routing, shared state and status | `main_logic/core/asr_runtime.py`, `main_logic/core/asr_pipeline.py` |
+| Reply ownership, completion and interruption | `main_logic/core/turn.py`, `main_logic/core/reply_turn.py` |
+| Tool registration and dispatch | `main_logic/core/tool_calling.py`, `main_logic/core/tool_dispatch.py` |
+| Speech settings and playback frames | `main_logic/core/tts_runtime.py` |
+| TTS workers and retirement | `main_logic/core/tts_pipeline.py`, `main_logic/core/tts_lifecycle.py` |
+| Agent callback queue and delivery | `main_logic/core/proactive.py`, `main_logic/core/task_outcome.py` |
+| Proactive context and publication | `main_logic/core/proactive_context.py`, `main_logic/core/proactive_stream.py` |
 | Browser WebSocket dispatch | `main_routers/websocket_router.py` |

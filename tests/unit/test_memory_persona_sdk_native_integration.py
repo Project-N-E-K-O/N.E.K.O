@@ -10,7 +10,7 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 from plugin.logging_config import get_logger
 

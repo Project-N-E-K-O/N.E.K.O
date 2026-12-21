@@ -46,7 +46,7 @@ import contextlib
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -66,9 +66,10 @@ from config.visit_settings import (
     VISIT_LAST_SUMMARY_MAX_TOKENS,
     VISIT_VIDEO_TIER_DEFAULT,
 )
+from main_logic.role_runtime import actions
+from main_logic.session_state import SessionEvent, session_reply_in_progress
 from main_logic.visit import char_lifecycle, local_chars, memory_bridge
 from main_logic.visit.limits import Blocklist
-from main_logic.visit.memory_commit import SIDE_RANK
 from main_logic.visit.recovery import pending_upload_owner, read_pending_upload_doc_sync
 from main_logic.visit.spool import VisitSpool
 from main_logic.visit.subjects import PeerRoster, derive_short_code
@@ -83,6 +84,7 @@ from main_routers.visit_router.local_context import (
     speaker_label,
 )
 from main_routers.visit_router.local_guard import http_denied, visit_enabled
+from services.visit import transcript_export
 from utils.logger_config import get_module_logger
 from utils.mirror_meta import build_mirror_meta
 from utils.tokenize import atruncate_to_tokens
@@ -116,7 +118,6 @@ _CAT_WORLD_INTENT_HTTP_FIELDS = CAT_WORLD_INTENT_FIELDS | {"visit_id", "_csrf_to
 _CAT_WORLD_POINTER_FIELDS = frozenset({"visit_id", "intent_id", "x_q16", "y_q16", "_csrf_token"})
 _CAT_WORLD_STATE_HTTP_FIELDS = CAT_WORLD_STATE_FIELDS | {"visit_id", "phase", "_csrf_token"}
 _VISIT_MODES = frozenset({"model", "cat"})
-_SPEAKER_KIND = {"own_cat": "cat", "peer_cat": "cat", "own_human": "human", "peer_human": "human"}
 
 
 def _error(status: int, code: str, **extra: Any) -> JSONResponse:
@@ -213,10 +214,59 @@ _DIRECT_QUESTION_OUTPUT_MAX_TOKENS = 96
 _DIRECT_QUESTION_TIMEOUT_S = 8
 _DIRECT_QUESTION_MAX_CHARS = 180
 _DIRECT_QUESTION_PREFIX_RE = re.compile(r"^\s*(?:[-*#>]\s*)?(?:\[[^\]\n]{1,48}\]|【[^】\n]{1,48}】)\s*[:：]?\s*")
-_direct_questions: dict[tuple[str, str, str], tuple[float, str]] = {}
-"""(community account, character, visit id) → (invite expiry, generated question)."""
-_direct_question_deliveries: dict[tuple[str, str, str], float] = {}
-"""Questions already handed to the ordinary assistant reply path, until invite expiry."""
+
+
+class _DirectQuestion:
+    """One optional opening across the preview and delivery requests.
+
+    The invite itself (and its accept/decline bar) is independent of speech.
+    Only the original manager may publish, even on a legacy host without a
+    role clock. Drop the manager reference once this attempt is settled.
+    """
+
+    def __init__(self, catgirl: str):
+        from main_routers.shared_state import get_session_manager
+
+        self.catgirl = catgirl
+        self.manager = manager = get_session_manager().get(catgirl)
+        self.engagement = getattr(manager, "last_user_engagement_time", None)
+        self.ticket = actions.capture(manager, "visit.direct_question", source="ambient") if manager else None
+        self.expires_at = 0.0
+        self.text = ""
+        self.delivering = False
+        self.delivered = False
+
+    def can_speak(self) -> bool:
+        from main_routers.shared_state import get_session_manager
+
+        manager = self.manager
+        return (
+            self.ticket is not None
+            and time.time() < self.expires_at
+            and get_session_manager().get(self.catgirl) is manager
+            and getattr(manager, "last_user_engagement_time", None) == self.engagement
+            and self.ticket.can_speak()
+            and not manager.is_goodbye_silent()
+            and not manager._takeover_active
+            and not manager._is_voice_playing()
+            and not session_reply_in_progress(manager.session)
+        )
+
+    def ready(self) -> bool:
+        return self.can_speak() and self.manager.state.can_start_proactive(session=self.manager.session)
+
+    def published(self, _at: float) -> None:
+        self.delivered = True
+
+    def finish(self) -> None:
+        if self.ticket is not None:
+            self.ticket.finish("done" if self.delivered else "skipped")
+        self.manager = self.ticket = None
+        self.delivering = False
+
+
+_direct_questions: dict[tuple[str, str, str], _DirectQuestion] = {}
+"""(community account, character, visit id) → opening and publication receipt."""
 
 
 def _remember_preview(account: Optional[str], invite_code: str, preview: cr.InvitePreview, epoch: int) -> None:
@@ -310,6 +360,7 @@ async def _generate_direct_invite_question(
     own_char_uid: str,
     persona_text: str,
     lang: str,
+    before_request: Callable[[], bool] | None = None,
 ) -> tuple[str, bool]:
     """Generate a persona question, using only this pair's prior visit summary."""
     fallback = get_visit_direct_invite_question_fallback(preview.host_display_name, lang)
@@ -351,6 +402,8 @@ async def _generate_direct_invite_question(
             memory_block=memory_block,
             lang=lang,
         )
+        if before_request is not None and not before_request():
+            return fallback, False
         raw = await visit_llm.one_shot(
             prompt,
             max_tokens=_DIRECT_QUESTION_OUTPUT_MAX_TOKENS,
@@ -364,18 +417,16 @@ async def _generate_direct_invite_question(
 
 
 async def _deliver_direct_invite_question(
-    question: str,
-    *,
-    catgirl: str,
-    visit_id: str,
+    question: _DirectQuestion, *, visit_id: str,
 ) -> dict[str, Any]:
-    """Deliver the invite question through the ordinary assistant text + speech path."""
-    from main_routers.shared_state import get_session_manager
-
-    manager = get_session_manager().get(catgirl)
-    speak = getattr(manager, "mirror_assistant_speech", None)
-    if not callable(speak):
-        return {"ok": False, "reason": "project_tts_unavailable", "audio_sent": False}
+    """A visible question counts once, even when TTS later fails."""
+    if question.delivered or question.delivering:
+        return {"ok": question.delivered, "duplicate": True, "delivered": question.delivered}
+    skipped = {"ok": False, "reason": "preempted", "audio_sent": False, "delivered": False}
+    if not question.ready() or not question.ticket.claim():
+        question.finish()
+        return skipped
+    manager = question.manager
     request_id = f"visit-direct-invite-question:{visit_id}"
     metadata = build_mirror_meta(
         source="neko_visit",
@@ -383,25 +434,36 @@ async def _deliver_direct_invite_question(
         session_id=visit_id,
         event={"memory_enabled": False},
     )
+    question.delivering = True
     try:
-        result = await speak(
-            question,
-            metadata=metadata,
-            request_id=request_id,
-            speech_correlation_id=request_id,
-            mirror_text=True,
-            emit_turn_end_after=True,
-            interrupt_audio=True,
-        )
+        if not await manager.state.try_start_proactive(session=manager.session):
+            return skipped
+        try:
+            async with manager._proactive_write_lock:
+                result = await manager.mirror_assistant_speech(
+                    question.text,
+                    metadata=metadata,
+                    request_id=request_id,
+                    speech_correlation_id=request_id,
+                    mirror_text=True,
+                    emit_turn_end_after=True,
+                    interrupt_audio=False,
+                    proactive_guard=question.can_speak,
+                    on_published=question.published,
+                )
+        finally:
+            await manager.state.fire(SessionEvent.PROACTIVE_DONE)
     except Exception as exc:  # noqa: BLE001 - Invitation remains actionable when TTS is unavailable.
         logger.warning("visit: direct invite question TTS failed: %s", type(exc).__name__)
-        return {
+        result = {
             "ok": False,
             "reason": "project_tts_failed",
             "error_type": type(exc).__name__,
             "audio_sent": False,
         }
-    return dict(result) if isinstance(result, Mapping) else {"ok": True}
+    finally:
+        question.finish()
+    return {**result, "delivered": question.delivered}
 
 
 @router.get("/invites/{invite_code}/preview")
@@ -652,6 +714,7 @@ async def direct_invite_question(request: Request, visit_id: str, catgirl: str =
         return _error(400, "visit_id_format")
     if not _valid_name(catgirl):
         return _error(400, "catgirl_required")
+    question = _DirectQuestion(catgirl)
     switch_off = await runtime.visit_switch_refusal()
     if switch_off is not None:
         return _refused(switch_off.status, switch_off.body)
@@ -677,23 +740,35 @@ async def direct_invite_question(request: Request, visit_id: str, catgirl: str =
         return _error(404, "catgirl_not_found")
     cache_key = (account, catgirl, visit_id)
     cached = _direct_questions.get(cache_key)
-    if cached is not None and time.time() < cached[0]:
-        return JSONResponse({"question": cached[1], "memory_used": None})
-    for key, (expires_at, _question) in list(_direct_questions.items()):
-        if time.time() >= expires_at:
+    if cached is not None and time.time() < cached.expires_at:
+        return JSONResponse({"question": cached.text, "memory_used": None})
+    for key, entry in list(_direct_questions.items()):
+        if time.time() >= entry.expires_at:
             _direct_questions.pop(key, None)
-    question, memory_used = await _generate_direct_invite_question(
-        preview,
-        account=account,
-        catgirl=catgirl,
-        own_char_uid=own_char_uid,
-        persona_text=gate.text if gate.ok and gate.text else "",
-        lang=prompt_lang(),
-    )
-    _direct_questions[cache_key] = (preview.expires_at, question)
+    question.expires_at = preview.expires_at
+    lang = prompt_lang()
+    if question.ready():
+        question.text, memory_used = await _generate_direct_invite_question(
+            preview,
+            account=account,
+            catgirl=catgirl,
+            own_char_uid=own_char_uid,
+            persona_text=gate.text if gate.ok and gate.text else "",
+            lang=lang,
+            before_request=question.ready,
+        )
+    else:
+        # The UI requires a non-empty question to show the manual controls.
+        # Do not run the model or save a delayed opening for the next turn.
+        question.text = get_visit_direct_invite_question_fallback(preview.host_display_name, lang)
+        memory_used = False
+    if not question.ready():
+        question.finish()
+    # Concurrent notification and poll GETs must refer to a single receipt.
+    winner = _direct_questions.setdefault(cache_key, question)
     while len(_direct_questions) > _PREVIEWS_MAX:
         _direct_questions.pop(next(iter(_direct_questions)))
-    return JSONResponse({"question": question, "memory_used": memory_used})
+    return JSONResponse({"question": winner.text, "memory_used": memory_used if winner is question else None})
 
 
 @router.post("/direct/{visit_id}/deliver-question")
@@ -716,28 +791,9 @@ async def deliver_direct_invite_question(request: Request, visit_id: str):
         return _servers_error(cr.VisitLoginRequired())
     cache_key = (account, catgirl, visit_id)
     cached = _direct_questions.get(cache_key)
-    if cached is None or time.time() >= cached[0]:
+    if cached is None or time.time() >= cached.expires_at:
         return _error(409, "direct_invite_question_not_ready")
-    delivered_until = _direct_question_deliveries.get(cache_key, 0)
-    if time.time() < delivered_until:
-        return {"ok": True, "duplicate": True, "delivered": True}
-    # Mark before awaiting the manager so concurrent notification + poll paths
-    # cannot create two ordinary assistant turns for one invitation.  Even when
-    # TTS later fails, mirror_assistant_speech has already published the text.
-    _direct_question_deliveries[cache_key] = cached[0]
-    while len(_direct_question_deliveries) > _PREVIEWS_MAX:
-        _direct_question_deliveries.pop(next(iter(_direct_question_deliveries)))
-    result = await _deliver_direct_invite_question(
-        cached[1],
-        catgirl=catgirl,
-        visit_id=visit_id,
-    )
-    body = dict(result) if isinstance(result, Mapping) else {"ok": True}
-    unavailable = body.get("reason") == "project_tts_unavailable"
-    if unavailable:
-        _direct_question_deliveries.pop(cache_key, None)
-    body["delivered"] = not unavailable
-    return body
+    return await _deliver_direct_invite_question(cached, visit_id=visit_id)
 
 
 @router.post("/rooms/{visit_id}/join-direct")
@@ -1156,18 +1212,6 @@ async def visit_state(request: Request, catgirl: str = ""):
     return JSONResponse({**snapshot, **release_info()})
 
 
-def _local_line(line_id: Any, record: Mapping[str, Any], frame: Optional[Mapping[str, Any]] = None) -> dict:
-    side = record.get("side")
-    return {
-        "line_id": line_id if isinstance(line_id, str) and line_id else f"{side}:{record.get('lp')}",
-        "lp": record.get("lp"), "side": side,
-        "speaker_kind": _SPEAKER_KIND.get(str(record.get("from") or "")),
-        # Persisted transcripts omit recipients/emitted-chunk counts, available only in still-resident push rows.
-        "addressee": (frame or {}).get("addressee"), "i_done": (frame or {}).get("i_done"),
-        "ts": record.get("ts"), "text": record.get("text"), "truncated": bool(record.get("truncated")),
-    }
-
-
 def _memory_runtime(visit_id: str) -> Optional[runtime.VisitRuntime]:
     return runtime.get_runtime_by_visit(visit_id) or runtime.recent_runtime(visit_id)
 
@@ -1190,23 +1234,9 @@ async def _peer_forgotten(config_dir: Path, visit_id: str) -> bool:
 
 
 async def _memory_transcript(config_dir: Path, rt: runtime.VisitRuntime) -> dict:
-    lines = []
-    for record in rt.transcript_records():
-        frame = rt.visit_line_payload_from_record(record)
-        lines.append(_local_line(frame.get("line_id"), record, frame))
-    # Just-ended visits still in memory also hide peer identity after forgetting this person.
-    peer = None if rt.peer is None or await _peer_forgotten(config_dir, rt.visit_id) else rt.peer
-    out = {
-        "visit_id": rt.visit_id,
-        "peer_short_id": peer.short_id if peer else None,
-        "peer_uid": peer.uid if peer else None,
-        "started_at": rt.started_at_wall,
-        "transport": rt.creds.transport if rt.creds else None,
-        "lines": lines, "anomalies": rt.anomaly_count(), "source": "memory",
-    }
-    if rt.ended_at_mono is not None:
-        out["ended_at"] = rt.wall() - max(0.0, rt.clock() - rt.ended_at_mono)
-    return out
+    return await transcript_export.memory_transcript(
+        rt, peer_forgotten=lambda: _peer_forgotten(config_dir, rt.visit_id),
+    )
 
 
 async def _spool_transcript(
@@ -1226,23 +1256,14 @@ async def _spool_transcript(
     if header is None or header.get("own_uid") != owner:
         # Visit belongs to another community account on shared computer: deny local copy, let cloud authorize participants.
         return None
-    peer_uid = header.get("peer_uid")
-    peer_uid = peer_uid if isinstance(peer_uid, str) and peer_uid else None  # Erased after forgetting this person.
     rt = _memory_runtime(visit_id)
-    transport = rt.creds.transport if rt is not None and rt.creds else None
-    if transport is None and pending is not None:
-        transport = pending[0].get("transport")
-    doc = {
-        "visit_id": visit_id,
-        "peer_short_id": derive_short_code(peer_uid) if peer_uid else None,
-        "peer_uid": peer_uid,
-        "started_at": header.get("started_at"),
-        "transport": transport,
-        "lines": [_local_line(line.get("ln"), line) for line in contents.lines],
-        "anomalies": (rt.anomaly_count() if rt is not None
-                      else await tu.visit_anomalies(config_dir, visit_id, owner)),
-        "source": "spool",
-    }
+    doc = transcript_export.spool_transcript(
+        visit_id, header, contents.lines,
+        short_code=derive_short_code,
+        transport=rt.creds.transport if rt is not None and rt.creds else None,
+        pending=pending,
+        anomalies=rt.anomaly_count() if rt is not None else await tu.visit_anomalies(config_dir, visit_id, owner),
+    )
     return doc, contents.dropped_lines
 
 
@@ -1254,72 +1275,32 @@ async def _pending_upload(config_dir: Path, visit_id: str) -> Optional[tuple[dic
         return None
 
 
-def _line_key(line: Mapping[str, Any]) -> tuple:
-    return line["lp"], line["side"]
-
-
-def _merge_lines(base: list, more: list, *, local_shape: bool) -> list:
-    """``base`` plus the rows of ``more`` whose ``(lp, side)`` it lacks, in ``(lp, side_rank)`` order.
-
-    ``more`` rows are compact (``{lp, side, from, ts, text, truncated}``); with
-    ``local_shape`` they are converted to the local full line shape first.
-    """
-    have = {_line_key(line) for line in base}
-    extra = [(_local_line(None, row) if local_shape else dict(row)) for row in more if _line_key(row) not in have]
-    if not extra:
-        return list(base)
-    return sorted(list(base) + extra, key=lambda line: (line["lp"], SIDE_RANK.get(line["side"], 2)))
-
-
 async def _local_transcript(
     config_dir: Path, visit_id: str, account: Optional[str], owner: Optional[str],
 ) -> tuple[Optional[dict], Optional[dict]]:
-    """``(complete local copy, partial local copy)`` of this account's transcript (either may be None).
+    """Supply only copies belonging to the current community account."""
 
-    The live / recent runtime wins (its journal is the most complete). Otherwise
-    the spool and the pending upload are merged by ``(lp, side)``: they are
-    written independently, so each may lack a line the other kept.
-    """
-    # Visit still in process: memory ledger is fullest (failed spool-row writes only log, keeping rows in ledger).
-    # Identify owner by community account, never block for temporarily unwritten account mapping still retrying in background.
-    rt = _memory_runtime(visit_id)
-    if rt is not None and account and rt.creds is not None and rt.creds.account == account:
-        return await _memory_transcript(config_dir, rt), None
-    if not owner:
-        return None, None
-    # Read pending upload once (crashed visits reconstruct possibly large ledgers); spool transport uses same copy.
-    pending = await _pending_upload(config_dir, visit_id)
-    # Older upload files omit owner: recover from state.json / ledger header, matching reupload rules.
-    if pending is not None and (pending[0].get("own_visit_uid")
-                                or await pending_upload_owner(config_dir, visit_id)) != owner:
-        pending = None
-    spooled = await _spool_transcript(config_dir, visit_id, owner, pending)
-    if spooled is not None:
-        doc, dropped = spooled
+    async def read_memory() -> dict | None:
+        # Account mapping may still be retrying while the live runtime already knows its account.
+        rt = _memory_runtime(visit_id)
+        if rt is not None and account and rt.creds is not None and rt.creds.account == account:
+            return await _memory_transcript(config_dir, rt)
+        return None
+
+    async def read_persisted() -> transcript_export.PersistedCopies:
+        if not owner:
+            return None, None
+        # Crash recovery can rebuild a large ledger. Share this one authorized read with the spool.
+        pending = await _pending_upload(config_dir, visit_id)
         if pending is not None:
-            # Spool/upload ledgers persist independently and may lose different rows (write failures only log); union by (lp, side).
-            # Unparseable dropped records cannot be identified/proven recovered from other side; report max dropped count.
-            upload_doc, upload_dropped = pending
-            doc = {**doc, "lines": _merge_lines(doc["lines"], upload_doc["request"]["lines"], local_shape=True)}
-            dropped = max(dropped, upload_dropped)
-        if dropped:
-            # Dropped partial/corrupt crash rows: prefer complete sources, falling back here only if unavailable.
-            return None, {**doc, "dropped_lines": dropped}
-        if pending is None:
-            # Pending upload gone (settled): spool failed writes leave logs, no corrupt rows, concealing omissions.
-            # Cloud copy is this side's upload ledger: compare/merge missing rows; if unavailable use spool alone.
-            return None, doc
-        return doc, None
-    if pending is not None:
-        upload_doc, dropped = pending
-        request_body = upload_doc["request"]
-        body = {"source": "upload", "visit_id": visit_id, "role": request_body["role"],
-                "lines": request_body["lines"]}
-        if not dropped:
-            return body, None
-        # Crashed ledger also reports dropped records: seek complete cloud copy first.
-        return None, {**body, "dropped_lines": dropped}
-    return None, None
+            upload_owner = pending[0].get("own_visit_uid") or await pending_upload_owner(config_dir, visit_id)
+            if upload_owner != owner:
+                pending = None
+        return await _spool_transcript(config_dir, visit_id, owner, pending), pending
+
+    return await transcript_export.local_transcript(
+        visit_id, read_memory=read_memory, read_persisted=read_persisted,
+    )
 
 
 @data_router.get("/transcript")
@@ -1368,20 +1349,14 @@ async def visit_transcript(request: Request, visit_id: str = ""):
     if cloud_epoch is None or runtime.account_epoch() != cloud_epoch:
         # Logout/account switch during cloud request/currently: result may belong to another session; return nothing.
         return _error(409, "VISIT_E_BUSY", reason="account_change")
-    if cloud is None:
-        return JSONResponse(partial) if partial is not None else failure
-    if partial is None:
-        return JSONResponse(cloud)
-    # Merge cloud rows into local copy but retain dropped count: independent writes lose rows; local drops lack identities,
-    # so extra cloud rows cannot prove recovery. If cloud contains all local rows, result count matches cloud, while metadata
-    # (peer/start/transport/error count/line_id) remains local, consistent with prior exports of same visit.
-    merged = _merge_lines(partial["lines"], cloud["lines"], local_shape=partial.get("source") == "spool")
-    return JSONResponse({**partial, "lines": merged})
+    result = transcript_export.merge_cloud(partial, cloud)
+    return JSONResponse(result) if result is not None else failure
 
 
 def _reset_for_tests() -> None:
     """Forget the preview cache and idle admission locks (unit tests only)."""
     _previews.clear()
+    _direct_questions.clear()
     _admission_locks.clear()
 
 

@@ -22,15 +22,40 @@ def gr_patch_all(monkeypatch, name, value, raising=True):
         route_lifecycle, session_pool, postgame, runtime,
         _runtime_chat, _runtime_external, _runtime_endpoints,
     )
-    hit = False
-    for _m in (_shared, char_info, logs, memory_policy, game_context, pregame,
-               visible_events, balance, badminton_scores, archive,
-               route_lifecycle, session_pool, postgame, runtime,
-               _runtime_chat, _runtime_external, _runtime_endpoints):
-        if hasattr(_m, name):
-            monkeypatch.setattr(_m, name, value)
-            hit = True
-    if not hit and raising:
+    from main_routers.game_router import (
+        drawing_guess, _drawing_guess_models, _drawing_guess_svg, _drawing_guess_words,
+    )
+    from services.game.drawing_guess import persona, plans, review, rounds, turns, vision
+
+    from services.game.runtime import (
+        archive as archive_service, chat, external, lifecycle, maintenance, organizer,
+        passive_guard, pregame as pregame_service, protocol, startup, termination,
+    )
+
+    consumers = (
+        game_router, _shared, char_info, logs, memory_policy, game_context, pregame,
+        visible_events, balance, badminton_scores, archive,
+        route_lifecycle, session_pool, postgame, runtime,
+        _runtime_chat, _runtime_external, _runtime_endpoints,
+        drawing_guess, _drawing_guess_models, _drawing_guess_svg, _drawing_guess_words,
+    )
+    services = (
+        persona, plans, review, rounds, turns, vision,
+        archive_service, chat, external, lifecycle, maintenance, organizer,
+        passive_guard, pregame_service, protocol, startup, termination,
+    )
+    # Only shared bindings cross the boundary. A service implementation
+    # can have the same name as a router wrapper but a different signature
+    # (e.g. it also takes a session pool). Replacing that implementation
+    # would bypass callers that saved the real wrapper before this patch.
+    bindings = [getattr(module, name) for module in consumers if hasattr(module, name)]
+    for module in consumers:
+        if hasattr(module, name):
+            monkeypatch.setattr(module, name, value)
+    for module in services:
+        if hasattr(module, name) and any(getattr(module, name) is item for item in bindings):
+            monkeypatch.setattr(module, name, value)
+    if not bindings and raising:
         raise AttributeError("no game_router submodule has %r" % name)
 
 
@@ -72,8 +97,8 @@ class TakeoverManagerDouble(TakeoverMixin):
     attribute a test needs is passed as a keyword.
     """
 
-    def __init__(self, *, lanlan_name="Lan", **attrs):
-        self.lanlan_name = lanlan_name
+    def __init__(self, *, character_name="Lan", **attrs):
+        self.lanlan_name = character_name
         self._takeover_token = None
         self._takeover_active = False
         self._takeover_input_dispatcher = None

@@ -24,7 +24,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from config.visit_settings import VISIT_DEBRIEF_COMMIT_BACKOFF_S
@@ -40,6 +40,15 @@ GOOD_REPLY = json.dumps({
     "diary": "今天去了邻居家。\n\n我们聊了星星，[链接](http://x.test) 也看了。",
     "facts": ["在邻居家看了星星", "邻居家有只白猫"],
 }, ensure_ascii=False)
+
+
+def test_state_frame_uses_the_current_timestamp_even_for_replayed_fields(monkeypatch):
+    monkeypatch.setattr(debrief, "_now", lambda: 123.0)
+    frame = debrief._state_frame("visit-A", "chosen", "chip-A", choice="forget", ts=10.0)
+    assert frame == {
+        "type": "visit_debrief", "visit_id": "visit-A", "phase": "chosen",
+        "request_id": "chip-A", "choice": "forget", "ts": 123.0,
+    }
 
 
 class Host:
@@ -769,7 +778,7 @@ async def test_stopping_cancels_a_retry_that_is_already_running(env):
         await gate.wait()
         return response
 
-    import httpx as _httpx
+    import httpx2 as _httpx
 
     client = _httpx.AsyncClient(transport=_httpx.MockTransport(handler))
     import utils.http.internal_client as internal

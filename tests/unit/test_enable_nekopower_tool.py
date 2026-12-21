@@ -20,7 +20,7 @@ import os
 import re
 import time
 
-import httpx
+import httpx2 as httpx
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -69,11 +69,11 @@ def _fresh_rules():
 # ---- the rules ---------------------------------------------------------------------------
 
 
-def _ask(now=0.0):
+def _ask(now=None):
     return nekopower_enable.ask(NAME, lang="zh", name=NAME, now=now)
 
 
-def _answer(question_id, choice="", text="", now=0.0):
+def _answer(question_id, choice="", text="", now=None):
     return nekopower_enable.answer(NAME, question_id, choice=choice, text=text, now=now)
 
 
@@ -162,7 +162,7 @@ def test_the_card_is_a_nekopower_confirmation_question_with_frontend_locale_keys
     frame = nekopower_enable.card_frame(NAME)
     assert frame["type"] == "nekopower_question"
     assert frame["task_id"] == nekopower_enable.TASK_ID_PREFIX + NAME
-    assert nekopower_enable.is_task_id(frame["task_id"]) and nekopower_enable.lanlan_of(frame["task_id"]) == NAME
+    assert nekopower_enable.is_task_id(frame["task_id"]) and nekopower_enable.character_of(frame["task_id"]) == NAME
     assert frame["title_key"] == "agent.ask.enableNekoPowerTitle"
     assert frame["question"]["id"] == card and frame["question"]["kind"] == "confirmation"
     assert frame["question"]["title_key"] == "agent.ask.enableNekoPowerTitle"
@@ -335,11 +335,11 @@ def test_a_tool_call_cancelled_while_the_card_is_sent_leaves_no_card_up():
 
 
 def test_a_card_nobody_answers_is_withdrawn_and_she_is_told(monkeypatch):
-    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     page = _Page()
     manager = _session(page=page)
     asyncio.run(manager._handle_enable_nekopower_call({}))
     card = nekopower_enable.waiting_card(NAME)
+    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     asyncio.run(manager.fired.pop())
     assert nekopower_enable.waiting_card(NAME) is None
     assert page.frames[-1] == nekopower_enable.closed_frame(NAME, card)
@@ -349,12 +349,13 @@ def test_a_card_nobody_answers_is_withdrawn_and_she_is_told(monkeypatch):
 
 
 def test_a_card_answered_before_it_expires_is_left_alone(monkeypatch):
-    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     manager = _session(page=_Page())
     asyncio.run(manager._handle_enable_nekopower_call({}))
     expiry = manager.fired.pop()
     asyncio.run(manager.answer_enable_nekopower_card(nekopower_enable.waiting_card(NAME), choice="no"))
+    assert [report["summary"] for report in manager.reports] == [ENABLE_REPORT_DECLINED["zh"]]
     manager.reports.clear()
+    monkeypatch.setattr(nekopower_enable, "CARD_SECONDS", 0)
     asyncio.run(expiry)
     assert manager.reports == []
 
@@ -528,7 +529,7 @@ class _Renewing:
     def _can_release_proactive(self):
         return self.idle
 
-    async def _wait_queued_memory_writes(self, lanlan_name):
+    async def _wait_queued_memory_writes(self, character_name):
         self.calls.append("memory")
         return True
 
@@ -788,8 +789,8 @@ def _route_with(monkeypatch, manager, failure=""):
     monkeypatch.setattr(agent_router, "get_session_manager", lambda: {NAME: manager})
     switched = []
 
-    async def switch_on(mgr, lanlan):
-        switched.append(lanlan)
+    async def switch_on(mgr, character):
+        switched.append(character)
         return failure
 
     monkeypatch.setattr(agent_router, "_switch_nekopower_on", switch_on)
@@ -1249,7 +1250,7 @@ def test_a_turn_begun_during_the_memory_wait_ends_and_is_written_before_preparin
     fake = _Renewing()
     waits = []
 
-    async def memory_wait(lanlan_name):
+    async def memory_wait(character_name):
         fake.calls.append("memory")
         waits.append(True)
         if len(waits) == 1:

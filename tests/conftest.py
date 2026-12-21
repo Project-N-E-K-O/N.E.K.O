@@ -307,18 +307,22 @@ def _ensure_playwright_browsers():
     import subprocess
 
     # ── 1. Probe: can we already launch chromium? ──────────────────────
-    try:
-        probe = subprocess.run(
-            [sys.executable, "-c",
-             ("from playwright.sync_api import sync_playwright;"
-              "p=sync_playwright().start(); b=p.chromium.launch(headless=True);"
-              "b.close(); p.stop()")],
-            capture_output=True, text=True, timeout=30,
-        )
-        if probe.returncode == 0:
-            return  # Already installed – nothing to do.
-    except Exception as exc:
-        logger.debug("Playwright probe failed, will attempt install: %s", exc)
+    def _launches() -> bool:
+        try:
+            probe = subprocess.run(
+                [sys.executable, "-c",
+                 ("from playwright.sync_api import sync_playwright;"
+                  "p=sync_playwright().start(); b=p.chromium.launch(headless=True);"
+                  "b.close(); p.stop()")],
+                capture_output=True, text=True, timeout=30,
+            )
+            return probe.returncode == 0
+        except Exception as exc:
+            logger.debug("Playwright probe failed: %s", exc)
+            return False
+
+    if _launches():
+        return  # Already installed – nothing to do.
 
     # ── 2. Attempt installation ────────────────────────────────────────
     logger.info("Playwright chromium not found, attempting install...")
@@ -332,6 +336,10 @@ def _ensure_playwright_browsers():
         [sys.executable, "-m", "playwright", "install", "chromium", "--with-deps"],
         [sys.executable, "-m", "playwright", "install", "chromium"],
     ]
+    if sys.platform == "win32":
+        # There --with-deps installs a Windows Server feature (Media Foundation),
+        # which takes minutes; only needed when the browser does not start without it.
+        install_commands.reverse()
 
     # Try each command twice: first with the default CDN, then with the
     # Google mirror.  We iterate (default-env, mirror-env) x (commands).
@@ -351,6 +359,9 @@ def _ensure_playwright_browsers():
                     timeout=300, env=run_env,
                 )
                 if result.returncode == 0:
+                    if sys.platform == "win32" and "--with-deps" not in cmd and not _launches():
+                        logger.info("Chromium installed but does not start; installing its system packages.")
+                        continue
                     logger.info("Playwright chromium installed successfully.")
                     return
                 else:
@@ -769,7 +780,7 @@ def mock_memory_server():
     def get_memory(character: str):
         return PlainTextResponse(f"Mock memory context for {character}.")
 
-    import httpx
+    import httpx2 as httpx
 
     def _is_memory_server_ready(timeout_seconds: float = 1.0) -> bool:
         # HTTP readiness is better than raw TCP connect: it proves FastAPI is serving,

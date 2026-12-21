@@ -17,6 +17,8 @@ from main_routers.system_router import _shared as system_router_shared
 from main_logic import cross_server
 from main_logic.core.lifecycle import LifecycleMixin
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
+from tests.static_app_parts import read_path_or_parts, resolve_migrated_part_path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -26,9 +28,7 @@ HYDRATION_END_ANCHOR = "// Upper bound for the settings-sync gate below"
 LANGUAGE_LISTENERS_START_ANCHOR = (
     "window.addEventListener('neko:conversation-language-changed'"
 )
-LANGUAGE_LISTENERS_END_ANCHOR = (
-    "window.addEventListener('neko:new-user-icebreaker-ended'"
-)
+LANGUAGE_LISTENERS_END_ANCHOR = "\n    return {"
 
 
 def _allow_ui_language_mutation(monkeypatch):
@@ -68,7 +68,9 @@ def _assert_node_ok(node_path: str, harness: str, *, timeout: int = 30) -> None:
 
 
 def _fresh_character_config_lock(monkeypatch, *modules):
-    lock = asyncio.Lock()
+    # Keep the transaction generation used to identify legacy characters
+    # across an unlocked memory-server read.
+    lock = type(preference_router.character_config_mutation_lock)()
     for module in modules:
         monkeypatch.setattr(module, "character_config_mutation_lock", lock)
     return lock
@@ -296,9 +298,7 @@ def test_character_language_control_static_contract():
 
 @pytest.mark.unit
 def test_language_preference_events_are_strictly_character_scoped():
-    websocket_source = (
-        PROJECT_ROOT / "static" / "app" / "app-websocket.js"
-    ).read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     assert (
         "if (!detail.character_name || detail.character_name !== currentName) return;"
         in websocket_source
@@ -313,7 +313,7 @@ def test_language_preference_events_are_strictly_character_scoped():
 @pytest.mark.unit
 def test_game_voice_stt_follows_interface_locale_not_character_template_preference():
     source = (
-        PROJECT_ROOT / "static" / "app" / "app-audio-capture.js"
+        resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-audio-capture.js")
     ).read_text(encoding="utf-8")
     recognition_locale_source = _slice_between(
         source,
@@ -844,26 +844,24 @@ def test_character_manager_mutation_security_and_language_save_fences(node_path)
 
 @pytest.mark.unit
 def test_proactive_language_keeps_dynamic_fallback_render_only():
-    proactive_source = (
-        PROJECT_ROOT / "static" / "app" / "app-proactive.js"
-    ).read_text(encoding="utf-8")
+    proactive_source = read_path_or_parts(PROJECT_ROOT / "static" / "app" / "app-proactive.js")
     i18n_source = (
         PROJECT_ROOT / "static" / "i18n-i18next.js"
     ).read_text(encoding="utf-8")
 
     assert "window.getExplicitConversationLanguagePreference" in i18n_source
     assert (
-        "window.getExplicitConversationLanguagePreference(lanlanName)"
+        "window.getExplicitConversationLanguagePreference(characterName)"
         in proactive_source
     )
     assert "if (explicitConversationLanguage)" in proactive_source
     assert "payload.i18n_language = explicitConversationLanguage;" in proactive_source
-    assert "window.getConversationLanguagePreference(lanlanName)" in proactive_source
+    assert "window.getConversationLanguagePreference(characterName)" in proactive_source
     assert "payload.render_language = renderConversationLanguage;" in proactive_source
     proactive_language_block = _slice_between(
         proactive_source,
-        "function _applyProactiveLanguagePayload(payload, lanlanName) {",
-        "function _isChatInputElement(element) {",
+        "function _applyProactiveLanguagePayload(payload: LanguagePayload, characterName: string) {",
+        "function _isChatInputElement(element: HTMLTextAreaElement | null) {",
         "主动搭话语言参数",
     )
     assert "window.getConversationLanguagePreference" in proactive_language_block
@@ -872,21 +870,21 @@ def test_proactive_language_keeps_dynamic_fallback_render_only():
     assert "i18nextLng" not in proactive_language_block
     assert "navigator.language" not in proactive_language_block
     assert proactive_source.count(
-        "_applyProactiveLanguagePayload(voiceProactivePayload, lanlanName);"
+        "_applyProactiveLanguagePayload(voiceProactivePayload, characterName);"
     ) == 1
     assert proactive_source.count(
-        "_applyProactiveLanguagePayload(requestBody, lanlanName);"
+        "_applyProactiveLanguagePayload(requestBody, characterName);"
     ) == 1
     voice_payload = _slice_between(
         proactive_source,
-        "var voiceProactivePayload = {",
+        "var voiceProactivePayload: VoicePayload = {",
         "var resp = await _sendVoiceProactive();",
         "语音主动搭话语言参数",
     )
     assert "voice_mode: true" in voice_payload
     # Serialized at send time (after the language fields are applied).
     assert voice_payload.index(
-        "_applyProactiveLanguagePayload(voiceProactivePayload, lanlanName);"
+        "_applyProactiveLanguagePayload(voiceProactivePayload, characterName);"
     ) < voice_payload.index("JSON.stringify(voiceProactivePayload)")
 
 
@@ -1496,16 +1494,17 @@ async def test_late_language_clear_is_fenced_by_recent_identity(
 
 @pytest.mark.unit
 def test_external_import_defers_locale_resolution_and_preserves_language_select():
-    memory_source = (
-        PROJECT_ROOT / "static" / "js" / "memory_browser.js"
-    ).read_text(encoding="utf-8")
+    scripts = PROJECT_ROOT / "static" / "js"
+    memory_source = (scripts / "memory_browser.js").read_text(encoding="utf-8")
+    import_form = (scripts / "memory_browser" / "import-form.js").read_text(encoding="utf-8")
     builder = _slice_between(
-        memory_source,
+        import_form,
         "async function buildExternalImportPayload",
-        "function broadcastExternalMemoryEdited",
+        "function externalImportDayNotes",
         "外部记忆导入请求构建函数",
     )
-    assert "getExplicitConversationTemplateLanguage" not in memory_source
+    assert "await buildExternalImportPayload(targetCharacter)" in memory_source
+    assert "getExplicitConversationTemplateLanguage" not in memory_source + import_form
     assert "/language-preference" not in builder
     assert "payload.language" not in builder
 
@@ -1540,9 +1539,7 @@ def test_greeting_render_language_stays_out_of_explicit_language_path():
 
 @pytest.mark.unit
 def test_conversation_language_hydration_timeout_and_late_response_runtime(node_path):
-    websocket_source = (
-        PROJECT_ROOT / "static" / "app" / "app-websocket.js"
-    ).read_text(encoding="utf-8")
+    websocket_source = read_websocket_js()
     slices = {
         "RESOLVERS": _slice_between(
             websocket_source, "function getLiveRendererLanguage()",
@@ -1604,7 +1601,7 @@ def test_conversation_language_hydration_timeout_and_late_response_runtime(node_
         Object.defineProperty(window.i18next, 'language', { get: () => fallback });
         const localStorage = { getItem: () => null };
         const navigator = { language: 'en' };
-        const getWebSocketLanlanName = () => character;
+        const getWebSocketCharacterName = () => character;
         const fetch = url => new Promise((resolve, reject) => {
           fetches.push({ url, resolve, reject });
         });

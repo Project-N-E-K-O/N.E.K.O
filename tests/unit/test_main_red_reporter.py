@@ -213,6 +213,8 @@ class FakeGitHub:
         self.pages_read: list[str] = []
         self.issue_comments: list[dict] = []
         self.extra_jobs: list[dict] = []
+        self.annotations: dict[int, list[str]] = {}
+        self.jobs_by_run: dict[int, list[dict]] = {}
 
     @staticmethod
     def _commit(sha, message, login):
@@ -224,8 +226,14 @@ class FakeGitHub:
         if path.startswith(f"/repos/{REPO}/actions/workflows/"):
             return {"workflow_runs": self._page(path, self.runs)}
         if path.startswith(f"/repos/{REPO}/actions/runs/") and "/jobs" in path:
+            run_id = int(path.split("/actions/runs/")[1].split("/")[0])
+            if run_id in self.jobs_by_run:
+                return {"jobs": self._page(path, self.jobs_by_run[run_id])}
             ok = {"id": 1, "name": "ok", "conclusion": "success", "html_url": "x"}
             return {"jobs": self._page(path, [*self.extra_jobs, *self.failed_jobs, ok])}
+        if path.startswith(f"/repos/{REPO}/check-runs/"):
+            job_id = int(path.split("/check-runs/")[1].split("/")[0])
+            return [{"annotation_level": "failure", "message": m} for m in self.annotations.get(job_id, [])]
         if path.startswith(f"/repos/{REPO}/issues?"):
             return self.issues
         if path.startswith(f"/repos/{REPO}/compare/"):
@@ -387,6 +395,159 @@ def test_success_without_issue_and_cancelled_runs_write_nothing():
     gh2 = FakeGitHub(cancelled, _history(cancelled))
     assert mr.run_reporter(gh2, "5", dry_run=False, discord_url=None)[0].startswith("skip")
     assert gh.writes == [] and gh2.writes == []
+
+
+# Annotations copied from real runs of this repository.
+TIMED_OUT = ["The job has exceeded the maximum execution time of 10m0s", "The operation was canceled."]
+SUPERSEDED = [
+    "Canceling since a higher priority waiting request for unit-tests-refs/heads/main exists",
+    "The operation was canceled.",
+]
+BY_HAND = ["The run was canceled by @someone.", "The operation was canceled."]
+
+
+def _job(job_id, name, conclusion):
+    return {"id": job_id, "name": name, "conclusion": conclusion, "html_url": f"https://example.invalid/job/{job_id}"}
+
+
+def test_timed_out_job_is_listed_next_to_the_failed_ones():
+    current = _failure()
+    jobs = [_job(99, "full", "failure"), _job(98, "electron", "cancelled"), _job(97, "stopped", "cancelled")]
+    gh = FakeGitHub(current, _history(current), failed_jobs=jobs)
+    gh.annotations = {98: TIMED_OUT, 97: BY_HAND}
+    mr.run_reporter(gh, "5", dry_run=False, discord_url=None)
+    created = next(w[2] for w in gh.writes if w[1] == f"/repos/{REPO}/issues")
+    assert "[full](https://example.invalid/job/99)（failure）" in created["body"]
+    assert "[electron](https://example.invalid/job/98)（超时：跑满 10m0s 上限后被 GitHub 取消）" in created["body"]
+    assert "stopped" not in created["body"]
+
+
+def test_run_cancelled_only_by_a_timeout_is_reported():
+    current = _run(5, "cancelled", "2026-01-05T00:00:00Z")
+    gh = FakeGitHub(current, _history(current), failed_jobs=[_job(98, "electron", "cancelled")])
+    gh.annotations = {98: TIMED_OUT}
+    mr.run_reporter(gh, "5", dry_run=False, discord_url=None)
+    created = next(w[2] for w in gh.writes if w[1] == f"/repos/{REPO}/issues")
+    assert "超时：跑满 10m0s" in created["body"]
+    # LOG says the --lf re-run passed, but that does not explain the timeout.
+    assert created["labels"] == ["main-red"]
+
+
+@pytest.mark.parametrize("annotations", [SUPERSEDED, BY_HAND, []])
+def test_run_cancelled_for_another_reason_is_not_reported(annotations):
+    current = _run(5, "cancelled", "2026-01-05T00:00:00Z")
+    gh = FakeGitHub(current, _history(current), failed_jobs=[_job(98, "electron", "cancelled")])
+    gh.annotations = {98: annotations}
+    assert mr.run_reporter(gh, "5", dry_run=False, discord_url=None)[0].startswith("skip")
+    assert gh.writes == []
+
+
+def test_late_green_run_does_not_close_the_issue_of_a_newer_timeout():
+    current = _run(5, "success", "2026-01-05T00:00:00Z")
+    newer = _run(9, "cancelled", "2026-01-09T00:00:00Z", sha="c" * 40)
+    superseded = _run(10, "cancelled", "2026-01-10T00:00:00Z")
+    issue = {"number": 8, "body": mr.issue_marker("Unit Tests"), "labels": [], "html_url": "u"}
+    gh = FakeGitHub(current, [superseded, newer, *_history(current)], issues=[issue])
+    gh.jobs_by_run = {9: [_job(98, "electron", "cancelled")], 10: []}
+    gh.annotations = {98: TIMED_OUT}
+    mr.run_reporter(gh, "5", dry_run=False, discord_url=None)
+    assert "PATCH" not in [w[0] for w in gh.writes]
+    comment = next(w[2]["body"] for w in gh.writes if w[1].endswith("/issues/8/comments"))
+    assert "`cccccccc`" in comment and "超时" in comment
+
+
+@pytest.mark.parametrize("error", [RuntimeError("HTTP 502"), urllib.error.URLError("connection reset")])
+def test_known_failure_is_reported_when_annotations_cannot_be_read(error):
+    # Run 9 is newer and cancelled, and run 5 itself has a cancelled job:
+    # neither lookup may keep run 5's known failure from being reported.
+    current = _failure()
+    newer = _run(9, "cancelled", "2026-01-09T00:00:00Z")
+    jobs = [_job(99, "full", "failure"), _job(98, "electron", "cancelled")]
+    gh = FakeGitHub(current, [newer, *_history(current)], failed_jobs=jobs)
+    original = gh.get
+
+    def broken_annotations(path):
+        if "/check-runs/" in path:
+            raise error
+        return original(path)
+
+    gh.get = broken_annotations
+    mr.run_reporter(gh, "5", dry_run=False, discord_url=None)
+    created = next(w[2] for w in gh.writes if w[1] == f"/repos/{REPO}/issues")
+    assert mr.run_marker(current) in created["body"]
+    assert "[full](https://example.invalid/job/99)（failure）" in created["body"]
+    assert "[electron](https://example.invalid/job/98)（被取消，没能查到原因，可能是超时）" in created["body"]
+    assert created["labels"] == ["main-red"]
+
+
+def test_one_unreadable_job_does_not_hide_the_timeout_of_another():
+    current = _run(5, "cancelled", "2026-01-05T00:00:00Z")
+    jobs = [_job(97, "unreadable", "cancelled"), _job(98, "electron", "cancelled")]
+    gh = FakeGitHub(current, _history(current), failed_jobs=jobs)
+    gh.annotations = {98: TIMED_OUT}
+    original = gh.get
+
+    def broken_annotations(path):
+        if "/check-runs/97/" in path:
+            raise RuntimeError("HTTP 502")
+        return original(path)
+
+    gh.get = broken_annotations
+    assert mr.hit_time_limit(gh, current) is True
+    gh.annotations = {98: SUPERSEDED}
+    with pytest.raises(RuntimeError):  # unknown must not read as "not a timeout"
+        mr.hit_time_limit(gh, current)
+
+
+def test_late_green_run_still_reports_a_newer_failure_below_an_unexplained_cancellation():
+    current = _run(5, "success", "2026-01-05T00:00:00Z")
+    failed = _run(8, "failure", "2026-01-08T00:00:00Z", sha="c" * 40)
+    unexplained = _run(9, "cancelled", "2026-01-09T00:00:00Z")
+    gh = FakeGitHub(current, [unexplained, failed, *_history(current)])
+    gh.jobs_by_run = {8: [_job(99, "full", "failure")], 9: [_job(98, "electron", "cancelled")]}
+    original = gh.get
+
+    def broken_annotations(path):
+        if "/check-runs/98/" in path:
+            raise RuntimeError("HTTP 502")
+        return original(path)
+
+    gh.get = broken_annotations
+    mr.run_reporter(gh, "5", dry_run=False, discord_url=None)
+    created = next(w[2] for w in gh.writes if w[1] == f"/repos/{REPO}/issues")
+    assert mr.run_marker(failed) in created["body"]
+
+
+def test_green_run_closes_nothing_when_a_newer_cancellation_cannot_be_explained():
+    current = _run(5, "success", "2026-01-05T00:00:00Z")
+    newer = _run(9, "cancelled", "2026-01-09T00:00:00Z")
+    issue = {"number": 8, "body": mr.issue_marker("Unit Tests"), "labels": [], "html_url": "u"}
+    gh = FakeGitHub(current, [newer, *_history(current)], issues=[issue], failed_jobs=[_job(98, "electron", "cancelled")])
+    original = gh.get
+
+    def broken_annotations(path):
+        if "/check-runs/" in path:
+            raise RuntimeError("HTTP 502")
+        return original(path)
+
+    gh.get = broken_annotations
+    with pytest.raises(RuntimeError, match="not closing issue #8"):
+        mr.run_reporter(gh, "5", dry_run=False, discord_url=None)
+    assert gh.writes == []
+
+
+@pytest.mark.parametrize("annotations, expected", [(TIMED_OUT, "true"), (SUPERSEDED, "false")])
+def test_check_timeout_answers_through_the_step_output(tmp_path, monkeypatch, annotations, expected):
+    current = _run(5, "cancelled", "2026-01-05T00:00:00Z")
+    gh = FakeGitHub(current, [current], failed_jobs=[_job(98, "electron", "cancelled")])
+    gh.annotations = {98: annotations}
+    output = tmp_path / "output"
+    for key, value in {"GITHUB_TOKEN": "t", "GITHUB_REPOSITORY": REPO, "RUN_ID": "5", "GITHUB_OUTPUT": str(output)}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(mr, "GitHub", lambda token, repo: gh)
+    assert mr.main(["--check-timeout"]) == 0
+    assert output.read_bytes().decode("utf-8") == f"timed_out={expected}\n"
+    assert gh.writes == []
 
 
 @pytest.mark.parametrize("override", [{"event": "pull_request"}, {"head_branch": "feature"}, {"head_repository": {"full_name": "fork/repo"}}])
@@ -603,13 +764,25 @@ def test_reporter_watches_the_test_workflows_by_their_names(workflow):
 
 
 def test_reporter_permissions_and_dispatch_defaults(workflow):
-    assert workflow["permissions"] == {"issues": "write", "actions": "read", "contents": "read"}
+    assert workflow["permissions"] == {"issues": "write", "actions": "read", "checks": "read", "contents": "read"}
     inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
     assert inputs["run_id"]["required"] is True
     assert inputs["dry_run"]["default"] is True
     gate = workflow["jobs"]["resolve"]["if"]
     assert "conclusion == 'failure'" in gate and "conclusion == 'success'" in gate
-    assert "cancelled" not in gate
+    assert "conclusion == 'cancelled'" in gate
     job = workflow["jobs"]["report"]
     env = job["steps"][-1]["env"]
     assert env["DISCORD_WEBHOOK_URL"] == "${{ secrets.DISCORD_HEALTH_WEBHOOK_URL }}"
+
+
+def test_cancelled_run_is_filtered_before_the_report_lock(workflow):
+    # The lock keeps one pending job: a superseded run must not enter it.
+    resolve = workflow["jobs"]["resolve"]
+    checks = [step for step in resolve["steps"] if step.get("if") == "github.event.workflow_run.conclusion == 'cancelled'"]
+    assert len(checks) == 2 and checks[0]["uses"].startswith("actions/checkout@")
+    assert checks[1]["id"] == "timeout" and checks[1]["run"].endswith("main_red_reporter.py --check-timeout")
+    assert resolve["outputs"]["report"] == (
+        "${{ github.event.workflow_run.conclusion != 'cancelled' || steps.timeout.outputs.timed_out == 'true' }}"
+    )
+    assert workflow["jobs"]["report"]["if"] == "needs.resolve.outputs.report == 'true'"

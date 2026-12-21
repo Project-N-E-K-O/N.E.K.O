@@ -20,13 +20,15 @@ and the aggregated character data snapshot used by the runtime.
 """
 import asyncio
 import errno
+import hashlib
 import json
 import os
 import time
 from collections import Counter
 from copy import deepcopy
+from typing import NamedTuple
 
-from utils.file_utils import atomic_write_json
+from utils.file_utils import atomic_write_json, read_bytes_tolerating_replace
 
 from ._shared import logger
 from .mutation_service import get_mutation_service
@@ -38,6 +40,7 @@ from .persona_payload import (
 from .reserved_schema import (
     ensure_catgirl_character_id,
     ensure_character_uids,
+    get_character_uid,
     get_reserved,
     migrate_catgirl_reserved,
     normalize_character_id,
@@ -84,6 +87,11 @@ def _catgirl_character_ids(characters) -> dict[str, str]:
     return character_ids
 
 
+class _PendingCharacterMigration(NamedTuple):
+    digest: bytes
+    issued_ids: dict[str, str]
+
+
 class InvalidPageCurrentCharacter(ValueError):
     """A persisted page registry has a durable fallback but an invalid current pointer."""
 
@@ -95,6 +103,7 @@ class CharactersMixin:
     # write-back, and the delay that produced it (0 when no failure is pending).
     _characters_dirty_retry_at: float | None = None
     _characters_dirty_retry_delay: float = 0.0
+    _characters_pending_migration: _PendingCharacterMigration | None = None
 
     def _characters_dirty_retry_due_locked(self) -> bool:
         """Whether a dirty cache may retry its write now (hold the cache lock)."""
@@ -116,6 +125,7 @@ class CharactersMixin:
         """Forget any pending write-back backoff (hold the cache lock)."""
         self._characters_dirty_retry_at = None
         self._characters_dirty_retry_delay = 0.0
+        self._characters_pending_migration = None
 
     # --- Character configuration helpers ---
 
@@ -146,6 +156,71 @@ class CharactersMixin:
         # Use the persisted card for both its identity and its personality hash.
         snapshot["猫娘"][selected] = profile
         return snapshot
+
+    def retry_pending_character_id(self, name: str, expected_character_id: str) -> bool:
+        """Retry only the migration that issued this unpersisted local identity.
+
+        Do not run the normal loader on a mismatch: it can migrate an unrelated
+        replacement. The caller must still reload and check the persisted owner.
+        """
+        if not expected_character_id or normalize_character_id(expected_character_id) != expected_character_id:
+            return False
+        path = str(self.get_runtime_config_path("characters.json"))
+        service = get_mutation_service(self)
+        with service.characters_reload_lock():
+            with service.characters_cache_lock():
+                pending = self._characters_pending_migration
+                if (
+                    pending is None
+                    or not self._characters_dirty
+                    or self._characters_cache_path != path
+                    or pending.issued_ids.get(name) != expected_character_id
+                ):
+                    return False
+                cache = self._characters_cache
+                signature = self._characters_cache_mtime
+            ids = _catgirl_character_ids(cache)
+            if (
+                [owner for owner, value in ids.items() if value == expected_character_id] != [name]
+                or get_character_uid(cache["猫娘"][name]) is not None
+            ):
+                return False
+            try:
+                if signature != _characters_file_signature(path):
+                    return False
+                source = read_bytes_tolerating_replace(path)
+            except FileNotFoundError:
+                return False
+            if hashlib.sha256(source).digest() != pending.digest:
+                return False
+            self._retry_characters_writeback(cache, path, require_authoritative=True)
+            return True
+
+    def _retry_characters_writeback(self, cache, persist_json_path, *, require_authoritative):
+        """Retry a verified snapshot under the existing characters reload lock."""
+        dirty_cache = deepcopy(cache)
+        try:
+            self.save_characters(
+                dirty_cache,
+                character_json_path=persist_json_path,
+            )
+            logger.info("已补写此前未持久化的角色保留字段迁移。")
+        except Exception as persist_err:
+            get_mutation_service(self).note_characters_persist_failure()
+            if require_authoritative:
+                raise
+            try:
+                from utils.cloudsave_runtime import MaintenanceModeError
+            except Exception:
+                MaintenanceModeError = None
+            if MaintenanceModeError is not None and isinstance(
+                persist_err,
+                MaintenanceModeError,
+            ):
+                logger.debug("角色保留字段迁移仍处于只读阶段: %s", persist_err)
+            else:
+                logger.warning("重试写回角色保留字段迁移失败: %s", persist_err)
+        return dirty_cache
 
     def load_characters(
         self,
@@ -210,6 +285,7 @@ class CharactersMixin:
                     current_mtime = None
                 if cache_dirty and current_mtime is None and not (
                     allow_missing_default and source_missing and cache_mtime is None
+                    and self._characters_pending_migration is None
                 ):
                     # An unreadable source cannot supersede an unpersisted identity.
                     # Only a never-persisted default may retry creating a missing file.
@@ -233,36 +309,17 @@ class CharactersMixin:
                             dirty_retry_due = self._characters_dirty_retry_due_locked()
                         if not dirty_retry_due:
                             return deepcopy(cache)
-                    # A prior migration generated a stable character ID but maintenance fencing or transient I/O prevented persistence;
-                    # whenever writes resume, retry persistence before handing that identity to subsequent persistent operations.
-                    dirty_cache = deepcopy(cache)
-                    try:
-                        self.save_characters(
-                            dirty_cache,
-                            character_json_path=persist_json_path,
+                    if source_missing:
+                        return self._retry_characters_writeback(
+                            cache, persist_json_path, require_authoritative=require_authoritative,
                         )
-                        logger.info("已补写此前未持久化的角色保留字段迁移。")
-                    except Exception as persist_err:
-                        mutation_svc.note_characters_persist_failure()
-                        if require_authoritative:
-                            raise
-                        try:
-                            from utils.cloudsave_runtime import MaintenanceModeError
-                        except Exception:
-                            MaintenanceModeError = None
-                        if MaintenanceModeError is not None and isinstance(
-                            persist_err,
-                            MaintenanceModeError,
-                        ):
-                            logger.debug("角色保留字段迁移仍处于只读阶段: %s", persist_err)
-                        else:
-                            logger.warning("重试写回角色保留字段迁移失败: %s", persist_err)
-                    return dirty_cache
 
             migration_persistence_allowed = True
+            source = None
             try:
-                with open(character_json_path, 'r', encoding='utf-8') as f:
-                    character_data = json.load(f)
+                with open(character_json_path, 'rb') as f:
+                    source = f.read()
+                character_data = json.loads(source.decode('utf-8'))
                 try:
                     loaded_mtime = _characters_file_signature(character_json_path)
                 except OSError:
@@ -293,7 +350,19 @@ class CharactersMixin:
                 loaded_mtime = None
                 migration_persistence_allowed = False
 
+            # Equal size and mtime are not evidence that a dirty snapshot still
+            # owns the file. Reuse the bytes we just read on a collision.
+            pending = self._characters_pending_migration
+            if (
+                cache_dirty and cache_path == character_json_path and pending is not None
+                and source is not None and hashlib.sha256(source).digest() == pending.digest
+            ):
+                return self._retry_characters_writeback(
+                    cache, persist_json_path, require_authoritative=require_authoritative,
+                )
+
             migrated = False
+            issued_ids: dict[str, str] = {}
             if not isinstance(character_data, dict):
                 if require_authoritative:
                     raise ValueError("character_config_not_authoritative")
@@ -303,6 +372,18 @@ class CharactersMixin:
                 migration_persistence_allowed = False
             catgirl_map = character_data.get("猫娘")
             if isinstance(catgirl_map, dict):
+                # A failed correction of the current pointer is also dirty,
+                # but has no migrated snapshot. Reapply just that correction
+                # to the new disk view if the pointer is still invalid.
+                current = character_data.get("当前猫娘")
+                if (
+                    cache_dirty and cache_path == character_json_path and pending is None
+                    and cache_mtime is not None and cache_mtime == loaded_mtime
+                    and catgirl_map and (not isinstance(current, str) or current not in catgirl_map)
+                    and cache.get("当前猫娘") == next(iter(catgirl_map))
+                ):
+                    character_data["当前猫娘"] = cache["当前猫娘"]
+                    migrated = True
                 # A dirty cache may hold ids that were already handed out but never
                 # written back. A re-read of a rewritten file that still lacks them
                 # must keep those identities instead of minting new random ones; a
@@ -329,20 +410,18 @@ class CharactersMixin:
                     if migrate_catgirl_reserved(catgirl_data):
                         migrated = True
                     carried_id = carried_character_ids.get(name)
-                    if (
-                        carried_id
-                        and carried_id not in used_character_ids
-                        and not normalize_character_id(
-                            get_reserved(catgirl_data, "character_id", default="")
-                        )
-                    ):
+                    missing_id = not normalize_character_id(get_reserved(catgirl_data, "character_id"))
+                    if carried_id and carried_id not in used_character_ids and missing_id:
                         set_reserved(catgirl_data, "character_id", carried_id)
                         migrated = True
-                    _, character_id_changed = ensure_catgirl_character_id(
+                    character_id, character_id_changed = ensure_catgirl_character_id(
                         catgirl_data,
                         used_ids=used_character_ids,
                     )
                     migrated |= character_id_changed
+                    # A carried ID from a different source cannot confirm a replacement.
+                    if missing_id and not carried_id and get_character_uid(catgirl_data) is None:
+                        issued_ids[name] = character_id
                     reserved_errors = validate_reserved_schema(catgirl_data.get("_reserved"))
                     for err in reserved_errors:
                         all_schema_errors.append(f"{name}: {err}")
@@ -356,6 +435,10 @@ class CharactersMixin:
                     # character_id must remain stable within this process even during temporary read-only operation;
                     # otherwise each load generates a different identity for the same legacy card. Later successful writes
                     # persist it together with other migration results.
+                    self._characters_pending_migration = (
+                        _PendingCharacterMigration(hashlib.sha256(source).digest(), issued_ids)
+                        if source is not None else None
+                    )
                     mutation_svc.mark_characters_cache_dirty(
                         character_data,
                         mtime=loaded_mtime,
@@ -629,10 +712,10 @@ class CharactersMixin:
             name: _build_effective_character_payload(raw_character_data.get(name, {}), lang=lang)
             for name in catgirl_names
         }
-        lanlan_prompt_map = {}
+        character_prompt_map = {}
         for name in catgirl_names:
             prompt_value = _resolve_effective_character_prompt(raw_character_data.get(name, {}))
-            lanlan_prompt_map[name] = _append_persona_guidance_to_prompt(
+            character_prompt_map[name] = _append_persona_guidance_to_prompt(
                 prompt_value,
                 raw_character_data.get(name, {}),
             )
@@ -650,7 +733,7 @@ class CharactersMixin:
             master_basic_config,
             effective_character_data,
             name_mapping,
-            lanlan_prompt_map,
+            character_prompt_map,
             time_store,
             setting_store,
             recent_log,

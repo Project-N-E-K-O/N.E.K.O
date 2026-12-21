@@ -184,9 +184,14 @@ async def test_cloudsave_roundtrip_materializes_and_restores_sharded_fact_archiv
     shutil.copytree(source_cm.cloudsave_dir, target_cm.cloudsave_dir)
     cloudsave_runtime.import_local_cloudsave_snapshot(target_cm)
 
-    assert not Path(fact_archive_dir(str(target_char_dir))).exists()
+    assert not (target_char_dir / "facts_archive.json").exists()
+    assert len(fact_archive_shard_paths(str(target_char_dir))) == 1
     restored = read_fact_archive_sync(str(target_char_dir), strict=True)
-    assert [row["id"] for row in restored] == ["sharded_1"]
+    assert restored == json.loads(cloud_flat.read_bytes())
+    store = FactStore()
+    store._config_manager = target_cm
+    recalled = await _aload_archive_facts(store, "Momo")
+    assert [(row["id"], row["text"]) for row in recalled] == [("sharded_1", "archived via shard")]
 
 
 def test_corrupt_today_shard_raises_shard_corrupt_error_and_archive_handles_it(tmp_path):

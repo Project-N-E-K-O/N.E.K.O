@@ -24,7 +24,7 @@
             </div>
             <el-button
               v-if="refreshInList"
-              :icon="Refresh"
+              :icon="RefreshIcon"
               size="small"
               data-yui-guide-id="runs-refresh"
               :loading="refreshing"
@@ -53,7 +53,7 @@
               <span>{{ t(connecting ? 'runs.wsConnecting' : 'runs.wsDisconnected') }}</span>
             </p>
             <div v-if="listLoading && !runs.length" class="runs-empty" role="status">
-              <el-icon class="is-loading"><Loading /></el-icon>
+              <el-icon class="is-loading"><SpinnerIcon /></el-icon>
               <span>{{ t('common.loading') }}</span>
             </div>
             <div
@@ -61,7 +61,7 @@
               class="runs-empty"
               data-yui-guide-id="runs-empty"
             >
-              <el-icon><Tickets /></el-icon>
+              <NekoIcon :icon="iconListEntry" class="runs-empty__icon" />
               <strong>{{ t('runs.noRuns') }}</strong>
               <p>{{ t('runs.emptyHint') }}</p>
             </div>
@@ -85,7 +85,7 @@
           <header class="runs-pane-header">
             <div class="runs-pane-title">
               <button ref="backButton" type="button" class="runs-back" @click="backToList">
-                <el-icon aria-hidden="true"><ArrowLeft /></el-icon>
+                <el-icon aria-hidden="true"><ChevLeftIcon /></el-icon>
                 <span class="nk-capbox">{{ t('common.back') }}</span>
               </button>
               <h2 class="runs-pane-heading">
@@ -95,7 +95,7 @@
             <div class="runs-actions">
               <el-button
                 v-if="!refreshInList"
-                :icon="Refresh"
+                :icon="RefreshIcon"
                 size="small"
                 data-yui-guide-id="runs-refresh"
                 :loading="refreshing"
@@ -119,7 +119,7 @@
               class="runs-empty runs-empty--detail"
               data-yui-guide-id="runs-detail-empty"
             >
-              <el-icon><Document /></el-icon>
+              <NekoIcon :icon="iconFileEntry" class="runs-empty__icon" />
               <strong>{{ t('runs.selectRun') }}</strong>
               <p>{{ t('runs.selectHint') }}</p>
             </div>
@@ -146,11 +146,16 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, Document, Loading, Refresh, Tickets } from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
+import { iconChevLeft, iconFileEntry, iconListEntry, iconRefresh, iconSpinner } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useRunWorkbench } from '@/composables/useRunWorkbench'
 import { PANEL_HOST_MIN_HEIGHT } from '@/utils/constants'
 import RunList from '@/components/runs/RunList.vue'
 import RunDetail from '@/components/runs/RunDetail.vue'
+const ChevLeftIcon = nekoElIcon(iconChevLeft)
+const RefreshIcon = nekoElIcon(iconRefresh)
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 defineOptions({ name: 'RunHistory' })
 const { t } = useI18n()
@@ -392,10 +397,10 @@ watch(selectedId, async () => {
   letter-spacing: var(--nk-type-hint-track);
 }
 
-.runs-empty > .el-icon {
-  font-size: var(--nk-fs-2xl);
+.runs-empty__icon {
+  width: 30px;
+  height: 30px;
   color: var(--nk-primary-ink);
-  opacity: 0.72;
 }
 
 .runs-empty strong {

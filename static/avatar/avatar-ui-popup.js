@@ -1730,19 +1730,19 @@ function createSidePanelMenuItem(manager, prefix, item) {
             let features;
 
             if ((item.id === `${prefix}-manage` || item.id === 'live2d-manage' || item.id === 'vrm-manage' || item.id === 'mmd-manage') && item.urlBase) {
-                const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-                finalUrl = `${item.urlBase}?lanlan_name=${encodeURIComponent(lanlanName)}`;
+                const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                finalUrl = `${item.urlBase}?lanlan_name=${encodeURIComponent(characterName)}`;
                 isOpening = true;
-                windowName = `neko_${item.id}_${encodeURIComponent(lanlanName || 'default')}`;
+                windowName = `neko_${item.id}_${encodeURIComponent(characterName || 'default')}`;
                 features = buildAvatarFullscreenWindowFeatures();
                 dispatchAvatarPopupNavigateEvent(item, finalUrl, windowName, 'sidepanel-model-manager');
                 openModelManagerWindow(finalUrl, windowName, features);
                 setTimeout(() => { isOpening = false; }, 500);
             } else if (item.id === 'voice-clone' && item.url) {
-                const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-                const lanlanNameForKey = lanlanName || 'default';
-                finalUrl = `${item.url}?lanlan_name=${encodeURIComponent(lanlanName)}`;
-                windowName = `neko_voice_clone_${encodeURIComponent(lanlanNameForKey)}`;
+                const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                const characterNameForKey = characterName || 'default';
+                finalUrl = `${item.url}?lanlan_name=${encodeURIComponent(characterName)}`;
+                windowName = `neko_voice_clone_${encodeURIComponent(characterNameForKey)}`;
 
                 const width = 700;
                 const height = 750;
@@ -4048,15 +4048,15 @@ const AvatarPopupMixin = {
                     let features;
 
                     if ((item.id === `${prefix}-manage` || item.id === 'live2d-manage') && item.urlBase) {
-                        const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-                        finalUrl = `${item.urlBase}?lanlan_name=${encodeURIComponent(lanlanName)}`;
+                        const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                        finalUrl = `${item.urlBase}?lanlan_name=${encodeURIComponent(characterName)}`;
                         dispatchAvatarPopupNavigateEvent(item, finalUrl, windowName, 'settings-model-manager');
                         window.location.href = finalUrl;
                     } else if (item.id === 'voice-clone' && item.url) {
-                        const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-                        const lanlanNameForKey = lanlanName || 'default';
-                        finalUrl = `${item.url}?lanlan_name=${encodeURIComponent(lanlanName)}`;
-                        windowName = `neko_voice_clone_${encodeURIComponent(lanlanNameForKey)}`;
+                        const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                        const characterNameForKey = characterName || 'default';
+                        finalUrl = `${item.url}?lanlan_name=${encodeURIComponent(characterName)}`;
+                        windowName = `neko_voice_clone_${encodeURIComponent(characterNameForKey)}`;
 
                         const width = 700, height = 750;
                         const left = Math.max(0, Math.floor((screen.width - width) / 2));

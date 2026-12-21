@@ -116,7 +116,7 @@ window.VRM_PATHS = {
 };
 
 // 全局：判断是否为移动端宽度（如果不存在则定义，避免重复定义）
-window.isMobileWidth = window.isMobileWidth || (() => !window.__LANLAN_IS_ELECTRON_PET__ && window.innerWidth <= 768);
+window.isMobileWidth = window.isMobileWidth || (() => !window.__NEKO_IS_ELECTRON_PET__ && window.innerWidth <= 768);
 
 const isModelManagerPage = () => window.location.pathname.includes('model_manager') || document.querySelector('#vrm-model-select') !== null;
 window.vrmManager = null;
@@ -986,15 +986,19 @@ window._stopVrmIdleRotation = _stopVrmIdleRotation;
 window._startVrmIdleRotation = _startVrmIdleRotation;
 window._restorePausedVrmIdleRotation = _restorePausedVrmIdleRotation;
 
+// Legacy model switches may leave an inline 'none'. Restore the stylesheet
+// default while keeping all independent NekoPointerGate reasons intact.
+function restoreVrmCanvasInput(canvas) {
+    if (canvas?.style?.pointerEvents === 'none') {
+        canvas.style.removeProperty?.('pointer-events');
+    }
+}
+
 // 添加强制解锁函数
 window.forceUnlockVRM = function () {
     if (window.vrmManager && window.vrmManager.interaction) {
         window.vrmManager.interaction.setLocked(false);
-
-        // 清理可能残留的 CSS 样式
-        if (window.vrmManager.canvas) {
-            window.vrmManager.canvas.style.pointerEvents = 'auto';
-        }
+        restoreVrmCanvasInput(window.vrmManager.canvas);
     }
 };
 
@@ -1035,8 +1039,8 @@ window.checkAndLoadVRM = async function () {
         }
 
         // 1. 获取当前角色名称
-        let currentLanlanName = window.lanlan_config?.lanlan_name;
-        if (!currentLanlanName) {
+        let currentCharacterName = window.lanlan_config?.lanlan_name;
+        if (!currentCharacterName) {
             console.debug('[VRM Check] 未找到当前角色名称，跳过检查');
             return;
         }
@@ -1044,7 +1048,7 @@ window.checkAndLoadVRM = async function () {
             if (window._cardExportPage || window.__nekoPageModelConfigPending || window._modelReloadInFlight) return false;
             if ((Number(window._modelReloadGeneration) || 0) !== initialReloadGeneration) return false;
             if (window.appState?.isSwitchingCatgirl) return false;
-            if (currentLanlanName && window.lanlan_config?.lanlan_name && window.lanlan_config.lanlan_name !== currentLanlanName) {
+            if (currentCharacterName && window.lanlan_config?.lanlan_name && window.lanlan_config.lanlan_name !== currentCharacterName) {
                 return false;
             }
             // 允许跨类型兜底（本地仍为 live2d/mmd/pngtuber、服务端已切到 vrm），
@@ -1069,7 +1073,7 @@ window.checkAndLoadVRM = async function () {
         }
 
         const charactersData = await charResponse.json();
-        const catgirlConfig = charactersData['猫娘']?.[currentLanlanName];
+        const catgirlConfig = charactersData['猫娘']?.[currentCharacterName];
 
         if (!catgirlConfig) {
             console.debug('[VRM Check] 未找到当前角色配置，跳过检查');
@@ -1365,7 +1369,7 @@ window.checkAndLoadVRM = async function () {
         }
 
         // 同步本地 lanlan_config.model_type 与服务端 VRM 配置保持一致
-        if (window.lanlan_config && window.lanlan_config.lanlan_name === currentLanlanName) {
+        if (window.lanlan_config && window.lanlan_config.lanlan_name === currentCharacterName) {
             if (rawModelType === 'live3d') {
                 window.lanlan_config.model_type = 'live3d';
                 window.lanlan_config.live3d_sub_type = 'vrm';
@@ -1390,7 +1394,7 @@ window.checkAndLoadVRM = async function () {
                     vrmCanvas.style.display = 'block';
                 }
                 vrmCanvas.style.visibility = 'visible';
-                vrmCanvas.style.pointerEvents = 'auto';
+                restoreVrmCanvasInput(vrmCanvas);
             }
             if (checkVrmManager.renderer?.domElement && checkVrmManager.renderer.domElement !== vrmCanvas
                 && checkVrmManager.renderer.domElement.style) {
@@ -1398,7 +1402,7 @@ window.checkAndLoadVRM = async function () {
                     checkVrmManager.renderer.domElement.style.display = 'block';
                 }
                 checkVrmManager.renderer.domElement.style.visibility = 'visible';
-                checkVrmManager.renderer.domElement.style.pointerEvents = 'auto';
+                restoreVrmCanvasInput(checkVrmManager.renderer.domElement);
             }
             // 空闲低频模式（_idleTickMode）下 _animationFrameId 亦为空，不得借 resumeRendering 打破空闲降帧
             if (!checkVrmManager._animationFrameId

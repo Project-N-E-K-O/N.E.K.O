@@ -51,26 +51,26 @@ def _patch_cloudsave(monkeypatch):
 
 
 class _FakeConfig:
-    def __init__(self, lanlan_name: str, recent_path: str):
-        self._lanlan_name = lanlan_name
+    def __init__(self, character_name: str, recent_path: str):
+        self._character_name = character_name
         self._recent_path = recent_path
 
     async def aget_character_data(self):
-        return (None, None, None, None, {}, None, None, None, {self._lanlan_name: self._recent_path})
+        return (None, None, None, None, {}, None, None, None, {self._character_name: self._recent_path})
 
 
-def _make_manager(tmp_path: Path, lanlan_name: str = "Xiaoba") -> tuple[CompressedRecentHistoryManager, str]:
+def _make_manager(tmp_path: Path, character_name: str = "Xiaoba") -> tuple[CompressedRecentHistoryManager, str]:
     recent_path = str(tmp_path / "recent.json")
     mgr = object.__new__(CompressedRecentHistoryManager)
-    mgr._config_manager = _FakeConfig(lanlan_name, recent_path)
+    mgr._config_manager = _FakeConfig(character_name, recent_path)
     mgr.max_history_length = 4
     mgr.compress_threshold = 5
-    mgr.log_file_path = {lanlan_name: recent_path}
-    mgr.name_mapping = {"human": "Alex", "ai": lanlan_name, "system": "SYSTEM_MESSAGE"}
-    mgr.user_histories = {lanlan_name: []}
+    mgr.log_file_path = {character_name: recent_path}
+    mgr.name_mapping = {"human": "Alex", "ai": character_name, "system": "SYSTEM_MESSAGE"}
+    mgr.user_histories = {character_name: []}
     mgr._aread_last_past_block_update_at = lambda _n: asyncio.sleep(0, result=None)
     mgr._awrite_last_past_block_update_at = lambda _n: asyncio.sleep(0, result=None)
-    return mgr, lanlan_name
+    return mgr, character_name
 
 
 def _write_recent(path: str, messages: list) -> None:

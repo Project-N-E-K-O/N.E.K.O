@@ -12,9 +12,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Dual-transport contract separating WebSocket and Gemini Live transports.
+"""Realtime and continuous voice transport contracts.
 
-``OmniRealtimeClient`` supports two wire transports with different session
+``OmniRealtimeClient`` supports multiple wire transports with different session
 semantics:
 
 * ``RealtimeTransportKind.WEBSOCKET`` -- OpenAI Realtime and OpenAI-compatible
@@ -25,6 +25,9 @@ semantics:
   ``self._gemini_session`` / ``self._gemini_context_manager``. These do not
   accept JSON wire events, do not use the WebSocket response arbiter, and
   cannot update tools or clear audio buffers via ``session.update``.
+
+* OpenAI Live uses a dedicated continuous session. Its JSON is not the
+  Realtime event vocabulary; it never enters the Realtime response arbiter.
 
 Adapters are stateless singletons resolved dynamically from the client's
 transport mode so minimal ``__new__`` test doubles and runtime mode fixtures
@@ -43,6 +46,7 @@ class RealtimeTransportKind(str, Enum):
 
     WEBSOCKET = "websocket"
     GEMINI_LIVE = "gemini_live"
+    OPENAI_LIVE = "openai_live"
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,4 +328,8 @@ def resolve_realtime_transport_adapter(client: Any) -> RealtimeTransportAdapter:
 
     if getattr(client, "_is_gemini", False):
         return GEMINI_LIVE_TRANSPORT_ADAPTER
+    if getattr(client, "_is_openai_live", False) is True:
+        from ._openai_live import OPENAI_LIVE_TRANSPORT_ADAPTER
+
+        return OPENAI_LIVE_TRANSPORT_ADAPTER
     return WEBSOCKET_TRANSPORT_ADAPTER

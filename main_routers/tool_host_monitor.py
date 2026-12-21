@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-import httpx
+import httpx2 as httpx
 import psutil
 
 from utils.internal_http_client import get_internal_http_client

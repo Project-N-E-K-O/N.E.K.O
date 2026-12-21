@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-import httpx
+import httpx2 as httpx
 
 from utils.api_config_loader import get_meme_moderation_config
 from utils.external_http_client import get_external_http_client

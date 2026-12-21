@@ -431,7 +431,7 @@ def test_model_gateway_service_keeps_pool_utils_import_lazy():
         elif isinstance(node, ast.ImportFrom) and node.module:
             top_level_imports.add(node.module)
     assert "utils.http.pool_utils" not in top_level_imports
-    assert "httpx" not in top_level_imports
+    assert not {"httpx", "httpx2"}.intersection(top_level_imports)
 
 
 @pytest.mark.asyncio

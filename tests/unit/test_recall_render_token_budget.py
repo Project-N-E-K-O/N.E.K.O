@@ -43,6 +43,7 @@ import pytest
 
 from config import RECALL_RENDER_ENTRY_MAX_TOKENS, RECALL_RENDER_TOTAL_MAX_TOKENS
 from memory.recall_render import render_recall_block
+from scripts.source_words import may_name
 from utils.tokenize import count_tokens
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -633,6 +634,8 @@ def _files_calling(sources: dict[str, str], func_name: str) -> set[str]:
     """
     out: set[str] = set()
     for rel, source in sources.items():
+        if not may_name(source, func_name):
+            continue
         try:
             tree = ast.parse(source)
         except SyntaxError:  # pragma: no cover — a broken file fails elsewhere
@@ -665,6 +668,8 @@ def _files_with_url_literal(sources: dict[str, str], needle: str) -> set[str]:
     """
     out: set[str] = set()
     for rel, source in sources.items():
+        if not may_name(source, needle):
+            continue
         try:
             tree = ast.parse(source)
         except SyntaxError:  # pragma: no cover — a broken file fails elsewhere

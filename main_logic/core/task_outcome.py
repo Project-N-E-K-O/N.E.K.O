@@ -25,6 +25,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable, Coroutine, Iterable, Optional, Protocol
 
+from config.ws_events import WsEventType
+
 from ._shared import logger
 from .callback_render import _VOICE_OUTCOME_ATTACH_WAIT_S, ws_supports_capability
 
@@ -38,7 +40,7 @@ class TaskOutcomeHost(Protocol):
     def get_websocket(self) -> Any:
         """Return the currently attached display-plane WebSocket, or None."""
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         """Return the character name for structured diagnostics."""
 
     def can_fire_task(self) -> bool:
@@ -82,7 +84,7 @@ class ManagerTaskOutcomeHost:
         """Return the manager's current display-plane WebSocket."""
         return getattr(self._manager, "websocket", None)
 
-    def get_lanlan_name(self) -> str:
+    def get_character_name(self) -> str:
         """Return the manager's character name."""
         return str(getattr(self._manager, "lanlan_name", "") or "")
 
@@ -537,17 +539,16 @@ class TaskOutcomeCoordinator:
             return False
         try:
             await cur_ws.send_json(
-                {
-                    "type": "task_outcome_stage",
-                    "delivery_id": clean_id,
-                    "block": dict(block),
-                }
+                WsEventType.TASK_OUTCOME_STAGE.frame(
+                    delivery_id=clean_id,
+                    block=dict(block),
+                )
             )
             return True
         except Exception as exc:
             logger.warning(
                 "[%s] stage_task_outcome WS send failed: %s",
-                self._host.get_lanlan_name(),
+                self._host.get_character_name(),
                 exc,
             )
             return False
@@ -590,11 +591,10 @@ class TaskOutcomeCoordinator:
             and self.get_generation() != expected_generation
         ):
             return False
-        payload: dict[str, Any] = {
-            "type": "task_outcome_commit",
-            "delivery_id": clean_id,
-            "mode": effective_mode,
-        }
+        payload: dict[str, Any] = WsEventType.TASK_OUTCOME_COMMIT.frame(
+            delivery_id=clean_id,
+            mode=effective_mode,
+        )
         if effective_mode == "attach":
             payload["turn_id"] = clean_turn_id
             if isinstance(block, dict) and block.get("type") == "task_outcome":
@@ -627,7 +627,7 @@ class TaskOutcomeCoordinator:
         except Exception as exc:
             logger.warning(
                 "[%s] commit_task_outcome WS send failed (mode=%s): %s",
-                self._host.get_lanlan_name(),
+                self._host.get_character_name(),
                 effective_mode,
                 exc,
             )
@@ -1135,7 +1135,7 @@ class TaskOutcomeCoordinator:
                 except Exception as exc:
                     logger.debug(
                         "[%s] reset withdraw_staged_task_outcomes timed out/failed (id=%s): %s",
-                        self._host.get_lanlan_name(),
+                        self._host.get_character_name(),
                         delivery_id,
                         type(exc).__name__,
                     )

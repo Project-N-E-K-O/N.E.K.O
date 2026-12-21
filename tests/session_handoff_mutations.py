@@ -14,7 +14,7 @@ import pytest
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item):
-    from main_logic.core.lifecycle import LifecycleMixin
+    from main_logic.core.session_shutdown import SessionShutdownCoordinator
     from main_logic.core.session_lifecycle import SessionOwnershipMixin
     from main_logic.core.streaming import StreamingMixin
     from main_logic.omni_realtime_client._response_arbiter import RealtimeResponseArbiter
@@ -34,11 +34,11 @@ def pytest_runtest_call(item):
         "callback": (SessionOwnershipMixin, "_bind_owned_output_callbacks", [
             ("if session is not self.session or (record is not None and record.retired):", "if False:"),
         ]),
-        "cancel_cleanup": (LifecycleMixin, "end_session", [
-            ("await self._wait_session_end(task)", "await task"),
+        "cancel_cleanup": (SessionShutdownCoordinator, "end_session", [
+            ("await host._wait_session_end(task)", "await task"),
         ]),
-        "slot_detach": (SessionOwnershipMixin, "_retire_session_resources_owned", [
-            ("self.session = None", "pass"),
+        "slot_detach": (SessionShutdownCoordinator, "_drain_retiring_producers", [
+            ("host.session = None", "pass"),
         ]),
         "pcm": (StreamingMixin, "_process_stream_data_internal", [
             ('if input_type == "audio" and any(', 'if False and any('),

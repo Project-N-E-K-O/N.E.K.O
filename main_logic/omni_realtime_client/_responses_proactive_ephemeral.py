@@ -115,6 +115,21 @@ class _ResponseProactiveEphemeralMixin:
             )
             return False
 
+        if getattr(self, "_is_openai_live", False) is True:
+            connection = self.ws
+
+            def still_owned():
+                return (
+                    self.ws is connection
+                    and (not callable(session_owned) or session_owned())
+                    and not (callable(user_turn_active) and user_turn_active())
+                )
+
+            text = instruction.strip() or _responses_facade._proactive_text_instruction(
+                language, has_vision=False
+            )
+            return await connection.updates.announce(text, still_owned)
+
         outcome_observed = _responses_facade.asyncio.Event()
         delivery_rejected = False
         visual_delivery_rejected = False

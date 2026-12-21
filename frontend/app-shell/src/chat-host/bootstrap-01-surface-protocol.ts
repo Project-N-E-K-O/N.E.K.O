@@ -11,15 +11,14 @@
  *   runs: eagerly attaches `neko:chat-surface-state-snapshot` listener ->
  *   synchronously hydrates `getLatestSnapshot()` -> falls back to
  *   `dispatchCommand({ kind: 'get-snapshot' })` when no snapshot has arrived yet.
- * - Accepts all 6 first-class `MinimizedImplementation` variants (including
- *   Win/macOS packaged default `external-ball-opacity-carrier` and
- *   `external-ball-shape-carrier`).
+ * - Accepts current desktop snapshots and the two legacy Windows/macOS
+ *   external ball carriers used by older v1 desktop releases.
  * - Enforces cross-repo same-window convention: ALWAYS `hostKind !== 'standalone'`
  *   (never hardcode `hostKind === 'pet'`).
  * - Enforces A6.2: consumes accompanying `snapshot` from command replies
  *   regardless of whether `accepted` is true or false, forwarding into
  *   `ChatShellStateMachine.applyAuthoritativeSnapshot()`.
- * - Reports `client-capabilities({ protocolVersionSupported: 1, managesOwnAutoOpen: true })`.
+ * - Reports startup ownership and view geometry support independently on protocol v1.
  *
  * Strictly zero top-level side effects: `I.surfaceProtocol` and
  * `window.nekoChatSurfaceProtocol` are attached only when
@@ -27,6 +26,8 @@
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { getChatHostContext, resolveChatHostContext, type ChatHostContext } from './context';
 
 import {
     CHAT_SURFACE_PROTOCOL_VERSION,
@@ -52,7 +53,7 @@ const STATE_SNAPSHOT_DOM_EVENT = CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT;
 
 export interface ChatSurfaceProtocolConfig {
     window?: any;
-    parts?: Record<string, any>;
+    parts?: ChatHostContext;
     now?: () => number;
     shellStateMachine?: any;
     getDesktopChatSurface?: () => any;
@@ -61,17 +62,6 @@ export interface ChatSurfaceProtocolConfig {
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
     return globalThis as any;
-}
-
-function getPartsBag(targetWindow: any, explicitParts?: Record<string, any>): Record<string, any> {
-    if (explicitParts && typeof explicitParts === 'object') return explicitParts;
-    if (targetWindow && typeof targetWindow === 'object') {
-        if (!targetWindow.__appReactChatWindowParts) {
-            targetWindow.__appReactChatWindowParts = {};
-        }
-        return targetWindow.__appReactChatWindowParts;
-    }
-    return {};
 }
 
 export function normalizeRect(raw: any): ChatSurfaceBounds | null {
@@ -96,7 +86,7 @@ const activeProtocols = new WeakMap<object, ChatSurfaceProtocolApi>();
 const supersededProtocols = new WeakSet<object>();
 const protocolPartsRebinders = new WeakMap<
     ChatSurfaceProtocolApi,
-    (nextParts: Record<string, any>) => void
+    (nextParts: ChatHostContext) => void
 >();
 
 function cloneSnapshot(snapshot: any): any {
@@ -183,7 +173,7 @@ export function createChatSurfaceProtocol(
 ): ChatSurfaceProtocolApi {
     const opts: ChatSurfaceProtocolConfig = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
-    let I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    let I = resolveChatHostContext(targetWindow, opts.parts);
     let fallbackMachine: any = null;
     const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
 
@@ -209,7 +199,7 @@ export function createChatSurfaceProtocol(
 
     function isElectronPetHost(): boolean {
         try {
-            if (targetWindow && targetWindow.__LANLAN_IS_ELECTRON_PET__ === true) {
+            if (targetWindow && targetWindow.__NEKO_IS_ELECTRON_PET__ === true) {
                 const body = targetWindow.document && targetWindow.document.body;
                 if (!body || !body.classList || !body.classList.contains('electron-chat-window')) {
                     return true;
@@ -220,7 +210,7 @@ export function createChatSurfaceProtocol(
     }
 
     function getMachine(): any {
-        const liveParts = targetWindow && targetWindow.__appReactChatWindowParts;
+        const liveParts = targetWindow && getChatHostContext(targetWindow);
         return (
             opts.shellStateMachine
             || I.shellStateMachine
@@ -692,6 +682,9 @@ export function createChatSurfaceProtocol(
             kind: 'client-capabilities',
             protocolVersionSupported: PROTOCOL_VERSION,
             managesOwnAutoOpen: true,
+            // Older v1 clients also own startup, but anchor compact resize
+            // to the native window origin. Only this client reads the view bounds.
+            usesChatSurfaceGeometry: true,
         }).then(function (reply: any) {
             if (capabilitiesReportInFlight === request) {
                 capabilitiesReportInFlight = null;
@@ -993,7 +986,7 @@ export function createChatSurfaceProtocol(
         },
     };
     apiRef = api;
-    protocolPartsRebinders.set(api, function rebindParts(nextParts: Record<string, any>) {
+    protocolPartsRebinders.set(api, function rebindParts(nextParts: ChatHostContext) {
         if (nextParts && typeof nextParts === 'object') {
             if (I && I.shellStateMachine) {
                 fallbackMachine = I.shellStateMachine;
@@ -1007,7 +1000,7 @@ export function createChatSurfaceProtocol(
 export function initBootstrapSurfaceProtocol(targetWindow?: any): ChatSurfaceProtocolApi {
     const w = targetWindow || getDefaultWindow();
     w.reactChatWindowHost = w.reactChatWindowHost || {};
-    const I = getPartsBag(w);
+    const I = getChatHostContext(w);
 
     const boundCreate = function (config?: ChatSurfaceProtocolConfig): ChatSurfaceProtocolApi {
         const merged: ChatSurfaceProtocolConfig = Object.assign(

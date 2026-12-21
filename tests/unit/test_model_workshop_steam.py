@@ -79,7 +79,7 @@ async def test_subscription_through_real_character_save(application, owner, inst
         assert get_reserved(after[NAME], "character_origin") == get_reserved(before[NAME], "character_origin")
         avatar = get_reserved(after[NAME], "avatar")
         assert avatar["asset_source_id"] == ITEM and avatar["asset_source"] == "steam_workshop"
-        assert get_reserved(runtime.module.lanlan_basic_config[NAME], "avatar") == avatar
+        assert get_reserved(runtime.module.character_basic_config[NAME], "avatar") == avatar
         if kind == "live2d":
             assert avatar[kind]["model_path"] == "测试 model/Avatar.model3.json"
         elif kind == "vrm":
@@ -185,7 +185,7 @@ async def test_sdk_download_rejection_returns_a_terminal_reason(monkeypatch):
 @pytest.mark.parametrize("wrong", [{"app_id": 1}, {"publishedfileid": "1"}, {"publishedfileid": int(ITEM)},
                                    {"source": "neko_workshop"}, {}, {"model_format": "unknown"}])
 async def test_main_rechecks_catalog_identity_before_waiting(monkeypatch, wrong):
-    import httpx
+    import httpx2 as httpx
     client_class = httpx.AsyncClient
     detail = {"source": "steam_workshop", "app_id": 4099310, "publishedfileid": ITEM, "model_format": "live2d"}
     def respond(request):

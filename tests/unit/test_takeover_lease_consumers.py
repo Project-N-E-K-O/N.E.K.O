@@ -805,7 +805,7 @@ async def test_game_route_supersede_inactive_residual_token_unmutes_and_hands_of
         # manager and hand off parked callbacks to manager instead of dropping them.
         await gr_runtime._finalize_superseded_route_if_current(
             old_state,
-            lanlan_name="Lan",
+            character_name="Lan",
             old_game_type="drawing_guess",
             old_session_id="dg-res-1",
             new_game_type="soccer",

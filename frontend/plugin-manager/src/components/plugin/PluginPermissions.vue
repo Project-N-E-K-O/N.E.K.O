@@ -60,7 +60,7 @@
             @click="openTiers.add(section.tier)"
           >
             <span>{{ t('pluginConsent.tab.tierFolded', { names: foldedNames(section.rows), n: section.rows.length }) }}</span>
-            <ConsoleIcon name="chevronDown" />
+            <NekoIcon :icon="iconChevDown" class="perm-folded__icon" />
           </button>
           <div
             v-for="row in section.collapsed && !openTiers.has(section.tier) ? [] : section.rows"
@@ -257,7 +257,8 @@ import {
 import { usePluginStore } from '@/stores/plugin'
 import { getPluginScan, rescanPlugin, type PluginScanRecord } from '@/api/pluginScan'
 import { usePermissionStartDialog } from '@/stores/permissionStartDialog'
-import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
+import { iconChevDown, iconChevRight } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import FoldRow from '@/components/console/FoldRow.vue'
 import { usePluginDetailWords } from './detail/words'
 import PermissionDeveloper from './PermissionDeveloper.vue'
@@ -693,7 +694,7 @@ function firstUseNode(row: PanelRow, uses: FirstUse, hidden: boolean) {
     h('span', { class: 'perm-tag', 'data-test': hidden ? undefined : 'would-block' }, t('pluginConsent.tab.wouldBlock')),
     ' ',
     hidden
-      ? h('span', { class: 'perm-link' }, `${t('pluginConsent.dialogs.decideItems')} ›`)
+      ? h('span', { class: 'perm-link' }, decideWords())
       : h(
           'a',
           {
@@ -705,9 +706,14 @@ function firstUseNode(row: PanelRow, uses: FirstUse, hidden: boolean) {
               openDialog({ kind: 'firstUse', permission: row.permission })
             },
           },
-          `${t('pluginConsent.dialogs.decideItems')} ›`,
+          decideWords(),
         ),
   ])
+}
+
+/** "Decide…" and the arrow into the dialog. */
+function decideWords() {
+  return [t('pluginConsent.dialogs.decideItems'), h(NekoIcon, { icon: iconChevRight, class: 'perm-link__icon' })]
 }
 
 /** Last use, uses while undecided and notes under a row. */
@@ -775,6 +781,7 @@ const RowFacts = defineComponent({
   color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); transition: color var(--nk-t-base) var(--nk-ease);
 }
 .perm-folded:hover { color: var(--nk-ink); }
+.perm-folded__icon { width: 14px; height: 14px; }
 .perm-folded:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; border-radius: var(--nk-r-row); }
 
 /* Quiet selects: no frame until pointed at or open. */
@@ -803,6 +810,7 @@ const RowFacts = defineComponent({
   text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--nk-primary-ink) 35%, transparent); text-underline-offset: 4px;
 }
 .perm-tab :deep(.perm-link:hover) { text-decoration-color: currentColor; }
+.perm-tab :deep(.perm-link__icon) { display: inline-block; width: 12px; height: 12px; margin-inline-start: 2px; vertical-align: middle; }
 .perm-tab :deep(.perm-link:disabled) { cursor: default; opacity: .6; }
 .perm-tab .perm-safe { padding-top: var(--nk-s-2); color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 

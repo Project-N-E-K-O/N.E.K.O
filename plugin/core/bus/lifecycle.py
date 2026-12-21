@@ -7,6 +7,15 @@ from .types import BusRecord, parse_iso_timestamp
 from ._client_base import _PluginBusList, BusDeletableClientBase
 
 
+def _read_detail(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Return an event's extra fields, which the host writes under ``data``."""
+    for key in ("detail", "data"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            return value
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class LifecycleRecord(BusRecord):
     lifecycle_id: Optional[str] = None
@@ -31,7 +40,6 @@ class LifecycleRecord(BusRecord):
         lifecycle_id = payload.get("lifecycle_id")
         if lifecycle_id is None:
             lifecycle_id = payload.get("trace_id")
-        detail = payload.get("detail")
 
         ts = parse_iso_timestamp(ts_raw)
         priority_int = priority if isinstance(priority, int) else (int(priority) if isinstance(priority, (float, str)) and priority else 0)
@@ -47,7 +55,7 @@ class LifecycleRecord(BusRecord):
             metadata=metadata if isinstance(metadata, dict) else {},
             raw=payload,
             lifecycle_id=lifecycle_id if isinstance(lifecycle_id, str) else (str(lifecycle_id) if lifecycle_id is not None else None),
-            detail=detail if isinstance(detail, dict) else None,
+            detail=_read_detail(payload),
         )
 
     @staticmethod
@@ -66,7 +74,7 @@ class LifecycleRecord(BusRecord):
         content = None
         metadata: Dict[str, Any] = {}
         if payload:
-            detail = payload.get("detail") if isinstance(payload.get("detail"), dict) else None
+            detail = _read_detail(payload)
             content = payload.get("content")
             meta_raw = payload.get("metadata")
             metadata = meta_raw if isinstance(meta_raw, dict) else {}

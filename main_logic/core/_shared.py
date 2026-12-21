@@ -34,7 +34,7 @@ from utils.language_utils import normalize_language_code, get_global_language_fu
 from utils.logger_config import get_module_logger
 
 
-# Sentinel for `send_lanlan_response(request_id=...)` so we can tell apart
+# Sentinel for `send_character_response(request_id=...)` so we can tell apart
 # "caller didn't pass it (use shared field as fallback)" from "caller
 # explicitly passed None to mean 'no request id'". A normal default of
 # None collapses both into the same code path and would let recovery /
@@ -55,6 +55,10 @@ _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"
 _MAX_CLIENT_STICKER_ITEMS = 16
 _MAX_QUEUED_STICKER_ITEMS = 24
 _INTERNAL_STICKER_BATCH_TOKEN = object()
+# Only the local dispatcher may set input order and the socket for notices.
+_RESERVED_TEXT_ORDER = object()
+_TEXT_SOURCE_SOCKET = object()
+_MAX_UNCAPTIONED_REQUESTS = 64
 _IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
 _LIVE_VISION_STREAM_INPUT_TYPES = frozenset({"screen", "camera"})
 # How long after the last accepted live frame a user line still counts as said
@@ -69,6 +73,9 @@ _LIVE_SHARE_FRAME_FIELD = "live_share"
 _CONTEXT_APPEND_DEDUP_TTL_SECONDS = 120.0
 _CONTEXT_APPEND_DEDUP_MAX_ENTRIES = 256
 _CONTEXT_APPEND_READY_FLUSH_MAX_PASSES = 8
+# All deferred context shares this slice of the first PCM frame's wake budget.
+_WAKE_CONTEXT_SECONDS = 0.5
+_WAKE_GAME_SOURCES = frozenset({"game.realtime_context", "game.postgame"})
 _CONTEXT_APPEND_DEFAULT_MAX_TOKENS = 1000
 _CONTEXT_APPEND_SOURCE_MAX_TOKENS = {
     "game.icebreaker": 500,
@@ -219,7 +226,7 @@ _proactive_turn_end_kind: contextvars.ContextVar[str | None] = contextvars.Conte
 # current proactive task.  ``prompt_ephemeral`` accumulates model output before
 # awaiting its delta callback, so its final committed text can contain a suffix
 # that was dropped after user preemption.  The per-task list lets the greeting
-# flow persist only chunks that ``send_lanlan_response`` actually published.
+# flow persist only chunks that ``send_character_response`` actually published.
 _proactive_published_text_chunks: contextvars.ContextVar[list[str] | None] = (
     contextvars.ContextVar('_proactive_published_text_chunks', default=None)
 )

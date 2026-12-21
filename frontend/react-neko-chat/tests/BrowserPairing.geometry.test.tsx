@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import BrowserPairing from '../src/BrowserPairing';
+import BrowserPairing from '../src/browser/BrowserPairing';
+import { getChatHostContext } from '../../app-shell/src/chat-host/context';
 import { initGeometryAndMessages } from '../../app-shell/src/chat-host/geometry-and-messages';
 
 // This Vitest integration uses the desktop host, which is not an input to the chat build.
@@ -19,10 +20,11 @@ it('includes the body portal in desktop bounds and hit rectangles only while vis
     syncCompactInteractionGeometry: () => {},
   };
   const host = {
-    __appReactChatWindowParts: parts, dispatchEvent: vi.fn(), getComputedStyle: window.getComputedStyle,
+    dispatchEvent: vi.fn(), getComputedStyle: window.getComputedStyle,
     __nekoCompactInteractionGeometry: {},
   };
   // Exercise the real desktop collector; jsdom only supplies the element's layout.
+  getChatHostContext(host, parts);
   initGeometryAndMessages(host, document);
   function snapshot() {
     parts.syncCompactInteractionGeometry();

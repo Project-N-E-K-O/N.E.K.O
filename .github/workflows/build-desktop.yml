@@ -451,6 +451,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Build production frontend projects
         shell: bash
@@ -466,18 +468,12 @@ jobs:
           # dist 的 static/ 里没有默认模型（check_nuitka_dist 会把这种情况判红）。
           for model in yui-origin yui-lolita yui-sister; do
             rm -rf "static/$model"
-            tar -xzmf "assets/$model.tar.gz" -C static/
+            uv run --no-sync python -I -X utf8 scripts/unpack_builtin_live2d.py "assets/$model.tar.gz" "static/$model"
             test -f "static/$model/$model.moc3"
           done
-          cd frontend/plugin-manager
-          npm ci
-          npm run build-only
-          cd ../react-neko-chat
           npm ci
           npm run build
-          cd ../app-shell
-          npm ci
-          npm run build
+          bash scripts/verify_frontend_build.sh
 
       # --- Build with Nuitka ---
       - name: Build with Nuitka (Unix)
@@ -998,10 +994,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$RUNNER_OS" == "Windows" ]]; then
-            .venv/Scripts/python.exe scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins
+            uv run --no-sync python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins --frontend-source .
             .venv/Scripts/python.exe scripts/check_frozen_media.py dist/Xiao8
           else
-            .venv/bin/python scripts/check_nuitka_dist.py "$NEKO_NUITKA_RUNTIME_DIR" --plugin-stage build/nuitka-plugins
+            uv run --no-sync python scripts/check_nuitka_dist.py "$NEKO_NUITKA_RUNTIME_DIR" --plugin-stage build/nuitka-plugins --frontend-source .
             .venv/bin/python scripts/check_frozen_media.py "$NEKO_NUITKA_RUNTIME_DIR"
           fi
 

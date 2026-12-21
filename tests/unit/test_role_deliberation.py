@@ -30,6 +30,33 @@ def make(reasoner, **limits):
     return DeliberationService(reasoner, is_current=lambda _: True, **limits)
 
 
+class Clock:
+    """Event-loop time that only the test moves. A stalled machine cannot spend a deadline."""
+
+    now = 1000.0
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+@pytest.fixture
+async def clock(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: clock.now)
+    return clock
+
+
+async def settled(awaitable):
+    """Await work that needs no more time. Loop turns bound it, since the test clock never runs out."""
+    task = asyncio.ensure_future(awaitable)
+    for _ in range(50):
+        if task.done():
+            return task.result()
+        await asyncio.sleep(0)
+    task.cancel()
+    pytest.fail("still waiting although no more time is needed")
+
+
 async def test_request_requires_explicit_intent():
     reason = AsyncMock(return_value=RAW)
     service = make(reason)
@@ -208,10 +235,12 @@ async def test_failures_do_not_retry_or_share_private_details():
 @pytest.mark.parametrize(
     "outcome", ["cancelled", "closed", "timeout", "expired", "stale"]
 )
-async def test_late_provider_cannot_revive_or_release_capacity_early(outcome):
+async def test_late_provider_cannot_revive_or_release_capacity_early(request, clock, outcome):
     started = asyncio.Event()
     cancelled = asyncio.Event()
     release = asyncio.Event()
+    # The provider ignores cancellation, so a failed test would otherwise hang the loop's teardown.
+    request.addfinalizer(release.set)
     current = True
 
     async def slow(*_):
@@ -227,11 +256,13 @@ async def test_late_provider_cannot_revive_or_release_capacity_early(outcome):
         slow,
         is_current=lambda _: current,
         max_concurrent=1,
-        timeout=0.05 if outcome == "timeout" else 2,
+        timeout=10 if outcome == "timeout" else 20,
     )
-    ticket = service.submit(replace(REQ, ttl=0.05 if outcome == "expired" else 5))
-    await started.wait()
-    assert (await service.submit(replace(REQ, role_id="B")).wait()).status == "busy"
+    ticket = service.submit(replace(REQ, ttl=10 if outcome == "expired" else 30))
+    await settled(started.wait())
+    assert (await settled(service.submit(replace(REQ, role_id="B")).wait())).status == "busy"
+    reader = asyncio.create_task(ticket.wait())
+    await asyncio.sleep(0)
     if outcome == "cancelled":
         assert service.cancel(ticket.request_id)
     elif outcome == "stale":
@@ -240,10 +271,12 @@ async def test_late_provider_cannot_revive_or_release_capacity_early(outcome):
         current = True
     elif outcome == "closed":
         shutdown = asyncio.create_task(service.aclose())
-    assert (await asyncio.wait_for(ticket.wait(), 0.5)).status == outcome
-    await asyncio.wait_for(cancelled.wait(), 0.5)
+    else:
+        clock.advance(10)
+    assert (await settled(reader)).status == outcome
+    await settled(cancelled.wait())
     expected = "closed" if outcome == "closed" else "busy"
-    assert (await service.submit(REQ).wait()).status == expected
+    assert (await settled(service.submit(REQ).wait())).status == expected
     release.set()
     await asyncio.sleep(0)
     assert (await ticket.wait()).status == outcome
@@ -299,16 +332,18 @@ async def test_completed_result_expires_for_short_merged_reader_only(monkeypatch
         await service.aclose()
 
 
-async def test_sliding_window_and_completed_result_expiry():
+async def test_sliding_window_and_completed_result_expiry(clock):
     reason = AsyncMock(return_value=RAW)
-    service = make(reason, max_calls=1, window=0.05, dedup_ttl=0.01)
-    first = service.submit(replace(REQ, ttl=0.02))
+    service = make(reason, max_calls=1, window=50, dedup_ttl=10)
+    first = service.submit(replace(REQ, ttl=20))
     assert (await first.wait()).status == "ready"
     assert (
         await service.submit(replace(REQ, purpose="another")).wait()
     ).status == "budget"
-    await asyncio.sleep(0.07)
+    clock.advance(49)
     assert (await first.wait()).status == "expired"
+    assert (await service.submit(REQ).wait()).status == "budget"
+    clock.advance(1)
     assert (await service.submit(REQ).wait()).status == "ready"
     assert reason.await_count == 2
     await service.aclose()
@@ -339,7 +374,7 @@ async def test_revocation_outlives_dedup_window(action):
     await service.aclose()
 
 
-async def test_early_timer_rearms_and_timeout_still_releases_capacity(monkeypatch):
+async def test_early_timer_rearms_and_timeout_still_releases_capacity(monkeypatch, clock):
     loop = asyncio.get_running_loop()
     original = loop.call_at
     early = []
@@ -351,16 +386,20 @@ async def test_early_timer_rearms_and_timeout_still_releases_capacity(monkeypatc
         return original(when, callback, *args, **kwargs)
 
     monkeypatch.setattr(loop, "call_at", schedule)
-    gate = asyncio.Event()
+    started, gate = asyncio.Event(), asyncio.Event()
 
     async def reason(*_):
+        started.set()
         await gate.wait()
         return RAW
 
-    service = make(reason, timeout=0.05, max_concurrent=1)
-    ticket = service.submit(REQ)
-    assert (await asyncio.wait_for(ticket.wait(), 1)).status == "timeout"
-    assert early
+    service = make(reason, timeout=10, max_concurrent=1)
+    reader = asyncio.create_task(service.submit(REQ).wait())
+    # The early wake was queued before the provider task, so it has already run by now.
+    await settled(started.wait())
+    assert early and not reader.done()
+    clock.advance(10)
+    assert (await settled(reader)).status == "timeout"
     gate.set()
     await asyncio.sleep(0)
     assert (await service.submit(REQ).wait()).status == "ready"

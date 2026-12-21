@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from PIL import Image
 
-from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.omni_offline_client import OmniOfflineClient, TurnContext
 from utils.llm_client import SystemMessage, LLMStreamChunk
 from tests.unit.test_screen_inspection import saved_screen_consent  # noqa: F401
 
@@ -21,7 +21,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.mark.parametrize("prefix_size", [0, 32])
 @pytest.mark.parametrize("visual", ["none", "attachment", "proactive", "plugin"])
-def test_attachments_keep_existing_pipe_guard(
+def test_a_title_with_pipes_comes_out_whole_with_any_attachment(
     prefix_size, visual, monkeypatch
 ):
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
@@ -82,7 +82,7 @@ def test_attachments_keep_existing_pipe_guard(
         c._astream_visible_with_tools = stream
         await c.stream_text("Read the title")
         actual = "".join(call.args[0] for call in c.on_text_delta.await_args_list)
-        expected = "CS336 | Spring 2026 "
+        expected = "CS336 | Spring 2026 | Lecture 6."
         assert requests == [visual != "none"]
         assert actual == expected
         assert c._conversation_history[-1].content == expected
@@ -165,11 +165,8 @@ def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(tool_n
             assert image_counts == [0, 1, 2, 3, 4]
         else:
             assert image_counts[-1] > 0  # images reached the final request
-        # Only screen images relax the pipe guard; other tools' images keep it.
-        expected = (
-            "Title | Part one | Part two." if is_screen
-            else "Title | Part one "
-        )
+        # Literal pipes pass whichever tool the image came from.
+        expected = "Title | Part one | Part two."
         assert "".join(_emitted(client)) == expected
         assert client._conversation_history[-1].content == expected
 
@@ -1294,13 +1291,18 @@ async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, re
         return rejected_then_resent()
 
     client.llm.astream = astream
-    task = asyncio.create_task(client.stream_text("Read the current screen"))
+    task = asyncio.create_task(client.stream_text(
+        "Read the current screen", turn_context=TurnContext(task_note="(call it now)"),
+    ))
     try:
         await asyncio.wait_for(task, 5)
         assert len(captures) == 1
         assert guards and guards[0] is not None
         assert len(requests) == 3
         assert len(refused) == (call == "after_tools_refusal")
+        # A call is asked for in the requests that carry tools, and only there.
+        noted = ["(call it now)" in str(request) for request in requests]
+        assert noted == [tools_sent[0], tools_sent[-2], tools_sent[-1]]
         if call == "extra_round":
             # The extra round asked with tools; its rebuilt request carries no
             # screen image any more, so it is past the budget and goes without.
@@ -1369,7 +1371,7 @@ async def test_rebuilt_request_after_partial_release_still_guards_remaining_capt
     client.llm.astream = astream
     chunks_out = []
     async for chunk in client._astream_declining_tools(
-        lambda: copy.deepcopy(messages),
+        lambda _with_tools: copy.deepcopy(messages),
         {},
         make_cache_retry_guard=lambda: client._screen_cache_retry_guard(slots, []),
     ):

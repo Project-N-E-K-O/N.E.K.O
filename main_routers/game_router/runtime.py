@@ -13,17 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Game chat dispatch and every HTTP endpoint of the game router.
+"""HTTP game endpoints and the shared runtime facade.
 
-Keeps the endpoint layer plus the ``_run_game_chat`` main chain: session
-chat, route lifecycle endpoints, external transcript routing, end flow and
-the periodic cleanup sweep. The mutable domain state now lives with its
-owning submodule -- ``session_pool`` (``_game_sessions`` and the create
-locks) and ``utils/game_route_state`` (``_game_route_states``) -- and is
-shared by reference; ``route_lifecycle`` owns route-state transitions and
-``postgame`` owns postgame delivery and the finalize flow.
-
-Split out of the former monolithic ``main_routers/game_router.py``.
+``_runtime_chat`` and ``_runtime_external`` adapt live host bindings to
+``services.game.runtime``. The cache and lock owners remain ``session_pool``
+and ``utils.game_route_state``. Resolve replacements through this module when
+passing host callbacks to services.
 """
 
 from ._shared import (
@@ -288,7 +283,7 @@ from ._runtime_chat import (
     _character_route_owned_by_another_game,
     _game_route_stale_session_response,
     _game_route_closed_session_response,
-    _resolve_lanlan_name,
+    _resolve_character_name,
     _parse_control_instructions,
     _parse_author_managed_control_instructions,
     _strip_ssml_like_tags,
@@ -379,8 +374,8 @@ async def game_chat(game_type: str, request: Request):
             event=event,
             author_prompt=author_prompt,
         )
-    lanlan_name = _resolve_lanlan_name(data.get("lanlan_name"))
-    state = _get_active_game_route_state(lanlan_name, game_type) if lanlan_name else None
+    character_name = _resolve_character_name(data.get("lanlan_name"))
+    state = _get_active_game_route_state(character_name, game_type) if character_name else None
     if not _is_badminton_game_type(game_type) and (
         not isinstance(state, dict)
         or state.get("game_route_active") is not True
@@ -393,7 +388,7 @@ async def game_chat(game_type: str, request: Request):
             "handled": False,
             "line": "",
             "control": {},
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "method": "game_chat",
         }
     route_instance_error = _sdk_route_instance_error(state, data)
@@ -404,7 +399,7 @@ async def game_chat(game_type: str, request: Request):
             "handled": False,
             "line": "",
             "control": {},
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "method": "game_chat",
         }
     if state and state.get("session_id") == session_id:
@@ -416,12 +411,12 @@ async def game_chat(game_type: str, request: Request):
         stale_result = _game_route_stale_session_response(
             state,
             session_id,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             method="game_chat",
         )
         if stale_result is not None:
             return {**stale_result, "line": "", "control": {}}
-        if lanlan_name and state is None:
+        if character_name and state is None:
             return {
                 "ok": True,
                 "skipped": "route_inactive",
@@ -429,10 +424,10 @@ async def game_chat(game_type: str, request: Request):
                 "handled": False,
                 "line": "",
                 "control": {},
-                "lanlan_name": lanlan_name,
+                "lanlan_name": character_name,
                 "method": "game_chat",
             }
-        if not _check_badminton_chat_rate(lanlan_name, session_id):
+        if not _check_badminton_chat_rate(character_name, session_id):
             return {"error": "rate_limited", "line": "", "control": {}, "retry_after": 2}
         event, validation_error = _sanitize_badminton_event(event)
         if event is None:
@@ -440,19 +435,19 @@ async def game_chat(game_type: str, request: Request):
     # Only a request that is eligible to reach the game LLM may heal the live
     # manager. Stale/inactive badminton tabs must remain side-effect free even
     # when they still carry an old explicit language.
-    _absorb_request_language(data, lanlan_name)
+    _absorb_request_language(data, character_name)
     if state and str(state.get("session_id") or "") == session_id:
         _update_game_route_language_from_payload(state, data)
-    prompt_locale = _resolve_game_prompt_locale(lanlan_name, data=data)
-    if isinstance(event, dict) and lanlan_name:
+    prompt_locale = _resolve_game_prompt_locale(character_name, data=data)
+    if isinstance(event, dict) and character_name:
         event = dict(event)
-        event.setdefault("lanlan_name", lanlan_name)
+        event.setdefault("lanlan_name", character_name)
     result = await _run_game_chat(
         game_type,
         session_id,
         event,
         prompt_locale=prompt_locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         expected_route_state=state,
         expected_route_instance_id=str(
             (state or {}).get("_sdk_route_instance_id") or ""
@@ -482,7 +477,7 @@ async def game_passive_guard(game_type: str, request: Request):
     if not data:
         return {"ok": False, "reason": "invalid_request"}
 
-    lanlan_name, session_id, _state, route_error = _sdk_active_route_from_payload(
+    character_name, session_id, _state, route_error = _sdk_active_route_from_payload(
         game_type,
         data,
     )
@@ -494,9 +489,9 @@ async def game_passive_guard(game_type: str, request: Request):
         }
     normalized_data = dict(data)
     normalized_data["session_id"] = session_id
-    normalized_data["lanlan_name"] = lanlan_name
+    normalized_data["lanlan_name"] = character_name
     try:
-        return await _run_soccer_passive_guard_ai(normalized_data, lanlan_name)
+        return await _run_soccer_passive_guard_ai(normalized_data, character_name)
     except asyncio.TimeoutError:
         logger.warning("🎮 PassiveGuard 响应超时: sid=%s", session_id)
         return {"ok": False, "reason": "timeout", "recommendedAction": "observe_more", "exitPromptType": "none"}
@@ -518,7 +513,7 @@ async def game_route_start(game_type: str, request: Request):
 
 @router.get("/{game_type}/route/state")
 async def game_route_state(game_type: str, lanlan_name: str = ""):
-    resolved = _resolve_lanlan_name(lanlan_name)
+    resolved = _resolve_character_name(lanlan_name)
     state = _get_active_game_route_state(resolved, game_type) if resolved else None
     return {"ok": True, "state": _public_route_state(state)}
 
@@ -532,7 +527,7 @@ async def game_route_any_active(lanlan_name: str = ""):
     while a route is already active. This read-only endpoint lets init code
     query the current state and dispatch its local opened event if needed.
     """
-    resolved = _resolve_lanlan_name(lanlan_name)
+    resolved = _resolve_character_name(lanlan_name)
     state = _get_active_game_route_state(resolved) if resolved else None
     if state is None:
         # This read is the compensation path for a MISSED ``closed`` websocket
@@ -585,8 +580,8 @@ async def game_route_drain(game_type: str, request: Request):
     validation_error = _validate_game_mutation_request(request, data)
     if validation_error is not None:
         return validation_error
-    lanlan_name = _resolve_lanlan_name(data.get("lanlan_name"))
-    state = _get_active_game_route_state(lanlan_name, game_type) if lanlan_name else None
+    character_name = _resolve_character_name(data.get("lanlan_name"))
+    state = _get_active_game_route_state(character_name, game_type) if character_name else None
     if not state:
         return {"ok": True, "outputs": [], "state": {"game_route_active": False}}
 
@@ -597,7 +592,7 @@ async def game_route_drain(game_type: str, request: Request):
     if route_instance_error is not None:
         return {**route_instance_error, "outputs": []}
 
-    _absorb_request_language(data, lanlan_name)
+    _absorb_request_language(data, character_name)
     _update_game_route_language_from_payload(state, data)
     _update_game_memory_enabled_from_payload(state, data, game_type=game_type)
     pending_outputs = state.get("pending_outputs")
@@ -627,7 +622,7 @@ async def game_sdk_protocol(game_type: str, request: Request):
         return {"ok": False, "reason": "invalid_body"}
 
 
-    lanlan_name, session_id, state, route_error = _sdk_active_route_from_payload(
+    character_name, session_id, state, route_error = _sdk_active_route_from_payload(
         game_type,
         data,
     )
@@ -692,7 +687,7 @@ async def game_sdk_protocol(game_type: str, request: Request):
     _append_game_session_debug_log(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         category="sdk_protocol",
         event="sdk_protocol_accepted",
         message="小游戏 SDK 协议消息已接收",
@@ -722,7 +717,7 @@ async def game_sdk_context_read(game_type: str, request: Request):
         return {"ok": False, "reason": "invalid_body"}
 
 
-    lanlan_name, session_id, state, route_error = _sdk_active_route_from_payload(
+    character_name, session_id, state, route_error = _sdk_active_route_from_payload(
         game_type,
         data,
         allow_pre_route=True,
@@ -752,9 +747,9 @@ async def game_sdk_context_read(game_type: str, request: Request):
             unavailable.append(scope)
             continue
         if scope == "character-public":
-            language, language_resolved = await _load_game_character_prompt_locale(lanlan_name)
+            language, language_resolved = await _load_game_character_prompt_locale(character_name)
             available[scope] = {
-                "lanlan_name": lanlan_name,
+                "lanlan_name": character_name,
                 "language": language,
                 "language_preference_resolved": language_resolved,
                 "game_type": game_type,
@@ -806,7 +801,7 @@ async def game_sdk_memory_submit(game_type: str, request: Request):
     if not isinstance(data, dict) or not data:
         return {"ok": False, "reason": "invalid_body"}
 
-    lanlan_name, session_id, state, route_error = _sdk_active_route_from_payload(
+    character_name, session_id, state, route_error = _sdk_active_route_from_payload(
         game_type,
         data,
     )
@@ -852,7 +847,7 @@ async def game_sdk_memory_submit(game_type: str, request: Request):
     _append_game_session_debug_log(
         game_type,
         session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         category="sdk_memory",
         event="sdk_memory_submitted",
         message="小游戏 SDK 可见记忆材料已提交",
@@ -890,18 +885,18 @@ async def game_route_voice_transcript(game_type: str, request: Request):
     if not transcript:
         return {"ok": False, "reason": "missing_transcript"}
 
-    lanlan_name = _resolve_lanlan_name(data.get("lanlan_name"))
-    if not lanlan_name:
+    character_name = _resolve_character_name(data.get("lanlan_name"))
+    if not character_name:
         return {"ok": False, "reason": "missing_lanlan_name"}
 
     _resolved_name, session_id, state, route_error = _sdk_active_route_from_payload(
         game_type,
-        {**data, "lanlan_name": lanlan_name},
+        {**data, "lanlan_name": character_name},
     )
     if route_error is not None:
         return {**route_error, "handled": False}
 
-    _absorb_request_language(data, lanlan_name)
+    _absorb_request_language(data, character_name)
     _update_game_route_language_from_payload(state, data)
 
     current_state = data.get("currentState")
@@ -911,7 +906,7 @@ async def game_route_voice_transcript(game_type: str, request: Request):
     _update_game_memory_enabled_from_payload(state, data, game_type=game_type)
 
     handled = await route_external_voice_transcript(
-        lanlan_name,
+        character_name,
         transcript,
         request_id=str(data.get("request_id") or "") or None,
         game_type=game_type,
@@ -934,14 +929,14 @@ async def game_route_heartbeat(game_type: str, request: Request):
     if validation_error is not None:
         return validation_error
 
-    lanlan_name = _resolve_lanlan_name(data.get("lanlan_name"))
-    state = _get_active_game_route_state(lanlan_name, game_type) if lanlan_name else None
+    character_name = _resolve_character_name(data.get("lanlan_name"))
+    state = _get_active_game_route_state(character_name, game_type) if character_name else None
     if not state:
         return {"ok": True, "active": False, "state": {"game_route_active": False}}
 
-    route_lock = _get_route_lock(lanlan_name, game_type)
+    route_lock = _get_route_lock(character_name, game_type)
     async with route_lock:
-        current_state = _get_active_game_route_state(lanlan_name, game_type)
+        current_state = _get_active_game_route_state(character_name, game_type)
         if current_state is not state or current_state.get("game_route_active") is not True:
             return {
                 "ok": True,
@@ -956,13 +951,13 @@ async def game_route_heartbeat(game_type: str, request: Request):
         if route_instance_error is not None:
             return {**route_instance_error, "active": False}
 
-        _absorb_request_language(data, lanlan_name)
+        _absorb_request_language(data, character_name)
         _update_game_route_language_from_payload(state, data)
 
         now = time.time()
         state["last_heartbeat_at"] = now
         state["last_activity"] = now
-        _touch_game_session_debug_log(game_type, str(state.get("session_id") or session_id or "default"), lanlan_name=lanlan_name)
+        _touch_game_session_debug_log(game_type, str(state.get("session_id") or session_id or "default"), character_name=character_name)
         _update_route_visibility_from_payload(state, data)
         _update_route_start_state_from_payload(state, data)
         _update_game_memory_enabled_from_payload(state, data, game_type=game_type)
@@ -1014,7 +1009,7 @@ async def game_project_mirror_assistant(game_type: str, request: Request):
     if not line:
         return {"ok": False, "reason": "missing_line"}
 
-    lanlan_name, session_id, state, route_error = _sdk_active_route_from_payload(
+    character_name, session_id, state, route_error = _sdk_active_route_from_payload(
         game_type,
         data,
         allow_pre_route=True,
@@ -1023,7 +1018,7 @@ async def game_project_mirror_assistant(game_type: str, request: Request):
         closed_response = _game_route_closed_session_response(
             data,
             session_id=session_id,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             method="project_text_mirror",
         )
         if closed_response:
@@ -1032,7 +1027,7 @@ async def game_project_mirror_assistant(game_type: str, request: Request):
         stale_response = _game_route_stale_session_response(
             state,
             session_id,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             method="project_text_mirror",
         )
         if stale_response:
@@ -1040,16 +1035,16 @@ async def game_project_mirror_assistant(game_type: str, request: Request):
         return {
             **route_error,
             "mirrored": False,
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "method": "project_text_mirror",
         }
     # Absorbed under the route lock below, after the ownership fence: this
     # request can still be refused as route_superseded or
     # route_owned_by_other_game, and writing mgr.user_language before that lets
     # a refused pre-route mirror switch the character's language.
-    mgr = get_session_manager().get(lanlan_name)
+    mgr = get_session_manager().get(character_name)
     if not mgr:
-        return {"ok": False, "reason": "no_session_manager", "lanlan_name": lanlan_name}
+        return {"ok": False, "reason": "no_session_manager", "lanlan_name": character_name}
     event = _attach_game_memory_flag_to_event(
         data.get("event") if isinstance(data.get("event"), dict) else {},
         state,
@@ -1067,9 +1062,9 @@ async def game_project_mirror_assistant(game_type: str, request: Request):
     # turn-end, or loses before anything is emitted.  A post-await check alone
     # can only protect the dialog append; it cannot retract a websocket/sync
     # message already sent by mirror_assistant_output().
-    route_lock = _get_route_lock(lanlan_name, game_type)
+    route_lock = _get_route_lock(character_name, game_type)
     async with route_lock:
-        current_state = _get_active_game_route_state(lanlan_name, game_type)
+        current_state = _get_active_game_route_state(character_name, game_type)
         current_route_instance_id = str(
             (current_state or {}).get("_sdk_route_instance_id") or ""
         )
@@ -1081,23 +1076,23 @@ async def game_project_mirror_assistant(game_type: str, request: Request):
                 "ok": False,
                 "reason": "route_superseded",
                 "mirrored": False,
-                "lanlan_name": lanlan_name,
+                "lanlan_name": character_name,
                 "method": "project_text_mirror",
             }
         # Same fence as /speak: pre-route mirroring is admitted on an empty own
         # slot, which says nothing about who owns the character right now.
         if source_state is None and _character_route_owned_by_another_game(
-            lanlan_name, game_type,
+            character_name, game_type,
         ):
             return {
                 "ok": False,
                 "reason": "route_owned_by_other_game",
                 "mirrored": False,
-                "lanlan_name": lanlan_name,
+                "lanlan_name": character_name,
                 "method": "project_text_mirror",
             }
         # Admitted: this request owns the character's output right now.
-        _absorb_request_language(data, lanlan_name)
+        _absorb_request_language(data, character_name)
         _apply_request_render_language(data, mgr)
         try:
             result = await asyncio.wait_for(
@@ -1119,7 +1114,7 @@ async def game_project_mirror_assistant(game_type: str, request: Request):
                 "ok": False,
                 "reason": "mirror_timeout",
                 "mirrored": False,
-                "lanlan_name": lanlan_name,
+                "lanlan_name": character_name,
                 "method": "project_text_mirror",
             }
         if (
@@ -1134,7 +1129,7 @@ async def game_project_mirror_assistant(game_type: str, request: Request):
                 "line": line,
                 "request_id": str(data.get("request_id") or "") or "",
             })
-    result.setdefault("lanlan_name", lanlan_name)
+    result.setdefault("lanlan_name", character_name)
     result.setdefault("method", "project_text_mirror")
     return result
 
@@ -1227,7 +1222,7 @@ async def game_quick_lines(game_type: str, request: Request):
             current_name = _get_current_character_info().get("lanlan_name") or ""
         except Exception:
             current_name = ""
-        requested_name = _resolve_lanlan_name(data.get("lanlan_name") or current_name)
+        requested_name = _resolve_character_name(data.get("lanlan_name") or current_name)
         # quick-lines is the first LLM endpoint in the soccer flow: explicit preference can synchronize to session,
         # while render-only fallback selects only this template, preventing the first dialogue batch from using stale cached language.
         # Resolve full codes consistently so soccer and badminton preserve regional variants such as zh-TW.
@@ -1235,20 +1230,20 @@ async def game_quick_lines(game_type: str, request: Request):
         char_info = _get_character_info(requested_name)
         cache_key = ""
         if _is_badminton_game_type(game_type):
-            cache_lanlan = _normalize_short_text(
+            cache_character = _normalize_short_text(
                 char_info.get("lanlan_name") or requested_name or "",
                 max_chars=80,
             )
             cache_lang = _normalize_short_text(language or "", max_chars=20)
             cache_mode = _normalize_badminton_mode(data.get("mode"))
-            cache_key = f"{cache_lanlan}:{cache_lang}:{cache_mode}"
+            cache_key = f"{cache_character}:{cache_lang}:{cache_mode}"
             cached = _badminton_quick_lines_cache.get(cache_key)
             if cached:
                 _badminton_quick_lines_cache.move_to_end(cache_key)
                 _append_game_session_debug_log(
                     game_type,
                     session_id,
-                    lanlan_name=requested_name,
+                    character_name=requested_name,
                     category="quick_lines",
                     event="quick_lines_cached",
                     message="游戏快路径台词命中缓存",
@@ -1271,7 +1266,7 @@ async def game_quick_lines(game_type: str, request: Request):
             allowed_keys = _SOCCER_QUICK_LINE_KEYS
         prompt = prompt_template.format(
             name=char_info['lanlan_name'],
-            personality=char_info['lanlan_prompt'],
+            personality=char_info['character_prompt'],
         )
 
         from utils.file_utils import robust_json_loads
@@ -1312,7 +1307,7 @@ async def game_quick_lines(game_type: str, request: Request):
         _append_game_session_debug_log(
             game_type,
             session_id,
-            lanlan_name=requested_name,
+            character_name=requested_name,
             category="quick_lines",
             event="quick_lines_completed",
             message="游戏快路径台词生成完成",
@@ -1336,7 +1331,7 @@ async def game_quick_lines(game_type: str, request: Request):
         _append_game_session_debug_log(
             game_type,
             session_id,
-            lanlan_name=requested_name,
+            character_name=requested_name,
             level="warning",
             category="quick_lines",
             event="quick_lines_failed",

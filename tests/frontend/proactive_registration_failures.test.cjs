@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
@@ -5,8 +6,8 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const root = path.resolve(__dirname, '../..');
 const { JSDOM, VirtualConsole } = createRequire(path.join(root, 'frontend/react-neko-chat/package.json'))('jsdom');
-const proactiveSource = fs.readFileSync(path.join(root, 'static/app/app-proactive.js'), 'utf8');
-const controllerSource = fs.readFileSync(path.join(root, 'static/app/app-recommendations.js'), 'utf8');
+const proactiveSource = flatDomainScript('static/app/app-proactive.js');
+const controllerSource = flatDomainScript('static/app/app-recommendations.js');
 
 function responseFor(category, registered = false) {
     const music = category === 'music';
@@ -43,20 +44,19 @@ async function exerciseResponse(body, options = {}) {
             proactiveChatInterval: 20, isRecording: !!options.voice, dom: {} };
         w.appConst = {};
         w.lanlan_config = { lanlan_name: 'Neko' };
-        w.realisticGeminiCurrentTurnId = options.lateTurn ? 'previous-turn' : body.turn_id;
+        w.assistantReplyCurrentTurnId = options.lateTurn ? 'previous-turn' : body.turn_id;
         let parts;
         let host = { appendMessage: message => messages.push(message), updateMessage() {} };
         if (options.realHost) {
             const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
             const vmContext = dom.getInternalVMContext();
-            runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', vmContext).initBootstrapStateAndGeometry();
+            parts = runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', vmContext).initBootstrapStateAndGeometry();
             runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', vmContext).initGeometryAndMessages();
             runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', vmContext).initMessageBundleActionsAndPrompts();
-            parts = w.__appReactChatWindowParts;
             parts.renderWindow = () => {};
             host = Object.assign(w.reactChatWindowHost, { appendMessage: parts.appendMessage,
                 updateMessage: parts.updateMessage, removeMessage: parts.removeMessage, clearMessages: parts.clearMessages });
-            w.eval(fs.readFileSync(path.join(root, 'static/app/app-character.js'), 'utf8'));
+            w.eval(flatDomainScript('static/app/app-character.js'));
             w.invalidatePendingMusicSearch = () => {};
         }
         if (!options.lateHost) w.reactChatWindowHost = host;
@@ -86,7 +86,7 @@ async function exerciseResponse(body, options = {}) {
         assert.equal(!!calls[0].body.voice_mode, !!options.voice);
         // A late turn/host must not flush previously withheld raw attachments.
         w.reactChatWindowHost = host;
-        w.realisticGeminiCurrentTurnId = body.turn_id;
+        w.assistantReplyCurrentTurnId = body.turn_id;
         w.appProactive._flushProactiveAttachments(body.turn_id);
         for (const callback of timers.splice(0)) await callback();
         const displayed = parts ? parts.state.messages : messages;

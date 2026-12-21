@@ -2,7 +2,7 @@
 
 import asyncio
 
-import httpx
+import httpx2 as httpx
 
 from utils.internal_http_client import get_internal_http_client
 from utils.recent_file import subscribe_recent_changes

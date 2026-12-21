@@ -970,6 +970,8 @@ class UniversalTutorialManager {
 
             const director = window.createYuiGuideDirector({
                 tutorialManager: this,
+                // A late director cleanup must keep its run even if this manager has restarted.
+                tutorialRunId: this._yuiGuideLifecycleRunId,
                 page: this.getYuiGuidePageKey(),
                 registry: this.getYuiGuideRegistry(),
                 homeInteractionApi: homeInteractionApi
@@ -1044,6 +1046,11 @@ class UniversalTutorialManager {
     }
 
     clearAllTutorialLifecycles(reason = 'destroy') {
+        // requestTutorialEnd and the end callback can both reach this point.
+        // Bind the outgoing cleanup before teardown can change shared storage.
+        if (this._tutorialLifecyclesCleared) return;
+        this._tutorialLifecyclesCleared = true;
+        this._yuiGuideLifecycleRunId = this.currentYuiGuideLifecycleRunId();
         const rawReason = this.normalizeTutorialEndRawReason(reason);
         const director = this.yuiGuideDirector;
         this.syncPcSystemCursorHidden(false, rawReason);
@@ -1123,7 +1130,9 @@ class UniversalTutorialManager {
             window.YuiGuideCommon
             && typeof window.YuiGuideCommon.syncPcSystemCursorHidden === 'function'
         ) {
-            window.YuiGuideCommon.syncPcSystemCursorHidden(hidden === true, reason);
+            window.YuiGuideCommon.syncPcSystemCursorHidden(hidden === true, reason, {
+                tutorialRunId: this._yuiGuideLifecycleRunId
+            });
         }
     }
 
@@ -1168,14 +1177,19 @@ class UniversalTutorialManager {
         return tutorialRunId;
     }
 
-    relayYuiGuideTutorialLifecycleStarted(page, source) {
-        let tutorialRunId = this.ensurePcTutorialGlobalOverlayStarted('tutorial-lifecycle-started');
+    currentYuiGuideLifecycleRunId() {
+        if (this._yuiGuideLifecycleRunId != null) return this._yuiGuideLifecycleRunId;
         try {
-            tutorialRunId = tutorialRunId || (window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '');
-        } catch (_) {}
+            return window.localStorage?.getItem('yuiGuidePcOverlayRunId') || '';
+        } catch (_) {
+            return '';
+        }
+    }
 
+    relayYuiGuideTutorialLifecycleStarted(page, source) {
+        const tutorialRunId = this.ensurePcTutorialGlobalOverlayStarted('tutorial-lifecycle-started');
+        this._yuiGuideLifecycleRunId = tutorialRunId;
+        this._tutorialLifecyclesCleared = false;
         const startedMessage = {
             action: 'yui_guide_tutorial_lifecycle_started',
             page: page || this.currentPage,
@@ -1221,12 +1235,7 @@ class UniversalTutorialManager {
         const normalizedReason = typeof reason === 'string' && reason.trim()
             ? reason.trim()
             : 'tutorial';
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-        } catch (_) {}
+        const tutorialRunId = this.currentYuiGuideLifecycleRunId();
 
         const message = {
             action: 'yui_guide_set_compact_chat_fixed_layout',
@@ -1260,22 +1269,16 @@ class UniversalTutorialManager {
     prepareYuiGuideCompactChatForTutorial() {
         const startupToken = this._avatarFloatingGuideStartupToken;
         const requestId = `tutorial-compact-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-            if (!tutorialRunId) {
-                // 正常入口会复用 lifecycle-start 创建的 runId；独立调用或旧入口缺失时仍需
-                // 在排队前补一个稳定 id，让迟到的旧 lifecycle-ended 只清理旧教程请求。
-                tutorialRunId = 'yui-guide-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-                if (window.localStorage) {
-                    window.localStorage.setItem('yuiGuidePcOverlayRunId', tutorialRunId);
-                }
-            }
-        } catch (_) {}
+        let tutorialRunId = this.currentYuiGuideLifecycleRunId();
+        if (!tutorialRunId) {
+            // Standalone preparation also needs a stable ID when storage is unavailable.
+            tutorialRunId = 'yui-guide-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+            try { window.localStorage?.setItem('yuiGuidePcOverlayRunId', tutorialRunId); } catch (_) {}
+        }
+        this._yuiGuideLifecycleRunId = tutorialRunId;
         const message = {
             action: 'yui_guide_prepare_compact_chat',
+            ownerHeartbeat: true,
             requestId: requestId,
             tutorialRunId: tutorialRunId,
             reason: 'avatar-floating-guide-start',
@@ -1296,7 +1299,8 @@ class UniversalTutorialManager {
                 }
                 const response = detail && typeof detail === 'object' ? detail : {};
                 // 只在握手完成后保存启动前形态；上一轮迟到回执不能覆盖本轮恢复目标。
-                this._avatarFloatingChatSurfaceSnapshot = {
+                this._avatarFloatingChatSurfaceSnapshot?.stopWatching?.();
+                const snapshot = this._avatarFloatingChatSurfaceSnapshot = {
                     requestId: requestId,
                     wasCollapsed: response.wasCollapsed === true,
                     // 浏览器主页可能同时准备本地 host 并广播给独立 /chat；恢复时必须区分两者，
@@ -1306,13 +1310,51 @@ class UniversalTutorialManager {
                     // teardown 通过同一 requestId 请求它按自己的 prepare 快照恢复，避免主页猜测。
                     restoreFromPrepareSnapshot: response.restoreFromPrepareSnapshot === true
                 };
+                // The desktop can withdraw readiness after a successful handshake.
+                // A lost lease has already changed hands, so never restore its old presentation.
+                if (ready && tutorialRunId && response.tutorialRunId === tutorialRunId) {
+                    const onLost = ({ detail }) => {
+                        if (detail?.ready !== false || detail.requestId !== requestId || detail.tutorialRunId !== tutorialRunId
+                            || this._avatarFloatingGuideStartupToken !== startupToken
+                            || this._avatarFloatingChatSurfaceSnapshot !== snapshot
+                            || !this.isTutorialRunning || this._tutorialEndHandled) return;
+                        snapshot.stopWatching();
+                        this._avatarFloatingChatSurfaceSnapshot = null;
+                        Promise.resolve(this.requestTutorialEnd('destroy')).catch(error => {
+                            console.warn('[Tutorial] Failed to end guide after loss of compact chat:', error);
+                        });
+                    };
+                    // Only a paired desktop renderer needs proof that this home
+                    // page still owns the tutorial. Allow three sends per renewal.
+                    let sequence = 0;
+                    const heartbeat = response.ownerHeartbeat === true ? window.setInterval(() => {
+                        if (this._avatarFloatingChatSurfaceSnapshot !== snapshot
+                            || this._avatarFloatingGuideStartupToken !== startupToken
+                            || !this.isTutorialRunning || this._tutorialEndHandled) {
+                            snapshot.stopWatching();
+                            return;
+                        }
+                        const pulse = {
+                            action: 'yui_guide_compact_chat_heartbeat',
+                            requestId, tutorialRunId, sequence: ++sequence, timestamp: Date.now()
+                        };
+                        try { channel?.postMessage(pulse); } catch (_) {}
+                        try { window.nekoTutorialOverlay?.relayToChat?.(pulse); } catch (_) {}
+                    }, 5000) : null;
+                    snapshot.stopWatching = () => {
+                        if (heartbeat !== null) window.clearInterval(heartbeat);
+                        window.removeEventListener('neko:yui-guide:compact-chat-ready', onLost);
+                    };
+                    window.addEventListener('neko:yui-guide:compact-chat-ready', onLost);
+                }
                 resolve(ready === true);
             };
             const handleReady = (event) => {
                 const detail = event && event.detail && typeof event.detail === 'object'
                     ? event.detail
                     : {};
-                if (detail.requestId !== requestId) return;
+                if (detail.requestId !== requestId
+                    || (tutorialRunId && detail.tutorialRunId && detail.tutorialRunId !== tutorialRunId)) return;
                 finish(detail.ready !== false, detail);
             };
             const timeoutId = window.setTimeout(() => {
@@ -1384,6 +1426,7 @@ class UniversalTutorialManager {
 
     restoreYuiGuideCompactChatSurface(reason = 'tutorial-ended') {
         const snapshot = this._avatarFloatingChatSurfaceSnapshot;
+        snapshot?.stopWatching?.();
         this._avatarFloatingChatSurfaceSnapshot = null;
         if (!snapshot || (
             snapshot.wasCollapsed !== true
@@ -1437,12 +1480,7 @@ class UniversalTutorialManager {
 
     clearPcTutorialGlobalOverlay(reason = 'destroy') {
         const rawReason = this.normalizeTutorialEndRawReason(reason);
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-        } catch (_) {}
+        const tutorialRunId = this.currentYuiGuideLifecycleRunId();
         const lifecycleEndedMessage = {
             action: 'yui_guide_tutorial_lifecycle_ended',
             tutorialRunId: tutorialRunId,
@@ -1454,19 +1492,15 @@ class UniversalTutorialManager {
                 window.nekoTutorialOverlay
                 && typeof window.nekoTutorialOverlay.clear === 'function'
             ) {
-                const clearResult = window.nekoTutorialOverlay.clear({
+                const clear = () => window.nekoTutorialOverlay.clear({
                     reason: rawReason,
                     tutorialRunId: tutorialRunId
                 });
-                Promise.resolve(clearResult).then(result => {
-                    if (result && (result.stale === true || result.ok === false)) {
-                        window.nekoTutorialOverlay.clear({ reason: rawReason });
-                    }
-                }).catch(() => {
-                    try {
-                        window.nekoTutorialOverlay.clear({ reason: rawReason });
-                    } catch (_) {}
-                });
+                // A late failure must never turn a scoped clear into a global one.
+                const retry = () => tutorialRunId ? clear() : undefined;
+                Promise.resolve(clear()).then(result => {
+                    if (result?.ok === false && !result.stale) return retry();
+                }, retry).catch(() => {});
             }
         } catch (error) {
             console.warn('[Tutorial] Failed to clear PC tutorial global overlay:', error);
@@ -1499,7 +1533,7 @@ class UniversalTutorialManager {
         try {
             if (
                 window.localStorage
-                && (!tutorialRunId || window.localStorage.getItem('yuiGuidePcOverlayRunId') === tutorialRunId)
+                && window.localStorage.getItem('yuiGuidePcOverlayRunId') === tutorialRunId
             ) {
                 window.localStorage.removeItem('yuiGuidePcOverlayRunId');
             }
@@ -1581,13 +1615,7 @@ class UniversalTutorialManager {
         if (!message) {
             return;
         }
-        let tutorialRunId = '';
-        try {
-            tutorialRunId = window.localStorage
-                ? (window.localStorage.getItem('yuiGuidePcOverlayRunId') || '')
-                : '';
-        } catch (_) {}
-        message.tutorialRunId = tutorialRunId;
+        message.tutorialRunId = this.currentYuiGuideLifecycleRunId();
 
         const channel = window.appInterpage && window.appInterpage.nekoBroadcastChannel;
         if (channel && typeof channel.postMessage === 'function') {
@@ -1786,12 +1814,15 @@ class UniversalTutorialManager {
 
         // 修改原因：托盘示意图已迁移到教程静态资源目录，保持弹窗资源归属一致。
         overlay.innerHTML = `
-            <div class="neko-day1-systray-card">
-                <button class="neko-day1-systray-close" type="button" aria-label="${this.safeEscapeHtml(t('common.close', '关闭'))}">×</button>
+            <div class="neko-day1-systray-card nk-popup nk-glass--sky">
+                <header class="nk-popup__head">
+                    <i class="nk-star nk-star--mark" aria-hidden="true"></i>
+                    <h2 class="nk-popup__title" id="neko-day1-systray-intro-title">${platformEscape({ key: 'tutorial.systray.location.title', fallback: '托盘图标位置', macFallback: '菜单栏图标位置' })}</h2>
+                    <button class="neko-day1-systray-close nk-popup__close" type="button" aria-label="${this.safeEscapeHtml(t('common.close', '关闭'))}"><svg class="nk-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
+                </header>
                 <div class="neko-day1-systray-layout">
                     <div class="neko-day1-systray-media">
                         <div class="neko-day1-systray-location-copy">
-                            <h2 id="neko-day1-systray-intro-title">${platformEscape({ key: 'tutorial.systray.location.title', fallback: '📍 托盘图标位置', macFallback: '📍 菜单栏图标位置' })}</h2>
                             <p>${platformEscape({ key: 'tutorial.systray.location.desc', fallback: 'N.E.K.O 的图标会出现在屏幕右下角的系统托盘里，点击一下就能找到它。', macFallback: 'N.E.K.O 的图标位于屏幕顶部的 macOS 菜单栏。' })}</p>
                             <p class="neko-day1-systray-note">${platformEscape({ key: 'tutorial.systray.location.note', fallback: '如果看不到，可以先展开托盘的小箭头，查看全部图标。', macFallback: '在顶部菜单栏找到图中的 N.E.K.O 图标。' })}</p>
                         </div>
@@ -1802,7 +1833,7 @@ class UniversalTutorialManager {
                     </div>
                     <div class="neko-day1-systray-content">
                         <section class="neko-day1-systray-menu" aria-labelledby="neko-day1-systray-menu-title">
-                            <h3 id="neko-day1-systray-menu-title">${platformEscape({ key: 'tutorial.systray.menu.title', fallback: '📋 托盘菜单', macFallback: '📋 菜单栏菜单' })}</h3>
+                            <h3 id="neko-day1-systray-menu-title">${platformEscape({ key: 'tutorial.systray.menu.title', fallback: '托盘菜单', macFallback: '菜单栏菜单' })}</h3>
                             <p>${platformEscape({ key: 'tutorial.systray.menu.desc', fallback: '右键点击系统托盘（见上一步提示）中的 N.E.K.O 图标即可打开菜单。以下是一些常用功能：', macFallback: '点击菜单栏中的 N.E.K.O 图标即可打开菜单。以下是一些常用功能：' })}</p>
                             <div class="neko-day1-systray-menu-panel">
                                 <div class="neko-day1-systray-menu-item">
@@ -1826,11 +1857,12 @@ class UniversalTutorialManager {
                     </div>
                 </div>
                 <div class="neko-day1-systray-actions">
-                    <button class="neko-day1-systray-primary" type="button">${this.safeEscapeHtml(t('common.confirm', '确认'))}</button>
+                    <button class="neko-day1-systray-primary nk-btn nk-btn--primary" type="button"><span>${this.safeEscapeHtml(t('common.confirm', '确认'))}</span></button>
                 </div>
             </div>
         `;
 
+        if (window.NekoIcons && typeof window.NekoIcons.hydrate === 'function') window.NekoIcons.hydrate(overlay);
         const close = () => this.closeDay1SystrayIntroModal();
         overlay.addEventListener('click', (event) => {
             if (event.target === overlay) {
@@ -2082,8 +2114,8 @@ class UniversalTutorialManager {
         return this.tutorialNonEmptyString(data && data.lanlan_name);
     }
 
-    async saveTutorialModelPayload(lanlanName, payload) {
-        const response = await fetch(`/api/characters/catgirl/l2d/${encodeURIComponent(lanlanName)}`, {
+    async saveTutorialModelPayload(characterName, payload) {
+        const response = await fetch(`/api/characters/catgirl/l2d/${encodeURIComponent(characterName)}`, {
             method: 'PUT',
             credentials: 'same-origin',
             headers: {
@@ -2115,7 +2147,7 @@ class UniversalTutorialManager {
         };
     }
 
-    syncTutorialLanlanModelMode(payload) {
+    syncTutorialCharacterModelMode(payload) {
         if (!window.lanlan_config || !payload) {
             return;
         }
@@ -2133,7 +2165,7 @@ class UniversalTutorialManager {
         const modelPath = tempConfig.model_path;
         window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
         window.__nekoTemporaryAvatarOverrideActive = true;
-        this.syncTutorialLanlanModelMode({
+        this.syncTutorialCharacterModelMode({
             model_type: 'live2d'
         });
 
@@ -2433,7 +2465,7 @@ class UniversalTutorialManager {
         return true;
     }
 
-    async reloadTutorialModel(lanlanName, payload, options = {}) {
+    async reloadTutorialModel(characterName, payload, options = {}) {
         const useTemporaryConfig = options && options.temporary === true;
         const deferRevealPrepared = options && options.deferRevealPrepared === true;
         if (typeof window.handleModelReload === 'function') {
@@ -2449,7 +2481,7 @@ class UniversalTutorialManager {
             }
             try {
                 await this.waitForLive2dModelLoadIdleOrThrow('before-handle-model-reload');
-                const reloadResult = await window.handleModelReload(lanlanName, reloadOptions);
+                const reloadResult = await window.handleModelReload(characterName, reloadOptions);
                 if (reloadResult === false) {
                     if (useTemporaryConfig) {
                         const supersededErr = new Error('tutorial_temporary_model_reload_superseded');
@@ -2483,7 +2515,7 @@ class UniversalTutorialManager {
             });
             return;
         }
-        this.syncTutorialLanlanModelMode(payload);
+        this.syncTutorialCharacterModelMode(payload);
         if (typeof window.showCurrentModel === 'function') {
             await window.showCurrentModel();
         }
@@ -3626,6 +3658,8 @@ class UniversalTutorialManager {
         const ownsStartup = () => this._avatarFloatingGuideStartupToken === startupToken;
         this._isDestroyed = false;
         this._tutorialEndHandled = false;
+        this._tutorialLifecyclesCleared = false;
+        this._yuiGuideLifecycleRunId = null;
         this.lifecycleStateStore.resetEndReason();
         this.currentTutorialStartSource = source;
         this.pendingTutorialStartSource = null;

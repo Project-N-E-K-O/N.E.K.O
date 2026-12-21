@@ -108,17 +108,21 @@ slow_seconds = 180
   避免启动时再隐式同步一次又失败（例如离线）。
 - **先记待办，成功再清**：算完本次 diff 就把「欠 uv sync / 欠一次前端构建 / 欠一次 npm 安装」
   写进状态文件，任何一步被跳过（复用后端、`--no-launch`）或中途按了 Ctrl+C，下次启动都会补上。
-- **前端按需与产物一致性校验**：覆盖 `app-shell`（`static/dist/app-shell` 全部 5 个产物与 `domain-sources.json` / 模板 `data-init-domain`）、`react-neko-chat`（`neko-chat-window.iife.js` + `.css`）和 `plugin-manager`（`dist/index.html` 与引用的资源）。源码或外部构建输入有变化、关键 dist 缺失/空文件、源码晚于 dist（过期）或模板与 `domain-sources.json` / 已构建产物失配时都会触发构建，构建脚本返回 0 后同样会校验产物是否真的完整且同步。默认 `frontend.on_build_failure = "fail"`：若构建失败后后端所需产物仍缺失、过期或与模板/manifest 失配，启动器立即中止并输出具体诊断，不会静默拉起或复用失配的后端（`frontend_pending` 保留供下次重试）。无 Node 或纯后端调试场景可在配置中设为 `on_build_failure = "warn"` 或传入 `--allow-degraded-frontend`，以高可见度告警降级继续，并在拉起 `launcher.py` 时显式压制重复告警与环境 / `.env` 中的 `NEKO_STRICT_FRONTEND_BUNDLES=1`。`dev` 模式还会通过 `NEKO_FRONTEND_DEV_BUNDLES` 同步正在由 Vite 热服的 bundle 列表，避免下游 `launcher.py` 预检误报或阻断。直接运行 `launcher.py` 时在源码模式下也会做启动前校验（默认输出高可见度告警，设置 `NEKO_STRICT_FRONTEND_BUNDLES=1` 可 fail-fast，冻结打包版自动豁免）。
+- **前端按需与产物一致性校验**：覆盖 `app-shell`（`static/dist/app-shell` 全部产物与 `domain-sources.json` / 模板 `data-init-domain`）、`react-neko-chat`（`neko-chat-window.iife.js` + `.css`）和 `plugin-manager`（`dist/index.html` 与引用的资源）。源码或外部构建输入有变化、关键 dist 缺失/空文件、源码晚于 dist（过期）或模板与 `domain-sources.json` / 已构建产物失配时都会触发构建，构建脚本返回 0 后同样会校验产物是否真的完整且同步。默认 `frontend.on_build_failure = "fail"`：若构建失败后后端所需产物仍缺失、过期或与模板/manifest 失配，启动器立即中止并输出具体诊断，不会静默拉起或复用失配的后端（`frontend_pending` 保留供下次重试）。无 Node 或纯后端调试场景可在配置中设为 `on_build_failure = "warn"` 或传入 `--allow-degraded-frontend`，以高可见度告警降级继续，并在拉起 `launcher.py` 时显式压制重复告警与环境 / `.env` 中的 `NEKO_STRICT_FRONTEND_BUNDLES=1`。`dev` 模式还会通过 `NEKO_FRONTEND_DEV_BUNDLES` 同步正在由 Vite 热服的 bundle 列表，避免下游 `launcher.py` 预检误报或阻断。直接运行 `launcher.py` 时在源码模式下也会做启动前校验（默认输出高可见度告警，设置 `NEKO_STRICT_FRONTEND_BUNDLES=1` 可 fail-fast，冻结打包版自动豁免）。
 - **dev 模式**：产物缺失、上次构建失败、或**改动落在 dev server 项目之外**（例如主聊天界面
   `frontend/react-neko-chat`，后端直接提供它的打包产物）时，先构建一次再启动 `npm run dev`；
   落在 dev server 项目里的改动交给 vite，暂不触发完整构建。启动器按项目记录待更新的打包产物；
-  移出 `dev_servers` 或切到 build 模式后，即使没有新的 Git 差异，也会补构建。项目的 `package.json` /
-  `package-lock.json` 有变化、上次安装失败、或 `node_modules` 缺失时才会重装，安装成功后清除
-  重试标记（`node_modules` 缺失或需要重装时，**先**写下重试标记再跑 npm，中途被打断下次也会补装）。
+  移出 `dev_servers` 或切到 build 模式后，即使没有新的 Git 差异，也会补构建。
   dev server 在后端**就绪之后**才启动，并把后端协商出的插件服务端口通过 `VITE_BACKEND_URL`
   传给 vite（默认端口 48916 被占用、后端换了端口时代理也跟着走；用户自己设置了
   `VITE_BACKEND_URL` 则不覆盖）。等端口真正监听才算启动成功；配置的端口已被别的进程占用时**跳过**该项目并提示，
   不会把别人的监听当成自己的就绪状态。
+- **前端依赖**由仓库根目录的 `package-lock.json` 统一管理。三个应用和两个共享包共用一次
+  `npm ci`。三个应用共用根目录的 Vite、TypeScript 和 Vitest。启动器按 Node 的查找顺序检查各包实际使用的依赖、
+  版本和构建工具，旧的子目录依赖遮住根安装时会触发重装。变更根锁文件、根目录或任一工作区的 `package.json`
+  时，先重装再构建静态产物，即使改动来自正在热更新的包。安装前先保存重试标记，失败或中断后
+  下次启动重试。静态构建和多个 Vite 服务复用本次安装结果。直接运行 `build_frontend.sh`
+  或 `build_frontend.bat` 时默认执行一次根安装，启动器仅在依赖就绪时传入 `--deps-ready`。
 - **dev 模式下的插件管理页**：插件服务默认只信任主服务和插件服务端口上的本地来源，vite 页面
   （`http://localhost:<dev_port>`，默认 5173）拿不到 CSRF token，启动 / 停止 / 安装插件都会被拦下。
   使用 `frontend.mode = "dev"` 前，请在启动器所在环境或检出目录的 `.env` 里设置

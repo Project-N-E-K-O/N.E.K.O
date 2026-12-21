@@ -12,7 +12,7 @@ from utils.config_manager import get_config_manager
 config = get_config_manager()
 ```
 
-`get_config_manager()` 在进程内缓存一个实例。首次正常访问时会运行配置、卡面和记忆迁移。遗留 Documents 记忆导入是 best-effort；即使失败也不会阻止启动。
+`get_config_manager()` 在进程内缓存一个实例。首次正常访问时会运行配置、卡面和记忆迁移。遗留 Documents 记忆导入是 best-effort；即使失败也不会阻止启动。它会删除原件，所以只在用户的 N.E.K.O 实际使用的数据根上执行；用 `NEKO_STORAGE_SELECTED_ROOT` 给某个进程单独指定的根不会触发它。
 
 启动 phase 0 可调用 `get_config_manager(migrate=False)`，只创建管理器而不执行迁移。`reset_config_manager_cache()` 用于测试和受控重新初始化；应用代码不应创建相互竞争的多个实例。
 

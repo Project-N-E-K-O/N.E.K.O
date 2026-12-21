@@ -1,10 +1,41 @@
 # 架构概览
 
-Project N.E.K.O. 由三个主要 Python 服务进程组成：主服务器拥有 UI 与实时会话；记忆服务器拥有持久记忆；Agent 服务器记录并执行角色派发的任务。HTTP/WebSocket 承载服务和浏览器流量，ZeroMQ 承载 Agent 事件桥。
+## 下一代认知架构 {#cognition}
 
-## 系统架构图
+实时语音模型负责当下这段对话。共同的记忆和未完成的事，还要延续到下一次见面。N.E.K.O. 把对话、判断、人格与行动组织在同一个角色之下，让她能同时照顾眼前的人和手里的事。
 
+![Yui 位于中央，Brainstem 如神经网络般环绕 Talker、Thinker、Worker 和 Persona，协调她何时听、何时说、何时行动。](/cognition.svg)
+
+| 职责 | 承担的工作 | 在代码中的落点 |
+|---|---|---|
+| **Talker** | 实时交谈，识别打断，用角色的语气决定怎样回应。 | 主会话与表达层 |
+| **Thinker** | 在需要权衡时读取相关事实，提出有时效的建议。 | 独立判断与会话分支 |
+| **Persona** | 维护角色身份、人设、偏好和记忆，按当前话题取回需要的部分。 | 角色资料、记忆服务与活动记录 |
+| **Worker** | 调用工具、插件或使魔，跟踪任务状态和实际结果。 | 计时器、任务宿主与插件 |
+
+**Brainstem** · 图中的外环是四种分工共用的本地控制机制。它负责分配注意力、确认输入归属、处理中断、淘汰过期结果并管理资源预算。即使模型还在思考，程序也能先处理打断。
+
+### 为什么适合 Live 模型
+
+- **交谈不用等推理结束。** 语音会话可以继续听，后台任务有自己的进度。启动独立判断不会给语音首句增加一次必须等待的推理。
+- **让任务拥有自己的上下文。** 角色会话可以用 `fork` 建立分支，分支用 `publish` 发布精简的结果，主会话用 `read` 核对角色、版本和时效。过程留在分支里。
+- **让用户决定节奏。** 播报被打断、任务被取消、建议已过期是三件事。提醒和任务结果还要经过投递判断，不能因为后台刚完成就抢话。
+
+四个名字描述职责，程序与模型可以分担。底层由三个 Python 服务协作。不同供应商支持的打断、工具和上下文更新方式各有差异，Live 指实时语音与视觉模型这一类能力。
+
+::: tip 源码版试用
+新角色运行时默认关闭。设置 `NEKO_ROLE_RUNTIME=1` 后重启。独立判断还需启用 `NEKO_DELIBERATION=1` 并配置判断来源。模型调用可能单独计费。[试用与回退](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-runtime-preview.zh-CN.md) · [独立判断](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-deliberation.zh-CN.md)
+:::
+
+[关于 N.E.K.O.](/zh-CN/about)
+
+## 服务如何部署
+
+Project N.E.K.O. 由三个 Python 服务组成。主服务器负责 UI 和实时会话，记忆服务器负责持久记忆，Agent 服务器记录并执行角色派发的任务。启动器可以合并运行这三个服务，也可以分进程运行。
+
+::: details 展开原有服务与模块图
 ![架构图](/framework.svg)
+:::
 
 ## 主要服务
 
@@ -20,6 +51,8 @@ Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 use
 
 ## 通信图
 
+下图展示多进程模式。[合并模式](/zh-CN/architecture/three-servers)默认在共享事件循环上投递受管内部请求和 Agent 事件。
+
 ```text
 浏览器
   │ HTTP + WebSocket
@@ -34,7 +67,7 @@ Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 use
        PULL :48962 <─────── Agent PUSH      ACK、任务更新、汇报
 ```
 
-三个 ZeroMQ socket 都由主进程 bind；Agent 进程连接对应的镜像 socket。Agent → Main 结果没有 HTTP fallback。
+多进程下，Main 绑定三个 ZeroMQ socket，Agent 连接对应的 socket。合并模式启用事件直连时，Main 保留 PUB 和接收插件消息的 PULL。Agent 汇报没有 HTTP 回退。
 
 ## 关键运行时模式
 
@@ -52,7 +85,7 @@ Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 use
 - 外部 TTS provider worker 运行在逐角色线程中，通过请求/响应队列通信。
 - Agent ZeroMQ bridge 使用后台接收线程包装同步 socket，以兼容 Windows Proactor loop。
 - 内嵌 user-plugin HTTP server 在自己的线程运行，但与 Agent 共用一个进程。
-- Memory 与 Agent 状态都是进程本地状态；其他进程通过公开 HTTP/ZeroMQ 契约访问，而不是 import 对方运行时对象。
+- Memory 与 Agent 在两种模式下都各自管理状态，调用方通过服务路由和事件桥访问。
 
 ## 下一步
 

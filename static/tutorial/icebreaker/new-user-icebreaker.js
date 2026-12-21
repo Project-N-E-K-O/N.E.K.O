@@ -111,8 +111,8 @@
     }
 
     function getPageConfigUrl() {
-        var lanlanName = resolveLanlanName();
-        var suffix = lanlanName ? ('?lanlan_name=' + encodeURIComponent(lanlanName)) : '';
+        var characterName = resolveCharacterName();
+        var suffix = characterName ? ('?lanlan_name=' + encodeURIComponent(characterName)) : '';
         return '/api/config/page_config' + suffix;
     }
 
@@ -157,7 +157,7 @@
     function postIcebreakerRoute(path, session, extraBody) {
         if (!session || !session.sessionId) return Promise.resolve(false);
         var body = Object.assign({
-            lanlan_name: resolveSessionLanlanName(session),
+            lanlan_name: resolveSessionCharacterName(session),
             session_id: String(session.sessionId || '')
         }, conversationLanguagePayload(session), extraBody || {});
 
@@ -224,7 +224,7 @@
         var detail = {
             sessionId: String(session.sessionId || ''),
             messageId: String(message.id),
-            lanlanName: resolveSessionLanlanName(session)
+            lanlanName: resolveSessionCharacterName(session)
         };
         try {
             window.dispatchEvent(new CustomEvent('neko:icebreaker-galgame-handoff', {
@@ -252,7 +252,7 @@
     }
 
     function reconcileIcebreakerRouteEnd(session, reason, canRetry) {
-        return loadIcebreakerRouteStateForRestore(resolveSessionLanlanName(session)).then(function (result) {
+        return loadIcebreakerRouteStateForRestore(resolveSessionCharacterName(session)).then(function (result) {
             var state = result && result.state;
             var stillActive = !!(
                 result
@@ -282,7 +282,7 @@
         session.routeEnded = true;
         clearFreeTextRuntimeStateForSession(session);
         var body = Object.assign({
-            lanlan_name: resolveSessionLanlanName(session),
+            lanlan_name: resolveSessionCharacterName(session),
             session_id: String(session.sessionId || ''),
             reason: reason || 'icebreaker_page_exit',
             postgameProactive: { enabled: false }
@@ -371,7 +371,7 @@
     function explicitConversationLocale(session) {
         try {
             if (typeof window.getExplicitConversationLanguagePreference === 'function') {
-                var preferred = window.getExplicitConversationLanguagePreference(resolveSessionLanlanName(session));
+                var preferred = window.getExplicitConversationLanguagePreference(resolveSessionCharacterName(session));
                 return preferred ? normalizeLocale(preferred) : '';
             }
         } catch (_) {}
@@ -433,7 +433,7 @@
         );
     }
 
-    function resolveLanlanName() {
+    function resolveCharacterName() {
         try {
             return (window.appState && window.appState.lanlan_name)
                 || (window.lanlan_config && window.lanlan_config.lanlan_name)
@@ -445,8 +445,8 @@
         }
     }
 
-    function resolveSessionLanlanName(session) {
-        return String((session && session.lanlanName) || resolveLanlanName() || '');
+    function resolveSessionCharacterName(session) {
+        return String((session && session.lanlanName) || resolveCharacterName() || '');
     }
 
     function isManagedDesktopReload() {
@@ -459,11 +459,11 @@
     }
 
     function resolveAuthor() {
-        return resolveLanlanName() || 'N.E.K.O';
+        return resolveCharacterName() || 'N.E.K.O';
     }
 
-    function loadIcebreakerRouteStateForRestore(lanlanName) {
-        var suffix = lanlanName ? ('?lanlan_name=' + encodeURIComponent(lanlanName)) : '';
+    function loadIcebreakerRouteStateForRestore(characterName) {
+        var suffix = characterName ? ('?lanlan_name=' + encodeURIComponent(characterName)) : '';
         var statePromise = fetchJson(ICEBREAKER_API_BASE + '/route/state' + suffix).then(function (data) {
             return {
                 loaded: !!(data && data.ok === true),
@@ -478,7 +478,7 @@
     function startIcebreakerRouteForRestore(session) {
         return startIcebreakerRoute(session).then(function (started) {
             if (started) return true;
-            return loadIcebreakerRouteStateForRestore(resolveSessionLanlanName(session)).then(function (result) {
+            return loadIcebreakerRouteStateForRestore(resolveSessionCharacterName(session)).then(function (result) {
                 var state = result && result.state;
                 return !!(
                     result
@@ -514,30 +514,30 @@
         });
     }
 
-    function findRestorableDaySnapshot(routeState, scripts, lanlanName) {
+    function findRestorableDaySnapshot(routeState, scripts, characterName) {
         var store = readStore();
         var days = store && store.days && typeof store.days === 'object' ? store.days : {};
         var state = routeState && typeof routeState === 'object' ? routeState : {};
         var routeActive = state.icebreaker_active === true;
         var routeSessionId = String(state.session_id || '');
-        var currentLanlanName = String(lanlanName || '');
+        var currentCharacterName = String(characterName || '');
         var best = null;
 
-        if (!currentLanlanName) return null;
+        if (!currentCharacterName) return null;
 
         Object.keys(days).forEach(function (day) {
             var entry = days[day];
             var dayConfig = scripts && scripts.days ? scripts.days[day] : null;
             var nodeId = String((entry && entry.nodeId) || '');
-            var entryLanlanName = String((entry && entry.lanlanName) || '');
+            var entryCharacterName = String((entry && entry.lanlanName) || '');
             var updatedAt = Number((entry && entry.updatedAt) || 0);
             if (!entry || entry.started !== true || entry.completed === true) return;
             if (!dayConfig || !dayConfig.nodes || !dayConfig.nodes[nodeId]) return;
-            if (entryLanlanName && entryLanlanName !== currentLanlanName) return;
+            if (entryCharacterName && entryCharacterName !== currentCharacterName) return;
             var matchesActiveRoute = routeActive
                 && !!routeSessionId
                 && String(entry.sessionId || '') === routeSessionId;
-            if (!entryLanlanName && !matchesActiveRoute) return;
+            if (!entryCharacterName && !matchesActiveRoute) return;
             if (routeActive && !matchesActiveRoute) return;
             if (!matchesActiveRoute && (
                 !Number.isFinite(updatedAt)
@@ -565,10 +565,10 @@
         return best;
     }
 
-    function hasIncompleteStoredSession(lanlanName) {
+    function hasIncompleteStoredSession(characterName) {
         var store = readStore();
         var days = store && store.days && typeof store.days === 'object' ? store.days : {};
-        var expectedLanlanName = String(lanlanName || '');
+        var expectedCharacterName = String(characterName || '');
         return Object.keys(days).some(function (day) {
             var entry = days[day];
             return !!(
@@ -577,7 +577,7 @@
                 && entry.completed !== true
                 && entry.sessionId
                 && entry.nodeId
-                && (!expectedLanlanName || !entry.lanlanName || String(entry.lanlanName) === expectedLanlanName)
+                && (!expectedCharacterName || !entry.lanlanName || String(entry.lanlanName) === expectedCharacterName)
             );
         });
     }
@@ -588,11 +588,11 @@
 
     function discardUnrestorableRoute(routeState, reason) {
         var state = routeState && typeof routeState === 'object' ? routeState : {};
-        var lanlanName = String(state.lanlan_name || resolveLanlanName() || '');
+        var characterName = String(state.lanlan_name || resolveCharacterName() || '');
         // An active route without a matching local snapshot may belong to a newer
         // renderer. Its ownership cannot be proven here, so do not clear or end it.
         if (state.icebreaker_active === true) return Promise.resolve(false);
-        broadcastIcebreakerClearChoicePromptSource(SOURCE, reason || 'icebreaker_restore_unavailable', lanlanName);
+        broadcastIcebreakerClearChoicePromptSource(SOURCE, reason || 'icebreaker_restore_unavailable', characterName);
         return Promise.resolve(false);
     }
 
@@ -607,13 +607,13 @@
             if (!canContinue || activeSession) return null;
             return waitForPageConfigForRestore().then(function (configReady) {
                 if (!configReady || activeSession) return null;
-                var configuredLanlanName = resolveLanlanName();
-                if (!configuredLanlanName || !hasIncompleteStoredSession(configuredLanlanName)) return null;
+                var configuredCharacterName = resolveCharacterName();
+                if (!configuredCharacterName || !hasIncompleteStoredSession(configuredCharacterName)) return null;
                 return Promise.all([
-                    loadIcebreakerRouteStateForRestore(configuredLanlanName),
+                    loadIcebreakerRouteStateForRestore(configuredCharacterName),
                     loadScriptsForRestore(),
                     loadLocaleForRestore(currentLocale()),
-                    Promise.resolve(configuredLanlanName)
+                    Promise.resolve(configuredCharacterName)
                 ]);
             });
         }).then(function (results) {
@@ -622,20 +622,20 @@
             var scripts = results[1];
             var localeData = results[2];
             if (!routeResult.loaded || !scripts || !localeData) return false;
-            var configuredLanlanName = String(results[3] || '');
-            if (!configuredLanlanName || resolveLanlanName() !== configuredLanlanName) return false;
-            var restoreLanlanName = configuredLanlanName;
-            var snapshot = findRestorableDaySnapshot(routeResult.state, scripts, restoreLanlanName);
+            var configuredCharacterName = String(results[3] || '');
+            if (!configuredCharacterName || resolveCharacterName() !== configuredCharacterName) return false;
+            var restoreCharacterName = configuredCharacterName;
+            var snapshot = findRestorableDaySnapshot(routeResult.state, scripts, restoreCharacterName);
             if (!snapshot) {
                 return discardUnrestorableRoute(routeResult.state, 'icebreaker_restore_unavailable');
             }
 
-            var lanlanName = String(
-                restoreLanlanName
+            var characterName = String(
+                restoreCharacterName
                 || snapshot.entry.lanlanName
                 || ''
             );
-            if (!lanlanName) {
+            if (!characterName) {
                 return discardUnrestorableRoute(routeResult.state, 'icebreaker_restore_missing_lanlan');
             }
             if (!buildPromptOptions(snapshot.dayConfig.nodes[snapshot.nodeId], localeData).length) {
@@ -649,12 +649,12 @@
                 dayConfig: snapshot.dayConfig,
                 localeData: localeData,
                 nodeId: snapshot.nodeId,
-                lanlanName: lanlanName,
+                lanlanName: characterName,
                 sessionId: makeIcebreakerSessionId(snapshot.day)
             };
             return startIcebreakerRouteForRestore(session).then(function (started) {
                 if (!started) return false;
-                broadcastIcebreakerClearChoicePromptSource(SOURCE, 'icebreaker_session_restore', lanlanName);
+                broadcastIcebreakerClearChoicePromptSource(SOURCE, 'icebreaker_session_restore', characterName);
                 activeSession = session;
                 clearPendingGuideEndStateDay(String(session.day || ''));
                 markDay(session.day, {
@@ -780,7 +780,7 @@
     function broadcastIcebreaker(action, payload) {
         var message = Object.assign({
             action: action,
-            lanlan_name: resolveSessionLanlanName(activeSession),
+            lanlan_name: resolveSessionCharacterName(activeSession),
             timestamp: nextIcebreakerBridgeTimestamp()
         }, payload || {});
         var channel = getBroadcastChannel();
@@ -832,12 +832,12 @@
         });
     }
 
-    function broadcastIcebreakerClearChoicePromptSource(source, reason, lanlanName) {
+    function broadcastIcebreakerClearChoicePromptSource(source, reason, characterName) {
         broadcastIcebreaker(null, {
             action: 'icebreaker_clear_choice_prompt_source',
             source: source || SOURCE,
             reason: reason || 'icebreaker_source_reset',
-            lanlan_name: String(lanlanName || resolveSessionLanlanName(activeSession))
+            lanlan_name: String(characterName || resolveSessionCharacterName(activeSession))
         });
     }
 
@@ -848,7 +848,7 @@
         var currentSession = activeSession || {};
         var extra = meta && typeof meta === 'object' ? meta : {};
         var body = Object.assign({
-            lanlan_name: resolveSessionLanlanName(currentSession),
+            lanlan_name: resolveSessionCharacterName(currentSession),
             role: cleanRole,
             text: cleanText,
             session_id: String(currentSession.sessionId || ''),
@@ -927,12 +927,12 @@
         var nodeId = String(info.nodeId || '').trim();
         var choice = String(info.choice || '').trim();
         if (!nodeId || !choice) return Promise.resolve(false);
-        // 用 session 起始钉死的角色快照，而非点击时现取 resolveLanlanName()：若中途换了
+        // 用 session 起始钉死的角色快照，而非点击时现取 resolveCharacterName()：若中途换了
         // 当前角色，选项仍归属到 /route/start 激活的那个角色，避免把后半段路径写到错角色
         // 名下（正是这个 per-角色池要避免的串味）。同步取值，防 activeSession 在 await 中被清。
-        var lanlanName = String((activeSession && activeSession.lanlanName) || resolveLanlanName() || '');
+        var characterName = String((activeSession && activeSession.lanlanName) || resolveCharacterName() || '');
         var body = {
-            lanlan_name: lanlanName,
+            lanlan_name: characterName,
             session_id: String(info.sessionId || (activeSession && activeSession.sessionId) || ''),
             day: String(info.day || (activeSession && activeSession.day) || ''),
             node_id: nodeId,
@@ -1158,7 +1158,7 @@
         var requestSession = activeSession;
         var sessionId = requestSession && requestSession.sessionId ? requestSession.sessionId : '';
         var body = Object.assign({
-            lanlan_name: resolveSessionLanlanName(requestSession),
+            lanlan_name: resolveSessionCharacterName(requestSession),
             line: line,
             request_id: makeMessageId('icebreaker-tts'),
             session_id: sessionId,
@@ -1348,7 +1348,7 @@
             : null;
         var localeData = info.localeData || (session && session.localeData) || {};
         var body = Object.assign({
-            lanlan_name: String((session && session.lanlanName) || resolveLanlanName() || ''),
+            lanlan_name: String((session && session.lanlanName) || resolveCharacterName() || ''),
             session_id: String(info.sessionId || (session && session.sessionId) || ''),
             day: String(info.day || (session && session.day) || ''),
             node_id: bodyNodeId,
@@ -1975,7 +1975,7 @@
                 localeData: localeData || {},
                 nodeId: dayConfig.root,
                 // 钉死本 session 的角色：后续选项写入用这个快照而非现取，避免中途换角色串味。
-                lanlanName: resolveLanlanName(),
+                lanlanName: resolveCharacterName(),
                 sessionId: makeIcebreakerSessionId(dayKey)
             };
             createdSession = nextSession;

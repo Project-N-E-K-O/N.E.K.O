@@ -19,7 +19,7 @@ Formerly the monolithic ``app/memory_server.py`` (4.6k lines); now split by
 domain following the ``main_routers/game_router`` runtime pattern (mutable
 state co-located with its consumers):
 
-  - ``_shared``           — logging setup + ``validate_lanlan_name``
+  - ``_shared``           — logging setup + ``validate_character_name_param``
                             (dependency root, imports no sibling)
   - ``rows``              — pure SQL-row / message-list extraction helpers
   - ``gates``             — maintenance state, feature switches, idle
@@ -88,7 +88,7 @@ if sys.path[0:1] != [_repo_root]:
 from app.runtime_bindings import install_runtime_bindings as _install_runtime_bindings
 _install_runtime_bindings()
 
-from ._shared import logger, log_config, validate_lanlan_name  # noqa: F401
+from ._shared import logger, log_config, validate_character_name_param  # noqa: F401
 
 from . import gates  # noqa: F401
 from .gates import (  # noqa: F401

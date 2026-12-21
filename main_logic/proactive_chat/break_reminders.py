@@ -29,6 +29,7 @@ from config import (
 from config.prompts.prompts_activity import BREAK_REMINDER_REGEN_INSTRUCTION
 from config.prompts.prompts_proactive import BEGIN_GENERATE
 from config.prompts.prompts_sys import _loc
+from main_logic.proactive_chat.attention import DispatchSkipped, FirstOutputGuard, ProactiveDispatch
 from main_logic.proactive_chat.state import (
     _proactive_feed_rejected_for_takeover,
     _release_proactive_turn,
@@ -121,14 +122,14 @@ def _break_reminder_silence_since(mgr) -> float | None:
 def _score_unanswered_break_reminder(
     *,
     corpus,
-    lanlan_name: str,
+    character_name: str,
     text: str,
     mgr,
 ):
     """Best-effort long-window score for a direct break-reminder draft."""
     try:
         return corpus.score_unanswered_proactive_draft(
-            lanlan_name,
+            character_name,
             text,
             silence_since=_break_reminder_silence_since(mgr),
         )
@@ -269,7 +270,7 @@ def _render_work_break_game_invite_prompt(
 
 async def _deliver_break_reminder_via_llm(
     *,
-    lanlan_name: str,
+    character_name: str,
     mgr,
     config_manager,
     system_prompt: str,
@@ -277,6 +278,7 @@ async def _deliver_break_reminder_via_llm(
     lang: str,
     timeout_seconds: float = 25.0,
     round_id: str | None = None,
+    dispatch: ProactiveDispatch | None = None,
 ) -> BreakReminderDeliveryResult:
     """Minimal Phase 2 LLM stream delivery for break reminders.
 
@@ -311,15 +313,18 @@ async def _deliver_break_reminder_via_llm(
         if not chat_model or (not chat_api_key and chat_provider_type != 'chatgpt'):
             logger.warning(
                 "[%s] break reminder skipped: conversation model misconfigured",
-                lanlan_name,
+                character_name,
             )
             return BreakReminderDeliveryResult()
     except Exception as cfg_err:
         logger.warning(
             "[%s] break reminder skipped: model config fetch failed: %s",
-            lanlan_name,
+            character_name,
             cfg_err,
         )
+        return BreakReminderDeliveryResult()
+
+    if dispatch is not None and not dispatch.current():
         return BreakReminderDeliveryResult()
 
     # Idle gate (10s) — same threshold mini-game invite uses. If the user just
@@ -337,10 +342,13 @@ async def _deliver_break_reminder_via_llm(
     def _round_retired() -> bool:
         # A restart resets the state machine, so the SID checks below cannot see
         # it; the old reminder must not speak into or commit to the new round.
-        return round_id is not None and mgr.state.proactive_round_id != round_id
+        return (
+            (round_id is not None and mgr.state.proactive_round_id != round_id)
+            or (dispatch is not None and not dispatch.current())
+        )
 
     try:
-        await get_anti_repeat_corpus().apreload(lanlan_name)
+        await get_anti_repeat_corpus().apreload(character_name)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("[AntiRepeat] break-reminder preload skipped: %s", exc)
 
@@ -367,6 +375,9 @@ async def _deliver_break_reminder_via_llm(
 
     from utils.token_tracker import set_call_type
 
+    # Initial stream and optional rewrite share the opening, but each needs
+    # its own resource reservation and usage receipt.
+    make_client = dispatch.wrap(create_chat_llm_async) if dispatch is not None else create_chat_llm_async
     set_call_type("proactive")
     full_text = ""
     aborted = False
@@ -375,7 +386,7 @@ async def _deliver_break_reminder_via_llm(
 
     try:
         async with asyncio.timeout(timeout_seconds):
-            async with await create_chat_llm_async(
+            async with await make_client(
                 chat_model,
                 chat_base_url,
                 chat_api_key,
@@ -386,7 +397,7 @@ async def _deliver_break_reminder_via_llm(
                 timeout=timeout_seconds,
             ) as llm:
                 async for chunk in llm.astream(messages):
-                    if mgr.state.is_proactive_preempted(proactive_sid):
+                    if _round_retired() or mgr.state.is_proactive_preempted(proactive_sid):
                         aborted = True
                         break
                     content = chunk.content if hasattr(chunk, "content") else ""
@@ -418,16 +429,20 @@ async def _deliver_break_reminder_via_llm(
         # Flush remaining pass_probe (if it doesn't itself contain [PASS]).
         if not aborted and pass_probe and "[PASS]" not in pass_probe.upper():
             full_text += pass_probe
+    except DispatchSkipped:
+        raise
     except (asyncio.TimeoutError, Exception) as exc:
         logger.warning(
             "[%s] break reminder LLM stream failed (channel=%s): %s: %s",
-            lanlan_name,
+            character_name,
             channel,
             type(exc).__name__,
             exc,
         )
         aborted = True
 
+    if _round_retired():
+        return BreakReminderDeliveryResult()
     if aborted or not full_text.strip():
         await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
@@ -440,7 +455,7 @@ async def _deliver_break_reminder_via_llm(
     ):
         logger.info(
             "[%s] break reminder abandoned after user interaction during generation",
-            lanlan_name,
+            character_name,
         )
         await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
@@ -454,7 +469,7 @@ async def _deliver_break_reminder_via_llm(
     if anti_repeat_corpus is not None:
         unanswered_repeat_signal = _score_unanswered_break_reminder(
             corpus=anti_repeat_corpus,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             text=text,
             mgr=mgr,
         )
@@ -476,7 +491,7 @@ async def _deliver_break_reminder_via_llm(
             # draft's phrase instead, or the per-candidate handling record points
             # at a fragment that had nothing to do with the block.
             record_anti_repeat_decision(
-                lanlan_name,
+                character_name,
                 AntiRepeatDecision(
                     source="break_reminder",
                     reasons=("unanswered_repeat",),
@@ -499,7 +514,7 @@ async def _deliver_break_reminder_via_llm(
             SystemMessage(content=system_prompt),
             HumanMessage(content=f"{instruction}\n\n{begin_text}"),
         ]
-        if mgr.state.is_proactive_preempted(proactive_sid):
+        if _round_retired() or mgr.state.is_proactive_preempted(proactive_sid):
             record_break_repeat_effect("abandoned_user_interaction")
             return BreakReminderDeliveryResult()
         silence_since_before_regen = _break_reminder_silence_since(mgr)
@@ -507,7 +522,7 @@ async def _deliver_break_reminder_via_llm(
         regen_timeout = min(20.0, timeout_seconds)
         try:
             async with asyncio.timeout(regen_timeout):
-                async with await create_chat_llm_async(
+                async with await make_client(
                     chat_model,
                     chat_base_url,
                     chat_api_key,
@@ -522,15 +537,17 @@ async def _deliver_break_reminder_via_llm(
                         if hasattr(regen_response, "content")
                         else ""
                     ) or ""
+        except DispatchSkipped:
+            raise
         except Exception as exc:
             logger.warning(
                 "[%s] break reminder regen failed (channel=%s): %s",
-                lanlan_name,
+                character_name,
                 channel,
                 exc,
             )
 
-        if mgr.state.is_proactive_preempted(proactive_sid):
+        if _round_retired() or mgr.state.is_proactive_preempted(proactive_sid):
             record_break_repeat_effect("abandoned_user_interaction")
             return BreakReminderDeliveryResult()
         silence_since_after_regen = _break_reminder_silence_since(mgr)
@@ -541,7 +558,7 @@ async def _deliver_break_reminder_via_llm(
             record_break_repeat_effect("abandoned_user_interaction")
             logger.info(
                 "[%s] break reminder abandoned after user interaction during regen",
-                lanlan_name,
+                character_name,
             )
             await _release_proactive_turn(mgr, proactive_sid)
             return BreakReminderDeliveryResult()
@@ -557,7 +574,7 @@ async def _deliver_break_reminder_via_llm(
 
         regen_signal = _score_unanswered_break_reminder(
             corpus=anti_repeat_corpus,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             text=cleaned,
             mgr=mgr,
         )
@@ -572,7 +589,7 @@ async def _deliver_break_reminder_via_llm(
             )
             logger.info(
                 "[%s] break reminder regen still repeats unanswered content; drop",
-                lanlan_name,
+                character_name,
             )
             await _release_proactive_turn(mgr, proactive_sid)
             return BreakReminderDeliveryResult(repeat_suppressed=True)
@@ -583,6 +600,7 @@ async def _deliver_break_reminder_via_llm(
     # draft can already be audible while the long-window guard is still running.
     if _round_retired():
         return BreakReminderDeliveryResult()
+    guard = FirstOutputGuard.for_turn(dispatch)
     try:
         expected_user_engagement_time = getattr(
             mgr,
@@ -594,16 +612,19 @@ async def _deliver_break_reminder_via_llm(
             expected_speech_id=proactive_sid,
             expected_user_engagement_time=expected_user_engagement_time,
             **delivery_round,
+            **({"first_output_allowed": guard} if guard is not None else {}),
         )
     except Exception as exc:
         logger.warning(
             "[%s] break reminder TTS feed failed (channel=%s): %s: %s",
-            lanlan_name,
+            character_name,
             channel,
             type(exc).__name__,
             exc,
         )
         await _release_proactive_turn(mgr, proactive_sid)
+        return BreakReminderDeliveryResult()
+    if guard is not None and guard.rejected:
         return BreakReminderDeliveryResult()
     if tts_accepted is False and _proactive_feed_rejected_for_takeover(
         mgr,
@@ -612,14 +633,14 @@ async def _deliver_break_reminder_via_llm(
     ):
         logger.info(
             "[%s] break reminder TTS dropped after user interaction or takeover",
-            lanlan_name,
+            character_name,
         )
         await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
     if tts_accepted is False:
         logger.warning(
             "[%s] break reminder TTS enqueue failed; committing text without audio",
-            lanlan_name,
+            character_name,
         )
     if _round_retired():
         return BreakReminderDeliveryResult()
@@ -628,15 +649,20 @@ async def _deliver_break_reminder_via_llm(
         expected_speech_id=proactive_sid,
         expected_user_engagement_time=expected_user_engagement_time,
         **delivery_round,
+        **(guard.before_text(tts_accepted) if guard is not None else {}),
     )
     if not committed:
+        if guard is not None and guard.rejected:
+            return BreakReminderDeliveryResult()
         # The guarded feed already queued this reminder. A UI interaction
         # before commit must retract that stale TTS as well as skip display.
         await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
 
-    _record_proactive_chat(lanlan_name, text, channel=channel)
-    print(f"[{lanlan_name}] break reminder delivered (channel={channel}): {text[:80]}…")
+    if dispatch is not None:
+        dispatch.delivered()
+    _record_proactive_chat(character_name, text, channel=channel)
+    print(f"[{character_name}] break reminder delivered (channel={channel}): {text[:80]}…")
     return BreakReminderDeliveryResult(
         delivered_text=text,
         proactive_sid=proactive_sid,

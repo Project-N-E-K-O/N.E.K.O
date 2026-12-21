@@ -12,7 +12,7 @@ from utils.config_manager import get_config_manager
 config = get_config_manager()
 ```
 
-`get_config_manager()` はプロセス内で一つのインスタンスをキャッシュします。最初の通常アクセス時に、設定、カード画像、メモリの移行を実行します。旧 Documents メモリの import は best-effort で、失敗しても起動を妨げません。
+`get_config_manager()` はプロセス内で一つのインスタンスをキャッシュします。最初の通常アクセス時に、設定、カード画像、メモリの移行を実行します。旧 Documents メモリの import は best-effort で、失敗しても起動を妨げません。元のファイルを削除するため、ユーザーの N.E.K.O が実際に使うデータルートでだけ実行され、`NEKO_STORAGE_SELECTED_ROOT` で特定のプロセスだけに割り当てたルートでは実行されません。
 
 起動 phase 0 では `get_config_manager(migrate=False)` を使い、移行せずに manager だけを構築できます。`reset_config_manager_cache()` はテストと制御された再初期化用です。アプリケーションコードで競合する複数の manager を作成しないでください。
 

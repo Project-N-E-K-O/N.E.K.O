@@ -19,12 +19,13 @@ comprehending in the finally, or by leaving the try one way only.
 """
 import ast
 
-from tests.repo_ast_cache import parse_source_file
+from tests.repo_ast_cache import parse_source_file, read_source_file
 from tests.unit.test_no_return_through_looping_finally import (
     _NESTED_SCOPES,
     REPO_ROOT,
     _own_nodes,
     _packaged_sources,
+    may_use_in_finally,
 )
 
 
@@ -240,6 +241,8 @@ def test_detector_accepts_shapes_nuitka_compiles():
 def test_repository_has_no_comprehension_in_multi_exit_finally():
     violations = []
     for path in _packaged_sources():
+        if not may_use_in_finally(read_source_file(path), "for"):
+            continue
         try:
             tree = parse_source_file(path)
         except SyntaxError:

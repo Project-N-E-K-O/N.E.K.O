@@ -64,7 +64,7 @@ def captured(tmp_path, monkeypatch):
     store = _store(tmp_path)
     prompts: list[str] = []
 
-    async def _capture(prompt, lanlan_name, **_kwargs):
+    async def _capture(prompt, character_name, **_kwargs):
         prompts.append(prompt)
         return []
 
@@ -126,7 +126,7 @@ async def test_late_received_messages_date_the_pinned_section_from_the_conversat
     messages = _stored_rows_as_messages([(said - timedelta(hours=1), "明天上午考科目二"), (said, "先睡了")])
     admitted: list = []
 
-    async def _admit(lanlan_name, accepted, *, conversation_at=None, **_kwargs):
+    async def _admit(character_name, accepted, *, conversation_at=None, **_kwargs):
         admitted.append(conversation_at)
 
     monkeypatch.setattr(store, "_allm_call_with_retries", _AsyncMock(return_value=[]))
@@ -210,7 +210,7 @@ async def test_ai_aware_pinned_section_uses_the_clock_the_prompt_stated(tmp_path
     messages = _stored_rows_as_messages([(said - timedelta(hours=1), "明天上午考科目二"), (said, "先睡了")])
     admitted: list = []
 
-    async def _admit(lanlan_name, accepted, *, conversation_at=None, **_kwargs):
+    async def _admit(character_name, accepted, *, conversation_at=None, **_kwargs):
         admitted.append(conversation_at)
 
     monkeypatch.setattr(store, "_allm_call_with_retries", _AsyncMock(return_value=[]))

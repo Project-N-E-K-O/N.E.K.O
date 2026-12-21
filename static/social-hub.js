@@ -193,18 +193,20 @@
     var value = window.t(key, params || {});
     return !value || value === key ? interpolate(fallback, params) : value;
   }
-  function svgIcon(className, paths) {
-    var ns = 'http://www.w3.org/2000/svg';
-    var svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('class', className);
+  // 图标统一走登记表（window.NekoIcons，static/avatar/avatar-ui-icons.js；首页和独立窗口都先加载它）。
+  // 没加载到时（只挂了这个脚本的测试页）出一个同样大小的空 <svg> 占位，排版不跳。
+  // entry：入口图标（标题前的星球、空状态的大图），晴窗是剪纸、星辉是细线
+  function hubIcon(name, className, entry) {
+    var icons = window.NekoIcons;
+    if (icons && typeof icons.create === 'function') {
+      return icons.create(name, { className: className, entry: !!entry });
+    }
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'nk-icon ' + className);
     svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('focusable', 'false');
     svg.setAttribute('aria-hidden', 'true');
-    paths.forEach(function (d) {
-      var path = document.createElementNS(ns, 'path');
-      path.setAttribute('d', d);
-      svg.appendChild(path);
-    });
+    svg.setAttribute('data-nk-icon', name);
     return svg;
   }
   function focusKey(node, key) {
@@ -773,15 +775,7 @@
     toggle.setAttribute('aria-haspopup', 'menu');
     toggle.setAttribute('aria-expanded', state.presenceMenuOpen ? 'true' : 'false');
     if (state.presenceMenuOpen) toggle.setAttribute('aria-controls', 'neko-social-hub-presence-menu');
-    var arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    arrow.setAttribute('class', 'neko-social-hub-presence-arrow');
-    arrow.setAttribute('viewBox', '0 0 16 16');
-    arrow.setAttribute('focusable', 'false');
-    arrow.setAttribute('aria-hidden', 'true');
-    var arrowPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    arrowPath.setAttribute('d', 'M3 6 L8 11 L13 6');
-    arrow.appendChild(arrowPath);
-    toggle.appendChild(arrow);
+    toggle.appendChild(hubIcon('chev-down', 'nk-icon--xs neko-social-hub-presence-arrow'));
     titleRow.appendChild(toggle);
     picker.appendChild(titleRow);
     picker.appendChild(el('span', 'neko-social-hub-presence-label',
@@ -1071,9 +1065,10 @@
     var dismissLabel = tr('visit.socialHub.dismissRecommendation', '不再推荐 {{name}}', {
       name: recommendation.displayName
     });
-    var dismiss = button('×', 'neko-social-hub-recommendation-dismiss', function () {
+    var dismiss = button('', 'neko-social-hub-recommendation-dismiss', function () {
       dismissRecommendation(recommendation);
     });
+    dismiss.appendChild(hubIcon('x', 'neko-social-hub-dismiss-icon'));
     dismiss.setAttribute('aria-label', dismissLabel);
     dismiss.title = dismissLabel;
     focusKey(dismiss, 'recommendation-dismiss-' + recommendation.id);
@@ -1268,17 +1263,17 @@
     friends.forEach(function (friend) { list.appendChild(friendRow(friend)); });
     target.appendChild(list);
   }
+  // 空状态的大图（入口图标）：还没登录 user、还没有互关好友 users、加载失败 cloud-alert
   var EMPTY_ICONS = {
-    login: ['M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4.5 20a7.5 7.5 0 0 1 15 0'],
-    friends: ['M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z', 'M2.5 20a6.5 6.5 0 0 1 13 0',
-      'M16 4.3a3.5 3.5 0 0 1 0 6.4', 'M18 14.2a6.5 6.5 0 0 1 3.5 5.8'],
-    offline: ['M7 18h10.5a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.6 9.1 4.5 4.5 0 0 0 7 18z', 'M12 9.5v4', 'M12 16.2v.1']
+    login: 'user',
+    friends: 'users',
+    offline: 'cloud-alert'
   };
   function renderEmpty(target) {
     var empty = el('section', 'neko-social-hub-empty');
     if (state.loading) {
       empty.classList.add('is-loading');
-      empty.appendChild(el('span', 'neko-social-hub-spinner'));
+      empty.appendChild(hubIcon('spinner', 'neko-social-hub-spinner'));
       empty.appendChild(el('span', 'neko-social-hub-empty-hint', tr('visit.socialHub.loadingFriends', '正在读取互关好友…')));
       target.appendChild(empty);
       return;
@@ -1318,7 +1313,9 @@
     }
     empty.classList.add('is-' + kind);
     var badge = el('span', 'neko-social-hub-empty-badge');
-    badge.appendChild(svgIcon('neko-social-hub-empty-icon', EMPTY_ICONS[kind]));
+    // 加载失败那颗要跟着红色（danger）走，收成一个颜色（nk-icon--mono），不出主色和粉色叠影
+    badge.appendChild(hubIcon(EMPTY_ICONS[kind],
+      'neko-social-hub-empty-icon' + (kind === 'offline' ? ' nk-icon--mono' : ''), true));
     empty.appendChild(badge);
     empty.appendChild(el('strong', 'neko-social-hub-empty-title', title));
     empty.appendChild(el('span', 'neko-social-hub-empty-hint', hint));
@@ -1449,12 +1446,15 @@
     }
     panel.replaceChildren();
     var header = el('header', 'neko-social-hub-header');
-    header.appendChild(image('/static/icons/neko_community_on.png', '', 'neko-social-hub-logo'));
+    // 标题前的星球：和打开这个面板的圆钮同一颗登记表 planet（入口图标）
+    header.appendChild(hubIcon('planet', 'neko-social-hub-logo', true));
     header.appendChild(el('h2', 'neko-social-hub-title', tr('buttons.social', '喵宇宙')));
     // 完整社区里实际是看卡、铸造和私信；直接写出来，比“打开完整社区”更好懂。
-    var communityLink = button(tr('visit.socialHub.openCommunity', '卡牌 · 铸造 · 私信'), 'neko-social-hub-community-link', openCommunity);
+    // 字包一层 span，才能和小按钮一样裁到大写字高，图标和字在一条中线上
+    var communityLink = button('', 'neko-social-hub-community-link', openCommunity);
+    communityLink.appendChild(el('span', 'neko-social-hub-community-label', tr('visit.socialHub.openCommunity', '卡牌 · 铸造 · 私信')));
     communityLink.title = tr('visit.socialHub.openCommunityHint', '打开完整社区：看卡、铸造（抽卡）、私信');
-    communityLink.appendChild(svgIcon('neko-social-hub-community-arrow', ['M7 17 17 7', 'M8 7h9v9']));
+    communityLink.appendChild(hubIcon('external', 'nk-icon--xs neko-social-hub-community-arrow'));
     // 独立窗口没有宿主桥时打不开社区，不放这个点了没反应的入口。
     if (canOpenCommunity()) header.appendChild(focusKey(communityLink, 'open-community'));
     panel.appendChild(header);

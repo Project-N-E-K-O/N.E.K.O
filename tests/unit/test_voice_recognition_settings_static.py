@@ -2,14 +2,17 @@ import json
 import re
 from pathlib import Path
 
+from tests.support.websocket_source_harness import read_websocket_source
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 ROOT = Path(__file__).resolve().parents[2]
-APP_STATE = ROOT / "static" / "app" / "app-state.js"
-APP_SETTINGS = ROOT / "static" / "app" / "app-settings.js"
-APP_AUDIO_CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
+APP_STATE = ROOT / "frontend/app-shell/src/foundation/app-state.ts"
+APP_SETTINGS = resolve_migrated_part_path(ROOT / "static" / "app" / "app-settings.js")
+APP_AUDIO_CAPTURE = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js")
 AVATAR_MENU = ROOT / "static" / "avatar" / "avatar-ui-menu.js"
-SETTINGS_STORE = ROOT / "static" / "app" / "app-settings-store.js"
-ASR_RUNTIME = ROOT / "main_logic" / "core" / "asr_runtime.py"
+SETTINGS_STORE = resolve_migrated_part_path(ROOT / "static" / "app" / "app-settings-store.js")
+ASR_PIPELINE = ROOT / "main_logic" / "core" / "asr_pipeline.py"
 LOCALE_DIR = ROOT / "static" / "locales"
 LOCALES = ("en", "es", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW")
 
@@ -66,7 +69,7 @@ def test_reset_defaults_match_new_profile_voice_defaults() -> None:
 
 
 def test_backend_defaults_missing_independent_asr_preference_off() -> None:
-    runtime = ASR_RUNTIME.read_text(encoding="utf-8")
+    runtime = ASR_PIPELINE.read_text(encoding="utf-8")
 
     assert 'settings.get("independentAsrEnabled", False)' in runtime
 
@@ -114,7 +117,7 @@ def test_voice_recognition_lives_only_in_the_settings_window() -> None:
     assert "key: 'independentAsrEnabled'," in card
     assert "key: 'voiceInputResourceOptimizationEnabled'," in card
     store = SETTINGS_STORE.read_text(encoding="utf-8")
-    assert "const markVoicePending = (activeRoute) => call('markVoiceSettingsPending', activeRoute);" in store
+    assert "const markVoicePending = (activeRoute?: boolean | null) => call('markVoiceSettingsPending', activeRoute);" in store
     assert "if (typeof window.persistVoiceSettingChange === 'function') window.persistVoiceSettingChange();" in store
     write = _store_key("independentAsrEnabled")
     # A change made during a call records which route that call is really on,
@@ -278,7 +281,7 @@ def test_async_asr_status_copy_uses_the_caller_provider_key() -> None:
 def test_local_asr_preference_is_a_shared_conversation_setting() -> None:
     state = APP_STATE.read_text(encoding="utf-8")
     settings = APP_SETTINGS.read_text(encoding="utf-8")
-    runtime = ASR_RUNTIME.read_text(encoding="utf-8")
+    runtime = ASR_PIPELINE.read_text(encoding="utf-8")
     reset_defaults = settings.split(
         "function _defaultConversationSettingsForReset()",
         maxsplit=1,
@@ -303,7 +306,7 @@ def test_frontend_provider_preference_values_match_the_backend_allowlist() -> No
 
     settings = APP_SETTINGS.read_text(encoding="utf-8")
     body = settings.split(
-        "function _normalizeIndependentAsrProviderPreference(value)",
+        "function _normalizeIndependentAsrProviderPreference(value: unknown)",
         maxsplit=1,
     )[1].split("}", maxsplit=1)[0]
     match = re.search(r"return \[([^\]]*)\]\.indexOf\(value\)", body)
@@ -338,24 +341,18 @@ def test_local_asr_toggle_follows_the_independent_asr_gate() -> None:
     assert "'neko:core-api-capability-changed'" in card
     assert "'neko:conversation-settings-hydrated'" in card
     assert "localAsrAvailable: null" in APP_STATE.read_text(encoding="utf-8")
-    websocket = (ROOT / "static" / "app" / "app-websocket.js").read_text(
-        encoding="utf-8"
-    )
+    websocket = read_websocket_source()
     assert "data.localAsrAvailable" in websocket
 
 
 def test_dependency_missing_status_has_its_own_toast() -> None:
-    websocket = (ROOT / "static" / "app" / "app-websocket.js").read_text(
-        encoding="utf-8"
-    )
+    websocket = read_websocket_source()
     assert "statusCode === 'ASR_INDEPENDENT_DEPENDENCY_MISSING'" in websocket
     assert "window.t('microphone.localAsrDependencyMissing')" in websocket
 
 
 def _independent_asr_status_block() -> str:
-    websocket = (ROOT / "static" / "app" / "app-websocket.js").read_text(
-        encoding="utf-8"
-    ).replace(chr(13) + chr(10), chr(10))
+    websocket = read_websocket_source().replace(chr(13) + chr(10), chr(10))
     return websocket.split(
         "if (statusCode && statusCode.indexOf('ASR_INDEPENDENT_') === 0)", 1
     )[1].split("if (statusCode === 'TTS_CONNECTION_FAILED')", 1)[0]
@@ -374,10 +371,8 @@ def test_preparing_status_informs_without_tearing_the_route_down() -> None:
 
 
 def _toast_helper(name: str) -> str:
-    websocket = (ROOT / "static" / "app" / "app-websocket.js").read_text(
-        encoding="utf-8"
-    ).replace(chr(13) + chr(10), chr(10))
-    return websocket.split(f"function {name}(reason) {{", 1)[1].split(
+    websocket = read_websocket_source().replace(chr(13) + chr(10), chr(10))
+    return websocket.split(f"function {name}(reason: string) {{", 1)[1].split(
         chr(10) + "    }", 1
     )[0]
 
@@ -461,11 +456,7 @@ def test_provider_preference_handshake_authority_mirrors_the_other_asr_keys() ->
 def test_settings_hydrated_event_fires_after_the_server_merge() -> None:
     # The open voice panel re-decides its local-ASR switch on this event; fired
     # before the merge it would still read the boot default preference.
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js").read_text(
-        encoding="utf-8"
-    )
+    source = APP_SETTINGS.read_text(encoding="utf-8")
     assert source.count("neko:conversation-settings-hydrated") == 1
     assert "new CustomEvent('neko:conversation-settings-hydrated')" in source
     # Both anchors live in the same GET-merge callback: the merge log line comes
@@ -481,11 +472,7 @@ def test_server_authoritative_provider_preference_is_not_filtered_as_stale() -> 
     # A peer window's server merge carries the provider preference as a
     # server-authoritative key (not an explicit change); discarding it as stale
     # would pin this window to an outdated preference forever.
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js").read_text(
-        encoding="utf-8"
-    )
+    source = APP_SETTINGS.read_text(encoding="utf-8")
     start = source.index("const providerPreferenceValueIsStale = !!meta")
     stale_rule = source[start:source.index(";", start)]
     assert "!providerPreferenceServerAuthoritative" in stale_rule
@@ -547,5 +534,3 @@ def test_asr_slot_overrides_the_voice_recognition_switches() -> None:
             assert voice.get(key), (locale, key)
             # One short status line: no trailing full stop.
             assert not voice[key].rstrip().endswith(("。", ".")), (locale, key)
-
-

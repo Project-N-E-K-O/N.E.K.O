@@ -116,9 +116,9 @@
             var type = player.getActiveAvatarModelType();
             if (type && type !== 'live2d') return null;
         }
-        var lanlan = window.LanLan1;
-        if (!lanlan || typeof lanlan.setMouth !== 'function' || !lanlan.live2dModel) return null;
-        return lanlan;
+        var avatarController = window.LanLan1;
+        if (!avatarController || typeof avatarController.setMouth !== 'function' || !avatarController.live2dModel) return null;
+        return avatarController;
     }
 
     function pacer() {

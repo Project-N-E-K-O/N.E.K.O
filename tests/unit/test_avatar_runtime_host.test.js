@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
@@ -532,7 +533,7 @@ test('2. Real production scripts auto-register all 4 symmetric adapters and Live
 
 test('3. Counterexample #8: hung VRM GLTFLoader superseded by switch back to Live2D without blocking or freezing PIXI global tickers', async () => {
     const win = makeEventBusWindow({
-        __LANLAN_IS_ELECTRON_PET__: true,
+        __NEKO_IS_ELECTRON_PET__: true,
         lanlan_config: { model_type: 'live2d', live3d_sub_type: '' },
         _cardExportPage: true,
         vrmModuleLoaded: true,
@@ -1089,7 +1090,7 @@ test('7. Same-tick Live2D->VRM->Live2D bounce-back guards async finalizeTicker A
             'static/live2d/live2d-init.js',
             'static/vrm/vrm-init.js',
         ],
-        winExtra: { __LANLAN_IS_ELECTRON_PET__: true },
+        winExtra: { __NEKO_IS_ELECTRON_PET__: true },
         sandboxExtra: {
             PIXI: {
                 live2d: { Live2DModel: { registerTicker() {} } },
@@ -1530,13 +1531,12 @@ test('11. Tutorial skip avoids activating PNGTuber, Live2D showContainer restore
         await host.activate({ kind: 'live2d', prepareOnly: true });
         assert.equal(canvas.style.pointerEvents, 'none', 'locked Live2D showContainer must keep pointerEvents=none');
 
-        // cleanupUI extra fields: _popupTimers cleared, _lockIconElement/_lockIconImages nulled, tickers nulled even when pixi_app is null.
+        // cleanupUI extra fields: _popupTimers cleared, _lockIconElement nulled, tickers nulled even when pixi_app is null.
         l2d.pixi_app = null;
         l2d._popupTimers = { mic: 701, screen: 702 };
         l2d._lockIconTicker = () => {};
         l2d._floatingButtonsTicker = () => {};
         l2d._lockIconElement = makeFakeElement('live2d-lock-icon');
-        l2d._lockIconImages = { locked: 'a.png' };
         l2d.cleanupFloatingButtons = () => {};
         l2d.closeAllPopups = () => {};
 
@@ -1547,7 +1547,6 @@ test('11. Tutorial skip avoids activating PNGTuber, Live2D showContainer restore
         assert.equal(l2d._lockIconTicker, null, 'cleanupUI must null _lockIconTicker even when pixi_app is null');
         assert.equal(l2d._floatingButtonsTicker, null, 'cleanupUI must null _floatingButtonsTicker even when pixi_app is null');
         assert.equal(l2d._lockIconElement, null);
-        assert.equal(l2d._lockIconImages, null);
     } finally {
         harness.cleanup();
     }
@@ -2156,7 +2155,7 @@ test('16. Real live2d-model.js + live2d-init.js: full switch preempts in-flight 
             'static/live2d/live2d-init.js',
         ],
         winExtra: {
-            __LANLAN_IS_ELECTRON_PET__: true,
+            __NEKO_IS_ELECTRON_PET__: true,
             lanlan_config: { model_type: 'live2d', live3d_sub_type: '', lanlan_name: 'lan' },
         },
         sandboxExtra: {
@@ -3529,8 +3528,8 @@ test('22. Round 3 regressions: host destroy/stale/deactivate guards, live2d prep
     }
 
     // 22E-2: Real app-character.js _restoreDeferredVrmUi restores #vrm-container, rendering & floating buttons on rollback while respecting goodbye/return state.
-    const appCharSrc = readRepoFile('static/app/app-character.js');
-    const helperAnchor = 'const _restoreDeferredVrmUi = (options = {}) => {';
+    const appCharSrc = flatDomainScript('static/app/app-character.js', { preserveSource: true });
+    const helperAnchor = 'const _restoreDeferredVrmUi = (options';
     const helperStart = appCharSrc.indexOf(helperAnchor);
     assert.notEqual(helperStart, -1, 'app-character.js must define _restoreDeferredVrmUi');
     const helperSlice = appCharSrc.slice(helperStart);
@@ -6917,20 +6916,20 @@ test('22J-10: real static/js/index.js activate() .catch rolls back preserved VRM
 });
 
 test('22J-11: real static/app/app-character.js pendingHotVrmRelay snapshots VRM config and rebuilds real vrm-ui-buttons on rollback', async () => {
-    const appCharSrc = readRepoFile('static/app/app-character.js');
-    const restoreFnStart = appCharSrc.indexOf('const _restoreDeferredVrmUi = (options = {}) => {');
+    const appCharSrc = flatDomainScript('static/app/app-character.js', { preserveSource: true });
+    const restoreFnStart = appCharSrc.indexOf('const _restoreDeferredVrmUi = (options');
     const restoreFnEnd = appCharSrc.indexOf('// dispose 延后保留的旧 MMD 实例', restoreFnStart);
     assert.ok(restoreFnStart > 0 && restoreFnEnd > restoreFnStart, '22J-11: must locate _restoreDeferredVrmUi in app-character.js');
     const restoreDeferredVrmUiSrc = appCharSrc.slice(restoreFnStart, restoreFnEnd);
 
     const relayStart = appCharSrc.indexOf('const pendingHotVrmRelay = (() => {');
     const relayEnd = appCharSrc.indexOf('const localModelPage = ownsLocalRenderer();', relayStart);
-    assert.ok(relayStart > 0 && relayEnd > relayStart, '22J-11: must locate pendingHotVrmRelay + previousLanlanConfig in app-character.js');
+    assert.ok(relayStart > 0 && relayEnd > relayStart, '22J-11: must locate pendingHotVrmRelay + previousCharacterConfig in app-character.js');
     const relayAndPrevCfgSrc = appCharSrc.slice(relayStart, relayEnd);
 
-    const restoreCfgStart = appCharSrc.indexOf('const restorePreviousLanlanConfig = () => {');
+    const restoreCfgStart = appCharSrc.indexOf('const restorePreviousCharacterConfig = () => {');
     const restoreCfgEnd = appCharSrc.indexOf('// 给延迟 UI 回调用的角色归属守护', restoreCfgStart);
-    assert.ok(restoreCfgStart > 0 && restoreCfgEnd > restoreCfgStart, '22J-11: must locate restorePreviousLanlanConfig in app-character.js');
+    assert.ok(restoreCfgStart > 0 && restoreCfgEnd > restoreCfgStart, '22J-11: must locate restorePreviousCharacterConfig in app-character.js');
     const restorePrevCfgSrc = appCharSrc.slice(restoreCfgStart, restoreCfgEnd);
 
     function MockVRMManagerForButtons() {
@@ -7058,8 +7057,8 @@ test('22J-11: real static/app/app-character.js pendingHotVrmRelay snapshots VRM 
             + `  return {\n`
             + `    hasRelay: Boolean(pendingHotVrmRelay),\n`
             + `    renderer,\n`
-            + `    previousLanlanConfig,\n`
-            + `    runRollback() { restorePreviousLanlanConfig(); _restoreDeferredVrmUi(); }\n`
+            + `    previousCharacterConfig,\n`
+            + `    runRollback() { restorePreviousCharacterConfig(); _restoreDeferredVrmUi(); }\n`
             + `  };\n`
             + `})()`,
             sandbox
@@ -7077,9 +7076,9 @@ test('22J-11: real static/app/app-character.js pendingHotVrmRelay snapshots VRM 
         const outValid = runAppCharSnapshotAndRollback();
         assert.equal(outValid.hasRelay, true, '22J-11a: valid pendingHotVrmRelay must be accepted');
         assert.equal(outValid.renderer, 'vrm', '22J-11a: renderer must be vrm instead of provisional pngtuber');
-        assert.equal(outValid.previousLanlanConfig.model_type, 'live3d');
-        assert.equal(outValid.previousLanlanConfig.live3d_sub_type, 'vrm');
-        assert.equal(outValid.previousLanlanConfig.vrm_model, '/user_vrm/hot-char.vrm');
+        assert.equal(outValid.previousCharacterConfig.model_type, 'live3d');
+        assert.equal(outValid.previousCharacterConfig.live3d_sub_type, 'vrm');
+        assert.equal(outValid.previousCharacterConfig.vrm_model, '/user_vrm/hot-char.vrm');
 
         // Simulate pre-socket catgirl switch failure rollback -> config restored BEFORE REAL vrm-ui-buttons.js guard runs!
         win.lanlan_config.lanlan_name = 'Bob';
@@ -7113,7 +7112,7 @@ test('22J-11: real static/app/app-character.js pendingHotVrmRelay snapshots VRM 
         const outInvalid = runAppCharSnapshotAndRollback();
         assert.equal(outInvalid.hasRelay, false, '22J-11b: mismatched hostToken relay must be rejected');
         assert.equal(outInvalid.renderer, 'pngtuber', '22J-11b: rejected relay must keep actual pngtuber renderer');
-        assert.equal(outInvalid.previousLanlanConfig.model_type, 'pngtuber');
+        assert.equal(outInvalid.previousCharacterConfig.model_type, 'pngtuber');
 
         // (c) Probe 4 regression: Live2D/MMD rollback with pending-commit VRM MUST NOT resurrect ghost VRM
         //     or clear _pendingCommitVrmSnapshot via _restoreDeferredVrmUi() / catch-block L2753!

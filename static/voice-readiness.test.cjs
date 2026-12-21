@@ -1,14 +1,16 @@
 'use strict';
+const { flatDomainScript } = require('../tests/helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { sessionControlModule } = require('../tests/frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const crypto = require('node:crypto').webcrypto;
 const input = require('./js/microphone-input.js');
-const { createSessionControlStore } = require('./app/session-control-store.js');
+const { createSessionControlStore } = sessionControlModule();
 const readinessSource = fs.readFileSync(path.join(__dirname, 'js/voice-identity-readiness.js'), 'utf8');
-const ownerSource = fs.readFileSync(path.join(__dirname, 'app/app-voice-readiness.js'), 'utf8');
+const ownerSource = flatDomainScript('static/app/app-voice-readiness.js');
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }
 function trackStream(readyState = 'live') {
     const track = { readyState, label: 'Actual device', enabled: true, stop() { this.readyState = 'ended'; }, getSettings() { return { deviceId: 'actual-device' }; } };
@@ -1175,11 +1177,12 @@ for (const timeoutFirst of [false, true]) {
 
 for (const cancelled of [false, true]) {
     test(`the microphone button waits for enrollment cleanup before starting the server${cancelled ? ' and honors cancellation' : ''}`, async () => {
-        const source = fs.readFileSync(path.join(__dirname, 'app/app-buttons.js'), 'utf8');
-        const marker = "async function handleStartVoiceAction() {";
-        const start = source.indexOf(marker) + marker.length;
+        const source = flatDomainScript('static/app/app-buttons.js', { preserveSource: true });
+        const marker = /async function handleStartVoiceAction\(\)\s*\{/.exec(source);
+        assert.ok(marker, 'microphone start handler exists');
+        const start = marker.index + marker[0].length;
         const end = source.indexOf('// Timeout (15s)', start);
-        assert.ok(start >= marker.length && end > start);
+        assert.ok(end > start);
         const closing = deferred(); const sent = []; let cleanupCalls = 0;
         const S = { isRecording: false, socket: { readyState: 1, send: raw => sent.push(JSON.parse(raw)) } };
         const sessionControl = createSessionControlStore({ document: null });
@@ -1577,18 +1580,18 @@ test('waiting feedback uses all eight locales and cannot override newer activati
             assert.equal(typeof expected, 'string', language + ': ' + reason);
             assert.ok(expected.length > 0);
             assert.equal(h.controller.activationStatus({ ...identity, revision: ++revision, state: 'waiting', reason }, h.S.socket), true);
-            assert.equal(panel.children[0].textContent, expected);
-            assert.equal(panel.children[1].hidden, true);
+            assert.equal(panel.children[1].textContent, expected);
+            assert.equal(panel.children[2].hidden, true);
             assert.equal(h.controller.blocked(), false);
         }
         for (const reason of ['frame_buffered', 'unrecognized_server_reason', '__proto__']) {
             h.controller.activationStatus({ ...identity, revision: ++revision, state: 'waiting', reason }, h.S.socket);
-            assert.equal(panel.children[0].textContent, locale.voiceIdentity.activation_waiting);
+            assert.equal(panel.children[1].textContent, locale.voiceIdentity.activation_waiting);
         }
         h.controller.activationStatus({ ...identity, revision: ++revision, state: 'active', reason: 'owner_confirmed' }, h.S.socket);
-        assert.equal(panel.children[0].textContent, locale.voiceIdentity.activation_active);
+        assert.equal(panel.children[1].textContent, locale.voiceIdentity.activation_active);
         assert.equal(h.controller.activationStatus({ ...identity, revision: revision - 1, state: 'waiting', reason: reasons[0] }, h.S.socket), false);
-        assert.equal(panel.children[0].textContent, locale.voiceIdentity.activation_active);
+        assert.equal(panel.children[1].textContent, locale.voiceIdentity.activation_active);
         h.controller.stopped();
         assert.equal(panel.hidden, true);
     }
@@ -1722,7 +1725,7 @@ test('an unconfirmed retry timeout fences audio and late control/status until an
     h.root.startMicCapture=async()=>{actions.push('start');h.S.isRecording=true;};
     const identity={session_id:'retry-session',microphone_generation:1,route_generation:1,profile_revision:1,permission_revision:1,revision:1,state:'unavailable'};
     h.controller.activationStatus(identity,h.S.socket);
-    const panel=h.document.body.children[0], retry=panel.children[1], restart=panel.children[2];
+    const panel=h.document.body.children[0], retry=panel.children[2], restart=panel.children[3];
     const pending=retry.emit('click');
     assert.equal(h.sent[0].event,'activation_retry');
     // Preparation notifications advance the object while the same retry is pending.
@@ -1741,7 +1744,7 @@ test('an unconfirmed retry timeout fences audio and late control/status until an
 test('a confirmed activation failure keeps retry available without automatically restarting input', async () => {
     const h=isolationHarness();h.S.isRecording=true;
     h.controller.activationStatus({session_id:'known-failure',microphone_generation:1,route_generation:1,profile_revision:1,permission_revision:1,revision:1,state:'unavailable'},h.S.socket);
-    const panel=h.document.body.children[0], retry=panel.children[1], restart=panel.children[2];
+    const panel=h.document.body.children[0], retry=panel.children[2], restart=panel.children[3];
     const pending=retry.emit('click');h.ack(h.sent[0],{ok:false,reason:'prepare_failed'});await pending;
     assert.equal(h.controller.blocked(),false);assert.equal(retry.hidden,false);assert.equal(restart.hidden,true);assert.equal(h.S.isRecording,true);
 });
@@ -1749,7 +1752,7 @@ test('a confirmed activation failure keeps retry available without automatically
 test('a retired retry acknowledgement cannot change a successor microphone retry button or fence', async () => {
     const h=isolationHarness();h.S.isRecording=true;
     const identity={session_id:'old-session',microphone_generation:1,route_generation:1,profile_revision:1,permission_revision:1,revision:1,state:'unavailable'};
-    h.controller.activationStatus(identity,h.S.socket);const retry=h.document.body.children[0].children[1];
+    h.controller.activationStatus(identity,h.S.socket);const retry=h.document.body.children[0].children[2];
     const old=retry.emit('click');h.controller.reset();
     h.controller.activationStatus({...identity,session_id:'new-session',microphone_generation:2},h.S.socket);
     const current=retry.emit('click');assert.equal(h.sent.length,2);assert.equal(retry.disabled,true);

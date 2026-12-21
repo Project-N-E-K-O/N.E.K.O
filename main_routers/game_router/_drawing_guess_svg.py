@@ -153,13 +153,13 @@ def _drawing_guess_round_memory_consent(
 
 
 async def _post_drawing_guess_memory_summary(
-    lanlan_name: str, summary: str
+    character_name: str, summary: str
 ) -> dict[str, Any]:
     """Post a Drawing Guess round summary using facade timeout configuration."""
     from . import drawing_guess as _dg
 
     return await _svc._post_drawing_guess_memory_summary(
-        lanlan_name,
+        character_name,
         summary,
         timeout_seconds=_dg.MEMORY_SUMMARY_TIMEOUT_SECONDS,
     )
@@ -169,7 +169,7 @@ async def _maybe_write_drawing_guess_memory_summary(
     *,
     session: dict[str, Any],
     locale: str,
-    lanlan_name: str,
+    character_name: str,
     correct: bool,
     answer: DrawingGuessWord,
     guessed_word: DrawingGuessWord | None,
@@ -181,7 +181,7 @@ async def _maybe_write_drawing_guess_memory_summary(
     return await _svc._maybe_write_drawing_guess_memory_summary(
         session=session,
         locale=locale,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         correct=correct,
         answer=answer,
         guessed_word=guessed_word,

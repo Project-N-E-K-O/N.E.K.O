@@ -45,7 +45,7 @@ body.theater-page {
   justify-content: space-between;
   gap: var(--nk-s-3);
   min-height: 56px;
-  padding: 10px 18px 10px 22px;
+  padding: 11px 18px 10px 22px;   /* 顶上多 1px 的原因见 neko-page.css 的页头 */
   background: var(--nk-page-sky-layers);
   background-blend-mode: normal, multiply, normal;
   border-bottom: 1px solid var(--nk-line);
@@ -593,14 +593,15 @@ min-height:0}
   color: var(--nk-ink-3);
 }
 
+/* 读存档的转圈：提示字由脚本整段写进去，图标只能留在 ::before；蒙版和登记表 spinner 同形（14px 下线画到 1.8 格） */
 .theater-detail-actions.is-session-loading .theater-session-hint::before {
   content: "";
   flex: none;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 1.5px solid color-mix(in srgb, var(--nk-primary) 28%, transparent);
-  border-top-color: var(--nk-primary);
+  width: 14px;
+  height: 14px;
+  background: var(--nk-primary);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.75a8.25 8.25 0 1 0 8.25 8.25'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.75a8.25 8.25 0 1 0 8.25 8.25'/%3E%3C/svg%3E") center / contain no-repeat;
   animation: theater-spin 0.8s linear infinite;
 }
 
@@ -1056,7 +1057,7 @@ min-height:0}
 
 @media (max-width: 480px) {
   .theater-selector-shell > .theater-title-bar {
-    padding: 8px 10px 8px 14px;
+    padding: 9px 10px 8px 14px;
   }
 
   .theater-title-copy {

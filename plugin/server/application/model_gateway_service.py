@@ -18,7 +18,7 @@ import anyio
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2 as httpx
 
 from plugin.server.domain.model_config import ModelSlot, wire_protocol
 from plugin.server.infrastructure.host_model_slots import adapt_host_follow_request, client_headers, slot_dialect

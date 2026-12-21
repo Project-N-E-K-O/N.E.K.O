@@ -31,9 +31,16 @@
  * when `initBootstrapLaunchCoordinator()` runs.
  */
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
-import { VALID_COMPACT_CHAT_STATES } from '@neko/shared-contracts/chat-surface-protocol';
+import type { ChatLaunchSource, ChatSurfaceMode, CompactChatState } from '@neko/shared-contracts';
+import {
+    VALID_COMPACT_CHAT_STATES, type ChatSurfaceCommandResult, type ChatSurfaceProtocolApi,
+    type ChatSurfaceSnapshot,
+} from '@neko/shared-contracts/chat-surface-protocol';
+import type { createChatShellStateMachine } from './bootstrap-02-shell-state-machine';
+import { getChatHostContext, resolveChatHostContext, type ChatHostContext } from './context';
+import type { LaunchState, SameWindowChatApi, SurfaceRect } from './host-contracts';
+import type { ReactMessageHost } from '../chat/adapter-contracts';
+import type { ChatBundle, HostEventMap } from './message-contracts';
 
 export const LAUNCH_SOURCE_PRIORITY = Object.freeze({
     'auto': 0,
@@ -47,36 +54,95 @@ export const LAUNCH_SOURCE_PRIORITY = Object.freeze({
 
 const COMPACT_CHAT_STATES = VALID_COMPACT_CHAT_STATES;
 
+type LaunchEvent = Pick<Event, 'preventDefault'> | Pick<Event, 'stopPropagation'>;
+export type LaunchOptions = Partial<Pick<NormalizedLaunchIntent,
+    'source' | 'auto' | 'requireExpanded' | 'desiredCompactState' | 'tutorialLease'>> | LaunchEvent;
 export interface NormalizedLaunchIntent {
-    source: string;
+    source: ChatLaunchSource;
     priority: number;
     requireExpanded: boolean;
     auto: boolean;
-    desiredCompactState: string | null;
+    desiredCompactState: CompactChatState | null;
     mergeCount: number;
+    // Local authorization follows the winning intent through asynchronous boot, never into IPC.
+    tutorialLease?: Readonly<{ leaseId: string; cancelled: boolean }>;
+}
+
+type DesktopSurface = Pick<ChatSurfaceProtocolApi, 'getLatestSnapshot'>;
+type LaunchSameWindowApi = Pick<SameWindowChatApi, 'prepareExpand'> & { cancelInitialMinimized?(): void };
+type SameWindowFlag = { initialMinimized?: boolean };
+type LaunchDocument = { body?: Pick<HTMLElement, 'classList'> | null };
+interface LaunchWindow extends Pick<Window, 'innerWidth' | 'innerHeight' | 'dispatchEvent' | 'addEventListener'> {
+    document?: LaunchDocument;
+    Event?: typeof Event;
+    reactChatWindowHost?: Partial<ReactMessageHost>;
+    nekoDesktopHost?: { chatSurface?: DesktopSurface };
+    isMainUIHiddenByModelManager?(): boolean;
+    __NEKO_SAME_WINDOW_CHAT__?: SameWindowFlag;
+}
+type LaunchMachine = Pick<ReturnType<typeof createChatShellStateMachine>,
+    'isAuthoritativeSnapshotDriven' | 'attachAuthoritativeSnapshotBridge' | 'applyAuthoritativeSnapshot'
+    | 'getState' | 'nextClientSeq' | 'getRendererSession' | 'dispatchAuthoritativeCommand'
+    | 'isMinimized' | 'setVisible' | 'getLastRestorableSurfaceMode' | 'commitLocalSurfaceMode' | 'getSurfaceMode'>;
+type LaunchTransition = {
+    source?: ChatLaunchSource;
+    skipShellCollapseAnimation?: boolean;
+    sameWindowInitialMinimized?: boolean;
+    desiredCompactState?: CompactChatState;
+};
+type OpenCommand = {
+    protocolVersion: 1;
+    clientSeq: number;
+    rendererSession: string;
+    kind: 'request-open';
+    source: ChatLaunchSource;
+    requireExpanded: boolean;
+    desiredCompactState?: CompactChatState;
+};
+type LocalCloseToken = {
+    groupId: number;
+    hasOpenAfter: boolean;
+    consumed: boolean;
+    settledWithoutSnapshot: boolean;
+};
+export interface LaunchOutcome {
+    opened: boolean;
+    wasHidden?: boolean;
+    intent?: NormalizedLaunchIntent;
+    delegatedToHost?: boolean;
+    accepted?: boolean;
+    command?: OpenCommand;
+    promise?: Promise<ChatSurfaceCommandResult>;
+    response?: ChatSurfaceCommandResult;
+    error?: unknown;
+    ignored?: boolean;
+    cancelled?: boolean;
+    reason?: 'stale-generation' | 'no-overlay' | 'mount-failed' | 'already-ready-auto';
+    deferred?: 'model-manager-hidden' | 'model-pending';
+    bootPhase?: LaunchState['bootPhase'];
 }
 
 export interface ChatWindowLaunchCoordinatorConfig {
-    window?: any;
-    document?: any;
-    parts?: Record<string, any>;
-    eventTarget?: any;
-    shellStateMachine?: any;
-    getDesktopChatSurface?: () => any;
+    window?: LaunchWindow;
+    document?: LaunchDocument | null;
+    parts?: ChatHostContext;
+    eventTarget?: Pick<EventTarget, 'addEventListener'>;
+    shellStateMachine?: LaunchMachine;
+    getDesktopChatSurface?: () => DesktopSurface | null;
     isElectronChatWindow?: () => boolean;
     isSameWindowChatHost?: () => boolean;
     isMainUIHiddenByModelManager?: () => boolean;
-    getOverlay?: () => any;
-    getShell?: () => any;
-    getSameWindowChatApi?: () => any;
+    getOverlay?: () => Pick<HTMLElement, 'hidden'> | null;
+    getShell?: () => HTMLElement | null;
+    getSameWindowChatApi?: () => LaunchSameWindowApi | null;
     getMinimizedSize?: () => number;
     prewarmUserDisplayName?: () => void;
-    ensureBundleLoaded?: () => any;
+    ensureBundleLoaded?: () => ChatBundle | void | Promise<ChatBundle | void>;
     isMounted?: () => boolean;
     mountWindow?: () => boolean;
     showToast?: (text: string, duration?: number) => void;
     getI18nText?: (key: string, fallback: string) => string;
-    dispatchHostEvent?: (name: string, detail?: any) => void;
+    dispatchHostEvent?: (name: 'chat-surface-mode-change', detail: HostEventMap['chat-surface-mode-change']) => void;
     dispatchWindowOpened?: () => void;
     refetchGalgameOptionsAfterOpen?: () => void;
     syncChatSurfaceModeUI?: () => void;
@@ -87,51 +153,40 @@ export interface ChatWindowLaunchCoordinatorConfig {
     restoreFullPosition?: () => void;
     shouldDelayCompactSurfaceOpenForModel?: () => boolean;
     setCompactSurfacePendingModelOpen?: (pending: boolean) => void;
-    setChatSurfaceMode?: (mode: string, transitionOptions?: any) => any;
-    setCompactChatState?: (nextState: string) => any;
+    setChatSurfaceMode?: (mode: ChatSurfaceMode, transitionOptions?: LaunchTransition) => ChatSurfaceMode | void;
+    setCompactChatState?: (nextState: CompactChatState) => CompactChatState | void;
     resetCompactChatState?: () => void;
-    applyMinimizedShellState?: (minimized: boolean, transitionOptions?: any) => void;
+    applyMinimizedShellState?: (minimized: boolean, transitionOptions?: LaunchTransition) => void;
     isShellMinimized?: () => boolean;
     isTheaterPresentationActive?: () => boolean;
     isAuthoritativeCloseTeardownOwed?: () => boolean;
-    setSameWindowMinimizedTargetOverride?: (target: any) => void;
-    getSameWindowFlag?: () => any;
+    setSameWindowMinimizedTargetOverride?: (target: SurfaceRect | null) => void;
+    getSameWindowFlag?: () => SameWindowFlag | null;
     getViewportWidth?: () => number;
     getViewportHeight?: () => number;
 }
 
-function getDefaultWindow(): any {
+function getDefaultWindow(): LaunchWindow {
     if (typeof window !== 'undefined') return window;
-    return globalThis as any;
+    return globalThis;
 }
 
-function getDefaultDocument(targetWindow: any): any {
+function getDefaultDocument(targetWindow: LaunchWindow): LaunchDocument | null {
     if (targetWindow && targetWindow.document) return targetWindow.document;
     if (typeof document !== 'undefined') return document;
     return null;
 }
 
-function getPartsBag(targetWindow: any, explicitParts?: Record<string, any>): Record<string, any> {
-    if (explicitParts && typeof explicitParts === 'object') return explicitParts;
-    if (targetWindow && typeof targetWindow === 'object') {
-        if (!targetWindow.__appReactChatWindowParts) {
-            targetWindow.__appReactChatWindowParts = {};
-        }
-        return targetWindow.__appReactChatWindowParts;
-    }
-    return {};
+function isDomEventLike(value: LaunchOptions): value is LaunchEvent {
+    return ('preventDefault' in value && typeof value.preventDefault === 'function')
+        || ('stopPropagation' in value && typeof value.stopPropagation === 'function');
 }
 
-function isDomEventLike(value: any): boolean {
-    if (!value || typeof value !== 'object') return false;
-    return typeof value.preventDefault === 'function' || typeof value.stopPropagation === 'function';
+function normalizeDesiredCompactState(value: unknown): CompactChatState | null {
+    return COMPACT_CHAT_STATES.find(candidate => candidate === value) ?? null;
 }
 
-function normalizeDesiredCompactState(value: any): string | null {
-    return (COMPACT_CHAT_STATES as readonly string[]).indexOf(value) >= 0 ? value : null;
-}
-
-export function normalizeLaunchIntent(options?: any): NormalizedLaunchIntent {
+export function normalizeLaunchIntent(options?: LaunchOptions): NormalizedLaunchIntent {
     if (!options || typeof options !== 'object' || isDomEventLike(options)) {
         return {
             source: 'user',
@@ -143,7 +198,7 @@ export function normalizeLaunchIntent(options?: any): NormalizedLaunchIntent {
         };
     }
 
-    let source = '';
+    let source: ChatLaunchSource;
     if (
         typeof options.source === 'string'
         && Object.prototype.hasOwnProperty.call(LAUNCH_SOURCE_PRIORITY, options.source)
@@ -155,7 +210,7 @@ export function normalizeLaunchIntent(options?: any): NormalizedLaunchIntent {
         source = 'user';
     }
 
-    const priority = LAUNCH_SOURCE_PRIORITY[source as keyof typeof LAUNCH_SOURCE_PRIORITY];
+    const priority = LAUNCH_SOURCE_PRIORITY[source];
     const requireExpanded = source === 'auto'
         ? options.requireExpanded === true
         : options.requireExpanded !== false;
@@ -166,6 +221,7 @@ export function normalizeLaunchIntent(options?: any): NormalizedLaunchIntent {
         requireExpanded,
         auto: !requireExpanded,
         desiredCompactState: normalizeDesiredCompactState(options.desiredCompactState),
+        ...(source === 'tutorial' && options.tutorialLease ? { tutorialLease: options.tutorialLease } : {}),
         mergeCount: 1,
     };
 }
@@ -178,6 +234,8 @@ export function mergeLaunchIntents(
     if (!incoming) return current;
 
     const winner = incoming.priority >= current.priority ? incoming : current;
+    // Plain hints join the current guide. Only a new lease can replace its cancellation guard.
+    const tutorialLease = winner.source === 'tutorial' ? incoming.tutorialLease ?? current.tutorialLease : undefined;
     const requireExpanded = !!(current.requireExpanded || incoming.requireExpanded);
     let desiredCompactState = current.desiredCompactState;
     if (
@@ -189,6 +247,7 @@ export function mergeLaunchIntents(
 
     return {
         source: winner.source,
+        ...(tutorialLease ? { tutorialLease } : {}),
         priority: winner.priority,
         requireExpanded,
         auto: !requireExpanded,
@@ -199,23 +258,22 @@ export function mergeLaunchIntents(
 
 export function createChatWindowLaunchCoordinator(
     config?: ChatWindowLaunchCoordinatorConfig,
-): any {
+) {
     const opts: ChatWindowLaunchCoordinatorConfig = config && typeof config === 'object' ? config : {};
-    const targetWindow: any = opts.window || getDefaultWindow();
-    const targetDocument: any = opts.document || getDefaultDocument(targetWindow);
-    const I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    const targetWindow = opts.window || getDefaultWindow();
+    const targetDocument = opts.document || getDefaultDocument(targetWindow);
+    const I = resolveChatHostContext(targetWindow, opts.parts);
 
-    let bootPhase = 'idle'; // 'idle' | 'booting' | 'ready'
-    let bootPromise: Promise<any> | null = null;
+    let bootPhase: LaunchState['bootPhase'] = 'idle';
+    let bootPromise: Promise<LaunchOutcome> | null = null;
     let bootAttemptId = 0;
     let pendingIntent: NormalizedLaunchIntent | null = null;
-    let inFlightBootIntent: NormalizedLaunchIntent | null = null;
-    let pendingLocalCloseTokens: Array<{
-        groupId: number;
-        hasOpenAfter: boolean;
-        consumed: boolean;
-        settledWithoutSnapshot: boolean;
-    }> = [];
+    let pendingNonTutorialIntent: NormalizedLaunchIntent | null = null;
+    let inFlightBoot: {
+        intent: NormalizedLaunchIntent;
+        fallback: NormalizedLaunchIntent | null;
+    } | null = null;
+    let pendingLocalCloseTokens: LocalCloseToken[] = [];
     let localCloseGroupSeq = 0;
     let launchGeneration = 0;
     let initialMinimizedHandled = false;
@@ -223,11 +281,11 @@ export function createChatWindowLaunchCoordinator(
     let lastResolvedIntent: NormalizedLaunchIntent | null = null;
     let openTransitionsCount = 0;
 
-    function getMachine(): any {
+    function getMachine(): LaunchMachine | undefined {
         return opts.shellStateMachine || I.shellStateMachine;
     }
 
-    function getDesktopChatSurface(): any {
+    function getDesktopChatSurface(): DesktopSurface | null {
         if (typeof opts.getDesktopChatSurface === 'function') {
             return opts.getDesktopChatSurface();
         }
@@ -267,24 +325,24 @@ export function createChatWindowLaunchCoordinator(
         );
     }
 
-    function getOverlay(): any {
+    function getOverlay(): Pick<HTMLElement, 'hidden'> | null {
         if (typeof opts.getOverlay === 'function') return opts.getOverlay();
         return typeof I.getOverlay === 'function' ? I.getOverlay() : null;
     }
 
-    function getShell(): any {
+    function getShell(): HTMLElement | null {
         if (typeof opts.getShell === 'function') return opts.getShell();
         return typeof I.getShell === 'function' ? I.getShell() : null;
     }
 
-    function getSameWindowChatApi(): any {
+    function getSameWindowChatApi(): LaunchSameWindowApi | null {
         if (typeof opts.getSameWindowChatApi === 'function') return opts.getSameWindowChatApi();
         return typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
     }
 
     function getMinimizedSize(): number {
         if (typeof opts.getMinimizedSize === 'function') return opts.getMinimizedSize();
-        return Number.isFinite(I.MINIMIZED_SIZE) ? I.MINIMIZED_SIZE : 58;
+        return typeof I.MINIMIZED_SIZE === 'number' && Number.isFinite(I.MINIMIZED_SIZE) ? I.MINIMIZED_SIZE : 58;
     }
 
     function prewarmUserDisplayName(): void {
@@ -295,7 +353,7 @@ export function createChatWindowLaunchCoordinator(
         }
     }
 
-    function ensureBundleLoaded(): Promise<any> {
+    function ensureBundleLoaded(): Promise<ChatBundle | void> {
         if (typeof opts.ensureBundleLoaded === 'function') {
             return Promise.resolve(opts.ensureBundleLoaded());
         }
@@ -329,7 +387,7 @@ export function createChatWindowLaunchCoordinator(
         return fallback;
     }
 
-    function dispatchHostEvent(name: string, detail?: any): void {
+    function dispatchHostEvent(name: 'chat-surface-mode-change', detail: HostEventMap['chat-surface-mode-change']): void {
         if (typeof opts.dispatchHostEvent === 'function') {
             opts.dispatchHostEvent(name, detail);
         } else if (typeof I.dispatchHostEvent === 'function') {
@@ -421,7 +479,7 @@ export function createChatWindowLaunchCoordinator(
         }
     }
 
-    function setChatSurfaceMode(mode: string, transitionOptions?: any): any {
+    function setChatSurfaceMode(mode: ChatSurfaceMode, transitionOptions?: LaunchTransition): ChatSurfaceMode | void {
         if (typeof opts.setChatSurfaceMode === 'function') {
             return opts.setChatSurfaceMode(mode, transitionOptions);
         }
@@ -431,7 +489,7 @@ export function createChatWindowLaunchCoordinator(
         return mode;
     }
 
-    function setCompactChatState(nextState: string): any {
+    function setCompactChatState(nextState: CompactChatState): CompactChatState | void {
         if (typeof opts.setCompactChatState === 'function') {
             return opts.setCompactChatState(nextState);
         }
@@ -450,7 +508,7 @@ export function createChatWindowLaunchCoordinator(
         }
     }
 
-    function applyMinimizedShellState(minimized: boolean, transitionOptions?: any): void {
+    function applyMinimizedShellState(minimized: boolean, transitionOptions?: LaunchTransition): void {
         if (typeof opts.applyMinimizedShellState === 'function') {
             opts.applyMinimizedShellState(minimized, transitionOptions);
         } else if (typeof I.applyMinimizedShellState === 'function') {
@@ -477,7 +535,7 @@ export function createChatWindowLaunchCoordinator(
             : false;
     }
 
-    function setSameWindowMinimizedTargetOverride(target: any): void {
+    function setSameWindowMinimizedTargetOverride(target: SurfaceRect | null): void {
         if (typeof opts.setSameWindowMinimizedTargetOverride === 'function') {
             opts.setSameWindowMinimizedTargetOverride(target);
         } else {
@@ -488,7 +546,7 @@ export function createChatWindowLaunchCoordinator(
     // First-frame authoritative snapshot closure (B3):
     // 1) eager listener attached on machine bootstrap -> 2) synchronous getLatestSnapshot() ->
     // 3) fallback get-snapshot invoke when no snapshot has been received yet.
-    function ensureAuthoritativeSnapshotSynced(): Promise<any> | null {
+    function ensureAuthoritativeSnapshotSynced(): Promise<ChatSurfaceSnapshot | ChatSurfaceCommandResult | null> | null {
         const machine = getMachine();
         if (
             !machine
@@ -502,7 +560,7 @@ export function createChatWindowLaunchCoordinator(
         }
         const chatSurface = getDesktopChatSurface();
         if (chatSurface && typeof chatSurface.getLatestSnapshot === 'function') {
-            let cached: any = null;
+            let cached: ChatSurfaceSnapshot | null = null;
             try {
                 cached = chatSurface.getLatestSnapshot();
             } catch (_) {}
@@ -592,7 +650,7 @@ export function createChatWindowLaunchCoordinator(
         refetchGalgameOptionsAfterOpen();
     }
 
-    function applyOpenWithIntent(intent: NormalizedLaunchIntent, expectedGeneration?: number): Record<string, any> {
+    function applyOpenWithIntent(intent: NormalizedLaunchIntent, expectedGeneration?: number): LaunchOutcome {
         if (expectedGeneration !== undefined && expectedGeneration !== launchGeneration) {
             return { opened: false, cancelled: true, reason: 'stale-generation', intent };
         }
@@ -603,15 +661,27 @@ export function createChatWindowLaunchCoordinator(
         }
 
         if (!isElectronChatWindow() && isMainUIHiddenByModelManager()) {
-            pendingDeferredIntent = mergeLaunchIntents(pendingDeferredIntent, intent);
+            pendingDeferredIntent = mergeLaunchIntents(pendingDeferredIntent, intent) ?? intent;
             return { opened: false, deferred: 'model-manager-hidden', intent: pendingDeferredIntent };
         }
 
         const wasHidden = !!overlay.hidden;
         const wasMinimized = !!((machine && machine.isMinimized()) || isShellMinimized());
-        const authoritative = !!(machine && machine.isAuthoritativeSnapshotDriven());
+        const authoritative = machine && machine.isAuthoritativeSnapshotDriven();
 
         if (authoritative) {
+            if (intent.source === 'tutorial') {
+                // A standalone guide message can arrive before prepare or after teardown.
+                // Never write through a game lease or clear a user's close on its behalf.
+                const state = machine.getState();
+                if (state.suppressions.includes('drawing-guess') || state.suppressions.includes('user-closed')
+                    || state.ownerLease?.owner === 'game'
+                    || (state.ownerLease?.owner === 'tutorial'
+                        ? state.ownerLease.desiredPresentation === 'minimized'
+                        : state.activeGameRoute?.active)) {
+                    return { opened: false, ignored: true, intent };
+                }
+            }
             if (!isMounted() && !mountWindow()) {
                 showToast(getI18nText('chat.reactWindowMountFailed', '聊天框挂载失败'), 3000);
                 return { opened: false, reason: 'mount-failed', intent };
@@ -620,7 +690,7 @@ export function createChatWindowLaunchCoordinator(
             // ChatSurfaceCommandV1: request-open.source uses the launch-source enum
             // ('auto'|'user'|'theater'|'tutorial'|'nekopower-ask'|'audio'|'interpage'),
             // distinct from request-surface-mode.source.
-            const openCmd: Record<string, any> = {
+            const openCmd: OpenCommand = {
                 protocolVersion: 1,
                 clientSeq: machine.nextClientSeq(),
                 rendererSession: machine.getRendererSession(),
@@ -634,6 +704,13 @@ export function createChatWindowLaunchCoordinator(
             // Hard invariant (v3 §3.2): never optimistically reveal overlay.hidden or emit
             // opened/refetchGalgameOptionsAfterOpen before authoritative snapshot reports visible:true.
             lastResolvedIntent = intent;
+            if (intent.tutorialLease) {
+                const owner = machine.getState().ownerLease;
+                if (intent.tutorialLease.cancelled || owner?.owner !== 'tutorial'
+                    || owner.leaseId !== intent.tutorialLease.leaseId) {
+                    return { opened: false, cancelled: true, intent };
+                }
+            }
             const cmdPromise = machine.dispatchAuthoritativeCommand(openCmd);
             return {
                 opened: true,
@@ -665,7 +742,7 @@ export function createChatWindowLaunchCoordinator(
                 const targetRestorable = machine
                     ? machine.getLastRestorableSurfaceMode()
                     : 'compact';
-                const expandOpts: Record<string, any> = { source: intent.source };
+                const expandOpts: LaunchTransition = { source: intent.source };
                 if (intent.desiredCompactState) {
                     expandOpts.desiredCompactState = intent.desiredCompactState;
                 }
@@ -754,12 +831,14 @@ export function createChatWindowLaunchCoordinator(
         if (!inFlight || !incoming) return false;
         if (incoming.source === 'auto') return false;
         if (incoming.priority > inFlight.priority) return true;
+        if (incoming.tutorialLease && inFlight.source === 'tutorial'
+            && incoming.tutorialLease !== inFlight.tutorialLease) return true;
         if (incoming.requireExpanded && !inFlight.requireExpanded) return true;
         if (incoming.desiredCompactState && incoming.desiredCompactState !== inFlight.desiredCompactState) return true;
         return false;
     }
 
-    function removeLocalCloseToken(token: any): void {
+    function removeLocalCloseToken(token: LocalCloseToken): void {
         const idx = pendingLocalCloseTokens.indexOf(token);
         if (idx >= 0) {
             pendingLocalCloseTokens.splice(idx, 1);
@@ -773,11 +852,11 @@ export function createChatWindowLaunchCoordinator(
     }
 
     function resolveAuthoritativeOpenOutcome(
-        result: Record<string, any>,
-        response: any,
+        result: LaunchOutcome,
+        response: ChatSurfaceCommandResult,
         expectedGeneration: number,
-        machine: any,
-    ): Record<string, any> {
+        machine: LaunchMachine | undefined,
+    ): LaunchOutcome {
         if (expectedGeneration !== launchGeneration) {
             return {
                 opened: false,
@@ -797,7 +876,8 @@ export function createChatWindowLaunchCoordinator(
             && machineState.lastSnapshotSeq >= 0
             && machineState.visible === true
         );
-        const opened = accepted && appliedVisible;
+        const needsExpandedGuide = result.intent?.source === 'tutorial' && result.intent.requireExpanded;
+        const opened = accepted && appliedVisible && !(needsExpandedGuide && machineState?.minimized);
         return Object.assign({}, result, {
             opened,
             accepted,
@@ -805,11 +885,20 @@ export function createChatWindowLaunchCoordinator(
         });
     }
 
-    function openWindow(options?: any): Promise<any> {
+    function queueBootIntent(intent: NormalizedLaunchIntent, base = pendingIntent): void {
+        pendingIntent = mergeLaunchIntents(base, intent);
+        // Preserve each unsent source's own options, including the first auto
+        // open. Late auto calls are filtered before they enter the queue.
+        if (intent.source !== 'tutorial') {
+            pendingNonTutorialIntent = mergeLaunchIntents(pendingNonTutorialIntent, intent);
+        }
+    }
+
+    function openWindow(options?: LaunchOptions): Promise<LaunchOutcome> {
         let intent = normalizeLaunchIntent(options);
 
         if (!isElectronChatWindow() && isMainUIHiddenByModelManager()) {
-            pendingDeferredIntent = mergeLaunchIntents(pendingDeferredIntent, intent);
+            pendingDeferredIntent = mergeLaunchIntents(pendingDeferredIntent, intent) ?? intent;
             return Promise.resolve({ opened: false, deferred: 'model-manager-hidden', intent: pendingDeferredIntent });
         }
 
@@ -819,7 +908,7 @@ export function createChatWindowLaunchCoordinator(
         }
 
         if (pendingDeferredIntent) {
-            intent = mergeLaunchIntents(pendingDeferredIntent, intent) as NormalizedLaunchIntent;
+            intent = mergeLaunchIntents(pendingDeferredIntent, intent) ?? intent;
             pendingDeferredIntent = null;
         }
 
@@ -827,14 +916,14 @@ export function createChatWindowLaunchCoordinator(
             if (intent.source !== 'auto') {
                 markLocalCloseTokensReopened();
             }
-            if (!inFlightBootIntent) {
-                pendingIntent = mergeLaunchIntents(pendingIntent, intent);
-            } else if (pendingIntent) {
-                if (intent.source !== 'auto') {
-                    pendingIntent = mergeLaunchIntents(pendingIntent, intent);
-                }
-            } else if (intentNeedsUpgrade(inFlightBootIntent, intent)) {
-                pendingIntent = mergeLaunchIntents(inFlightBootIntent, intent);
+            if (inFlightBoot && intent.source === 'auto') return bootPromise;
+            if (!inFlightBoot || pendingIntent) {
+                queueBootIntent(intent);
+            } else if (intentNeedsUpgrade(inFlightBoot.intent, intent)) {
+                queueBootIntent(intent, inFlightBoot.intent);
+            } else if (inFlightBoot.intent.source === 'tutorial' && intent.source !== 'tutorial') {
+                // The current open satisfies these callers unless the host rejects it.
+                inFlightBoot.fallback = mergeLaunchIntents(inFlightBoot.fallback, intent);
             }
             return bootPromise;
         }
@@ -865,13 +954,13 @@ export function createChatWindowLaunchCoordinator(
             markLocalCloseTokensReopened();
             prewarmUserDisplayName();
             return ensureBundleLoaded()
-                .then(function () {
+                .then<LaunchOutcome>(function () {
                     if (readyGen !== launchGeneration) {
                         return { opened: false, cancelled: true, reason: 'stale-generation', intent };
                     }
                     const result = applyOpenWithIntent(intent, readyGen);
                     if (result.delegatedToHost && result.promise) {
-                        return result.promise.then(function (response: any) {
+                        return result.promise.then(function (response: ChatSurfaceCommandResult) {
                             return resolveAuthoritativeOpenOutcome(result, response, readyGen, getMachine());
                         });
                     }
@@ -892,8 +981,8 @@ export function createChatWindowLaunchCoordinator(
         bootPhase = 'booting';
         bootAttemptId += 1;
         const thisAttemptId = bootAttemptId;
-        pendingIntent = intent;
-        inFlightBootIntent = null;
+        queueBootIntent(intent);
+        inFlightBoot = null;
         const bootGen = launchGeneration;
         markLocalCloseTokensReopened();
         prewarmUserDisplayName();
@@ -903,9 +992,9 @@ export function createChatWindowLaunchCoordinator(
             ? Promise.all([ensureBundleLoaded(), snapshotSyncPromise])
             : ensureBundleLoaded();
 
-        function finalizeBootAttempt(outcome: any): any {
+        function finalizeBootAttempt(outcome: LaunchOutcome): LaunchOutcome {
             if (thisAttemptId === bootAttemptId) {
-                inFlightBootIntent = null;
+                inFlightBoot = null;
                 bootPromise = null;
                 if (outcome && outcome.opened) {
                     bootPhase = 'ready';
@@ -918,17 +1007,29 @@ export function createChatWindowLaunchCoordinator(
             return outcome;
         }
 
-        function runAuthoritativeBootIntent(nextIntent: NormalizedLaunchIntent): Promise<any> {
+        function runAuthoritativeBootIntent(nextIntent: NormalizedLaunchIntent): Promise<LaunchOutcome> {
             if (bootGen !== launchGeneration || thisAttemptId !== bootAttemptId) {
                 return Promise.resolve({ opened: false, cancelled: true, reason: 'stale-generation', intent: nextIntent });
             }
-            inFlightBootIntent = nextIntent;
+            const attempt = {
+                intent: nextIntent,
+                fallback: nextIntent.source === 'tutorial' ? pendingNonTutorialIntent : null,
+            };
+            pendingNonTutorialIntent = null;
+            inFlightBoot = attempt;
+            function getFallback(): NormalizedLaunchIntent | null {
+                // An explicit fallback would clear a close reported in the latest snapshot.
+                if (attempt.fallback && getMachine()?.getState().suppressions.includes('user-closed')) return null;
+                return attempt.fallback;
+            }
             const result = applyOpenWithIntent(nextIntent, bootGen);
             if (!result.opened) {
+                const fallback = result.ignored || result.cancelled ? getFallback() : null;
+                if (fallback) return runAuthoritativeBootIntent(fallback);
                 return Promise.resolve(finalizeBootAttempt(result));
             }
             if (result.delegatedToHost && result.promise) {
-                return result.promise.then(function (response: any) {
+                return result.promise.then(function (response: ChatSurfaceCommandResult) {
                     if (bootGen !== launchGeneration || thisAttemptId !== bootAttemptId) {
                         return {
                             opened: false,
@@ -940,11 +1041,15 @@ export function createChatWindowLaunchCoordinator(
                             response,
                         };
                     }
+                    // An accepted command may still be waiting for the native reveal.
+                    const fallback = response?.accepted === false ? getFallback() : null;
                     if (pendingIntent) {
                         const upgradedIntent = pendingIntent;
                         pendingIntent = null;
+                        pendingNonTutorialIntent = mergeLaunchIntents(fallback, pendingNonTutorialIntent);
                         return runAuthoritativeBootIntent(upgradedIntent);
                     }
+                    if (fallback) return runAuthoritativeBootIntent(fallback);
                     const outcome = resolveAuthoritativeOpenOutcome(result, response, bootGen, getMachine());
                     return finalizeBootAttempt(outcome);
                 });
@@ -953,7 +1058,7 @@ export function createChatWindowLaunchCoordinator(
         }
 
         bootPromise = readyGate
-            .then(function () {
+            .then<LaunchOutcome>(function () {
                 if (bootGen !== launchGeneration || thisAttemptId !== bootAttemptId) {
                     return { opened: false, cancelled: true, reason: 'stale-generation' };
                 }
@@ -966,7 +1071,8 @@ export function createChatWindowLaunchCoordinator(
                     return { opened: false, cancelled: true, reason: 'stale-generation' };
                 }
                 pendingIntent = null;
-                inFlightBootIntent = null;
+                pendingNonTutorialIntent = null;
+                inFlightBoot = null;
                 bootPromise = null;
                 bootPhase = 'idle';
                 if (typeof console !== 'undefined' && typeof console.error === 'function') {
@@ -979,13 +1085,14 @@ export function createChatWindowLaunchCoordinator(
         return bootPromise;
     }
 
-    function notifyClosed(reason?: string, notifyOptions?: Record<string, any>): void {
+    function notifyClosed(reason?: 'user' | 'programmatic', notifyOptions?: { skipHostCommand?: boolean }): void {
         const closeOpts = notifyOptions && typeof notifyOptions === 'object' ? notifyOptions : {};
         launchGeneration += 1;
         bootAttemptId += 1;
         pendingDeferredIntent = null;
         pendingIntent = null;
-        inFlightBootIntent = null;
+        pendingNonTutorialIntent = null;
+        inFlightBoot = null;
         bootPromise = null;
         if (bootPhase === 'booting') {
             bootPhase = openTransitionsCount > 0 ? 'ready' : 'idle';
@@ -1017,7 +1124,7 @@ export function createChatWindowLaunchCoordinator(
                 rendererSession: machine.getRendererSession(),
                 kind: 'request-close',
                 reason: reason === 'programmatic' ? 'programmatic' : 'user',
-            })).then(function (response: any) {
+            })).then(function (response: ChatSurfaceCommandResult) {
                 const rejected = !!(response && response.accepted === false);
                 const hasSnapshot = !!(
                     response && typeof response === 'object'
@@ -1090,11 +1197,12 @@ export function createChatWindowLaunchCoordinator(
             source: resumed.source,
             requireExpanded: resumed.requireExpanded,
             desiredCompactState: resumed.desiredCompactState,
+            tutorialLease: resumed.tutorialLease,
         });
         return true;
     }
 
-    function getState(): Record<string, any> {
+    function getState(): LaunchState {
         return {
             bootPhase,
             launchGeneration,
@@ -1122,15 +1230,15 @@ export function createChatWindowLaunchCoordinator(
 }
 
 export function initBootstrapLaunchCoordinator(
-    targetWindow?: any,
-    targetDocument?: any,
-): any {
+    targetWindow?: LaunchWindow,
+    targetDocument?: LaunchDocument,
+): ReturnType<typeof createChatWindowLaunchCoordinator> {
     const w = targetWindow || getDefaultWindow();
     const doc = targetDocument || getDefaultDocument(w);
     w.reactChatWindowHost = w.reactChatWindowHost || {};
-    const I = getPartsBag(w);
+    const I = getChatHostContext(w);
 
-    const boundCreate = function (config?: ChatWindowLaunchCoordinatorConfig): any {
+    const boundCreate = function (config?: ChatWindowLaunchCoordinatorConfig) {
         const merged: ChatWindowLaunchCoordinatorConfig = Object.assign(
             { window: w, document: doc, parts: I },
             config && typeof config === 'object' ? config : {},

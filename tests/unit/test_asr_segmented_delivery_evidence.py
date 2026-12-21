@@ -5,7 +5,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic.asr_client._infra import AsrSessionConfig, _AsrWorkerRequest, _RealtimeAsrSessionImpl

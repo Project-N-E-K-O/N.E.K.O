@@ -2,6 +2,12 @@
 
 Benchmark pages are dated evidence, not evergreen performance promises. Compare only runs with compatible code, configuration, workload, duration, and measurement method.
 
+## 2026-12-19 service transports
+
+- [Direct delivery in the merged runtime and large-message latency](./merged-service-transport-2026-12-19.md)
+- [Previous Agent event baseline](./agent-event-transport-2026-12-18.md)
+- [Previous Memory write baseline](./memory-transport-2026-12-18.md)
+
 ## 2026-07-15 runtime-memory series
 
 1. [Runtime memory baseline](./runtime-memory-baseline-2026-07-15)

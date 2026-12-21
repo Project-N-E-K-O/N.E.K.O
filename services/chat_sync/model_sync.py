@@ -91,9 +91,10 @@ class DesktopModelSync:
         self.lock = asyncio.Lock()
         self.cache_lock = AsyncFileLock(str(self.store.path.parent / 'model-cache.lock'))
         self._cleanup_needed = True
-        logger = logging.getLogger("httpx")
-        if not any(isinstance(item, _PrivateModelLogFilter) for item in logger.filters):
-            logger.addFilter(_PrivateModelLogFilter())
+        for name in ("httpx2", "httpx"):
+            logger = logging.getLogger(name)
+            if not any(isinstance(item, _PrivateModelLogFilter) for item in logger.filters):
+                logger.addFilter(_PrivateModelLogFilter())
 
     async def _head(self, domain, request, *, metadata_only=False):
         path = f"/v1/chat-sync/characters/{domain.character_uid}/model-binding"
@@ -371,7 +372,7 @@ class DesktopModelSync:
                     await runtime.history_changed(uid)
 
     async def download(self, domain, request, package, guard):
-        import httpx
+        import httpx2 as httpx
         target = self.store.path.parent / "model-packages" / (package["sha256"] + ".zip")
         if target.is_file() and target.stat().st_size == package["size"]:
             with target.open("rb") as stream:
@@ -494,7 +495,7 @@ class DesktopModelSync:
             self._cleanup_needed = True
 
     async def upload_file(self, request, base, file, guard=None):
-        import httpx
+        import httpx2 as httpx
         metadata = {key: file[key] for key in ("resourceId", "purpose", "size", "sha256", "contentType")}
         if metadata["purpose"] != "model" or metadata["contentType"] != "application/zip":
             raise ValueError("invalid_model_resource")

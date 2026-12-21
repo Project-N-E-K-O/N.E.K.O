@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 // Behavioral regression tests for #4902 C4 peripheral openWindow({ source }) closure:
 // verifies the first 6 newly closed production files (7 call sites) pass their exact
@@ -70,7 +71,7 @@ test('C4 runtime: app-nekopower-ask.js focusChatForApproval calls openWindow({ s
     clearTimeout,
   };
   vm.createContext(ctx);
-  vm.runInContext(readRepo('static/app/app-nekopower-ask.js'), ctx, { filename: 'app-nekopower-ask.js' });
+  vm.runInContext(flatDomainScript('static/app/app-nekopower-ask.js'), ctx, { filename: 'app-nekopower-ask.js' });
 
   const focused = win.NekoPowerAsk.focusChatForApproval({ taskId: 'task-42' }, { id: 'q-1' });
   assert.equal(focused, true);
@@ -87,7 +88,7 @@ test('C4 runtime: theater/curtain/mirror.js show() calls openWindow({ source: "t
     postMessage() {}
   }
   const win = {
-    __LANLAN_IS_ELECTRON_PET__: true,
+    __NEKO_IS_ELECTRON_PET__: true,
     BroadcastChannel: FakeBroadcastChannel,
     nekoGalCurtain: { enabled: () => true, state: () => ({ active: true, sessionId: 'sess-1' }) },
     reactChatWindowHost: {
@@ -181,6 +182,7 @@ test('C4 runtime: tutorial/click-guide/home-steps.js prepareChat() calls openWin
 
 test('C4 runtime: tutorial/core/universal-manager.js prepareYuiGuideCompactChatForTutorial calls openWindow({ source: "tutorial" }) in both local fallback branches', async () => {
   const src = readRepo('static/tutorial/core/universal-manager.js');
+  const runIdSrc = extractClassMethod(src, 'currentYuiGuideLifecycleRunId');
   const methodSrc = extractClassMethod(src, 'prepareYuiGuideCompactChatForTutorial');
 
   async function runBranch({ hasNativeRelay }) {
@@ -218,7 +220,7 @@ test('C4 runtime: tutorial/core/universal-manager.js prepareYuiGuideCompactChatF
       'window',
       'console',
       'YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS',
-      `return ({ ${methodSrc} });`
+      `return ({ ${runIdSrc}, ${methodSrc} });`
     )(win, { log() {}, warn() {}, error() {} }, 5000);
     hostObj._avatarFloatingGuideStartupToken = 7;
 
@@ -351,7 +353,6 @@ test('C4 end-to-end lattice: explicit nekopower-ask/theater/tutorial intents obe
   const parts = {};
   const win = {
     reactChatWindowHost: {},
-    __appReactChatWindowParts: parts,
     dispatchEvent() {},
     addEventListener() {},
     innerWidth: 1280,
@@ -376,7 +377,8 @@ test('C4 end-to-end lattice: explicit nekopower-ask/theater/tutorial intents obe
     Promise,
   };
   vm.createContext(ctx);
-  const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+  const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+  chatHostContext(ctx, parts);
   runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js', ctx, {
     repoRoot: ROOT,
   }).initBootstrapLaunchCoordinator();

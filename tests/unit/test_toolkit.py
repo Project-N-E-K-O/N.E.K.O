@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 from config.prompts.prompts_toolkit import (
     TOOLKIT_COMPONENT_SECTIONS,
     TOOLKIT_PARAM_DESCRIPTIONS,
@@ -25,6 +26,9 @@ from main_logic.music_playback import handle_music_playback_state
 from main_logic.tool_calling import ToolCall, ToolRegistry
 from main_logic.toolkit import music as toolkit_music
 from main_logic.toolkit import registry
+from tests.static_app_parts import read_path_or_parts
+
+from tests.support.websocket_source_harness import read_websocket_source
 
 pytestmark = pytest.mark.unit
 
@@ -930,9 +934,9 @@ def test_a_user_call_refused_in_an_unrelated_inject_window_does_not_taint_the_tu
 
 
 def test_a_proactive_voice_rotation_does_not_continue_the_turn_before_it():
-    source = (REPO_ROOT / "main_logic" / "core" / "proactive.py").read_text(encoding="utf-8")
-    start = source.index("                        await voice_sess.on_sid_rotate()")
-    assert "self._tool_continued_from.pop(str(self.current_speech_id" in source[start:start + 400]
+    source = (REPO_ROOT / "main_logic" / "core" / "callback_voice.py").read_text(encoding="utf-8")
+    start = source.index("                await voice_sess.on_sid_rotate()")
+    assert "host._tool_continued_from.pop(str(host.current_speech_id" in source[start:start + 400]
 
 
 def test_every_realtime_proactive_inject_records_its_turn():
@@ -1070,7 +1074,8 @@ def test_every_turn_she_starts_records_its_speech_id():
     import ast
 
     sources = {
-        "proactive.py": ("prepare_proactive_delivery", "_deliver_agent_callbacks_text"),
+        "proactive_stream.py": ("prepare_proactive_delivery",),
+        "callback_delivery.py": ("_deliver_agent_callbacks_text",),
         "greeting.py": (
             "handle_avatar_interaction", "trigger_greeting",
             "trigger_cat_greeting", "trigger_new_character_greeting",
@@ -1092,10 +1097,20 @@ def test_every_turn_she_starts_records_its_speech_id():
                 call
                 for call in ast.walk(fn_node)
                 if isinstance(call, ast.Call)
-                and isinstance(call.func, ast.Name)
-                and call.func.id == "rotate_manager_speech_id"
+                and (
+                    isinstance(call.func, ast.Name) and call.func.id == "rotate_manager_speech_id"
+                    or isinstance(call.func, ast.Attribute) and call.func.attr == "rotate_manager_speech_id"
+                )
             ]
             assert rotate_calls, (module, function)
+            # The coordinator must use the current proactive hook. Check every
+            # rotation, including an accidentally added direct call.
+            expected = (
+                "bridge.rotate_manager_speech_id"
+                if module in {"proactive_stream.py", "callback_delivery.py"}
+                else "rotate_manager_speech_id"
+            )
+            assert all(ast.unparse(call.func) == expected for call in rotate_calls), (module, function)
             assert all(
                 any(
                     kw.arg == "assistant_initiated"
@@ -1125,14 +1140,14 @@ def test_the_assistant_turn_follows_a_rotation_that_starts_no_turn():
 
 
 def test_the_page_no_longer_plays_songs_named_in_text():
-    music_dispatch = (REPO_ROOT / "static" / "app" / "app-music-dispatch.js").read_text(encoding="utf-8")
-    adapter = (REPO_ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
-    ws = (REPO_ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    music_dispatch = read_path_or_parts(REPO_ROOT / "static" / "app" / "app-music-dispatch.js")
+    adapter = resolve_migrated_part_path(REPO_ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
+    ws = read_websocket_source()
     assert "processMusicCommands" not in music_dispatch
     assert "processMusicCommands" not in adapter
     assert "processMusicCommands" not in ws
     assert "response.action === 'music'" not in ws
-    assert "response.type === 'music_command'" in ws
+    assert "music_command(response)" in ws
     # Stray tags are still taken out of what is shown.
     assert "replace(/\\[play_music:[^\\]]*(\\]|$)/g, '')" in ws
 

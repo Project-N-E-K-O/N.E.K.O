@@ -27,6 +27,9 @@ _SKIPPED_DIRS = ("tests", "vendor", "node_modules", "site-packages")
 CITED_ERROR_TEXTS = (
     (GUIDES_DIR / "AGENTS.md.tmpl", "MissingPythonDependencies"),
     (GUIDES_DIR / "AGENTS.md.tmpl", "Entry must be 'async def'"),
+    (GUIDES_DIR / "AGENTS.md.tmpl", "must be 'async def'"),
+    (GUIDES_DIR / "AGENTS.md.tmpl", "PLUGIN_PYTHON_DEPENDENCIES_PENDING"),
+    (GUIDES_DIR / "AGENTS.md.tmpl", "PLUGIN_PYTHON_DEPENDENCIES_MISSING"),
     (GUIDES_DIR / "AGENTS.md.tmpl", "Plugin event-loop stall"),
     (SKILL_DIR / "references" / "runtime-model.md", "Entry must be 'async def'"),
     (SKILL_DIR / "references" / "runtime-model.md", "Plugin event-loop stall"),

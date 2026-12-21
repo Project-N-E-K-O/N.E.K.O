@@ -1,0 +1,1245 @@
+/* =====================================================================
+   compact 聊天条（晴窗 / 星辉）。
+   「锚线」是文字那一行的底边，外框（.compact-chat-surface-shell）的底边就是锚线：宿主按外框的底边摆位置。
+   玻璃（.compact-chat-surface-frame）往上长：多行打字、她的话展开成全文；往下长：附件（下方放不下时往上）。
+   工具和道具的圆钮挂在玻璃外面（.compact-tool-hang），不撑高玻璃。
+   往下长的那一截在外框下面（--compact-down），不算进外框的高度。毛线球、右边圆钮、小麦克风、小加号都钉在文字那一行。
+   几何的数（--compact-frame-h 等）由 App.tsx 按状态写在外框上；颜色、圆角、阴影、时长只用样式库的 --nk-* 变量，
+   主题包变量（--nts-*、--chat-theme-*）在前面；两个主题只靠变量分开，这里没有按主题另写的选择器。
+   ===================================================================== */
+@property --compact-frame-h { syntax: "<length>"; inherits: true; initial-value: 54px; }
+@property --compact-down { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --compact-ticker-lift { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --compact-tick { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --compact-lift { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --compact-speech-fade-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --compact-speech-fade-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --compact-speech-fade-t { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --compact-speech-fade-b { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --compact-handle-fold { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --compact-tool-hang-reserve { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --compact-tool-hang-below-reserve { syntax: "<length>"; inherits: true; initial-value: 0px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    transition:
+      --compact-tool-hang-reserve var(--nk-t-base, 320ms) var(--nk-ease, cubic-bezier(.22, 1, .36, 1)),
+      --compact-tool-hang-below-reserve var(--nk-t-base, 320ms) var(--nk-ease, cubic-bezier(.22, 1, .36, 1));
+  }
+}
+
+.compact-chat-surface-shell {
+  --compact-surface-active-width: var(--compact-surface-resize-width, var(--compact-surface-width, 430px));
+  --compact-row: 54px;
+  --compact-line: 22px;
+  --compact-pad-y: 16px;
+  --compact-text-l: 64px;
+  --compact-radius: calc(var(--compact-row) / 2);
+  --compact-ease: var(--nk-ease, ease);
+  /* 晴空玻璃上的字和图标（.nk-glass--sky 那一组），主题包的颜色在用的地方排在前面 */
+  --nk-ink: var(--nk-ink-sky);
+  --nk-ink-2: var(--nk-ink-sky-2);
+  --nk-ink-3: var(--nk-ink-sky-2);
+  --nk-primary-ink: var(--nk-icon);
+  --compact-glass: linear-gradient(180deg,
+    color-mix(in srgb, var(--nk-sky-a) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent) 20%,
+    color-mix(in srgb, var(--nk-sky-b) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent) 90%);
+  /* 她身边圆钮的那一套（首页的 neko-avatar-menu.css 才有，聊天窗自己按样式库变量配一份） */
+  --compact-orb-glass: linear-gradient(180deg,
+    color-mix(in srgb, var(--nk-sky-a) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent) 30%,
+    color-mix(in srgb, color-mix(in srgb, var(--nk-sky-b) 35%, var(--nk-sky-a)) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent) 100%);
+  --compact-orb-edge: var(--nk-orb-edge, var(--nk-line-strong));
+  --compact-held-bg: color-mix(in srgb, var(--nk-primary) 16%, transparent);
+  --compact-held-edge: var(--nk-primary);
+  --compact-held-ink: var(--nk-primary-ink-base);
+  --compact-star-shadow: drop-shadow(0 0 1.5px var(--nk-star-rim, color-mix(in srgb, var(--nk-primary-ink-base) 40%, transparent)));
+  /* 外框不算进去的那一截：网页上是玻璃往下长的整截（外框底边 = 锚线）；桌面端独立窗口见下面 */
+  --compact-shell-down: var(--compact-down);
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  padding-top: 4px;
+  width: var(--compact-surface-active-width);
+  height: calc(var(--compact-frame-h) - var(--compact-shell-down) + 4px);
+  overflow: visible;
+  z-index: 4;
+  margin: 0 auto;
+  font: 400 var(--nk-fs-md, 15px)/1.6 var(--nk-font, inherit);
+  -webkit-app-region: no-drag;
+  transition:
+    --compact-frame-h var(--nk-t-base) var(--compact-ease),
+    --compact-down var(--nk-t-base) var(--compact-ease),
+    --compact-ticker-lift var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-surface-shell[data-compact-tool-layer-open="true"] {
+  z-index: 100003;
+}
+
+/* 桌面端独立窗口：窗口大小和可点范围由桌面壳按上报的矩形算。外框包住整块玻璃（和原来附件挂在条下面时一样），
+   不让往下长的那一截落在外框外面，免得壳按玻璃的底边去摆外框时来回推。 */
+body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
+  --compact-shell-down: 0px;
+  position: fixed;
+  left: var(--desktop-compact-surface-left, var(--compact-surface-left, 0px));
+  bottom: calc(100% - var(--desktop-compact-surface-top, var(--compact-surface-top, 0px)) - var(--desktop-compact-surface-height, var(--compact-surface-height, 58px)));
+  margin: 0;
+}
+
+.compact-chat-surface-shell[data-compact-tall="true"] {
+  --compact-radius: var(--nk-r-card);
+}
+
+/* ---------- 玻璃（晴空 / 夜空）：画出来的，不靠模糊桌面 ---------- */
+.compact-chat-surface-frame {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--compact-shell-down) * -1);
+  z-index: 2;
+  display: block;
+  height: var(--compact-frame-h);
+  box-sizing: border-box;
+  isolation: isolate;
+  /* 描边粗细带兜底：没加载样式库的页面（主题包预览）里整条 border 也不能失效，主题包的描边色要落得上 */
+  border: var(--nk-stroke, 1px) solid var(--chat-theme-composer-edge, var(--nk-line-strong));
+  border-radius: var(--compact-radius);
+  corner-shape: var(--chat-theme-corner-shape, round);
+  background: none;
+  box-shadow: var(--nts-shadow, var(--nk-shadow-1), var(--nk-shadow-2));
+  backdrop-filter: var(--nts-glass-filter, var(--nts-chat-blur, none));
+  -webkit-backdrop-filter: var(--nts-glass-filter, var(--nts-chat-blur, none));
+  color: var(--nk-ink);
+  transition:
+    border-radius var(--nk-t-base) var(--compact-ease),
+    border-color var(--nk-t-base) var(--compact-ease),
+    box-shadow var(--nk-t-base) var(--compact-ease),
+    opacity var(--nk-t-base) var(--compact-ease);
+}
+
+/* 底：主题包的几层在前，没有主题包时是样式库的晴空（乘界面不透明度） */
+.compact-chat-surface-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  border-radius: inherit;
+  corner-shape: inherit;
+  --chat-theme-compact-background: color-mix(in srgb, var(--nts-chat-bg) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
+  --chat-theme-tint: linear-gradient(var(--nts-glass-tint), var(--nts-glass-tint));
+  background:
+    var(--chat-theme-tint, none),
+    var(--chat-theme-image-shade, none),
+    var(--nts-chat-bg-image, none) var(--nts-chat-bg-position, center) / var(--nts-chat-bg-fit, cover) var(--nts-chat-bg-repeat, no-repeat),
+    var(--chat-theme-panel-tint, none),
+    var(--nts-chat-gradient, none),
+    var(--chat-theme-compact-input-fill, var(--chat-theme-compact-background, var(--compact-glass)));
+  pointer-events: none;
+}
+
+.compact-chat-surface-frame[data-compact-chat-state="input"] {
+  --chat-theme-compact-input-fill: var(--chat-theme-composer-fill);
+}
+
+@supports (color: rgb(from #000 r g b / calc(alpha * 2))) {
+  .compact-chat-surface-frame::before {
+    --chat-theme-compact-background: rgb(from var(--nts-chat-bg) r g b / calc(alpha * var(--neko-chat-opacity-factor, 1)));
+  }
+}
+
+/* 主题包的描边、光晕留在 ::after 上（没有主题包时什么都不画） */
+.compact-chat-surface-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  corner-shape: inherit;
+  backdrop-filter: var(--nts-panel-glass-blur, none);
+  background-image: var(--chat-theme-glass-images, none), var(--chat-theme-panel-corners, none, none, none, none),
+    var(--chat-theme-panel-sheen, none);
+  box-shadow:
+    var(--chat-theme-panel-outline, inset 0 0 transparent),
+    var(--chat-theme-panel-depth, inset 0 0 transparent),
+    var(--chat-theme-edge-glow, inset 0 0 transparent);
+  pointer-events: none;
+}
+
+/* 折光图：正片叠底，晴窗里一明一暗地呼吸（星辉没有折光图） */
+.compact-chat-surface-refract {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--nk-refract, none) center / cover no-repeat;
+  mix-blend-mode: multiply;
+  opacity: calc(var(--nk-refract-opacity, 0) * var(--neko-chat-opacity-factor, 1));
+  pointer-events: none;
+  --nk-breathe-lo: calc(var(--nk-refract-opacity, 0) * var(--neko-chat-opacity-factor, 1) * var(--nk-breathe-depth, .3));
+  --nk-breathe-hi: calc(var(--nk-refract-opacity, 0) * var(--neko-chat-opacity-factor, 1));
+  animation-name: var(--nk-glass-breathe, none);
+  animation-duration: var(--nk-t-breathe, 8s);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-direction: alternate-reverse;
+}
+
+/* 聚焦：和样式库输入框一样，描边换主色、外面亮一圈 */
+.compact-chat-surface-shell[data-compact-focused="true"] > .compact-chat-surface-frame {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft), var(--nts-shadow, var(--nk-shadow-1), var(--nk-shadow-2));
+}
+
+/* 键盘走过来才画清楚的焦点框，鼠标点进去不画 */
+.compact-chat-surface-shell[data-compact-keyboard-focus="true"] > .compact-chat-surface-frame {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 5px;
+}
+
+/* 被裁在玻璃圆角里的一层：附件、打字框。
+   用 clip 不用 hidden：hidden 的盒子还能被浏览器滚动，条贴着窗口下沿时打字框一长高，
+   浏览器为了露出光标会把这一层往上滚（实测 68px），玻璃长好以后也不滚回来，字就错开一行 */
+.compact-chat-surface-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  overflow: clip;
+}
+
+/* 毛线球右边那道细竖线 */
+.compact-chat-ball-divider {
+  position: absolute;
+  left: 53px;
+  bottom: calc(var(--compact-down) + (var(--compact-row) - 22px) / 2 - var(--nk-stroke));
+  width: 1px;
+  height: 22px;
+  background: var(--nk-line);
+  pointer-events: none;
+}
+
+/* ---------- 毛线球：钉在文字那一行左端 ----------
+   和收起后的小球是同一颗（球身是不带线头的那张图，线头是矢量，见 static/app/app-react-chat-window/yarn-ball.js）。
+   球在条里时没有垂着的线头；收放、悬停滚、按住捏、拖着倾都由 compactYarnFold.ts 每帧写 transform。 */
+.compact-chat-minimize-ball {
+  position: absolute;
+  left: calc(4px - var(--nk-stroke));
+  bottom: calc(var(--compact-down) + 4px - var(--nk-stroke));
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  overflow: visible;
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+  box-shadow: none;
+  -webkit-tap-highlight-color: transparent;
+  cursor: grab;
+  touch-action: none;
+}
+
+.compact-chat-minimize-ball:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+.compact-chat-minimize-ball:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+.compact-chat-minimize-ball:active {
+  cursor: grabbing;
+}
+
+.compact-chat-minimize-ball:disabled {
+  cursor: default;
+}
+
+/* 球身：38px 的图（含图里 2% 的留白，看得见的球约 36.5px），整张转 */
+.compact-chat-minimize-ball-icon {
+  display: block;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  pointer-events: none;
+  background: url('/static/assets/neko-idle/chat-minimized-yarn-ball-body.png') center / 100% 100% no-repeat;
+  transform-origin: 50% 50%;
+}
+
+/* 球不分主题：dark-mode.css 给所有 *-icon 压的那层 brightness（[data-theme] [class*="-icon"]）不压在球上。
+   这里不写主题名，只靠多一层类名压过它 */
+.compact-chat-surface-frame .compact-chat-minimize-ball .compact-chat-minimize-ball-icon {
+  filter: none;
+}
+
+/* 垂着的线头（收成小球的那一刻才有）：画在球身上面，坐标原点是球这颗按钮的左上角 */
+.compact-chat-minimize-ball-tail {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* ---------- 「点进去打字」：盖在她那一行上的透明按钮（她的话画在玻璃外面那一层） ---------- */
+.compact-chat-capsule-button {
+  position: absolute;
+  left: 56px;
+  right: var(--compact-text-pr, 58px);
+  /* 减掉外框的描边：和球、圆钮、小加号用同一种算法，中线落在同一条线上（不减的话这一行比它们高一个描边） */
+  bottom: calc(var(--compact-down) - var(--nk-stroke));
+  height: var(--compact-row);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: text;
+  text-align: left;
+}
+
+.compact-chat-capsule-button:disabled {
+  cursor: not-allowed;
+}
+
+.compact-chat-capsule-button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: -3px;
+  border-radius: var(--compact-radius);
+}
+
+/* ---------- 打字框：钉在锚线上，往上长（最多 5 行，再多在里面滚，上下沿渐隐） ---------- */
+.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input {
+  position: absolute;
+  left: 0;
+  right: 0;
+  /* 减掉外框的描边：打的字和球、圆钮、小加号的中线在同一条线上 */
+  bottom: calc(var(--compact-down) - var(--nk-stroke));
+  width: 100%;
+  height: var(--compact-text-h, var(--compact-row));
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  box-sizing: border-box;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  padding: var(--compact-pad-y) var(--compact-text-pr, 58px) var(--compact-pad-y) var(--compact-text-l);
+  font-size: var(--nts-font-size, var(--nk-fs-lg));
+  font-weight: 400;
+  line-height: var(--compact-line);
+  letter-spacing: var(--nk-track);
+  color: var(--nts-input-text, var(--chat-theme-workshop-compact-input-text, var(--nk-ink)));
+  caret-color: var(--nts-input-text, var(--nk-ink));
+  text-shadow: none;
+  overflow-y: auto;
+  scrollbar-width: none;
+  transition: padding-right var(--nk-t-base) var(--compact-ease), opacity var(--nk-t-base) var(--compact-ease);
+  -webkit-mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + var(--compact-mask-t-fade, 10px)), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
+  mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + var(--compact-mask-t-fade, 10px)), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
+}
+
+.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::-webkit-scrollbar {
+  display: none;
+}
+
+/* 「回车发送，Shift+回车换行」不再占着这一行（挪到右边圆钮的悬停提示里）；她的话留在底下当底。
+   templates/chat.html 用 !important 给所有输入框的提示文字上了色、缩了字号，这里也得 !important 才压得住。
+   字号行高跟打的字一样（别处给的是 0.85em，算出来不是整数） */
+.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::placeholder {
+  color: transparent !important;
+  font-size: 1em !important;
+  line-height: inherit;
+}
+
+/* 字多到在里面滚了：上沿留出历史把手的位置（把手那道短横在上沿下面 6 到 9px），这一截里不显字，
+   往下 5px 渐显。滚到底时第一整行的行框从 16px 起，正好整行露出来，不被描边切，也不和把手叠在一起 */
+.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-top] {
+  --compact-mask-t: 13px;
+  --compact-mask-t-fade: 5px;
+}
+
+.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-bottom] {
+  --compact-mask-b: 6px;
+}
+
+/* ---------- 她的话：和你的话共用中间那一行 ----------
+   同一个元素在条里（--compact-tick: 0）和上沿外面的小字（--compact-tick: 1）之间连续地移动、缩小。
+   展开看全文（data-speech-expanded）：往上长（底边是那一行），单行那一层和折行那一层原地交叉淡入淡出。 */
+.compact-chat-speech {
+  position: absolute;
+  left: var(--compact-text-l);
+  bottom: calc(var(--compact-pad-y) + var(--compact-down) - var(--compact-shell-down));
+  z-index: 4;
+  max-width: calc(100% - var(--compact-text-l) - var(--compact-text-pr, 58px));
+  height: var(--compact-speech-h, 22px);
+  pointer-events: none;
+  transform-origin: 0 100%;
+  font-family: var(--nts-font-family, var(--neko-chat-content-font));
+  font-size: var(--nts-font-size, var(--nk-fs-lg));
+  line-height: var(--compact-line);
+  letter-spacing: var(--nk-track);
+  color: var(--chat-theme-compact-text, var(--nk-ink));
+  translate: 0 calc(var(--compact-tick) * (var(--compact-frame-h) - var(--compact-down) - var(--compact-pad-y) + 9px) * -1 - var(--compact-lift) * 8px);
+  scale: calc(1 - var(--compact-tick) * (1 - 13 / 17));
+  outline: none;
+  transition:
+    --compact-tick var(--nk-t-slow) var(--compact-ease),
+    --compact-lift var(--nk-t-base) var(--compact-ease),
+    height var(--nk-t-base) var(--compact-ease),
+    opacity var(--nk-t-base) var(--compact-ease),
+    color var(--nk-t-base) var(--compact-ease),
+    max-width var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-speech[data-speech-position="ticker"],
+.compact-chat-speech[data-speech-position="tickerGone"] {
+  --compact-tick: 1;
+}
+
+.compact-chat-speech[data-speech-position="lifted"] {
+  --compact-lift: 1;
+}
+
+.compact-chat-speech[data-speech-position="lifted"],
+.compact-chat-speech[data-speech-position="tickerGone"] {
+  opacity: 0;
+}
+
+.compact-chat-speech[data-speech-snap],
+.compact-chat-speech[data-speech-snap] * {
+  transition: none !important;
+}
+
+.compact-chat-speech[data-speech-tone="empty"] {
+  color: var(--chat-theme-compact-text, var(--nk-ink-2));
+}
+
+.compact-chat-speech[data-speech-tone="dim"] {
+  color: var(--nts-input-placeholder, var(--nk-ink-3));
+}
+
+.compact-chat-speech[data-speech-expanded="true"] {
+  pointer-events: auto;
+  cursor: text;
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-wrap {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.compact-chat-speech[data-speech-position="ticker"] {
+  pointer-events: auto;
+}
+
+/* 上沿那行小字垫的一张淡玻璃小签 */
+.compact-chat-speech-label {
+  position: absolute;
+  inset: -4px -12px -4px -12px;
+  border-radius: calc(var(--nk-r-card) * 1.3);
+  background: var(--compact-glass);
+  border: var(--nk-stroke) solid var(--nk-line);
+  box-shadow: var(--nk-shadow-1);
+  opacity: calc(var(--compact-tick) * .92);
+  transition: inset var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-label {
+  inset: -8px -14px -6px -14px;
+}
+
+.compact-chat-speech:focus-visible .compact-chat-speech-label {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+.compact-chat-speech-view {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  height: 100%;
+  -webkit-mask:
+    linear-gradient(90deg, transparent 0, #000 var(--compact-speech-fade-l), #000 calc(100% - var(--compact-speech-fade-r)), transparent 100%),
+    linear-gradient(180deg, transparent 0, #000 var(--compact-speech-fade-t), #000 calc(100% - var(--compact-speech-fade-b)), transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask:
+    linear-gradient(90deg, transparent 0, #000 var(--compact-speech-fade-l), #000 calc(100% - var(--compact-speech-fade-r)), transparent 100%),
+    linear-gradient(180deg, transparent 0, #000 var(--compact-speech-fade-t), #000 calc(100% - var(--compact-speech-fade-b)), transparent 100%);
+  mask-composite: intersect;
+  transition:
+    --compact-speech-fade-l var(--nk-t-base) var(--compact-ease),
+    --compact-speech-fade-r var(--nk-t-base) var(--compact-ease),
+    --compact-speech-fade-t var(--nk-t-fast) var(--compact-ease),
+    --compact-speech-fade-b var(--nk-t-fast) var(--compact-ease);
+}
+
+.compact-chat-speech-scroll {
+  position: relative;
+  display: block;
+  height: 100%;
+  overflow: hidden;
+  scrollbar-width: none;
+}
+
+.compact-chat-speech-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-scroll {
+  overflow-y: auto;
+}
+
+/* 单行那一层：不跟着滚。显示开头时贴着上边（和折行那一层的第一行重合），逐字出来显示句尾时贴着下边 */
+.compact-chat-speech-line {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  height: var(--compact-line);
+  white-space: nowrap;
+  transition: opacity var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-speech[data-speech-view="tail"] .compact-chat-speech-line {
+  top: auto;
+  bottom: 0;
+}
+
+.compact-chat-capsule-text {
+  display: inline-block;
+  white-space: pre;
+  font: inherit;
+  color: inherit;
+  text-shadow: none;
+  translate: var(--compact-speech-shift, 0px) 0;
+  transition: translate var(--nk-t-base) var(--compact-ease), opacity var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-capsule-glyph {
+  display: inline;
+  white-space: pre;
+  animation: compact-caption-glyph-in var(--nk-t-base) var(--compact-ease) both;
+}
+
+@keyframes compact-caption-glyph-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* 折行那一层：在流里，决定盒子有多宽、有几行；平时看不见 */
+.compact-chat-speech-wrap {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  opacity: 0;
+  color: inherit;
+  transition: opacity var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-wrap {
+  opacity: 1;
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line {
+  opacity: 0;
+  pointer-events: none !important;
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line * {
+  pointer-events: none !important;
+}
+
+/* 换成三个点时旧话那层直接藏掉、不淡出：这时整行正从「让开」淡回条里，旧话再慢慢淡出就会在条里叠出一下。
+   她的回复出来（点 → 字）时照常淡入 */
+.compact-chat-speech[data-speech-content="dots"] :is(.compact-chat-capsule-text, .compact-chat-speech-wrap) {
+  opacity: 0;
+  transition: none;
+}
+
+/* 发出去以后、她开口之前：三个跳动的小点 */
+.compact-chat-speech-dots {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: var(--compact-line);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 2px;
+  opacity: 0;
+  pointer-events: none !important;
+  transition: opacity var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-speech-dots * {
+  pointer-events: none !important;
+}
+
+.compact-chat-speech[data-speech-content="dots"] .compact-chat-speech-dots {
+  opacity: 1;
+}
+
+.compact-chat-speech-dots > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation-name: compact-speech-dot;
+  animation-duration: calc(var(--nk-t-slow) * 2.6);
+  animation-iteration-count: infinite;
+  animation-timing-function: var(--compact-ease);
+}
+
+.compact-chat-speech-dots > i:nth-child(2) {
+  animation-delay: calc(var(--nk-t-slow) * .33);
+}
+
+.compact-chat-speech-dots > i:nth-child(3) {
+  animation-delay: calc(var(--nk-t-slow) * .66);
+}
+
+@keyframes compact-speech-dot {
+  0%, 60%, 100% { translate: 0 0; opacity: .35; }
+  30% { translate: 0 calc(var(--nk-rise-shift, 4px) * -.3); opacity: 1; }
+}
+
+/* ---------- 右边圆钮：加号、叉（按钮挂着，整颗亮起）、肉垫（能发送，整颗点亮）是同一颗钮 ---------- */
+.compact-chat-surface-frame .send-button-circle.compact-input-tool-toggle {
+  position: absolute;
+  right: calc(6px - var(--nk-stroke));
+  bottom: calc(var(--compact-down) + 6px - var(--nk-stroke));
+  z-index: 5;
+  display: block;
+  width: 42px;
+  height: 42px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  box-shadow: none;
+  opacity: 1;
+  cursor: pointer;
+  color: var(--nk-icon);
+  transform: none;
+  transition: transform var(--nk-t-fast) var(--compact-ease), opacity var(--nk-t-base) var(--compact-ease), color var(--nk-t-lit) var(--compact-ease);
+}
+
+.compact-chat-surface-frame .send-button-circle.compact-input-tool-toggle::after,
+.compact-chat-surface-frame .send-button-circle.compact-input-tool-toggle::before {
+  content: none;
+}
+
+.compact-orb-disc {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+}
+
+.compact-orb-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  box-sizing: border-box;
+  background: var(--compact-orb-glass);
+  border: var(--nk-stroke) solid var(--compact-orb-edge);
+  box-shadow: var(--nk-shadow-1);
+  transition: border-color var(--nk-t-base) var(--compact-ease), box-shadow var(--nk-t-slow) var(--compact-ease), filter var(--nk-t-base) var(--compact-ease);
+}
+
+/* 点亮那一层的淡入淡出放在外面一层：里面那层在点亮的一瞬间播「圆的东西被点亮」 */
+.compact-orb-litbox {
+  position: absolute;
+  inset: calc(var(--nk-stroke) * -1);
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity var(--nk-t-lit) var(--compact-ease);
+}
+
+.compact-input-tool-toggle:is([data-face="close"], [data-face="send"]) .compact-orb-litbox {
+  opacity: 1;
+}
+
+.compact-orb-lit {
+  /* 主题包给的发送钮底色是一个颜色，要包成一层渐变才能和流光叠在 background-image 里；
+     没给的时候这个变量整个无效，就落回样式库的点亮（--nk-lit） */
+  --compact-send-fill: linear-gradient(var(--nts-send-bg), var(--nts-send-bg));
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  /* 铺过去的几个变量带兜底（和样式库 @property 的初始值一致）：没加载样式库的页面里整条也不能失效 */
+  background-image:
+    linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash, 1) * 6, (1 - var(--nk-wash, 1)) * 4) * var(--nk-wash-front-a, 0) * 100%), transparent), transparent),
+    var(--compact-send-fill, var(--nk-lit));
+  background-repeat: no-repeat;
+  background-size: var(--nk-wash-front-w, 40px) 100%, calc(var(--nk-wash, 1) * 100%) 100%;
+  background-position: calc(var(--nk-wash, 1) * 100% + (var(--nk-wash, 1) - .5) * var(--nk-wash-front-w, 40px)) 0, 0 0;
+}
+
+.compact-orb-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+  opacity: 0;
+  transition: opacity var(--nk-t-slow) var(--compact-ease);
+}
+
+.compact-orb-icons {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.compact-orb-paw {
+  grid-area: 1 / 1;
+  position: relative;
+  width: 22px;
+  height: 22px;
+  opacity: 0;
+  scale: .35;
+  transition: opacity var(--nk-t-base) var(--compact-ease), scale var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-orb-paw::before,
+.compact-orb-paw::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.compact-orb-paw::before {
+  background: var(--nk-on-lit-mark-shadow, transparent);
+  -webkit-mask: var(--nk-paw-shadow-mask) center / contain no-repeat;
+  mask: var(--nk-paw-shadow-mask) center / contain no-repeat;
+}
+
+.compact-orb-paw::after {
+  background: var(--nts-send-text, var(--nk-on-lit-mark));
+  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+  mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+/* 星长在圆钮的右上角、压在圆钮的边上，不伸到外框的描边外面：圆钮和外框的圆角同心、只隔 6px，
+   星再往外放（原来是 -5px）两个尖就戳出外框了。夜间的星大一号（--nk-star-scale 1.2），这个位置两个主题都在描边以内 */
+.compact-orb-star {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  z-index: 2;
+  width: 15px;
+  height: 15px;
+  pointer-events: none;
+  background: var(--nk-star-corner);
+  scale: var(--nk-star-scale, 1);
+  filter: var(--compact-star-shadow);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+  mask: var(--nk-star-mask) center / contain no-repeat;
+  opacity: 0;
+  transition: opacity var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-input-tool-toggle:hover .compact-orb-face {
+  border-color: var(--nk-line-strong);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-shadow-1);
+}
+
+.compact-chat-surface-frame .compact-input-tool-toggle:active:not(:disabled) {
+  transform: scale(var(--nk-press, .96));
+}
+
+.compact-input-tool-toggle:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 3px;
+}
+
+.compact-input-tool-toggle:is([data-face="close"], [data-face="send"]) {
+  color: var(--nk-on-lit);
+}
+
+.compact-input-tool-toggle:is([data-face="close"], [data-face="send"]) .compact-orb-face {
+  border-color: transparent;
+}
+
+.compact-input-tool-toggle:is([data-face="close"], [data-face="send"]) .compact-orb-glow {
+  opacity: 1;
+}
+
+.compact-input-tool-toggle:is([data-face="close"], [data-face="send"]) .compact-orb-lit {
+  animation-name: var(--nk-disc-fx, nk-bloom), var(--nk-spark-fx, none);
+  animation-duration: var(--nk-t-fx), var(--nk-t-glow);
+  animation-timing-function: var(--nk-ease-fx), cubic-bezier(.1, .7, .3, 1);
+  animation-fill-mode: both;
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain)));
+  box-shadow:
+    0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent),
+    calc((22px + var(--nk-spark) * var(--nk-spark-reach)) * -.77) calc((22px + var(--nk-spark) * var(--nk-spark-reach)) * -.64) 0 -20px color-mix(in srgb, var(--nk-star) calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)) * 100%), transparent),
+    calc((22px + var(--nk-spark) * var(--nk-spark-reach)) * .86) calc((22px + var(--nk-spark) * var(--nk-spark-reach)) * -.5) 0 -20.5px color-mix(in srgb, var(--nk-star) calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)) * 100%), transparent),
+    calc((22px + var(--nk-spark) * var(--nk-spark-reach)) * .2) calc((22px + var(--nk-spark) * var(--nk-spark-reach)) * .98) 0 -21px color-mix(in srgb, var(--nk-star) calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)) * 100%), transparent);
+}
+
+.compact-input-tool-toggle:hover:is([data-face="close"], [data-face="send"]) .compact-orb-face {
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow);
+}
+
+.compact-input-tool-toggle[data-face="close"] .compact-orb-star {
+  opacity: 1;
+  animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) backwards;
+}
+
+.compact-input-tool-toggle[data-face="send"] .compact-orb-paw {
+  opacity: 1;
+  scale: 1;
+}
+
+/* 发送：她踩一个爪印。样式库的 nk-paw-stamp 从看不见开始，直接用会先消失一瞬；这里是同一组变量的另一种走法：
+   肉垫先抬起来（往上、略歪、略大），再踩下去，圆钮跟着一沉。踩完才退回加号（App.tsx 按这几个时长计时）。 */
+.compact-input-tool-toggle.is-stamping .compact-orb-lit {
+  background-size: calc(var(--nk-wash-front-w) * 1.6) 100%, 100% 100%;
+  background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w) * 1.6) 0, 0 0;
+  animation-name: var(--nk-lit-fx, nk-wash);
+  animation-duration: var(--nk-t-fx);
+  animation-delay: var(--nk-paw-fx-delay, 0ms);
+  animation-timing-function: var(--nk-ease-fx);
+}
+
+.compact-input-tool-toggle.is-stamping .compact-orb-paw::after {
+  animation: compact-paw-restamp calc(var(--nk-t-paw) * 1.5) var(--nk-ease-paw) both;
+}
+
+.compact-input-tool-toggle.is-stamping .compact-orb-paw::before {
+  animation: compact-paw-reshade calc(var(--nk-t-paw) * 1.5) var(--nk-ease-paw) both;
+}
+
+.compact-input-tool-toggle.is-stamping .compact-orb-disc {
+  animation: nk-paw-press var(--nk-t-paw-press) var(--nk-ease) calc(var(--nk-t-paw) * 1.5 * .8) both;
+}
+
+/* 踩完以后又打了字、还停在肉垫：不再重播点亮那一下 */
+.compact-input-tool-toggle.is-settled .compact-orb-lit {
+  animation-name: none;
+}
+
+@keyframes compact-paw-restamp {
+  0% { transform: none; animation-timing-function: cubic-bezier(.2, .7, .3, 1); }
+  34% { transform: translateY(calc(var(--nk-paw-drop, 7px) * -1)) rotate(var(--nk-paw-tilt, -16deg)) scale(var(--nk-paw-from, 1.4)); }
+  100% { transform: none; }
+}
+
+@keyframes compact-paw-reshade {
+  0% { opacity: 1; transform: none; animation-timing-function: cubic-bezier(.2, .7, .3, 1); }
+  34% { opacity: .3; transform: scale(var(--nk-paw-from, 1.4)); }
+  100% { opacity: 1; transform: none; }
+}
+
+.compact-chat-surface-frame .send-button-circle.compact-input-tool-toggle:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+/* ---------- 加号：同一个记号 ----------
+   平时坐在圆钮正中（不接鼠标，圆钮接）；按钮挂着转 45° 成叉，字色跟着圆钮点亮。
+   打了字（圆钮变成肉垫）：连续地缩小、挪到小麦克风的外侧，成为一颗幽灵图标钮；字删光再挪回去变大。 */
+.compact-input-tool-plus {
+  --compact-plus-out-x: -77px;
+  position: absolute;
+  right: calc(27px - 16px - var(--nk-stroke));
+  bottom: calc(var(--compact-down) + 27px - 16px - var(--nk-stroke));
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  color: var(--nk-icon);
+  pointer-events: none;
+  translate: 0 0;
+  scale: 1;
+  transition: translate var(--nk-t-base) var(--compact-ease), scale var(--nk-t-base) var(--compact-ease), color var(--nk-t-fast) var(--compact-ease), opacity var(--nk-t-base) var(--compact-ease);
+}
+
+/* 麦克风藏起来时（窄的条），小加号挪到麦克风那个位置 */
+.compact-chat-surface-shell:not([data-compact-has-mic="true"]) .compact-input-tool-plus {
+  --compact-plus-out-x: -41px;
+}
+
+.compact-input-tool-plus::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--nk-primary-soft);
+  opacity: 0;
+  transition: opacity var(--nk-t-fast) var(--compact-ease);
+}
+
+.compact-input-tool-plus-icon {
+  position: relative;
+  pointer-events: none;
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: rotate var(--nk-t-base) var(--compact-ease), stroke-width var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-input-tool-plus[data-open="true"] .compact-input-tool-plus-icon {
+  rotate: 45deg;
+}
+
+.compact-input-tool-toggle[data-face="close"] ~ .compact-input-tool-plus:not([data-out]) {
+  color: var(--nk-on-lit);
+  transition-duration: var(--nk-t-base), var(--nk-t-base), var(--nk-t-lit), var(--nk-t-base);
+}
+
+.compact-input-tool-toggle[data-face="close"] ~ .compact-input-tool-plus:not([data-out]) .compact-input-tool-plus-icon {
+  stroke-width: 2;
+}
+
+/* 圆钮在肉垫的时候加号已经在外面；肉垫踩完退回加号之前它不回来 */
+.compact-input-tool-toggle[data-face="send"] ~ .compact-input-tool-plus:not([data-out]) {
+  opacity: 0;
+}
+
+/* 首页宿主对上报区域里的所有子元素一律 pointer-events: auto（index.css 的 subtitle-web-host 那段）；
+   这几处是「这时不接鼠标」的，必须压过它 */
+.compact-input-tool-plus:not([data-out]),
+.compact-input-tool-plus:not([data-out]) *,
+.compact-input-tool-plus-icon,
+.compact-input-tool-plus-icon *,
+.compact-input-tool-plus-dot,
+.compact-chat-surface-shell:not([data-compact-has-mic="true"]) .compact-chat-surface-frame > .audio-message-composer:not([data-audio-message-active="true"]),
+.compact-chat-surface-shell:not([data-compact-has-mic="true"]) .compact-chat-surface-frame > .audio-message-composer:not([data-audio-message-active="true"]) *,
+.compact-chat-surface-refract,
+.compact-chat-ball-divider {
+  pointer-events: none !important;
+}
+
+.compact-input-tool-plus[data-out] {
+  translate: var(--compact-plus-out-x) 0;
+  scale: .84;
+  pointer-events: auto;
+  color: var(--nk-icon);
+}
+
+.compact-input-tool-plus[data-out]:hover {
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-input-tool-plus[data-out]:hover::before {
+  opacity: 1;
+}
+
+.compact-input-tool-plus[data-out]:active:not(:disabled) {
+  scale: calc(.84 * var(--nk-press-sm, .92));
+}
+
+.compact-input-tool-plus:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 1px;
+}
+
+/* 「有东西开着」的小圆点：开关型工具开着（或者手上拿着道具）、那一串收着 */
+.compact-input-tool-plus-dot {
+  position: absolute;
+  pointer-events: none;
+  right: -1px;
+  top: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nk-primary);
+  box-shadow: 0 0 0 2px var(--nk-surface-solid);
+  opacity: 0;
+  scale: .4;
+  transition: opacity var(--nk-t-base) var(--compact-ease), scale var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-input-tool-plus[data-held="true"] .compact-input-tool-plus-dot {
+  opacity: 1;
+  scale: 1;
+}
+
+/* ---------- 小麦克风：点进去以后在圆钮左边 ---------- */
+.compact-chat-surface-frame > .audio-message-composer {
+  position: absolute;
+  right: calc(52px - var(--nk-stroke));
+  bottom: calc(var(--compact-down) + 11px - var(--nk-stroke));
+  z-index: 5;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+  translate: 6px 0;
+  transition: opacity var(--nk-t-base) var(--compact-ease), translate var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-surface-shell[data-compact-has-mic="true"] .compact-chat-surface-frame > .audio-message-composer {
+  opacity: 1;
+  pointer-events: auto;
+  translate: 0 0;
+}
+
+.compact-chat-surface-frame .audio-message-composer .audio-message-mic {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--nk-icon);
+  cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--compact-ease), color var(--nk-t-fast) var(--compact-ease), transform var(--nk-t-fast) var(--compact-ease);
+}
+
+.compact-chat-surface-frame .audio-message-composer .audio-message-mic:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-chat-surface-frame .audio-message-composer .audio-message-mic:active:not(:disabled) {
+  transform: scale(var(--nk-press-sm, .92));
+}
+
+.compact-chat-surface-frame .audio-message-composer .audio-message-mic:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 1px;
+}
+
+/* compact 的话筒 20px，算小图标：不按入口画（AudioMessageComposer 只在 full 形态给 entry），两个主题都是细线 */
+.compact-chat-surface-frame .audio-message-mic-icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* ---------- 录语音消息：铺满文字那一行 ---------- */
+.compact-chat-surface-frame > .audio-message-composer[data-audio-message-active="true"] {
+  left: 60px;
+  right: calc(8px - var(--nk-stroke));
+  bottom: var(--compact-down);
+  width: auto;
+  height: calc(var(--compact-row) - var(--nk-stroke) * 2);
+  opacity: 1;
+  pointer-events: auto;
+  translate: 0 0;
+  /* 条拖窄时上面那几条 @container audio-composer 规则（发送只留图标、间距收紧）要按这一格的宽度生效 */
+  container: audio-composer / inline-size;
+}
+
+.compact-chat-surface-frame > .audio-message-composer[data-audio-message-active="true"] .audio-message-strip {
+  height: 100%;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--nk-ink);
+}
+
+/* 条拖窄时间距跟着上面那两档 @container audio-composer 收紧：这里的选择器更具体，不跟着写会把它们的间距盖掉 */
+@container audio-composer (max-width: 190px) {
+  .compact-chat-surface-frame > .audio-message-composer[data-audio-message-active="true"] .audio-message-strip {
+    gap: 4px;
+  }
+}
+
+@container audio-composer (max-width: 140px) {
+  .compact-chat-surface-frame > .audio-message-composer[data-audio-message-active="true"] .audio-message-strip {
+    gap: 3px;
+  }
+}
+
+.compact-chat-surface-frame[data-audio-message-active="true"] :is(.compact-chat-capsule-button, .composer-input) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 录音条铺满这一行：右边的圆钮和小加号让开，不盖住录音条右端的停止、发送 */
+.compact-chat-surface-frame[data-audio-message-active="true"] :is(.compact-input-tool-toggle, .compact-input-tool-plus) {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.compact-chat-surface-frame[data-audio-message-active="true"] :is(.compact-input-tool-toggle, .compact-input-tool-plus),
+.compact-chat-surface-frame[data-audio-message-active="true"] :is(.compact-input-tool-toggle, .compact-input-tool-plus) * {
+  pointer-events: none !important;
+}
+
+.compact-chat-surface-shell:has(.compact-chat-surface-frame[data-audio-message-active="true"]) .compact-chat-speech {
+  opacity: 0;
+}
+
+/* ---------- 语音通话中：圆钮的位置换成一个小小的「在听」记号 ---------- */
+.compact-voice-listen {
+  position: absolute;
+  right: calc(6px - var(--nk-stroke));
+  bottom: calc(var(--compact-down) + 6px - var(--nk-stroke));
+  z-index: 5;
+  width: 42px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  pointer-events: none;
+}
+
+.compact-voice-listen > i {
+  width: 3px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--nk-primary);
+  transform-origin: 50% 50%;
+  animation: compact-voice-listen calc(var(--nk-t-slow) * 2) var(--compact-ease) infinite alternate;
+}
+
+.compact-voice-listen > i:nth-child(2) {
+  animation-delay: calc(var(--nk-t-slow) * -.6);
+}
+
+.compact-voice-listen > i:nth-child(3) {
+  animation-delay: calc(var(--nk-t-slow) * -1.2);
+}
+
+@keyframes compact-voice-listen {
+  from { scale: 1 .45; }
+  to { scale: 1 1; }
+}
+
+/* ---------- 附件：同一块玻璃里、文字那一行的下面（下方放不下时在上面） ----------
+   位置相对锚线固定，玻璃长高时它不挪，是玻璃把它露出来 */
+.compact-chat-surface-frame .composer-attachment-viewport.composer-attachment-viewport-compact {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--compact-down) + var(--compact-att-y, -70px));
+  height: 70px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  /* bottom 不加过渡：--compact-down 自己在动，这里每帧跟着它算就是「相对锚线不动」；
+     再给 bottom 加过渡会一直追一个在动的目标，落在玻璃外面要晚三百多毫秒才滑回来 */
+}
+
+.compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachments {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 70px;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 2px 14px 0 var(--compact-text-l);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-mask: linear-gradient(90deg, transparent calc(var(--compact-text-l) - 10px), #000 var(--compact-text-l), #000 calc(100% - 14px), transparent);
+  mask: linear-gradient(90deg, transparent calc(var(--compact-text-l) - 10px), #000 var(--compact-text-l), #000 calc(100% - 14px), transparent);
+}
+
+.compact-chat-surface-shell[data-compact-grow-direction="up"] .composer-attachment-viewport-compact .composer-attachments {
+  align-items: flex-end;
+  padding-top: 0;
+}
+
+.compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachments::-webkit-scrollbar {
+  display: none;
+}
+
+.compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachment-card {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  margin: 6px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  animation: compact-attachment-in var(--nk-t-base) var(--compact-ease) both;
+}
+
+.compact-chat-surface-shell[data-compact-grow-direction="up"] .composer-attachment-viewport-compact .composer-attachment-card {
+  margin: 0;
+}
+
+@keyframes compact-attachment-in {
+  from { opacity: 0; translate: 0 6px; }
+}
+
+.compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachment-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  object-fit: cover;
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-line);
+}
+
+.compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachment-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity var(--nk-t-fast) var(--compact-ease), color var(--nk-t-fast) var(--compact-ease), transform var(--nk-t-fast) var(--compact-ease);
+}
+
+.compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachment-card:hover .composer-attachment-remove,
+.compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachment-card:focus-within .composer-attachment-remove {
+  opacity: 1;
+}
+
+.compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachment-remove:hover {
+  color: var(--nk-danger);
+}
+
+.compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachment-remove:active:not(:disabled) {
+  transform: scale(var(--nk-press-sm, .92));
+}
+
+.compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachment-remove:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 1px;
+  opacity: 1;
+}

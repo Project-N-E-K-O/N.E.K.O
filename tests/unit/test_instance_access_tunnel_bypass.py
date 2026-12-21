@@ -6,7 +6,7 @@ import ast
 import time
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI, Request as FastAPIRequest, WebSocket
 from fastapi.testclient import TestClient
@@ -636,15 +636,15 @@ def _iter_ast_calls(tree: ast.AST):
 
 
 def _collect_httpx_import_bindings(tree: ast.AST) -> tuple[set[str], set[str], set[str]]:
-    mod_aliases = {"httpx"}
+    mod_aliases = {"httpx", "httpx2"}
     async_client_aliases = {"AsyncClient"}
     sync_client_aliases = {"Client"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "httpx":
+                if alias.name in {"httpx", "httpx2"}:
                     mod_aliases.add(alias.asname or alias.name)
-        elif isinstance(node, ast.ImportFrom) and node.module == "httpx":
+        elif isinstance(node, ast.ImportFrom) and node.module in {"httpx", "httpx2"}:
             for alias in node.names:
                 if alias.name == "AsyncClient":
                     async_client_aliases.add(alias.asname or alias.name)
@@ -3525,7 +3525,8 @@ async def test_core_config_update_logs_warning_and_keeps_save_on_401_notify(
     real_client = httpx.AsyncClient
 
     def _mock_client(*_args, **kwargs):
-        return real_client(transport=httpx.MockTransport(_deny_handler), **kwargs)
+        kwargs["transport"] = httpx.MockTransport(_deny_handler)
+        return real_client(**kwargs)
 
     info_logs: list[str] = []
     warn_logs: list[str] = []
@@ -3575,10 +3576,8 @@ async def test_subscriptions_notify_agent_server_signs_and_warns_on_non_2xx(monk
     real_client = httpx.AsyncClient
 
     def _asgi_client(*_args, **kwargs):
-        return real_client(
-            transport=_asgi_transport_preserving_default_port(app),
-            **kwargs,
-        )
+        kwargs["transport"] = _asgi_transport_preserving_default_port(app)
+        return real_client(**kwargs)
 
     warn_logs: list[str] = []
     monkeypatch.setattr(httpx, "AsyncClient", _asgi_client)
@@ -3610,7 +3609,7 @@ async def test_subscriptions_notify_agent_server_signs_and_warns_on_non_2xx(monk
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
-        lambda *_args, **kwargs: real_client(transport=httpx.MockTransport(_deny_handler), **kwargs),
+        lambda *_args, **kwargs: real_client(**{**kwargs, "transport": httpx.MockTransport(_deny_handler)}),
     )
     await subscriptions._notify_agent_server()
     assert any("HTTP 401" in m for m in warn_logs)

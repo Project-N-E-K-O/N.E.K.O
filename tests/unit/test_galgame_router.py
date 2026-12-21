@@ -636,7 +636,7 @@ def test_galgame_option_prompt_pins_player_voice_in_every_locale(lang):
 
     assert lang in GALGAME_OPTION_GENERATION_PROMPT
     prompt = get_galgame_option_generation_prompt(
-        lang, lanlan_name='NEKO_X', master_name='PLAYER_Y',
+        lang, character_name='NEKO_X', master_name='PLAYER_Y',
     )
     assert _LOCALE_TIC_EXAMPLE[lang] in prompt
     # The voice sentence names the player as speaker and the character as

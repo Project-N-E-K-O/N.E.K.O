@@ -36,9 +36,11 @@ import asyncio
 import json
 import time
 from collections.abc import Awaitable, Callable, Iterable
-from typing import Any, Optional, Protocol
+from typing import Any, Optional
 
-from main_routers.visit_router.line_speaker import SpeechStream
+from config.ws_events import WsEventType
+from services.visit.line_speaker import SpeechStream
+from services.visit.runtime.ports import VisitHost  # noqa: F401
 from utils.logger_config import get_module_logger
 from utils.visit_route_state import VISIT_ROUTE_KIND
 
@@ -61,120 +63,21 @@ def abandoned_interrupts() -> list[asyncio.Future]:
     return [t for t in _abandoned_interrupts if not t.done()]
 
 
-class VisitHost(Protocol):
-    """Session-manager capabilities used by one visit runtime."""
-
-    lanlan_name: str
-
-    def is_current(self) -> bool:
-        """False once the character's manager was replaced (``manager_replaced``)."""
-
-    def precondition_failure(self, *, allow_goodbye_silent: bool = False) -> Optional[str]:
-        """Why a visit cannot start now (``voice_session_active`` / ``goodbye_silent`` / ``busy``), or None."""
-
-    async def interrupt_main_turn(self, timeout: float) -> bool:
-        """Stop a reply the ordinary session is producing; False when it did not settle in time.
-
-        Holds the ordinary session's owed turn wrap-up (renewal check, final
-        swap, queued agent callbacks) unconditionally on entry -- whether or
-        not a reply is running, even without a session -- until
-        :meth:`release_turn_wrap_up`: a debt owed from an earlier turn must
-        not be paid while the visit is being admitted either.
-        """
-
-    def release_turn_wrap_up(self) -> None:
-        """The visit handed the session back: settle the wrap-up held by ``interrupt_main_turn`` (once).
-
-        Not called at shutdown: once released, the session going idle would
-        settle it mid-shutdown (a renewal, a swap) right before the exit.
-        """
-
-    def display_bound(self) -> bool:
-        """Whether the character's current display socket passed ``visit_bind`` (§4.5)."""
-
-    async def send_frame(self, payload: dict) -> bool:
-        """One display-socket frame (``visit_*``); False when it could not be written or the socket is unbound."""
-
-    async def send_status(self, code: str, details: Optional[dict] = None) -> bool:
-        """``{type:'status', message:{code, details}}`` (§4.5); never carries text or tickets."""
-
-    def acquire_takeover(self, dispatcher: Callable[..., Awaitable[bool]], sink: Callable[[dict], bool]) -> Any:
-        """Take over the session for ``neko_visit``; raises when another owner holds it."""
-
-    def release_takeover(self, token: Any) -> bool:
-        """Release exactly ``token``."""
-
-    async def interrupt_ordinary_speech(self) -> None:
-        """Cut ordinary speech right after acquiring the takeover."""
-
-    def hold_callbacks(self, sink: Callable[[dict], bool]) -> Any:
-        """Park respond-type callbacks in ``sink`` (independent of the takeover)."""
-
-    def release_callback_hold(self, token: Any) -> bool:
-        """Stop parking callbacks."""
-
-    def resubmit_callbacks(self, callbacks: Iterable[dict]) -> None:
-        """Hand parked callbacks back to ordinary proactive delivery (declined when impossible)."""
-
-    def open_speech_stream(
-        self, *, metadata: dict, request_id: str, on_enqueued: Callable[[int], None],
-        on_failed: Optional[Callable[[], None]] = None,
-    ) -> Optional[SpeechStream]:
-        """One streaming mirror speech (``SessionManager.open_mirror_speech_stream``, PR-09b).
-
-        ``on_failed()`` is called once if the stream stops without its end
-        marker (TTS start / enqueue error, no worker, turn taken over).
-        """
-
-    async def warm_speech(self) -> None:
-        """Start the TTS worker before the first line opens a stream (it can take seconds); never raises."""
-
-    async def mirror_user_input(self, text: str, *, metadata: dict, request_id: Optional[str]) -> None:
-        """Record the family's visit line in the sync stream (never in private chat history)."""
-
-    async def mirror_assistant_output(
-        self, text: str, *, metadata: dict, request_id: str, finalize_turn: bool = False,
-    ) -> None:
-        """Show an assistant line without speaking it, optionally closing its normal reply lifecycle."""
-
-    async def render_chat_blocks(self, blocks: list[dict], *, request_id: str, source_name: str) -> bool:
-        """Render a system message with blocks (debrief chips)."""
-
-    def park_proactive(self) -> None:
-        """``_park_proactive_for_goodbye`` at activation."""
-
-    def last_user_input(self) -> float:
-        """Wall time of the latest ordinary user input (0 when none)."""
-
-    async def wait_turn_idle(self, timeout: float, *, start_window: float = 0.0) -> None:
-        """Wait until the ordinary session is not producing a reply (bounded).
-
-        ``start_window`` > 0: first wait up to that long for a reply to start
-        (input that was just ingressed may not have started one yet).
-        """
-
-    async def ack_text_session(self, request_id: Optional[str]) -> None:
-        """Acknowledge a text ``start_session`` without starting an ordinary text session."""
-
-    async def fail_session(self, mode: str, request_id: Optional[str]) -> None:
-        """Answer a ``start_session`` the visit refuses (voice while visiting)."""
-
-
 class ManagerHost:
     """:class:`VisitHost` over the character's ``LLMSessionManager``."""
 
-    def __init__(self, lanlan_name: str, mgr: Any) -> None:
-        self.lanlan_name = lanlan_name
+    def __init__(self, character_name: str, mgr: Any) -> None:
+        self.lanlan_name = character_name
         self._mgr = mgr
         self._wrap_up_held = False
 
     @classmethod
-    def for_character(cls, lanlan_name: str) -> Optional["ManagerHost"]:
+    def for_character(cls, character_name: str) -> Optional["ManagerHost"]:
         """The host of ``lanlan_name``'s current manager, or None when it has none."""
         from main_routers.shared_state import get_session_manager
 
-        mgr = get_session_manager().get(lanlan_name)
-        return cls(lanlan_name, mgr) if mgr is not None else None
+        mgr = get_session_manager().get(character_name)
+        return cls(character_name, mgr) if mgr is not None else None
 
     def is_current(self) -> bool:
         from main_routers.shared_state import get_session_manager
@@ -309,7 +212,7 @@ class ManagerHost:
         # Visit status codes contain visit_id and sometimes request_id/failure details; use the same locked-connection outlet as visit_* frames,
         # only for visit_bind connections. Unauthorized responses for unbound connections go directly through display_socket to their origin.
         message = json.dumps({"code": code, "details": dict(details or {})}, ensure_ascii=False)
-        return await self.send_frame({"type": "status", "message": message})
+        return await self.send_frame(WsEventType.STATUS.frame(message=message))
 
     def acquire_takeover(self, dispatcher: Callable[..., Awaitable[bool]], sink: Callable[[dict], bool]) -> Any:
         return self._mgr.acquire_takeover(TAKEOVER_OWNER, dispatcher, callback_sink=sink)

@@ -31,7 +31,7 @@ IP 有结论就用 IP，并落定 `_region_cache`；IP 没结论才用 Steam 的
 
 ### 区域结论变了之后的长寿对象
 
-- 长期存活的 LLM client 要按线路指纹重建，并且把 `(线路, client)` 作为一个整体原子替换（例子：`utils/language_utils.py` 的 `TranslationService`）。分成两个属性先后写，会交错出「旧 client 配新线路」并一直钉住。
+- 长期存活的 LLM client 要按线路指纹重建，并且把 `(线路, client)` 作为一个整体原子替换（例子：`utils/turn_check.py` 的 `ConfiguredTurnCheckLLM._acquire_client`）。分成两个属性先后写，会交错出「旧 client 配新线路」并一直钉住。
 - 「先等区域落定」要放在读取其它会随时间变的数据（比如角色数据）**之前**，否则等完之后手里的数据已经是旧的。
 
 ### 测试写法

@@ -3,11 +3,11 @@
  *
  * The real thing lives in two places this checkout does not have: the shell's preload
  * script (which exposes window.nekoDesktopSettings to the standalone settings window)
- * and static/app/app-settings-shell-provider.js (the source of values built on it).
+ * and frontend/app-shell/src/settings/app-settings-shell-provider.ts (the source of values built on it).
  * Never load this file from a template.
  *
  * How to inject
- *   Load it after app-settings-store.js and app-settings-desktop-keys.js, before the
+ *   Load it after app-settings-store.js and app-settings-desktop-keys.ts, before the
  *   settings window is opened (page.add_script_tag(path=...) or inline content). If the
  *   store is not there yet (add_init_script), it installs itself on DOMContentLoaded;
  *   call window.__nekoFakeShell.install() to do it by hand.
@@ -155,6 +155,7 @@
                 captureSelfUiMaskEnabled: true,
                 rememberScreenWindow: false,
                 avatarReactionBubbleEnabled: true,
+                avatarBubbleTextEnabled: true,
                 mouseTrackingEnabled: true,
                 live2dFullscreenTrackingEnabled: false,
                 humanoidLocalTrackingEnabled: false,

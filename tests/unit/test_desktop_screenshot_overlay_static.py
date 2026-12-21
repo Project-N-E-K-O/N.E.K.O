@@ -1,9 +1,11 @@
 from pathlib import Path
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 ROOT = Path(__file__).resolve().parents[2]
-APP_BUTTONS = (ROOT / "static" / "app" / "app-buttons.js").read_text(encoding="utf-8")
-APP_CROP = (ROOT / "static" / "app" / "app-crop.js").read_text(encoding="utf-8")
+APP_BUTTONS = resolve_migrated_part_path(ROOT / "static" / "app" / "app-buttons.js").read_text(encoding="utf-8")
+APP_CROP = resolve_migrated_part_path(ROOT / "static" / "app" / "app-crop.js").read_text(encoding="utf-8")
 CHAT_TEMPLATE = (ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
 
 
@@ -73,13 +75,13 @@ def test_successful_desktop_pin_is_not_reported_as_cancelled():
 
 def test_desktop_pin_failures_never_trigger_a_second_screenshot_fallback():
     unavailable_block = APP_BUTTONS.split(
-        "function isDesktopRegionCaptureUnavailable(errorLike)",
+        "function isDesktopRegionCaptureUnavailable(",
         1,
-    )[1].split("function normalizeDesktopRegionCaptureResult(raw)", 1)[0]
+    )[1].split("function normalizeDesktopRegionCaptureResult(", 1)[0]
     direct_capture_block = APP_BUTTONS.split(
         "async function captureDesktopRegionDirectly()",
         1,
-    )[1].split("async function recaptureWithoutNeko()", 1)[0]
+    )[1].split("async function recaptureWithoutNeko(", 1)[0]
 
     assert "message.indexOf('unsupported')" not in unavailable_block
     assert ".toLowerCase().trim()" in unavailable_block

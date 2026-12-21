@@ -859,13 +859,13 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     const fnStart = source.indexOf('async function loadCurrentCharacterModel() {');
     assert.ok(fnStart > 0, 'loadCurrentCharacterModel 不存在');
     const captureIdx = source.indexOf('const selectionGenerationAtStart = userModelSelectionGeneration;', fnStart);
-    const firstAwaitIdx = source.indexOf('await getLanlanName();', fnStart);
+    const firstAwaitIdx = source.indexOf('await getCharacterName();', fnStart);
     const fetchIdx = source.indexOf("await RequestHelper.fetchJson('/api/characters');", fnStart);
     assert.ok(captureIdx > fnStart && captureIdx < firstAwaitIdx, '捕获必须先于链内第一个 await');
     // 世代复查必须在 catgirlConfig 提取之后，且让位 return 前补记休眠 Live2D 绑定
     // （wehos 🔴 / Codex P2@9354：提前 return 吞掉 rememberDormant 会让之后切
     // live2d 读到跨角色的旧选择；live2d 模式下不补记，避免覆盖手选刚写入的同一全局槽）
-    const configExtractIdx = source.indexOf("const catgirlConfig = charactersData['猫娘']?.[lanlanName];", fetchIdx);
+    const configExtractIdx = source.indexOf("const catgirlConfig = charactersData['猫娘']?.[characterName];", fetchIdx);
     const postFetchCheck = source.indexOf('if (selectionGenerationAtStart !== userModelSelectionGeneration) {', configExtractIdx);
     assert.ok(configExtractIdx > fetchIdx, 'catgirlConfig 提取必须在 fetch 之后');
     assert.ok(postFetchCheck > configExtractIdx, '世代复查必须在 catgirlConfig 提取之后');
@@ -873,7 +873,7 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     const staleBlock = source.slice(postFetchCheck, staleReturnIdx);
     assert.ok(staleBlock.includes("if (currentModelType !== 'live2d') {"),
         '让位分支的休眠绑定补记必须带 live2d 模式门槛');
-    assert.ok(staleBlock.includes('rememberDormantLive2DModelFromCharacterConfig(catgirlConfig, lanlanName);'),
+    assert.ok(staleBlock.includes('rememberDormantLive2DModelFromCharacterConfig(catgirlConfig, characterName);'),
         '让位分支必须补记休眠 Live2D 绑定');
     const pngGuardIdx = source.indexOf('|| selectionGenerationAtStart !== userModelSelectionGeneration) return;', fetchIdx);
     assert.ok(pngGuardIdx > postFetchCheck, 'pngtuber 路径守卫必须并入手动选择世代号复查');

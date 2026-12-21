@@ -149,7 +149,7 @@ class _FakeDialogueRuntime:
                 self.on_event({"type": "tool_start", "session_id": session_id, "tool_name": tool_name})
                 gw = self._gateway_by_session.get(session_id)
                 if gw is not None:
-                    import httpx
+                    import httpx2 as httpx
 
                     async with httpx.AsyncClient(trust_env=False, proxy=None) as client:
                         resp = await client.post(
@@ -928,7 +928,7 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
             output_format_section="",
         )
         payload1 = build_messenger_turn_payload(
-            lanlan_name="Xiao8",
+            character_name="Xiao8",
             master_name="User",
             proactive_lang="en",
             full_locale="en-US",

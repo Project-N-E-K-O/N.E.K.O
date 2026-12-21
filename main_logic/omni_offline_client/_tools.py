@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import json
+from dataclasses import replace
 
 from utils.llm_client.messages import message_metadata
 from utils.llm_client.tool_support import classify_tools_refusal
@@ -162,12 +163,13 @@ class _ToolingMixin(_TurnContextMixin):
         Before all of this, the session's resident turn context (knowledge
         kept beside the history, ``_turn_context``) goes back right after the
         user messages it answered, so every request of the session carries it
-        at the same place.
+        at the same place. A reply she agreed to something in, and whose
+        task was then filed for her, goes out with that call and its receipt.
         """
         if isinstance(instruction, TurnContext):
             instruction = instruction.request_ephemeral()
         context_ids = self._turn_context_message_ids(instruction)
-        messages = self._with_resident_context(messages)
+        messages = self._with_filed_tasks(self._with_resident_context(messages))
         if instruction is not None:
             messages = self._with_instruction(messages, instruction, own_rounds)
         # The synthetic context blocks are not the user's turn: the screen
@@ -189,10 +191,13 @@ class _ToolingMixin(_TurnContextMixin):
             tool_rounds = []
         instruction = overrides.pop("_instruction", None)
 
-        def request_view(messages, *, images_only=False):
+        def request_view(messages, *, images_only=False, with_tools=True):
             # Role advice is text-only. Image preflight needs the original instruction
             # but must not read live advice or consume a single-use proposal.
             current = instruction.ephemeral if images_only and isinstance(instruction, TurnContext) else instruction
+            if not with_tools and isinstance(current, TurnContext):
+                # Never ask for a call in a request that carries no tools.
+                current = replace(current, task_note=None)
             return self._dialog_messages_for_provider(
                 messages, instruction=current, own_rounds=tool_rounds,
             )
@@ -541,9 +546,10 @@ class _ToolingMixin(_TurnContextMixin):
         other failure, or one after a chunk was already received, propagates
         unchanged.
 
-        ``build_messages`` builds the request view; it is called again for the
-        retry, after ``before_retry`` (screen consent revalidation) ran, so a
-        capture released while the refused request was pending is not resent.
+        ``build_messages(with_tools)`` builds the request view for a request
+        that carries tools or not; it is called again for the retry, after
+        ``before_retry`` (screen consent revalidation) ran, so a capture
+        released while the refused request was pending is not resent.
 
         ``make_cache_retry_guard`` (preferred, called fresh on every pass right
         before ``build_messages``) or ``before_cache_retry`` guards the client's
@@ -559,7 +565,7 @@ class _ToolingMixin(_TurnContextMixin):
         active_cache_retry = (
             make_cache_retry_guard() if make_cache_retry_guard is not None else before_cache_retry
         )
-        messages = build_messages()
+        messages = build_messages("tools" in overrides)
         permissions = self._resident_permissions_for_request(messages)
         received_any = False
         cache_retry_vetoed = False
@@ -704,6 +710,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_bus_frames=None,
         generation_is_active=lambda: True,
         tool_rounds=None,
+        call_gate=None,
     ) -> int:
         """Run each tool call through ``on_tool_call`` and mutate
         ``messages`` in place: append one assistant turn announcing all
@@ -776,6 +783,8 @@ class _ToolingMixin(_TurnContextMixin):
                 arguments=parse_arguments_json(c.arguments),
                 call_id=c.id or f"call_{i}",
                 raw_arguments=c.arguments or "",
+                may_run=call_gate[0] if call_gate is not None else None,
+                never_ran=call_gate[2] if call_gate is not None else None,
             )
             for i, c in enumerate(calls)
         ]
@@ -1495,10 +1504,10 @@ class _ToolingMixin(_TurnContextMixin):
 
     @staticmethod
     def _has_tool_image_slots(slots) -> bool:
-        """Only delivered screen images relax the pipe guard.
+        """Whether a delivered screen image is among ``slots``.
 
-        Text receipts and other tools' images keep the pipe guard of main:
-        only screen reads routinely quote titles and code with literal pipes.
+        Text receipts and other tools' images do not count: only screen reads
+        earn the extra tool rounds (see ``_tool_rounds_spent``).
         """
         return any(
             slot[2].get("role") == "user" and _is_screen_image_message(slot[2])
@@ -1569,7 +1578,7 @@ class _ToolingMixin(_TurnContextMixin):
         False when THIS stream still owns the active pulse. Required for callers
         without an external unconditional clear — ``prompt_ephemeral``'s proactive /
         greeting / avatar turns clear the bubble only when a visible token reaches
-        ``send_lanlan_response``; a turn that reasons but commits no text (safety /
+        ``send_character_response``; a turn that reasons but commits no text (safety /
         empty / tool-only) would otherwise leave the bubble stuck on (Codex P2).
         ``stream_text``'s Focus path is cleared by core's own unconditional finally
         instead (it must also clear the Focus pre-pulse, which fires with no
@@ -1807,6 +1816,31 @@ class _ToolingMixin(_TurnContextMixin):
         if chunk is not None:
             yield chunk
 
+    def _gate_tool_calls(self, calls: list, call_gate: tuple) -> set:
+        """The names among ``calls`` that ``prompt_ephemeral``'s ``may_call``
+        allows; the others are recorded as dropped. Both tool loops ask before
+        anything is executed, saved or reported to the round hooks, and end
+        the turn when nothing is left to run.
+
+        ``calls`` are ``(name, extra_content)``. Gemini signs only the first of
+        parallel calls and refuses a saved round whose first call is unsigned;
+        a signature cannot move to another call. So when the signed one goes
+        and an unsigned one would lead the round, all of them go."""
+        may_call, dropped, _never_ran = call_gate
+        names = [name for name, _extra in calls]
+        kept = [(name, extra) for name, extra in calls if may_call(name)]
+        if kept and not kept[0][1] and any(extra for _name, extra in calls):
+            kept = []
+        allowed = {name for name, _extra in kept}
+        turned_away = [name for name in names if name not in allowed]
+        if turned_away or not names:
+            dropped.extend(turned_away or ["unnamed"])
+            logger.info(
+                "OmniOfflineClient: dropped tool call(s) outside this turn's scope: %s",
+                turned_away or ["unnamed"],
+            )
+        return allowed
+
     def _filter_tool_leak_content(
         self,
         content: str,
@@ -1831,6 +1865,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_image_slots = overrides.pop("_tool_image_slots", None)
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
+        call_gate = overrides.pop("_call_gate", None)
         tool_rounds, instruction, request_view = self._turn_request_view(overrides)
         proposal = instruction.proposal if isinstance(instruction, TurnContext) else None
         response_generation = overrides.pop("_response_generation", None)
@@ -1900,7 +1935,7 @@ class _ToolingMixin(_TurnContextMixin):
                 # Rebuilt for the retry-after-tools-refusal too, after a fresh
                 # consent check: a screen capture released while the refused
                 # request was pending must not ride the retry.
-                lambda: request_view(messages),
+                lambda with_tools: request_view(messages, with_tools=with_tools),
                 overrides,
                 response_generation=response_generation,
                 before_request=_before_request,
@@ -2016,6 +2051,14 @@ class _ToolingMixin(_TurnContextMixin):
                     getattr(self, "model", None),
                     getattr(self, "_last_prompt_tokens", None),
                 )
+            if call_gate is not None and deltas_per_chunk:
+                from utils.llm_client import ChatOpenAI as _ChatOpenAI
+                allowed_names = self._gate_tool_calls(
+                    [(call.name, call.extra_content) for call in _ChatOpenAI.collect_tool_calls(deltas_per_chunk)],
+                    call_gate,
+                )
+                if not allowed_names:
+                    return
             if (
                 finish_reason == "tool_calls"
                 and deltas_per_chunk
@@ -2042,6 +2085,8 @@ class _ToolingMixin(_TurnContextMixin):
                 from utils.llm_client import ChatOpenAI as _ChatOpenAI
                 from utils.llm_client import LLMStreamChunk as _LLMStreamChunk
                 calls = _ChatOpenAI.collect_tool_calls(deltas_per_chunk)
+                if call_gate is not None:
+                    calls = [call for call in calls if call.name in allowed_names]
                 executed_this_round = await self._execute_and_append_openai_tool_calls(
                     messages, calls,
                     # Strip any leaked <think> CoT before it lands in history:
@@ -2056,6 +2101,7 @@ class _ToolingMixin(_TurnContextMixin):
                     tool_bus_frames=tool_bus_frames,
                     generation_is_active=generation_is_active,
                     tool_rounds=tool_rounds,
+                    call_gate=call_gate,
                 )
                 if not generation_is_active():
                     # Calls that ran before the cancellation stay in history
@@ -2155,7 +2201,7 @@ class _ToolingMixin(_TurnContextMixin):
             return
         # No tools here, so only the cache-retry guard of this helper applies.
         async for chunk in self._astream_declining_tools(
-            lambda: request_view(messages),
+            lambda with_tools: request_view(messages, with_tools=with_tools),
             final_overrides,
             response_generation=response_generation,
             before_request=_before_request,

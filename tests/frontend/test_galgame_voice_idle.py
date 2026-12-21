@@ -103,7 +103,7 @@ def test_galgame_options_gated_by_chat_window_visibility(
             // 的时序）—— turn-end handler 只读 overlay.hidden。
             document.getElementById('react-chat-window-overlay').hidden = false;
             // 清空 realistic 字幕队列，让 waitForAssistantBubblesFlushed 立即放行。
-            window._realisticGeminiQueue = [];
+            window._assistantReplyQueue = [];
             window._isProcessingRealisticQueue = false;
             window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', {
                 detail: { turnId: 'visible-turn-1', source: 'test', timestamp: Date.now() }
@@ -178,7 +178,7 @@ def test_completed_icebreaker_handoff_seeds_visible_galgame_options(
                 options: [{ choice: 'A', label: '最后一个选择' }]
             });
             document.getElementById('react-chat-window-overlay').hidden = false;
-            window._realisticGeminiQueue = [];
+            window._assistantReplyQueue = [];
             window._isProcessingRealisticQueue = false;
             window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', {
                 detail: { source: 'new_user_icebreaker', timestamp: Date.now() }
@@ -381,7 +381,7 @@ def test_hidden_icebreaker_handoff_is_consumed_when_chat_reopens(
                 blocks: [{ type: 'text', text: '隐藏期间的破冰收尾' }]
             }]);
             document.getElementById('react-chat-window-overlay').hidden = true;
-            window._realisticGeminiQueue = [];
+            window._assistantReplyQueue = [];
             window._isProcessingRealisticQueue = false;
             window.dispatchEvent(new CustomEvent('neko:icebreaker-galgame-handoff', {
                 detail: {
@@ -473,7 +473,7 @@ def test_delayed_icebreaker_handoff_does_not_cross_a_newer_turn(
                 }
             ]);
             document.getElementById('react-chat-window-overlay').hidden = false;
-            window._realisticGeminiQueue = [];
+            window._assistantReplyQueue = [];
             window._isProcessingRealisticQueue = false;
             window.dispatchEvent(new CustomEvent('neko:icebreaker-galgame-handoff', {
                 detail: {
@@ -527,7 +527,7 @@ def test_inflight_icebreaker_handoff_is_aborted_by_newer_assistant(
                 blocks: [{ type: 'text', text: '即将过时的破冰收尾' }]
             }]);
             document.getElementById('react-chat-window-overlay').hidden = false;
-            window._realisticGeminiQueue = [];
+            window._assistantReplyQueue = [];
             window._isProcessingRealisticQueue = false;
             window.dispatchEvent(new CustomEvent('neko:icebreaker-galgame-handoff', {
                 detail: {

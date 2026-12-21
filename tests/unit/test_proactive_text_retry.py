@@ -16,7 +16,7 @@ async def test_text_retry_rechecks_the_original_opening(monkeypatch, enabled, in
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if enabled else "0")
     monkeypatch.setattr(composition, "install", lambda owner: None)
     mgr = SimpleNamespace(
-        lanlan_name="Yui", lanlan_basic_config={"Yui": {"_reserved": {"character_uid": "a" * 32}}},
+        lanlan_name="Yui", character_basic_config={"Yui": {"_reserved": {"character_uid": "a" * 32}}},
         state=SessionStateMachine("Yui"), last_user_engagement_time=None, last_user_message_time=None,
         current_speech_id="s", is_active=False,
     )
@@ -39,7 +39,7 @@ async def test_text_retry_rechecks_the_original_opening(monkeypatch, enabled, in
         output = await generation._run_phase2_generation(
             dispatch=dispatch, round_is_current=lambda: True, mgr=mgr, proactive_sid="s",
             model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None),
-            lanlan_name="Yui", proactive_lang="en", master_name="Local", system_prompt="test",
+            character_name="Yui", proactive_lang="en", master_name="Local", system_prompt="test",
             dynamic_context="", screenshot_b64=None, focus_thinking=False, expects_source_tag=True,
             active_channels=[], selected_music_link=None, selected_meme_link=None, music_content=None,
             meme_content=None, is_playing_music=False, music_cooldown=False,

@@ -180,7 +180,7 @@ async def test_staging_alone_publishes_nothing(monkeypatch):
 
     published: list = []
 
-    async def _publish(lanlan_name, **kwargs):
+    async def _publish(character_name, **kwargs):
         published.append(kwargs)
         return True
 
@@ -223,8 +223,8 @@ async def test_a_tool_image_reaches_the_bus_once_the_next_request_answers(
 ):
     published: list = []
 
-    async def _publish(lanlan_name, **kwargs):
-        published.append({"lanlan_name": lanlan_name, **kwargs})
+    async def _publish(character_name, **kwargs):
+        published.append({"lanlan_name": character_name, **kwargs})
         return True
 
     monkeypatch.setattr(_PUBLISHER, _publish, raising=True)
@@ -251,7 +251,7 @@ async def test_the_mime_is_read_off_the_image_not_defaulted(monkeypatch):
 
     published: list = []
 
-    async def _publish(lanlan_name, **kwargs):
+    async def _publish(character_name, **kwargs):
         published.append(kwargs)
         return True
 
@@ -278,7 +278,7 @@ async def test_a_request_the_provider_rejected_publishes_nothing(monkeypatch):
 
     published: list = []
 
-    async def _publish(lanlan_name, **kwargs):
+    async def _publish(character_name, **kwargs):
         published.append(kwargs)
         return True
 
@@ -310,7 +310,7 @@ async def test_the_forced_finalize_request_also_publishes(monkeypatch):
 
     published: list = []
 
-    async def _publish(lanlan_name, **kwargs):
+    async def _publish(character_name, **kwargs):
         published.append(kwargs)
         return True
 
@@ -344,7 +344,7 @@ async def test_a_silent_follow_up_publishes_nothing(monkeypatch):
 
     published: list = []
 
-    async def _publish(lanlan_name, **kwargs):
+    async def _publish(character_name, **kwargs):
         published.append(kwargs)
         return True
 
@@ -388,7 +388,7 @@ async def test_the_follow_up_request_really_did_carry_the_image(monkeypatch):
 async def test_a_frame_is_published_once_not_once_per_chunk(monkeypatch):
     published: list = []
 
-    async def _publish(lanlan_name, **kwargs):
+    async def _publish(character_name, **kwargs):
         published.append(kwargs)
         return True
 
@@ -420,7 +420,7 @@ async def test_a_later_round_does_not_republish_an_earlier_rounds_frame(
 
     published: list = []
 
-    async def _publish(lanlan_name, **kwargs):
+    async def _publish(character_name, **kwargs):
         published.append(kwargs)
         return True
 
@@ -451,7 +451,7 @@ async def test_a_later_round_does_not_republish_an_earlier_rounds_frame(
 async def test_a_failing_bus_never_costs_the_user_the_reply(monkeypatch):
     """Copying a frame is a courtesy; the turn outranks it."""
 
-    async def _boom(lanlan_name, **_kwargs):
+    async def _boom(character_name, **_kwargs):
         raise RuntimeError("bus is down")
 
     monkeypatch.setattr(_PUBLISHER, _boom, raising=True)
@@ -570,7 +570,7 @@ async def test_genai_publishes_a_tool_image_once_the_next_request_answers(
     monkeypatch.setattr(_ofc_genai, "_GENAI_AVAILABLE", True)
     published: list = []
 
-    async def _publish(lanlan_name, **kwargs):
+    async def _publish(character_name, **kwargs):
         published.append(kwargs)
         return True
 
@@ -606,7 +606,7 @@ async def test_genai_publishes_nothing_when_no_follow_up_request_runs(
     monkeypatch.setattr(_ofc_genai, "_GENAI_AVAILABLE", True)
     published: list = []
 
-    async def _publish(lanlan_name, **kwargs):
+    async def _publish(character_name, **kwargs):
         published.append(kwargs)
         return True
 

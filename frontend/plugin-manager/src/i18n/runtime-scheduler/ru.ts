@@ -225,6 +225,10 @@ const messages: RuntimeSchedulerMessages = {
         title: '{plugin_id} использует динамическое выполнение кода',
         desc: 'Обнаружено {first_detail} в {first_file}:{first_line} — статические импорты проходят проверку пула',
       },
+      DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS: {
+        title: '{plugin_id} запускает дочерние процессы через asyncio',
+        desc: 'Обнаружено {first_detail} в {first_file}:{first_line} — в общем процессе на Windows это не работает. subprocess.run внутри asyncio.to_thread работает в обоих случаях',
+      },
       DEV_BLOCKED_FROM_SHARED_SERVICE: {
         title: '{plugin_id} объявляет локальную службу',
         desc: '[plugin.service] всегда работает в отдельном процессе по архитектуре',

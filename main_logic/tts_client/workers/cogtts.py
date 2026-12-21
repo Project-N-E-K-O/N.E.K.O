@@ -35,7 +35,7 @@ def cogtts_tts_worker(request_queue, response_queue, audio_api_key, voice_id, ba
     historical clone entries keep synthesizing against their registration endpoint.
     model defaults to the native "cogtts"; the GLM clone resolver passes "glm-tts",
     the only model the official /audio/speech docs list for cloned voices."""
-    import httpx
+    import httpx2 as httpx
 
     if not voice_id:
         voice_id = "tongtong"

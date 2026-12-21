@@ -1,8 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { StoreChatWindowRoot, type ChatWindowProps } from './App';
-import AvatarToolStandaloneEditor from './AvatarToolStandaloneEditor';
-import ChatErrorBoundary from './ChatErrorBoundary';
+import AvatarToolStandaloneEditor from './avatar-tools/manager/AvatarToolStandaloneEditor';
+import ChatErrorBoundary from './ui/ChatErrorBoundary';
 import { createChatStore, type ChatStore } from './chat-store';
 import { useChatStoreErrorResetSeq } from './useChatStore';
 import '@xyflow/react/dist/style.css';

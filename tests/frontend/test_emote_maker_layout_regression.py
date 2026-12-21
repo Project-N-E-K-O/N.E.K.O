@@ -273,8 +273,20 @@ def test_part_and_color_popovers_keep_the_inspector_layout_stable(
     menu.click()
     options = panel.locator(".part-color-options:popover-open")
     expect(options).to_be_visible()
-    options.locator("[data-color-part]").last.scroll_into_view_if_needed()
-    assert options.evaluate("node => node.scrollTop") > 0
+    last = options.locator("[data-color-part]").last
+    last.click(trial=True)
+    assert panel.evaluate(size) == initial
+
+    # The options wrap into columns. A short window must scroll the popover,
+    # not the inspector, to reach the final column.
+    page.set_viewport_size({"width": 1400, "height": 510})
+    short_layout = panel.evaluate(size)
+    assert options.evaluate("node => node.scrollWidth > node.clientWidth")
+    last.scroll_into_view_if_needed()
+    assert options.evaluate("node => node.scrollLeft") > 0
+    last.click(trial=True)
+    assert panel.evaluate(size) == short_layout
+    page.set_viewport_size({"width": 1400, "height": 650})
     assert panel.evaluate(size) == initial
     menu.press("Escape")
     expect(options).to_have_count(0)
@@ -333,10 +345,19 @@ def test_recolored_parts_can_scroll_back_to_top(page: Page, running_server: str,
     expect(back_to_top).to_be_visible()
     arrow = back_to_top.bounding_box()
     footer = page.locator(".export-actions").bounding_box()
-    assert abs(arrow["x"] + arrow["width"] / 2 - footer["x"] - footer["width"] / 2) < 1
+    assert abs(footer["x"] + footer["width"] - arrow["x"] - arrow["width"] - 8) < 1
+    assert arrow["y"] + arrow["height"] < footer["y"]
+    expect(back_to_top.locator('svg[data-nk-icon="arrow-up"]')).to_be_visible()
     assert panel.evaluate("node => node.scrollHeight") == scroll_height
 
-    back_to_top.click()
+    # The button floats continuously, so click its live center without waiting for stillness.
+    center = back_to_top.evaluate("""button => {
+        const box = button.getBoundingClientRect();
+        const x = box.left + box.width / 2, y = box.top + box.height / 2;
+        return button.contains(document.elementFromPoint(x, y)) ? [x, y] : null;
+    }""")
+    assert center
+    page.mouse.click(*center)
     expect(back_to_top).to_be_hidden()
     expect(part_menu).to_be_focused()
     assert panel.evaluate("node => node.scrollTop") == 0

@@ -693,8 +693,8 @@ const messages: PowerMessages = {
     answer: '답하기…',
     tidy: '자리 정돈',
     gate: '여기에 놓으면 떠나보내요 (보관되며, 나중에 돌아올 수 있어요)',
-    replay: '▶ 다시 보기',
-    pause: '❚❚ 일시 정지',
+    replay: '다시 보기',
+    pause: '일시 정지',
     moment: '다시 보는 시점',
     live: '지금',
     at: '{time} 시점',
@@ -904,6 +904,7 @@ const messages: PowerMessages = {
     },
   },
   transcript: {
+    inOtherRuntime: '다른 런타임에서 이 대화를 보관하고 있어 여기서는 읽을 수 없어요.',
     inDsh: '이 사역마는 dsh에서 실행돼요. 대화는 dsh가 직접 보관해서 여기서는 읽을 수 없어요. 활동은 그대로 볼 수 있어요.',
     empty: '아직 아무 말도 하지 않았거나, 대화가 이미 지워졌어요.',
     earlier: '이전 내용',

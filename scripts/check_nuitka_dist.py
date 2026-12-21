@@ -27,6 +27,8 @@ packaging into Electron.
   ``rmdir /s /q dist\\Xiao8`` followed by ``move dist\\launcher.dist dist\\Xiao8``
   nesting on top of the leftover (each such collision turns into a partial,
   half-broken bundle that boots but lacks config/static/templates).
+- With --frontend-source, missing, stale or unexpected files in any of the three
+  frontend output directories, including lazily loaded chunks with hashed names.
 - Built-in plugins that lost their ``plugin.toml`` (means the plugin scanner
   will produce zero plugins at runtime).
 
@@ -108,7 +110,7 @@ _REQUIRED_ASSETS: tuple[tuple[str, str | None], ...] = (
     # The manifest is required here; _check_hud_familiar_sprites checks every sprite it lists, since one stray .webp would pass a glob.
     ("static/assets/familiars/hud", "manifest.json"),
     # React chat-window build artifacts (in a gitignored directory); if missing, chat panels in index.html/chat.html return 404.
-    # CSS is generated separately by sync-css.mjs and can be missing independently of iife.js, so assert both.
+    # Vite emits the stylesheet and the IIFE independently. Validate both public asset paths.
     ("static/react/neko-chat", "neko-chat-window.iife.js"),
     ("static/react/neko-chat", "neko-chat-window.css"),
     # App shell IIFE bundles (in a gitignored directory); if missing, migrated domains
@@ -117,6 +119,17 @@ _REQUIRED_ASSETS: tuple[tuple[str, str | None], ...] = (
     ("static/dist/app-shell", "neko-chat-shell.iife.js"),
     ("static/dist/app-shell", "neko-avatar-buttons-base.iife.js"),
     ("static/dist/app-shell", "neko-minimized-preview.iife.js"),
+    ("static/dist/app-shell", "neko-guide-core.iife.js"),
+    ("static/dist/app-shell", "neko-chat-sync.iife.js"),
+    ("static/dist/app-shell", "neko-drawing-guess.iife.js"),
+    ("static/dist/app-shell", "neko-visit-persona.iife.js"),
+    ("static/dist/app-shell", "neko-terminal-boot.iife.js"),
+    ("static/dist/app-shell", "neko-prompt-shared.iife.js"),
+    ("static/dist/app-shell", "neko-agent-hud.iife.js"),
+    ("static/dist/app-shell", "neko-crop-overlay.iife.js"),
+    ("static/dist/app-shell", "neko-screen-inspection.js"),
+    ("static/dist/app-shell", "neko-settings-window.iife.js"),
+    ("static/dist/app-shell", "neko-storage-location.iife.js"),
     ("static/dist/app-shell", "init.js"),
     ("templates", None),
     ("templates", "emote_template_license.html"),
@@ -204,6 +217,11 @@ def _check_asset(dist_root: Path, rel: str, must_contain: str | None) -> str | N
         return None
     if not target.is_file():
         return f"missing: {rel}/{must_contain}"
+    # Check the copy in the frozen distribution, even when the source build
+    # was healthy. Empty JS, CSS or HTML still yields a blank window.
+    if rel in {"static/dist/app-shell", "static/react/neko-chat", "frontend/plugin-manager/dist"}:
+        if target.stat().st_size == 0:
+            return f"empty: {rel}/{must_contain}"
     return None
 
 
@@ -275,6 +293,11 @@ def _check_plugin_stage(dist_root: Path, stage_root: Path) -> list[str]:
     if not installed_root.is_dir():
         return []  # The regular required-asset check reports this more clearly.
 
+    return _compare_asset_trees(stage_root, installed_root, "plugin payload")
+
+
+def _compare_asset_trees(stage_root: Path, installed_root: Path, label: str) -> list[str]:
+    """Compare exact relative names and contents, including files not named by an entrypoint."""
     staged_files = {
         path.relative_to(stage_root).as_posix(): path
         for path in stage_root.rglob("*")
@@ -290,9 +313,9 @@ def _check_plugin_stage(dist_root: Path, stage_root: Path) -> list[str]:
     missing = sorted(staged_files.keys() - installed_files.keys())
     unexpected = sorted(installed_files.keys() - staged_files.keys())
     if missing:
-        issues.append(f"plugin payload missing {len(missing)} staged file(s): {missing[:5]}")
+        issues.append(f"{label} missing {len(missing)} staged file(s): {missing[:5]}")
     if unexpected:
-        issues.append(f"plugin payload contains {len(unexpected)} unstaged file(s): {unexpected[:5]}")
+        issues.append(f"{label} contains {len(unexpected)} unstaged file(s): {unexpected[:5]}")
 
     mismatched = [
         relative
@@ -300,7 +323,38 @@ def _check_plugin_stage(dist_root: Path, stage_root: Path) -> list[str]:
         if _file_digest(staged_files[relative]) != _file_digest(installed_files[relative])
     ]
     if mismatched:
-        issues.append(f"plugin payload changed after staging ({len(mismatched)} file(s)): {mismatched[:5]}")
+        issues.append(f"{label} changed after staging ({len(mismatched)} file(s)): {mismatched[:5]}")
+    return issues
+
+
+def _check_frontend_stage(dist_root: Path, source_root: Path) -> list[str]:
+    """Compare the fresh workspace outputs to their frozen runtime copies."""
+    repository_root = Path(__file__).resolve().parents[1]
+    if str(repository_root) not in sys.path:
+        sys.path.insert(0, str(repository_root))
+    from launcher_core.frontend_bundles import FRONTEND_BUNDLE_SPECS, _check_spec_required_outputs
+
+    issues: list[str] = []
+    for spec in FRONTEND_BUNDLE_SPECS:
+        source = source_root / spec.output_dir
+        installed = dist_root / spec.output_dir
+        label = f"frontend output {spec.output_dir}"
+        try:
+            if not source.is_dir() or not installed.is_dir():
+                missing = source if not source.is_dir() else installed
+                issues.append(f"{label} directory missing: {missing}")
+                continue
+            if source.samefile(installed):
+                issues.append(f"{label} must be a separate packaged copy")
+                continue
+            # An equally incomplete pair must not pass. The launcher also
+            # resolves plugin-manager asset URLs from the generated index.
+            issues.extend(
+                f"frontend source: {issue.summary}" for issue in _check_spec_required_outputs(source_root, spec)
+            )
+            issues.extend(_compare_asset_trees(source, installed, label))
+        except OSError as exc:
+            issues.append(f"{label} comparison failed: {exc}")
     return issues
 
 
@@ -432,6 +486,11 @@ def main(argv: list[str] | None = None) -> int:
             "when provided, the installed plugin payload must match it exactly"
         ),
     )
+    parser.add_argument(
+        "--frontend-source",
+        type=Path,
+        help="Repository root containing the three freshly built frontend outputs to compare with this dist",
+    )
     args = parser.parse_args(argv)
 
     dist_root = Path(args.dist_root).resolve()
@@ -456,6 +515,8 @@ def main(argv: list[str] | None = None) -> int:
     issues.extend(_check_plugin_tomls(dist_root))
     if args.plugin_stage is not None:
         issues.extend(_check_plugin_stage(dist_root, args.plugin_stage.resolve()))
+    if args.frontend_source is not None:
+        issues.extend(_check_frontend_stage(dist_root, args.frontend_source.resolve()))
     issues.extend(_check_plugin_tool_python())
 
     if issues:

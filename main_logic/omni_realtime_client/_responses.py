@@ -161,11 +161,21 @@ class _ResponseMixin(
             self._response_arbiter = arbiter
         return arbiter
 
-    async def prime_context(self, text: str, skipped: bool = False) -> None:
+    def _ensure_prime_context_lock(self) -> asyncio.Lock:
+        lock = getattr(self, "_prime_context_lock", None)
+        if lock is None:
+            self._prime_context_lock = lock = asyncio.Lock()
+        return lock
+
+    async def prime_context(
+        self, text: str, skipped: bool = False, *, passive_guard=None
+    ) -> None:
         """Inject context during hot-swap.
 
         Behaviour depends on the skipped parameter and the provider:
 
+        - GPT-Live: both silent and spoken primes wait for each server
+          receipt. Acceptance does not prove playback. Neither changes instructions.
         - ``skipped=True`` (or Qwen): appended to the system instructions
           via ``session.update``, without triggering a model response.
         - ``skipped=False`` (GPT/GLM/Step): injects a one-shot user message
@@ -173,21 +183,48 @@ class _ResponseMixin(
           proactively reporting task results). Note: this path does not
           write to session instructions; the text is transient — do not
           change it to persist into instructions.
-        - Gemini: injected via ``send_client_content`` regardless of
-          skipped (SDK limitation, no session.update mechanism). When
-          skipped=True the response is silently discarded via
-          ``_skip_until_next_response``.
+        - Gemini Live 1 uses ordered system instruction replacements for
+          silent updates when supported. Older Gemini routes keep their
+          existing ``send_client_content`` and response skip guard.
 
         Args:
             text: Context to inject (incremental cache + summary/ready).
-            skipped: If True, only update instructions without triggering
-                     a response. If False, also trigger model response.
+            skipped: If True, do not request a spoken reply.
+            passive_guard: On a live socket a callback must fit one silent
+                update. Recheck the owning session just before the write.
         """
         if not text or not text.strip():
             logger.info("prime_context: skipping empty content")
             return
 
+        if getattr(self, "_is_openai_live", False) is True:
+            connection = self.ws
+            if connection is None:
+                raise RuntimeError("Live context unavailable")
+            if not await connection.updates.prime(
+                text, announce=not skipped, passive_guard=passive_guard
+            ):
+                raise RuntimeError("Live context was not accepted")
+            return
         if self._is_gemini:
+            if skipped and self._gemini_live_one_model:
+                # A passive handoff must not elicit a synthetic user turn on
+                # older Bidi SDKs. The host retains the original session on error.
+                session = self._gemini_session
+                update = getattr(session, "send_context_update", None)
+                if not callable(update):
+                    raise RuntimeError("Gemini Live 1 passive updates unavailable with this SDK")
+                # The SDK replaces the whole system instruction. Serialize
+                # read/send/commit so two concurrent updates cannot lose one.
+                async with self._ensure_prime_context_lock():
+                    if self._gemini_session is not session:
+                        raise RuntimeError("Gemini session changed before context update")
+                    instructions = f"{self.instructions}\n{text}"
+                    await update(system_instruction=instructions)
+                    if self._gemini_session is not session:
+                        raise RuntimeError("Gemini session changed during context update")
+                    self.instructions = instructions
+                return
             # Gemini Live API lacks session.update; inject context only via
             # send_client_content (creates a user turn).
             # _handle_messages_gemini naturally triggers on_response_done.
@@ -208,11 +245,7 @@ class _ResponseMixin(
             await self.create_response(text, starts_user_turn=False)
         else:
             # skipped=True or Qwen: append only to session instructions.
-            lock = getattr(self, "_prime_context_lock", None)
-            if lock is None:
-                lock = asyncio.Lock()
-                self._prime_context_lock = lock
-            async with lock:
+            async with self._ensure_prime_context_lock():
                 current_instructions = str(self.instructions or "")
                 next_instructions = (
                     current_instructions + "\n" + text
@@ -259,11 +292,23 @@ class _ResponseMixin(
         ``prompt_ephemeral()`` (guarded proactive text turn) for the other two
         injection channels.
         """
+        if getattr(self, "_is_openai_live", False) is True:
+            if not instructions or not instructions.strip():
+                return
+            if starts_user_turn and not skipped:
+                if self.ws is None or not await self.ws.typed_input(instructions):
+                    raise RuntimeError("Live input unavailable or too long")
+                return
+            if self.ws is None or not await self.ws.append(instructions, announce=not skipped):
+                raise RuntimeError("Live update unavailable or too long")
+            return
         # Gemini sends text through send_client_content.
         if self._is_gemini:
             if not instructions or not instructions.strip():
                 logger.info("Gemini: skipping empty content in create_response")
                 return
+            if skipped and self._gemini_live_one_model:
+                return await self.prime_context(instructions, skipped=True)
             await self._create_response_gemini_with_skip_guard(
                 instructions,
                 skipped=skipped,
@@ -327,6 +372,8 @@ class _ResponseMixin(
             "_realtime_protocol_capabilities",
             STRICT_REALTIME_PROTOCOL_CAPABILITIES,
         )
+        if getattr(self, "_is_openai_live", False) is True:
+            return MultimodalTurnDelivery.HANDOFF_REQUIRED
         return capabilities.multimodal_turn_delivery
 
     def supports_separate_passive_swap_prime(self) -> bool:
@@ -380,10 +427,72 @@ class _ResponseMixin(
         # (_gemini_external_outcome_token remains live until turn_complete
         # / interrupted). Ignoring it during this interval lets queued proactive speech pass all busy checks
         # and inject another unmanaged Gemini turn, whose terminal events interfere with this turn's.
-        return bool(
-            self._is_responding
-            or getattr(self, "_gemini_external_outcome_token", None) is not None
+        return bool(self._is_responding or self._response_reserved())
+
+    def _response_reserved(self) -> bool:
+        return (
+            getattr(self, "_gemini_external_outcome_token", None) is not None
             or self._ensure_response_arbiter().is_busy
+        )
+
+    def _live_reply_expects_terminal(self) -> bool:
+        # Late Gemini output reopens dispatch after turn_complete, but
+        # the provider need not send a second terminal for that audio.
+        return self._is_responding and getattr(self, "_gemini_continuation", None) != (
+            self._connection_generation, self._turn_epoch
+        )
+
+    def _note_live_result_sent(self) -> None:
+        # The reply may start after the last tool task exits. Reuse the
+        # short output grace period only in this connection and turn.
+        # GPT-Live settles on a local quiet gap. Current speech may be
+        # the preamble, with the answer to this result still outstanding.
+        if self._is_openai_live or not self._live_reply_expects_terminal():
+            self._live_result_grace = (
+                self._connection_generation,
+                self._turn_epoch,
+                time.monotonic() + self._ai_recent_activity_window,
+            )
+
+    def live_reply_pending(self, *, stalled: bool = False) -> bool:
+        """Only the remaining grace of a current result can outlast an output stall."""
+        grace = getattr(self, "_live_result_grace", None)
+        if (
+            grace and grace[:2] == (self._connection_generation, self._turn_epoch)
+            and time.monotonic() < grace[2]
+        ):
+            return True
+        if stalled:
+            return False
+        if (
+            self._proactive_inject_awaiting_outcome
+            or self._live_reply_expects_terminal()
+            or self._response_reserved()
+        ):
+            return True
+        if self._is_openai_live:
+            connection = self.ws
+            if connection is None or not connection.current():
+                return False
+            # The first output increments the reply epoch. Cancellation,
+            # rejection or replacement of an input retires its input epoch.
+            if (
+                connection.dialogue.external_input is not None
+                and getattr(self, "_live_asr_reply", None)
+                == (self._connection_generation, self._turn_epoch, connection.dialogue.input_epoch)
+            ):
+                return True
+            notice = connection.updates.notice
+            return bool(connection.pending) or (notice is not None and not notice.done())
+        # Gemini can emit audio after turn_complete. Use the same bounded
+        # continuation interval as its receiver, only for the parking decision.
+        if self._is_gemini and self._ai_recent_activity_time > 0:
+            if 0 <= time.time() - self._ai_recent_activity_time < self._ai_recent_activity_window:
+                return True
+        retired = self._retired_tool_tasks()
+        return any(
+            not task.done() and task not in retired
+            for task in getattr(self, "_tool_tasks", ())
         )
 
     async def cancel_response(

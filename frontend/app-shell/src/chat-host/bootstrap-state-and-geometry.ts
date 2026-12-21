@@ -4,9 +4,7 @@
  * (migrated from `static/app/app-react-chat-window/bootstrap-state-and-geometry.js`).
  *
  * Contract:
- * - Preserves `window.__appReactChatWindowParts` (`I.*`) transition bridge so
- *   the 12 remaining unmigrated classic-script slices under
- *   `static/app/app-react-chat-window/` interoperate seamlessly.
+ * - Shares per-window state across app-shell domains through the private host context.
  * - Binds `I.state` and `I.lastRestorableChatSurfaceMode` into `I.shellStateMachine`
  *   during `initBootstrapStateAndGeometry()`.
  * - Strictly zero top-level side effects: all state, preferences listeners, and
@@ -14,6 +12,11 @@
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { getChatHostContext, requireBinding, requireHostFields, type ChatHostContext } from './context';
+import type { SurfaceRect } from './host-contracts';
+import type { CompactLayout, CompactSize, ScreenRect } from './layout-contracts';
+import type { ChatSurfaceMode } from '@neko/shared-contracts';
 
 import { VALID_COMPACT_CHAT_STATES } from '@neko/shared-contracts/chat-surface-protocol';
 
@@ -42,73 +45,51 @@ const IDLE_CAT1_COMPACT_MIRROR_TIMEOUT_MS = 1600;
 export interface ChatHostCoreParts {
     restoreChatFontPresetPreference?: () => string;
     isCompactOnlyElectronRuntimeChatHost?: () => boolean;
-    coerceChatSurfaceModeForHost?: (mode: any) => string;
-    normalizeCompactChatState?: (mode: any) => string;
-    getCurrentChatSurfaceMode?: () => string;
-    getCurrentCompactChatState?: () => string;
+    getCurrentChatSurfaceMode?: () => ChatSurfaceMode;
     isHomeCompactSurfaceRoute?: () => boolean;
     isDesktopHomeCompactSurfaceRoute?: () => boolean;
-    getNextChatSurfaceMode?: (mode: any) => string;
+    getNextChatSurfaceMode?: (mode: ChatSurfaceMode) => ChatSurfaceMode;
     resetCompactChatState?: () => void;
-    readInitialChatSurfaceMode?: () => string;
-    persistChatSurfaceModePreference?: (mode: any) => void;
     readGalgameModePreference?: () => boolean;
-    persistGalgameModePreference?: (enabled: any) => void;
-    getEffectiveComposerHidden?: () => boolean;
-    getNekoGoodbyeModeActive?: () => boolean;
-    hasLocalGoodbyeModeSource?: () => boolean;
     getEffectiveGalgameEnabled?: () => boolean;
     applyGalgameBodyClass?: () => void;
     getEffectiveComposerAttachmentsVisible?: () => boolean;
-    syncComposerAttachmentsVisibility?: (previousVisible?: any) => boolean;
-    noteCompactSurfaceManualDragRelease?: () => void;
     isCompactSurfaceManualDragReleaseGuardActive?: () => boolean;
-    handleDesktopCompactLayoutChange?: (layout: any) => void;
-    getElectronCompactLayoutOverride?: () => any;
+    getElectronCompactLayoutOverride?: () => CompactLayout | null;
     getMobileMaxHeight?: () => number;
     $?: (id: string) => HTMLElement | null;
     isElectronChatWindow?: () => boolean;
     isSameWindowChatHost?: () => boolean;
     usesPageMinimizedBall?: () => boolean;
-    getSameWindowChatApi?: () => any;
-    getSurfaceGeometry?: () => any;
     isHostDragActive?: () => boolean;
     isElectronLinuxRuntime?: () => boolean;
     isMobileWidth?: () => boolean;
     isCompactHomeMinimizeBallEnabled?: () => boolean;
     isElectronCompactExternalBallEnabled?: () => boolean;
     isHomeCompactMinimizeBallRoute?: () => boolean;
-    getCompactMinimizeBallAvatarBounds?: () => any;
+    getCompactMinimizeBallAvatarBounds?: () => ScreenRect | null;
     shouldDelayCompactSurfaceOpenForModel?: () => boolean;
     getCompactSurfaceMobileWidthBounds?: () => { minWidth: number; maxWidth: number };
     getCompactSurfaceResizeMaxWidth?: () => number;
-    getCompactSurfaceMetrics?: () => { width: number; height: number; heightMeasured: boolean };
-    clampCompactSurfacePosition?: (left: number, top: number, metrics: any) => { left: number; top: number };
-    loadCompactSurfacePosition?: (metrics: any) => { left: number; top: number } | null;
-    saveCompactSurfaceWidth?: (width: any) => void;
-    getCompactSurfaceDesktopWindowBounds?: () => any;
-    getCompactSurfaceResizeScreenRect?: (rect: any) => any;
-    hideIdleCat1CompactMirror?: (reason?: any) => void;
+    clampCompactSurfacePosition?: (left: number, top: number, metrics: CompactSize) => { left: number; top: number };
+    loadCompactSurfacePosition?: (metrics: CompactSize) => { left: number; top: number } | null;
+    saveCompactSurfaceWidth?: (width: number) => void;
+    getCompactSurfaceDesktopWindowBounds?: () => CompactLayout['windowBounds'];
+    getCompactSurfaceResizeScreenRect?: (rect: SurfaceRect | null) => SurfaceRect | null;
+    hideIdleCat1CompactMirror?: (reason?: string) => void;
     refreshIdleCat1CompactMirrorPosition?: () => void;
-    handleIdleCat1CompactMirrorState?: (event: any) => void;
-    handleIdleCat1PlayYarnVisibility?: (event: any) => void;
-    dispatchCompactSurfaceLayoutChange?: (rect: any) => void;
-    applyCompactSurfaceRect?: (left: any, top: any, width: any, height: any, options?: any) => any;
-    seedCompactSurfaceAnchorForRender?: () => void;
-    getCurrentCompactSurfaceRect?: () => any;
     getCompactSurfaceDesktopWindowX?: () => number;
-    [key: string]: any;
 }
 
 function normalizeChatFontPreset(value: any): 'system' | 'handwritten' {
     return value === 'system' ? 'system' : 'handwritten';
 }
 
-function normalizeChatSurfaceMode(mode: any): string {
-    return (CHAT_SURFACE_MODES as readonly string[]).indexOf(mode) >= 0 ? mode : 'compact';
+function normalizeChatSurfaceMode(mode: unknown): ChatSurfaceMode {
+    return CHAT_SURFACE_MODES.find(candidate => candidate === mode) ?? 'compact';
 }
 
-function normalizeCompactDesktopRect(raw: any): any {
+function normalizeCompactDesktopRect(raw: Partial<SurfaceRect> | null | undefined): ScreenRect | null {
     if (!raw) return null;
     const left = Number(raw.left);
     const top = Number(raw.top);
@@ -151,7 +132,7 @@ function getCompactDesktopLayoutAnchorSnapshot(layout: any): string {
     return pageSnapshot ? 'page:' + pageSnapshot : '';
 }
 
-function normalizeCompactDesktopWorkArea(raw: any): any {
+function normalizeCompactDesktopWorkArea(raw: Partial<SurfaceRect & { x: number; y: number }> | null | undefined): ScreenRect | null {
     if (!raw) return null;
     const left = Number.isFinite(Number(raw.left)) ? Number(raw.left) : Number(raw.x);
     const top = Number.isFinite(Number(raw.top)) ? Number(raw.top) : Number(raw.y);
@@ -171,7 +152,7 @@ function normalizeCompactDesktopWorkArea(raw: any): any {
     };
 }
 
-function normalizeCompactDesktopWindowBounds(raw: any): any {
+function normalizeCompactDesktopWindowBounds(raw: Parameters<typeof normalizeCompactDesktopWorkArea>[0]): CompactLayout['windowBounds'] {
     const area = normalizeCompactDesktopWorkArea(raw);
     if (!area) return null;
     return {
@@ -214,10 +195,10 @@ function normalizeIdleCat1CompactMirrorAssetUrl(value: any): string {
     return String(value || '').split(/[?#]/, 1)[0];
 }
 
-export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
+export function initBootstrapStateAndGeometry(): ChatHostContext {
     const win = window as any;
     win.reactChatWindowHost = win.reactChatWindowHost || {};
-    const I: ChatHostCoreParts = win.__appReactChatWindowParts || (win.__appReactChatWindowParts = {});
+    const I = getChatHostContext(win);
 
     I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     I.STORAGE_LEFT_KEY = 'neko.reactChatWindow.left';
@@ -379,9 +360,6 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
         homeTutorialInteractionLocked: false,
         homeTutorialInputLocked: false,
         _avatarToolMenuOpenRequestSeq: 0,
-        _compactToolFanOpenRequestSeq: 0,
-        _compactToolWheelRotateRequestSeq: 0,
-        _compactToolWheelIndexRequestSeq: 0,
         _galgameRequestSeq: 0,
         pendingIcebreakerGalgameHandoffMessageId: '',
         // 通用 ChoicePrompt 框架。当前承载 mini_game_invite 与新手破冰；
@@ -393,6 +371,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
         _launchedMiniGameSessionIds: Object.create(null),
     };
 
+    requireHostFields(I, 'state');
     if (I.shellStateMachine && typeof I.shellStateMachine.bindHostParts === 'function') {
         I.shellStateMachine.bindHostParts(I);
     }
@@ -431,7 +410,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
     };
 
     I.normalizeCompactChatState = function normalizeCompactChatState(mode) {
-        return (COMPACT_CHAT_STATES as readonly string[]).indexOf(mode) >= 0 ? mode : 'default';
+        return COMPACT_CHAT_STATES.find(candidate => candidate === mode) ?? 'default';
     };
 
     I.getCurrentChatSurfaceMode = function getCurrentChatSurfaceMode() {
@@ -490,7 +469,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
     //     both Electron runtimes, so this only ever fires for narrow web.
     //   - Electron desktop shell → `compact` (the floating bar): the chat window
     //     (chat.html, electron chat body class) and the pet window (index.html,
-    //     __LANLAN_IS_ELECTRON_PET__) both opt into compact.
+    //     __NEKO_IS_ELECTRON_PET__) both opt into compact.
     // An explicit `window.__NEKO_CHAT_DEFAULT_COMPACT__` boolean overrides either
     // way, so a host can force the default without relying on the markers above.
     function getDefaultChatSurfaceMode() {
@@ -500,7 +479,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
         } catch (_) {}
         if (I.isElectronChatWindow!()) return 'compact';
         try {
-            if (win.__LANLAN_IS_ELECTRON_PET__) return 'compact';
+            if (win.__NEKO_IS_ELECTRON_PET__) return 'compact';
         } catch (_) {}
         if (I.isMobileWidth!()) return 'compact';
         return 'full';
@@ -512,8 +491,12 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
         return true;
     }
 
+    function restorableMode(mode: 'compact' | 'full') {
+        return I.coerceChatSurfaceModeForHost!(mode) === 'full' ? 'full' : 'compact';
+    }
+
     function readChatSurfaceModePreference() {
-        const fallback = I.coerceChatSurfaceModeForHost!(getDefaultChatSurfaceMode());
+        const fallback = restorableMode(getDefaultChatSurfaceMode());
         if (!shouldPersistChatSurfaceModePreference()) {
             return fallback;
         }
@@ -523,8 +506,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
             // revived legacy 'full'. An explicit stored choice wins; otherwise we
             // fall back to the per-runtime default (web=full / Electron=compact).
             // A stray 'minimized' never lingers — rewrite it to the fallback.
-            if (raw === 'full') return I.coerceChatSurfaceModeForHost!('full');
-            if (raw === 'compact') return I.coerceChatSurfaceModeForHost!('compact');
+            if (raw === 'full' || raw === 'compact') return restorableMode(raw);
             if (raw === 'minimized') {
                 localStorage.setItem(CHAT_SURFACE_MODE_STORAGE_KEY, fallback);
             }
@@ -659,7 +641,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
         const nextVisible = I.getEffectiveComposerAttachmentsVisible!();
         applyAttachmentsBodyClass(nextVisible);
         if (previousVisible !== undefined && previousVisible !== nextVisible) {
-            I.dispatchHostEvent('composer-attachments-change', { hasAttachments: nextVisible });
+            requireBinding(I, 'dispatchHostEvent')('composer-attachments-change', { hasAttachments: nextVisible });
         }
         return nextVisible;
     };
@@ -702,6 +684,11 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
     I.compactInteractionGeometrySnapshot = '';
     I.compactSurfaceAnchorLocked = false;
     I.compactSurfaceBottom = null;
+    requireHostFields(I, 'MOBILE_MIN_HEIGHT', 'COMPACT_SURFACE_MAX_WIDTH',
+        'COMPACT_SURFACE_DESKTOP_MIN_WIDTH', 'COMPACT_SURFACE_VIEWPORT_PAD_X',
+        'COMPACT_SURFACE_VIEWPORT_PAD_TOP', 'COMPACT_SURFACE_VIEWPORT_PAD_BOTTOM',
+        'COMPACT_SURFACE_DEFAULT_HEIGHT');
+
     I.noteCompactSurfaceManualDragRelease = function noteCompactSurfaceManualDragRelease() {
         compactSurfaceManualDragReleaseUntil = Date.now() + 1400;
         I.compactSurfaceAnchorLocked = true;
@@ -738,7 +725,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
             }
         }
         // 桌面侧布局变化（窗口移动/跨屏等）：立即唤醒短 settle，避免静止态停帧后漏掉新 anchor。
-        I.scheduleCompactMinimizeBallTracking();
+        requireBinding(I, 'scheduleCompactMinimizeBallTracking')();
     };
 
     I.getElectronCompactLayoutOverride = function getElectronCompactLayoutOverride() {
@@ -921,15 +908,15 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
             return false;
         }
         // index.html 的 Electron Pet 窗口同理：永不进入手机模式（黑背景 + 窄布局）。
-        // 标记 __LANLAN_IS_ELECTRON_PET__ 由 index.html 头部脚本同步注入。
-        if (win.__LANLAN_IS_ELECTRON_PET__) {
+        // 标记 __NEKO_IS_ELECTRON_PET__ 由 index.html 头部脚本同步注入。
+        if (win.__NEKO_IS_ELECTRON_PET__) {
             return false;
         }
         return window.innerWidth <= 768;
     };
 
     I.isCompactHomeMinimizeBallEnabled = function isCompactHomeMinimizeBallEnabled() {
-        const overlay = I.getOverlay();
+        const overlay = requireBinding(I, 'getOverlay')();
         return !!(
             I.isHomeCompactSurfaceRoute!()
             && overlay
@@ -943,7 +930,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
     };
 
     I.isHomeCompactMinimizeBallRoute = function isHomeCompactMinimizeBallRoute() {
-        const overlay = I.getOverlay();
+        const overlay = requireBinding(I, 'getOverlay')();
         const body = typeof document !== 'undefined' ? document.body : null;
         return !!(
             body
@@ -1012,7 +999,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
             const maxWidth = I.getCompactSurfaceResizeMaxWidth!();
             const minWidth = I.isMobileWidth!()
                 ? I.getCompactSurfaceMobileWidthBounds!().minWidth
-                : I.COMPACT_SURFACE_DESKTOP_MIN_WIDTH;
+                : requireBinding(I, 'COMPACT_SURFACE_DESKTOP_MIN_WIDTH');
             return Math.round(Math.max(minWidth, Math.min(width, maxWidth)));
         } catch (_) {
             return null;
@@ -1034,9 +1021,9 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
     }
 
     I.getCompactSurfaceMetrics = function getCompactSurfaceMetrics() {
-        const shell = I.getShell();
-        const baseRect = I.getCompactSurfaceBaseRect();
-        const rect = baseRect || (shell ? I.normalizeCompactDomRect(shell.getBoundingClientRect()) : null);
+        const shell = requireBinding(I, 'getShell')();
+        const baseRect = requireBinding(I, 'getCompactSurfaceBaseRect')();
+        const rect = baseRect || (shell ? requireBinding(I, 'normalizeCompactDomRect')(shell.getBoundingClientRect()) : null);
         const mobileWidthBounds = I.isMobileWidth!() ? I.getCompactSurfaceMobileWidthBounds!() : null;
         const defaultWidth = I.isMobileWidth!()
             ? mobileWidthBounds!.maxWidth
@@ -1218,8 +1205,8 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
             element.style.removeProperty('height');
         }
         idleCat1CompactMirrorLastDetail = null;
-        I.scheduleCompactMinimizeBallTracking();
-        I.syncCompactInteractionGeometry();
+        requireBinding(I, 'scheduleCompactMinimizeBallTracking')();
+        requireBinding(I, 'syncCompactInteractionGeometry')();
     };
 
     function getIdleCat1CompactMirrorWindowBounds() {
@@ -1348,8 +1335,8 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
         idleCat1CompactMirrorTimer = window.setTimeout(function () {
             I.hideIdleCat1CompactMirror!('timeout');
         }, IDLE_CAT1_COMPACT_MIRROR_TIMEOUT_MS);
-        I.scheduleCompactMinimizeBallTracking();
-        I.syncCompactInteractionGeometry();
+        requireBinding(I, 'scheduleCompactMinimizeBallTracking')();
+        requireBinding(I, 'syncCompactInteractionGeometry')();
     }
 
     I.refreshIdleCat1CompactMirrorPosition = function refreshIdleCat1CompactMirrorPosition() {
@@ -1361,19 +1348,19 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
         element.style.top = rect.top + 'px';
         element.style.width = rect.width + 'px';
         element.style.height = rect.height + 'px';
-        I.syncCompactInteractionGeometry();
+        requireBinding(I, 'syncCompactInteractionGeometry')();
     };
 
     function shouldIgnoreIdleCat1CompactMirrorState(detail: any) {
         return !!(
-            win.__LANLAN_IS_ELECTRON_PET__
+            win.__NEKO_IS_ELECTRON_PET__
             && detail
             && detail.via === 'local'
             && detail.source === 'pet-window'
         );
     }
 
-    I.handleIdleCat1CompactMirrorState = function handleIdleCat1CompactMirrorState(event) {
+    I.handleIdleCat1CompactMirrorState = function handleIdleCat1CompactMirrorState(event: Event & { detail?: { active?: boolean; reason?: string } }) {
         const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
         if (shouldIgnoreIdleCat1CompactMirrorState(detail)) return;
         if (!detail || !detail.active) {
@@ -1408,34 +1395,34 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
     function applyIdleCat1PlayYarnRelease(detail: any) {
         if (!detail || !detail.releaseDrag) return;
         if (I.dragState) {
-            I.stopDrag({ suppressClick: true });
+            requireBinding(I, 'stopDrag')({ suppressClick: true });
         }
         if (I.isElectronChatWindow!()) return;
-        const shell = I.getShell();
+        const shell = requireBinding(I, 'getShell')();
         if (!shell || !shell.classList || !shell.classList.contains('is-minimized')) return;
         const target = getIdleCat1PlayYarnReleaseTargetRect(detail);
         if (!target) return;
         const shellRect = shell.getBoundingClientRect();
-        const width = shellRect && shellRect.width > 0 ? shellRect.width : I.MINIMIZED_SIZE;
-        const height = shellRect && shellRect.height > 0 ? shellRect.height : I.MINIMIZED_SIZE;
-        I.applyPosition(
+        const width = shellRect && shellRect.width > 0 ? shellRect.width : requireBinding(I, 'MINIMIZED_SIZE');
+        const height = shellRect && shellRect.height > 0 ? shellRect.height : requireBinding(I, 'MINIMIZED_SIZE');
+        requireBinding(I, 'applyPosition')(
             target.left + target.width / 2 - width / 2,
             target.top + target.height / 2 - height / 2,
         );
-        I.syncCompactInteractionGeometry();
+        requireBinding(I, 'syncCompactInteractionGeometry')();
     }
 
-    I.handleIdleCat1PlayYarnVisibility = function handleIdleCat1PlayYarnVisibility(event) {
+    I.handleIdleCat1PlayYarnVisibility = function handleIdleCat1PlayYarnVisibility(event: Event & { detail?: { hidden?: boolean; releaseDrag?: boolean; targetScreenRect?: unknown; releaseReason?: string } }) {
         const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
         const hidden = !!(detail && detail.hidden);
-        const shell = I.getShell();
+        const shell = requireBinding(I, 'getShell')();
         if (shell && shell.classList) {
             if (hidden && shell.classList.contains('is-minimized')) {
                 shell.setAttribute('data-neko-cat1-play-hidden', 'true');
-                I.syncCompactInteractionGeometry();
+                requireBinding(I, 'syncCompactInteractionGeometry')();
             } else if (!hidden) {
                 shell.removeAttribute('data-neko-cat1-play-hidden');
-                I.syncCompactInteractionGeometry();
+                requireBinding(I, 'syncCompactInteractionGeometry')();
             }
         }
         if (!hidden) {
@@ -1475,7 +1462,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
     };
 
     I.applyCompactSurfaceRect = function applyCompactSurfaceRect(left, top, width, height, options) {
-        const shell = I.getShell();
+        const shell = requireBinding(I, 'getShell')();
         if (!shell) return null;
 
         let safeWidth = Number(width);
@@ -1529,22 +1516,22 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
         shell.setAttribute('data-compact-surface-anchor-ready', 'true');
         shell.style.transform = 'none';
         if (options && options.persist && !I.isElectronChatWindow!()) {
-            saveCompactSurfacePosition(rect.left, I.compactSurfaceBottom - rect.height, rect.width, rect.height);
+            saveCompactSurfacePosition(rect.left, (I.compactSurfaceBottom ?? 0) - rect.height, rect.width, rect.height);
         }
         I.dispatchCompactSurfaceLayoutChange!(rect);
-        I.syncCompactInteractionGeometry();
+        requireBinding(I, 'syncCompactInteractionGeometry')();
         return rect;
     };
 
     I.seedCompactSurfaceAnchorForRender = function seedCompactSurfaceAnchorForRender() {
-        const shell = I.getShell();
+        const shell = requireBinding(I, 'getShell')();
         if (!shell || I.getCurrentChatSurfaceMode!() !== 'compact') return;
         if (I.compactSurfaceAnchorLocked) return;
         if (I.compactSurfaceDesktopResizeActive || I.compactSurfaceResizeSession) return;
         if ((I.dragState && I.dragState.compactSurface) || I.compactSurfaceDesktopDragActive) return;
         if (shell.hasAttribute('data-compact-surface-anchor-ready')) return;
         const layoutOverride = I.getElectronCompactLayoutOverride!();
-        const target = I.getCompactSurfaceTarget(layoutOverride);
+        const target = requireBinding(I, 'getCompactSurfaceTarget')(layoutOverride);
         if (!target) {
             shell.removeAttribute('data-compact-surface-anchor-ready');
             return;
@@ -1579,9 +1566,9 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
     };
 
     I.getCurrentCompactSurfaceRect = function getCurrentCompactSurfaceRect() {
-        const shell = I.getShell();
+        const shell = requireBinding(I, 'getShell')();
         if (!shell) return null;
-        const domRect = I.normalizeCompactDomRect(shell.getBoundingClientRect());
+        const domRect = requireBinding(I, 'normalizeCompactDomRect')(shell.getBoundingClientRect());
         if (!domRect) return null;
         const css = window.getComputedStyle ? window.getComputedStyle(document.documentElement) : null;
         const cssLeft = css ? parseFloat(css.getPropertyValue('--compact-surface-left')) : NaN;

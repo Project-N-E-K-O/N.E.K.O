@@ -228,6 +228,10 @@ const messages = {
         title: '{plugin_id} uses dynamic execution primitives',
         desc: 'Detected {first_detail} at {first_file}:{first_line}; static imports allow shared-worker verification',
       },
+      DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS: {
+        title: '{plugin_id} starts child processes through asyncio',
+        desc: 'Detected {first_detail} at {first_file}:{first_line}; it cannot run in a shared process on Windows. subprocess.run inside asyncio.to_thread works in both',
+      },
       DEV_BLOCKED_FROM_SHARED_SERVICE: {
         title: '{plugin_id} declares a managed local service',
         desc: '[plugin.service] runs dedicated endpoints and stays in an isolated process by design',

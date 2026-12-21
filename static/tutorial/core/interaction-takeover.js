@@ -318,7 +318,7 @@
             return null;
         }
 
-        resolveLanlanName() {
+        resolveCharacterName() {
             const appStateName = this.window && this.window.appState && this.window.appState.lanlan_name;
             if (typeof appStateName === 'string' && appStateName) {
                 return appStateName;
@@ -356,15 +356,19 @@
             }
 
             const normalizedOptions = options || {};
+            // BroadcastChannel has no capability handshake. Translate only at
+            // the wire boundary so a cached /chat can act on a single message.
+            const wireAction = normalizedAction === 'yui_guide_set_compact_tool_drawer_open'
+                ? 'yui_guide_set_compact_tool_fan_open' : normalizedAction;
             const message = Object.assign({
-                action: normalizedAction
+                action: wireAction
             }, payload || {});
             if (!Number.isFinite(message.timestamp)) {
                 message.timestamp = Date.now();
             }
             if (!message.lanlan_name) {
-                const lanlanName = this.resolveLanlanName();
-                message.lanlan_name = lanlanName;
+                const characterName = this.resolveCharacterName();
+                message.lanlan_name = characterName;
             }
             const tutorialRunId = this.getExternalizedChatTutorialRunId();
             if (tutorialRunId && !message.tutorialRunId) {
@@ -496,23 +500,12 @@
         }
 
         setExternalizedChatCompactToolFanOpen(open, reason) {
-            this.postExternalChatCommand('yui_guide_set_compact_tool_fan_open', {
+            return this.setExternalizedChatCompactToolDrawerOpen(open, reason);
+        }
+
+        setExternalizedChatCompactToolDrawerOpen(open, reason) {
+            this.postExternalChatCommand('yui_guide_set_compact_tool_drawer_open', {
                 open: open === true,
-                reason: typeof reason === 'string' ? reason : ''
-            });
-        }
-
-        rotateExternalizedChatCompactToolWheel(direction, stepCount, reason) {
-            this.postExternalChatCommand('yui_guide_rotate_compact_tool_wheel', {
-                direction: Number(direction) < 0 ? -1 : 1,
-                stepCount: Number.isFinite(Number(stepCount)) ? Math.max(1, Math.min(7, Math.floor(Number(stepCount)))) : 1,
-                reason: typeof reason === 'string' ? reason : ''
-            });
-        }
-
-        setExternalizedChatCompactToolWheelIndex(index, reason) {
-            this.postExternalChatCommand('yui_guide_set_compact_tool_wheel_index', {
-                index: Number.isFinite(Number(index)) ? Math.max(0, Math.min(6, Math.floor(Number(index)))) : 0,
                 reason: typeof reason === 'string' ? reason : ''
             });
         }
@@ -561,7 +554,7 @@
             this.setExternalizedChatCursor('');
             this.setExternalizedChatAvatarToolMenuOpen(false, 'clear-externalized-chat-fx');
             this.setExternalizedChatCompactHistoryOpen(false, 'clear-externalized-chat-fx');
-            this.setExternalizedChatCompactToolFanOpen(false, 'clear-externalized-chat-fx');
+            this.setExternalizedChatCompactToolDrawerOpen(false, 'clear-externalized-chat-fx');
         }
 
         onExternalChatReady() {

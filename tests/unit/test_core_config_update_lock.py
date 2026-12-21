@@ -11,9 +11,11 @@ import asyncio
 import json
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from scripts.source_words import may_name
 from tests.fake_clock import patch_module_clock
 from utils.config_manager import json_update
 from utils.config_manager.storage_roots import StorageRootsMixin
@@ -417,7 +419,7 @@ def core_config_router(monkeypatch):
     monkeypatch.setattr(core_config, "_auto_resolve_provider_urls_for_save", _noop)
     monkeypatch.setattr(core_config, "_core_api_save_lock", asyncio.Lock())
 
-    import httpx
+    import httpx2 as httpx
 
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
     return core_config
@@ -450,6 +452,36 @@ def _stub_powerful_migration(monkeypatch, *, block: bool):
 def _assert_core_api_applied(saved):
     assert saved["coreApiKey"] == "new-key"
     assert saved["unrelated"] == {"nested": "keep"}
+
+
+@pytest.mark.asyncio
+async def test_core_api_save_notifies_memory_before_page_reload_and_ends_only_the_previous_session(
+    config_manager, core_config_router, monkeypatch
+):
+    previous = object()
+    active = SimpleNamespace(is_active=True, session=previous, end_session=AsyncMock())
+    inactive = SimpleNamespace(is_active=False, session=object(), websocket=AsyncMock(), end_session=AsyncMock())
+    events = []
+
+    async def notify_memory():
+        await asyncio.sleep(0)
+        events.append("memory_notified")
+        return True
+
+    async def reconnect_on_reload(payload):
+        events.append(json.loads(payload))
+        active.session = object()
+
+    active.websocket = SimpleNamespace(send_text=reconnect_on_reload)
+    monkeypatch.setattr(core_config_router, "_notify_memory_server_config_changed", notify_memory)
+    monkeypatch.setattr(core_config_router, "get_session_manager", lambda: {"A": active, "B": inactive})
+    result = await core_config_router.update_core_config(_FakeRequest(CORE_API_PAYLOAD))
+
+    assert result["success"] and result["sessions_ended"] == 1
+    assert events == ["memory_notified", {"type": "reload_page", "message": "API配置已更新，页面即将刷新"}]
+    active.end_session.assert_awaited_once_with(by_server=True, expected_session=previous)
+    inactive.websocket.send_text.assert_not_awaited()
+    inactive.end_session.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -837,6 +869,8 @@ def _core_config_writes(source: str) -> list[int]:
     assigned that literal anywhere in the module.  A path assembled from a loop
     variable is beyond a static scan.
     """
+    if not may_name(source, FILENAME):
+        return []  # no literal and no alias of it, so nothing can count
     tree = ast.parse(source)
     aliases = {
         target.id

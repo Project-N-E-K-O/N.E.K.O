@@ -1,9 +1,10 @@
 import json
 import re
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page, expect
+
+from tests.static_app_parts import add_migrated_domain_bundle
 
 
 @pytest.mark.frontend
@@ -903,7 +904,7 @@ def test_maintenance_read_retry_keeps_startup_blocked_across_network_errors(mock
             };
         }
     """)
-    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-storage-location.js"))
+    add_migrated_domain_bundle(page, "app-storage-location")
     page.evaluate("() => { window.appStorageLocation.init().then(() => {window.started = true;}); }")
     page.wait_for_function("() => window.storageReads >= 3", timeout=5_000)
     expect(page.locator(".storage-location-error-text")).to_be_visible()
@@ -922,6 +923,7 @@ def test_maintenance_read_recovery_replaces_restart_preview_with_current_selecti
         () => {
             window.selections = [];
             window.storageReads = 0;
+            window.completionReads = 0;
             window.fetch = async (url, options) => {
                 const reply = data => ({ok: true, json: async () => ({ok: true, ...data})});
                 if (url === '/api/system/status') return reply({ready: false, status: 'migration_required'});
@@ -936,12 +938,18 @@ def test_maintenance_read_recovery_replaces_restart_preview_with_current_selecti
                 }
                 if (url === '/api/storage/location/restart') return reply({result: 'restart_initiated'});
                 if (url !== '/api/storage/location/status') throw new Error(url);
+                if (window.started) {
+                    // A separate completion probe starts after continue_current_session.
+                    // Keep it in flight so the 500 ms retry cannot race the assertions.
+                    window.completionReads++;
+                    return new Promise(() => {});
+                }
                 return reply({ready: false, blocking_reason: 'recovery_required', poll_interval_ms: 100,
                     error_code: ++window.storageReads === 1 ? 'storage_state_unreadable' : ''});
             };
         }
     """)
-    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-storage-location.js"))
+    add_migrated_domain_bundle(page, "app-storage-location")
     page.evaluate("() => { window.appStorageLocation.init().then(() => {window.started = true;}); }")
     keep_current = page.get_by_role("button", name="保持当前路径")
     keep_current.click(timeout=5_000)
@@ -950,10 +958,13 @@ def test_maintenance_read_recovery_replaces_restart_preview_with_current_selecti
     expect(keep_current).to_be_visible()
     expect(page.locator(".storage-location-preview-panel")).to_be_hidden()
     assert not page.evaluate("window.started")
+    assert page.evaluate("window.storageReads") == 2
+    assert page.evaluate("window.completionReads") == 0
     keep_current.click()
-    page.wait_for_function("() => window.started", timeout=5_000)
+    page.wait_for_function("() => window.started && window.completionReads > 0", timeout=5_000)
     assert page.evaluate("window.selections") == ["/old", "/restored"]
     assert page.evaluate("window.storageReads") == 2
+    assert page.evaluate("window.completionReads") == 1
 
 
 @pytest.mark.frontend
@@ -978,7 +989,7 @@ def test_external_maintenance_does_not_revive_a_pending_completion_poll(mock_pag
             };
         }
     """)
-    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-storage-location.js"))
+    add_migrated_domain_bundle(page, "app-storage-location")
     page.wait_for_function("() => !!window.releaseCompletion")
     page.evaluate("""
         () => {
@@ -1651,48 +1662,71 @@ def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_
     expect(open_target_button.locator("xpath=..")).to_have_class(
         re.compile(r"\bstorage-location-completion-path-item\b")
     )
-    link_style = open_target_button.evaluate(
-        """
-        (element) => ({
-            borderTopWidth: getComputedStyle(element).borderTopWidth,
-            backgroundColor: getComputedStyle(element).backgroundColor,
-            underlineHeight: getComputedStyle(element, '::after').height,
-            underlineOpacity: getComputedStyle(element, '::after').opacity,
-        })
-        """
-    )
+
+    def completion_boxes():
+        # A locale change replaces the card. Resolve nodes and read their
+        # styles and geometry in one browser turn so none can detach mid-read.
+        return page.evaluate("""
+            () => {
+                const card = document.querySelector('.storage-location-completion-card');
+                const path = card?.querySelector('.storage-location-completion-path-item');
+                const link = path?.querySelector('.storage-location-completion-link');
+                const cleanup = card.querySelector('button.storage-location-btn--primary');
+                const defer = card.querySelector('button.storage-location-completion-later');
+                const linkStyle = getComputedStyle(link);
+                const underline = getComputedStyle(link, '::after');
+                const cleanupStyle = getComputedStyle(cleanup);
+                const deferStyle = getComputedStyle(defer);
+                const box = element => {
+                    if (!element || getComputedStyle(element).visibility !== 'visible') return null;
+                    const rect = element.getBoundingClientRect();
+                    return rect.width && rect.height ? rect.toJSON() : null;
+                };
+                return {
+                    card: box(card),
+                    path: box(link?.parentElement),
+                    link: box(link),
+                    cleanup: box(cleanup),
+                    defer: box(defer),
+                    linkStyle: {
+                        borderTopWidth: linkStyle.borderTopWidth,
+                        backgroundColor: linkStyle.backgroundColor,
+                        underlineHeight: underline.height,
+                        underlineOpacity: underline.opacity,
+                    },
+                    deferStyle: {
+                        borderTopWidth: deferStyle.borderTopWidth,
+                        backgroundColor: deferStyle.backgroundColor,
+                        backgroundImage: deferStyle.backgroundImage,
+                        isGhost: defer.classList.contains('nk-btn--ghost'),
+                        hasGhostExit: defer.hasAttribute('data-nk-ghost-exit'),
+                    },
+                    cleanupStyle: {
+                        borderTopWidth: cleanupStyle.borderTopWidth,
+                        backgroundImage: cleanupStyle.backgroundImage,
+                        isPrimary: cleanup.classList.contains('nk-btn--primary'),
+                    },
+                };
+            }
+        """)
+
+    boxes = completion_boxes()
+    cleanup_box = boxes["cleanup"]
+    defer_box = boxes["defer"]
+    assert cleanup_box is not None
+    assert defer_box is not None
+    assert cleanup_box["x"] < defer_box["x"]
+    assert abs(cleanup_box["y"] - defer_box["y"]) <= 1
+    link_style = boxes["linkStyle"]
+    defer_style = boxes["deferStyle"]
+    cleanup_style = boxes["cleanupStyle"]
     assert link_style == {
         "borderTopWidth": "0px",
         "backgroundColor": "rgba(0, 0, 0, 0)",
         "underlineHeight": "1px",
         "underlineOpacity": "0.28",
     }
-    cleanup_box = cleanup_button.bounding_box()
-    defer_box = defer_button.bounding_box()
-    assert cleanup_box is not None
-    assert defer_box is not None
-    assert cleanup_box["x"] < defer_box["x"]
-    assert abs(cleanup_box["y"] - defer_box["y"]) <= 1
-    defer_style = defer_button.evaluate(
-        """
-        (element) => ({
-            borderTopWidth: getComputedStyle(element).borderTopWidth,
-            backgroundColor: getComputedStyle(element).backgroundColor,
-            backgroundImage: getComputedStyle(element).backgroundImage,
-            isGhost: element.classList.contains('nk-btn--ghost'),
-            hasGhostExit: element.hasAttribute('data-nk-ghost-exit'),
-        })
-        """
-    )
-    cleanup_style = cleanup_button.evaluate(
-        """
-        (element) => ({
-            borderTopWidth: getComputedStyle(element).borderTopWidth,
-            backgroundImage: getComputedStyle(element).backgroundImage,
-            isPrimary: element.classList.contains('nk-btn--primary'),
-        })
-        """
-    )
+
     assert cleanup_style["borderTopWidth"] == "0px"
     assert cleanup_style["isPrimary"] is True
     assert "linear-gradient" in cleanup_style["backgroundImage"]
@@ -1706,11 +1740,12 @@ def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_
     original_viewport = page.viewport_size
     assert original_viewport is not None
     page.set_viewport_size({"width": 390, "height": 800})
-    narrow_card_box = completion_card.bounding_box()
-    narrow_path_item_box = open_target_button.locator("xpath=..").bounding_box()
-    narrow_link_box = open_target_button.bounding_box()
-    narrow_cleanup_box = cleanup_button.bounding_box()
-    narrow_defer_box = defer_button.bounding_box()
+    narrow = completion_boxes()
+    narrow_card_box = narrow["card"]
+    narrow_path_item_box = narrow["path"]
+    narrow_link_box = narrow["link"]
+    narrow_cleanup_box = narrow["cleanup"]
+    narrow_defer_box = narrow["defer"]
     assert narrow_card_box is not None
     assert narrow_path_item_box is not None
     assert narrow_link_box is not None

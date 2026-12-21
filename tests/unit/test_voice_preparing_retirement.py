@@ -1,17 +1,17 @@
 """Local ASR lifecycle notices and terminal voice notices have separate scope."""
 
 import json
-from pathlib import Path
 import shutil
 
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import read_websocket_js
 
 
 @pytest.mark.unit
 def test_local_clear_preserves_voice_start_but_terminal_clear_hides_it():
-    source = (Path(__file__).parents[2] / "static/app/app-websocket.js").read_text(encoding="utf-8")
+    source = read_websocket_js()
     begin = source.index("    function clearLocalAsrPreparingNotice(options)")
     end = source.index("    function tearDownBlockedVoiceRoute()", begin)
     function = source[begin:end]

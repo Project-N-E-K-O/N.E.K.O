@@ -200,6 +200,14 @@ class _TransportMediaMixin:
         return None
 
 
+    async def describe_passive_image(self, image_b64: str) -> str:
+        """Read a callback-owned picture without modifying the current turn."""
+        if not self.requires_passive_image_description:
+            return ""
+        return await self._analyze_image_with_vision_model(
+            image_b64, update_turn_state=False
+        )
+
     async def _analyze_image_with_vision_model(
         self,
         image_b64: str,

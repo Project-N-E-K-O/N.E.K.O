@@ -50,6 +50,7 @@ import json
 import secrets
 from typing import Any, Optional
 
+from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 from utils.visit_route_state import (
     VISIT_SOCKET_BOUND_ATTR,
@@ -283,7 +284,7 @@ async def _send(websocket: Any, payload: dict) -> bool:
 
 async def _send_status(websocket: Any, code: str, details: Optional[dict] = None) -> bool:
     message = json.dumps({"code": code, "details": dict(details or {})}, ensure_ascii=False)
-    return await _send(websocket, {"type": "status", "message": message})
+    return await _send(websocket, WsEventType.STATUS.frame(message=message))
 
 
 async def refuse(websocket: Any, request_id: Any = None, *, reason: Optional[str] = None) -> None:
@@ -309,7 +310,7 @@ async def refuse_unbound(websocket: Any, message: Any) -> bool:
     return True
 
 
-async def handle_bind(websocket: Any, lanlan_name: str, message: Any) -> bool:
+async def handle_bind(websocket: Any, character_name: str, message: Any) -> bool:
     """``visit_bind``: authorize this connection and replay what it missed (in the background)."""
     if is_bound(websocket):
         # Bind once per connection: duplicate binds do not rescan or repush (a reconnect is a new connection and replays as usual)
@@ -324,27 +325,27 @@ async def handle_bind(websocket: Any, lanlan_name: str, message: Any) -> bool:
     _delivered(websocket)
     from main_routers.visit_router import runtime
 
-    rt = runtime.get_runtime(str(lanlan_name or ""))
+    rt = runtime.get_runtime(str(character_name or ""))
     if rt is not None:
         # Queue in sync with the marker in the peer session's ordered display queue: earlier queued frames go first and later stage frames follow,
         # so an old snapshot cannot appear after a new stage
         rt.replay_for_bind()
     # Chip replay must read from disk (state.json): run it in the background so it does not hold up this connection's receive loop
-    task = asyncio.ensure_future(replay_chips(websocket, str(lanlan_name or "")))
+    task = asyncio.ensure_future(replay_chips(websocket, str(character_name or "")))
     _replays.add(task)
     task.add_done_callback(_replays.discard)
     return True
 
 
-async def replay_chips(websocket: Any, lanlan_name: str) -> None:
+async def replay_chips(websocket: Any, character_name: str) -> None:
     """Debrief chips a freshly bound connection gets again (live invite frames go through the runtime)."""
     try:
-        await _replay_chips(websocket, lanlan_name)
+        await _replay_chips(websocket, character_name)
     except Exception as exc:  # noqa: BLE001 - if unreadable, wait for the next bind or startup reconciliation
         logger.warning("visit display: chip replay failed: %r", exc)
 
 
-async def _pending_debriefs(lanlan_name: str) -> list[dict]:
+async def _pending_debriefs(character_name: str) -> list[dict]:
     """``state.json`` of every visit of ``lanlan_name`` whose chips are still owed (oldest id first)."""
     from main_logic.visit import local_chars
     from main_logic.visit.spool import STATE_SUFFIX, VisitSpool
@@ -371,26 +372,26 @@ async def _pending_debriefs(lanlan_name: str) -> list[dict]:
         if uid not in names:
             # Resolve the current name by uid: chips follow a rename; do not deliver if the character was deleted
             names[uid] = await local_chars.resolve_char_name(uid)
-        if names[uid] == lanlan_name:
+        if names[uid] == character_name:
             pending.append(state)
     return pending
 
 
-async def _replay_chips(websocket: Any, lanlan_name: str) -> None:
+async def _replay_chips(websocket: Any, character_name: str) -> None:
     from main_routers.visit_router.accounts import own_visit_uid
     from main_routers.visit_router.local_context import prompt_lang
 
     delivered = _delivered(websocket)
     lang = prompt_lang()
-    for scanned in await _pending_debriefs(lanlan_name):
+    for scanned in await _pending_debriefs(character_name):
         if await own_visit_uid() != scanned["own_uid"]:
             # If the user signs out or changes accounts during the scan, do not send the previous account's chips to this page
             return
-        if not await _replay_one(websocket, lanlan_name, scanned["visit_id"], scanned["own_uid"], delivered, lang):
+        if not await _replay_one(websocket, character_name, scanned["visit_id"], scanned["own_uid"], delivered, lang):
             return
 
 
-async def _replay_one(websocket: Any, lanlan_name: str, visit_id: str, owner: str, delivered: set,
+async def _replay_one(websocket: Any, character_name: str, visit_id: str, owner: str, delivered: set,
                       lang: Optional[str]) -> bool:
     """Replay one visit's owed block under its debrief lock; False stops the replay of this connection."""
     from main_logic.visit.spool import VisitSpool
@@ -414,7 +415,7 @@ async def _replay_one(websocket: Any, lanlan_name: str, visit_id: str, owner: st
                 # Hold this cat's lifecycle and account identity from name/account checks through delivery: a rename in between (old name now belongs to another cat) or an account switch cannot slip through
                 if not await debrief._pin_push(stack, state):
                     return True
-                if await local_chars.resolve_char_name(state["own_char_uid"]) != lanlan_name:
+                if await local_chars.resolve_char_name(state["own_char_uid"]) != character_name:
                     # If this cat is renamed while waiting for the lock (the old name may now belong to another cat), this connection is no longer its page; its new-name bind will replay it
                     return True
                 if await own_visit_uid() != owner:
@@ -424,7 +425,7 @@ async def _replay_one(websocket: Any, lanlan_name: str, visit_id: str, owner: st
                 fresh = await debrief.reread_for_delivery(state)
                 if fresh is None or not fresh.get("debrief_chip_pending"):
                     return True
-                return await _send_owed(websocket, lanlan_name, fresh, delivered, lang, own_visit_uid)
+                return await _send_owed(websocket, character_name, fresh, delivered, lang, own_visit_uid)
         except TimeoutError:
             # If delivery for this session exceeds the timeout, truncate this session and replay it on the next bind; continue with the next one
             # (If an account switch is in progress, the next _pin_push returns False at negligible cost.)
@@ -432,7 +433,7 @@ async def _replay_one(websocket: Any, lanlan_name: str, visit_id: str, owner: st
             return True
 
 
-async def _send_owed(websocket: Any, lanlan_name: str, state: dict, delivered: set, lang: Optional[str],
+async def _send_owed(websocket: Any, character_name: str, state: dict, delivered: set, lang: Optional[str],
                      own_visit_uid: Any) -> bool:
     """Send the block ``state`` owes (unless delivered on this connection) and its state frame."""
     from main_routers.visit_router.debrief import CHIP_CHOICES, owed_block
@@ -451,7 +452,7 @@ async def _send_owed(websocket: Any, lanlan_name: str, state: dict, delivered: s
                 return False
             if await own_visit_uid() != state["own_uid"]:
                 return False  # If the user signs out or switches accounts during the await that sends the notice, do not send the chip
-        if not await _send(websocket, chat_blocks_frame(blocks, request_id=request_id, source_name=lanlan_name)):
+        if not await _send(websocket, chat_blocks_frame(blocks, request_id=request_id, source_name=character_name)):
             return False
     if frame is not None:
         # State frames are not deduplicated by request_id: use them to correct buttons for an identical block already on the page (which the frontend skipped as a duplicate during reconnect)
@@ -467,15 +468,14 @@ async def _send_owed(websocket: Any, lanlan_name: str, state: dict, delivered: s
 
 def chat_blocks_frame(blocks: list, *, request_id: str, source_name: str) -> dict:
     """The ``chat_blocks`` frame of a system message (same shape as ``SessionManager.render_chat_blocks``)."""
-    return {
-        "type": "chat_blocks",
-        "blocks": [dict(block) for block in blocks if isinstance(block, dict)],
-        "request_id": request_id,
-        "metadata": {"source": "system", "source_name": source_name or "", "passthrough": True},
-    }
+    return WsEventType.CHAT_BLOCKS.frame(
+        blocks=[dict(block) for block in blocks if isinstance(block, dict)],
+        request_id=request_id,
+        metadata={"source": "system", "source_name": source_name or "", "passthrough": True},
+    )
 
 
-async def handle_chip_ack(websocket: Any, lanlan_name: str, message: Any) -> None:
+async def handle_chip_ack(websocket: Any, character_name: str, message: Any) -> None:
     """``visit_debrief_chip_ack``: remember it on this connection when it names the owed block."""
     from main_logic.visit.spool import VisitSpool
     from main_routers.visit_router import runtime
@@ -500,22 +500,22 @@ async def handle_chip_ack(websocket: Any, lanlan_name: str, message: Any) -> Non
         _delivered(websocket).add(request_id)
 
 
-def visit_owns_input(lanlan_name: str) -> bool:
+def visit_owns_input(character_name: str) -> bool:
     """Whether the visit route is the character's active external route (cheap, no visit import)."""
     from utils.external_route_registry import get_active_external_route
     from utils.visit_route_state import VISIT_ROUTE_KIND
 
-    spec = get_active_external_route(lanlan_name)
+    spec = get_active_external_route(character_name)
     return spec is not None and spec.kind == VISIT_ROUTE_KIND
 
 
-def finalize_on_goodbye(lanlan_name: str) -> bool:
+def finalize_on_goodbye(character_name: str) -> bool:
     """``goodbye_state{active:true}`` while visiting: finalize with ``goodbye`` (OD-25); True if started."""
     from main_routers.visit_router import runtime
 
-    if not runtime.is_visit_route_active(lanlan_name):
+    if not runtime.is_visit_route_active(character_name):
         return False
-    rt = runtime.get_runtime(lanlan_name)
+    rt = runtime.get_runtime(character_name)
     return bool(rt is not None and rt.request_finalize("goodbye"))
 
 

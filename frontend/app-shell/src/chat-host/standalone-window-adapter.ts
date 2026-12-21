@@ -20,6 +20,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { getChatHostContext, resolveChatHostContext, type ChatHostContext } from './context';
+
 // NEKO-PC full collapse lands at 88x88; keep 2px DWM/DPI rounding margin.
 // Must not reuse BALL + 4 (87), otherwise reload misidentifies a real 88px ball
 // as an expanded window and stretches it.
@@ -32,7 +34,7 @@ const MIN_H_GALGAME_ATTACHMENTS = 495;
 export interface StandaloneWindowAdapterConfig {
     window?: any;
     document?: any;
-    parts?: Record<string, any>;
+    parts?: ChatHostContext;
     surfaceProtocol?: any;
     shellStateMachine?: any;
     legacyDesktopShim?: any;
@@ -59,24 +61,13 @@ function getDefaultDocument(targetWindow: any): any {
     return null;
 }
 
-function getPartsBag(targetWindow: any, explicitParts?: Record<string, any>): Record<string, any> {
-    if (explicitParts && typeof explicitParts === 'object') return explicitParts;
-    if (targetWindow && typeof targetWindow === 'object') {
-        if (!targetWindow.__appReactChatWindowParts) {
-            targetWindow.__appReactChatWindowParts = {};
-        }
-        return targetWindow.__appReactChatWindowParts;
-    }
-    return {};
-}
-
 export function createStandaloneWindowAdapter(
     config?: StandaloneWindowAdapterConfig,
 ): StandaloneWindowAdapterApi {
     const opts = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
     const targetDocument: any = opts.document || getDefaultDocument(targetWindow);
-    const I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    const I = resolveChatHostContext(targetWindow, opts.parts);
     let initialized = false;
     let destroyed = false;
 
@@ -129,7 +120,7 @@ export function createStandaloneWindowAdapter(
 
     function isElectronPetHost(): boolean {
         try {
-            if (targetWindow && targetWindow.__LANLAN_IS_ELECTRON_PET__ === true) {
+            if (targetWindow && targetWindow.__NEKO_IS_ELECTRON_PET__ === true) {
                 const body = targetDocument && targetDocument.body;
                 if (!body || !body.classList || !body.classList.contains('electron-chat-window')) {
                     return true;
@@ -297,7 +288,7 @@ export function initStandaloneWindowAdapter(
     const w = targetWindow || getDefaultWindow();
     const doc = targetDocument || getDefaultDocument(w);
     w.reactChatWindowHost = w.reactChatWindowHost || {};
-    const I = getPartsBag(w);
+    const I = getChatHostContext(w);
 
     const boundCreate = function (config?: StandaloneWindowAdapterConfig): StandaloneWindowAdapterApi {
         const merged: StandaloneWindowAdapterConfig = Object.assign(

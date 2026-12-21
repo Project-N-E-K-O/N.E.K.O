@@ -63,9 +63,8 @@ def _localized_template(templates: dict[str, str], lang: str | None) -> str:
     return _loc(templates, _normalize_prompt_lang(lang))
 
 
-# Opening-context input watermark: pregame recent records and launch parameters use a separate HumanMessage (raw JSON),
-# with a closing watermark delimiting the data block so the model recognizes injected input rather than instructions. Preserve Chinese in every locale
-# (matching the paired watermarks in prompts_minigame_route.py); colons and dashes are forbidden inside it.
+# Pregame recent records and launch parameters use a separate HumanMessage (raw JSON);
+# this line closes the data block so the model reads it as input rather than instructions.
 PREGAME_CONTEXT_INPUT_WATERMARK = "======以上为开局近期记录与启动参数======"
 
 

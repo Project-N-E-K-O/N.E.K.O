@@ -446,7 +446,7 @@ async def test_failed_fetch_keeps_the_last_list(server):
 
 
 async def test_building_the_host_starts_nothing(server, tmp_path):
-    before = {thread.ident for thread in threading.enumerate()}
+    before = set(threading.enumerate())
 
     host = make_host(tmp_path, server, task_agent_model=fake_model, decision_llm=FakeDecisionLLM())
 
@@ -456,7 +456,8 @@ async def test_building_the_host_starts_nothing(server, tmp_path):
         assert not host.task_agents.runtime_started
         assert not host.gateway.started
         assert server.plugins_requests == 0
-        assert {thread.ident for thread in threading.enumerate()} == before
+        # Idle threads left by earlier tests may exit meanwhile; only new ones count.
+        assert set(threading.enumerate()) - before == set()
     finally:
         await host.shutdown()
     # Shutting down a host nothing ever used leaves nothing behind either.
@@ -514,7 +515,7 @@ def test_importing_the_mount_loads_nothing_else():
     code = (
         "import sys\n"
         "import nekopower.host.mount\n"
-        "heavy = [name for name in ('sqlite3', 'httpx', 'uvicorn', 'pydantic', 'tiktoken', "
+        "heavy = [name for name in ('sqlite3', 'httpx', 'httpx2', 'uvicorn', 'pydantic', 'tiktoken', "
         "'nekopower.host.service', 'nekopower.host.ledger', 'nekopower.runtime.core', 'utils.config_manager') "
         "if name in sys.modules]\n"
         "print('HEAVY', heavy)\n"

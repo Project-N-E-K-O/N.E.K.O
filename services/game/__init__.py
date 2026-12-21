@@ -17,7 +17,7 @@
 
 Provides framework-free business logic, persistence helpers, prompt builders,
 event sanitizers, difficulty balance policies, postgame delivery/finalize
-orchestration, Drawing Guess word/SVG/plan engines, and bounded LLM/decision
+orchestration, Drawing Guess rounds, turns and model engines, and bounded LLM/decision
 orchestration for mini-game routes. Must never import ``fastapi``,
 ``starlette``, ``main_routers``, ``main_logic``, or ``app``.
 """

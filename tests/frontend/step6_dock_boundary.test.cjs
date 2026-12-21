@@ -5,8 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
-const resizeSource = fs.readFileSync(path.join(root, 'static/app/app-react-chat-window/resize-drag-and-api.js'), 'utf8');
+const { chatHostContext, readMigratedPartSource, runMigratedPartInContext, transpileTsSource } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+const resizeSource = readMigratedPartSource('static/app/app-react-chat-window/resize-drag-and-api.js', { repoRoot: root });
 
 function classes() {
   const names = new Set();
@@ -50,7 +50,7 @@ function runtime({ minimized = true, avatarGate = false, recording = false } = {
     CHAT_MINIMIZED_BALL_ICON_SRCSET: '', CHAT_MINIMIZED_BALL_PLAYGROUND_ICON_SRC: '/playground.png',
   };
   const window = {
-    __appReactChatWindowParts: I, innerWidth: 1280, innerHeight: 720,
+    innerWidth: 1280, innerHeight: 720,
     addEventListener: (name, callback) => listeners.set(name, callback),
     setTimeout(callback) { const id = timers.size + 1; timers.set(id, callback); return id; },
     clearTimeout: id => timers.delete(id),
@@ -64,6 +64,12 @@ function runtime({ minimized = true, avatarGate = false, recording = false } = {
   }, console, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout });
   if (avatarGate) context._isAnyNekoIdleCat1PlaygroundDropActive = () =>
     !!(cat.__nekoIdleCat1PlaygroundPendingEntry || cat.__nekoIdleCat1PlaygroundDropState?.active);
+  // The listener snippets below run outside the module that imports these guards.
+  const { requireBinding, requireHostFields } = runMigratedPartInContext(
+    'frontend/app-shell/src/chat-host/context.ts', context, { repoRoot: root },
+  );
+  Object.assign(context, { requireBinding, requireHostFields });
+  chatHostContext(context, I);
   runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', context, { repoRoot: root }).initMinimizeAndIdleDock();
   // The shell animation belongs to the chat host. Delay its completion so the
   // existing observer/fallback can race the Playground takeover deterministically.
@@ -72,7 +78,7 @@ function runtime({ minimized = true, avatarGate = false, recording = false } = {
   const first = resizeSource.indexOf("        window.addEventListener('neko:auto-goodbye:state-change'");
   const last = resizeSource.indexOf("        window.addEventListener('neko:idle-return-ball-state'", first);
   assert.ok(first >= 0 && last > first);
-  vm.runInContext(resizeSource.slice(first, last), context);
+  vm.runInContext(transpileTsSource(resizeSource.slice(first, last), 'resize-drag-and-api.ts'), context);
   return { I, cat, shell, requests, observers, timers,
     emit(name, detail) { listeners.get(name)({ detail }); },
     runTimers() { for (const callback of [...timers.values()]) callback(); timers.clear(); },
@@ -252,6 +258,7 @@ function electronRuntime({ collapsed = true } = {}) {
     electronIdleDockCurrentBounds: null, electronIdleDockWorkArea: null,
     electronIdleDockRetryTimer: 0, electronIdleDockPositionFrame: 0,
     coerceChatSurfaceModeForHost: value => value, lastRestorableChatSurfaceMode: 'compact',
+    ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS: 1000,
     isElectronChatWindow: () => true, isElectronLinuxRuntime: () => false,
     isCatLocalChatActive: () => false, getCurrentChatSurfaceMode: () => 'compact',
     getShell: () => null, idleCatPlaygroundYarnSkinActive: false,
@@ -271,7 +278,7 @@ function electronRuntime({ collapsed = true } = {}) {
     },
   };
   const window = {
-    __appReactChatWindowParts: I, nekoChatWindow: bridge, innerWidth: 1280, innerHeight: 900,
+    nekoChatWindow: bridge, innerWidth: 1280, innerHeight: 900,
     __nekoMinimizedChatBallScreenRect: { x: 100, y: 200, width: 51, height: 51 },
     screen: { availWidth: 1280, availHeight: 900 },
     requestAnimationFrame(callback) { const id = ++nextId; frames.set(id, callback); return id; },
@@ -280,10 +287,12 @@ function electronRuntime({ collapsed = true } = {}) {
     clearTimeout: id => timers.delete(id), addEventListener() {},
     dispatchEvent: event => events.push(event),
   };
-  runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', { window, document: {
+  const hostContext = { window, document: {
     hidden: false, querySelectorAll: () => [], querySelector: () => null,
   }, console, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout,
-  CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } } }, { repoRoot: root }).initMinimizeAndIdleDock();
+  CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } } };
+  chatHostContext(hostContext, I);
+  runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', hostContext, { repoRoot: root }).initMinimizeAndIdleDock();
   const r = {
     I, bridge, calls, events, frames, timers, originalBounds, workArea,
     start(rect = { left: 700, top: 500, width: 96, height: 96 }) {

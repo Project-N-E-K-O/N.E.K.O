@@ -27,9 +27,11 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 from websockets import exceptions as web_exceptions
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import WebSocket
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.toolkit.turn_check import carry_user_turn_serial
+from main_logic.turn_context import with_task_note
 from main_logic.session_state import (
     rotate_manager_speech_id,
     session_reply_in_progress,
@@ -37,27 +39,18 @@ from main_logic.session_state import (
     set_manager_session_active,
     set_manager_session_ready,
 )
-from main_logic.provider_failure_signals import (
-    CODES_REQUIRING_MSG_DETAIL,
-    classify_provider_failure_text,
-    extract_safety_violation_error_code,
-)
 from main_logic.proactive_delivery import (
     DELIVERY_RETRACTED_KEY,
     PASSIVE_MEDIA_BUDGET_DEFERRED_KEY,
-    PASSIVE_MEDIA_MAX_RETRIES,
-    PASSIVE_MEDIA_RETRY_KEY,
-    PASSIVE_MEDIA_TRANSIENT_KEY,
     SWAP_PRIME_DELIVERY_CLAIM_KEY,
+    VOICE_DELIVERY_COMMITTED_KEY,
     resolve_callback_delivery_ack,
 )
 from config.prompts.prompts_sys import get_context_summary_ready, normalize_sys_prompt_locale
 from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.language_utils import normalize_language_code, get_global_language_full
-from utils.game_route_state import get_active_game_route_generation_identity
-from queue import Empty
 from uuid import uuid4
-import httpx
+import httpx2 as httpx
 from ._shared import (
     logger,
     IDLE_SESSION_RESET_THRESHOLD_SECONDS,
@@ -65,7 +58,6 @@ from ._shared import (
     FRONTEND_START_SESSION_TIMEOUT_SECONDS,
     _HANDSHAKE_OVERRIDE_UNSET,
     _START_LLM_CONCURRENT_ABORTED,
-    _ORPHAN_SESSION_REAPER_TASKS,
     _PASSIVE_MEDIA_SESSION_UPDATE_ACK_TIMEOUT_S,
     _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
     _MEMORY_FLUSH_WAIT_S,
@@ -82,17 +74,35 @@ from .callback_render import (
 # those names here: a from-import snapshots the value at import time and the
 # facade patch would no longer reach this module's methods.
 from main_logic import core as _core_facade
-from .session_records import start_phase
+from .session_records import SessionIdentity, start_phase
 from .tts_records import register_signal_loop
 from .multimodal_turn import (
     multimodal_turn_after_revocation,
     multimodal_turn_attachment_kwargs,
 )
+# The live client and error callbacks keep the original module bindings.
+from main_logic.provider_failure_signals import (  # noqa: F401
+    CODES_REQUIRING_MSG_DETAIL,
+    classify_provider_failure_text,
+    extract_safety_violation_error_code,
+)
+from utils.game_route_state import get_active_game_route_generation_identity  # noqa: F401
 from .session_renewal import ManagerSessionRenewalHost, SessionRenewalCoordinator
 from .session_start_guard import ManagerSessionStartGuardHost, SessionStartGuardCoordinator
+from .session_shutdown import SessionShutdownCoordinator
+from .client_bootstrap import ClientBootstrapCoordinator
+
 
 class LifecycleMixin:
     """Session lifecycle methods (see module docstring)."""
+
+    @property
+    def session_shutdown_coordinator(self) -> SessionShutdownCoordinator:
+        return SessionShutdownCoordinator.for_manager(self)
+
+    @property
+    def client_bootstrap_coordinator(self) -> ClientBootstrapCoordinator:
+        return ClientBootstrapCoordinator.for_manager(self)
 
     @staticmethod
     def _create_session_start_guard_coordinator(mgr: Any) -> SessionStartGuardCoordinator:
@@ -220,482 +230,36 @@ class LifecycleMixin:
 
 
     async def handle_silence_timeout(self, *, expected_session=None):
-        """Handle voice-input silence timeout: automatically close the session while keeping the Live2D display"""
-        try:
-            if expected_session is not None:
-                if expected_session is self.pending_session:
-                    logger.info("⏭️ handle_silence_timeout: expected_session is pending_session, delegating to pending teardown")
-                    await self._teardown_pending_session_from_lifecycle_callback(expected_session)
-                    return
-                if expected_session is not self.session:
-                    logger.info("⏭️ handle_silence_timeout: expected_session stale, skipping")
-                    return
-            logger.warning(f"[{self.lanlan_name}] 检测到长时间无语音输入，自动关闭session")
-            
-            # Silent closure is the authoritative suppression boundary; never retain partial candidate audio.
-            async with self.hot_swap_cache_lock:
-                # Re-check: a hot-swap could have completed while we waited for the lock.
-                if expected_session is not None and expected_session is not self.session and expected_session is not self.pending_session:
-                    logger.info("⏭️ handle_silence_timeout: expected_session stale after acquiring cache lock, skipping")
-                    return
-                if self.hot_swap_audio_cache:
-                    cached_duration_ms = self.hot_swap_audio_cache.duration_ms
-                    self.hot_swap_audio_cache.clear()
-                    logger.info(
-                        "🗑️ 静默超时：已清空 %s ms 热切换音频缓存",
-                        cached_duration_ms,
-                    )
-            
-            # Re-check before websocket side-effects
-            if expected_session is not None and expected_session is not self.session and expected_session is not self.pending_session:
-                logger.info("⏭️ handle_silence_timeout: expected_session stale before WS send, skipping")
-                return
-            
-            # Deriving the payload needs no socket, so it is hoisted out of the
-            # display-socket guard: the lease holder must hear the microphone
-            # teardown even when the display socket is already gone. Closing a
-            # chat window leaves mgr.websocket pointing at the dead socket until
-            # that disconnect's voice handover repoints it, and the silence
-            # timeout can fire inside exactly that window.
-            def _timeout_session_current() -> bool:
-                # Re-evaluated after each await below: nothing here holds self.lock.
-                return expected_session is None or (
-                    expected_session is self.session
-                    or expected_session is self.pending_session
-                )
-
-            session_for_reason = expected_session or self.session or self.pending_session
-            # The type the session itself enabled the timeout on (the realtime
-            # client still reads an empty type on the lanlan route as free), so
-            # the notice names the same cause. No model-name check of its own here.
-            timeout_api_type = str(
-                getattr(session_for_reason, "_effective_api_type", "")
-                or getattr(session_for_reason, "_api_type", "")
-                or getattr(self, "core_api_type", "")
-                or ""
-            ).lower()
-            is_free_timeout = timeout_api_type == "free"
-            timeout_reason_code = (
-                "free_api_silence_timeout" if is_free_timeout else "silence_timeout"
-            )
-            # Snapshot the lease this timeout is speaking to, BEFORE the sends
-            # below await. Compared again just before the fan-out.
-            #
-            # Connection id only, deliberately NOT the lease generation: the
-            # generation is bumped by the SAME holder on every hard_mute /
-            # hard_unmute / focus_suppress / focus_resume / lease_sync
-            # (asr_runtime.py _handle_voice_input_control). Including it makes a
-            # user muting during the display send look like a lease handover, so
-            # the teardown is skipped while end_session below still runs -- the
-            # backend closes the session and the recorder never hears about it,
-            # which is the exact zombie microphone this fan-out exists to
-            # prevent. Identity is what decides whether we are still talking to
-            # the same window; its mute state is not.
-            voice_lease_identity = getattr(self, "_voice_lease_connection_id", "")
-            if is_free_timeout:
-                # Pure display toast; send_status guards its own socket.
-                await self.send_status(json.dumps({"code": "FREE_API_AUTO_CLOSE_VOICE"}))
-            auto_close_payload = {
-                "type": "auto_close_mic",
-                "reason_code": timeout_reason_code,
-                "api_type": timeout_api_type,
-                "message": f"{self.lanlan_name}检测到长时间无语音输入，已自动关闭麦克风"
-            }
-            # The toast above awaits without self.lock, so a replacement session
-            # can take over meanwhile; the display stops whatever microphone is
-            # live on auto_close_mic, so a stale timeout must not send it there.
-            if (
-                _timeout_session_current()
-                and self.websocket
-                and hasattr(self.websocket, 'client_state')
-                and self.websocket.client_state == self.websocket.client_state.CONNECTED
-            ):
-                try:
-                    await self.websocket.send_json(auto_close_payload)
-                except WebSocketDisconnect:
-                    # Isolated: a display socket that dies between the CONNECTED
-                    # check and the send must not skip the fan-out below, nor
-                    # the end_session that follows it.
-                    pass
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(
-                        "[%s] auto_close_mic display push failed: %s",
-                        self.lanlan_name,
-                        e,
-                    )
-            # Re-validate before targeting the LEASE holder. Codex P2: the sends
-            # above await and nothing here holds ``self.lock``, so a replacement
-            # session can be installed during them -- and _send_to_voice_owner
-            # resolves the owner socket at CALL time, so this old timeout's
-            # auto_close_mic would land on the NEW recorder and stop a
-            # microphone the user just opened. Reproduced: with the lease moved
-            # mid-send, the fresh recorder received the stale teardown.
-            #
-            # end_session below is guarded by expected_session and refuses on
-            # its own, which is precisely why the damage was frontend-only and
-            # invisible from the backend. It still runs: a stale timeout has
-            # nothing to close, and the guard is what decides that.
-            #
-            # The lease holder is the window with the live hardware; the
-            # current socket may be a newer chat window with no microphone.
-            # Game owner exempt, mirroring _revoke_lease_for_blocked_route.
-            # (The FREE_API_AUTO_CLOSE_VOICE send_status above stays
-            # current-socket-only on purpose: it is a pure toast.)
-            session_still_current = _timeout_session_current()
-            lease_still_current = voice_lease_identity == getattr(
-                self, "_voice_lease_connection_id", ""
-            )
-            if not session_still_current or not lease_still_current:
-                logger.info(
-                    "⏭️ handle_silence_timeout: session/lease moved during the display send, "
-                    "skipping the recorder teardown (session_current=%s lease_current=%s)",
-                    session_still_current,
-                    lease_still_current,
-                )
-            elif getattr(self, "_voice_lease_owner", "none") != "game":
-                send_to_voice_owner = getattr(self, "_send_to_voice_owner", None)
-                if callable(send_to_voice_owner):
-                    await send_to_voice_owner(auto_close_payload)
-            
-            await self.end_session(by_server=True, expected_session=expected_session)
-            
-        except Exception as e:
-            logger.error(f"处理静默超时时出错: {e}")
+        return await SessionShutdownCoordinator.for_manager(self).handle_silence_timeout(
+            expected_session=expected_session,
+        )
     
     async def handle_connection_error(self, message=None, *, expected_session=None):
-        message_text = str(message) if message is not None else ""
-        try:
-            _parsed = json.loads(message_text) if message_text.startswith('{') else None
-        except (json.JSONDecodeError, TypeError):
-            _parsed = None
-
-        defer_native_idle_reconnect = False
-        async with self.lock:
-            is_pending = False
-            if expected_session is not None:
-                if expected_session is self.pending_session:
-                    is_pending = True
-                elif expected_session is not self.session:
-                    logger.info("⏭️ handle_connection_error: expected_session stale (not current session), skipping")
-                    return
-                details = _parsed.get('details') if isinstance(_parsed, dict) else None
-                failure_generation = (
-                    details.get('connection_generation')
-                    if isinstance(details, dict)
-                    else None
-                )
-                current_generation = getattr(
-                    expected_session, '_connection_generation', None
-                )
-                if (
-                    isinstance(failure_generation, int)
-                    and isinstance(current_generation, int)
-                    and failure_generation != current_generation
-                ):
-                    logger.info(
-                        "⏭️ handle_connection_error: connection generation stale "
-                        "(failure=%s current=%s), skipping",
-                        failure_generation,
-                        current_generation,
-                    )
-                    return
-            # Only flag the manager-level flag for main session errors (or unguarded calls).
-            # A pending_session failure must not misclassify the main session as closed.
-            if not is_pending:
-                self.session_closed_by_server = True
-
-                # Voice-session activation deliberately keeps microphone PCM
-                # local while waiting. Some native providers retire an otherwise
-                # healthy socket during that quiet interval. Keep the Core voice
-                # lease alive for this one classified condition so the first
-                # owner-authorized output can reconnect the same client before
-                # replaying. Every other provider failure retains the ordinary
-                # fail-closed teardown below.
-                capture_activation_generation = getattr(
-                    self,
-                    "_capture_voice_session_activation_generation",
-                    None,
-                )
-                activation_runtime = getattr(
-                    self,
-                    "_voice_session_activation_runtime",
-                    None,
-                )
-                voice_input_accepts_pcm = getattr(
-                    self,
-                    "_voice_input_accepts_pcm",
-                    None,
-                )
-                defer_native_idle_reconnect = bool(
-                    isinstance(_parsed, dict)
-                    and _parsed.get("code") == "API_IDLE_TIMEOUT"
-                    and expected_session is not None
-                    and getattr(self, "_voice_session_activation_factory", None)
-                    is not None
-                    and activation_runtime is not None
-                    and getattr(self, "_asr_route_mode", "blocked") == "native"
-                    and getattr(self, "_voice_lease_owner", "none") == "core"
-                    and callable(capture_activation_generation)
-                    and activation_runtime.generation
-                    == capture_activation_generation()
-                    and callable(voice_input_accepts_pcm)
-                    and voice_input_accepts_pcm()
-                )
-                if defer_native_idle_reconnect:
-                    self._native_activation_idle_reconnect_identity = (
-                        activation_runtime.generation,
-                        getattr(expected_session, "_connection_generation", None),
-                    )
-        
-        if is_pending:
-            logger.info("⏭️ handle_connection_error: expected_session is pending_session, delegating to pending teardown")
-            await self._teardown_pending_session_from_lifecycle_callback(expected_session, message)
-            return
-
-        if defer_native_idle_reconnect:
-            logger.info(
-                "[%s] native provider idled while voice-session activation "
-                "owns the microphone; deferring reconnect until authorized output",
-                self.lanlan_name,
-            )
-            return
-        
-        status_code = None
-        if message:
-            # Pre-classified structured errors from omni_realtime_client (JSON with "code")
-            # Forward them directly so the frontend sees the original code.
-            if _parsed and isinstance(_parsed, dict) and _parsed.get('code'):
-                status_code = _parsed.get('code')
-                # Peer disconnects use the existing recovery below, which
-                # supplies CHARACTER_DISCONNECTED with the configured name.
-                # Forwarding this marker here would show the same toast twice.
-                if status_code != 'CHARACTER_DISCONNECTED':
-                    await self.send_status(message_text)
-            else:
-                # Same criteria, and the same ordering, the realtime close
-                # path reads — from one place, so a keyword added for one
-                # provider never goes missing on the other side. The details
-                # payload stays this side's own: here we are holding a real
-                # upstream diagnostic and echo it, where a peer-controlled
-                # close reason is deliberately withheld.
-                status_code = (
-                    classify_provider_failure_text(message_text)
-                    or "API_UNKNOWN_ERROR"
-                )
-                status_payload = {"code": status_code}
-                if status_code in CODES_REQUIRING_MSG_DETAIL:
-                    status_payload["details"] = {"msg": message_text}
-                elif status_code == "API_POLICY_VIOLATION":
-                    safety_code = extract_safety_violation_error_code(message_text)
-                    if safety_code:
-                        status_payload["details"] = {"finish_reason": safety_code}
-                await self.send_status(json.dumps(status_payload))
-        logger.info("💥 Realtime connection recovery requested.")
-        # CHARACTER_DISCONNECTED makes a recording frontend restart the voice
-        # session 7.5s later. After the free service's daily quota is spent
-        # that restart is rejected every time (the server does not say when
-        # the window reopens), so end the session without it; the user's next
-        # manual start retries. Paid providers keep the restart: their quota
-        # wording also covers recoverable per-minute 429s.
-        free_quota_spent = (
-            status_code == 'API_QUOTA_TIME'
-            and getattr(self, 'core_api_type', '') == 'free'
-        )
-        await self.disconnected_by_server(
+        return await SessionShutdownCoordinator.for_manager(self).handle_connection_error(
+            message,
             expected_session=expected_session,
-            announce_disconnect=not free_quota_spent,
         )
     
     async def handle_repetition_detected(self):
-        """Handle the repetition-detection callback: reset Focus state, notify the frontend"""
-        try:
-            logger.warning(f"[{self.lanlan_name}] 检测到高重复度对话")
-
-            # Repetition recovery wiped _conversation_history — the Focus
-            # accumulator charge / mode and the cadence baseline are evidence
-            # from the now-erased conversation, so clear them too (symmetrical with
-            # _init_renew_status's session-wide cleanup). clear_focus emits no FOCUS_EXIT:
-            # a degenerate looping episode is not a coherent episode to
-            # synthesize. Best-effort — never block the frontend notice.
-            try:
-                await self.state.clear_focus()
-                self._focus_scorer.reset()
-                self._master_emotion.reset()
-            except Exception as _focus_err:
-                logger.debug(f"[{self.lanlan_name}] focus reset on repetition failed: {_focus_err}")
-
-            # Send a duplicate warning to the frontend using an i18n key.
-            if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
-                await self.websocket.send_json({
-                    "type": "repetition_warning",
-                    "name": self.lanlan_name  # The frontend fills its i18n template with this name.
-                })
-            
-        except Exception as e:
-            logger.error(f"处理重复度检测时出错: {e}")
+        return await SessionShutdownCoordinator.for_manager(self).handle_repetition_detected()
 
     def _bind_session_lifecycle_callbacks(self, session):
-        """Bind lifecycle callbacks with closure-captured session reference.
-        
-        Ensures that even if self.session is replaced later, the callbacks
-        still carry a reference to the session they were bound to,
-        enabling the expected_session guard to detect stale callbacks.
-        """
-        self._bind_owned_output_callbacks(session)
-        async def on_connection_error(message=None, session_ref=session):
-            await self._run_owned_lifecycle_callback(
-                session_ref, self.handle_connection_error, message, expected_session=session_ref,
-            )
-        
-        # OmniRealtimeClient stores as .on_connection_error
-        if isinstance(session, OmniRealtimeClient):
-            session.on_connection_error = on_connection_error
-        # OmniOfflineClient stores as .handle_connection_error
-        elif isinstance(session, OmniOfflineClient):
-            session.handle_connection_error = on_connection_error
-        
-        if hasattr(session, 'on_silence_timeout'):
-            async def on_silence_timeout(session_ref=session):
-                await self._run_owned_lifecycle_callback(
-                    session_ref, self.handle_silence_timeout, expected_session=session_ref,
-                )
-            session.on_silence_timeout = on_silence_timeout
+        return ClientBootstrapCoordinator.for_manager(self).bind_session_lifecycle_callbacks(
+            session, realtime_type=OmniRealtimeClient, offline_type=OmniOfflineClient,
+        )
 
     async def _restart_message_handler_after_session_reconnect(
         self,
         session_ref,
     ) -> bool:
-        """Replace the receive task after an in-place Provider reconnect.
-
-        Gemini quarantine reconnects the same ``OmniRealtimeClient`` object,
-        while its existing handler remains bound to the retired SDK session.
-        Keep task ownership in Core and use the manager/session identity as the
-        CAS fence so a concurrent end-session or hot swap cannot resurrect a
-        listener for a session it already replaced.
-        """
-
-        if session_ref is not self.session or not self.is_active:
-            return False
-        previous_task = self.message_handler_task
-        if previous_task is not None and previous_task is not asyncio.current_task():
-            if not previous_task.done():
-                previous_task.cancel()
-            # Wait boundedly: receive tasks tied to retired SDK sessions may delay or swallow
-            # CancelledError, and several helper callers enter **holding**
-            # _core_voice_session_swap_lock (e.g. asr_runtime.py's
-            # final-submit path). Unbounded gather would deadlock later voice finals and hot swaps.
-            # Follow handoff listener-timeout criteria: wait until the deadline, not cancellation completion.
-            done, _pending = await asyncio.wait(
-                {previous_task},
-                timeout=getattr(
-                    self,
-                    "_core_voice_listener_cancel_timeout_s",
-                    2.0,
-                ),
-            )
-            if not done:
-                # An unstoppable listener remains tied to the retired session. Never install a replacement
-                # over it, running two receive loops on the same client.
-                #
-                # Merely returning False is insufficient: callers abandon only this delivery while
-                # self.session / is_active / message_handler_task still reference an apparently
-                # live client with no receive loop. Every later turn would hit the same
-                # stuck task and time out, leaving voice replies permanently unavailable. Therefore
-                # retire this session, following the handoff timeout path's same criterion.
-                logger.error(
-                    '[%s] session reconnect: previous listener cancellation timed out; retiring the unusable session',
-                    self.lanlan_name,
-                )
-                orphan_session = session_ref
-                stuck_listener = previous_task
-                async with self.lock:
-                    # Dual-identity CAS: never clear a concurrent winner's new session or
-                    # listener through this failure path.
-                    if (
-                        self.session is session_ref
-                        and self.message_handler_task is previous_task
-                    ):
-                        self.session = None
-                        self.message_handler_task = None
-                        set_manager_session_active(self, False)
-                        set_manager_session_ready(self, False)
-                    else:
-                        orphan_session = None
-
-                if orphan_session is not None:
-                    async def _reap_reconnect_session_after_listener_exit():
-                        # Close first (close() synchronously detaches the socket), then bounded join;
-                        # reversing this waits for a task already proven unstoppable.
-                        try:
-                            await self._close_owned_session(orphan_session)
-                        except Exception as reap_err:
-                            logger.debug(
-                                '[%s] session reconnect: orphan close failed: %s',
-                                self.lanlan_name,
-                                reap_err,
-                            )
-                        try:
-                            await asyncio.wait(
-                                {stuck_listener},
-                                timeout=getattr(
-                                    self,
-                                    "_core_voice_listener_cancel_timeout_s",
-                                    2.0,
-                                ),
-                            )
-                        except (asyncio.CancelledError, Exception):
-                            pass
-
-                    reaper = asyncio.create_task(
-                        _reap_reconnect_session_after_listener_exit()
-                    )
-                    _ORPHAN_SESSION_REAPER_TASKS.add(reaper)
-                    reaper.add_done_callback(_ORPHAN_SESSION_REAPER_TASKS.discard)
-                    # With no session, the microphone must not keep collecting PCM; standalone ASR would send transcripts
-                    # into a nonexistent reply session. Follow handoff's
-                    # listener_timeout_fail_closed behavior, only after winning CAS and actually
-                    # clearing this session ourselves.
-                    await self._close_independent_asr(next_route_mode="blocked")
-                    await self.send_session_ended_by_server()
-                return False
-            # Retrieve the result once so old listener exceptions do not become never-retrieved warnings.
-            if not previous_task.cancelled():
-                previous_task.exception()
-
-        async with self.lock:
-            if session_ref is not self.session or not self.is_active:
-                return False
-            current_task = self.message_handler_task
-            if (
-                current_task is not None
-                and current_task is not previous_task
-                and not current_task.done()
-            ):
-                return True
-            self.message_handler_task = asyncio.create_task(
-                session_ref.handle_messages()
-            )
-        return True
+        return await ClientBootstrapCoordinator.for_manager(self).restart_message_handler_after_session_reconnect(
+            session_ref,
+        )
 
     async def _teardown_pending_session_from_lifecycle_callback(self, expected_session, message=None):
-        """Handle lifecycle callback (connection_error / silence_timeout) fired
-        by a pending_session that has NOT yet been promoted to self.session.
-        
-        This avoids routing through the main session cleanup flow which would
-        incorrectly kill the active main session.
-        """
-        if message:
-            message_text = str(message)
-            logger.warning(f"💥 Pending session lifecycle error: {message_text}")
-        else:
-            logger.warning("💥 Pending session lifecycle event (silence/disconnect)")
-        
-        if expected_session is self.pending_session:
-            await self._cleanup_pending_session_resources()
-            await self._reset_preparation_state(clear_main_cache=True)
-        else:
-            # pending_session already swapped or cleaned by someone else
-            logger.info("⏭️ _teardown_pending: expected_session no longer matches pending_session, skipping")
+        return await SessionShutdownCoordinator.for_manager(self)._teardown_pending_session_from_lifecycle_callback(
+            expected_session, message,
+        )
 
     async def _reset_preparation_state(self, clear_main_cache=False, from_final_swap=False):
         """[Hot-swap related] Helper to reset flags and pending components related to new session prep."""
@@ -752,34 +316,8 @@ class LifecycleMixin:
         LifecycleMixin._ensure_session_start_guard_coordinator(self).reset_circuit()
 
     def shutdown(self) -> None:
-        """Retire manager-owned tasks on replacement or character removal.
-
-        An ordinary session end keeps the manager and its activity tracker reusable.
-
-        Why needed: ``_idle_session_reset_task`` is a bound-method coroutine
-        holding a strong reference to ``self`` — after a config hot-reload creates
-        a new LLMSessionManager to replace the old one, the old manager should be
-        GC'd, but the leftover task wakes every 60s (even though it only takes the
-        ``is_active==False`` early-exit branch), extending the old manager's
-        lifetime indefinitely; N copies accumulate after repeated reloads.
-        """
-        self._manager_shutdown = True
-        if getattr(self, "_role_runtime", None) is not None:
-            from main_logic.role_runtime.runtime import retire
-
-            retire(self)
-        task = self._idle_session_reset_task
-        if task is not None and not task.done():
-            task.cancel()
-        self._idle_session_reset_task = None
-        # Same for a follower of the TTS switch still in its cooldown.
-        follow = getattr(self, "_tts_switch_follow_task", None)
-        if follow is not None and not follow.done():
-            follow.cancel()
-        self._tts_switch_follow_task = None
-        tracker = getattr(self, "_activity_tracker", None)
-        if tracker is not None:
-            tracker.shutdown()
+        """Retire manager-owned tasks on replacement or character removal."""
+        return SessionShutdownCoordinator.for_manager(self).shutdown()
 
     def _ensure_idle_session_reset_loop(self) -> None:
         """Lazily start the idle reset background task. Idempotent, safe to call repeatedly."""
@@ -1242,15 +780,15 @@ class LifecycleMixin:
             logger.warning(f"⚠️ start_session 绑定默认 YUI 音色失败，继续启动会话: {e}")
 
         # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-        master, _, _, self.lanlan_basic_config, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
+        master, _, _, self.character_basic_config, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
         self._check_start_operation()
         # Snapshot the selected role rules at session start, including any authored prompt.
         from utils.config_manager import get_reserved
         name = self.lanlan_name
-        # Prewarming refreshes lanlan_basic_config, but this choice belongs to the entire call.
-        self._session_prompt_version = get_reserved(self.lanlan_basic_config.get(name, {}), "default_prompt_version")
+        # Prewarming refreshes character_basic_config, but this choice belongs to the entire call.
+        self._session_prompt_version = get_reserved(self.character_basic_config.get(name, {}), "default_prompt_version")
         if name in (prompts or {}) and self._session_prompt_version in ("v1", "v2"):
-            self.lanlan_prompt = prompts[name].replace("{LANLAN_NAME}", name).replace("{MASTER_NAME}", master)
+            self.character_prompt = prompts[name].replace("{LANLAN_NAME}", name).replace("{MASTER_NAME}", master)
         settings_voice_id = await self.asettings_voice_over_default(
             self._get_voice_id(), core_config_snapshot,
         )
@@ -1443,16 +981,16 @@ class LifecycleMixin:
         """Only retire the exact preparation rejected by the memory server."""
         return SessionRenewalCoordinator.summary_boundary_lost(response, boundary_id)
 
-    async def _wait_queued_memory_writes(self, lanlan_name) -> bool:
+    async def _wait_queued_memory_writes(self, character_name) -> bool:
         """Wait briefly for the connector to drain its queued memory writes."""
         return await LifecycleMixin._ensure_session_renewal_coordinator(self).wait_queued_memory_writes(
-            lanlan_name,
+            character_name,
         )
 
-    async def _start_session_fetch_new_dialog(self, lanlan_name, port):
+    async def _start_session_fetch_new_dialog(self, character_name, port):
         """Independent task: fetch the /new_dialog response."""
         return await LifecycleMixin._ensure_session_renewal_coordinator(self).fetch_new_dialog(
-            lanlan_name,
+            character_name,
             port,
         )
 
@@ -1466,63 +1004,15 @@ class LifecycleMixin:
         max_response_length: int,
         external_tts_enabled: bool,
     ) -> OmniOfflineClient:
-        """Build the shared Offline/VLM client used by starts and promotions.
-
-        Images go to the chat model. ``vision_config`` reaches the client only
-        when it is a separate route (a retired vision slot the user filled in);
-        images then keep going there until the release removes the slot.
-        """
-        from utils.legacy_vision import choose_image_model
-
-        image_choice = choose_image_model(conversation_config, vision_config, vision_provider)
-        legacy_vision = image_choice.legacy or {}
-        session = OmniOfflineClient(
-            base_url=conversation_config['base_url'],
-            api_key=conversation_config['api_key'],
-            model=conversation_config['model'],
-            vision_model=legacy_vision.get('model', ''),
-            vision_base_url=legacy_vision.get('base_url', ''),
-            vision_api_key=legacy_vision.get('api_key', ''),
-            provider_type=conversation_config.get('provider_type'),
-            vision_provider_type=legacy_vision.get('provider_type'),
-            api_protocol=conversation_config.get('api_protocol'),
-            vision_api_protocol=legacy_vision.get('api_protocol', '') if legacy_vision else None,
-            image_choice=image_choice,
-            on_text_delta=self.handle_text_data,
-            on_input_transcript=self.handle_text_input_transcript,
-            on_output_transcript=self.handle_output_transcript,
-            on_connection_error=self.handle_connection_error,
-            on_response_done=self.handle_response_complete,
-            on_repetition_detected=self.handle_repetition_detected,
-            on_response_discarded=self.handle_response_discarded,
-            on_status_message=self.send_status,
-            max_response_length=max_response_length,
-            lanlan_name=self.lanlan_name,
-            master_name=self.master_name,
-            user_language_provider=lambda: self.user_language,
-            on_tool_call=None,
+        return ClientBootstrapCoordinator.for_manager(self).create_offline_vlm_client(
+            OmniOfflineClient,
+            conversation_config=conversation_config,
+            vision_config=vision_config,
+            vision_provider=vision_provider,
             tool_definitions=tool_definitions,
-            # Other replies keep the default 3 rounds. One that captured the
-            # screen: recall, overview, selected window, crop, verification.
-            screen_tool_iterations=6,
-            enable_long_response_summary=external_tts_enabled,
+            max_response_length=max_response_length,
+            external_tts_enabled=external_tts_enabled,
         )
-        session.on_proactive_done = self.handle_proactive_complete
-        # A reply whose completion is skipped is closed by whoever took it
-        # over: a displacing user reply reports it here; the owed wrap-up is
-        # paid once the session goes idle (the interrupted reply's own
-        # completion would have run it).
-        session.on_response_displaced = self._close_displaced_offline_turn
-        session.on_idle = self._on_offline_session_idle
-        session.on_thinking_active = self._make_thinking_active_callback(session)
-        # Open the TTS socket while the model is still producing its first text.
-        session.on_response_start = self.request_tts_preconnect
-        # Match both realtime construction sites: bind the handle to this client itself, rather than
-        # construction-time self.session. Before promotion, a handoff candidate is neither
-        # self.session nor pending_session and _sync_tools_to_active_session
-        # cannot find it; it must recognize itself from creation.
-        session.on_tool_call = self._make_tool_call_handler(session)
-        return session
 
     async def _create_offline_vlm_handoff_candidate(
         self,
@@ -1669,12 +1159,18 @@ class LifecycleMixin:
                             or self.session is not current
                         ):
                             return False
+                        previous_speech_id = getattr(self, 'current_speech_id', None)
                         await self.handle_new_message()
                         if (
                             not operation_is_current()
                             or self.session is not current
                         ):
                             return False
+                        # The words were put on record under the id before this
+                        # rotation; the reply under the new one answers them.
+                        carry_user_turn_serial(
+                            self, previous_speech_id, getattr(self, 'current_speech_id', None),
+                        )
                     submit = getattr(current, 'submit_multimodal_turn', None)
                     if not callable(submit):
                         return False
@@ -1695,6 +1191,11 @@ class LifecycleMixin:
                         or self.session is not current
                     ):
                         return False
+                    noted_context = with_task_note(
+                        self, context_kwargs.get('turn_context'), current, turn.transcript,
+                    )
+                    if noted_context is not None:
+                        context_kwargs = {'turn_context': noted_context}
                     # Screen consent revoked since the freeze: only the user's
                     # own screenshots may go (None: none left, send as text).
                     sendable_turn = multimodal_turn_after_revocation(
@@ -1892,42 +1393,8 @@ class LifecycleMixin:
                                     set_manager_session_active(self, False)
                                     set_manager_session_ready(self, False)
 
-                            stuck_listener = old_listener
-                            orphan_session = expected_session
-
-                            async def _reap_handoff_session_after_listener_exit():
-                                # Close the session first, then wait boundedly for the listener. This path
-                                # means the listener swallowed cancellation and cannot stop; waiting first
-                                # leaves the WebSocket open forever, allowing the runaway listener
-                                # to keep invoking callbacks after Core declares the session ended.
-                                # OmniRealtimeClient.close() synchronously detaches the socket first,
-                                # so starting it immediately stops the damage.
-                                try:
-                                    await self._close_owned_session(orphan_session)
-                                except Exception as reap_err:
-                                    logger.debug(
-                                        '[%s] Offline VLM handoff: orphan close failed: %s',
-                                        self.lanlan_name,
-                                        reap_err,
-                                    )
-                                try:
-                                    await asyncio.wait(
-                                        {stuck_listener},
-                                        timeout=getattr(
-                                            self,
-                                            "_core_voice_listener_cancel_timeout_s",
-                                            2.0,
-                                        ),
-                                    )
-                                except (asyncio.CancelledError, Exception):
-                                    pass
-
-                            reaper = asyncio.create_task(
-                                _reap_handoff_session_after_listener_exit()
-                            )
-                            _ORPHAN_SESSION_REAPER_TASKS.add(reaper)
-                            reaper.add_done_callback(
-                                _ORPHAN_SESSION_REAPER_TASKS.discard
+                            SessionShutdownCoordinator.for_manager(self).reap_disconnected_session(
+                                expected_session, old_listener, stage="Offline VLM handoff",
                             )
                         except Exception as exc:
                             logger.debug(
@@ -1978,18 +1445,9 @@ class LifecycleMixin:
                 finally:
                     session_swap_lock.release()
 
-                if listener_cancel_timed_out:
-                    if listener_timeout_fail_closed:
-                        await self._close_independent_asr(
-                            next_route_mode="blocked",
-                        )
-                        await self.send_session_ended_by_server()
-                    return False
-                if ownership_lost_after_close:
-                    await self._close_independent_asr(
-                        next_route_mode="blocked",
-                    )
-                    await self.send_session_ended_by_server()
+                if listener_cancel_timed_out or ownership_lost_after_close:
+                    if ownership_lost_after_close or listener_timeout_fail_closed:
+                        await SessionShutdownCoordinator.for_manager(self).stop_detached_voice()
                     return False
 
                 self.response_backend = 'offline_vlm'
@@ -2039,6 +1497,11 @@ class LifecycleMixin:
                     or self.session is not candidate
                 ):
                     return False
+                # Nothing was looked up for this session; it has its tools by now.
+                noted_context = with_task_note(self, None, candidate, turn.transcript)
+                context_kwargs = (
+                    {'turn_context': noted_context} if noted_context is not None else {}
+                )
                 # Screen consent revoked since the freeze: only the user's
                 # own screenshots may go (none left: send as text).
                 sendable_turn = multimodal_turn_after_revocation(
@@ -2072,6 +1535,7 @@ class LifecycleMixin:
                     delivered = await submit_text(
                         turn.transcript,
                         turn_id=turn.turn_id,
+                        **context_kwargs,
                     )
                     return delivered is not False
                 submit = getattr(candidate, 'submit_multimodal_turn', None)
@@ -2084,6 +1548,7 @@ class LifecycleMixin:
                     # As above: frame-bus channel labels travel with frames.
                     source=turn.source,
                     **multimodal_turn_attachment_kwargs(sendable_turn),
+                    **context_kwargs,
                 )
                 return delivered is not False
             finally:
@@ -2237,36 +1702,11 @@ class LifecycleMixin:
                 )
             nr_enabled = (await _core_facade.aload_global_conversation_settings()).get('noiseReductionEnabled', True)
             self._check_start_operation()
-            new_session = OmniRealtimeClient(
-                base_url=realtime_config.get('base_url', ''),
-                api_key=realtime_config['api_key'],
-                model=realtime_config['model'],
-                voice=self._resolve_realtime_voice(realtime_config),
-                # As above: character ownership for copied frames.
-                lanlan_name=self.lanlan_name,
-                on_text_delta=self.handle_text_data,
-                on_audio_delta=self.handle_audio_data,
-                on_audio_done=self.handle_audio_done,
-                on_new_message=self.handle_new_message,
-                on_sid_rotate=self.rotate_speech_id_for_response_done,
-                get_host_turn_id=self.read_current_speech_id,
-                on_input_transcript=self.handle_input_transcript,
-                on_input_transcript_with_route=self.handle_input_transcript,
-                get_input_route_identity=lambda: get_active_game_route_generation_identity(
-                    self.lanlan_name
-                ),
-                on_output_transcript=self.handle_output_transcript,
-                on_connection_error=self.handle_connection_error,
-                on_response_done=self.handle_response_complete,
-                on_silence_timeout=self.handle_silence_timeout,
-                on_status_message=self.send_status,
-                on_repetition_detected=self.handle_repetition_detected,
-                api_type=self.core_api_type,
-                on_tool_call=None,
+            new_session = ClientBootstrapCoordinator.for_manager(self).create_realtime_client(
+                OmniRealtimeClient,
+                realtime_config=realtime_config,
                 tool_definitions=_initial_tool_defs,
-                livestream_mode=self._is_livestream_active(),
                 noise_reduction_enabled=nr_enabled,
-                turn_admission_lock=self._voice_proactive_inject_lock,
             )
             self._queue_music_record_for_voice()
             # Apply user's noise reduction preference to the AudioProcessor
@@ -2282,8 +1722,20 @@ class LifecycleMixin:
         # current active session.
         self._bind_session_lifecycle_callbacks(new_session)
 
+        from .live_activation import defer_live_start
+
         try:
-            await self._connect_owned_session(new_session, initial_prompt, native_audio=not self.use_tts)
+            if getattr(new_session, "_is_openai_live", False) is True:
+                from main_logic.omni_realtime_client._openai_live import remote_plaintext
+
+                # Once per user-started session, not on every voice wake.
+                if remote_plaintext(new_session.base_url):
+                    await self.send_status(json.dumps({"code": "LIVE_PLAINTEXT_CONNECTION"}))
+                    self._check_start_operation()
+            if defer_live_start(self, new_session, initial_prompt, native_audio=not self.use_tts):
+                self._register_connection(new_session)
+            else:
+                await self._connect_owned_session(new_session, initial_prompt, native_audio=not self.use_tts)
             self._check_start_operation()
         except BaseException:
             record = self._connection_record(new_session)
@@ -2411,8 +1863,11 @@ class LifecycleMixin:
         # Actual conversation start (not hot swap): passive recall excludes facts written during this conversation.
         self._turn_context_conversation_started_at = self.session_start_time
 
-        # Start the message handler task.
-        self.message_handler_task = asyncio.create_task(self.session.handle_messages())
+        # The activation writer starts the listener after the first authorized frame.
+        if getattr(self.session, "waiting_for_voice_activation", False) is True:
+            self.message_handler_task = None
+        else:
+            self.message_handler_task = asyncio.create_task(self.session.handle_messages())
 
         # Resolve the microphone route before session_started opens the frontend
         # input path. When independent ASR is required, failure is non-fatal to
@@ -2460,6 +1915,9 @@ class LifecycleMixin:
 
         # Deliver agent-task callbacks accumulated during WebSocket disconnection after reconnection.
         if self.pending_agent_callbacks:
+            from .live_swap import schedule_passive_delivery
+
+            schedule_passive_delivery(self)
             self._fire_task(self.trigger_agent_callbacks())
 
 
@@ -2467,6 +1925,8 @@ class LifecycleMixin:
         """[Hot-swap related] Prewarm the pending session in the background"""
 
         live_session = self.session
+        if getattr(live_session, "waiting_for_voice_activation", False) is True:
+            return
         boundary_id = getattr(self, "_memory_summary_boundary_id", None)
 
         def still_current():
@@ -2521,7 +1981,7 @@ class LifecycleMixin:
                 logger.warning(f"⚠️ 热切换准备: 绑定默认 YUI 音色失败，继续准备会话: {e}")
 
             # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-            _, _, _, self.lanlan_basic_config, _, _, _, _, _ = await self._config_manager.aget_character_data()
+            _, _, _, self.character_basic_config, _, _, _, _, _ = await self._config_manager.aget_character_data()
             settings_voice_id = await self.asettings_voice_over_default(
                 self._get_voice_id(), core_config_snapshot,
             )
@@ -2618,38 +2078,11 @@ class LifecycleMixin:
                 nr_enabled = (await _core_facade.aload_global_conversation_settings()).get('noiseReductionEnabled', True)
                 if not still_current():
                     return
-                self.pending_session = OmniRealtimeClient(
-                    base_url=realtime_config.get('base_url', ''),
-                    api_key=realtime_config['api_key'],
-                    model=realtime_config['model'],
-                    voice=self._resolve_realtime_voice(realtime_config),
-                    # Copied frames need character ownership: frames/all is shared across concurrent character
-                    # realtime sessions, so plugins cannot identify ownership without this name. Offline already
-                    # supplied it, while realtime previously always used None.
-                    lanlan_name=self.lanlan_name,
-                    on_text_delta=self.handle_text_data,
-                    on_audio_delta=self.handle_audio_data,
-                    on_audio_done=self.handle_audio_done,
-                    on_new_message=self.handle_new_message,
-                    on_sid_rotate=self.rotate_speech_id_for_response_done,
-                    get_host_turn_id=self.read_current_speech_id,
-                    on_input_transcript=self.handle_input_transcript,
-                    on_input_transcript_with_route=self.handle_input_transcript,
-                    get_input_route_identity=lambda: get_active_game_route_generation_identity(
-                        self.lanlan_name
-                    ),
-                    on_output_transcript=self.handle_output_transcript,
-                    on_connection_error=self.handle_connection_error,
-                    on_response_done=self.handle_response_complete,
-                    on_silence_timeout=self.handle_silence_timeout,
-                    on_status_message=self.send_status,
-                    on_repetition_detected=self.handle_repetition_detected,
-                    api_type=self.core_api_type,
-                    on_tool_call=None,
+                self.pending_session = ClientBootstrapCoordinator.for_manager(self).create_realtime_client(
+                    OmniRealtimeClient,
+                    realtime_config=realtime_config,
                     tool_definitions=_pending_tool_defs,
-                    livestream_mode=self._is_livestream_active(),
                     noise_reduction_enabled=nr_enabled,
-                    turn_admission_lock=self._voice_proactive_inject_lock,
                 )
                 candidate = self.pending_session
                 self._queue_music_record_for_voice()
@@ -2659,6 +2092,10 @@ class LifecycleMixin:
                 logger.info("🔄 热切换准备: 创建语音模式 OmniRealtimeClient")
             
             candidate.on_tool_call = self._make_tool_call_handler(candidate)
+            if getattr(candidate, "requires_passive_image_description", False) is True:
+                from .live_swap import prepare_passive_images
+
+                await prepare_passive_images(self, candidate, still_current)
             prompt_parts = await self._build_initial_prompt_parts()
             # Never use a later renewal's boundary or cache. No await between
             # checking this preparation and building the request parameters.
@@ -2709,13 +2146,14 @@ class LifecycleMixin:
                 for entry in list(next_session_context_messages) + list(initial_cache_snapshot)
             ]
             self._primed_context_snapshot = primed_context
-            initial_prompt = self._compose_session_prompt(
-                prompt_parts,
-                resp.text,
-                # One call for both slices: a screen chain split across them
-                # is judged as one run (see _convert_cache_to_str).
-                self._convert_cache_to_str(primed_context),
-            )
+            # Keep the two history slices together for screen-chain rewriting.
+            tail = self._convert_cache_to_str(primed_context)
+            if getattr(candidate, "seed_swap_ready_in_setup", False) is True:
+                tail += self._swap_ready_text()
+            initial_prompt = self._compose_session_prompt(prompt_parts, resp.text, tail)
+            if getattr(live_session, "waiting_for_voice_activation", False) is True:
+                await self._cleanup_pending_session_resources()
+                return
             self._bind_session_lifecycle_callbacks(self.pending_session)
             await self._connect_owned_session(self.pending_session, initial_prompt, native_audio=not self.pending_use_tts)
 
@@ -2839,12 +2277,13 @@ class LifecycleMixin:
             from config import AGENT_CALLBACK_QUEUE_MAX_ITEMS
             # Paired callbacks may be retracted during the window: retraction sweeps only mirror entries
             # still queued at that moment, missing removed _selected items.
-            # Before restoring, remove IDs still marked retracted in pending_agent_callbacks.
-            retracted_ids = {
+            # A paired voice delivery can also hold an in-flight commitment.
+            # Never create another delivery path while it owns the callback.
+            unavailable_ids = {
                 cb.get("_callback_delivery_id")
                 for cb in (getattr(self, "pending_agent_callbacks", None) or [])
                 if isinstance(cb, dict)
-                and cb.get(DELIVERY_RETRACTED_KEY)
+                and (cb.get(DELIVERY_RETRACTED_KEY) or cb.get(VOICE_DELIVERY_COMMITTED_KEY))
                 and cb.get("_callback_delivery_id")
             }
             queued_ids = {
@@ -2854,7 +2293,7 @@ class LifecycleMixin:
             }
             # Never restore topic-hook extras: mainline retraction (voice blocking / acknowledgment timeout)
             # marks then synchronously purges, so window-time markers are already gone and invisible to
-            # retracted_ids above. Restoring would bypass _drop_pending_topic_hooks_for_voice,
+            # unavailable_ids above. Restoring would bypass _drop_pending_topic_hooks_for_voice,
             # resurrecting forbidden voice hooks; TopicHookPool has its own
             # acknowledgment/retry accounting, so discarding extras loses no content.
             # Premise: retraction is currently exclusive to topic hooks. Every DELIVERY_RETRACTED_KEY
@@ -2876,7 +2315,9 @@ class LifecycleMixin:
                 extra for extra in injected_extras
                 if not isinstance(extra, dict)
                 or (extra.get("source_kind") != "topic"
-                    and extra.get("_callback_delivery_id") not in retracted_ids
+                    and not extra.get(DELIVERY_RETRACTED_KEY)
+                    and not extra.get(VOICE_DELIVERY_COMMITTED_KEY)
+                    and extra.get("_callback_delivery_id") not in unavailable_ids
                     and extra.get("_callback_delivery_id") not in queued_ids
                     and extra.get("_callback_delivery_id") not in consumed_ids)
             ]
@@ -2894,6 +2335,11 @@ class LifecycleMixin:
         except Exception as e:
             # Restoration is best-effort; queue accounting must never interrupt abort cleanup.
             logger.warning(f"Final Swap Sequence: failed to restore undelivered extras: {e}")
+
+    def _swap_ready_text(self) -> str:
+        return get_context_summary_ready(
+            normalize_sys_prompt_locale(self.user_language), input_mode=self.input_mode,
+        ).format(name=self.lanlan_name, master=self.master_name)
 
     def _swap_prime_spoken_delivery(self) -> bool:
         """Return whether the hot-swap target session speaks replies aloud."""
@@ -2941,14 +2387,15 @@ class LifecycleMixin:
         *,
         require_media_ready: bool = True,
         render: bool = True,
+        preview: bool = False,
+        target_session=None,
     ) -> tuple:
         """[Hot-swap related] Pick queued passive callbacks to ride the swap prime.
 
         Passive (``delivery_mode="passive"`` / ai_behavior="read") callbacks
         never mirror into ``pending_extra_replies`` (PR #2469), so a pure
-        voice session has no user-turn drain to carry them. Their delivery
-        point is HERE: the next NATURALLY-occurring hot swap hands them to
-        the new session as background context. Non-Gemini providers get a
+        voice session has no user-turn drain to carry them. A natural swap
+        can deliver them as background context. Non-Gemini providers get a
         DEDICATED ``prime_context(skipped=True)`` call (instructions channel,
         no turn) AFTER the announce prime — physically separate, so read
         content can never become part of the user turn that triggers a
@@ -2958,11 +2405,9 @@ class LifecycleMixin:
         single ``skipped=True`` prime; a swap that also announces extras
         skips the ride-along and leaves passive queued for the next swap.
 
-        Deliberate trade-off (owner decision): an ACTIVE voice session gets
-        no mid-session context push for passive cues — they wait for the
-        next natural swap, even if that is several user turns away. Pushing
-        into a live session would reopen the interruption/session-churn
-        surface this design exists to close.
+        A transport with native silent, acknowledged appends also uses
+        this selector during an active conversation and on wake. Other
+        transports still wait for renewal. Never manufacture a user turn.
 
         Returns ``(selected, rendered_text)``. Selection shares the
         ``AGENT_CALLBACK_TOTAL_MAX_TOKENS`` budget with the already-selected
@@ -3009,6 +2454,12 @@ class LifecycleMixin:
             candidates = [
                 cb for cb in candidates if not cb.get(DELIVERY_RETRACTED_KEY)
             ]
+            if target_session is None:
+                target_session = getattr(self, "pending_session", None)
+            if getattr(target_session, "requires_passive_image_description", False) is True:
+                from .live_swap import voice_candidates
+
+                candidates = voice_candidates(candidates)
             if not candidates:
                 return [], ""
             from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
@@ -3017,12 +2468,16 @@ class LifecycleMixin:
                 _select_callbacks_within_token_budget,
                 _extras + candidates,
                 AGENT_CALLBACK_TOTAL_MAX_TOKENS,
-                lanlan_name=getattr(self, "lanlan_name", "") or "",
+                character_name=getattr(self, "lanlan_name", "") or "",
                 master_name=getattr(self, "master_name", "") or "",
                 # The announcement and passive context are separate provider writes.
                 plugin_guidance_split_at=len(_extras),
             )
             selected = selected_all[len(_extras):]
+            if preview:
+                # An image description may take time. Leave the queue unclaimed
+                # and reselect from scratch when the new session can take over.
+                return selected, ""
             if not selected:
                 return [], ""
             rendered = ""
@@ -3032,7 +2487,7 @@ class LifecycleMixin:
                 rendered = _build_callback_instruction(
                     selected,
                     lang=_lang,
-                    lanlan_name=getattr(self, "lanlan_name", "") or "",
+                    character_name=getattr(self, "lanlan_name", "") or "",
                     master_name=getattr(self, "master_name", "") or "",
                     passive=True,
                     spoken=self._swap_prime_spoken_delivery(),
@@ -3051,11 +2506,22 @@ class LifecycleMixin:
     def _render_claimed_passive_callbacks_for_swap_prime(
         self,
         selected: list,
+        *,
+        waking_session=None,
     ) -> tuple:
         """Render the media-ready subset of one pre-staging swap snapshot."""
-        ready = []
-        for callback in selected:
-            if callback.get(PASSIVE_MEDIA_BUDGET_DEFERRED_KEY):
+        pending = waking_session if waking_session is not None else getattr(self, "pending_session", None)
+        annotate = getattr(pending, "requires_passive_image_description", False) is True
+        views = selected
+        if annotate and any(cb.get("media_images") for cb in selected):
+            from .live_swap import passive_text_views
+
+            views = passive_text_views(self, selected)
+        ready, rendered = [], []
+        # Live rechecks the image budget in passive_text_views. A marker left
+        # by a raw-media consumer must not defer a now-ready text view again.
+        for callback, view in zip(selected, views, strict=False):
+            if not annotate and callback.get(PASSIVE_MEDIA_BUDGET_DEFERRED_KEY):
                 # This pass's image budget did not reach this item. STOP, not skip or block only image entries:
                 # split_callbacks_by_image_budget is **strict FIFO**, marking the entire suffix
                 # after budget exhaustion, including text-only callbacks. Since
@@ -3067,10 +2533,7 @@ class LifecycleMixin:
                 break
             if callback.get(DELIVERY_RETRACTED_KEY):
                 continue
-            if not self._callback_media_ready_for_session(
-                callback,
-                getattr(self, "pending_session", None),
-            ):
+            if not self._callback_media_ready_for_session(view, pending):
                 # STOP whenever media is unready, **whether transient or terminal**. Skipping to render later items
                 # dequeues them after promotion while retaining this one, reversing model-visible
                 # order, the same FIFO argument as budget deferral.
@@ -3086,6 +2549,7 @@ class LifecycleMixin:
                 # so classification is unnecessary.
                 break
             ready.append(callback)
+            rendered.append(view)
         ready_obj_ids = {id(callback) for callback in ready}
         self._release_swap_prime_passive_claims(
             [callback for callback in selected if id(callback) not in ready_obj_ids]
@@ -3093,14 +2557,26 @@ class LifecycleMixin:
         if not ready:
             return [], ""
         _lang = normalize_language_code(self.user_language, format='full')
-        return ready, _build_callback_instruction(
-            ready,
-            lang=_lang,
-            lanlan_name=getattr(self, "lanlan_name", "") or "",
-            master_name=getattr(self, "master_name", "") or "",
-            passive=True,
-            spoken=self._swap_prime_spoken_delivery(),
-        )
+
+        def render(views):
+            return _build_callback_instruction(
+                views,
+                lang=_lang,
+                character_name=getattr(self, "lanlan_name", "") or "",
+                master_name=getattr(self, "master_name", "") or "",
+                passive=True,
+                spoken=waking_session is not None or self._swap_prime_spoken_delivery(),
+            )
+
+        if waking_session is not None:
+            from .live_swap import fit_passive_update
+
+            size, text = fit_passive_update(
+                rendered, render, waking_session.silent_context_token_limit
+            )
+            self._release_swap_prime_passive_claims(ready[size:])
+            return ready[:size], text
+        return ready, render(rendered)
 
     @staticmethod
     def _release_swap_prime_passive_claims(selected: list) -> None:
@@ -3171,6 +2647,7 @@ class LifecycleMixin:
                 cb for cb in removed_cbs
                 if isinstance(cb, dict)
                 and not cb.get(DELIVERY_RETRACTED_KEY)
+                and not cb.get(VOICE_DELIVERY_COMMITTED_KEY)
                 and cb.get("channel") != "topic_hook"
                 and cb.get("_callback_delivery_id") not in queued_ids
             ]
@@ -3187,6 +2664,14 @@ class LifecycleMixin:
         except Exception as e:
             # Restoration is best-effort; queue accounting must never interrupt abort cleanup.
             logger.warning(f"Final Swap Sequence: failed to restore undelivered passive callbacks: {e}")
+
+    async def _finish_interrupted_listener_stop(
+        self, owner: SessionIdentity, listener, *, operation, deadline, candidate_close,
+    ) -> None:
+        """Settle an interrupted, pre-promotion listener stop within its original budget."""
+        return await SessionShutdownCoordinator.for_manager(self).finish_interrupted_listener_stop(
+            owner, listener, operation=operation, deadline=deadline, candidate_close=candidate_close,
+        )
 
     async def _perform_final_swap_sequence(self):
         """[Hot-swap related] Perform the final swap sequence"""
@@ -3213,6 +2698,20 @@ class LifecycleMixin:
                 await self._reset_preparation_state(clear_main_cache=True)
                 set_manager_hot_swap_imminent(self, False)
                 return
+
+        # The idle close can win after the swap was reserved. It could not
+        # drop our warm socket, and a parked source cannot pass preflight.
+        if getattr(self.session, "waiting_for_voice_activation", False) is True:
+            from .live_swap import defer_passive_for_wake
+
+            try:
+                if getattr(self.pending_session, "passive_budget_ready", True) is not False:
+                    defer_passive_for_wake(self, self.session)
+                await self._cleanup_pending_session_resources()
+                await self._reset_preparation_state(from_final_swap=True)
+            finally:
+                set_manager_hot_swap_imminent(self, False)
+            return
 
         # A normal native swap may only start priming while the current input
         # connection is between utterances.  This is a read-only preflight; the
@@ -3248,9 +2747,60 @@ class LifecycleMixin:
                 set_manager_hot_swap_imminent(self, False)
                 return
 
+        shutdown = SessionShutdownCoordinator.for_manager(self)
+        # A failed await may already have yielded to a successor. Only a slot
+        # transition performed by this swap may advance its recovery identity.
+        self._init_session_lifecycle_state()
+        old_owner = recovery_owner = SessionIdentity.capture(self)
+        old_main_session = old_owner.session
+        old_main_message_handler_task = recovery_listener = self.message_handler_task
+        listener_operation = self._start_operation
+        recovery_pending = self.pending_session
+        pending_owner = SessionIdentity.capture(self, recovery_pending)
+        warmed = self.pending_session_warmed_up_event
+        prime_complete = self.pending_session_final_prime_complete_event
+        primed = False
+
+        def _owns_recovery_slot(*, allow_reconnect: bool = False) -> bool:
+            if allow_reconnect:
+                current = recovery_owner.session is self.session and recovery_owner.generation == self._session_generation
+            else:
+                current = recovery_owner.is_current(self) and self.message_handler_task is recovery_listener
+            return (
+                current
+                and self._start_operation is listener_operation
+                and not shutdown.has_accepted_end(recovery_owner)
+                and (self.pending_session is None or self.pending_session is recovery_pending)
+            )
+
+        async def _abort_stale_prime() -> bool:
+            # A takeover can replace the candidate or reconnect the same object.
+            # Only the original preparation may be invalidated by this attempt.
+            if (
+                not pending_owner.is_current(self, pending=True)
+                or self.session is recovery_pending
+                or self._start_operation is not listener_operation
+                or self.pending_session_warmed_up_event is not warmed
+                or self.pending_session_final_prime_complete_event is not prime_complete
+            ):
+                return True
+            if _owns_recovery_slot():
+                return False
+            if primed:
+                # A source reconnect replaced its receiver while this candidate
+                # was being primed. Let the next turn warm a fresh client using
+                # the original summary boundary and all cache entries.
+                self.pending_session_warmed_up_event = None
+                self.pending_session_final_prime_complete_event = None
+                await self._cleanup_pending_session_resources()
+            return True
+
+        # The close registry belongs to this attempt, including errors before promotion.
+        replacement_closes: dict[int, asyncio.Task] = {}
         try:
             new_session = None  # Initialize early for safe except access; actual assignment occurs in PERFORM ACTUAL HOT SWAP.
             voice_handoff_ticket = None
+            interrupted_listener_stop = False
             old_listener_cancel_timed_out = False  # Old-listener cancellation-timeout flag for except's fail-close decisions.
             timed_out_audio_generation = None
             # References to _selected entries injected into pending_session (still queued in place until
@@ -3315,6 +2865,8 @@ class LifecycleMixin:
             # pickup (see _inject_pending_user_directives), so a pickup already
             # rendering finishes its write first.
             await self._inject_pending_user_directives()
+            if await _abort_stale_prime():
+                return
             next_session_context_messages = getattr(self, "next_session_context_messages", []) or []
             incremental_next_session_context = next_session_context_messages[
                 self.initial_next_session_context_snapshot_len:
@@ -3332,8 +2884,8 @@ class LifecycleMixin:
             # prime order: next-session context snapshot, then cache snapshot,
             # as frozen when it was rendered.
             primed_snapshot = getattr(self, "_primed_context_snapshot", None)
-            if primed_snapshot is None:
-                primed_snapshot = (
+            if primed_snapshot is None or getattr(self.pending_session, "seed_swap_ready_in_setup", False) is True:
+                current_prefix = (
                     list(next_session_context_messages[
                         :self.initial_next_session_context_snapshot_len
                     ])
@@ -3341,6 +2893,14 @@ class LifecycleMixin:
                         :self.initial_cache_snapshot_len
                     ])
                 )
+                # A streaming transcript may have extended the last entry in
+                # place. Its changed prefix is not an appendable new turn.
+                if primed_snapshot is not None and primed_snapshot != current_prefix:
+                    await self._cleanup_pending_session_resources()
+                    await self._reset_preparation_state(clear_main_cache=True)
+                    set_manager_hot_swap_imminent(self, False)
+                    return
+                primed_snapshot = current_prefix
             primed_snapshot = list(primed_snapshot)
             # ...and everything the final prime below adds. Late context
             # (arriving while that prime awaits) is judged after all of it.
@@ -3364,7 +2924,9 @@ class LifecycleMixin:
                 list(self.pending_extra_replies)
             )
             # If extra hints need injection, instruct the model to ignore the previous message and include all hints in the next response to the user.
-            if self.pending_extra_replies and len(self.pending_extra_replies) > 0:
+            # Live delivers notifications through the active callback queue.
+            # Priming a replacement is not proof that a notification was spoken.
+            if self.pending_extra_replies and getattr(self.pending_session, "_is_openai_live", False) is not True:
                 _lang = normalize_sys_prompt_locale(self.user_language)
                 from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
                 # Budget-aware selection (mirror of the text-mode drain): render
@@ -3374,7 +2936,7 @@ class LifecycleMixin:
                     _select_callbacks_within_token_budget,
                     list(self.pending_extra_replies),
                     AGENT_CALLBACK_TOTAL_MAX_TOKENS,
-                    lanlan_name=getattr(self, "lanlan_name", "") or "",
+                    character_name=getattr(self, "lanlan_name", "") or "",
                     master_name=getattr(self, "master_name", "") or "",
                 )
                 # Pull-model staleness guard (same contract as the voice/text
@@ -3417,7 +2979,7 @@ class LifecycleMixin:
                 final_prime_text += _render_pending_extra_replies_by_origin(
                     _selected,
                     lang=_lang,
-                    lanlan_name=self.lanlan_name,
+                    character_name=self.lanlan_name,
                     master_name=self.master_name,
                     spoken=self._swap_prime_spoken_delivery(),
                 )
@@ -3432,7 +2994,8 @@ class LifecycleMixin:
                 # without extras.
                 _extras_for_budget = _selected
                 try:
-                    await self.pending_session.prime_context(final_prime_text, skipped=False)
+                    primed = True
+                    await recovery_pending.prime_context(final_prime_text, skipped=False)
                 except (
                     web_exceptions.ConnectionClosed,
                     AttributeError,
@@ -3440,6 +3003,8 @@ class LifecycleMixin:
                     RuntimeError,
                     asyncio.TimeoutError,
                 ) as e:
+                    if await _abort_stale_prime():
+                        return
                     # pending_session connection closed or WebSocket None: abandon the entire swap.
                     # skipped=False prime uses create_response -> response arbiter;
                     # ticket failures surface as ConnectionError / RuntimeError / TimeoutError
@@ -3462,12 +3027,15 @@ class LifecycleMixin:
                 # without restoration code. Over-budget _deferred waits for next pass.
                 _prime_selected_extras = _selected
             else:
-                _lang = normalize_sys_prompt_locale(self.user_language)
-                # Match main-session construction: hot swap also runs in text mode,
-                # as the self.input_mode == 'text' pending branch below shows.
-                final_prime_text += get_context_summary_ready(
-                    _lang, input_mode=self.input_mode,
-                ).format(name=self.lanlan_name, master=self.master_name)
+                # A prepared ready suffix needs no extra provider operation.
+                # Actual changes (including a new language) must still reach
+                # the candidate. Unsupported updates retain the old connection.
+                ready = self._swap_ready_text()
+                if not (
+                    getattr(self.pending_session, "seed_swap_ready_in_setup", False) is True
+                    and self.pending_session.instructions.endswith(ready)
+                ):
+                    final_prime_text += ready
                 # Passive read piggyback: this branch has no proactive extras,
                 # so passive content gets the whole budget. Sessions that support
                 # separate instructions-channel priming use the unified skipped=True
@@ -3496,6 +3064,9 @@ class LifecycleMixin:
                         _passive_sel,
                         self.pending_session,
                     )
+                    primed = primed or bool(_passive_media_outcome.get("native_prefix_committed"))
+                    if await _abort_stale_prime():
+                        return
                     if not _passive_media_outcome["safe_to_continue"]:
                         logger.warning(
                             "Final Swap Sequence: passive native media staging became partial/rejected; abandoning pending session"
@@ -3518,7 +3089,9 @@ class LifecycleMixin:
                     if _passive_swap_text:
                         final_prime_text += "\n" + _passive_swap_text
                 try:
-                    await self.pending_session.prime_context(final_prime_text, skipped=True)
+                    if final_prime_text:
+                        primed = True
+                        await recovery_pending.prime_context(final_prime_text, skipped=True)
                 except (
                     web_exceptions.ConnectionClosed,
                     AttributeError,
@@ -3526,6 +3099,8 @@ class LifecycleMixin:
                     RuntimeError,
                     asyncio.TimeoutError,
                 ) as e:
+                    if await _abort_stale_prime():
+                        return
                     # Mirror the skipped=False branch's narrow-then-broaden pattern: Gemini's
                     # skipped=True prime uses SDK send, likewise surfacing RuntimeError /
                     # ConnectionError; benign swap abandonment must not reach outer fallback.
@@ -3538,6 +3113,9 @@ class LifecycleMixin:
                 # The unified injection point runs only for sessions supporting separate instructions priming.
                 if _passive_swap_text:
                     _prime_selected_passive_cbs = _passive_sel
+
+            if await _abort_stale_prime():
+                return
 
             # Unified passive-read piggyback injection point for sessions supporting separate
             # instructions-channel priming; turn-based prime sessions merge a single turn in the
@@ -3560,6 +3138,7 @@ class LifecycleMixin:
             if (
                 isinstance(self.pending_session, OmniRealtimeClient)
                 and can_separate_passive
+                and getattr(self.pending_session, "passive_budget_ready", True) is not False
             ):
                 _passive_sel, _ = (
                     self._select_passive_callbacks_for_swap_prime(
@@ -3572,6 +3151,9 @@ class LifecycleMixin:
                     _passive_sel,
                     self.pending_session,
                 )
+                primed = primed or bool(_passive_media_outcome.get("native_prefix_committed"))
+                if await _abort_stale_prime():
+                    return
                 if not _passive_media_outcome["safe_to_continue"]:
                     logger.warning(
                         "Final Swap Sequence: passive native media staging became partial/rejected; abandoning pending session"
@@ -3591,11 +3173,18 @@ class LifecycleMixin:
                     "after media staging",
                 ):
                     return
-                if _passive_swap_text:
+                from .live_swap import defer_passive_for_wake
+
+                if _passive_swap_text and defer_passive_for_wake(self, self.pending_session, _passive_sel):
+                    _passive_sel = []
+                elif _passive_swap_text:
                     try:
-                        await self.pending_session.prime_context(_passive_swap_text, skipped=True)
+                        primed = True
+                        await recovery_pending.prime_context(_passive_swap_text, skipped=True)
                         _prime_selected_passive_cbs = _passive_sel
                     except Exception as e:
+                        if await _abort_stale_prime():
+                            return
                         logger.warning(
                             f"Final Swap Sequence: passive ride-along prime failed; abandoning pending session: {e}"
                         )
@@ -3604,6 +3193,8 @@ class LifecycleMixin:
                         set_manager_hot_swap_imminent(self, False)
                         return
 
+            if await _abort_stale_prime():
+                return
             _abort_if_passive_claim_retracted("during prime")
 
             # 2. Start temporary listener for PENDING session's *second* ignored response
@@ -3612,8 +3203,6 @@ class LifecycleMixin:
 
             # --- PERFORM ACTUAL HOT SWAP ---
             logger.info("Final Swap Sequence: Starting actual session swap...")
-            old_main_session = self.session
-            old_main_message_handler_task = self.message_handler_task
 
             begin_voice_handoff = getattr(
                 self,
@@ -3661,34 +3250,30 @@ class LifecycleMixin:
                     )
                 )
 
-            def _settle_owned_handoff_step(step_task: asyncio.Task) -> None:
-                _ORPHAN_SESSION_REAPER_TASKS.discard(step_task)
-                if step_task.cancelled():
-                    return
-                try:
-                    step_task.exception()
-                except (asyncio.CancelledError, Exception):
-                    pass
-
             async def _await_voice_handoff_step(
                 awaitable,
                 *,
                 stage: str,
                 allow_promoted: bool = False,
             ):
-                if voice_handoff_ticket is None:
-                    return await awaitable
-                if not _voice_handoff_is_current(
-                    allow_promoted=allow_promoted
-                ):
+                def still_current():
+                    return (not allow_promoted or _owns_recovery_slot()) and _voice_handoff_is_current(
+                        allow_promoted=allow_promoted,
+                    )
+
+                if not still_current():
                     if inspect.iscoroutine(awaitable):
                         awaitable.close()
                     raise RuntimeError(
                         f"voice activation handoff became stale before {stage}"
                     )
+                if voice_handoff_ticket is None:
+                    result = await awaitable
+                    if not still_current():
+                        raise RuntimeError(f"session changed during {stage}")
+                    return result
                 step_task = asyncio.ensure_future(awaitable)
-                _ORPHAN_SESSION_REAPER_TASKS.add(step_task)
-                step_task.add_done_callback(_settle_owned_handoff_step)
+                shutdown.retain_swap_task(step_task)
                 remaining = max(
                     0.0,
                     voice_handoff_ticket.deadline
@@ -3720,124 +3305,18 @@ class LifecycleMixin:
                         f"voice activation handoff deadline exceeded during {stage}"
                     )
                 result = step_task.result()
-                if not _voice_handoff_is_current(
-                    allow_promoted=allow_promoted
-                ):
+                if not still_current():
                     raise RuntimeError(
                         f"voice activation handoff became stale after {stage}"
                     )
                 return result
 
-            async def _abort_voice_handoff(reason: str) -> None:
-                if voice_handoff_ticket is None:
-                    return
-                abort_handoff = getattr(
-                    self,
-                    "_abort_voice_activation_handoff",
-                    None,
+            async def _retire_replacement_session(session_to_close, *, stage: str) -> None:
+                await shutdown.retire_replacement_session(
+                    session_to_close, replacement_closes, stage=stage,
+                    start_timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS,
+                    handoff_ticket=voice_handoff_ticket,
                 )
-                if callable(abort_handoff):
-                    await abort_handoff(
-                        voice_handoff_ticket,
-                        reason=reason,
-                    )
-
-            # Provider close implementations are not required to cooperate
-            # with cancellation.  Keep each retirement close in an owned task
-            # and wait only inside the handoff's absolute budget; a close that
-            # swallows CancelledError must never pin the swap past five seconds.
-            _replacement_close_tasks: dict[int, asyncio.Task] = {}
-
-            def _settle_owned_replacement_close(close_task: asyncio.Task) -> None:
-                _ORPHAN_SESSION_REAPER_TASKS.discard(close_task)
-                if close_task.cancelled():
-                    return
-                try:
-                    close_task.exception()
-                except (asyncio.CancelledError, Exception):
-                    pass
-
-            def _start_replacement_close(session_to_close):
-                close_task = _replacement_close_tasks.get(id(session_to_close))
-                if close_task is None:
-                    close_task = asyncio.create_task(
-                        self._close_owned_session(session_to_close)
-                    )
-                    _replacement_close_tasks[id(session_to_close)] = close_task
-                    _ORPHAN_SESSION_REAPER_TASKS.add(close_task)
-                    close_task.add_done_callback(
-                        _settle_owned_replacement_close
-                    )
-                return close_task
-
-            async def _retire_replacement_session(
-                session_to_close,
-                *,
-                stage: str,
-            ) -> None:
-                if session_to_close is None:
-                    return
-                close_task = _start_replacement_close(session_to_close)
-                if voice_handoff_ticket is None:
-                    try:
-                        # The reaper retains the task until physical close,
-                        # even if this swap times out or is cancelled.
-                        done, _ = await asyncio.wait(
-                            {close_task}, timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS
-                        )
-                        if not done:
-                            logger.warning("Final Swap Sequence: %s close still running", stage)
-                            return
-                        close_task.result()
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as close_err:
-                        logger.debug(
-                            "Final Swap Sequence: %s close failed (ignored): %s",
-                            stage,
-                            close_err,
-                        )
-                    return
-                remaining = max(
-                    0.0,
-                    voice_handoff_ticket.deadline
-                    - asyncio.get_running_loop().time(),
-                )
-                # Even after the transaction deadline, give an ordinary close
-                # one scheduler slice before cancellation.  This is bounded
-                # cleanup (10 ms), not an extension of the handoff itself.
-                done, _pending = await asyncio.wait(
-                    {close_task},
-                    timeout=remaining if remaining > 0.0 else 0.01,
-                )
-                if not done:
-                    close_task.cancel()
-                    done, _pending = await asyncio.wait(
-                        {close_task},
-                        timeout=0.1,
-                    )
-                if not done:
-                    # A provider that swallows cancellation cannot be forcibly
-                    # killed by asyncio.  Keep the task in the module registry
-                    # for ownership/diagnostics, issue one final cancellation,
-                    # and let the handoff return on its bounded path.
-                    close_task.cancel()
-                    logger.warning(
-                        "Final Swap Sequence: %s close ignored cancellation; "
-                        "retained in the owned cleanup registry",
-                        stage,
-                    )
-                    return
-                if close_task.cancelled():
-                    return
-                try:
-                    close_task.result()
-                except Exception as close_err:
-                    logger.debug(
-                        "Final Swap Sequence: %s close failed (ignored): %s",
-                        stage,
-                        close_err,
-                    )
 
             if voice_handoff_ticket is not None:
                 mark_irreversible = getattr(
@@ -3848,9 +3327,7 @@ class LifecycleMixin:
                 if not callable(mark_irreversible) or not mark_irreversible(
                     voice_handoff_ticket
                 ):
-                    await _abort_voice_handoff(
-                        "handoff_irreversible_rejected"
-                    )
+                    await shutdown.abort_voice_handoff(voice_handoff_ticket, reason="handoff_irreversible_rejected")
                     await self._cleanup_pending_session_resources()
                     await self._reset_preparation_state(clear_main_cache=True)
                     set_manager_hot_swap_imminent(self, False)
@@ -3860,7 +3337,12 @@ class LifecycleMixin:
             # invokes _cleanup_pending_session_resources(), which checks
             # self.pending_session and would close the new session's WebSocket unless cleared first.
             new_session = self.pending_session
-            self.pending_session = None
+            self.pending_session = recovery_pending = None
+            # Readiness belongs to the candidate, not to a later connection
+            # on the same client. Consume it when this swap takes the client,
+            # even if a reconnect will own the listener before our reset.
+            if self.pending_session_warmed_up_event is warmed:
+                self.pending_session_warmed_up_event = None
 
             # ── Step 1: stop the old listener first ──
             # Complete before old_main_session.close(): ws.close() performs a closing handshake
@@ -3870,34 +3352,23 @@ class LifecycleMixin:
             if old_main_message_handler_task and not old_main_message_handler_task.done():
                 old_main_message_handler_task.cancel()
                 try:
-                    if voice_handoff_ticket is None:
-                        listener_wait = asyncio.wait_for(
-                            old_main_message_handler_task,
-                            timeout=2.0,
-                        )
-                        await _await_voice_handoff_step(
-                            listener_wait,
-                            stage="old listener stop",
-                        )
-                    else:
+                    # wait_for would join cancellation indefinitely if recv() ignored it.
+                    listener_timeout = getattr(self, "_core_voice_listener_cancel_timeout_s", 2.0)
+                    listener_deadline = asyncio.get_running_loop().time() + listener_timeout
+                    if voice_handoff_ticket is not None:
                         listener_timeout = min(
-                            2.0,
-                            max(
-                                0.0,
-                                voice_handoff_ticket.deadline
-                                - asyncio.get_running_loop().time(),
-                            ),
+                            listener_timeout,
+                            max(0.0, voice_handoff_ticket.deadline - asyncio.get_running_loop().time()),
                         )
-                        done, _pending = await _await_voice_handoff_step(
-                            asyncio.wait(
-                                {old_main_message_handler_task},
-                                timeout=listener_timeout,
-                            ),
-                            stage="old listener stop",
-                        )
-                        if not done:
-                            raise asyncio.TimeoutError
-                        old_main_message_handler_task.result()
+                    done, _pending = await _await_voice_handoff_step(
+                        asyncio.wait({old_main_message_handler_task}, timeout=listener_timeout),
+                        stage="old listener stop",
+                    )
+                    if not done:
+                        if voice_handoff_ticket is None:
+                            old_main_message_handler_task.cancel()
+                        raise asyncio.TimeoutError
+                    old_main_message_handler_task.result()
                     logger.info("Final Swap Sequence: Old message handler task stopped")
                 except asyncio.TimeoutError:
                     # Old task still owns recv(); proceeding to close() repeats the concurrent-recv conflict.
@@ -3919,6 +3390,10 @@ class LifecycleMixin:
                     # the outer CancelledError handler closes new_session and resets state.
                     _swap_task = asyncio.current_task()
                     if _swap_task is not None and _swap_task.cancelling() > 0:
+                        if voice_handoff_ticket is None:
+                            interrupted_listener_stop = True
+                            if not old_main_message_handler_task.done():
+                                old_main_message_handler_task.cancel()
                         raise
                 except Exception as e:
                     if voice_handoff_ticket is not None:
@@ -3962,12 +3437,26 @@ class LifecycleMixin:
                                 )
                             yield
 
+            def _owns_old_slot() -> bool:
+                # A provider close may advance the connection generation. The
+                # manager, operation and listener must still belong to this swap.
+                return (
+                    self.session is old_main_session
+                    and self._session_generation == old_owner.generation
+                    and not shutdown.has_accepted_end(old_owner)
+                    and self._start_operation is listener_operation
+                    and (self.message_handler_task is None or self.message_handler_task is old_main_message_handler_task)
+                )
+
             async with _hold_core_voice_session_lock():
                 _abort_if_passive_claim_retracted(
                     "while waiting for core voice swap lock"
                 )
                 # ── Step 2: old task stopped; safely close the old session ──
-                if old_main_session:
+                reused = self.session is old_main_session and (
+                    not old_owner.is_current(self) or not _owns_old_slot()
+                )
+                if old_main_session and not reused:
                     try:
                         if voice_handoff_ticket is None:
                             # Bound only this caller. _close_owned_session shields
@@ -3989,9 +3478,10 @@ class LifecycleMixin:
                         # A retiring connection can still own callbacks. Never
                         # promote over it or restart its listener. A concurrent
                         # winner keeps both its session and its listener.
-                        if self.session is old_main_session:
+                        if _owns_old_slot() and (old_owner.is_current(self) or self._swap_session_is_dead(old_main_session)):
                             self.session = None
-                            self.message_handler_task = None
+                            self.message_handler_task = recovery_listener = None
+                            recovery_owner = SessionIdentity.capture(self)
                             set_manager_session_active(self, False)
                             set_manager_session_ready(self, False)
                             if isinstance(exc, TimeoutError):
@@ -4006,13 +3496,19 @@ class LifecycleMixin:
                         logger.error(f"💥 Final Swap Sequence: Error closing old session: {e}")
                         if voice_handoff_ticket is not None:
                             raise
+                    finally:
+                        # Adopt a generation advanced by this close only after
+                        # physical release. A reattached socket is a successor.
+                        if _owns_old_slot() and not old_owner.is_current(self):
+                            record = self._connection_record(old_main_session)
+                            if record is not None and record.closed and self._swap_session_is_dead(old_main_session):
+                                recovery_owner = SessionIdentity.capture(self)
 
                 _abort_if_passive_claim_retracted("before promote")
 
                 # ── Cooperative cancellation checkpoint before promotion ──
-                # Python 3.11 asyncio.wait_for (step 1) and some session.close()
-                # implementations (step 2) swallow outer cancellation as a normal return when it arrives just after
-                # their inner await completes. Any unacknowledged cancellation request must reach the
+                # A session.close() implementation may swallow cancellation as
+                # its inner await completes. Any pending cancellation must reach the
                 # CancelledError handler below, closing new_session and resetting state.
                 _swap_task = asyncio.current_task()
                 if _swap_task is not None and _swap_task.cancelling() > 0:
@@ -4026,9 +3522,11 @@ class LifecycleMixin:
                         _abort_if_passive_claim_retracted(
                             "while waiting for promote lock"
                         )
-                        _promote_allowed = self.session is old_main_session
+                        _promote_allowed = not reused and _owns_old_slot() and recovery_owner.is_current(self)
                         if _promote_allowed:
                             self.session = new_session
+                            recovery_owner = SessionIdentity.capture(self)
+                            recovery_listener = self.message_handler_task
                 else:
                     if not _voice_handoff_is_current():
                         raise RuntimeError(
@@ -4047,9 +3545,11 @@ class LifecycleMixin:
                             _abort_if_passive_claim_retracted(
                                 "while waiting for promote lock"
                             )
-                            _promote_allowed = self.session is old_main_session
+                            _promote_allowed = not reused and _owns_old_slot() and recovery_owner.is_current(self)
                             if _promote_allowed:
                                 self.session = new_session
+                                recovery_owner = SessionIdentity.capture(self)
+                                recovery_listener = self.message_handler_task
                 if voice_handoff_ticket is not None and not _voice_handoff_is_current(
                     allow_promoted=True
                 ):
@@ -4058,7 +3558,7 @@ class LifecycleMixin:
                     )
             if not _promote_allowed:
                 logger.warning("⚠️ Final Swap Sequence: promote 时 self.session 已被并发接管，中止 swap 并关闭 new_session")
-                await _abort_voice_handoff("session_promote_rejected")
+                await shutdown.abort_voice_handoff(voice_handoff_ticket, reason="session_promote_rejected")
                 await _retire_replacement_session(
                     new_session,
                     stage="rejected promotion replacement",
@@ -4083,7 +3583,7 @@ class LifecycleMixin:
                 replacement_listener = asyncio.create_task(
                     new_session.handle_messages()
                 )
-                self.message_handler_task = replacement_listener
+                self.message_handler_task = recovery_listener = replacement_listener
                 rejection_wait = asyncio.create_task(
                     _passive_media_outcome["rejection_observed"].wait()
                 )
@@ -4131,65 +3631,14 @@ class LifecycleMixin:
                     and session_update_ack.exception() is None
                     and not _passive_media_outcome["rejected"]
                 )
-                if not media_prefix_committed:
-                    logger.warning(
-                        "Final Swap Sequence: passive native media was rejected or its session-update barrier timed out; retiring promoted replacement before callback ACK"
-                    )
-                    await _abort_voice_handoff("passive_media_barrier_failed")
-                    # Retire only the listener/session this swap created.  A
-                    # concurrent start_session may have replaced both manager
-                    # slots while the Provider barrier above was pending; reading
-                    # self.message_handler_task here would capture and cancel that
-                    # winner instead of this replacement's listener.
-                    async with self.lock:
-                        owned_before_retire = bool(
-                            self.session is new_session
-                            and self.message_handler_task is replacement_listener
-                        )
-                    if not replacement_listener.done():
-                        replacement_listener.cancel()
-                        await asyncio.gather(
-                            replacement_listener,
-                            return_exceptions=True,
-                        )
-                    await _retire_replacement_session(
-                        new_session,
-                        stage="passive-media replacement",
-                    )
-                    # Cancellation and close both yield.  Revalidate the complete
-                    # ownership pair before touching shared lifecycle state: if a
-                    # winner arrived during either await, local retirement above
-                    # is the only cleanup this stale swap is allowed to perform.
-                    async with self.lock:
-                        still_owns_replacement = bool(
-                            owned_before_retire
-                            and self.session is new_session
-                            and self.message_handler_task is replacement_listener
-                        )
-                        if still_owns_replacement:
-                            self.session = None
-                            self.message_handler_task = None
-                            set_manager_session_active(self, False)
-                    if not still_owns_replacement:
-                        logger.info(
-                            "Final Swap Sequence: rejected passive media replacement lost ownership during retirement; preserving concurrent session"
-                        )
-                        return
-                    await self._close_independent_asr(
-                        next_route_mode="blocked",
-                    )
-                    await self.send_status(json.dumps({
-                        "code": "INTERNAL_UPDATE_FAILED",
-                        "details": {
-                            "error": (
-                                "passive media session-update barrier failed"
-                            ),
-                        },
-                    }))
-                    await self.send_session_ended_by_server()
-                    await self._reset_preparation_state(
-                        clear_main_cache=True,
-                        from_final_swap=True,
+                if not media_prefix_committed or not _owns_recovery_slot():
+                    if not media_prefix_committed:
+                        logger.warning("Final Swap Sequence: passive native media rejected or update barrier timed out")
+                    else:
+                        logger.info("Final Swap Sequence: session changed after passive media acknowledgement")
+                    await shutdown.retire_rejected_media(
+                        new_session, replacement_listener, replacement_closes, owns_slot=_owns_recovery_slot,
+                        handoff_ticket=voice_handoff_ticket, start_timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS,
                     )
                     return
             # Promotion succeeded: the injected session is active and its next reply necessarily delivers
@@ -4268,7 +3717,7 @@ class LifecycleMixin:
                 )
             except Exception as _sync_err:
                 logger.warning("⚠️ final swap post-promote tool sync failed: %s", _sync_err)
-                if voice_handoff_ticket is not None:
+                if voice_handoff_ticket is not None or not _owns_recovery_slot():
                     raise
 
             # Verify the new session's WebSocket remains valid; servers may disconnect during swap.
@@ -4299,7 +3748,8 @@ class LifecycleMixin:
                     or self.message_handler_task.done()
                 )
             ):
-                self.message_handler_task = asyncio.create_task(self.session.handle_messages())
+                recovery_listener = asyncio.create_task(self.session.handle_messages())
+                self.message_handler_task = recovery_listener
 
             # The replacement transport and listener are now installed, and
             # route reconciliation has completed under the ticket's one shared
@@ -4323,7 +3773,7 @@ class LifecycleMixin:
                     handoff_committed = await commit_voice_handoff(
                         voice_handoff_ticket
                     )
-                if handoff_committed is not True or self.session is not new_session:
+                if handoff_committed is not True or not _owns_recovery_slot():
                     raise RuntimeError(
                         "voice activation handoff commit was rejected"
                     )
@@ -4341,205 +3791,88 @@ class LifecycleMixin:
             # Must follow promotion: _flush_hot_swap_audio_cache sends through self.session,
             # now the new session, ensuring correct audio delivery.
             await self._flush_hot_swap_audio_cache()
+            if not _owns_recovery_slot():
+                raise RuntimeError("session changed during cached audio delivery")
             self._consume_next_session_context_messages(consumed_next_context_count)
 
             # Reset all preparation states and clear the *main* cache now that it's fully transferred
             # pending_session was cleared immediately after swap; reset only other state here.
             await self._reset_preparation_state(
                 clear_main_cache=True, from_final_swap=True)  # This will clear pending_*, is_preparing_new_session, etc. and self.message_cache_for_new_session
-            logger.info("✅ 热切换完成")
-            
+            # WAITING may predate this connection. The old standby task is
+            # fenced to its own socket, and the gate will not repeat the event.
+            from .live_activation import schedule_live_standby
 
-        except asyncio.CancelledError:
-            _swap_cancelled = True
-            logger.info("Final Swap Sequence: Task cancelled.")
-            set_manager_hot_swap_imminent(self, False)
-            if voice_handoff_ticket is not None:
-                abort_handoff = getattr(
-                    self,
-                    "_abort_voice_activation_handoff",
-                    None,
-                )
-                if callable(abort_handoff):
-                    await abort_handoff(
-                        voice_handoff_ticket,
-                        reason="final_swap_cancelled",
-                    )
-            # After self.pending_session = None, only a local variable holds new_session.
-            # If swap is canceled before promotion, _cleanup_pending_session_resources no longer owns it;
-            # close manually here to prevent WebSocket leaks.
-            if new_session is not None and new_session is not self.session:
-                await _retire_replacement_session(
-                    new_session,
-                    stage="cancelled replacement",
-                )
-            await self._cleanup_pending_session_resources()
-            await self._reset_preparation_state(clear_main_cache=True)
-            # Mirror except Exception's dead-session fail-close: cancellation after old-session
-            # close() (which cleared realtime ws / text offline llm), or connection loss after promotion,
-            # means restarting below would create a listener on a dead session.
-            # Fail closed and let frontend reconnect. Preserve restart when pending-lifecycle errors trigger reset
-            # while the old session remains alive.
-            if self._swap_session_is_dead(self.session):
-                self.session = None
-                set_manager_session_active(self, False)
-            # Pre-promotion cancellation: queue unchanged and _removed_extras empty; this call no-ops.
-            # Post-promotion cancellation comes only from external reset/end_session/new start_session
-            # prelude, which subsequently closes the promoted session, preventing injected delivery. Restore
-            # entries removed at promotion to the queue head for the next hot swap.
-            self._restore_undelivered_swap_extras(_removed_extras, _removed_cb_backed_ids)
-            self._restore_undelivered_swap_passive_cbs(_removed_passive_cbs)
-            # Do not restart listeners after promotion cancellation (_removed_extras / _removed_passive_cbs nonempty):
-            # the canceller will close the promoted session, and restarting could play already-primed
-            # content before closure, duplicating restored queued content. Without
-            # a listener, server replies are never consumed for playback. Restart only recovers the old session's
-            # lost listener after pre-promotion cancellation.
-            if self.is_active and self.session and hasattr(self.session, 'handle_messages') and not _removed_extras and not _removed_passive_cbs and (not self.message_handler_task or self.message_handler_task.done()):
-                self.message_handler_task = asyncio.create_task(self.session.handle_messages())
-
-        except Exception as e:
-            logger.error(f"💥 Final Swap Sequence: Error: {e}")
-            set_manager_hot_swap_imminent(self, False)
-            if voice_handoff_ticket is not None:
-                abort_handoff = getattr(
-                    self,
-                    "_abort_voice_activation_handoff",
-                    None,
-                )
-                if callable(abort_handoff):
-                    await abort_handoff(
-                        voice_handoff_ticket,
-                        reason="final_swap_failed",
-                    )
-            if timed_out_audio_generation is not None:
-                # We detached this generation's audio session under the swap
-                # lock. ASR detaches synchronously and owns its shielded cleanup.
-                # Retire the private candidate before the next cancellable
-                # recovery await. Register without waiting so ASR detaches
-                # before a new start can take over.
-                if new_session is not None and new_session is not self.session:
-                    _start_replacement_close(new_session)
-                try:
-                    async with asyncio.timeout(FRONTEND_START_SESSION_TIMEOUT_SECONDS):
-                        await self._close_independent_asr(next_route_mode="blocked")
-                except Exception as asr_error:
-                    logger.warning("Final Swap Sequence: ASR teardown failed: %s", asr_error)
-                if self.session is not None or self._session_generation != timed_out_audio_generation:
-                    # A newer start took over during ASR teardown. The reaper
-                    # still owns the unpromoted candidate's close.
-                    return
-                await self.send_session_ended_by_server()
-            await self.send_status(json.dumps({"code": "INTERNAL_UPDATE_FAILED", "details": {"error": str(e)}}))
-            # As above: manually close unpromoted new_session to prevent WebSocket leaks.
-            if new_session is not None and new_session is not self.session:
-                await _retire_replacement_session(
-                    new_session,
-                    stage="failed replacement",
-                )
-            await self._cleanup_pending_session_resources()
-            await self._reset_preparation_state(clear_main_cache=True)
-            if old_listener_cancel_timed_out:
-                # Old-listener cancellation timed out: the task may exit only after this function returns,
-                # making task.done() and replacement-listener creation unsafe and potentially leaving active-without-listener state.
-                # Fail closed directly: clear session state for frontend reconnection rather than deadlocking later input.
-                # Pre-promotion exit: queue unchanged, _selected still queued, no restoration needed.
-                # Old session cannot close in place because recv() is stuck, causing concurrent conflicts (step 1),
-                # but dropping references leaks WebSockets. Spawn detached reaping to await actual old-listener
-                # exit and then best-effort close. If it never exits, behavior matches bare reference clearing
-                # without regression; otherwise the WebSocket is reclaimed.
-                _stuck_listener_task = old_main_message_handler_task
-                _orphan_old_session = old_main_session
-
-                async def _reap_old_session_after_listener_exit():
-                    if _stuck_listener_task is not None:
-                        try:
-                            await _stuck_listener_task
-                        except (asyncio.CancelledError, Exception):
-                            pass  # Reaping cares only that it exited, regardless of how.
-                    if _orphan_old_session is not None:
-                        try:
-                            await self._close_owned_session(_orphan_old_session)
-                        except Exception as _reap_err:
-                            logger.debug(f"Final Swap Sequence: 收尸关闭旧 session 失败（可忽略）: {_reap_err}")
-
-                _reaper = asyncio.create_task(_reap_old_session_after_listener_exit())
-                _ORPHAN_SESSION_REAPER_TASKS.add(_reaper)
-                _reaper.add_done_callback(_ORPHAN_SESSION_REAPER_TASKS.discard)
-                self.session = None
-                self.message_handler_task = None
-                set_manager_session_active(self, False)
+            if not _owns_recovery_slot():
                 return
-            # If self.session is dead (post-promotion realtime ws invalid / offline llm
-            # cleared, or cancellation after old-session close), clear session state,
-            # preventing is_active=True with dead connections from accepting later input.
-            # This also handles actual removal at promotion followed by death of the injected session: restore
-            # _removed_extras actually removed at promotion to the queue head for next hot swap.
-            # Other failures with a living promoted session do not restore: injected content remains in context and
-            # arrives with its next reply; restoration would duplicate it.
-            if self._swap_session_is_dead(self.session):
-                self.session = None
-                set_manager_session_active(self, False)
-                self._restore_undelivered_swap_extras(_removed_extras, _removed_cb_backed_ids)
-                self._restore_undelivered_swap_passive_cbs(_removed_passive_cbs)
-            if self.is_active and self.session and hasattr(self.session, 'handle_messages') and (not self.message_handler_task or self.message_handler_task.done()):
-                self.message_handler_task = asyncio.create_task(self.session.handle_messages())
-        finally:
-            # Keep paired objects through all failure-recovery awaits. An extra
-            # restored by an abort is still pending; a primed extra in a
-            # surviving promoted session has actually completed this delivery,
-            # whether the swap removed it or a concurrent path (a text drain)
-            # took it out of the queue inside the prime→promote window.
+            schedule_live_standby(self, new_session)
+            logger.info("✅ 热切换完成")
+
+        except (asyncio.CancelledError, Exception) as error:
+            _swap_cancelled = isinstance(error, asyncio.CancelledError)
+            if _swap_cancelled:
+                logger.info("Final Swap Sequence: Task cancelled.")
+            else:
+                logger.error("Final Swap Sequence: Error: %s", type(error).__name__)
+            set_manager_hot_swap_imminent(self, False)
+            # Cancellation and unexpected provider errors can bypass the
+            # targeted prime handlers, even after a source reconnect.
             if (
-                _prime_extra_callbacks
-                and _prime_selected_extras
-                and not _swap_cancelled
-                and new_session is not None
-                and self.session is new_session
-                and not self._swap_session_is_dead(new_session)
+                new_session is None and primed and self.pending_session is not None
+                and await _abort_stale_prime()
             ):
-                # Nuitka 4.2.x cannot clone comprehension scopes inside this
-                # async finally block. Keep the same snapshots and ordering
-                # with ordinary loops so all desktop targets can compile it.
-                queued_extra_objects = set(map(id, self.pending_extra_replies))
-                delivered_ids = set()
-                for delivered_extra in _prime_selected_extras:
-                    if isinstance(delivered_extra, dict) and id(delivered_extra) not in queued_extra_objects:
-                        delivered_ids.add(delivered_extra.get("_callback_delivery_id"))
-                delivered_cbs = []
-                for delivered_cb in _prime_extra_callbacks:
-                    if delivered_cb.get("_callback_delivery_id") in delivered_ids:
-                        delivered_cbs.append(delivered_cb)
-                queued_cb_objects = set(map(id, self.pending_agent_callbacks))
-                queued_delivered_cbs = []
-                for delivered_cb in delivered_cbs:
-                    if id(delivered_cb) in queued_cb_objects:
-                        queued_delivered_cbs.append(delivered_cb)
-                self._remove_swap_delivered_callbacks(queued_delivered_cbs)
-                # A paired callback outside the queue is held by a text turn
-                # that drained it. Retract it so a precommit failure there does
-                # not restore it (and its mirror) after the swap delivered them.
-                for cb in delivered_cbs:
-                    if id(cb) not in queued_cb_objects:
-                        cb[DELIVERY_RETRACTED_KEY] = True
-            self._release_swap_prime_passive_claims(_prime_extra_claimed)
-            self._release_swap_prime_passive_claims(_passive_sel)
-            self._purge_undeliverable_callbacks()
-            set_manager_hot_swap_imminent(self, False)  # Always reset this flag
-            notify_lifecycle = getattr(self, "_notify_lifecycle_changed", None)
-            if callable(notify_lifecycle):
-                notify_lifecycle()
-            if self.final_swap_task and self.final_swap_task.done():
-                self.final_swap_task = None
+                await shutdown.abort_voice_handoff(
+                    voice_handoff_ticket, reason="final_swap_cancelled" if _swap_cancelled else "final_swap_failed",
+                )
+                return
+            if interrupted_listener_stop:
+                # Register the private candidate before another cancel can land.
+                candidate_close = None
+                if new_session is not None and new_session is not self.session:
+                    candidate_close = shutdown.start_replacement_close(new_session, replacement_closes)
+                await self._finish_interrupted_listener_stop(
+                    old_owner, old_main_message_handler_task, operation=listener_operation,
+                    deadline=listener_deadline, candidate_close=candidate_close,
+                )
+                return
+            if old_listener_cancel_timed_out and not _swap_cancelled:
+                await shutdown.abort_voice_handoff(voice_handoff_ticket, reason="final_swap_failed")
+                await shutdown.finish_listener_timeout(
+                    old_owner, old_main_message_handler_task, error, operation=listener_operation,
+                )
+                return
+            try:
+                restarted_listener = await shutdown.recover_hot_swap(
+                    error, new_session, replacement_closes, owner=recovery_owner, owns_slot=_owns_recovery_slot,
+                    handoff_ticket=voice_handoff_ticket, start_timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS,
+                    timed_out_audio_generation=timed_out_audio_generation,
+                    removed_extras=_removed_extras, removed_cb_backed_ids=_removed_cb_backed_ids,
+                    removed_passive_cbs=_removed_passive_cbs,
+                )
+            except asyncio.CancelledError:
+                # Reset cancelled recovery. Its returned entries must not be
+                # acknowledged or handed to Live as delivered.
+                _swap_cancelled = True
+                raise
+            if restarted_listener is not None:
+                recovery_listener = restarted_listener
+        finally:
+            # A reconnect can replace the listener after promotion. Only the
+            # mirrors this swap actually dequeued prove which announcements
+            # it committed. Never infer delivery from a missing queue entry
+            # across connections. The Live writer also resumes on this slot.
+            shutdown.finish_hot_swap(
+                new_session if _owns_recovery_slot(allow_reconnect=True) else None, cancelled=_swap_cancelled,
+                selected_extras=_prime_selected_extras if _owns_recovery_slot() else _removed_extras,
+                extra_callbacks=_prime_extra_callbacks,
+                claimed_extras=_prime_extra_claimed, passive_selection=_passive_sel,
+            )
 
     async def disconnected_by_server(self, *, expected_session=None, announce_disconnect=True):
-        if expected_session is not None and expected_session is not self.session:
-            logger.info("⏭️ disconnected_by_server: expected_session stale, skipping")
-            return
-        if announce_disconnect:
-            await self.send_status(json.dumps({"code": "CHARACTER_DISCONNECTED", "details": {"name": self.lanlan_name}}))
-        await self.send_session_ended_by_server()
-        self.sync_message_queue.put({'type': 'system', 'data': 'API server disconnected'})
-        await self.cleanup(expected_session=expected_session)
+        return await SessionShutdownCoordinator.for_manager(self).disconnected_by_server(
+            expected_session=expected_session,
+            announce_disconnect=announce_disconnect,
+        )
 
     def _queue_session_end_memory_barrier(self, callback):
         """Queue a terminal memory settlement followed by one local callback."""
@@ -4568,18 +3901,10 @@ class LifecycleMixin:
         timeout_seconds: float = 15.0,
     ) -> bool:
         """Queue a memory barrier only while this manager is still idle."""
-        self._init_session_lifecycle_state()
-        async with self.lock:
-            if self.is_active or self.is_starting:
-                return False
-            completion = self._queue_session_end_memory_barrier(callback)
-            self._idle_memory_barriers.add(completion)
-            completion.add_done_callback(self._idle_memory_barriers.discard)
-        waiter = self._own_cleanup_task(self._wait_for_session_end_memory_barrier(
-            completion, callback, timeout_seconds=timeout_seconds,
-        ))
-        await asyncio.shield(waiter)
-        return True
+        return await SessionShutdownCoordinator.for_manager(self).settle_session_memory_if_idle(
+            callback,
+            timeout_seconds=timeout_seconds,
+        )
 
     async def end_session(
         self, by_server=False, *, expected_session=None, reset_starting_count=True,
@@ -4587,66 +3912,18 @@ class LifecycleMixin:
         preserve_pending_input=False,
     ):
         """Wait for safe handoff with bounded cleanup grace; retain slow resources."""
-        task = self.request_end_session(
-            by_server=by_server, expected_session=expected_session,
+        return await SessionShutdownCoordinator.for_manager(self).end_session(
+            by_server,
+            expected_session=expected_session,
             reset_starting_count=reset_starting_count,
             after_memory_settlement=after_memory_settlement,
             memory_settlement_timeout=memory_settlement_timeout,
             preserve_pending_input=preserve_pending_input,
         )
-        await self._wait_session_end(task)
 
     async def cleanup(self, expected_websocket=None, *, expected_session=None, reset_starting_count=True):
-        self._init_session_lifecycle_state()
-        socket = self.websocket if expected_websocket is None else expected_websocket
-        if self.websocket is not None and self.websocket is not socket:
-            return
-        if expected_session is not None and self.session is not expected_session:
-            return
-        operation = self._start_operation
-        preserve_replacement = (
-            expected_websocket is None and operation is not None
-            and operation.valid and not operation.finished.is_set()
-            and operation.task is not asyncio.current_task()
-            and (self.session is None or self.session is operation.previous_session)
+        return await SessionShutdownCoordinator.for_manager(self).cleanup(
+            expected_websocket,
+            expected_session=expected_session,
+            reset_starting_count=reset_starting_count,
         )
-        if (reset_starting_count and operation is not None
-                and operation.websocket is socket and not operation.finished.is_set()
-                and not preserve_replacement):
-            # Disconnect is terminal intent for this requester, unlike a
-            # targetless server-side config cleanup. Revoke before the first
-            # await so retirement owns its startup children and TTS resources.
-            operation.valid = False
-            notify_lifecycle = getattr(self, "_notify_lifecycle_changed", None)
-            if callable(notify_lifecycle):
-                notify_lifecycle()
-            notify_slots = getattr(self, "_notify_connection_slot_changed", None)
-            if callable(notify_slots):
-                notify_slots()
-            notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
-            if callable(notify_tts_cap):
-                notify_tts_cap()
-            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
-            if callable(notify_tts_state):
-                notify_tts_state()
-        generation = self._session_generation
-        try:
-            await self.end_session(by_server=True, expected_session=expected_session,
-                                   reset_starting_count=reset_starting_count)
-        except Exception as exc:
-            # Disconnect is terminal for this socket even when physical close
-            # failed. The retirement registry retains unsafe resources and
-            # capacity; unbinding below still obeys socket/generation identity.
-            logger.warning("Session disconnect cleanup failed: %s", exc)
-        # A microphone pause uses end_session directly. Only a matching
-        # disconnected transport may unbind the chat socket, after rechecking
-        # both the connection and conversation ownership behind the lock.
-        def unbind():
-            if (not preserve_replacement and self._session_generation == generation
-                    and self.websocket is socket):
-                self.websocket = None
-        if getattr(self, 'websocket_lock', None):
-            async with self.websocket_lock:
-                unbind()
-        else:
-            unbind()

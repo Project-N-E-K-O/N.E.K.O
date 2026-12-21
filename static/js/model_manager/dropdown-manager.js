@@ -101,7 +101,7 @@ class DropdownManager {
             dropdownId: config.dropdownId,
             textSpanId: config.textSpanId,
             iconClass: config.iconClass,
-            iconSrc: config.iconSrc,
+            iconName: config.iconName,   // 登记表 static/avatar/avatar-ui-icons.js 里的名字
             defaultText: config.defaultText || '选择',
             defaultTextKey: config.defaultTextKey || null,  // i18n key for dynamic translation
             iconAlt: config.iconAlt || config.defaultText,
@@ -162,12 +162,10 @@ class DropdownManager {
 
         if (!this.textSpan || !icon) {
             const defaultText = this.getDefaultLabel();
-            const iconAlt = this.getIconAltText();
-
-            const iconElement = document.createElement('img');
-            iconElement.src = this.config.iconSrc;
-            iconElement.alt = iconAlt;
-            iconElement.className = this.config.iconClass;
+            const icons = typeof window !== 'undefined' ? window.NekoIcons : null;
+            const iconElement = icons && this.config.iconName
+                ? icons.create(this.config.iconName, { className: `nk-icon--sm mm-lead-icon ${this.config.iconClass}` })
+                : null;
 
             const textElement = document.createElement('span');
             textElement.className = 'round-stroke-text';
@@ -175,7 +173,8 @@ class DropdownManager {
             textElement.textContent = defaultText;
             textElement.setAttribute('data-text', defaultText);
 
-            this.button.replaceChildren(iconElement, textElement);
+            if (iconElement) this.button.replaceChildren(iconElement, textElement);
+            else this.button.replaceChildren(textElement);
             this.textSpan = textElement;
         }
     }

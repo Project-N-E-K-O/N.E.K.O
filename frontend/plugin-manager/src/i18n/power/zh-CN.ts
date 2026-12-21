@@ -693,8 +693,8 @@ const messages: PowerMessages = {
     answer: '回答…',
     tidy: '整理队形',
     gate: '拖到这里送走（收进归档，以后能回来）',
-    replay: '▶ 回放',
-    pause: '❚❚ 暂停',
+    replay: '回放',
+    pause: '暂停',
     moment: '回放到的时刻',
     live: '现在',
     at: '回放到 {time}',
@@ -904,6 +904,7 @@ const messages: PowerMessages = {
     },
   },
   transcript: {
+    inOtherRuntime: '对话由另一个运行时保存，这里读不到。',
     inDsh: '这只使魔跑在 dsh 上，对话由 dsh 自己保存，这里读不到。它的动态照常能看。',
     empty: '它还没有说过什么，或者对话已经被清掉了。',
     earlier: '更早的',

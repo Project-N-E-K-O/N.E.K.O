@@ -23,7 +23,7 @@ from plugin._types.plugin_types import (
     format_plugin_type_choice_error,
     format_removed_plugin_host,
 )
-from plugin.config.schema import PluginModelRequirementSchema, PluginModelUsageId
+from plugin.config.schema import PluginModelRequirementSchema, PluginModelUsageId, PluginToolbarSchema
 from plugin.core.capability_analysis import (
     analyze_capabilities,
     read_capability_sources,
@@ -59,6 +59,8 @@ from ..core.uv_lock_install import LOCK_FILE_NAME
 from . import _permission_messages as permission_messages
 
 _PLUGIN_RUNTIME_TIMEOUT_MAX = 300.0
+# ToolRegisterRequest in main_routers/tool_router.py refuses more.
+_LLM_TOOL_TIMEOUT_MAX = 300
 _PLUGIN_ENTRIES_MAX = 1024
 _PLUGIN_ENTRY_FIELDS_MAX = 64
 _PLUGIN_ENTRY_KEY_LENGTH_MAX = 256
@@ -302,6 +304,7 @@ def _check_plugin_toml_schema(
         "i18n",
         "sdk",
         "ui",
+        "toolbar",
         "store",
         "service",
         "host",
@@ -341,6 +344,7 @@ def _check_plugin_toml_schema(
     _check_sdk_table(plugin_table.get("sdk"), issues)
     _check_store_table(plugin_table.get("store"), issues)
     _check_service_table(plugin_table.get("service"), issues)
+    _check_toolbar_table(plugin_table.get("toolbar"), issues)
     _check_database_table(plugin_table.get("database"), issues)
     _check_models_table(plugin_table.get("models"), issues)
     _check_shared_table(plugin_table.get("shared"), issues)
@@ -569,6 +573,21 @@ def _check_service_table(value: object, issues: list[tuple[str, str]]) -> None:
     _warn_unknown_keys(value, {"enabled", "websocket"}, "[plugin.service]", issues)
     _check_optional_bool(value, "enabled", "[plugin.service].enabled", issues)
     _check_optional_bool(value, "websocket", "[plugin.service].websocket", issues)
+
+
+def _check_toolbar_table(value: object, issues: list[tuple[str, str]]) -> None:
+    """The host drops an invalid table without a word, so say it here."""
+    if value is None:
+        return
+    if not isinstance(value, dict):
+        issues.append(("error", "[plugin.toolbar] must be a table"))
+        return
+    try:
+        PluginToolbarSchema.model_validate(value)
+    except ValidationError as exc:
+        for error in exc.errors():
+            where = ".".join(["[plugin.toolbar]", *(str(part) for part in error["loc"])])
+            issues.append(("error", f"{where}: {error['msg']}"))
 
 
 def _check_database_table(value: object, issues: list[tuple[str, str]]) -> None:
@@ -1679,6 +1698,27 @@ def _check_python_decorators(
                         issues,
                         narrows=sdk_name in _PERMISSION_NARROWING_DECORATORS,
                     )
+                needs_async = sdk_name in {"plugin_entry", "llm_tool"} or (
+                    sdk_name == "lifecycle"
+                    and _decorator_keyword_string(decorator, "id") in {"startup", "freeze", "unfreeze"}
+                )
+                # A decorator of the plugin's own may turn it into a coroutine function.
+                if needs_async and isinstance(node, ast.FunctionDef) and all(
+                    id(other) in sdk_decorators for other in node.decorator_list
+                ):
+                    issues.append((
+                        "error",
+                        f"@{sdk_name} in {relative}:{node.lineno} must decorate an async def: "
+                        f"the host refuses to run '{node.name}'",
+                    ))
+                if sdk_name == "llm_tool":
+                    seconds = _decorator_keyword_literal(decorator, "timeout")
+                    if isinstance(seconds, (int, float)) and seconds > _LLM_TOOL_TIMEOUT_MAX:
+                        issues.append((
+                            "error",
+                            f"@llm_tool timeout in {relative}:{node.lineno} must be <= "
+                            f"{_LLM_TOOL_TIMEOUT_MAX}: the tool would not be registered",
+                        ))
                 if name == "plugin_entry":
                     entry_id = _decorator_keyword_string(decorator, "id") or node.name
                     _check_identifier(entry_id, f"@plugin_entry id in {relative}:{node.lineno}", issues)
@@ -2363,6 +2403,11 @@ def collect_runtime_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
         ),
         "DEV_BLOCKED_FROM_SHARED_DYNAMIC_EXEC": (
             "Dynamic execution (exec/eval/compile/__import__) restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS": (
+            "Starting child processes through asyncio restricts this plugin to a dedicated process: "
+            "on Windows it raises NotImplementedError in a shared one. "
+            "subprocess.run inside asyncio.to_thread works in both."
         ),
         "DEV_BLOCKED_FROM_SHARED_SERVICE": (
             "Managed local [plugin.service] restricts this plugin to a dedicated process."

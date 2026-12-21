@@ -94,7 +94,7 @@ def extractor(tmp_path, monkeypatch):
     state = SimpleNamespace(now=10_000_000, checked=None, progress={'a': [], 'b': []}, extracted=[], captures=[],
                             directory=directory, module=received_extraction)
 
-    async def extract_facts(messages, name, *, fail_closed):
+    async def extract_facts(messages, name, *, fail_closed, handoff):
         assert fail_closed
         state.extracted.append([message.content for message in messages])
         if isinstance(state.failure, Exception):
@@ -109,8 +109,16 @@ def extractor(tmp_path, monkeypatch):
     monkeypatch.setattr(received_extraction, '_now_ms', lambda: state.now)
     monkeypatch.setattr(received_extraction, '_snapshot_checked_at', lambda uid: state.checked)
     monkeypatch.setattr(received_extraction, '_failures', {})
-    from app.memory_server import long_term_sync
-    monkeypatch.setattr(long_term_sync, 'queue_capture_after_extraction', state.captures.append)
+    async def begin(store, name, *, required_uid):
+        assert required_uid == UID
+
+        async def finish(paths, read_ids, extracted):
+            if extracted:
+                state.captures.append(name)
+            received_messages.discard(paths)
+
+        return SimpleNamespace(finish_received=finish, check_arrivals=AsyncMock(), domain='fixture')
+    monkeypatch.setattr(received_extraction, 'begin_extraction', begin)
     return state
 
 

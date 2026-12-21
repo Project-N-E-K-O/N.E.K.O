@@ -4,7 +4,7 @@ import json
 import threading
 from dataclasses import replace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.unit.test_voice_management_service import fixture as management_fixture, payload  # noqa: F401

@@ -152,14 +152,26 @@ class ProjectsMixin:
         )
 
     @staticmethod
-    def _project_data(directory: Path) -> tuple[dict[str, Any] | None, bool, bool]:
+    def _project_data(directory: Path, *, retry_busy: bool = False) -> tuple[dict[str, Any] | None, bool, bool]:
         """Return the record, whether it is readable, and whether delivery can be determined from it."""
+        path = directory / SpacePaths.PROJECT_FILE
         try:
-            source = (directory / SpacePaths.PROJECT_FILE).read_text(encoding="utf-8-sig")
+            source = path.read_text(encoding="utf-8-sig")
         except FileNotFoundError:
             return None, True, True
-        except (OSError, UnicodeError):
-            return None, False, False
+        except (OSError, UnicodeError) as exc:
+            # A member starting alongside us may be replacing the record to
+            # update its activity time. Only the read-only delivery lookup can
+            # retry. A failed read before a write must still abort that write.
+            from utils.file_utils import is_replace_busy_read_error, read_bytes_tolerating_replace
+
+            if not retry_busy or not is_replace_busy_read_error(exc):
+                return None, False, False
+            try:
+                source = read_bytes_tolerating_replace(path).decode("utf-8-sig")
+            except (OSError, UnicodeError):
+                # Even a disappearance after contention cannot confirm local delivery.
+                return None, False, False
         try:
             data = json.loads(source)
         except (ValueError, RecursionError):
@@ -629,7 +641,7 @@ class ProjectsMixin:
 
         def work() -> tuple[ProjectPRDelivery | None, bool]:
             directory = self._paths().project_dir(name)
-            data, _readable, delivery_readable = self._project_data(directory)
+            data, _readable, delivery_readable = self._project_data(directory, retry_busy=True)
             if data is None:
                 return None, delivery_readable
             try:

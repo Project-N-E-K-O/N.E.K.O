@@ -81,7 +81,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import gc
 import sys
+from contextlib import contextmanager
+from functools import cached_property
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
@@ -301,8 +304,14 @@ class ScopedAtomicAliases:
 AtomicAliases = ScopedAtomicAliases | AtomicAliasPair
 
 
-def _direct_atomic_import_targets(module_name: str) -> list[str]:
-    """Return modules from which ``module_name`` directly imports ``atomic_write_*`` or ``*``."""
+def _direct_atomic_import_targets(
+    module_name: str,
+    trees: dict[Path, ast.Module] | None = None,
+) -> list[str]:
+    """Return modules from which ``module_name`` directly imports ``atomic_write_*`` or ``*``.
+
+    ``trees`` holds files that are already parsed, so they are not parsed again.
+    """
     if not module_name:
         return []
     rel_parts = Path(*module_name.split("."))
@@ -313,10 +322,12 @@ def _direct_atomic_import_targets(module_name: str) -> list[str]:
     for candidate, is_pkg_init in candidates:
         if not candidate.is_file():
             continue
-        parsed_file = _parse_file(candidate)
-        if parsed_file is None:
-            continue
-        _src, tree = parsed_file
+        tree = (trees or {}).get(candidate)
+        if tree is None:
+            parsed_file = _parse_file(candidate)
+            if parsed_file is None:
+                continue
+            _src, tree = parsed_file
         targets: list[str] = []
         for node in tree.body:
             if not isinstance(node, ast.ImportFrom):
@@ -333,7 +344,11 @@ def _direct_atomic_import_targets(module_name: str) -> list[str]:
     return []
 
 
-def _module_reexports_atomic_write(module_name: str, cache: dict[str, bool]) -> bool:
+def _module_reexports_atomic_write(
+    module_name: str,
+    cache: dict[str, bool],
+    trees: dict[Path, ast.Module] | None = None,
+) -> bool:
     """Check on disk whether ``module_name`` under ``REPO_ROOT`` imports any ``atomic_write_*``."""
     if module_name == "utils.file_utils":
         return True
@@ -347,7 +362,7 @@ def _module_reexports_atomic_write(module_name: str, cache: dict[str, bool]) -> 
     found_node: str | None = None
 
     for current in queue:
-        for target in _direct_atomic_import_targets(current):
+        for target in _direct_atomic_import_targets(current, trees):
             if target == "utils.file_utils" or cache.get(target) is True:
                 found_node = current
                 break
@@ -418,6 +433,7 @@ def _collect_atomic_write_aliases(
     path: Path | None = None,
     atomic_modules: set[str] | None = None,
     disk_cache: dict[str, bool] | None = None,
+    parsed_trees: dict[Path, ast.Module] | None = None,
 ) -> ScopedAtomicAliases:
     """Return direct-name aliases and module aliases for ``utils.file_utils``
     and any facade module that re-exports ``atomic_write_*``, keyed by scope.
@@ -438,7 +454,7 @@ def _collect_atomic_write_aliases(
         if target in exporting:
             return True
         if use_disk_fallback:
-            return _module_reexports_atomic_write(target, disk_cache)
+            return _module_reexports_atomic_write(target, disk_cache, parsed_trees)
         return False
 
     module_direct: dict[str, str] = {}
@@ -481,6 +497,8 @@ def _collect_atomic_write_aliases(
         scope: ast.AST,
         enclosing_funcs: tuple[ast.AST, ...],
     ) -> None:
+        if isinstance(node, ast.expr):
+            return  # an import is a statement, so no expression contains one
         if isinstance(node, ast.ImportFrom):
             src_mod = _resolve_import_from(mod_name, is_pkg_init, node.level, node.module)
             if _is_atomic_module(src_mod):
@@ -737,6 +755,8 @@ _ASYNCIO_AWAITABLE_ARG = {
     "create_task": "coro",
     "run_coroutine_threadsafe": "coro",
 }
+# Every method name ``_awaitable_argument_slots`` recognises.
+_SLOT_CALL_NAMES = frozenset({*_ASYNCIO_AWAITABLE_ARG, "gather", "as_completed"})
 
 
 # Receivers trusted for ``<receiver>.create_task(coro)``: event loops and
@@ -1148,27 +1168,36 @@ class AsyncBlockingChecker(ast.NodeVisitor):
         # depth-1 pass does not apply, so ``gather(foo())`` still reports a
         # risky sync ``foo`` exactly as it did before slots existed.
         self._slot_call_ids: set[int] = set()
-        # ``(_scope_info verdicts, is_class_body)`` of the module and each
-        # enclosing function / class body / comprehension, innermost last;
-        # a plain-name receiver resolves in the innermost scope that binds
-        # it. A class body is visible only to code directly inside it, not
-        # to its methods or comprehensions (Python's own rule).
-        self._task_owner_scopes: list[tuple[ScopeVerdicts, bool]] = []
+        # ``(scope, is_class_body)`` of the module and each enclosing
+        # function / class body / comprehension, innermost last; a plain-name
+        # receiver resolves in the innermost scope that binds it. A class
+        # body is visible only to code directly inside it, not to its methods
+        # or comprehensions (Python's own rule). Comprehensions store their
+        # verdicts; for the others ``_verdicts`` works them out on demand,
+        # because few receivers are ever looked up.
+        self._task_owner_scopes: list[tuple[ast.AST | ScopeVerdicts, bool]] = []
         self._scope_cache: dict[int, tuple[ScopeVerdicts, dict[str, bool], dict[str, bool]]] = {}
         # Set per module in visit_Module; see ``_asyncio_is_module``.
-        self._asyncio_is_module = True
+        self._module: ast.Module | None = None
         # Set per module in visit_Module; see ``_annotations_are_postponed``.
         self._annotations_run = True
 
     # ── function tracking ────────────────────────────────────────────────
     def visit_Module(self, node: ast.Module) -> None:
-        self._asyncio_is_module = _asyncio_is_module(node)
+        self._module = node
+        self.__dict__.pop("_asyncio_is_module", None)
         self._annotations_run = not _annotations_are_postponed(node)
-        self._task_owner_scopes.append((self._verdicts(node), False))
+        self._task_owner_scopes.append((node, False))
         self.generic_visit(node)
         self._task_owner_scopes.pop()
 
-    def _verdicts(self, scope: ast.AST) -> ScopeVerdicts:
+    @cached_property
+    def _asyncio_is_module(self) -> bool:
+        return self._module is None or _asyncio_is_module(self._module)
+
+    def _verdicts(self, scope: ast.AST | ScopeVerdicts) -> ScopeVerdicts:
+        if isinstance(scope, dict):
+            return scope
         verdicts = _scope_info(scope, annotations=self._annotations_run, cache=self._scope_cache)[0]
         if not self._asyncio_is_module:
             # Constructor bindings are only meaningful on the real module.
@@ -1179,7 +1208,7 @@ class AsyncBlockingChecker(ast.NodeVisitor):
         for expr in _definition_time_exprs(node, annotations=self._annotations_run):
             self.visit(expr)
         self._func_stack.append(kind)
-        self._task_owner_scopes.append((self._verdicts(node), False))
+        self._task_owner_scopes.append((node, False))
         prev_aliases = self._active_atomic_aliases
         self._enclosing_funcs.append(node)
         if isinstance(self._atomic_aliases, ScopedAtomicAliases):
@@ -1198,7 +1227,7 @@ class AsyncBlockingChecker(ast.NodeVisitor):
         # the class body, not to methods inside it).
         for expr in _definition_time_exprs(node, annotations=self._annotations_run):
             self.visit(expr)
-        self._task_owner_scopes.append((self._verdicts(node), True))
+        self._task_owner_scopes.append((node, True))
         prev_aliases = self._active_atomic_aliases
         if isinstance(self._atomic_aliases, ScopedAtomicAliases):
             self._active_atomic_aliases = self._atomic_aliases.for_chain((*self._enclosing_funcs, node))
@@ -1247,14 +1276,14 @@ class AsyncBlockingChecker(ast.NodeVisitor):
     visit_GeneratorExp = _visit_comprehension
 
     def _is_task_owner_name(self, name: str) -> bool:
-        for depth, (verdicts, is_class_body) in enumerate(reversed(self._task_owner_scopes)):
+        for depth, (scope, is_class_body) in enumerate(reversed(self._task_owner_scopes)):
             if is_class_body and depth:
                 continue
-            verdict = verdicts.get(name)
+            verdict = self._verdicts(scope).get(name)
             if verdict is None or verdict == _DECLARED_NONLOCAL:
                 continue
             if verdict == _DECLARED_GLOBAL:
-                return self._task_owner_scopes[0][0].get(name) is True
+                return self._verdicts(self._task_owner_scopes[0][0]).get(name) is True
             return bool(verdict)
         return False
 
@@ -1299,6 +1328,8 @@ class AsyncBlockingChecker(ast.NodeVisitor):
         # TypeError, so the argument must be a coroutine/future. Only
         # these positions are marked; other arguments (and the outer
         # call itself) keep the normal checks.
+        if not isinstance(call.func, ast.Attribute) or call.func.attr not in _SLOT_CALL_NAMES:
+            return
         for arg in _awaitable_argument_slots(
             call, self._is_task_owner_name, asyncio_is_module=self._asyncio_is_module,
         ):
@@ -1307,8 +1338,10 @@ class AsyncBlockingChecker(ast.NodeVisitor):
 
     # ── the actual checks ────────────────────────────────────────────────
     def visit_Call(self, node: ast.Call) -> None:
-        self._mark_awaitable_arguments(node)
         if self._in_async_context():
+            # An argument runs in the same function as the call, so slots
+            # outside async code suppress nothing and need no marking.
+            self._mark_awaitable_arguments(node)
             awaited = id(node) in self._awaited_call_ids
             # queue/thread/socket heuristics are name-based type guesses;
             # an ``await`` (or an asyncio awaitable slot) proves the
@@ -1485,6 +1518,8 @@ def check_file(
     ambiguous_async_names: set[str] | None = None,
     atomic_aliases: AtomicAliases | None = None,
 ) -> list[tuple[int, int, str]]:
+    if "async" not in source:
+        return []  # only code inside an ``async def`` is ever flagged
     if atomic_aliases is None:
         atomic_aliases = _collect_atomic_write_aliases(tree, path=path)
     checker = AsyncBlockingChecker(
@@ -1498,6 +1533,23 @@ def check_file(
     return checker.violations
 
 
+@contextmanager
+def _gc_paused() -> Iterator[None]:
+    """Keep the cycle collector from re-walking the trees over and over.
+
+    Syntax trees hold no reference cycles, so there is nothing for it to free,
+    and passing over millions of live nodes again and again doubles the run time.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+@_gc_paused()
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check for blocking calls in async def bodies.")
     parser.add_argument(
@@ -1520,6 +1572,7 @@ def main(argv: list[str] | None = None) -> int:
         parsed.append((file, source, tree))
 
     atomic_modules = _collect_atomic_exporting_modules(parsed)
+    parsed_trees = {file: tree for file, _source, tree in parsed}
     disk_cache: dict[str, bool] = {}
 
     # Pass 1: build the risky-sync-def index with facade-aware atomic-write aliases.
@@ -1533,6 +1586,7 @@ def main(argv: list[str] | None = None) -> int:
             path=rel,
             atomic_modules=atomic_modules,
             disk_cache=disk_cache,
+            parsed_trees=parsed_trees,
         )
         aliases_by_file[file] = file_aliases
         # Re-seed indexer.risky entries with the relative path for nicer

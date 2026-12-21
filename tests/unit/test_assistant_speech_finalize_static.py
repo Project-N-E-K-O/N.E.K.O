@@ -16,7 +16,7 @@
 
 The bug this guards (issue #1566) is a timing one: an empty audio queue means
 "nothing in hand right now", not "nothing more is coming".  Grepping the source
-cannot tell those apart, so this suite loads app-state.js and
+cannot tell those apart, so this suite loads app-state.ts and
 app-audio-playback.js into a node vm with controllable timers and drives the
 real state machine through each ordering.
 """
@@ -31,7 +31,7 @@ import pytest
 from tests.node_harness import run_node_script
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-STATE_PATH = PROJECT_ROOT / "static" / "app" / "app-state.js"
+FOUNDATION_HELPER = PROJECT_ROOT / "tests/frontend/foundation-source.cjs"
 PLAYBACK_PATH = PROJECT_ROOT / "static" / "app" / "app-audio-playback.js"
 
 
@@ -40,8 +40,9 @@ HARNESS = r"""
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const STATE_SRC = fs.readFileSync(__STATE_PATH__, 'utf8');
-const PLAYBACK_SRC = fs.readFileSync(__PLAYBACK_PATH__, 'utf8');
+const STATE_SRC = require(__FOUNDATION_HELPER__).foundationScript('app-state');
+const { flatDomainScript } = require(require('node:path').join(process.cwd(), 'tests/helpers/flat-domain-source.cjs'));
+const PLAYBACK_SRC = flatDomainScript(__PLAYBACK_PATH__);
 
 class CustomEventLike {
   constructor(type, init) {
@@ -107,7 +108,7 @@ function createHarness() {
     clearTimeout: win.clearTimeout,
   };
   vm.createContext(sandbox);
-  vm.runInContext(STATE_SRC, sandbox, { filename: 'app-state.js' });
+  vm.runInContext(STATE_SRC, sandbox, { filename: 'app-state.ts' });
   vm.runInContext(PLAYBACK_SRC, sandbox, { filename: 'app-audio-playback.js' });
 
   const S = win.appState;
@@ -127,6 +128,12 @@ function createHarness() {
     return dispatched
       .filter((e) => e.type === 'neko-assistant-speech-end')
       .map((e) => (e.detail || {}).turnId);
+  }
+
+  function endedStates() {
+    return dispatched
+      .filter((e) => e.type === 'neko-speech-playback-state' && (e.detail || {}).ended === true)
+      .map((e) => [e.detail.reason, e.detail.active, e.detail.turnId]);
   }
 
   // 把一轮摆成"已经放过音频、四个队列此刻都空了"——
@@ -152,7 +159,7 @@ function createHarness() {
 
   return {
     win, S, mod, timers,
-    flushTimers, speechEnds, primeSpeakingTurn, turnEnd,
+    flushTimers, speechEnds, endedStates, primeSpeakingTurn, turnEnd,
     pendingTimers() { return timers.size; },
   };
 }
@@ -175,10 +182,12 @@ const report = {};
   h.mod.rememberAssistantAudioSpeechTurn('sid-1', 'T1');
   h.turnEnd('T1');
   report.gap_speech_ends = h.speechEnds();
+  report.gap_ended_states = h.endedStates();
   report.gap_armed_timer = h.pendingTimers() > 0;
   h.mod.noteAssistantAudioStreamClosed('sid-1');
   await drainQueue(h);
   report.gap_after_audio_done = h.speechEnds();
+  report.gap_after_ended_states = h.endedStates();
   report.gap_timer_cleared = h.pendingTimers();
 }
 
@@ -335,7 +344,7 @@ def _report() -> dict:
 
     script = (
         HARNESS
-        .replace("__STATE_PATH__", json.dumps(str(STATE_PATH)))
+        .replace("__FOUNDATION_HELPER__", json.dumps(str(FOUNDATION_HELPER)))
         .replace("__PLAYBACK_PATH__", json.dumps(str(PLAYBACK_PATH)))
     )
     result: subprocess.CompletedProcess[str] = run_node_script(
@@ -364,6 +373,12 @@ def test_audio_done_finalizes_immediately(report):
     """The authoritative signal releases the gate without waiting for give-up."""
     assert report["gap_after_audio_done"] == ["T1"]
     assert report["gap_timer_cleared"] == 0
+
+
+def test_playback_state_says_ended_only_once_the_turn_is_over(report):
+    """Captions show the rest at once on ``ended``; a gap must not claim it."""
+    assert report["gap_ended_states"] == []
+    assert report["gap_after_ended_states"] == [["speech_end", False, "T1"]]
 
 
 def test_give_up_timer_finalizes_when_signal_never_arrives(report):

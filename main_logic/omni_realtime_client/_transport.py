@@ -589,7 +589,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         if not self._realtime_transport().capabilities.uses_json_events:
             # Dedicated methods handle Gemini events; return directly here.
             # Gemini does not support events such as session.update / conversation.item.create.
-            logger.debug(f"Gemini mode: skipping WebSocket event {event.get('type', 'unknown')}")
+            logger.debug("Dedicated transport skipped Realtime event %s", event.get("type", "unknown"))
             return False
 
         # Backpressure: check throttling.
@@ -913,6 +913,9 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         """Handle user interruption of the current response."""
         if connection_still_ours is not None and not connection_still_ours():
             return
+        if getattr(self, "_is_openai_live", False) is True:
+            await self.cancel_response(send_guard=connection_still_ours)
+            return
         if not self._is_responding:
             return
 
@@ -977,7 +980,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         self._is_first_transcript_chunk = True
 
     async def handle_messages(self) -> None:
-        # Non-JSON transports (Gemini Live SDK) run their own receive loop.
+        # Provider-specific event streams don't share Realtime's response lifecycle.
         transport = self._realtime_transport()
         if not transport.capabilities.uses_json_events:
             await transport.run_receive_loop(self)

@@ -1071,7 +1071,7 @@ async def test_remove_batch_keeps_servers_when_chat_cleanup_fails(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_chat_poll_transport_error_cancels_run_and_preserves_mcp_timeout(monkeypatch):
-    import httpx
+    import httpx2 as httpx
     import plugin.plugins.mcp_adapter as module
     plugin = MCPAdapterPlugin(_Ctx())
     captured = []
@@ -1632,7 +1632,7 @@ async def test_pending_tool_whose_removal_failed_is_registered_again_on_enable(m
 
 @pytest.mark.asyncio
 async def test_confirm_never_moves_a_mapping_without_a_local_handler(monkeypatch):
-    import httpx
+    import httpx2 as httpx
 
     plugin = MCPAdapterPlugin(_Ctx())
     cfg = {"srv": {"transport": "stdio", "command": "demo", "inject_to_chat": True}}

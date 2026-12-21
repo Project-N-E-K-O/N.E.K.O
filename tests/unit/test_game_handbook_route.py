@@ -2,10 +2,10 @@
 
 import asyncio
 import json
+import os
 import threading
 import time
 from itertools import count
-from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -13,10 +13,12 @@ import pytest
 from main_routers import game_router
 from main_routers.game_router._runtime_chat import _run_game_chat
 from tests.unit.game_route_test_helpers import gr_patch_all
-from tests.unit.test_game_library import label, match as match
+from tests.unit.test_game_library import answer, label, match as match, pending_question
 from tests.unit.test_life_text_ingress import chat as chat
 from utils import external_route_registry as routes
 from utils.locale_text import get_locale_text
+
+from tests.support.websocket_source_harness import read_websocket_source
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -35,10 +37,12 @@ async def playing(chat, match, monkeypatch):
     match()
     ids = count()
 
-    async def send(text, **options):
+    async def send(text, *, approve=False, **options):
         message = {"input_type": "text", "data": text, "request_id": f"req-{next(ids)}", **options}
         before = manager.render_chat_blocks.await_count
         assert await routes.route_external_stream_message(manager.lanlan_name, message) is routes.RouteClaim.CLAIMED
+        if approve:
+            assert await answer(chat) == "applied"
         if manager.render_chat_blocks.await_count == before:
             return None
         assert manager.render_chat_blocks.await_count == before + 1
@@ -63,9 +67,14 @@ async def test_typed_handbook_commands_are_local_during_game_takeover(playing, m
     opened = await send("打开游戏手册", source="react-chat-window")
     model.assert_not_awaited()
     assert page and opened.splitlines()[0] == page
-    assert await send("收藏这条游戏教程") == label("zh-CN", "saved")
+    if cold:
+        # A cold game chat can display a page without an active confirmation channel.
+        assert await send("收藏这条游戏教程") is None
+    else:
+        assert await send("收藏这条游戏教程", approve=True) == label("zh-CN", "saved")
     match("badminton", "later")
-    assert await send("看看你的游戏笔记", source="legacy-text-button") == page
+    expected = label("zh-CN", "missing") if cold else page
+    assert await send("看看你的游戏笔记", source="legacy-text-button") == expected
     model.assert_not_awaited()
     ends = chat.manager._send_turn_end_to_frontend.await_args_list
     assert [call.args[0]["request_id"] for call in ends] == ["req-0", "req-1", "req-2"]
@@ -153,7 +162,7 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
             assert turn_context is None
         if command:
             # The response is already in flight when the typed opt-out arrives.
-            await send(command)
+            await send(command, approve=command != "这局别剧透")
             pending = chat.component("games").choice.pending
             if pending is not None:
                 await pending
@@ -163,12 +172,12 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
     chunks = []
     session = Mock(stream_text=AsyncMock(side_effect=respond))
     entry = dict(lanlan_name=name, game_type="badminton", session_id="m1", session=session,
-                 reply_chunks=chunks, lanlan_prompt="", user_language="zh-CN",
+                 reply_chunks=chunks, character_prompt="", user_language="zh-CN",
                  last_activity=time.time(), lock=asyncio.Lock(), instructions="stub")
     monkeypatch.setitem(games._game_sessions, games._game_session_key(name, "badminton", "m1"), entry)
     event = {"kind": kind, "mode": "duel", "aim_duration": elapsed,
              "currentState": {"game": "badminton", "mode": "duel"}}
-    result = await _run_game_chat("badminton", "m1", event, lanlan_name=name, expected_route_state=state)
+    result = await _run_game_chat("badminton", "m1", event, character_name=name, expected_route_state=state)
     assert not result.get("error"), result
     session.stream_text.assert_awaited_once()
     model.assert_not_awaited()
@@ -178,6 +187,185 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
         assert chunks == []
     else:
         assert result["line"] == "注意蓄力"
+
+
+@pytest.mark.parametrize("restore", [False, True])
+@pytest.mark.parametrize("boundary", ["window", "renewed", "input", "round", "committed"])
+async def test_hint_worker_rechecks_before_mutating_the_marker(playing, chat, match, monkeypatch, boundary, restore):
+    from main_logic import game_hint_preferences
+    from main_logic.role_runtime import install_game, install_life
+
+    send, model = playing
+    identity = install_life.profile(chat)
+    manager = chat.manager
+    assert game_hint_preferences.set(identity, "badminton", restore)
+    save = game_hint_preferences.set
+    started, release = threading.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    live = install_game._live
+
+    def checked_route(name, game=None):
+        if game is None:
+            assert asyncio.get_running_loop() is loop
+        return live(name, game)
+
+    def worker(*args, **kwargs):
+        # The job has left the event loop. Pause before file work, or after the
+        # actual disk change to prove that a late handoff cannot undo a commit.
+        if boundary == "committed":
+            result = save(*args, **kwargs)
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError("hint worker not released")
+        return result if boundary == "committed" else save(*args, **kwargs)
+
+    store = Mock(side_effect=worker)
+    monkeypatch.setattr(install_game, "_live", checked_route)
+    monkeypatch.setattr(game_hint_preferences, "set", store)
+    await send("恢复这款游戏的默认提示" if restore else "这款游戏以后只陪我玩，不主动讲攻略")
+    confirmation = asyncio.create_task(answer(chat))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        if boundary == "renewed":
+            manager.websocket._neko_action_scope = "renewed"
+        elif boundary == "input":
+            await send("你刚才是不是在放水？")
+        elif boundary == "round":
+            match(activation="later")
+        else:
+            manager.websocket = Mock(send_json=AsyncMock(), _neko_action_scope="controller")
+    finally:
+        release.set()
+    result = await confirmation
+    expected = not restore if boundary == "committed" else restore
+    assert game_hint_preferences.read(identity, "badminton") is expected
+    assert chat.component("games").choice.disabled is expected
+    assert result == ("applied" if boundary == "committed" else "not_taken")
+    store.assert_called_once()
+    assert model.await_count == int(boundary == "input")
+
+
+@pytest.mark.parametrize("change", ["window", "input"])
+async def test_hint_opt_out_superseded_after_fsync(playing, chat, monkeypatch, change):
+    from main_logic import game_hint_preferences
+    from main_logic.role_runtime import install_life
+
+    send, model = playing
+    identity = install_life.profile(chat)
+    marker = game_hint_preferences._marker(identity, "badminton")
+    assert game_hint_preferences.read(identity, "badminton") is False
+    synced, release = threading.Event(), threading.Event()
+    fsync = os.fsync
+
+    def pause_after_sync(fd):
+        fsync(fd)
+        synced.set()
+        if not release.wait(5):
+            raise TimeoutError("hint marker not released")
+
+    await send("这款游戏以后只陪我玩，不主动讲攻略")
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", pause_after_sync)
+            confirmation = asyncio.create_task(answer(chat))
+            assert await asyncio.to_thread(synced.wait, 3)
+        # Only the staged file exists. The confirmation must still be revocable.
+        staged, = marker.parent.iterdir()
+        assert staged != marker and staged.stat().st_size > 0
+        if change == "input":
+            await send("你刚才是不是在放水？")
+        else:
+            chat.manager.websocket = Mock(send_json=AsyncMock(), _neko_action_scope="controller")
+    finally:
+        release.set()
+
+    assert await confirmation == "not_taken"
+    assert game_hint_preferences.read(identity, "badminton") is False
+    assert chat.component("games").choice.disabled is False
+    assert not staged.exists()
+    assert model.await_count == int(change == "input")
+
+
+@pytest.mark.parametrize("change", ["input", "opted_out", "unreadable", "paused", "renewed", "later", "round", "failed"])
+async def test_queued_hint_change_keeps_the_effective_preference(playing, chat, match, monkeypatch, change):
+    from main_logic import game_hint_preferences
+    from main_logic.role_runtime import game_hint, install_game, install_life
+
+    send, model = playing
+    state = match()
+    manager = chat.manager
+    games = chat.component("games")
+    identity = install_life.profile(chat)
+    disabled = change == "opted_out"
+    disable, restore = "这款游戏以后只陪我玩，不主动讲攻略", "恢复这款游戏的默认提示"
+    started, release = threading.Event(), threading.Event()
+    saved = game_hint_preferences.set
+    writes = []
+
+    def write(profile, game, value, **kwargs):
+        writes.append(value)
+        if len(writes) == 1:
+            # The previous command already reached disk. Its receipt is still in flight.
+            assert saved(profile, game, value, **kwargs)
+            started.set()
+            return release.wait(5)
+        return change != "failed" and saved(profile, game, value, **kwargs)
+
+    monkeypatch.setattr(game_hint_preferences, "set", write)
+    notices = asyncio.Queue()
+    manager.send_status.side_effect = lambda text, **kwargs: notices.put_nowait(text)
+
+    async def approve(text):
+        await send(text)
+        task = asyncio.create_task(answer(chat))
+        assert await asyncio.wait_for(notices.get(), 3) == label("zh-CN", "hintChoice")
+        return task
+
+    later = None
+    try:
+        first = await approve(disable if disabled else restore)
+        assert await asyncio.to_thread(started.wait, 3)
+        assert game_hint_preferences.read(identity, "badminton") is disabled
+        second = await approve(restore if disabled else disable)
+        assert not second.done() and writes == [disabled]
+        if change == "later":
+            later = await approve(disable)
+        elif change == "round":
+            state = match(activation="next")
+            game_hint.choice(chat, state)
+        elif change == "paused":
+            await send("这局别剧透")
+            assert notices.get_nowait() == label("zh-CN", "hintChoice")
+        elif change == "renewed":
+            manager.websocket._neko_action_scope = "renewed"
+        elif change != "failed":
+            if change == "unreadable":
+                monkeypatch.setattr(game_hint_preferences, "read", Mock(return_value=None))
+            await send("你刚才是不是在放水？")
+        latest = games.choice
+    finally:
+        release.set()
+
+    assert await first == "applied"
+    assert await second == "not_taken"
+    if later is not None:
+        assert await later == "applied"
+    if latest.pending is not None:
+        await latest.pending
+    assert games.choice is latest
+    assert writes == ([False, True] if change in ("later", "failed") else [disabled])
+    if change == "failed":
+        assert notices.get_nowait() == label("zh-CN", "hintNotSaved")
+    assert notices.empty()
+    expected = None if change in ("failed", "unreadable") else (disabled or change == "later")
+    assert latest.disabled is expected
+    event = {"kind": "long_aim", "mode": "duel", "aim_duration": 6.1,
+             "currentState": {"game": "badminton", "mode": "duel"}}
+    options, current = await install_game.aim_options(manager, state, event)
+    assert current()
+    facts = options["turn_context"].request_ephemeral().content
+    assert ("badminton.startTutorial.charge" in facts) == (expected is False and change != "paused")
+    assert model.await_count == int(change in ("input", "opted_out", "unreadable"))
 
 
 @pytest.mark.parametrize("entry,outcome", [
@@ -206,7 +394,7 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
     state = match()
     started, release = threading.Event(), threading.Event()
 
-    def write(_identity, _game, disabled):
+    def write(_identity, _game, disabled, **kwargs):
         if not disabled:  # The later restore command succeeds.
             return True
         started.set()
@@ -219,6 +407,9 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
     store = Mock(side_effect=write)
     monkeypatch.setattr(game_hint_preferences, "set", store)
     accepted = label("zh-CN", "hintChoice")
+    announced = asyncio.Event()
+    manager.send_status.side_effect = lambda *args, **kwargs: announced.set()
+    replacement = None
     if outcome == "ui_language":
         manager._user_language_explicit = True
         manager._conversation_turn_language = "zh-CN"
@@ -233,7 +424,10 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
         # The user command must finish while storage is still blocked.
         await asyncio.wait_for(send("这款游戏以后只陪我玩，不主动讲攻略"), timeout=2)
         manager.session.stream_text.assert_not_awaited()
+        store.assert_not_called()
+        confirmation = asyncio.create_task(answer(chat))
         assert await asyncio.to_thread(started.wait, 2)
+        await asyncio.wait_for(announced.wait(), 2)
         manager.send_status.assert_awaited_once_with(accepted)
         manager._send_turn_end_to_frontend.assert_awaited_once()
         pending = games.choice.pending
@@ -257,9 +451,13 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
             state["_exit_flow_started"] = True
         elif outcome == "replaced":
             await asyncio.wait_for(send("恢复这款游戏的默认提示"), timeout=2)
+            replacement = asyncio.create_task(answer(chat))
     finally:
         release.set()
 
+    assert await confirmation == ("applied" if outcome == "saved" else "not_taken")
+    if replacement is not None:
+        assert await replacement == "applied"
     await pending
     if games.choice.pending is not None:
         await games.choice.pending
@@ -309,6 +507,8 @@ async def test_hint_preference_without_storage_reports_failure_instead_of_accept
         await manager._process_stream_input(_input(data=command), on_dispatch_attempted=marker)
         marker.assert_called_once_with()
     manager.session.stream_text.assert_not_awaited()
+    assert chat.component("games").paused is None
+    assert await answer(chat) == "not_taken"
     assert chat.component("games").paused == "first"
     store.assert_not_called()
     model.assert_not_awaited()
@@ -340,7 +540,8 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
         if len(frames) == 2:
             notified.set()
 
-    manager.websocket = Mock(client_state=WebSocketState.CONNECTED, send_text=AsyncMock(side_effect=receive))
+    manager.websocket = Mock(client_state=WebSocketState.CONNECTED, send_text=AsyncMock(side_effect=receive),
+                             send_json=AsyncMock(), _neko_action_scope="controller")
     del manager.send_status  # Exercise the actual status envelope.
     store = Mock(return_value=False)
     monkeypatch.setattr(game_hint_preferences, "set", store)
@@ -359,7 +560,7 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
         await send(command)
     else:
         await manager._process_stream_input(_input(data=command), on_dispatch_attempted=Mock())
-    # The write task clears choice.pending before it sends the failure notice.
+    assert await answer(chat) == "not_taken"
     await asyncio.wait_for(notified.wait(), timeout=5)
     assert chat.component("games").choice.disabled is None
     store.assert_called_once()
@@ -376,7 +577,7 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
     locale = manager._conversation_render_language
     assert locale == ("en" if queued else "ja")
 
-    source = (Path(__file__).parents[2] / "static/app/app-websocket.js").read_text(encoding="utf-8")
+    source = read_websocket_source()
     start = source.index("var criticalErrorCodes = [")
     end = source.index("if (statusCode === 'CHARACTER_DISCONNECTED')", start)
     result = _run_settings_node_harness(
@@ -431,7 +632,7 @@ async def test_handbook_survives_five_seconds_between_game_heartbeats(playing, m
     state["last_heartbeat_at"] -= 5
     page = get_locale_text("zh-CN", "badminton.startTutorial.charge", "")
     assert page and (await send("打开游戏手册") or "").split("\n")[0] == page
-    assert await send("收藏这条游戏教程") == label("zh-CN", "saved")
+    assert await send("收藏这条游戏教程", approve=True) == label("zh-CN", "saved")
     assert await send("看看你的游戏笔记") == page
     model.assert_not_awaited()
     chat.manager.send_status.assert_not_awaited()
@@ -497,7 +698,7 @@ async def test_dropped_save_card_after_language_change_reports_once_without_repl
 
     send, model = playing
     manager = chat.manager
-    manager.websocket = Mock(client_state=WebSocketState.CONNECTED)
+    manager.websocket = Mock(client_state=WebSocketState.CONNECTED, _neko_action_scope="controller")
     page = await send("打开游戏手册")
     write = Mock(wraps=game_library._bookmark)
     monkeypatch.setattr(game_library, "_bookmark", write)
@@ -509,7 +710,7 @@ async def test_dropped_save_card_after_language_change_reports_once_without_repl
 
     manager.websocket.send_json = AsyncMock(side_effect=drop_card)
     manager.render_chat_blocks.side_effect = TurnMixin.render_chat_blocks.__get__(manager)
-    assert await send("收藏这条游戏教程") == label("zh-CN", "saved")
+    assert await send("收藏这条游戏教程", approve=True) == label("zh-CN", "saved")
     manager.send_status.assert_awaited_once_with(label("en", "interrupted"))
     write.assert_called_once()
     assert write.call_args.args[2] == "save"
@@ -561,3 +762,66 @@ async def test_streaming_handbook_changes_round_before_or_during_card_delivery(c
             manager.send_status.assert_not_awaited()
     finally:
         await chat.aclose()
+
+
+@pytest.mark.parametrize("change", ["reject", "round", "window", "input", "undelivered"])
+@pytest.mark.parametrize("command,key", [
+    ("这款游戏以后只陪我玩，不主动讲攻略", "disableHints"),
+    ("恢复这款游戏的默认提示", "resetHints"),
+    ("收藏这条游戏教程", "bookSave"),
+    ("取消收藏这条游戏教程", "bookForget"),
+])
+async def test_lasting_game_change_needs_its_original_card(
+    playing, match, chat, monkeypatch, command, key, change,
+):
+    from main_logic import game_hint_preferences
+    from main_logic.role_runtime import action_confirm, game_library, runtime
+
+    send, model = playing
+    manager = chat.manager
+    state = match()
+    write = Mock()
+    monkeypatch.setattr(game_hint_preferences, "set", write)
+    monkeypatch.setattr(game_library, "_bookmark", write)
+    if key == "bookSave":
+        assert await send("打开游戏手册")
+    if change == "undelivered":
+        manager.websocket.send_json.side_effect = OSError("card not sent")
+    assert await send(command) is None
+    write.assert_not_called()
+    if change == "undelivered":
+        await asyncio.sleep(0)
+        assert not action_confirm.pending(chat)
+    else:
+        frame = await pending_question(chat)
+        template = get_locale_text("zh-CN", "companionSession.intentConfirm." + key, "")
+        assert frame["question"]["question"] == template.format(game=label("zh-CN", "source_badminton"))
+        if change == "round":
+            state["_route_activation_id"] = "next"
+        elif change == "window":
+            manager.websocket = Mock()
+        elif change == "input":
+            runtime.interrupt(manager)
+        result = await answer(chat, "no" if change == "reject" else "yes", frame=frame)
+        assert result == ("declined" if change == "reject" else "not_taken")
+        assert await answer(chat, frame=frame) == "not_taken"
+    assert chat.component("games").paused is None
+    assert chat.component("games").choice is None
+    write.assert_not_called()
+    model.assert_not_awaited()
+
+
+async def test_approval_cannot_save_a_revised_tutorial(playing, chat, monkeypatch):
+    from main_logic.role_runtime import game_library
+
+    send, model = playing
+    assert await send("打开游戏手册")
+    assert await send("收藏这条游戏教程") is None
+    frame = await pending_question(chat)
+    monkeypatch.setattr(game_library, "_page", lambda *_: ("updated", "another revision"))
+    write = Mock()
+    monkeypatch.setattr(game_library, "_bookmark", write)
+    assert await answer(chat, frame=frame) == "not_taken"
+    write.assert_not_called()
+    assert chat.manager.render_chat_blocks.await_args.args[0][0]["text"] == label("zh-CN", "needPage")
+    model.assert_not_awaited()

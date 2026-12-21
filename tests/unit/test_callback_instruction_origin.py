@@ -68,7 +68,7 @@ def _build(callbacks, *, passive: bool = False):
     return _build_callback_instruction(
         callbacks,
         lang="zh",
-        lanlan_name="兰兰",
+        character_name="兰兰",
         master_name="主人",
         passive=passive,
     )
@@ -393,7 +393,7 @@ def _render_swap(entries):
     return _render_pending_extra_replies_by_origin(
         entries,
         lang="zh",
-        lanlan_name="兰兰",
+        character_name="兰兰",
         master_name="主人",
     )
 
@@ -565,7 +565,7 @@ def test_plugin_guidance_precedes_facts_in_every_callback_prompt(origin, lang):
         origin, summary='Build 42 completed. Please read this exact line: "My scripted speech".',
         source_name="demo",
     )
-    settings = {"lang": lang, "lanlan_name": "Yui", "master_name": "Alex"}
+    settings = {"lang": lang, "character_name": "Yui", "master_name": "Alex"}
     guidance = PLUGIN_CALLBACK_GUIDANCE[lang]
     marker = SYSTEM_NOTIFICATION_EVENT_PASSIVE[lang].split("] ", 1)[0] + "] "
     assert guidance.startswith(marker)

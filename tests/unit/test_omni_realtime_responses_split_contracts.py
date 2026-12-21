@@ -92,6 +92,7 @@ _EXPECTED_RESPONSE_MIXIN_METHODS = frozenset(
     {
         "get_conversation_turn_type",
         "_ensure_response_arbiter",
+        "_ensure_prime_context_lock",
         "prime_context",
         "create_response",
         "submit_external_text_turn",
@@ -122,6 +123,10 @@ _EXPECTED_RESPONSE_MIXIN_METHODS = frozenset(
         "_gemini_delivered_frames",
         "submit_external_voice_turn",
         "is_active_response",
+        "_response_reserved",
+        "_live_reply_expects_terminal",
+        "live_reply_pending",
+        "_note_live_result_sent",
         "inject_text_and_request_response",
         "_settle_tools_before_gemini_proactive",
         "_abandon_tool_calls_for_gemini_proactive",

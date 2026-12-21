@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -237,7 +238,7 @@ test('PNGTuber model reload and load cancellation retire only simulated speech',
     manager.setState = state => { manager.state = state; };
     manager.setupLayeredAdapter = async () => {};
     const driver = '../../static/app/app-muted-lipsync.js';
-    runScript(fs.readFileSync(path.join(__dirname, driver), 'utf8'), driver);
+    runScript(flatDomainScript(path.join(__dirname, driver)), driver);
 
     window.appMutedLipSync.appendText('静音时的旧回复', 'old-turn', true);
     assert.ok(manager.speakingMouthTimer);
@@ -753,7 +754,7 @@ function viewportRecoveryFixture({ electron = false, imageLoaded = true } = {}) 
         innerWidth: 1920,
         innerHeight: 1080,
         electronScreen: electron ? {} : undefined,
-        __LANLAN_IS_ELECTRON_PET__: electron,
+        __NEKO_IS_ELECTRON_PET__: electron,
         lanlan_config: { model_type: 'pngtuber' },
     });
     const timers = new Map();

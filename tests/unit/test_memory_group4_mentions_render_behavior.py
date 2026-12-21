@@ -73,7 +73,7 @@ def _mock_cm(base_dir: str, master_name: str = "主人"):
     )
     cm.aget_character_data = AsyncMock(return_value=cm.get_character_data.return_value)
     cm.get_memory_path = lambda name, filename: os.path.join(base_dir, name, filename)
-    cm.get_lanlan_memory_dir = lambda name: os.path.join(base_dir, name)
+    cm.get_character_memory_dir = lambda name: os.path.join(base_dir, name)
     cm.ensure_memory_directory = lambda name: (
         os.makedirs(os.path.join(base_dir, name), exist_ok=True)
         or os.path.join(base_dir, name)
@@ -84,8 +84,8 @@ def _mock_cm(base_dir: str, master_name: str = "主人"):
     cm.aget_model_api_config = AsyncMock(return_value=cm.get_model_api_config.return_value)
     cm.get_core_config.return_value = {}
     cm.aget_core_config = AsyncMock(return_value={})
-    cm.get_lanlan_config.return_value = {}
-    cm.aget_lanlan_config = AsyncMock(return_value={})
+    cm.get_character_config.return_value = {}
+    cm.aget_character_config = AsyncMock(return_value={})
     cm.get_name_mapping.return_value = {"human": master_name}
     cm.aget_name_mapping = AsyncMock(return_value={"human": master_name})
     return cm

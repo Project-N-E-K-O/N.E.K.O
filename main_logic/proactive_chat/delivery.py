@@ -209,7 +209,7 @@ async def _commit_proactive_delivery(
     dispatch: ProactiveDispatch | None = None,
     mgr: Any,
     proactive_sid: Any,
-    lanlan_name: str,
+    character_name: str,
     response_text: str,
     source_tag: str,
     active_channels: list[str],
@@ -241,7 +241,7 @@ async def _commit_proactive_delivery(
     primary_channel, source_links = build_proactive_response(
         source_tag,
         {
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "is_music_used": is_music_used,
             "selected_web_link": selected_web_link,
             "selected_music_link": selected_music_link,
@@ -311,7 +311,7 @@ async def _commit_proactive_delivery(
                 body=_proactive_pass_body(
                     PROACTIVE_REASON_DELIVERY_PREEMPTED,
                     message=message,
-                    lanlan_name=lanlan_name,
+                    lanlan_name=character_name,
                     turn_id=mgr.current_speech_id,
                 )
             ),
@@ -337,14 +337,14 @@ async def _commit_proactive_delivery(
         ):
             active_logger.info(
                 "[%s] buffered proactive TTS dropped after user interaction or takeover",
-                lanlan_name,
+                character_name,
             )
             await _release_proactive_turn(mgr, proactive_sid)
             return preempted("proactive TTS skipped: user became active")
         if tts_accepted is False:
             active_logger.warning(
                 "[%s] proactive TTS enqueue failed; committing text without audio",
-                lanlan_name,
+                character_name,
             )
         committed = await mgr.finish_proactive_delivery(
             response_text,
@@ -360,13 +360,13 @@ async def _commit_proactive_delivery(
     except Exception as exc:
         active_logger.warning(
             "[%s] buffered proactive delivery failed: %s",
-            lanlan_name,
+            character_name,
             exc,
         )
         if not await _release_proactive_turn(mgr, proactive_sid):
             active_logger.info(
                 "[%s] buffered delivery failed; sid not rotated (taken over or no longer owned)",
-                lanlan_name,
+                character_name,
             )
         return DeliveryCommit(
             result=ProactiveChatResult(
@@ -385,7 +385,7 @@ async def _commit_proactive_delivery(
         else:
             active_logger.info(
                 "[%s] 主动搭话被用户接管，短路下游写入（topic/memory/response）",
-                lanlan_name,
+                character_name,
             )
             # The TTS chunk was accepted before the final engagement check.
             # Retract it when UI-only engagement invalidates the commit.
@@ -393,6 +393,8 @@ async def _commit_proactive_delivery(
             message = "proactive delivery skipped: user took over turn"
         return preempted(message)
 
+    if dispatch is not None:
+        dispatch.delivered()
     return DeliveryCommit(
         result=None,
         delivery=CommittedDelivery(
@@ -427,13 +429,13 @@ class CommitmentOffer:
 
     def __init__(
         self,
-        lanlan_name: str,
+        character_name: str,
         commitment_ids: list[Any],
         *,
         clarification_ids: list[Any] | None = None,
         memory_server_port: int = MEMORY_SERVER_PORT,
     ) -> None:
-        self._lanlan_name = lanlan_name
+        self._character_name = character_name
         self._ids = list(commitment_ids)
         self._clarification_ids = list(clarification_ids or [])
         self._memory_server_port = memory_server_port
@@ -454,7 +456,7 @@ class CommitmentOffer:
         if not pending_commitments and not pending_clarifications:
             return
         commitments_ok, clarifications_ok = await _record_proactive_offers(
-            self._lanlan_name,
+            self._character_name,
             pending_commitments,
             pending_clarifications,
             clarification_count_ask=False,
@@ -475,7 +477,7 @@ class CommitmentOffer:
 
 
 async def _record_proactive_offers(
-    lanlan_name: str,
+    character_name: str,
     commitment_ids: list[Any],
     clarification_ids: list[Any] | None = None,
     *,
@@ -500,13 +502,13 @@ async def _record_proactive_offers(
             payload["clarification_count_ask"] = False
     try:
         response = await _get_internal_http_client().post(
-            f"http://127.0.0.1:{memory_server_port}/record_surfaced/{lanlan_name}",
+            f"http://127.0.0.1:{memory_server_port}/record_surfaced/{character_name}",
             json=payload,
             timeout=2.0,
         )
         body = response.json() if response.status_code == 200 else {}
     except Exception as exc:
-        logger.debug("[%s] 主动提示提供记录失败，投递时再记: %s", lanlan_name, exc)
+        logger.debug("[%s] 主动提示提供记录失败，投递时再记: %s", character_name, exc)
         return False, False
     if not isinstance(body, dict):
         return False, False
@@ -520,7 +522,7 @@ async def _record_committed_delivery(
     *,
     mgr: Any,
     delivery: CommittedDelivery,
-    lanlan_name: str,
+    character_name: str,
     response_text: str,
     source_tag: str,
     active_channels: list[str],
@@ -555,9 +557,9 @@ async def _record_committed_delivery(
         {"memory_dir": memory_dir} if memory_dir is not None else {}
     )
 
-    _record_proactive_chat(lanlan_name, response_text, primary_channel)
+    _record_proactive_chat(character_name, response_text, primary_channel)
     _record_proactive_material(
-        lanlan_name,
+        character_name,
         delivery.delivered_tag,
         _proactive_material_key(
             delivery.delivered_tag,
@@ -565,19 +567,19 @@ async def _record_committed_delivery(
             meme_content,
         ),
     )
-    _mini_game_invite_count_post_response_chat(lanlan_name)
-    await _increment_proactive_chat_total(lanlan_name, **state_storage_kwargs)
+    _mini_game_invite_count_post_response_chat(character_name)
+    await _increment_proactive_chat_total(character_name, **state_storage_kwargs)
     if surfaced_reflection_ids:
-        _record_reminiscence_usage(lanlan_name)
+        _record_reminiscence_usage(character_name)
 
     if has_unfinished_thread and (source_tag == "CHAT" or primary_channel == "chat"):
         try:
             mgr._activity_tracker.mark_unfinished_thread_used()
-            print(f"[{lanlan_name}] 跟进未收尾话题：mark_used")
+            print(f"[{character_name}] 跟进未收尾话题：mark_used")
         except Exception as exc:
             active_logger.warning(
                 "[%s] mark_unfinished_thread_used failed: %s",
-                lanlan_name,
+                character_name,
                 exc,
             )
 
@@ -598,19 +600,19 @@ async def _record_committed_delivery(
             if clarification_ids:
                 surfaced_payload["clarification_ids"] = clarification_ids
             await memory_client.post(
-                f"{memory_base}/record_surfaced/{lanlan_name}",
+                f"{memory_base}/record_surfaced/{character_name}",
                 json=surfaced_payload,
                 timeout=5.0,
             )
             print(
-                f"[{lanlan_name}] 记录 surfaced 反思: {len(surfaced_reflection_ids)} 条，"
+                f"[{character_name}] 记录 surfaced 反思: {len(surfaced_reflection_ids)} 条，"
                 f"承诺: {len(commitment_ids)} 条"
                 + (f"，澄清: {len(clarification_ids)} 条" if clarification_ids else "")
             )
     except Exception as exc:
         active_logger.debug(
             "[%s] 长期记忆后处理失败（不影响主流程）: %s",
-            lanlan_name,
+            character_name,
             exc,
         )
 
@@ -628,7 +630,7 @@ async def _record_committed_delivery(
             **state_storage_kwargs,
         )
         print(
-            f"[{lanlan_name}] 已记录 Web source 衰减历史: {selected_web_topic_key[:16]}"
+            f"[{character_name}] 已记录 Web source 衰减历史: {selected_web_topic_key[:16]}"
         )
 
     if selected_music_topic_key and (
@@ -647,7 +649,7 @@ async def _record_committed_delivery(
             **state_storage_kwargs,
         )
         print(
-            f"[{lanlan_name}] 已记录音乐 source 衰减历史: "
+            f"[{character_name}] 已记录音乐 source 衰减历史: "
             f"{selected_music_topic_key[:16]}"
         )
 
@@ -662,7 +664,7 @@ async def _record_committed_delivery(
             **state_storage_kwargs,
         )
         print(
-            f"[{lanlan_name}] 已记录表情包 source 衰减历史: "
+            f"[{character_name}] 已记录表情包 source 衰减历史: "
             f"{selected_meme_topic_key[:16]}"
         )
 
@@ -670,7 +672,7 @@ async def _record_committed_delivery(
         body=_proactive_chat_body(
             PROACTIVE_REASON_CHAT_DELIVERED,
             message="主动搭话已发送",
-            lanlan_name=lanlan_name,
+            lanlan_name=character_name,
             source_mode=effective_source_mode,
             source_tag=source_tag or "unknown",
             active_channels=active_channels,

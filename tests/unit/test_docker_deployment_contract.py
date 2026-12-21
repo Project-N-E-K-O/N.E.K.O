@@ -483,6 +483,30 @@ def test_dockerignore_excludes_dotenv_secrets_and_keeps_env_template():
     )
 
 
+def test_workspace_context_excludes_host_dependencies_secrets_and_stale_outputs():
+    patterns = [
+        line.strip()
+        for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    for path in (
+        "node_modules", "frontend/plugin-manager/node_modules", "frontend/shared/nested/node_modules",
+        ".npmrc", "frontend/app-shell/.npmrc", "frontend/plugin-manager/.npmrc",
+        "frontend/react-neko-chat/tsconfig.app.tsbuildinfo", "frontend/plugin-manager/dist",
+        "static/react/neko-chat", "static/dist/app-shell",
+    ):
+        assert _dockerignore_excludes(path, patterns), f"Host entry could leak into the image: {path}"
+
+    for path in (
+        "package.json", "package-lock.json", "frontend/app-shell/package.json",
+        "frontend/react-neko-chat/package.json", "frontend/plugin-manager/package.json",
+        "frontend/shared-yui-guide/package.json", "frontend/shared-contracts/package.json",
+        "static/avatar/avatar-ui-icons.js", "static/plugin-ui-sdk/display.js",
+    ):
+        for entry in (Path(path), *Path(path).parents):
+            assert not _dockerignore_excludes(entry.as_posix(), patterns), f"Build input excluded: {path}"
+
+
 def test_entrypoint_exports_shared_instance_id_before_starting_services():
     """Ensure Docker three-process launches share one NEKO_INSTANCE_ID for internal CSRF tokens (#4019 P4/R04)."""
     entrypoint_path = ROOT / "docker" / "entrypoint.sh"

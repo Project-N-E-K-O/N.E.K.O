@@ -88,6 +88,25 @@ def test_reload_page_notice_code_distinguishes_character_settings():
 
 
 @pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reload_notice_sends_localized_message_only_to_connected_page():
+    from starlette.websockets import WebSocketState
+    from main_routers.characters_router.notify import send_reload_page_notice
+
+    socket = SimpleNamespace(client_state=WebSocketState.CONNECTED, send_text=AsyncMock())
+    session = SimpleNamespace(websocket=socket)
+    message = "設定を更新しました"
+    assert await send_reload_page_notice(session, message, message_code="RELOAD_PAGE_PERSONA")
+    socket.client_state = WebSocketState.DISCONNECTED
+    assert not await send_reload_page_notice(session, message)
+    socket.send_text.assert_awaited_once()
+    frame = json.loads(socket.send_text.await_args.args[0])
+    assert list(frame) == ["type", "message"]
+    assert frame["type"] == "reload_page"
+    assert json.loads(frame["message"]) == {"code": "RELOAD_PAGE_PERSONA", "details": {"message": message}}
+
+
+@pytest.mark.unit
 def test_get_character_data_uses_persona_override_in_runtime_view():
     # Archived preset IDs resolve their full prompt again while retaining the stored profile.
 
@@ -734,6 +753,8 @@ async def test_clear_character_persona_selection_closes_original_session_when_re
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_update_catgirl_voice_id_ends_active_session_without_reload_page():
+    from main_routers.characters_router._card_identity import legacy_card_revision
+
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -745,6 +766,7 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
         characters = config_manager.load_characters()
         characters["猫娘"][current_name].setdefault("_reserved", {})["voice_id"] = "old-voice"
         config_manager.save_characters(characters)
+        before_role = config_manager.load_characters()["猫娘"][current_name]
 
         current_session = SimpleNamespace(
             is_active=True,
@@ -786,14 +808,25 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
                     _DummyRequest({"voice_id": "new-voice"}),
                 )
 
-        assert result == {"success": True, "session_restarted": True, "voice_id_changed": True}
+        saved_characters = config_manager.load_characters()
+        saved_role = saved_characters["猫娘"][current_name]
+        assert saved_role["_reserved"]["voice_id"] == "new-voice"
+        assert result == {
+            "success": True,
+            "session_restarted": True,
+            "voice_id_changed": True,
+            "delete_snapshot": {
+                "character_id": before_role["_reserved"]["character_id"],
+                "previous_revision": legacy_card_revision(before_role),
+                "delete_revision": legacy_card_revision(saved_role),
+            },
+        }
+        assert result["delete_snapshot"]["previous_revision"] != result["delete_snapshot"]["delete_revision"]
         reload_notice.assert_not_awaited()
         current_session.send_session_ended_by_server.assert_awaited_once_with()
         current_session.end_session.assert_awaited_once_with(by_server=True)
         current_session.reset_session_start_circuit.assert_called_once_with()
         init_one_catgirl.assert_awaited_once_with(current_name, is_new=False)
-        saved_characters = config_manager.load_characters()
-        assert saved_characters["猫娘"][current_name]["_reserved"]["voice_id"] == "new-voice"
 
 
 def _seed_recent_recovery_copy(recent_path: Path) -> Path:
@@ -1813,7 +1846,7 @@ async def test_same_preset_reselect_takes_full_path_while_self_settings_change_i
 
             # A pending row for another character does not block the shortcut.
             await test_ledger.begin_change(
-                lanlan_name="someone_else", setting_key="persona_preset", target_scope="character:someone_else",
+                character_name="someone_else", setting_key="persona_preset", target_scope="character:someone_else",
                 risk="high", via="test", old_value=None, new_value="frail_younger_sister",
                 pending_recent_clear=True,
             )
@@ -1825,7 +1858,7 @@ async def test_same_preset_reselect_takes_full_path_while_self_settings_change_i
 
             # A revert for this character still owes a recent clear: take the full path.
             await test_ledger.begin_change(
-                lanlan_name=name, setting_key="persona_preset", target_scope=f"character:{name}",
+                character_name=name, setting_key="persona_preset", target_scope=f"character:{name}",
                 risk="high", via="test", old_value="empathetic_older_sister", new_value="frail_younger_sister",
                 pending_recent_clear=True,
             )
@@ -2791,7 +2824,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             await router_module.clear_character_persona_selection(name)
             chars = config_manager.load_characters()
             card = chars["猫娘"][name]
-            from config.prompts.prompts_chara import get_lanlan_prompt
+            from config.prompts.prompts_chara import get_character_prompt
             from utils.config_manager.persona_payload import _resolve_effective_character_prompt
 
             authored = "你是古书店老板 Clara，从不使用猫娘口癖。"
@@ -2808,7 +2841,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
                 saved = config_manager.load_characters()["猫娘"][name]
                 assert saved["背景"] == "Clara runs an antique bookshop."
                 resolved = _resolve_effective_character_prompt(saved)
-                assert resolved == (get_lanlan_prompt(version="v2") + "\n\n" + authored if version == "v2" else authored)
+                assert resolved == (get_character_prompt(version="v2") + "\n\n" + authored if version == "v2" else authored)
 
             # 6) Card-level v1 survives switching to another v1-capable preset and clearing back to default;
             # unknown/unavailable synced preset rejects version toggle cleanly.

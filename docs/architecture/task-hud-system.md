@@ -16,7 +16,7 @@ AgentServerEventBridge ── ZMQ :48962 ──> MainServerAgentBridge
                                       character WebSocket
                                               │
                                               ▼
-static/app/app-websocket.js
+frontend/app-shell/src/websocket/handlers/agent-tasks.ts
     │ merge by task.id into window._agentTaskMap
     ▼
 static/common-ui-hud.js → window.AgentHUD (which tasks are shown, mapped to rows; answers, stops, visibility)
@@ -43,7 +43,7 @@ The state snapshot is filtered by `lanlan_name` before rebuilding `window._agent
 
 These are the HUD's names for the ledger statuses: the ledger's `working` is sent as `running` and `done` as `completed`.
 
-`app-websocket.js` merges each update into the existing task by `id` and preserves `params` when an update omits it.
+`handlers/agent-tasks.ts` merges each update into the existing task by `id` and preserves `params` when an update omits it.
 
 Common fields are:
 
@@ -89,7 +89,7 @@ Floating mode supports:
 
 `#agent-task-hud` is a fixed frame whose box always holds every visible part (the star, sill, cats, marks and bubble when collapsed; the panel when expanded). The desktop shell reads only this box for the X11, Wayland, touch and power-saving paths, so nothing is drawn outside it; the frame itself takes no pointer (`pointer-events: none`) and only the parts do, so the gaps between them pass clicks through on Windows and macOS. It is layered with the chat bar (z-index 100000, after it in the DOM): above the chat bar, below the panels that open beside her and the dialogs.
 
-Plugin content (`static/app/app-plugin-views.js`) hangs in the panel: a tab strip under the title row and the selected plugin's page in place of the task list (`AgentHUD.pluginMounts()`).
+Plugin content (`frontend/app-shell/src/features/app-plugin-views.ts`) hangs in the panel: a tab strip under the title row and the selected plugin's page in place of the task list (`AgentHUD.pluginMounts()`).
 
 Strings are read through the shared frontend i18n keys (`agent.taskHud.*`). Colors, radii, shadows and timings come from the style library's `--nk-*` variables.
 
@@ -124,20 +124,22 @@ POST /api/agent/admin/control
 
 ## Plugin display names
 
-The Agent Server cannot read another process's plugin runtime state directly. `app/agent_server/plugin_host.py` queries the embedded user-plugin service at `127.0.0.1:48916/plugins` and caches the ID-to-name map for 30 seconds. `app/agent_server/nekopower_mount.py` adds the friendly name to `params.plugin_name` when it sends a `user_plugin` task update; the HUD falls back to `plugin_id` or a localized type label.
+The Agent Server cannot read another process's plugin runtime state directly. `app/agent_server/plugin_host.py` queries the embedded user-plugin service (`/plugins`, default port 48916) and caches the ID-to-name map for 30 seconds. `app/agent_server/nekopower_mount.py` adds the friendly name to `params.plugin_name` when it sends a `user_plugin` task update; the HUD falls back to `plugin_id` or a localized type label.
 
-The embedded plugin service itself is hosted from the Agent Server process in an isolated Uvicorn thread. This replaces the old assumption that plugin state is owned by the Main Server.
+The embedded plugin service itself is hosted from the Agent Server process in an isolated Uvicorn thread.
 
 ## Deferred plugin tasks
 
-A successful user-plugin call can return `data.deferred: true` when scheduling is not the same as completion—for example, a reminder that should complete only when it fires.
+A successful plugin call can return `data.deferred: true`: the call is over, but the task is not. The task then stays `running` until something completes it.
+
+**This is host-internal and not supported for third-party plugins.** The SDK has no call to complete a task, and a plugin must not call N.E.K.O's local services itself. No built-in plugin relies on it today: the memo reminder keeps its `bind_task` entry only for compatibility. A plugin that finishes later returns a normal result ("started") and sends the outcome with [`push_message`](/plugins/push-message).
 
 ```text
-plugin run returns deferred + reminder_id
+plugin run returns deferred (and reminder_id)
         │
         ├─ commission stays working (HUD: running)
         ├─ deferred deadline = now + 1 hour
-        └─ plugin bind_task receives agent_task_id
+        └─ with a reminder_id: the plugin's bind_task entry receives agent_task_id
                          │
                          ▼ later callback
 POST :48915/api/agent/tasks/{task_id}/complete
@@ -160,10 +162,12 @@ The browser-facing cancellation endpoint is proxied under `/api/agent`. The defe
 
 | Concern | Current file |
 |---|---|
-| Live WebSocket merge and reconnect restore | `static/app/app-websocket.js` |
+| Live WebSocket updates | `frontend/app-shell/src/websocket/handlers/agent-tasks.ts` |
+| Reconnect snapshots and reconciliation | `frontend/app-shell/src/websocket/connection-lifecycle.ts`, `frontend/app-shell/src/websocket/agent-task-sync.ts` |
 | Which tasks are shown, mapping to rows, answers, stops, visibility, position | `static/common-ui-hud.js` |
 | HUD drawing and motion (shell, sill, bubble, rows, drag, resize) | `static/agent-hud/agent-hud-view.js`, `static/css/agent-task-hud.css` |
-| The question form (HUD rows and chat window) | `static/app/app-nekopower-ask.js` |
+| The question form (HUD rows and chat window) | `frontend/app-shell/src/features/app-nekopower-ask.ts` |
+| Plugin pages in the HUD | `frontend/app-shell/src/features/app-plugin-views.ts` |
 | Familiar pictures | `static/assets/familiars/hud/` |
 | HUD visibility setting | `app/agent_task_hud.py` |
 | Browser-facing Agent proxy | `main_routers/agent_router.py` |

@@ -299,7 +299,7 @@ def _saved_receipts(rows, pending_sources):
 class SynthesisMixin:
     @staticmethod
     def _synthesis_locale_text(facts: list[dict]) -> str:
-        """Return raw fact text without importance labels or watermarks."""
+        """Return raw fact text without importance labels or block delimiters."""
         return "\n".join(
             str(fact.get('text', ''))
             for fact in facts
@@ -308,7 +308,7 @@ class SynthesisMixin:
 
     async def synthesize_scoped_reflections(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         max_subjects: int = 1,
         subject_locale_resolver=None,
@@ -325,7 +325,7 @@ class SynthesisMixin:
         from memory.facts import safe_importance
         from memory.scopes import subject_from_entry
 
-        facts = await self._fact_store.aload_facts(lanlan_name)
+        facts = await self._fact_store.aload_facts(character_name)
         grouped: dict[tuple[str, str], dict] = {}
         for fact in facts or []:
             if not isinstance(fact, dict):
@@ -354,7 +354,7 @@ class SynthesisMixin:
         small = {key: {(f.get('entity') or '', f['id']) for f in bucket['facts']} for key, bucket in grouped.items()
                  if _fresh_fact_count(bucket['facts']) < MIN_FACTS_FOR_REFLECTION}
         if small:
-            for row in await self.aload_reflections(lanlan_name, include_archived=True):
+            for row in await self.aload_reflections(character_name, include_archived=True):
                 owner = subject_from_entry(row) if isinstance(row, dict) else None
                 if owner and (key := (owner.key, owner.scope)) in small:
                     if next(_saved_receipts([row], small[key]), None):
@@ -374,7 +374,7 @@ class SynthesisMixin:
         if cursors is None:
             cursors = {}
             self._scoped_synth_cursor = cursors
-        last_served = cursors.get(lanlan_name)
+        last_served = cursors.get(character_name)
         start = 0
         if last_served is not None:
             for i, bucket in enumerate(ready):
@@ -384,31 +384,31 @@ class SynthesisMixin:
         created: list[dict] = []
         for offset in range(min(max_subjects, len(ready))):
             bucket = ready[(start + offset) % len(ready)]
-            cursors[lanlan_name] = (
+            cursors[character_name] = (
                 bucket['subject'].key, bucket['subject'].scope,
             )
             selected_locale = None
             if subject_locale_resolver is not None:
                 try:
                     selected_locale = await subject_locale_resolver(
-                        lanlan_name,
+                        character_name,
                         bucket['subject'],
                     )
                 except Exception as locale_error:  # noqa: BLE001
                     logger.warning(
-                        f"[ReflectionSynth] {lanlan_name}/"
+                        f"[ReflectionSynth] {character_name}/"
                         f"{bucket['subject'].key}: scoped prompt locale "
                         f"解析失败，使用角色 locale: {locale_error}"
                     )
             from utils.language_utils import language_context
             with language_context(selected_locale):
                 created.extend(await self.synthesize_reflections(
-                    lanlan_name, subject=bucket['subject'],
+                    character_name, subject=bucket['subject'],
                 ))
         return created
 
     async def synthesize_reflections(
-        self, lanlan_name: str, *, subject=None,
+        self, character_name: str, *, subject=None,
     ) -> list[dict]:
         """Synthesize pending reflections from accumulated unabsorbed facts.
 
@@ -421,7 +421,7 @@ class SynthesisMixin:
         are checked again under the fact lock, even when newer facts arrived.
         """
         from memory import organizer
-        if not organizer.allowed(lanlan_name, subject):
+        if not organizer.allowed(character_name, subject):
             # Every caller reaches synthesis through here, so one check covers the
             # background loop and the reflect endpoint alike.
             return []
@@ -430,19 +430,19 @@ class SynthesisMixin:
         from memory.scopes import coerce_subject, entry_matches_subject
         memory_subject = coerce_subject(subject)
         forget_epoch = (
-            self._subject_forget_epoch(lanlan_name, memory_subject)
+            self._subject_forget_epoch(character_name, memory_subject)
             if memory_subject is not None else None
         )
         if memory_subject is None:
-            unabsorbed = await self._fact_store.aget_unabsorbed_facts(lanlan_name)
+            unabsorbed = await self._fact_store.aget_unabsorbed_facts(character_name)
         else:
             unabsorbed = await self._fact_store.aget_unabsorbed_facts(
-                lanlan_name, subject=memory_subject,
+                character_name, subject=memory_subject,
             )
         if not unabsorbed:
             return []
         # Promotion keeps its verified receipt. Cold archive stubs have no portable source proof.
-        stored = await self.aload_reflections(lanlan_name, include_archived=True)
+        stored = await self.aload_reflections(character_name, include_archived=True)
         existing_reflections = [row for row in stored if row.get('status') not in REFLECTION_TERMINAL_STATUSES]
         pending_sources = {(f.get('entity') or '', f['id']) for f in unabsorbed}
 
@@ -454,15 +454,15 @@ class SynthesisMixin:
             incomplete = incomplete_synthesis_topics(scoped)
             for row, ids, marker, proof in _saved_receipts(scoped, pending_sources):
                 if marker:
-                    if await self._fact_store.amark_partial_synthesis_locked(lanlan_name, ids, marker, memory_subject):
+                    if await self._fact_store.amark_partial_synthesis_locked(character_name, ids, marker, memory_subject):
                         return True
                     continue
                 coverage = row.get('_synthesis_coverage')
-                async with self._persona_manager._get_alock(lanlan_name) if coverage else nullcontext():
+                async with self._persona_manager._get_alock(character_name) if coverage else nullcontext():
                     # Older native receipts do not distinguish covered topics from generated ones.
                     # With missing or revoked coverage only this surviving line's citations are proven.
                     missing_coverage = '_synthesis_sources' in row and (coverage is None or
-                        (coverage and not await self._acoverage_valid_locked(lanlan_name, coverage, memory_subject)))
+                        (coverage and not await self._acoverage_valid_locked(character_name, coverage, memory_subject)))
                     used = row.get('_synthesis_used_ids')
                     batch_id = _reflection_id_from_facts(ids)
                     if (row.get('entity'), row['id']) in incomplete or missing_coverage:
@@ -471,10 +471,10 @@ class SynthesisMixin:
                         proof = [source for source in proof if source[1] in cited]
                     if not any((owner, fid) in pending_sources for owner, fid, _ in proof):
                         continue
-                    if not await self._fact_store.acheck_synthesis_sources_locked(lanlan_name, proof, memory_subject):
+                    if not await self._fact_store.acheck_synthesis_sources_locked(character_name, proof, memory_subject):
                         continue
                     owners = {fid: owner for owner, fid, _ in proof}
-                    facts = {f['id']: f for f in await self._fact_store.aload_facts(lanlan_name)
+                    facts = {f['id']: f for f in await self._fact_store.aload_facts(character_name)
                              if isinstance(f, dict) and f.get('id') and owners.get(f['id']) == (f.get('entity') or '')
                              and entry_matches_subject(f, memory_subject)}
                     # A leftover already carried by this batch must not block newer batches.
@@ -494,18 +494,18 @@ class SynthesisMixin:
                         if patch:
                             sibling.update(patch)
                             changed = True
-                    if changed and not await self.asave_reflections(lanlan_name, rows):
+                    if changed and not await self.asave_reflections(character_name, rows):
                         # Stop this attempt before consuming facts. The next pass retries the saved receipt.
                         return True
                     if await self._fact_store.acheck_synthesis_sources_locked(
-                            lanlan_name, proof, memory_subject, mark=True, used=used, batch_id=batch_id):
+                            character_name, proof, memory_subject, mark=True, used=used, batch_id=batch_id):
                         return True
             return False
 
         # The first read is advisory. Hold both stores in sync order for the live receipt and fact check.
         if any(_saved_receipts(scoped_receipts(stored), pending_sources)):
-            async with self._fact_store._get_persist_alock(lanlan_name), self._get_alock(lanlan_name):
-                if await recover_saved_locked(await self.aload_reflections(lanlan_name, include_archived=True)):
+            async with self._fact_store._get_persist_alock(character_name), self._get_alock(character_name):
+                if await recover_saved_locked(await self.aload_reflections(character_name, include_archived=True)):
                     return []
         distinct = {}
         for fact in unabsorbed:
@@ -565,23 +565,23 @@ class SynthesisMixin:
 
         async def batch_still_pending():
             return len(sources) == len(source_fact_ids) and await self._fact_store.acheck_synthesis_sources_locked(
-                lanlan_name, sources, memory_subject, require_unabsorbed=True, scoring_inputs=scoring_inputs)
+                character_name, sources, memory_subject, require_unabsorbed=True, scoring_inputs=scoring_inputs)
 
         async def finish_unchanged_batch():
-            async with self._fact_store._get_persist_alock(lanlan_name), self._get_alock(lanlan_name):
-                saved = saved_batch_rows(await self.aload_reflections(lanlan_name))
+            async with self._fact_store._get_persist_alock(character_name), self._get_alock(character_name):
+                saved = saved_batch_rows(await self.aload_reflections(character_name))
                 if not saved:
                     return False
                 used = {fid for row in saved for fid in (row.get('source_fact_ids') or source_fact_ids)}
                 used.update(f['id'] for f in unabsorbed if f.get(SYNTHESIS_CARRIED_KEY) not in (None, rid))
                 return await self._fact_store.acheck_synthesis_sources_locked(
-                    lanlan_name, sources, memory_subject, mark=True, used=used, batch_id=rid)
+                    character_name, sources, memory_subject, mark=True, used=used, batch_id=rid)
 
         if saved_batch_rows(existing_reflections):
             if not await finish_unchanged_batch():
                 return []
             logger.info(
-                f"[Reflection] {lanlan_name}: 检测到同批 facts 已合成过 reflection "
+                f"[Reflection] {character_name}: 检测到同批 facts 已合成过 reflection "
                 f"{rid}，跳过 LLM，按已保存的反思补记账"
             )
             return []
@@ -596,13 +596,13 @@ class SynthesisMixin:
             MEMORY_DEAD_LETTER_SELF_HEAL_SECONDS,
         )
         from memory.temporal import cooldown_elapsed
-        synth_entry = (await self._aload_synth_backoff(lanlan_name)).get(backoff_key, {})
+        synth_entry = (await self._aload_synth_backoff(character_name)).get(backoff_key, {})
         synth_attempts = synth_entry.get("n", 0)
         if synth_attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS and not cooldown_elapsed(
             synth_entry.get("at"), MEMORY_DEAD_LETTER_SELF_HEAL_SECONDS,
         ):
             logger.debug(
-                f"[Reflection] {lanlan_name}: backoff_key {backoff_key} 合成连续失败 "
+                f"[Reflection] {character_name}: backoff_key {backoff_key} 合成连续失败 "
                 f"{synth_attempts} 次 ≥ {MEMORY_LIVENESS_MAX_ATTEMPTS}，dead-letter 跳过"
                 f"（未到 {MEMORY_DEAD_LETTER_SELF_HEAL_SECONDS}s 自愈窗口）"
             )
@@ -629,21 +629,21 @@ class SynthesisMixin:
             master_name = str((name_mapping or {}).get('human') or '').strip() or get_neutral_human_label(prompt_lang)
 
         ai_mark = get_reflection_ai_disclosure_mark(prompt_lang).replace(
-            '{LANLAN_NAME}', lanlan_name,
+            '{LANLAN_NAME}', character_name,
         )
         facts_text = "\n".join(
             fence_safe(_synthesis_fact_line(f, ai_mark, number))
             for number, f in enumerate(unabsorbed, 1)
         )
         related_block = await self._build_related_context_block(
-            lanlan_name,
+            character_name,
             unabsorbed,
             subject=memory_subject,
             prompt_lang=prompt_lang,
         )
         impressions_block, impression_candidates = (
             await self._build_existing_impressions_block(
-                lanlan_name,
+                character_name,
                 unabsorbed,
                 subject=memory_subject,
                 prompt_lang=prompt_lang,
@@ -656,7 +656,7 @@ class SynthesisMixin:
                 'RELATED_CONTEXT_BLOCK': related_block,
                 'EXISTING_IMPRESSIONS_BLOCK': impressions_block,
                 'FACTS': facts_text,
-                'LANLAN_NAME': lanlan_name,
+                'LANLAN_NAME': character_name,
                 'MASTER_NAME': master_name,
             },
         )
@@ -679,7 +679,7 @@ class SynthesisMixin:
             resp, _ = await ainvoke_thinking(  # noqa: LLM_INPUT_BUDGET  # prompt assembled from token-capped memory components (REFLECTION_*/RECALL_* budgets in the prompt builder).
                 api_config, prompt,
                 timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS,
-                call_label=f"{lanlan_name} memory_reflection",
+                call_label=f"{character_name} memory_reflection",
             )
             raw = resp.content.strip()
             if raw.startswith("```"):
@@ -688,12 +688,12 @@ class SynthesisMixin:
             items = _synthesis_items(result, REFLECTION_SYNTHESIS_MAX_PER_BATCH)
             if not items:
                 logger.warning(f"[Reflection] LLM 返回里没有记忆对象: {type(result)}")
-                await self._abump_synth_backoff(lanlan_name, backoff_key, "non-dict response")
+                await self._abump_synth_backoff(character_name, backoff_key, "non-dict response")
                 return []
             drafts = [
                 draft for draft in (
                     self._parse_synthesis_draft(
-                        lanlan_name, item, unabsorbed, impression_candidates,
+                        character_name, item, unabsorbed, impression_candidates,
                         memory_subject,
                     )
                     for item in items
@@ -702,7 +702,7 @@ class SynthesisMixin:
             ]
         except Exception as e:
             logger.warning(f"[Reflection] 合成失败: {e}")
-            await self._abump_synth_backoff(lanlan_name, backoff_key, f"LLM/parse exception: {e}")
+            await self._abump_synth_backoff(character_name, backoff_key, f"LLM/parse exception: {e}")
             return []
 
         # A memory that restates an existing impression: point that impression
@@ -714,26 +714,26 @@ class SynthesisMixin:
         reobserved: list[str] = []
         skips = [draft for draft in drafts if draft['skip_key'] is not None]
         if skips:
-            async with self._fact_store._get_persist_alock(lanlan_name), self._get_alock(lanlan_name):
+            async with self._fact_store._get_persist_alock(character_name), self._get_alock(character_name):
                 if not await batch_still_pending():
                     return []
                 if self._subject_forget_overlapped(
-                    lanlan_name, memory_subject, forget_epoch,
+                    character_name, memory_subject, forget_epoch,
                 ):
                     logger.info(
-                        f"[Reflection] {lanlan_name}: subject forget overlapped "
+                        f"[Reflection] {character_name}: subject forget overlapped "
                         f"synthesis for {memory_subject.key}/"
                         f"{memory_subject.scope}; dropping late skip"
                     )
                     return []
-                current = await self.aload_reflections(lanlan_name)
+                current = await self.aload_reflections(character_name)
                 if await recover_saved_locked(current):
                     return []
                 received = saved_batch_rows(current)
                 if not received:
                     for draft in skips:
                         draft['covered'] = await self._arecord_covered_facts_locked(
-                            lanlan_name, impression_candidates[draft['skip_key']],
+                            character_name, impression_candidates[draft['skip_key']],
                             sorted(f['id'] for f in draft['supporting']),
                             subject=memory_subject,
                             facts=draft['supporting'],
@@ -747,19 +747,19 @@ class SynthesisMixin:
             if received:
                 return []
         for reflection_id in dict.fromkeys(reobserved):
-            await self._areinforce_reobserved(lanlan_name, reflection_id)
+            await self._areinforce_reobserved(character_name, reflection_id)
         new_drafts: list[dict] = []
         seen_texts: set[str] = set()
         for draft in drafts:
             if draft.get('covered'):
                 logger.info(
-                    f"[Reflection] {lanlan_name}: {len(draft['supporting'])} 条事实已被 "
+                    f"[Reflection] {character_name}: {len(draft['supporting'])} 条事实已被 "
                     f"{draft['skip_key']} 覆盖，不新增反思"
                 )
                 continue
             if draft['skip_key'] is not None:
                 logger.info(
-                    f"[Reflection] {lanlan_name}: skip 目标 {draft['skip_key']} "
+                    f"[Reflection] {character_name}: skip 目标 {draft['skip_key']} "
                     f"已不再有效，按正常新增处理"
                 )
             # Two objects with the same line are one memory.
@@ -774,25 +774,25 @@ class SynthesisMixin:
             # The fact and reflection locks are held by the caller. Persona edits also
             # affect whether an impression remains visible, so retain its lock through the write.
             manager = self._persona_manager
-            async with manager._get_alock(lanlan_name) if coverage else nullcontext():
+            async with manager._get_alock(character_name) if coverage else nullcontext():
                 if not await batch_still_pending():
                     return False
-                if coverage and not await self._acoverage_valid_locked(lanlan_name, coverage, memory_subject, updated_reflections):
+                if coverage and not await self._acoverage_valid_locked(character_name, coverage, memory_subject, updated_reflections):
                     return False
-                if updated_reflections is not None and not await self.asave_reflections(lanlan_name, updated_reflections):
+                if updated_reflections is not None and not await self.asave_reflections(character_name, updated_reflections):
                     return False
                 return await self._fact_store.acheck_synthesis_sources_locked(
-                    lanlan_name, sources, memory_subject, mark=True, scoring_inputs=scoring_inputs,
+                    character_name, sources, memory_subject, mark=True, scoring_inputs=scoring_inputs,
                     used=used_ids, batch_id=rid)
 
         if not new_drafts:
             if coverage:
-                await self._aclear_synth_backoff(lanlan_name, backoff_key)
-                async with self._fact_store._get_persist_alock(lanlan_name), self._get_alock(lanlan_name):
-                    if not self._subject_forget_overlapped(lanlan_name, memory_subject, forget_epoch):
+                await self._aclear_synth_backoff(character_name, backoff_key)
+                async with self._fact_store._get_persist_alock(character_name), self._get_alock(character_name):
+                    if not self._subject_forget_overlapped(character_name, memory_subject, forget_epoch):
                         await commit_batch_locked()
                 return []
-            await self._abump_synth_backoff(lanlan_name, backoff_key, "empty reflection text")
+            await self._abump_synth_backoff(character_name, backoff_key, "empty reflection text")
             return []
 
         now = datetime.now()
@@ -822,10 +822,10 @@ class SynthesisMixin:
             # Checked before the lock -- it may embed the new text; the save
             # rechecks only entries retired since.
             restated, restatement_seen = await self._afind_retired_restatement(
-                lanlan_name, draft['text'], subject=memory_subject,
+                character_name, draft['text'], subject=memory_subject,
             )
             if restated is not None:
-                self._store_as_restatement(lanlan_name, reflection, restated, now_iso)
+                self._store_as_restatement(character_name, reflection, restated, now_iso)
             built.append((
                 reflection, draft['text'], restated, restatement_seen,
                 draft.get('supersedes') or [],
@@ -833,35 +833,35 @@ class SynthesisMixin:
 
         # ── Lock only reload + deduplicated append + save ──
         created: list[dict] = []
-        async with self._fact_store._get_persist_alock(lanlan_name), self._get_alock(lanlan_name):
+        async with self._fact_store._get_persist_alock(character_name), self._get_alock(character_name):
             # The model may have read older words, or the peer may already have finished the facts.
             if not await batch_still_pending():
                 return []
             if self._subject_forget_overlapped(
-                lanlan_name, memory_subject, forget_epoch,
+                character_name, memory_subject, forget_epoch,
             ):
                 # The source facts were erased while the LLM was in flight.
                 # A late result must not recreate an immediately recallable
                 # scoped reflection after the forget response.
                 logger.info(
-                    f"[Reflection] {lanlan_name}: subject forget overlapped "
+                    f"[Reflection] {character_name}: subject forget overlapped "
                     f"synthesis for {memory_subject.key}/"
                     f"{memory_subject.scope}; dropping late result"
                 )
                 return []
             # Reload against concurrent synthesis during inference, deduplicating IDs/appending current lists.
-            reflections = await self.aload_reflections(lanlan_name)
+            reflections = await self.aload_reflections(character_name)
             if await recover_saved_locked(reflections):
                 return []
             if saved_batch_rows(reflections):
                 logger.info(
-                    f"[Reflection] {lanlan_name}: 批次 {rid} 已被并发 synth 写入，跳过重复 append"
+                    f"[Reflection] {character_name}: 批次 {rid} 已被并发 synth 写入，跳过重复 append"
                 )
             else:
                 # Terminal and cold records still own their IDs, although the active list omits them.
-                occupied = {row['id'] for row in await self._aload_reflections_full(lanlan_name) if isinstance(row.get('id'), str)}
+                occupied = {row['id'] for row in await self._aload_reflections_full(character_name) if isinstance(row.get('id'), str)}
                 try:
-                    cold = await cold_store.astatus(str(Path(self._reflections_path(lanlan_name)).parent), kind='reflection')
+                    cold = await cold_store.astatus(str(Path(self._reflections_path(character_name)).parent), kind='reflection')
                 except cold_store.ColdStoreUnreadable:
                     cold = None
                     logger.warning('[Reflection] Cold reflection index unreadable during synthesis; allocating fresh IDs')
@@ -880,12 +880,12 @@ class SynthesisMixin:
                         # Introspection may have retired a matching line after the
                         # unlocked check; reflections are retired under this lock.
                         restated = await self._arecheck_retired_restatement(
-                            lanlan_name, text, reflections, restatement_seen,
+                            character_name, text, reflections, restatement_seen,
                             subject=memory_subject,
                         )
                         if restated is not None:
                             self._store_as_restatement(
-                                lanlan_name, reflection, restated, now_iso,
+                                character_name, reflection, restated, now_iso,
                             )
                     reflections.append(reflection)
                     created.append(reflection)
@@ -898,7 +898,7 @@ class SynthesisMixin:
                         and not awaits_user_signal(reflection)
                     ):
                         retired_ids.update(self._retire_superseded_locked(
-                            lanlan_name, reflection, supersedes, reflections,
+                            character_name, reflection, supersedes, reflections,
                             now_iso, subject=memory_subject,
                         ))
                 if retired_ids and coverage:
@@ -921,7 +921,7 @@ class SynthesisMixin:
         # Reflection persisted by us or another writer: clear the full-set synthesis
         # backoff outside locks; _aclear_synth_backoff acquires its own, avoiding
         # reentrant deadlock.
-        await self._aclear_synth_backoff(lanlan_name, backoff_key)
+        await self._aclear_synth_backoff(character_name, backoff_key)
 
         # A receipt arriving during inference is evidence for the original wording only.
         if not created:
@@ -932,15 +932,15 @@ class SynthesisMixin:
             # group/member text never even enters stdout, often collected as application
             # logs and thus exporting scoped private data.
             logger.info(
-                f"[Reflection] {lanlan_name}: 合成了新反思 {reflection['id']} "
+                f"[Reflection] {character_name}: 合成了新反思 {reflection['id']} "
                 f"(len={len(reflection['text'])} chars)"
             )
             if memory_subject is None:
-                print(f"[Reflection] {lanlan_name}: 新反思 {reflection['id']}: {reflection['text'][:50]}...")
+                print(f"[Reflection] {character_name}: 新反思 {reflection['id']}: {reflection['text'][:50]}...")
         return created
 
     def _parse_synthesis_draft(
-        self, lanlan_name: str, item: dict, unabsorbed: list[dict],
+        self, character_name: str, item: dict, unabsorbed: list[dict],
         impression_candidates: dict, memory_subject,
     ) -> dict | None:
         """One memory object of a synthesis answer, validated; None to drop it.
@@ -952,7 +952,7 @@ class SynthesisMixin:
         skip_key = self._synthesis_skip_key(item, impression_candidates)
         if skip_key is None and item.get('skip') is True:
             logger.info(
-                f"[Reflection] {lanlan_name}: skip 指向的 id 不在候选集合里，"
+                f"[Reflection] {character_name}: skip 指向的 id 不在候选集合里，"
                 f"按正常新增处理"
             )
         reflection_text = item.get('reflection', '')
@@ -1133,7 +1133,7 @@ class SynthesisMixin:
 
     async def _build_related_context_block(
         self,
-        lanlan_name: str,
+        character_name: str,
         unabsorbed: list[dict],
         *,
         subject=None,
@@ -1169,7 +1169,7 @@ class SynthesisMixin:
         unabsorbed_ids = {f['id'] for f in unabsorbed if 'id' in f}
         try:
             # Phase C-2: full pools include archives, recalling old absorbed facts too.
-            all_facts = await self._fact_store.aload_facts_full(lanlan_name)
+            all_facts = await self._fact_store.aload_facts_full(character_name)
         except Exception as e:
             logger.warning(f"[Reflection] related context load_facts 失败: {e}")
             return ""
@@ -1236,7 +1236,7 @@ class SynthesisMixin:
         from utils.prompt_fence import fence_safe
 
         ai_mark = get_reflection_ai_disclosure_mark(prompt_lang).replace(
-            '{LANLAN_NAME}', lanlan_name,
+            '{LANLAN_NAME}', character_name,
         )
         related_text = "\n".join(fence_safe(_synthesis_fact_line(f, ai_mark)) for f in related)
         return (
@@ -1248,7 +1248,7 @@ class SynthesisMixin:
 
     async def _build_existing_impressions_block(
         self,
-        lanlan_name: str,
+        character_name: str,
         unabsorbed: list[dict],
         *,
         subject=None,
@@ -1278,8 +1278,8 @@ class SynthesisMixin:
             return "", {}
         pool: list[tuple[str, dict, dict]] = []
         try:
-            reflections = await self._aload_reflections_full(lanlan_name)
-            persona = await self._persona_manager.aget_persona(lanlan_name)
+            reflections = await self._aload_reflections_full(character_name)
+            persona = await self._persona_manager.aget_persona(character_name)
         except Exception as e:
             logger.warning(f"[Reflection] existing impressions 加载失败: {e}")
             return "", {}
@@ -1370,7 +1370,7 @@ class SynthesisMixin:
 
     @staticmethod
     def _retire_superseded_locked(
-        lanlan_name: str, reflection: dict, targets: list[dict],
+        character_name: str, reflection: dict, targets: list[dict],
         reflections: list[dict], now_iso: str, *, subject=None,
     ) -> list[str]:
         """Retire the reflections a new line overturns; call under the lock.
@@ -1410,20 +1410,20 @@ class SynthesisMixin:
         if retired:
             reflection['supersedes'] = retired
             logger.info(
-                f"[Reflection] {lanlan_name}: 新反思 {reflection['id']} 推翻了 "
+                f"[Reflection] {character_name}: 新反思 {reflection['id']} 推翻了 "
                 f"{len(retired)} 条旧反思，已退役: {retired}"
             )
         return retired
 
     @staticmethod
     def _store_as_restatement(
-        lanlan_name: str, reflection: dict, restated: str, now_iso: str,
+        character_name: str, reflection: dict, restated: str, now_iso: str,
     ) -> None:
         reflection[PERMANENT_SUPPRESSION_KEY] = build_permanent_suppression(
             'restates a retired impression', now_iso, restates=restated,
         )
         logger.info(
-            f"[Reflection] {lanlan_name}: 新反思 {reflection.get('id')} 复述了已压制的 "
+            f"[Reflection] {character_name}: 新反思 {reflection.get('id')} 复述了已压制的 "
             f"{restated}，直接以压制状态保存"
         )
 
@@ -1453,7 +1453,7 @@ class SynthesisMixin:
         return pool
 
     async def _afind_retired_restatement(
-        self, lanlan_name: str, text: str, *, subject=None,
+        self, character_name: str, text: str, *, subject=None,
     ) -> tuple[str | None, set[str]]:
         """Key of a permanently suppressed impression ``text`` restates (or
         None), and the keys of every candidate checked.
@@ -1464,8 +1464,8 @@ class SynthesisMixin:
         when vectors are usable.
         """
         try:
-            reflections = await self._aload_reflections_full(lanlan_name)
-            persona = await self._persona_manager.aget_persona(lanlan_name)
+            reflections = await self._aload_reflections_full(character_name)
+            persona = await self._persona_manager.aget_persona(character_name)
         except Exception as e:
             logger.warning(f"[Reflection] 已压制条目加载失败，跳过复述检查: {e}")
             return None, set()
@@ -1473,7 +1473,7 @@ class SynthesisMixin:
         return await self._amatch_restatement(text, pool), {key for key, _ in pool}
 
     async def _arecheck_retired_restatement(
-        self, lanlan_name: str, text: str, reflections: list[dict],
+        self, character_name: str, text: str, reflections: list[dict],
         seen: set[str], *, subject=None,
     ) -> str | None:
         """Caller holds the reflection lock. Matches ``text`` against the
@@ -1481,7 +1481,7 @@ class SynthesisMixin:
         (``seen``) -- usually none, so the save rarely embeds under the lock.
         """
         try:
-            persona = await self._persona_manager.aget_persona(lanlan_name)
+            persona = await self._persona_manager.aget_persona(character_name)
         except Exception as e:
             logger.warning(f"[Reflection] 复述复查读取人格失败: {e}")
             return None
@@ -1562,12 +1562,12 @@ class SynthesisMixin:
         key = covered_by.strip().strip('[]').strip()
         return key if key in candidates else None
 
-    async def _acoverage_valid_locked(self, lanlan_name, coverage, memory_subject, live=None):
+    async def _acoverage_valid_locked(self, character_name, coverage, memory_subject, live=None):
         from memory.scopes import entry_matches_subject
-        persona = await self._persona_manager._aensure_persona_locked(lanlan_name)
+        persona = await self._persona_manager._aensure_persona_locked(character_name)
         hidden = self._persona_manager.retired_persona_hides(persona)
         if live is None:
-            live = await self.aload_reflections(lanlan_name)
+            live = await self.aload_reflections(character_name)
         for target, cited in coverage:
             if target['kind'] == 'persona':
                 section = persona.get(target['section']) or {}
@@ -1585,7 +1585,7 @@ class SynthesisMixin:
         return True
 
     async def _arecord_covered_facts_locked(
-        self, lanlan_name: str, target: dict, fact_ids: list[str], *, subject=None,
+        self, character_name: str, target: dict, fact_ids: list[str], *, subject=None,
         facts: list[dict] | tuple = (),
         reobserved: list[str] | None = None,
     ) -> bool:
@@ -1612,14 +1612,14 @@ class SynthesisMixin:
         """
         if target['kind'] == 'persona':
             return await self._persona_manager.arecord_covered_facts(
-                lanlan_name, target['section'], target['id'], fact_ids,
+                character_name, target['section'], target['id'], fact_ids,
                 expected_text=target['text'], subject=subject,
             )
         from memory.scopes import entry_matches_subject
-        reflections = await self._aload_reflections_full(lanlan_name)
+        reflections = await self._aload_reflections_full(character_name)
         entry = self._find_reflection_in_list(reflections, target['id'])
         try:
-            persona = await self._persona_manager.aget_persona(lanlan_name)
+            persona = await self._persona_manager.aget_persona(character_name)
         except Exception as e:
             logger.warning(f"[Reflection] covered_by 复查读取人格失败，按正常新增处理: {e}")
             return False
@@ -1676,15 +1676,15 @@ class SynthesisMixin:
             assert_cloudsave_writable(
                 self._config_manager,
                 operation="save",
-                target=f"memory/{lanlan_name}/reflections.json",
+                target=f"memory/{character_name}/reflections.json",
             )
             await atomic_write_json_async(
-                self._reflections_path(lanlan_name), reflections,
+                self._reflections_path(character_name), reflections,
                 indent=2, ensure_ascii=False,
             )
         return True
 
-    async def _areinforce_reobserved(self, lanlan_name: str, reflection_id: str) -> None:
+    async def _areinforce_reobserved(self, character_name: str, reflection_id: str) -> None:
         """Reinforce a scoped reflection others' words restated again.
 
         Through the evidence signal path (event logged, decay clock restarts,
@@ -1694,25 +1694,25 @@ class SynthesisMixin:
         from memory.event_log import EVIDENCE_SOURCE_SCOPED_REOBSERVED
         try:
             await self.aapply_signal(
-                lanlan_name, reflection_id,
+                character_name, reflection_id,
                 {'reinforcement': SCOPED_REOBSERVED_REINFORCEMENT},
                 EVIDENCE_SOURCE_SCOPED_REOBSERVED,
             )
         except Exception as e:  # noqa: BLE001
             logger.warning(
-                f"[Reflection] {lanlan_name}/{reflection_id}: 重新看到后加分失败: {e}"
+                f"[Reflection] {character_name}/{reflection_id}: 重新看到后加分失败: {e}"
             )
 
     def _subject_forget_overlapped(
-        self, lanlan_name: str, memory_subject, forget_epoch,
+        self, character_name: str, memory_subject, forget_epoch,
     ) -> bool:
         """True when a scoped forget began or finished since synthesis started."""
         return memory_subject is not None and (
-            self._subject_forget_is_active(lanlan_name, memory_subject)
-            or self._subject_forget_epoch(lanlan_name, memory_subject) != forget_epoch
+            self._subject_forget_is_active(character_name, memory_subject)
+            or self._subject_forget_epoch(character_name, memory_subject) != forget_epoch
         )
 
-    async def reflect(self, lanlan_name: str, *, subject=None) -> dict | None:
+    async def reflect(self, character_name: str, *, subject=None) -> dict | None:
         """Alias for synthesize_reflections. Returns first reflection or None."""
-        results = await self.synthesize_reflections(lanlan_name, subject=subject)
+        results = await self.synthesize_reflections(character_name, subject=subject)
         return results[0] if results else None

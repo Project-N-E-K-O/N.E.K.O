@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
@@ -5,7 +6,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const root = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(root, 'frontend/react-neko-chat/package.json'))('jsdom');
-const source = fs.readFileSync(path.join(root, 'static/app/app-recommendations.js'), 'utf8');
+const source = flatDomainScript('static/app/app-recommendations.js');
 const recommendation = category => ({ id: '023bf0f3-77ac-433a-8138-5ba7dc6da15f', category, state: 'pending',
     expires_at: Date.now()/1000+1800, content: { title:'Topic',source:'Example',url:'https://example.com/content' } });
 const settle = async () => { for(let i=0;i<40;i++)await Promise.resolve(); };

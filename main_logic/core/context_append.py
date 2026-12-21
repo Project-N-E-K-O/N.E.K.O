@@ -22,12 +22,15 @@ Method-only mixin: every instance attribute is assigned in
 import asyncio
 import time
 from collections import OrderedDict
+from contextlib import ExitStack, nullcontext
 from typing import Any, Mapping
 from utils.llm_client import AIMessage, HumanMessage
 from ._shared import (
     _CONTEXT_APPEND_DEDUP_TTL_SECONDS,
     _CONTEXT_APPEND_DEDUP_MAX_ENTRIES,
     _CONTEXT_APPEND_READY_FLUSH_MAX_PASSES,
+    _WAKE_GAME_SOURCES,
+    _WAKE_CONTEXT_SECONDS,
     _CONTEXT_APPEND_SOURCE_MAX_TOKENS,
     _CONTEXT_APPEND_BARE_PRIME_SOURCES,
     logger,
@@ -44,6 +47,18 @@ from main_logic import core as _core_facade
 class ContextAppendMixin:
     """Cross-session context-append methods (see module docstring)."""
 
+    def _waiting_for_context_connection(self) -> bool:
+        session = getattr(self, "session", None)
+        return (
+            getattr(session, "supports_deferred_context", False) is True
+            and getattr(session, "waiting_for_voice_activation", False) is True
+        )
+
+    @staticmethod
+    def _context_append_order(payload):
+        sequence = int(payload.get("_sequence", 0))
+        return payload.get("ordering_key") or f"~{sequence:020d}", sequence
+
     def _fire_task(self, coro):
         """Create a background task with GC protection (prevent Python 3.11+ from collecting it)."""
         task = asyncio.create_task(coro)
@@ -58,12 +73,26 @@ class ContextAppendMixin:
         source = str(payload.get("source") or "").strip()
         lifetime = str(payload.get("lifetime") or "current_session").strip().lower()
         if lifetime == "current_session":
+            key = (source, request_id, lifetime)
+            if source in _WAKE_GAME_SOURCES:
+                # The match outlives the voice client. All three states share
+                # its identity, even after successful delivery and a handoff.
+                activation = (payload.get("metadata") or {}).get("game_route_activation_id")
+                if isinstance(activation, str) and activation:
+                    state = "delivered"
+                    if payload.get("_dedup_superseded"):
+                        state = "superseded"
+                    elif payload.get("_dedup_pending_ready"):
+                        state = "pending_ready"
+                    return (*key, activation, state)
+            if payload.get("_dedup_superseded"):
+                return (*key, id(getattr(self, "session", None)), "superseded")
             if payload.get("_dedup_pending_ready"):
-                return (source, request_id, lifetime, "pending_ready")
+                return (*key, "pending_ready")
             session_id = payload.get("_dedup_session_id")
             if session_id is None:
                 session_id = id(getattr(self, "session", None))
-            return (source, request_id, lifetime, session_id)
+            return (*key, session_id)
         return (source, request_id, lifetime)
 
     def _context_append_durable_cache_key(self, payload: Mapping[str, Any]) -> tuple[Any, ...] | None:
@@ -388,7 +417,9 @@ class ContextAppendMixin:
 
         return consumed_count
 
-    async def _append_context_to_targets(self, payload: dict) -> ContextAppendResult:
+    async def _append_context_to_targets(
+        self, payload: dict, *, require_current: bool = False
+    ) -> ContextAppendResult:
         role = payload["role"]
         content = payload["text"]
         audience = payload["audience"]
@@ -463,6 +494,8 @@ class ContextAppendMixin:
                     targets.append("realtime_prime")
                     current_session_delivered = True
                 except Exception as exc:
+                    if require_current and isinstance(exc, ConnectionError):
+                        raise  # The PCM writer retries a broken connection once.
                     current_session_failed_reason = "realtime_prime_failed"
                     logger.warning("[%s] context append realtime_prime failed: %s", self.lanlan_name, exc)
             else:
@@ -471,7 +504,8 @@ class ContextAppendMixin:
         current_session_delivery_required = (
             current_session_required
             and (
-                not bool(getattr(self, "is_preparing_new_session", False))
+                require_current
+                or not bool(getattr(self, "is_preparing_new_session", False))
                 or bool(getattr(self, "_require_context_append_current_delivery", False))
             )
         )
@@ -498,6 +532,7 @@ class ContextAppendMixin:
         request_id: str | None = None,
         ordering_key: str | None = None,
         metadata: Mapping[str, Any] | None = None,
+        deferred_guard=None,
     ) -> ContextAppendResult:
         payload = self._normalize_context_append(
             source=source,
@@ -512,7 +547,14 @@ class ContextAppendMixin:
         )
         if payload is None:
             return ContextAppendResult(appended=False, reason="invalid_context")
-        pending_needed = (
+        if (payload["lifetime"] == "current_session" and payload["source"] in _WAKE_GAME_SOURCES
+                and payload["request_id"]
+                and self._context_append_request_seen(dict(payload, _dedup_superseded=True))):
+            return ContextAppendResult(appended=False, deduped=True, reason="context_superseded")
+        # Standby retains the logical session, but has no socket to accept
+        # even an immediate update. Queue only facts that still need delivery.
+        waiting = payload["lifetime"] != "next_session" and self._waiting_for_context_connection()
+        pending_needed = waiting or (
             payload["timing"] == "when_ready"
             and (
                 not bool(getattr(self, "session_ready", False))
@@ -520,9 +562,16 @@ class ContextAppendMixin:
             )
         )
         if pending_needed and payload["lifetime"] == "current_session":
-            payload["_dedup_pending_ready"] = True
+            # Already delivered on this logical session before it went idle.
+            if not (waiting and self._context_append_request_seen(payload)):
+                payload["_dedup_pending_ready"] = True
         request_key = self._context_append_request_key(payload)
-        if self._context_append_request_seen(payload):
+        # A pending item can outlive the bounded request-id cache.
+        queued = waiting and request_key is not None and any(
+            self._context_append_request_key(entry) == request_key
+            for entry in (getattr(self, "pending_context_appends", None) or ())
+        )
+        if queued or self._context_append_request_seen(payload):
             inflight = getattr(self, "_context_append_inflight_results", None)
             if isinstance(inflight, dict) and request_key in inflight:
                 original_result = await asyncio.shield(inflight[request_key])
@@ -534,7 +583,10 @@ class ContextAppendMixin:
                         reason="duplicate_request_id",
                     )
                 return original_result
-            return ContextAppendResult(appended=False, deduped=True, reason="duplicate_request_id")
+            return ContextAppendResult(
+                appended=False, deduped=True, reason="duplicate_request_id",
+                targets=("pending_ready",) if queued else (),
+            )
         reserved_request_id = bool(payload["request_id"])
         inflight_result: asyncio.Future[ContextAppendResult] | None = None
         if reserved_request_id:
@@ -563,6 +615,23 @@ class ContextAppendMixin:
             self._context_append_sequence = sequence + 1
             payload["_sequence"] = sequence
             payload["_pending_ready"] = True
+            if (waiting and payload["source"] in _WAKE_GAME_SOURCES
+                    and payload["lifetime"] == "current_session"):
+                payload["_optional_game"] = True
+                payload["_deferred_guard"] = deferred_guard
+                if deferred_guard is not None or payload["ordering_key"]:
+                    # A role can only play one foreground game at a time.
+                    retained = []
+                    for item in pending:
+                        if item.get("_optional_game") and item["source"] == payload["source"]:
+                            # Remember the outcome in the bounded dedup cache.
+                            # A retry must not displace the replacement or
+                            # report delivery, even after the socket wakes.
+                            self._forget_context_append_request_id(item)
+                            self._remember_context_append_request_id(dict(item, _dedup_superseded=True))
+                        else:
+                            retained.append(item)
+                    pending[:] = retained
             pending.append(payload)
             result = ContextAppendResult(appended=True, targets=("pending_ready",))
             if inflight_result is not None and not inflight_result.done():
@@ -610,10 +679,7 @@ class ContextAppendMixin:
         if not isinstance(pending, list) or not pending:
             return 0
         self.pending_context_appends = []
-        pending.sort(key=lambda payload: (
-            payload.get("ordering_key") or f"~{int(payload.get('_sequence', 0)):020d}",
-            int(payload.get("_sequence", 0)),
-        ))
+        pending.sort(key=self._context_append_order)
         retry: list[dict] = []
         flushed = 0
         for index, payload in enumerate(pending):
@@ -637,7 +703,90 @@ class ContextAppendMixin:
             self.pending_context_appends = retry + self.pending_context_appends
         return flushed
 
+    async def _try_wake_context(self, payload, current, deadline):
+        """Revalidate guarded game facts and bound every source's receipt wait."""
+        guard = payload.get("_deferred_guard")
+        try:
+            async with asyncio.timeout_at(deadline):
+                async with (guard() if guard else nullcontext(True)) as valid:
+                    if not valid or not current() or not any(
+                        item is payload for item in self.pending_context_appends
+                    ):
+                        return False
+                    result = await self._append_context_to_targets(payload, require_current=True)
+                    return result.appended
+        except TimeoutError:
+            return False
+
+    async def _flush_context_at_voice_activation(self, current, *, deadline=None) -> bool:
+        """Commit the queue only if this wake can keep the connection.
+
+        A failed wake closes the physical socket. Dequeuing an earlier
+        successful prefix would lose it on the writer's single retry.
+        """
+        pending = self.pending_context_appends
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        cutoff = now + _WAKE_CONTEXT_SECONDS
+        if deadline is not None:
+            cutoff = min(cutoff, now + (deadline - now) / 2)
+
+        # One budget for the whole wake, including facts arriving during a
+        # receipt. A refused append must not force an otherwise live socket
+        # to reconnect. A lost connection still raises before queue commit.
+        session = getattr(self, "session", None)
+        delivered = {}
+        passive = []
+        with ExitStack() as claims:
+            for batch in range(_CONTEXT_APPEND_READY_FLUSH_MAX_PASSES):
+                for payload in sorted(pending, key=self._context_append_order):
+                    if not current() or self.pending_context_appends is not pending:
+                        return False
+                    if loop.time() >= cutoff:
+                        break
+                    seq = payload["_sequence"]
+                    if seq not in delivered:
+                        delivered[seq] = await self._try_wake_context(payload, current, cutoff)
+                # Existing game facts go first. A new fact may arrive while
+                # waiting for passive receipts, so check the queue again below.
+                if batch == 0 and getattr(session, "pending_passive_wake", False) is True:
+                    from .live_swap import stage_passive_context
+
+                    if not current() or self.pending_context_appends is not pending:
+                        return False
+                    passive = await stage_passive_context(self, session, cutoff, claims, current)
+                if loop.time() >= cutoff or all(p["_sequence"] in delivered for p in pending):
+                    break
+
+            if not current() or self.pending_context_appends is not pending:
+                return False
+            if passive:
+                self._remove_swap_delivered_callbacks(passive)
+        skipped: dict[str, int] = {}
+        for payload in pending:
+            if delivered.get(payload["_sequence"]):
+                self._promote_context_append_request_id_to_current_session(payload)
+                continue
+            # Family/next-session entries already have a local copy and its
+            # dedup record. Neither implies receipt on this physical socket.
+            if not payload.get("_durable_cached"):
+                self._forget_context_append_request_id(payload)
+            # Never include arbitrary source names, identifiers or contents.
+            source = payload["source"]
+            if source not in _WAKE_GAME_SOURCES and source != "icebreaker":
+                source = "other"
+            skipped[source] = skipped.get(source, 0) + 1
+        if skipped:
+            logger.info(
+                "Live wake context skipped=%s total=%d deadline_reached=%s",
+                skipped, len(pending), loop.time() >= cutoff,
+            )
+        pending.clear()
+        return True
+
     async def _drain_pending_context_appends_before_ready(self) -> None:
+        if self._waiting_for_context_connection():
+            return
         for _ in range(_CONTEXT_APPEND_READY_FLUSH_MAX_PASSES):
             pending = getattr(self, "pending_context_appends", None)
             if not isinstance(pending, list) or not pending:

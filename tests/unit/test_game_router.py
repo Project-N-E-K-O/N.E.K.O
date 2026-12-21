@@ -73,12 +73,12 @@ def _assert_not_icebreaker_game_route_error(exc: HTTPException, expected_route: 
     }
 
 
-def _put_game_session(lanlan_name, game_type, session_id, session):
-    key = gr_runtime._game_session_key(lanlan_name, game_type, session_id)
+def _put_game_session(character_name, game_type, session_id, session):
+    key = gr_runtime._game_session_key(character_name, game_type, session_id)
     gr_runtime._game_sessions[key] = {
         "session": session,
         "reply_chunks": [],
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "game_type": game_type,
         "session_id": session_id,
         "last_activity": 0,
@@ -87,17 +87,17 @@ def _put_game_session(lanlan_name, game_type, session_id, session):
     return key
 
 
-def _allow_badminton_score_session(lanlan_name, session_id, mode="duel"):
+def _allow_badminton_score_session(character_name, session_id, mode="duel"):
     state = {
         "game_type": "badminton",
         "session_id": session_id,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "game_route_active": False,
         "mode": mode,
     }
     _mark_game_started(state)
-    gr_runtime._game_route_states[gr_runtime._route_state_key(lanlan_name, "badminton")] = state
-    gr_scores._remember_badminton_score_session(lanlan_name, session_id, mode)
+    gr_runtime._game_route_states[gr_runtime._route_state_key(character_name, "badminton")] = state
+    gr_scores._remember_badminton_score_session(character_name, session_id, mode)
     return state
 
 
@@ -169,7 +169,7 @@ def test_character_info_normalizes_non_mapping_master_data(monkeypatch, master_e
     info = gr_char_info._get_character_info("Lan")
 
     assert info["master_name"] == "玩家"
-    assert info["lanlan_prompt"] == "You are Lan; player is 玩家."
+    assert info["character_prompt"] == "You are Lan; player is 玩家."
 
 
 @pytest.mark.unit
@@ -297,10 +297,10 @@ async def test_soccer_route_start_enables_session_debug_log_under_route_locks(mo
     lock_observation = {}
     original_enable = gr_runtime._enable_game_session_debug_log
 
-    def observed_enable(game_type, session_id, *, lanlan_name=""):
-        lock_observation["supersede_locked"] = gr_runtime._get_supersede_lock(lanlan_name).locked()
-        lock_observation["route_locked"] = gr_runtime._get_route_lock(lanlan_name, game_type).locked()
-        return original_enable(game_type, session_id, lanlan_name=lanlan_name)
+    def observed_enable(game_type, session_id, *, character_name=""):
+        lock_observation["supersede_locked"] = gr_runtime._get_supersede_lock(character_name).locked()
+        lock_observation["route_locked"] = gr_runtime._get_route_lock(character_name, game_type).locked()
+        return original_enable(game_type, session_id, character_name=character_name)
 
     _gr_patch_all(monkeypatch, "_build_soccer_pregame_context", fake_pregame_context)
     _gr_patch_all(monkeypatch, "_enable_game_session_debug_log", observed_enable)
@@ -703,7 +703,7 @@ async def test_game_window_state_change_carries_the_route_generation():
     await gr_route_lifecycle._push_game_window_state_change(
         manager,
         action="opened",
-        lanlan_name="Lan",
+        character_name="Lan",
         game_type="neutral-sdk-game",
         session_id="session-1",
         route_instance_id="route-instance-b",
@@ -753,7 +753,7 @@ async def test_game_window_state_change_push_has_a_hard_timeout(monkeypatch):
         gr_route_lifecycle._push_game_window_state_change(
             manager,
             action="closed",
-            lanlan_name="Lan",
+            character_name="Lan",
             game_type="neutral-sdk-game",
             session_id="session-1",
             route_instance_id="route-instance-b",
@@ -783,7 +783,7 @@ async def test_game_speech_cancel_carries_exact_route_and_correlation_identity()
 
     await gr_route_lifecycle._push_game_speech_cancel(
         manager,
-        lanlan_name="Lan",
+        character_name="Lan",
         game_type="neutral-sdk-game",
         session_id="session-1",
         route_instance_id="route-instance-b",
@@ -833,7 +833,7 @@ async def test_game_speech_cancel_push_has_a_hard_timeout(monkeypatch):
     await asyncio.wait_for(
         gr_route_lifecycle._push_game_speech_cancel(
             manager,
-            lanlan_name="Lan",
+            character_name="Lan",
             game_type="neutral-sdk-game",
             session_id="session-1",
             route_instance_id="route-instance-b",
@@ -880,7 +880,7 @@ async def test_route_speech_cleanup_releases_browser_audio_after_backend_task_do
     )
     for call in pushed.await_args_list:
         assert call.args == (manager,)
-        assert call.kwargs["lanlan_name"] == "Lan"
+        assert call.kwargs["character_name"] == "Lan"
         assert call.kwargs["game_type"] == "neutral-sdk-game"
         assert call.kwargs["session_id"] == "session-1"
         assert call.kwargs["route_instance_id"] == "route-instance-b"
@@ -1203,13 +1203,13 @@ async def test_game_debug_log_ingest_does_not_preserve_from_false_or_no_truncate
 def test_game_debug_logs_keep_latest_completed_session_until_next_active_session():
     for index in range(3):
         session_id = f"soccer-old-{index}"
-        game_log.enable_game_session_debug_log("soccer", session_id, lanlan_name="Lan")
-        game_log.mark_game_session_debug_log_ended("soccer", session_id, lanlan_name="Lan", reason="test")
+        game_log.enable_game_session_debug_log("soccer", session_id, character_name="Lan")
+        game_log.mark_game_session_debug_log_ended("soccer", session_id, character_name="Lan", reason="test")
 
     summaries_before_new_session = game_log.list_game_session_debug_log_summaries("soccer")
     assert {item["session_id"] for item in summaries_before_new_session} == {"soccer-old-2"}
 
-    game_log.enable_game_session_debug_log("soccer", "soccer-new", lanlan_name="Lan")
+    game_log.enable_game_session_debug_log("soccer", "soccer-new", character_name="Lan")
     summaries = game_log.list_game_session_debug_log_summaries("soccer")
 
     session_ids = {item["session_id"] for item in summaries}
@@ -1218,9 +1218,9 @@ def test_game_debug_logs_keep_latest_completed_session_until_next_active_session
 
 @pytest.mark.unit
 def test_game_debug_logs_drop_ended_session_when_active_session_exists():
-    game_log.enable_game_session_debug_log("soccer", "soccer-old", lanlan_name="Lan")
-    game_log.enable_game_session_debug_log("soccer", "soccer-new", lanlan_name="Lan")
-    game_log.mark_game_session_debug_log_ended("soccer", "soccer-old", lanlan_name="Lan", reason="superseded")
+    game_log.enable_game_session_debug_log("soccer", "soccer-old", character_name="Lan")
+    game_log.enable_game_session_debug_log("soccer", "soccer-new", character_name="Lan")
+    game_log.mark_game_session_debug_log_ended("soccer", "soccer-old", character_name="Lan", reason="superseded")
 
     summaries = game_log.list_game_session_debug_log_summaries("soccer")
 
@@ -1229,11 +1229,11 @@ def test_game_debug_logs_drop_ended_session_when_active_session_exists():
 
 @pytest.mark.unit
 def test_game_debug_logs_new_active_session_drops_old_active_session():
-    game_log.enable_game_session_debug_log("soccer", "soccer-old-active", lanlan_name="LanA")
+    game_log.enable_game_session_debug_log("soccer", "soccer-old-active", character_name="LanA")
 
     assert game_log.find_game_session_debug_log("soccer-old-active", "soccer") is not None
 
-    game_log.enable_game_session_debug_log("soccer", "soccer-new-active", lanlan_name="LanB")
+    game_log.enable_game_session_debug_log("soccer", "soccer-new-active", character_name="LanB")
 
     assert game_log.find_game_session_debug_log("soccer-old-active", "soccer") is None
     assert {item["session_id"] for item in game_log.list_game_session_debug_log_summaries()} == {"soccer-new-active"}
@@ -1242,7 +1242,7 @@ def test_game_debug_logs_new_active_session_drops_old_active_session():
 @pytest.mark.unit
 def test_game_debug_logs_drop_idle_active_session_after_ttl():
     now = 1_000_000.0
-    game_log.enable_game_session_debug_log("soccer", "soccer-idle-active", lanlan_name="Lan")
+    game_log.enable_game_session_debug_log("soccer", "soccer-idle-active", character_name="Lan")
     entry = game_log.find_game_session_debug_log("soccer-idle-active", "soccer")
     assert entry is not None
     entry["updated_at"] = now - game_log.GAME_SESSION_DEBUG_ACTIVE_IDLE_TTL_SECONDS - 1
@@ -1255,7 +1255,7 @@ def test_game_debug_logs_drop_idle_active_session_after_ttl():
 @pytest.mark.unit
 def test_game_debug_logs_append_refreshes_active_idle_ttl():
     now = game_log.time.time()
-    game_log.enable_game_session_debug_log("soccer", "soccer-active-refresh", lanlan_name="Lan")
+    game_log.enable_game_session_debug_log("soccer", "soccer-active-refresh", character_name="Lan")
     entry = game_log.find_game_session_debug_log("soccer-active-refresh", "soccer")
     assert entry is not None
     stale_updated_at = now - (game_log.GAME_SESSION_DEBUG_ACTIVE_IDLE_TTL_SECONDS / 2)
@@ -1264,7 +1264,7 @@ def test_game_debug_logs_append_refreshes_active_idle_ttl():
     item = game_log.append_game_session_debug_log(
         "soccer",
         "soccer-active-refresh",
-        lanlan_name="Lan",
+        character_name="Lan",
         event="still_active",
         message="still active",
     )
@@ -1276,14 +1276,14 @@ def test_game_debug_logs_append_refreshes_active_idle_ttl():
 
 @pytest.mark.unit
 def test_game_debug_logs_reactivation_clears_ended_metadata():
-    game_log.enable_game_session_debug_log("soccer", "soccer-reactivate", lanlan_name="Lan")
-    game_log.mark_game_session_debug_log_ended("soccer", "soccer-reactivate", lanlan_name="Lan", reason="test")
+    game_log.enable_game_session_debug_log("soccer", "soccer-reactivate", character_name="Lan")
+    game_log.mark_game_session_debug_log_ended("soccer", "soccer-reactivate", character_name="Lan", reason="test")
     ended_entry = game_log.find_game_session_debug_log("soccer-reactivate", "soccer")
     assert ended_entry is not None
     assert ended_entry["ended_at"] is not None
     assert ended_entry["ended_time"]
 
-    game_log.enable_game_session_debug_log("soccer", "soccer-reactivate", lanlan_name="Lan")
+    game_log.enable_game_session_debug_log("soccer", "soccer-reactivate", character_name="Lan")
     reactivated_entry = game_log.find_game_session_debug_log("soccer-reactivate", "soccer")
 
     assert reactivated_entry is not None
@@ -1294,17 +1294,17 @@ def test_game_debug_logs_reactivation_clears_ended_metadata():
 
 @pytest.mark.unit
 def test_game_debug_logs_do_not_append_after_session_ended():
-    game_log.enable_game_session_debug_log("soccer", "soccer-ended", lanlan_name="Lan")
+    game_log.enable_game_session_debug_log("soccer", "soccer-ended", character_name="Lan")
     first_item = game_log.append_game_session_debug_log(
         "soccer",
         "soccer-ended",
-        lanlan_name="Lan",
+        character_name="Lan",
         event="before_end",
         message="before end",
     )
     assert first_item is not None
 
-    game_log.mark_game_session_debug_log_ended("soccer", "soccer-ended", lanlan_name="Lan", reason="test")
+    game_log.mark_game_session_debug_log_ended("soccer", "soccer-ended", character_name="Lan", reason="test")
     entry = game_log.find_game_session_debug_log("soccer-ended", "soccer")
     assert entry is not None
     entry_count_after_end = len(entry["entries"])
@@ -1312,7 +1312,7 @@ def test_game_debug_logs_do_not_append_after_session_ended():
     late_item = game_log.append_game_session_debug_log(
         "soccer",
         "soccer-ended",
-        lanlan_name="Lan",
+        character_name="Lan",
         event="after_end",
         message="after end",
     )
@@ -1328,15 +1328,15 @@ def test_game_debug_logs_do_not_append_after_session_ended():
 
 @pytest.mark.unit
 def test_game_debug_logs_mark_ended_is_idempotent():
-    game_log.enable_game_session_debug_log("soccer", "soccer-ended-idempotent", lanlan_name="Lan")
-    game_log.mark_game_session_debug_log_ended("soccer", "soccer-ended-idempotent", lanlan_name="Lan", reason="first")
+    game_log.enable_game_session_debug_log("soccer", "soccer-ended-idempotent", character_name="Lan")
+    game_log.mark_game_session_debug_log_ended("soccer", "soccer-ended-idempotent", character_name="Lan", reason="first")
     entry = game_log.find_game_session_debug_log("soccer-ended-idempotent", "soccer")
     assert entry is not None
     first_ended_at = entry["ended_at"]
     first_ended_time = entry["ended_time"]
     first_events = [item["event"] for item in entry["entries"]]
 
-    game_log.mark_game_session_debug_log_ended("soccer", "soccer-ended-idempotent", lanlan_name="Lan", reason="second")
+    game_log.mark_game_session_debug_log_ended("soccer", "soccer-ended-idempotent", character_name="Lan", reason="second")
 
     assert entry["status"] == "ended"
     assert entry["ended_at"] == first_ended_at
@@ -1356,7 +1356,7 @@ async def test_game_debug_logs_route_end_records_completed_before_session_ended(
     with reset_game_route_state():
         state = gr_runtime._activate_game_route("soccer", "soccer-route-end", "Lan")
         _mark_game_started(state)
-        game_log.enable_game_session_debug_log("soccer", "soccer-route-end", lanlan_name="Lan")
+        game_log.enable_game_session_debug_log("soccer", "soccer-route-end", character_name="Lan")
 
         result = await gr_runtime._complete_game_end_from_payload(
             "soccer",
@@ -1391,7 +1391,7 @@ async def test_game_debug_logs_route_end_resets_defer_flag_when_postgame_fails(m
     with reset_game_route_state():
         state = gr_runtime._activate_game_route("soccer", "soccer-postgame-fails", "Lan")
         _mark_game_started(state)
-        game_log.enable_game_session_debug_log("soccer", "soccer-postgame-fails", lanlan_name="Lan")
+        game_log.enable_game_session_debug_log("soccer", "soccer-postgame-fails", character_name="Lan")
 
         with pytest.raises(RuntimeError, match="postgame failed"):
             await gr_runtime._complete_game_end_from_payload(
@@ -1426,7 +1426,7 @@ async def test_game_debug_logs_route_end_defers_concurrent_heartbeat_close(monke
     with reset_game_route_state():
         state = gr_runtime._activate_game_route("soccer", "soccer-route-race", "Lan")
         _mark_game_started(state)
-        game_log.enable_game_session_debug_log("soccer", "soccer-route-race", lanlan_name="Lan")
+        game_log.enable_game_session_debug_log("soccer", "soccer-route-race", character_name="Lan")
 
         async def existing_finalize_task():
             await release_finalize.wait()
@@ -1481,12 +1481,12 @@ async def test_game_debug_logs_route_end_defers_concurrent_heartbeat_close(monke
 
 @pytest.mark.unit
 def test_game_debug_logs_retention_is_not_partitioned_by_type_or_lanlan():
-    game_log.enable_game_session_debug_log("soccer", "soccer-old", lanlan_name="LanA")
-    game_log.mark_game_session_debug_log_ended("soccer", "soccer-old", lanlan_name="LanA", reason="test")
+    game_log.enable_game_session_debug_log("soccer", "soccer-old", character_name="LanA")
+    game_log.mark_game_session_debug_log_ended("soccer", "soccer-old", character_name="LanA", reason="test")
 
     assert game_log.find_game_session_debug_log("soccer-old", "soccer") is not None
 
-    game_log.enable_game_session_debug_log("badminton", "badminton-new", lanlan_name="LanB")
+    game_log.enable_game_session_debug_log("badminton", "badminton-new", character_name="LanB")
 
     assert game_log.find_game_session_debug_log("soccer-old", "soccer") is None
     assert {item["session_id"] for item in game_log.list_game_session_debug_log_summaries()} == {"badminton-new"}
@@ -1495,8 +1495,8 @@ def test_game_debug_logs_retention_is_not_partitioned_by_type_or_lanlan():
 @pytest.mark.unit
 def test_game_debug_logs_drop_completed_session_after_retention_ttl():
     now = 1_000_000.0
-    game_log.enable_game_session_debug_log("soccer", "soccer-old", lanlan_name="Lan")
-    game_log.mark_game_session_debug_log_ended("soccer", "soccer-old", lanlan_name="Lan", reason="test")
+    game_log.enable_game_session_debug_log("soccer", "soccer-old", character_name="Lan")
+    game_log.mark_game_session_debug_log_ended("soccer", "soccer-old", character_name="Lan", reason="test")
     entry = game_log.find_game_session_debug_log("soccer-old", "soccer")
     assert entry is not None
     entry["ended_at"] = now - game_log.GAME_SESSION_DEBUG_RETAINED_SESSION_TTL_SECONDS - 1
@@ -1857,7 +1857,7 @@ def test_badminton_event_sanitizer_keeps_bounded_current_state_attempts():
 async def test_badminton_quick_lines_returns_empty_failure_on_llm_error(monkeypatch, language_payload):
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
         "lanlan_name": "Lan",
-        "lanlan_prompt": "Tsundere but focused.",
+        "character_prompt": "Tsundere but focused.",
         "user_language": "zh",
         "model": "fake",
         "base_url": "http://fake",
@@ -1896,11 +1896,11 @@ async def test_badminton_quick_lines_uses_requested_character(monkeypatch):
     gr_runtime._badminton_quick_lines_cache.clear()
     captured = {}
 
-    def fake_character_info(lanlan_name=None):
-        name = str(lanlan_name or "CurrentLan")
+    def fake_character_info(character_name=None):
+        name = str(character_name or "CurrentLan")
         return {
             "lanlan_name": name,
-            "lanlan_prompt": "Requested persona." if name == "InviteLan" else "Current persona.",
+            "character_prompt": "Requested persona." if name == "InviteLan" else "Current persona.",
             "user_language": "en",
             "model": "fake",
             "base_url": "http://fake",
@@ -2062,13 +2062,13 @@ def test_badminton_template_contract():
     assert "function getConversationLanguagePayload(renderLanguage)" in html
     assert "i18n_language: getRequestLanguage()" not in html
     assert "function applyCharacterIdentity(charData, languageRevision)" in html
-    assert "function applyResolvedLanlanName(resolvedName)" in html
+    assert "function applyResolvedCharacterName(resolvedName)" in html
     assert "function applyRouteIdentity(state)" in html
-    assert "lanlanName = resolvedName" in html
-    assert "lanlan_name: queryLanlan || ''" in html
-    assert "lanlan_name: queryLanlan || 'badminton_demo'" not in html
-    assert "var lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';" in html
-    assert "var routeLanlanName = getRouteLanlanName();" in html
+    assert "pageCharacterName = resolvedName" in html
+    assert "lanlan_name: queryCharacterName || ''" in html
+    assert "lanlan_name: queryCharacterName || 'badminton_demo'" not in html
+    assert "var pageCharacterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';" in html
+    assert "var routeLanlanName = getRouteCharacterName();" in html
     assert "lanlan_name: routeLanlanName" in html
     assert "character_name: routeLanlanName" in html
     assert "applyRouteIdentity(res.state);" in html
@@ -3137,12 +3137,12 @@ def test_soccer_anger_pressure_cap_uses_persona_stamina_bounds():
     weak_cap = gr_balance._build_soccer_anger_pressure_cap(
         event,
         state,
-        lanlan_prompt="体力弱，不擅长运动，跑一会儿就容易累。",
+        character_prompt="体力弱，不擅长运动，跑一会儿就容易累。",
     )
     strong_cap = gr_balance._build_soccer_anger_pressure_cap(
         event,
         state,
-        lanlan_prompt="擅长运动，体力强，运动神经很好。",
+        character_prompt="擅长运动，体力强，运动神经很好。",
     )
 
     assert weak_cap["capGoals"] == 8
@@ -3290,7 +3290,7 @@ async def test_build_pregame_context_uses_empty_history_fallback(monkeypatch):
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
         "lanlan_name": "Lan",
         "master_name": "玩家",
-        "lanlan_prompt": "喜欢踢球。",
+        "character_prompt": "喜欢踢球。",
         "model": "fake",
         "base_url": "http://fake",
         "api_type": "local",
@@ -3299,7 +3299,7 @@ async def test_build_pregame_context_uses_empty_history_fallback(monkeypatch):
         "user_language_full": "zh-TW",
     })
 
-    async def fake_fetch(_lanlan_name, *, language=None):
+    async def fake_fetch(_character_name, *, language=None):
         assert language == "zh-TW"
         return "", "recent_history_failed"
 
@@ -3317,7 +3317,7 @@ async def test_build_pregame_context_uses_empty_history_fallback(monkeypatch):
     context, source, error = await gr_pregame._build_soccer_pregame_context(
         game_type="soccer",
         session_id="match_1",
-        lanlan_name="Lan",
+        character_name="Lan",
         neko_initiated=False,
         neko_invite_text="",
     )
@@ -3334,12 +3334,12 @@ async def test_soccer_pregame_uses_request_prompt_locale(monkeypatch):
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
         "lanlan_name": "Lan",
         "master_name": "玩家",
-        "lanlan_prompt": "喜欢踢球。",
+        "character_prompt": "喜欢踢球。",
         "user_language": "zh",
         "user_language_full": "zh-CN",
     })
 
-    async def fake_fetch(_lanlan_name, *, language=None):
+    async def fake_fetch(_character_name, *, language=None):
         assert language == "zh-TW"
         return "", ""
 
@@ -3353,7 +3353,7 @@ async def test_soccer_pregame_uses_request_prompt_locale(monkeypatch):
     await gr_pregame._build_soccer_pregame_context(
         game_type="soccer",
         session_id="match_locale",
-        lanlan_name="Lan",
+        character_name="Lan",
         neko_initiated=False,
         neko_invite_text="",
         prompt_locale="zh-TW",
@@ -3366,12 +3366,12 @@ async def test_badminton_pregame_uses_request_prompt_locale(monkeypatch):
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
         "lanlan_name": "Lan",
         "master_name": "玩家",
-        "lanlan_prompt": "喜欢打球。",
+        "character_prompt": "喜欢打球。",
         "user_language": "zh",
         "user_language_full": "zh-CN",
     })
 
-    async def fake_fetch(_lanlan_name, *, language=None):
+    async def fake_fetch(_character_name, *, language=None):
         assert language == "zh-TW"
         return "", ""
 
@@ -3390,7 +3390,7 @@ async def test_badminton_pregame_uses_request_prompt_locale(monkeypatch):
     await gr_pregame._build_badminton_pregame_context(
         game_type="badminton",
         session_id="match_locale",
-        lanlan_name="Lan",
+        character_name="Lan",
         neko_initiated=False,
         neko_invite_text="",
         prompt_locale="zh-TW",
@@ -3403,14 +3403,14 @@ async def test_build_pregame_context_invalid_json_falls_back(monkeypatch):
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
         "lanlan_name": "Lan",
         "master_name": "玩家",
-        "lanlan_prompt": "",
+        "character_prompt": "",
         "model": "fake",
         "base_url": "http://fake",
         "api_type": "local",
         "api_key": "key",
     })
 
-    async def fake_fetch(_lanlan_name, **_kwargs):
+    async def fake_fetch(_character_name, **_kwargs):
         return "玩家 | 来踢球", ""
 
     attempts = []
@@ -3428,7 +3428,7 @@ async def test_build_pregame_context_invalid_json_falls_back(monkeypatch):
     context, source, error = await gr_pregame._build_soccer_pregame_context(
         game_type="soccer",
         session_id="match_1",
-        lanlan_name="Lan",
+        character_name="Lan",
         neko_initiated=False,
         neko_invite_text="",
     )
@@ -3445,11 +3445,11 @@ async def test_build_pregame_context_invalid_json_falls_back(monkeypatch):
 @pytest.mark.asyncio
 async def test_build_pregame_context_provider_value_error_is_not_retried(monkeypatch):
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
-        "lanlan_name": "Lan", "master_name": "Player", "lanlan_prompt": "",
+        "lanlan_name": "Lan", "master_name": "Player", "character_prompt": "",
         "model": "fake", "base_url": "http://fake", "api_type": "local", "api_key": "key",
     })
 
-    async def fake_fetch(_lanlan_name, **_kwargs):
+    async def fake_fetch(_character_name, **_kwargs):
         return "", ""
 
     attempts = []
@@ -3461,7 +3461,7 @@ async def test_build_pregame_context_provider_value_error_is_not_retried(monkeyp
     _gr_patch_all(monkeypatch, "_fetch_recent_history_for_pregame", fake_fetch)
     _gr_patch_all(monkeypatch, "_run_soccer_pregame_context_ai", fake_ai)
     context, source, error = await gr_pregame._build_soccer_pregame_context(
-        game_type="soccer", session_id="provider_failure", lanlan_name="Lan",
+        game_type="soccer", session_id="provider_failure", character_name="Lan",
         neko_initiated=False, neko_invite_text="",
     )
     assert attempts == [1]
@@ -3475,7 +3475,7 @@ async def test_build_pregame_context_retries_with_fresh_llm_clients(monkeypatch)
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
         "lanlan_name": "Lan",
         "master_name": "玩家",
-        "lanlan_prompt": "喜欢踢球。",
+        "character_prompt": "喜欢踢球。",
         "model": "fake",
         "base_url": "http://fake",
         "api_type": "local",
@@ -3491,7 +3491,7 @@ async def test_build_pregame_context_retries_with_fresh_llm_clients(monkeypatch)
         "provider_type": "custom",
     })
 
-    async def fake_fetch(_lanlan_name, **_kwargs):
+    async def fake_fetch(_character_name, **_kwargs):
         return "玩家 | 来踢球", ""
 
     _gr_patch_all(monkeypatch, "_fetch_recent_history_for_pregame", fake_fetch)
@@ -3545,7 +3545,7 @@ async def test_build_pregame_context_retries_with_fresh_llm_clients(monkeypatch)
     context, source, error = await gr_pregame._build_soccer_pregame_context(
         game_type="soccer",
         session_id="match_fresh_retry",
-        lanlan_name="Lan",
+        character_name="Lan",
         neko_initiated=False,
         neko_invite_text="",
     )
@@ -3571,14 +3571,14 @@ async def test_build_pregame_context_partial_invalid_fields(monkeypatch):
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
         "lanlan_name": "Lan",
         "master_name": "玩家",
-        "lanlan_prompt": "",
+        "character_prompt": "",
         "model": "fake",
         "base_url": "http://fake",
         "api_type": "local",
         "api_key": "key",
     })
 
-    async def fake_fetch(_lanlan_name, **_kwargs):
+    async def fake_fetch(_character_name, **_kwargs):
         return "玩家 | 你这个笨蛋！", ""
 
     attempts = []
@@ -3595,12 +3595,12 @@ async def test_build_pregame_context_partial_invalid_fields(monkeypatch):
 
     _gr_patch_all(monkeypatch, "_fetch_recent_history_for_pregame", fake_fetch)
     _gr_patch_all(monkeypatch, "_run_soccer_pregame_context_ai", fake_ai)
-    game_log.enable_game_session_debug_log("soccer", "match_1", lanlan_name="Lan")
+    game_log.enable_game_session_debug_log("soccer", "match_1", character_name="Lan")
 
     context, source, error = await gr_pregame._build_soccer_pregame_context(
         game_type="soccer",
         session_id="match_1",
-        lanlan_name="Lan",
+        character_name="Lan",
         neko_initiated=False,
         neko_invite_text="",
     )
@@ -4032,7 +4032,7 @@ def test_game_route_helper_llm_info_uses_summary_tier(monkeypatch):
                 "api_type": "summary-api",
             }
 
-    _gr_patch_all(monkeypatch, "_get_character_info", lambda _lanlan_name=None: {
+    _gr_patch_all(monkeypatch, "_get_character_info", lambda _character_name=None: {
         "lanlan_name": "Lan",
         "model": "conversation-model",
         "base_url": "http://conversation.test/v1",
@@ -4064,7 +4064,7 @@ def test_game_route_helper_llm_info_allows_no_auth_summary_tier(monkeypatch):
                 "api_type": "local",
             }
 
-    _gr_patch_all(monkeypatch, "_get_character_info", lambda _lanlan_name=None: {
+    _gr_patch_all(monkeypatch, "_get_character_info", lambda _character_name=None: {
         "lanlan_name": "Lan",
         "model": "conversation-model",
         "base_url": "http://conversation.test/v1",
@@ -4094,7 +4094,7 @@ def test_game_route_helper_llm_info_does_not_mix_partial_summary_config(monkeypa
                 "api_type": "summary-api",
             }
 
-    _gr_patch_all(monkeypatch, "_get_character_info", lambda _lanlan_name=None: {
+    _gr_patch_all(monkeypatch, "_get_character_info", lambda _character_name=None: {
         "lanlan_name": "Lan",
         "model": "conversation-model",
         "base_url": "http://conversation.test/v1",
@@ -4333,7 +4333,7 @@ async def test_game_chat_event_user_turn_keeps_watermark(monkeypatch):
         "session": fake_session,
         "reply_chunks": [],
         "lanlan_name": "Lan",
-        "lanlan_prompt": "",
+        "character_prompt": "",
         "user_language": "en",
         "game_type": "soccer",
         "session_id": "match_1",
@@ -4384,9 +4384,9 @@ async def test_pregame_context_ai_human_message_keeps_watermark(monkeypatch):
     )
 
     await gr_pregame._run_pregame_context_ai(
-        lanlan_name="Lan",
+        character_name="Lan",
         master_name="玩家",
-        lanlan_prompt="人设摘录",
+        character_prompt="人设摘录",
         recent_history="昨天一起聊了很久",
         neko_initiated=True,
         neko_invite_text="一起踢球吗",
@@ -4395,7 +4395,7 @@ async def test_pregame_context_ai_human_message_keeps_watermark(monkeypatch):
     )
 
     human_message = captured["messages"][1]
-    # The closing watermark must end the human message, with the original recent records above it.
+    # The closing line must end the human message, with the original recent records above it.
     assert human_message.content.endswith(PREGAME_CONTEXT_INPUT_WATERMARK)
     assert "昨天一起聊了很久" in human_message.content
 
@@ -4419,7 +4419,7 @@ async def test_run_game_chat_sends_filtered_llm_visible_event(monkeypatch):
         "session": fake_session,
         "reply_chunks": [],
         "lanlan_name": "Lan",
-        "lanlan_prompt": "",
+        "character_prompt": "",
         "user_language": "zh",
         "game_type": "soccer",
         "session_id": "match_filtered",
@@ -4653,10 +4653,10 @@ async def test_game_chat_refreshes_matching_route_locale_with_live_precedence(mo
         _event,
         *,
         prompt_locale=None,
-        lanlan_name="",
+        character_name="",
         **_route_kwargs,
     ):
-        assert lanlan_name == "Lan"
+        assert character_name == "Lan"
         prompt_locales.append(prompt_locale)
         return {"line": "ok", "control": {}}
 
@@ -4784,7 +4784,7 @@ async def test_standard_game_chat_drops_reply_from_replaced_route_generation(mon
             "session": session,
             "reply_chunks": reply_chunks,
             "lanlan_name": "Lan",
-            "lanlan_prompt": "",
+            "character_prompt": "",
             "user_language": "en",
             "game_type": "example-game",
             "session_id": "reused-session",
@@ -5095,8 +5095,8 @@ class _FakeRealtimeSession:
         self.create_response_calls.append(text)
 
 
-class _FakeRealtimeManager(TakeoverMixin):
-    def __init__(self, session, append_context_result=None):
+class _RealtimeManagerBase(TakeoverMixin):
+    def __init__(self, session):
         self.session = session
         self.is_active = True
         self.user_language = "zh-CN"
@@ -5107,6 +5107,17 @@ class _FakeRealtimeManager(TakeoverMixin):
         self.voice_nudge_calls = 0
         self.voice_nudge_kwargs = []
         self.voice_nudge_event = asyncio.Event()
+
+    async def trigger_voice_proactive_nudge(self, **kwargs):
+        self.voice_nudge_calls += 1
+        self.voice_nudge_kwargs.append(kwargs)
+        self.voice_nudge_event.set()
+        return True
+
+
+class _FakeRealtimeManager(_RealtimeManagerBase):
+    def __init__(self, session, append_context_result=None):
+        super().__init__(session)
         self.append_context_calls = []
         self.append_context_result = append_context_result
 
@@ -5121,11 +5132,22 @@ class _FakeRealtimeManager(TakeoverMixin):
         await self.session.prime_context(text, skipped=True)
         return SimpleNamespace(appended=True, deduped=False, targets=("realtime_prime",), reason=None)
 
-    async def trigger_voice_proactive_nudge(self, **kwargs):
-        self.voice_nudge_calls += 1
-        self.voice_nudge_kwargs.append(kwargs)
-        self.voice_nudge_event.set()
-        return True
+
+def _waiting_game_manager(monkeypatch, _fake_realtime):
+    """Use the production queue without inheriting a competing append_context stub."""
+    from main_logic.core.context_append import ContextAppendMixin
+
+    class Manager(ContextAppendMixin, _RealtimeManagerBase):
+        pass
+
+    session = _fake_realtime(model_lower="gpt-live-1.2")
+    session.supports_deferred_context = True
+    session.waiting_for_voice_activation = True
+    mgr = Manager(session)
+    mgr.session_ready = True
+    mgr.lanlan_name = "Lan"
+    _gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": mgr})
+    return mgr, session
 
 
 @pytest.fixture
@@ -5547,8 +5569,8 @@ async def test_sdk_memory_submission_retention_is_bounded(monkeypatch):
 async def test_passive_guard_requires_matching_active_route_before_llm(monkeypatch):
     llm_calls = []
 
-    async def fake_passive_guard(data, lanlan_name):
-        llm_calls.append((data, lanlan_name))
+    async def fake_passive_guard(data, character_name):
+        llm_calls.append((data, character_name))
         return {"ok": True, "recommendedAction": "observe_more"}
 
     _gr_patch_all(monkeypatch, "_run_soccer_passive_guard_ai", fake_passive_guard)
@@ -6457,7 +6479,7 @@ async def test_stream_audio_transcript_preserves_the_source_route_generation(mon
     captured = {}
 
     async def fake_route_external_voice_transcript(
-        lanlan_name,
+        character_name,
         transcript,
         *,
         request_id=None,
@@ -6466,7 +6488,7 @@ async def test_stream_audio_transcript_preserves_the_source_route_generation(mon
         expected_state=None,
     ):
         captured.update({
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "transcript": transcript,
             "request_id": request_id,
             "game_type": game_type,
@@ -6816,7 +6838,7 @@ async def test_route_inputs_refresh_render_locale_without_overriding_explicit(
 async def test_route_heartbeat_refreshes_enabled_debug_log_idle_ttl(monkeypatch):
     _gr_patch_all(monkeypatch, "get_session_manager", lambda: {})
     state = gr_runtime._activate_game_route("soccer", "match_1", "Lan")
-    game_log.enable_game_session_debug_log("soccer", "match_1", lanlan_name="Lan")
+    game_log.enable_game_session_debug_log("soccer", "match_1", character_name="Lan")
     entry = game_log.find_game_session_debug_log("match_1", "soccer")
     assert entry is not None
     stale_updated_at = game_log.time.time() - (game_log.GAME_SESSION_DEBUG_ACTIVE_IDLE_TTL_SECONDS / 2)
@@ -6885,7 +6907,7 @@ async def test_heartbeat_timeout_finalize_archives_and_closes_session(monkeypatc
     _put_game_session("Lan", "soccer", "match_1", fake_session)
     _gr_patch_all(monkeypatch, "get_session_manager", lambda: {})
     state = gr_runtime._activate_game_route("soccer", "match_1", "Lan")
-    game_log.enable_game_session_debug_log("soccer", "match_1", lanlan_name="Lan")
+    game_log.enable_game_session_debug_log("soccer", "match_1", character_name="Lan")
     _set_soccer_game_memory_policy(state, enabled=True)
     _mark_game_started(state)
 
@@ -8324,7 +8346,7 @@ async def test_project_mirror_assistant_uses_text_only_mirror(monkeypatch):
     _gr_patch_all(
         monkeypatch,
         "_get_active_game_route_state",
-        lambda _lanlan, _game_type=None: route_state,
+        lambda _character, _game_type=None: route_state,
     )
 
     result = await gr_runtime.game_project_mirror_assistant(
@@ -8487,7 +8509,7 @@ async def test_project_mirror_assistant_finalizes_user_reply_by_default(monkeypa
     _gr_patch_all(
         monkeypatch,
         "_get_active_game_route_state",
-        lambda _lanlan, _game_type=None: route_state,
+        lambda _character, _game_type=None: route_state,
     )
 
     result = await gr_runtime.game_project_mirror_assistant(
@@ -9850,3 +9872,199 @@ def test_soccer_pregame_opening_line_non_cjk_locale_allows_cjk_names():
         assert issues == [
             {"field": "openingLine", "reason": "too_long", "actual_length": len(mixed_line), "maximum": 15}
         ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_live_standby_game_context_queued_without_voice_nudge(monkeypatch, _fake_realtime):
+    session = _fake_realtime(model_lower="gpt-live-1.2", delivered=True)
+    queued = SimpleNamespace(appended=True, deduped=False, targets=("pending_ready",))
+    mgr = _FakeRealtimeManager(session, append_context_result=queued)
+    _gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": mgr})
+
+    with reset_game_route_state():
+        state = gr_runtime._activate_game_route("example-game", "context-session", "Lan")
+        state["_sdk_route_instance_id"] = "context-route"
+        context = await gr_runtime.game_realtime_context(
+            "example-game",
+            _FakeRequest({
+                "lanlan_name": "Lan",
+                "session_id": "context-session",
+                "sdk_route_instance_id": "context-route",
+                "source": "game_event",
+                "currentState": {"phase": "active"},
+                "pendingItems": [{"type": "game_event", "kind": "phase-changed"}],
+            }),
+        )
+
+    summary = await gr_runtime._deliver_postgame_to_realtime(
+        mgr,
+        {"game_type": "soccer", "session_id": "match_1", "lanlan_name": "Lan", "ended_at": "100.0"},
+        {"trigger_voice": True},
+    )
+    for result in (context, summary):
+        assert result["ok"] and result["context_queued"] and not result["context_injected"]
+    assert not summary["nudge_scheduled"] and not mgr.voice_nudge_calls
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["realtime", "postgame"])
+@pytest.mark.parametrize("superseded", [False, True])
+async def test_waking_live_rechecks_queued_game_owner(monkeypatch, _fake_realtime, source, superseded):
+    mgr, session = _waiting_game_manager(monkeypatch, _fake_realtime)
+    with reset_game_route_state():
+        state = gr_runtime._activate_game_route("example-game", "same-id", "Lan")
+        state["_sdk_route_instance_id"] = "first"
+        if source == "realtime":
+            result = await gr_runtime.game_realtime_context(
+                "example-game",
+                _FakeRequest({
+                    "lanlan_name": "Lan", "session_id": "same-id",
+                    "sdk_route_instance_id": "first", "source": "game_event",
+                    "currentState": {"phase": "active"},
+                    "pendingItems": [{"type": "game_event", "kind": "phase-changed"}],
+                }),
+            )
+        else:
+            state["game_route_active"] = False
+            result = await gr_runtime._deliver_postgame_to_realtime(
+                mgr,
+                {"game_type": "example-game", "session_id": "same-id", "lanlan_name": "Lan", "ended_at": "100"},
+                {"trigger_voice": True}, source_state=state,
+            )
+        assert result["context_queued"]
+        assert not session.prime_context_calls
+        if superseded:
+            replacement = gr_runtime._activate_game_route("example-game", "same-id", "Lan")
+            replacement["_sdk_route_instance_id"] = "second"
+        flushed = await mgr._flush_context_at_voice_activation(lambda: True)
+        assert flushed
+        assert len(session.prime_context_calls) == (0 if superseded else 1)
+        assert not mgr.pending_context_appends and not mgr.voice_nudge_calls
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("superseded", [True, False])
+async def test_gemini_standby_attaches_only_latest_summary_once(monkeypatch, _fake_realtime, superseded):
+    from unittest.mock import AsyncMock
+    from main_logic.core.live_activation import defer_live_start, resume_live
+    from tests.support.asr_fakes import _Runtime
+
+    host = _Runtime()
+    host.is_active = host.session_ready = host._voice_session_activation_required = True
+    host._asr_route_mode = "native"
+    host._restart_message_handler_after_session_reconnect = AsyncMock(return_value=True)
+    host.session = session = _fake_realtime(model_lower="gemini-live-1")
+    session._connection_generation = 1
+    session.supports_activation_standby = True
+    session.ws = None
+    starts = []
+
+    async def connect(instructions, native_audio):
+        starts.append(instructions)
+        session.instructions = instructions
+        session.ws = object()
+
+    session.connect = connect
+    session.close = AsyncMock()
+    deferred = defer_live_start(host, session, "persona", native_audio=True)
+    assert deferred
+    with reset_game_route_state():
+        source = {"lanlan_name": "Lan", "game_route_active": False}
+        for match in ["old-match", "new-match"]:
+            result = await gr_runtime._deliver_postgame_to_realtime(
+                host,
+                {"game_type": "soccer", "session_id": match, "lanlan_name": "Lan",
+                 "ended_at": "100", "summary": match},
+                {"trigger_voice": True}, source_state=source,
+            )
+            assert result["context_queued"] and not result["context_injected"]
+        assert not session.create_response_calls and not starts
+        source["_sdk_route_superseded"] = superseded
+        resumed = await resume_live(host, session, None)
+        assert resumed
+        assert ("new-match" in starts[0]) == (not superseded)
+        assert "old-match" not in starts[0] and session.instructions == "persona"
+        session.ws = None
+        session.waiting_for_voice_activation = True
+        resumed = await resume_live(host, session, None)
+        assert resumed
+        assert starts[1] == "persona" and not session.create_response_calls
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["realtime", "postgame"])
+@pytest.mark.parametrize("new_connection", [False, True])
+async def test_live_game_retry_cannot_restore_or_claim_a_replaced_update(
+    monkeypatch, _fake_realtime, source, new_connection,
+):
+    mgr, session = _waiting_game_manager(monkeypatch, _fake_realtime)
+
+    async def submit(request_id):
+        if source == "realtime":
+            return await gr_runtime.game_realtime_context(
+                "example-game",
+                _FakeRequest({
+                    "lanlan_name": "Lan", "session_id": "match",
+                    "sdk_route_instance_id": state["_sdk_route_instance_id"], "source": "game_event",
+                    "state": {"phase": request_id}, "request_id": request_id,
+                }),
+            )
+        return await gr_runtime._deliver_postgame_to_realtime(
+            mgr,
+            {"game_type": "example-game", "session_id": "match", "lanlan_name": "Lan",
+             "ended_at": {"old": "100", "new": "101", "latest": "102"}[request_id], "summary": request_id},
+            {"trigger_voice": True}, source_state=state,
+        )
+
+    with reset_game_route_state():
+        state = gr_runtime._activate_game_route("example-game", "match", "Lan")
+        state["_sdk_route_instance_id"] = "first"
+        if source == "postgame":
+            state["game_route_active"] = False
+        for value in ["old", "new"]:
+            result = await submit(value)
+            assert result["context_queued"]
+        if new_connection:
+            # The game and role continue after replacing the voice client.
+            assert await mgr._flush_context_at_voice_activation(lambda: True)
+            session.waiting_for_voice_activation = False
+            original = session
+            session = _fake_realtime(model_lower="gpt-live-1.2")
+            session.supports_deferred_context = session.waiting_for_voice_activation = True
+            mgr.session = session
+            assert (await submit("latest"))["context_queued"]
+            assert len(original.prime_context_calls) == 1
+            # "new" already reached the previous voice connection. Its retry
+            # must neither replace "latest" nor be sent again after waking.
+            retry = await submit("new")
+            assert retry["ok"] and not retry.get("context_queued")
+            assert not session.prime_context_calls
+        for awake in [False, True]:
+            if awake:
+                flushed = await mgr._flush_context_at_voice_activation(lambda: True)
+                assert flushed
+                session.waiting_for_voice_activation = False
+            if new_connection and awake:
+                assert (await submit("new"))["ok"]
+            previous = await submit("old")
+            assert previous["reason"] == "context_superseded"
+            assert not previous["context_injected"] and not previous["context_queued"]
+            assert not mgr.voice_nudge_calls
+        assert len(session.prime_context_calls) == 1
+        assert ("latest" if new_connection else "new") in session.prime_context_calls[0][0]
+
+        # Even the same public game/session/request IDs can be used in a
+        # genuinely new match. The previous game's tombstone must not apply.
+        state = gr_runtime._activate_game_route("example-game", "match", "Lan")
+        state["_sdk_route_instance_id"] = "second"
+        if source == "postgame":
+            state["game_route_active"] = False
+        session.waiting_for_voice_activation = True
+        assert (await submit("old"))["context_queued"]
+        assert await mgr._flush_context_at_voice_activation(lambda: True)
+        assert len(session.prime_context_calls) == 2
+        assert "old" in session.prime_context_calls[-1][0]

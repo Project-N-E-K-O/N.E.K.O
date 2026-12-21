@@ -1,5 +1,49 @@
 {
   "version": 1,
+  "hostPlans": {
+    "pet-all": [
+      { "after": null, "domains": ["app-readonly-lock", "app-terminal-control", "session-control-store"] },
+      { "after": "/static/libs/APlayer.min.js", "domains": ["app-storage-location"] },
+      { "after": "/static/avatar/avatar-popup-common.js", "domains": ["desktop-capture-provider"] },
+      { "after": "/static/avatar/avatar-ui-popup-config.js", "domains": ["app-settings-store", "app-settings-desktop-keys"] },
+      { "after": "/static/avatar/avatar-ui-menu-hotkeys.js", "domains": ["cat-resource-registry", "avatar-ui-buttons-home-extras", "avatar-ui-buttons-base"] },
+      { "after": "/static/neko-tooltip.js", "domains": ["app-nekopower-ask"] },
+      { "after": "/static/live2d/live2d-init.js", "domains": ["cross-window-bus", "cross-window-chat-mirror"] },
+      { "after": "/static/jukebox/music_ui.js", "domains": ["app-recommendations"] },
+      { "after": "/static/subtitle/subtitle-shared.js", "domains": ["app-state", "app-cat-mind", "app-cat-mind-debug", "app-desktop-window-sensing", "avatar-ui-buttons-desktop-window", "ui", "app-chat-text-utils", "app-music-dispatch", "app-chat-avatar-image", "app-chat-avatar-state", "app-chat-avatar-editor", "app-chat-avatar", "app-chat-adapter", "app-reply-tail", "app-audio-playback", "app-muted-lipsync", "app-widget-interaction", "app-spatial-audio"] },
+      { "after": "/static/js/microphone-input.js", "domains": ["app-voice-readiness", "app-audio-capture", "app-capture-mask", "app-screen", "app-activity-signal", "app-crop"] },
+      { "after": "/static/tutorial/yui-guide/common.js", "domains": ["interpage", "app-proactive", "app-settings"] },
+      { "after": "/static/avatar/avatar-reaction-bubble.js", "domains": ["app-plugin-views", "app-agent", "app-character", "websocket", "game-route-sync"] },
+      { "after": "/static/social-embed.js", "domains": ["app-telemetry", "app-buttons"] },
+      { "after": "/static/avatar/avatar-listening-context.js", "domains": ["app-game-voice-control"] },
+      { "after": "/static/avatar/avatar-drop-intake.js", "domains": ["app-prompt-shared", "app-autostart-provider"] },
+      { "after": "/static/tutorial/core/home-tutorial-runtime.js", "domains": ["app-context-prompt", "app-autostart-prompt"] },
+      { "after": "/static/js/character_personality_onboarding.js", "domains": ["app"] },
+      { "after": "/static/game/system/game-audio-system.js", "domains": ["chat-host-core"] },
+      { "after": "/static/react/neko-chat/neko-chat-window.iife.js", "domains": ["chat-host-surface", "chat-host-features"] },
+      { "after": "/static/visit/cat-world.js", "domains": ["visit-persona-panel", "chat-host-api"] },
+      { "after": "/static/theater/curtain/loader.js", "domains": ["app-theater-runtime"] },
+      { "after": "/static/js/theater_market.js", "domains": ["app-chat-export", "app-chat-sync", "app-character-profile-sync"] },
+      { "after": "/static/tutorial/icebreaker/new-user-icebreaker.js", "domains": ["app-auto-goodbye", "app-widget-mode"] }
+    ],
+    "chat-all": [
+      { "after": null, "domains": ["app-readonly-lock", "app-terminal-control", "session-control-store"] },
+      { "after": "/static/libs/ogg-opus-decoder.min.js", "domains": ["cross-window-bus", "cross-window-chat-mirror"] },
+      { "after": "/static/avatar/avatar-listening-context.js", "domains": ["app-recommendations"] },
+      { "after": "/static/ogg-opus-decoder-wrapper.js", "domains": ["desktop-capture-provider", "app-settings-store"] },
+      { "after": "/static/subtitle/subtitle-shared.js", "domains": ["app-prompt-shared", "app-state", "app-cat-mind", "app-cat-mind-debug", "ui", "app-chat-text-utils", "app-music-dispatch", "app-chat-avatar-image", "app-chat-avatar-state", "app-chat-avatar-editor", "app-chat-avatar", "app-audio-playback", "app-widget-interaction", "app-spatial-audio"] },
+      { "after": "/static/js/microphone-input.js", "domains": ["app-voice-readiness"] },
+      { "after": "/static/neko-ui.js", "domains": ["app-audio-capture", "app-capture-mask", "app-screen", "app-crop"] },
+      { "after": "/static/tutorial/yui-guide/common.js", "domains": ["interpage", "app-proactive", "app-settings", "app-nekopower-ask"] },
+      { "after": "/static/common-ui-hud.js", "domains": ["app-plugin-views", "app-agent", "app-character", "app-chat-adapter", "app-reply-tail", "websocket", "game-route-sync"] },
+      { "after": "/static/vrm/motion/bridge.js", "domains": ["app-telemetry", "app-buttons"] },
+      { "after": "/static/avatar/avatar-drop-parser.js", "domains": ["app"] },
+      { "after": "/static/game/system/game-audio-system.js", "domains": ["cat-resource-registry", "chat-host-core"] },
+      { "after": "/static/react/neko-chat/neko-chat-window.iife.js", "domains": ["chat-host-surface", "chat-host-features", "visit-persona-panel", "chat-host-api"] },
+      { "after": "/static/theater/curtain/loader.js", "domains": ["app-theater-runtime"] },
+      { "after": "/static/js/theater_market.js", "domains": ["app-chat-export", "app-chat-sync", "app-character-profile-sync"] }
+    ]
+  },
   "domains": {
     "interpage": {
       "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
@@ -8,6 +52,10 @@
         "appState",
         "nekoCrossWindowBus",
         "YuiGuideCommon"
+      ],
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
       ]
     },
     "ui": {
@@ -15,6 +63,10 @@
       "initScript": "static/dist/app-shell/init.js",
       "requiresGlobals": [
         "appState"
+      ],
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
       ]
     },
     "cat-resource-registry": {
@@ -67,6 +119,532 @@
       ],
       "initScript": "static/dist/app-shell/init.js",
       "requiresGlobals": []
+    },
+    "chat-host-features": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "chat-host-api": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "minimized-message-view": {
+      "bundle": "static/dist/app-shell/neko-minimized-preview.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "websocket": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState",
+        "appConst"
+      ]
+    },
+    "app-chat-adapter": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-avatar-editor": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-avatar-image": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-avatar-state": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-avatar": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-export": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-sync": {
+      "bundle": "static/dist/app-shell/neko-chat-sync.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-chat-sync.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-text-utils": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-reply-tail": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-readonly-lock": {
+      "bundle": "static/dist/app-shell/neko-terminal-boot.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-terminal-boot.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-terminal-control": {
+      "bundle": "static/dist/app-shell/neko-terminal-boot.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-terminal-boot.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-state": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js",
+        "static/dist/app-shell/neko-drawing-guess.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "cross-window-bus": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "cross-window-chat-mirror": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "game-route-sync": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "session-control-store": {
+      "bundle": "static/dist/app-shell/neko-terminal-boot.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-terminal-boot.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "visit-persona-panel": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js",
+        "static/dist/app-shell/neko-visit-persona.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-widget-interaction": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-widget-mode": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-telemetry": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-agent": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-auto-goodbye": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-autostart-prompt": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-autostart-provider": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-cat-mind-debug": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-cat-mind": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-context-prompt": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-music-dispatch": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-nekopower-ask": {
+      "bundle": "static/dist/app-shell/neko-agent-hud.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-agent-hud.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-plugin-views": {
+      "bundle": "static/dist/app-shell/neko-agent-hud.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-agent-hud.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-proactive": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-prompt-shared": {
+      "bundle": "static/dist/app-shell/neko-prompt-shared.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-prompt-shared.iife.js",
+        "static/dist/app-shell/neko-agent-hud.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-recommendations": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-theater-runtime": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "desktop-capture-provider": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-audio-playback": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js",
+        "static/dist/app-shell/neko-drawing-guess.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState"
+      ]
+    },
+    "app-spatial-audio": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-voice-readiness": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-audio-capture": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState"
+      ]
+    },
+    "app-capture-mask": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-screen": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState"
+      ]
+    },
+    "app-crop": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-buttons": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState"
+      ]
+    },
+    "app-muted-lipsync": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState"
+      ]
+    },
+    "app-desktop-window-sensing": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-activity-signal": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-game-voice-control": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-settings-store": {
+      "bundle": "static/dist/app-shell/neko-settings-window.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-settings-window.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-settings-desktop-keys": {
+      "bundle": "static/dist/app-shell/neko-settings-window.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-settings-window.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-settings-shell-provider": {
+      "bundle": "static/dist/app-shell/neko-settings-window.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-settings-window": {
+      "bundle": "static/dist/app-shell/neko-settings-window.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-character-profile-sync": {
+      "bundle": "static/dist/app-shell/neko-chat-sync.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-chat-sync.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-character": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState"
+      ]
+    },
+    "app-settings": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState",
+        "appConst",
+        "appUtils"
+      ]
+    },
+    "app-storage-location": {
+      "bundle": "static/dist/app-shell/neko-storage-location.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-storage-location.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "settings-window-theme": {
+      "bundle": "static/dist/app-shell/neko-settings-window.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
     }
   },
   "directories": {
@@ -115,11 +693,28 @@
         "frontend/app-shell/src/avatar/cat-resource-registry/index.ts",
         "frontend/app-shell/src/avatar/floating-controls/constants.ts",
         "frontend/app-shell/src/avatar/floating-controls/state.ts",
+        "frontend/app-shell/src/avatar/floating-controls/viewport.ts",
+        "frontend/app-shell/src/avatar/floating-controls/cat-resources.ts",
         "frontend/app-shell/src/avatar/floating-controls/core.ts",
+        "frontend/app-shell/src/avatar/cat-playground/interaction/assets-and-sound.ts",
+        "frontend/app-shell/src/avatar/cat-playground/interaction/action-events.ts",
+        "frontend/app-shell/src/avatar/cat-playground/interaction/runtime-gates.ts",
+        "frontend/app-shell/src/avatar/cat-playground/interaction/question-mark.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-assets-and-question.ts",
+        "frontend/app-shell/src/avatar/cat-playground/playground/scene.ts",
+        "frontend/app-shell/src/avatar/cat-playground/playground/physics.ts",
+        "frontend/app-shell/src/avatar/cat-playground/playground/runtime.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-playground.ts",
+        "frontend/app-shell/src/avatar/cat-playground/actions/action-state.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-actions-and-audio.ts",
+        "frontend/app-shell/src/avatar/cat-playground/drag/return-controls.ts",
+        "frontend/app-shell/src/avatar/cat-playground/drag/animation.ts",
+        "frontend/app-shell/src/avatar/cat-playground/drag/presentation.ts",
+        "frontend/app-shell/src/avatar/cat-playground/drag/journey-state.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-drag-and-subactions.ts",
+        "frontend/app-shell/src/avatar/cat-playground/journey/appearance.ts",
+        "frontend/app-shell/src/avatar/cat-playground/journey/walk.ts",
+        "frontend/app-shell/src/avatar/cat-playground/journey/presentation-bridge.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-journey-and-presentation.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-cat-mind-observations.ts",
         "frontend/app-shell/src/avatar/floating-controls/methods-setup.ts",
@@ -137,13 +732,46 @@
         "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-top-edge.ts",
         "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-edge-peek.ts",
         "frontend/app-shell/src/avatar/desktop-window/index.ts"
-      ]
+      ],
+      "companions": {
+        "core.js": [
+          "frontend/app-shell/src/avatar/floating-controls/viewport.ts",
+          "frontend/app-shell/src/avatar/floating-controls/cat-resources.ts"
+        ],
+        "idle-assets-and-question.js": [
+          "frontend/app-shell/src/avatar/cat-playground/interaction/assets-and-sound.ts",
+          "frontend/app-shell/src/avatar/cat-playground/interaction/action-events.ts",
+          "frontend/app-shell/src/avatar/cat-playground/interaction/runtime-gates.ts",
+          "frontend/app-shell/src/avatar/cat-playground/interaction/question-mark.ts"
+        ],
+        "idle-actions-and-audio.js": [
+          "frontend/app-shell/src/avatar/cat-playground/actions/action-state.ts"
+        ],
+        "idle-drag-and-subactions.js": [
+          "frontend/app-shell/src/avatar/cat-playground/drag/return-controls.ts",
+          "frontend/app-shell/src/avatar/cat-playground/drag/animation.ts",
+          "frontend/app-shell/src/avatar/cat-playground/drag/presentation.ts",
+          "frontend/app-shell/src/avatar/cat-playground/drag/journey-state.ts"
+        ],
+        "idle-journey-and-presentation.js": [
+          "frontend/app-shell/src/avatar/cat-playground/journey/appearance.ts",
+          "frontend/app-shell/src/avatar/cat-playground/journey/walk.ts",
+          "frontend/app-shell/src/avatar/cat-playground/journey/presentation-bridge.ts"
+        ],
+        "idle-playground.js": [
+          "frontend/app-shell/src/avatar/cat-playground/playground/scene.ts",
+          "frontend/app-shell/src/avatar/cat-playground/playground/physics.ts",
+          "frontend/app-shell/src/avatar/cat-playground/playground/runtime.ts"
+        ]
+      }
     },
     "static/app/app-react-chat-window": {
       "domain": "chat-host-core",
       "domains": [
         "chat-host-core",
-        "chat-host-surface"
+        "chat-host-surface",
+        "chat-host-features",
+        "chat-host-api"
       ],
       "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
       "bundles": [
@@ -166,7 +794,55 @@
         "frontend/app-shell/src/chat-host/minimized-yarn-ball.ts",
         "frontend/app-shell/src/chat-host/minimized-message-preview.ts",
         "frontend/app-shell/src/chat-host/same-window-host.ts",
-        "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts"
+        "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts",
+        "frontend/app-shell/src/chat-host/minimized-message-view.ts",
+        "frontend/app-shell/src/chat-host/cat-local-chat-lexicon.ts",
+        "frontend/app-shell/src/chat-host/cat-local-chat.ts",
+        "frontend/app-shell/src/chat-host/visit-chat-messages.ts",
+        "frontend/app-shell/src/chat-host/visit-chat-invitations.ts",
+        "frontend/app-shell/src/chat-host/visit-chat.ts",
+        "frontend/app-shell/src/chat-host/resize-drag-and-api.ts"
+      ]
+    },
+    "static/app/app-websocket.js": {
+      "domain": "websocket",
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState",
+        "appConst"
+      ],
+      "sources": [
+        "frontend/app-shell/src/websocket/types.ts",
+        "frontend/app-shell/src/websocket/agent-task-sync.ts",
+        "frontend/app-shell/src/websocket/computer-use-capture-bridge.ts",
+        "frontend/app-shell/src/websocket/capture-bridge-codec.ts",
+        "frontend/app-shell/src/websocket/game-route-guard.ts",
+        "frontend/app-shell/src/websocket/session-controls.ts",
+        "frontend/app-shell/src/websocket/music-playback.ts",
+        "frontend/app-shell/src/websocket/assistant-turn.ts",
+        "frontend/app-shell/src/websocket/voice-route.ts",
+        "frontend/app-shell/src/websocket/visit-bridge.ts",
+        "frontend/app-shell/src/websocket/conversation-settings.ts",
+        "frontend/app-shell/src/websocket/connection-lifecycle.ts",
+        "frontend/app-shell/src/websocket/message-dispatcher.ts",
+        "frontend/app-shell/src/websocket/handlers/visit-and-settings.ts",
+        "frontend/app-shell/src/websocket/handlers/chat-stream.ts",
+        "frontend/app-shell/src/websocket/handlers/voice-and-audio.ts",
+        "frontend/app-shell/src/websocket/handlers/proactive-and-system.ts",
+        "frontend/app-shell/src/websocket/handlers/status.ts",
+        "frontend/app-shell/src/websocket/handlers/agent-tasks.ts",
+        "frontend/app-shell/src/websocket/handlers/capture.ts",
+        "frontend/app-shell/src/websocket/handlers/system-turn.ts",
+        "frontend/app-shell/src/websocket/handlers/session.ts",
+        "frontend/app-shell/src/websocket/handlers/media-and-game.ts",
+        "frontend/app-shell/src/websocket/startup-greeting.ts",
+        "frontend/app-shell/src/websocket/services.ts",
+        "frontend/app-shell/src/websocket/index.ts"
       ]
     }
   },
@@ -217,6 +893,69 @@
     "static/app/app-react-chat-window/minimized-yarn-ball.js": "frontend/app-shell/src/chat-host/minimized-yarn-ball.ts",
     "static/app/app-react-chat-window/minimized-message-preview.js": "frontend/app-shell/src/chat-host/minimized-message-preview.ts",
     "static/app/app-react-chat-window/same-window-host.js": "frontend/app-shell/src/chat-host/same-window-host.ts",
-    "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts"
+    "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts",
+    "static/app/app-react-chat-window/minimized-message-view.js": "frontend/app-shell/src/chat-host/minimized-message-view.ts",
+    "static/app/app-react-chat-window/cat-local-chat-lexicon.js": "frontend/app-shell/src/chat-host/cat-local-chat-lexicon.ts",
+    "static/app/app-react-chat-window/cat-local-chat.js": "frontend/app-shell/src/chat-host/cat-local-chat.ts",
+    "static/app/app-react-chat-window/visit-chat.js": "frontend/app-shell/src/chat-host/visit-chat.ts",
+    "static/app/app-react-chat-window/resize-drag-and-api.js": "frontend/app-shell/src/chat-host/resize-drag-and-api.ts",
+    "static/app/app-websocket.js": "frontend/app-shell/src/websocket/index.ts",
+    "static/app/app-chat-adapter.js": "frontend/app-shell/src/chat/app-chat-adapter.ts",
+    "static/app/app-chat-avatar-editor.js": "frontend/app-shell/src/chat/app-chat-avatar-editor.ts",
+    "static/app/app-chat-avatar-image.js": "frontend/app-shell/src/chat/app-chat-avatar-image.ts",
+    "static/app/app-chat-avatar-state.js": "frontend/app-shell/src/chat/app-chat-avatar-state.ts",
+    "static/app/app-chat-avatar.js": "frontend/app-shell/src/chat/app-chat-avatar.ts",
+    "static/app/app-chat-export.js": "frontend/app-shell/src/chat/app-chat-export.ts",
+    "static/app/app-chat-sync.js": "frontend/app-shell/src/chat/app-chat-sync.ts",
+    "static/app/app-chat-text-utils.js": "frontend/app-shell/src/chat/app-chat-text-utils.ts",
+    "static/app/app-reply-tail.js": "frontend/app-shell/src/chat/app-reply-tail.ts",
+    "static/app/app-readonly-lock.js": "frontend/app-shell/src/foundation/app-readonly-lock.ts",
+    "static/app/app-terminal-control.js": "frontend/app-shell/src/foundation/app-terminal-control.ts",
+    "static/app/app-state.js": "frontend/app-shell/src/foundation/app-state.ts",
+    "static/app/app.js": "frontend/app-shell/src/foundation/app.ts",
+    "static/app/cross-window-bus.js": "frontend/app-shell/src/foundation/cross-window-bus.ts",
+    "static/app/cross-window-chat-mirror.js": "frontend/app-shell/src/foundation/cross-window-chat-mirror.ts",
+    "static/app/game-route-sync.js": "frontend/app-shell/src/foundation/game-route-sync.ts",
+    "static/app/session-control-store.js": "frontend/app-shell/src/foundation/session-control-store.ts",
+    "static/app/visit-persona-panel.js": "frontend/app-shell/src/foundation/visit-persona-panel.ts",
+    "static/app/app-widget-interaction.js": "frontend/app-shell/src/foundation/app-widget-interaction.ts",
+    "static/app/app-widget-mode.js": "frontend/app-shell/src/foundation/app-widget-mode.ts",
+    "static/app/app-telemetry.js": "frontend/app-shell/src/foundation/app-telemetry.ts",
+    "static/app/app-agent.js": "frontend/app-shell/src/features/app-agent.ts",
+    "static/app/app-auto-goodbye.js": "frontend/app-shell/src/features/app-auto-goodbye.ts",
+    "static/app/app-autostart-prompt.js": "frontend/app-shell/src/features/app-autostart-prompt.ts",
+    "static/app/app-autostart-provider.js": "frontend/app-shell/src/features/app-autostart-provider.ts",
+    "static/app/app-cat-mind-debug.js": "frontend/app-shell/src/features/app-cat-mind-debug.ts",
+    "static/app/app-cat-mind.js": "frontend/app-shell/src/features/app-cat-mind.ts",
+    "static/app/app-context-prompt.js": "frontend/app-shell/src/features/app-context-prompt.ts",
+    "static/app/app-music-dispatch.js": "frontend/app-shell/src/features/app-music-dispatch.ts",
+    "static/app/app-nekopower-ask.js": "frontend/app-shell/src/features/app-nekopower-ask.ts",
+    "static/app/app-plugin-views.js": "frontend/app-shell/src/features/app-plugin-views.ts",
+    "static/app/app-proactive.js": "frontend/app-shell/src/features/app-proactive.ts",
+    "static/app/app-prompt-shared.js": "frontend/app-shell/src/features/app-prompt-shared.ts",
+    "static/app/app-recommendations.js": "frontend/app-shell/src/features/app-recommendations.ts",
+    "static/app/app-theater-runtime.js": "frontend/app-shell/src/features/app-theater-runtime.ts",
+    "static/app/desktop-capture-provider.js": "frontend/app-shell/src/media/desktop-capture-provider.ts",
+    "static/app/app-audio-playback.js": "frontend/app-shell/src/media/app-audio-playback.ts",
+    "static/app/app-spatial-audio.js": "frontend/app-shell/src/media/app-spatial-audio.ts",
+    "static/app/app-voice-readiness.js": "frontend/app-shell/src/media/app-voice-readiness.ts",
+    "static/app/app-audio-capture.js": "frontend/app-shell/src/media/app-audio-capture.ts",
+    "static/app/app-capture-mask.js": "frontend/app-shell/src/media/app-capture-mask.ts",
+    "static/app/app-screen.js": "frontend/app-shell/src/media/app-screen.ts",
+    "static/app/app-crop.js": "frontend/app-shell/src/media/app-crop.ts",
+    "static/app/app-buttons.js": "frontend/app-shell/src/media/app-buttons.ts",
+    "static/app/app-muted-lipsync.js": "frontend/app-shell/src/media/app-muted-lipsync.ts",
+    "static/app/app-desktop-window-sensing.js": "frontend/app-shell/src/media/app-desktop-window-sensing.ts",
+    "static/app/app-activity-signal.js": "frontend/app-shell/src/media/app-activity-signal.ts",
+    "static/app/app-game-voice-control.js": "frontend/app-shell/src/media/app-game-voice-control.ts",
+    "static/app/app-screen-inspection.js": "frontend/app-shell/src/media/app-screen-inspection.ts",
+    "static/app/app-settings-store.js": "frontend/app-shell/src/settings/app-settings-store.ts",
+    "static/app/app-settings-desktop-keys.js": "frontend/app-shell/src/settings/app-settings-desktop-keys.ts",
+    "static/app/app-settings-shell-provider.js": "frontend/app-shell/src/settings/app-settings-shell-provider.ts",
+    "static/app/app-settings-window.js": "frontend/app-shell/src/settings/app-settings-window.ts",
+    "static/app/app-character-profile-sync.js": "frontend/app-shell/src/settings/app-character-profile-sync.ts",
+    "static/app/app-character.js": "frontend/app-shell/src/settings/app-character.ts",
+    "static/app/app-settings.js": "frontend/app-shell/src/settings/app-settings.ts",
+    "static/app/app-storage-location.js": "frontend/app-shell/src/settings/app-storage-location.ts"
   }
 }

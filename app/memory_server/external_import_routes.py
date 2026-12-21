@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from utils.language_utils import is_supported_language_code, language_context, normalize_language_code
+from memory.external_import_target import ImportTargetChanged, resolve_import_target
 from memory.external_markdown_import import MAX_ENTRIES, MAX_ENTRY_CHARS
 from memory.persona.fusion import ExternalMemoryImportTooLargeError
 from .lifecycle_gate import CharacterWriteMode, character_write_policy
@@ -28,6 +29,7 @@ from . import routes as _routes
 
 class ExternalMemoryImportRequest(BaseModel):
     character_name: str
+    target_identity: str | None = None
     source_format: str
     imported_files: list[str]
     candidates: list[dict]
@@ -55,7 +57,7 @@ async def get_import_progress(character_name: str):
     """External import progress for the Molili import progress bar.
 
     Pure in-memory counter read: no IO."""
-    name = _routes.validate_lanlan_name(character_name)
+    name = _routes.validate_character_name_param(character_name)
     entry = _IMPORT_PROGRESS.get(name)
     if entry is None:
         return {'success': True, 'active': False}
@@ -73,11 +75,12 @@ async def import_external_markdown(request: ExternalMemoryImportRequest):
     persona fusion can run for minutes, so it has to register here explicitly —
     otherwise release sees no active request and can dispose underneath it.
     """
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     with _routes.runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
         if not admitted:
             return JSONResponse(
-                {"status": "cancelled", "message": "character release in progress"},
+                {"status": "cancelled", "message": "character release in progress",
+                 "error_code": "character_publication_fenced"},
                 status_code=409,
             )
         progress: dict = {}
@@ -114,13 +117,23 @@ async def _import_external_markdown(
     frontend can retry; retries are idempotent (same fingerprint -> skip the whole
     batch / changed -> replace-then-fuse).
     """
-    name = _routes.validate_lanlan_name(request.character_name)
+    name = _routes.validate_character_name_param(request.character_name)
     if request.source_format not in {"openclaw", "hermes", "molili"}:
         raise HTTPException(status_code=400, detail="Invalid source_format")
     if not request.candidates or len(request.candidates) > MAX_ENTRIES:
         raise HTTPException(status_code=400, detail="Invalid candidate count")
     if _routes.runtime.fact_store is None or _routes.runtime.persona_manager is None:
         raise HTTPException(status_code=503, detail="Memory components are not ready")
+    # Under the foreground lease, deletion must either wait for this import
+    # or retain the card. Validate against disk before any progress or writes,
+    # including for legacy callers which did not send an identity.
+    try:
+        await resolve_import_target(_routes.runtime._config_manager, name, request.target_identity)
+    except ImportTargetChanged:
+        return JSONResponse(
+            {"status": "cancelled", "error_code": "external_import_target_changed"},
+            status_code=409,
+        )
     _routes.assert_cloudsave_writable(
         _routes.runtime._config_manager,
         operation="import",

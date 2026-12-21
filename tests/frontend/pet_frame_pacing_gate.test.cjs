@@ -11,8 +11,11 @@ const {
     loadDomainSourcesManifest,
     readMigratedPartSource,
 } = require(path.join(PROJECT_ROOT, 'static', 'app-part-test-utils.cjs'));
+const { readAvatarPartSource, bindAvatarCallbacks } = require(path.join(PROJECT_ROOT, 'tests/frontend/_avatar_base_vm_helper.cjs'));
 const MIGRATED_FILES = loadDomainSourcesManifest({ repoRoot: PROJECT_ROOT }).files;
-const read = (rel) => Object.prototype.hasOwnProperty.call(MIGRATED_FILES, rel)
+const read = (rel) => rel.startsWith('static/avatar/avatar-ui-buttons/')
+    ? readAvatarPartSource(rel, { repoRoot: PROJECT_ROOT })
+    : Object.prototype.hasOwnProperty.call(MIGRATED_FILES, rel)
     ? readMigratedPartSource(rel, { repoRoot: PROJECT_ROOT, transpile: true })
     : fs.readFileSync(path.join(PROJECT_ROOT, ...rel.split('/')), 'utf8');
 
@@ -53,7 +56,7 @@ function createSandbox({ pet, targetFrameRate }) {
     const window = {
         PIXI,
         targetFrameRate,
-        __LANLAN_IS_ELECTRON_PET__: pet === true,
+        __NEKO_IS_ELECTRON_PET__: pet === true,
         innerWidth: 1920,
         innerHeight: 1080,
         screen: { width: 1920, height: 1080 },
@@ -335,7 +338,9 @@ test('契约：反应气泡跟随循环通过 frame-pacing 排帧', () => {
 });
 
 test('契约：麦克风音量监测与口型同步循环通过 frame-pacing 排帧', () => {
-    const capture = read('static/app/app-audio-capture.js');
+    const capture = readMigratedPartSource('static/app/app-audio-capture.js', {
+        repoRoot: PROJECT_ROOT, transpile: false,
+    });
     assert.match(capture, /function scheduleMonitorInputVolume\(\)[\s\S]*?pacing\.requestPacedFrame\(monitorInputVolume\)/);
     const monitorBody = capture.slice(capture.indexOf('function monitorInputVolume()'), capture.indexOf('// ======================== AudioWorklet'));
     assert.doesNotMatch(monitorBody, /requestAnimationFrame\(monitorInputVolume\)/, 'monitorInputVolume 内不允许直接排 rAF');
@@ -347,7 +352,7 @@ test('契约：麦克风音量监测与口型同步循环通过 frame-pacing 排
     const volumeBody = capture.slice(volumeStart, volumeEnd);
     assert.doesNotMatch(volumeBody, /S\.micVolumeAnimationId = requestAnimationFrame\(updateVolumeDisplay\);\s*return;/, '弹窗不可见分支不允许按刷新率排 rAF');
     assert.match(volumeBody, /scheduleMicVolumeFrame\(MIC_VOLUME_HIDDEN_POLL_MS\);/);
-    assert.match(volumeBody, /function scheduleMicVolumeFrame\(delayMs\)[\s\S]*?_micVolumePacedCancel = pacing\.requestPacedFrame\(updateVolumeDisplay\);/);
+    assert.match(volumeBody, /function scheduleMicVolumeFrame\(delayMs\?: number\)[\s\S]*?_micVolumePacedCancel = pacing\.requestPacedFrame\(updateVolumeDisplay\);/);
     assert.match(volumeBody, /function stopMicVolumeVisualization\(\) \{\s*cancelMicVolumeFrame\(\);/);
     assert.match(capture, /const MIC_VOLUME_HIDDEN_POLL_MS = 250;/);
     const playback = read('static/app/app-audio-playback.js');
@@ -2163,6 +2168,7 @@ test('猫形态游乐场与音效淡出：Pet 定时器驱动时走 requestPaced
     assert.ok(pgStart > 0 && pgEnd > pgStart);
     let pgSteps = 0;
     sb.sandbox._stepNekoIdleCat1PlaygroundPhysics = () => { pgSteps += 1; };
+    bindAvatarCallbacks(sb.sandbox);
     sb.load(pgSrc.slice(pgStart, pgEnd), 'idle-playground-physics.js');
     const pgBtn = { __nekoIdleCat1PlaygroundDropState: { active: true, released: false, frame: 0, token: 1, lastTickAt: 0 } };
     sb.sandbox._startNekoIdleCat1PlaygroundPhysics(pgBtn);
