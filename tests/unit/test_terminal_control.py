@@ -2615,6 +2615,63 @@ async def test_reconnect_does_not_revive_a_cancelled_handoff(monkeypatch, close_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["switch", "lock"])
+@pytest.mark.parametrize("outcome", ["left", "overlap", "fresh", "new_uid", "legacy"])
+async def test_lapsed_handoff_selects_current_readers_at_commit(monkeypatch, phase, outcome) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager = _SlowCleanupManager()
+    manager.lanlan_name = "Lan"
+    if outcome != "legacy":
+        manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager, ids, holder, first, earlier, second = await _two_terminals(monkeypatch, manager)
+    applicant = _LiveSocket("applicant", "page")
+    pairs = [(holder, first), (earlier, second), (applicant, _connect(applicant))]
+    roster = terminal_control._rosters["Lan"]
+    try:
+        await _until(lambda: applicant.control("role"))
+        _request(applicant)
+        await _until(lambda: holder.control("check"))
+        holder.hang_up()
+        await _until(lambda: roster.holder is None)
+        original = roster.waiting[0]
+        async with manager.websocket_lock:
+            if phase == "switch":
+                manager.cleanup_gate.set()
+                await _until(lambda: roster.switching)
+            reservation = roster.reservation
+            roster.reservation_timer.cancel()
+            reservation.expires_at = time.monotonic() - 1
+            lapse = asyncio.create_task(terminal_control._reservation_lapsed(roster, reservation))
+            await _until(lambda: roster.reservation is None and roster.switching)
+            if outcome in ("left", "fresh"):
+                await _close(pairs[-1])
+            if outcome != "left":
+                again = _LiveSocket("applicant", "page")
+                pairs.append((again, _connect(again)))
+                await _until(lambda: again.control("role"))
+                assert [t.websocket for t in roster.waiting] == ([] if outcome == "fresh" else [again])
+            current = manager
+            if outcome in ("overlap", "new_uid"):
+                current = websocket_router.get_session_manager()["Lan"] = _Manager()
+                current.websocket_lock = manager.websocket_lock
+                current.lanlan_name = "Lan"
+                uid = ("a" if outcome == "overlap" else "b") * 32
+                current.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
+
+        manager.cleanup_gate.set()
+        await asyncio.wait_for(asyncio.gather(first, lapse), 2)
+        await _settle()
+        winner = again if outcome in ("overlap", "legacy") else earlier
+        assert current.websocket is winner and roster.holder.websocket is winner
+        assert ids["Lan"] == roster.holder.session_uuid != original.session_uuid
+        assert winner.control("action_scope") == [_scope_frame(winner)]
+        assert all(not page.control("action_scope") for page, _ in pairs[1:] if page is not winner)
+    finally:
+        manager.cleanup_gate.set()
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
 async def test_queued_terminal_keeps_its_turn_when_the_controller_leaves(monkeypatch) -> None:
     # A leaves while B is queued; until A's disconnect is handled, control is
     # kept for B. C asking in that gap is told so instead of taking it.

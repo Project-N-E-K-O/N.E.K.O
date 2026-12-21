@@ -197,6 +197,8 @@ class Terminal:
     # Keep the departure role across same-page replacement and early expiry.
     # Only a controller's disconnect affects the next greeting.
     left_as_reader: bool = False
+    # Carried only by a real queue transfer, never inferred from a page ID.
+    queue_origin: tuple[uuid.UUID, str] | None = None
     # Closed here because its frames could not get through (queue full, send
     # timeout); the page reconnects as itself.
     closing: bool = False
@@ -716,12 +718,9 @@ async def _reservation_lapsed(roster: _Roster, reservation: _Reservation) -> Non
                                               reservation.extensions + 1)
             _ensure_reservation_timer(roster)
         return
-    # The reserved terminal if it is here and read-only (a queued terminal
-    # whose handover did not finish), otherwise the one waiting longest.
-    target = next((t for t in readers if reservation.matches(t)), None)
-    if target is None:
-        target = min(readers, key=lambda t: t.seq)
-    await _recover_vacancy(roster, roster.handover_gen, reserved=target)
+    # No socket is promised a grant before the manager lock. Only a strict
+    # tab or character reservation still has priority over the live queue.
+    await _recover_vacancy(roster, roster.handover_gen, priority=reservation)
 
 
 def _reload_stale(roster: _Roster, terminal: Terminal, manager: Any) -> bool:
@@ -754,22 +753,39 @@ def _expire(terminal: Terminal, manager: Any) -> None:
         _spawn(_recover_vacancy(roster, roster.handover_gen))
 
 
+def _current_request(roster: _Roster, manager: Any, terminal: Terminal) -> bool:
+    # A live ordinary page can follow a name. Transferring another connection's
+    # queue place also requires the original character, when its UID is known.
+    if terminal not in roster.waiting or terminal.queue_origin is None:
+        return True
+    original, uid = terminal.queue_origin
+    return original == terminal.session_uuid or window.owns_uid(manager, roster.lanlan_name, uid)
+
+
 def _eligible_reader(roster: _Roster, manager: Any, candidates: Iterable[Terminal]) -> Terminal | None:
     return next((t for t in candidates if t.role == ROLE_READONLY and not t.closing
-                 and not roster.declined(t)
+                 and not roster.declined(t) and _current_request(roster, manager, t)
                  and not _reload_stale(roster, t, manager)
                  and window.matches(t.websocket, roster.lanlan_name, manager)), None)
 
 
+def _vacancy_reader(roster: _Roster, manager: Any, priority: _Reservation | None) -> Terminal | None:
+    # The previous reader may have left, reconnected or lost its character
+    # while the switch waited. Retire invalid fixed pages before selecting.
+    expire_mismatched_windows(roster.lanlan_name, manager)
+    preferred = (t for t in roster.terminals if priority is not None and priority.strict and priority.matches(t))
+    return _eligible_reader(roster, manager, itertools.chain(preferred, roster.waiting, roster.terminals))
+
+
 async def _recover_vacancy(
-    roster: _Roster, generation: int, *, reserved: Terminal | None = None, reservation: _Reservation | None = None,
+    roster: _Roster, generation: int, *, priority: _Reservation | None = None, reservation: _Reservation | None = None,
 ) -> None:
     # Cleanup and expiry share one handoff. If expiry overtakes a slow
     # cleanup, the old reservation no longer matches and only expiry may win.
     while (_rosters.get(roster.lanlan_name) is roster and roster.handover_gen == generation
            and roster.holder is None and roster.reservation is reservation):
         if roster.switching is None:
-            await _switch(roster, None, old=None, reserved=reserved)
+            await _switch(roster, None, old=None, priority=priority or reservation)
             return
         await roster.switching.wait()
 
@@ -867,6 +883,7 @@ def admit(
         if replaced_reader in roster.terminals:
             roster.terminals.remove(replaced_reader)
         if replaced_reader in roster.waiting:
+            terminal.queue_origin = replaced_reader.queue_origin
             roster.waiting[roster.waiting.index(replaced_reader)] = terminal
 
     if terminal.role == ROLE_CONTROLLER:
@@ -1006,8 +1023,7 @@ async def finish_departure(departure: Departure | None) -> None:
     roster = _rosters.get(departure.terminal.lanlan_name)
     if roster is None or roster.reservation is not departure.reservation:
         return
-    recovery = _recover_vacancy(roster, roster.handover_gen, reserved=departure.grant_to,
-                                reservation=departure.reservation)
+    recovery = _recover_vacancy(roster, roster.handover_gen, reservation=departure.reservation)
     if roster.switching is not None:
         _spawn(recovery)  # The previous switch may itself be waiting on disconnect.
     else:
@@ -1445,6 +1461,8 @@ async def _request(roster: _Roster, terminal: Terminal, *, take_now: bool) -> No
                 return
         _send_control(terminal, "queue", state=_queue_state(roster))
         return
+    uid = window.unique_uid(getattr(roster.manager(), "character_basic_config", None), roster.lanlan_name)
+    terminal.queue_origin = (terminal.session_uuid, uid) if uid else None
     roster.waiting.append(terminal)
     roster.take_now = take_now
     roster.cycle_started = time.monotonic()
@@ -1618,7 +1636,7 @@ async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_repl
 
 async def _switch(
     roster: _Roster, new: Terminal | None, *, old: Terminal | None,
-    reserved: Terminal | None = None,
+    priority: _Reservation | None = None,
 ) -> bool:
     """Move control to ``new``. The holder is switched before ``new`` is told.
 
@@ -1677,14 +1695,7 @@ async def _switch(
                     if (manager is None or _rosters.get(roster.lanlan_name) is not roster
                             or roster.reservation is not expected_reservation):
                         return False
-                    # A withdrawn grant yields its place, not its identity, to the
-                    # next eligible reader. A replacement socket cannot inherit it.
-                    if reserved is not None and not roster.declined(reserved):
-                        if reserved not in roster.terminals or reserved.role != ROLE_READONLY or reserved.closing:
-                            return False
-                        new = reserved
-                if new is None:
-                    new = _eligible_reader(roster, manager, itertools.chain(roster.waiting, roster.terminals))
+                    new = _vacancy_reader(roster, manager, priority)
                     if new is None:
                         _cancel_reservation(roster)
                         return False
@@ -1693,7 +1704,9 @@ async def _switch(
                         # The requester's own reconnect inherited its place.
                         new = next((t for t in roster.waiting
                                     if t.role == ROLE_READONLY and t.pid == new.pid), new)
-                    if new.role != ROLE_READONLY or (old is not None and roster.declined(new)):
+                    if new.role != ROLE_READONLY or (old is not None and (
+                        roster.declined(new) or not _current_request(roster, manager, new)
+                    )):
                         return False
                     if not window.matches(new.websocket, roster.lanlan_name, manager):
                         _expire(new, manager)
