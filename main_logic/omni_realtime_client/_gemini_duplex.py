@@ -105,7 +105,7 @@ class DuplexConnection:
         self.socket = None
         self.closing = False
         self.send_lock = asyncio.Condition()
-        self._draining = False
+        self._leg_ending = asyncio.Event()
         self._reattaching = None
         self.last_frame = 0.0
         self.last_route = None
@@ -156,6 +156,9 @@ class DuplexConnection:
         except BaseException:
             await leg.aclose()
             raise
+        # Never clear an event that a sender on the previous socket may
+        # still be waiting on. The interaction itself survives a reattach.
+        self._leg_ending = asyncio.Event()
         self.stack, self.socket, self.events = leg, socket, events
 
     async def _next_event(self):
@@ -165,10 +168,10 @@ class DuplexConnection:
             event = await anext(self.events, None)
             if event is not None:
                 if event.event_type == "interaction.requires_reconnection":
-                    self._draining = True
+                    self._leg_ending.set()
                     continue
                 return event
-            if not self._draining or not self.current():
+            if not self._leg_ending.is_set() or not self.current():
                 return None
             await self._reconnect()
         return None
@@ -188,7 +191,6 @@ class DuplexConnection:
                     await self._attach()
         finally:
             async with self.send_lock:
-                self._draining = False
                 self._reattaching = None
                 self.send_lock.notify_all()
 
@@ -208,7 +210,9 @@ class DuplexConnection:
                 "data": base64.b64encode(pcm).decode("ascii"),
             })
             if not self.current():
-                return False
+                # send() returned normally. The host decides ownership;
+                # never classify this as unsent or touch a successor's clock.
+                return True
             self.last_frame = time.monotonic()
             # Keep the local input clock in wire order. Padding must not
             # claim an unsent voice sequence or switch the ingress source.
@@ -234,15 +238,12 @@ class DuplexConnection:
             try:
                 await self.upload(_ZERO, silence=True)
             except RuntimeError:
-                # The SDK can report a clean maintenance close to the
-                # padding writer before receive() finishes. Let the reader
-                # drain and reattach. Never retry user audio or tool results.
-                if not self._draining:
-                    # The SDK marks a terminal interaction unwritable before
-                    # yielding its final event. Give the reader a bounded
-                    # chance to report that end, even for captions without audio.
-                    async with asyncio.timeout(1):
-                        await self._receive_ended.wait()
+                # The SDK may already have seen a reconnect notice later
+                # in the same batch. Wait for the reader to identify the
+                # end of this socket, not the end of the whole interaction.
+                ending = self._leg_ending
+                async with asyncio.timeout(1):
+                    await ending.wait()
 
     def _transcript(self, kind, event):
         key = getattr(event, "transcript_id", None)
@@ -401,8 +402,8 @@ class DuplexConnection:
 
     async def _finish_exchange(self):
         # Complete an in-flight callback before committing newer fragments.
-        # A stalled host may use the remaining playback time or one normal
-        # quiet window, but it cannot hold a closed stream indefinitely.
+        # Bound host I/O by real time even if the media clock is paused
+        # or the caller disabled the normal transcript debounce.
         deadline = time.monotonic() + LiveDialogue.QUIET_S
         while self.current() and not self.dialogue.muted:
             delay = await self._pump(final=True)
@@ -442,7 +443,7 @@ class DuplexConnection:
                 event = pending.result()
                 pending = None
                 if event is None or event.event_type == "interaction.completed":
-                    self._receive_ended.set()
+                    self._end_receive()
                     await self._finish_exchange()
                     return
                 kind = event.event_type
@@ -464,13 +465,17 @@ class DuplexConnection:
                 elif kind in ("interaction.cancelled", "interaction.canceled", "error"):
                     break
         finally:
-            self._receive_ended.set()
+            self._end_receive()
             self._clear_playback()
             tasks = [task for task in (pending, self._admission) if task is not None]
             self._admission = None
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _end_receive(self):
+        self._receive_ended.set()
+        self._leg_ending.set()
 
     async def run(self):
         if self.reader is not None:
@@ -512,6 +517,7 @@ class DuplexConnection:
 
     async def close(self):
         self.closing = True
+        self._end_receive()
         self._clear_playback()
         self.dialogue.close_observation("unknown")
         transition = self._reattaching
@@ -568,6 +574,8 @@ class GeminiDuplexTransportAdapter(WebSocketRealtimeTransportAdapter):
         sent = conn is not None and await conn.upload(
             audio_chunk, sequence=handoff_input_sequence, route=ingress_route_identity,
         )
+        if sent is False:
+            client._rollback_voice_handoff_input_open(handoff_input_sequence)
         return sent if require_output_commit else None
 
     async def clear_audio_buffer(self, client):

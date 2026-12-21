@@ -1638,6 +1638,15 @@ async def test_duplex_checks_the_definition_selected_by_registry(monkeypatch, ch
         await client.close()
 
 
+def _native_mic_host(client):
+    return SimpleNamespace(
+        session=client, _asr_route_mode="native", _voice_lease_owner="core",
+        _active_session_interception_required=False, _active_session_interception_bridge=None,
+        _voice_input_accepts_pcm=lambda: True, _capture_native_ingress_token=lambda: 1,
+        _record_omni_microphone_audio=Mock(),
+    )
+
+
 @pytest.mark.asyncio
 async def test_duplex_ordinary_microphone_during_tail_is_not_reported_sent(monkeypatch):
     from main_logic.core.asr_audio_ingress import OutputCommit, _route_microphone_audio_unfiltered
@@ -1646,12 +1655,7 @@ async def test_duplex_ordinary_microphone_during_tail_is_not_reported_sent(monke
     client, _ = setup(monkeypatch, sock)
     await client.connect("test")
     conn = client.ws
-    host = SimpleNamespace(
-        session=client, _asr_route_mode="native", _voice_lease_owner="core",
-        _active_session_interception_required=False, _active_session_interception_bridge=None,
-        _voice_input_accepts_pcm=lambda: True, _capture_native_ingress_token=lambda: 1,
-        _record_omni_microphone_audio=Mock(),
-    )
+    host = _native_mic_host(client)
     reader = asyncio.create_task(conn._events())
     pcm = b"\x01\x00" * 512
     try:
@@ -1662,9 +1666,12 @@ async def test_duplex_ordinary_microphone_during_tail_is_not_reported_sent(monke
         sock.push("interaction.completed")
         await asyncio.wait_for(conn._receive_ended.wait(), 1)
         assert not reader.done()
+        before = getattr(client, "_voice_handoff_input_sequence", 0)
         assert await _route_microphone_audio_unfiltered(
-            host, pcm, sample_rate_hz=16000
+            host, b"\x00\x40" * 512, sample_rate_hz=16000
         ) is OutputCommit.NOT_SENT
+        assert not client._voice_handoff_input_open
+        assert client._voice_handoff_input_sequence == before
         host._record_omni_microphone_audio.assert_called_once_with(len(pcm))
         assert len(sock.sent) == 1
         await asyncio.wait_for(reader, 2)
@@ -1672,4 +1679,115 @@ async def test_duplex_ordinary_microphone_during_tail_is_not_reported_sent(monke
     finally:
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_padding_failure_before_queued_notice_keeps_successor_live(monkeypatch):
+    # The SDK can see a notice in a batch before the receiver gets past
+    # an earlier caption in the same batch.
+    first, second = Socket(), Socket()
+    client, api = setup(monkeypatch, first, second)
+    writing_failed = asyncio.Event()
+
+    async def before_notice(*_args):
+        await writing_failed.wait()
+
+    async def terminal(_event):
+        first.items.put_nowait(None)
+        writing_failed.set()
+        raise RuntimeError("terminal")
+
+    first.send = AsyncMock(side_effect=terminal)
+    client.on_output_transcript.side_effect = before_notice
+    client._recover_receive_loop_disconnect = AsyncMock()
+    await client.connect("test")
+    conn = client.ws
+    first.caption("model", "a", "hello")
+    first.push("interaction.requires_reconnection")
+    reader = asyncio.create_task(conn.run())
+    try:
+        await until(lambda: conn.socket is second)
+        await until(lambda: reader.done() or second.sent)
+        assert not reader.done()
+        assert second.sent[0]["event_type"] == "input.audio.append"
+        first.send.assert_awaited_once()
+        client._recover_receive_loop_disconnect.assert_not_awaited()
+        api.create.assert_awaited_once()
+        assert api.connect.call_count == 2
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_stale_registration_does_not_announce_or_count_action(monkeypatch):
+    from main_logic.core.tool_dispatch import ToolDispatchCoordinator
+    from main_logic.role_runtime import settings
+    from main_logic.tool_calling import ToolRegistry
+    from tests.unit.test_core_reply_and_tool_dispatch import _host
+
+    monkeypatch.setattr(settings, "enabled", lambda: False)
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    manager = _host()
+    manager.session = client
+    manager.tool_registry = ToolRegistry()
+    manager._push_focus_thinking = AsyncMock()
+    manager._turn_acted_through_tools = False
+    handler = Mock()
+    manager.tool_registry.register(ToolDefinition("save", "new", handler=handler))
+    client.set_tools([ToolDefinition("save", "original", handler=Mock())])
+    client.on_tool_call = ToolDispatchCoordinator(manager)._on_tool_call
+    await client.connect("test")
+    conn = client.ws
+    try:
+        conn.dialogue.transcript({"delta": "save", "start_ms": 0, "end_ms": 1}, user=True)
+        await conn.dialogue.commit_input()
+        conn._function_call(SimpleNamespace(name="save", call_id="one", arguments={}))
+        await until(lambda: sock.sent)
+        assert sock.sent[0]["is_error"] and sock.sent[0]["result"]["retry"] is False
+        handler.assert_not_called()
+        assert not manager._turn_acted_through_tools
+        manager._push_focus_thinking.assert_not_awaited()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retire", ["close", "replace"])
+async def test_duplex_retirement_during_socket_write_is_not_a_rejection(monkeypatch, retire):
+    from main_logic.core.asr_audio_ingress import OutputCommit, _route_microphone_audio_unfiltered
+
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    await client.connect("test")
+    conn = client.ws
+    host = _native_mic_host(client)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def writing(_event):
+        entered.set()
+        await release.wait()
+
+    sock.send = AsyncMock(side_effect=writing)
+    send = asyncio.create_task(_route_microphone_audio_unfiltered(
+        host, b"\x00\x40" * 512, sample_rate_hz=16000, require_output_commit=True,
+    ))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        if retire == "close":
+            conn.closing = True
+        else:
+            client._connection_generation += 1
+        release.set()
+        assert await asyncio.wait_for(send, 1) is OutputCommit.UNKNOWN
+        sock.send.assert_awaited_once()
+        host._record_omni_microphone_audio.assert_not_called()
+        assert client._voice_handoff_audio_samples == 0
+        assert client._voice_handoff_input_sequence == 1
+    finally:
+        release.set()
+        await asyncio.gather(send, return_exceptions=True)
         await client.close()
