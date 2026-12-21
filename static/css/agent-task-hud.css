@@ -166,7 +166,8 @@
 }
 /* 标题那一行：整条可以拖。左边标题和一句状态（基线对齐），右边只有一颗窗口按钮「收起」 */
 .nkh-head { position: relative; flex: none; display: flex; align-items: center; gap: var(--nk-s-2); min-height: 52px; padding: 0 2px 0 var(--nk-s-2); cursor: grab; border-radius: var(--nk-r-row); }
-.nkh-head__text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: var(--nk-s-3); white-space: nowrap; overflow: hidden; }
+/* 状态那句和标题一行放不下时（字长的语言、面板拖窄了）整句落到标题下面；两行加起来不到 52px，这一条的高度不变 */
+.nkh-head__text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--nk-s-3); white-space: nowrap; overflow: hidden; }
 .nkh-head__title { flex: none; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nkh-title-ink); }
 .nkh-head__status { min-width: 0; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); overflow: hidden; text-overflow: ellipsis; }
 .nkh .nk-winbtn { border: 0; padding: 0; background: none; cursor: pointer; flex: none; }
@@ -223,11 +224,13 @@
 .nkh .nkh-stop[aria-busy="true"] { opacity: .5; }
 /* 气泡里那一份只是给人看的：不带「停下」 */
 .nkm-bub__page .nkh-stop { display: none; }
-.nkh-l2 { display: flex; align-items: baseline; gap: var(--nk-s-2); min-width: 0; margin-top: 2px; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); }
+/* 「升到 Lv.N」和前面那句一行放不下时，小标落到下一行，「办完了」留得住 */
+.nkh-l2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--nk-s-1) var(--nk-s-2); min-width: 0; margin-top: 2px; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); }
 .nkh-l2__text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nkh-who { color: var(--nk-ink); font-weight: 500; }
-/* 「谁」很长（插件名）时自己先截断，后面那句状态（第几步）留得住 */
-.nkh-l2__text > .nkh-who { display: inline-block; max-width: 6em; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+/* 「谁」是插件名时可能很长：自己先截断，后面那句状态（第几步）留得住。小猫的名字是界面里的词，长短有数，写全 */
+.nkh-l2__text > .nkh-who { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.nkh-l2__text > .nkh-who[data-kind="plugin"] { max-width: 6em; }
 /* 只给悬浮窗的一句话：话本身就是全部内容，换行写全，不截断 */
 .nkh-row[data-kind="notice"] .nkh-title { white-space: pre-line; overflow: visible; overflow-wrap: anywhere; }
 /* 一两行写不完的用小一号的字（和气泡里一样），不把下面的差事都顶出去 */
@@ -266,8 +269,10 @@
 .nkh .nkh-ask__acts .nk-btn > span { min-width: 0; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 /* 拒绝（和「不要」）：只有字，退到这一排的最右边 */
 .nkh-ask__acts .nkh-deny { margin-left: auto; }
-.nkh-ask__reply { display: flex; gap: var(--nk-s-2); align-items: center; margin-top: var(--nk-s-3); }
-.nkh-ask__reply .nk-field { flex: 1; width: auto; min-width: 0; }
+/* 输入框至少留出看得见自己打的字的宽度，按钮放不下就换到下一行。中文的提示语和按钮都短，80px 就露得全，三样排得进一行 */
+.nkh-ask__reply { display: flex; flex-wrap: wrap; gap: var(--nk-s-2); align-items: center; margin-top: var(--nk-s-3); }
+.nkh-ask__reply .nk-field { flex: 1 1 140px; width: auto; min-width: 0; }
+.nkh-ask__reply:lang(zh) .nk-field { flex-basis: 80px; }
 .nkh-ask__status { margin-top: var(--nk-s-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); }
 .nkh-ask__status:empty { display: none; }
 .nkh-ask__status[data-tone="danger"] { color: var(--nk-danger); }

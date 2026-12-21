@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from main_logic.watch_together import maintenance
-from main_logic.watch_together.library import application_library
+from main_logic.watch_together.library import WatchEvent, application_library
 from main_logic.watch_together.telemetry import count
 
 router = APIRouter(prefix="/api/watch-together", tags=["watch-together"])
@@ -103,11 +103,31 @@ def _active_scene_state(data: dict) -> dict:
     from main_routers.game_router.runtime import _sdk_route_instance_error
     from utils.game_route_state import _get_active_game_route_state
     state = _get_active_game_route_state(str(data.get("lanlan_name", "")), "watch-together")
-    if (not state or not state.get("game_route_active")
+    if (not state or not state.get("game_route_active") or state.get("_exit_flow_started")
             or str(state.get("session_id")) != str(data.get("session_id"))
             or _sdk_route_instance_error(state, data)):
         raise HTTPException(409, "Scene session is no longer active")
     return state
+
+
+def _scene_reader(data, state):
+    """Recheck the original activation without retaining its dialog or request body."""
+    activation = state.get("_route_activation_id")
+    instance = state.get("_sdk_route_instance_id")
+    identity = {"lanlan_name": str(data.get("lanlan_name", "")), "session_id": state.get("session_id"),
+                "sdk_route_instance_id": instance}
+
+    def active():
+        try:
+            current = _active_scene_state(identity)
+        except HTTPException:
+            return None
+        if (current.get("_route_activation_id") == activation
+                and current.get("_sdk_route_instance_id") == instance):
+            return current
+        return None
+
+    return active
 
 
 def _finite_number(value, low, high):
@@ -155,6 +175,7 @@ async def live(request: Request):
     # never a video change, an active speaker or an explicit quiet request.
     ticket = actions.capture(manager, f"watch.{action}", source="activity",
                              scope="turn" if action == "interject" else "session")
+    active = _scene_reader(data, state)
     watch_id = state.get("watch_together_id")
     state[_LIVE_BUSY_KEY] = True
     callbacks = []
@@ -167,13 +188,15 @@ async def live(request: Request):
         owner, live_window = live_lines.capture_window(manager, action, callbacks)
 
         def current():
-            return (state.get("game_route_active") and state.get("watch_together_id") == watch_id
+            return (active() is state and state.get("watch_together_id") == watch_id
                     and ticket.can_speak() and live_window())
 
         try:
             video = await asyncio.to_thread(lambda: live_lines.video_context(application_library(), job, version))
         except (KeyError, ValueError, OSError):
             raise HTTPException(404, "Timeline unavailable")
+        if active() is not state or state.get("watch_together_id") != watch_id:
+            return {"lines": []}
         if inbox is not None:
             limit = live_lines.INTERJECT_TAKE if action == "interject" else live_lines.INTERMISSION_TAKE
             callbacks.extend(inbox.take(limit))
@@ -245,25 +268,38 @@ def _viewing(name):
         return None
 
 
-async def _record_watch(state, name, identifier, position, event):
+async def _record_watch(state, name, identifier, position, event, *, active=None):
     """Keep the original write, then report only a still-current observation."""
     viewing = _viewing(name)
     observed = time.monotonic() if viewing is not None else None
     await asyncio.to_thread(_library_call, "record_watch", identifier, position, event)
+    if active is not None and active() is not state:
+        return False
     if viewing is not None and state.get("watch_together_id") == identifier:
-        viewing.record(identifier, event["type"], position, observed)
+        sequence = event.order.sequence if isinstance(event, WatchEvent) else None
+        viewing.record(identifier, event["type"], position, observed, sequence=sequence)
+    return True
 
 
 @router.post("/watch")
 async def watch(request: Request):
     data = await _same_origin_object(request)
     state = _active_scene_state(data)
+    active = _scene_reader(data, state)
     try:
         if data.get("action") == "start":
             viewing = _viewing(data["lanlan_name"])
             started = viewing.selection_snapshot() if viewing is not None else None
             identifier = await asyncio.to_thread(_library_call, "start_watch", data["job"], data["version"], data["lanlan_name"])
-            if viewing is not None and not viewing.selected(identifier, started=started):
+
+            def still_selected():
+                route = active()
+                return route is not None and route.get("watch_together_id") == identifier
+
+            # A replacement can reuse the role and session ID. Check before
+            # selected() can clear a newer position or close its browser.
+            if active() is not state or (viewing is not None and not viewing.selected(
+                    identifier, started=started, current=still_selected)):
                 # A library entry alone is not permission to mount a stale movie.
                 # Old scenes mount every successful response, so fail closed there.
                 if data.get("report_superseded") is True:
@@ -280,7 +316,7 @@ async def watch(request: Request):
             state["watch_together_automatic"] = data.get("automatic") is True
             if isinstance(previous, str) and previous:
                 # Switching to another video ends the previous one as an experience.
-                _schedule_watch_experience(previous, data)
+                _schedule_watch_experience(previous, _card_fields(data))
             return {"id": identifier}
         identifier = data["id"]
         if state.get("watch_together_id") != identifier:
@@ -293,16 +329,14 @@ async def watch(request: Request):
             raise ValueError()
         if event.get("type") not in {"progress", "play", "pause", "seek", "rate", "ended", "audio-started", "audio-ended", "exit"}:
             raise ValueError()
-        safe = {"type": event["type"], "cue": str(event.get("cue", ""))[:80]}
-        await _record_watch(state, data.get("lanlan_name"), identifier, position, safe)
-        _count_watch_event(state, identifier, safe["type"])
-        # Asked again, with nothing awaited between this and the scheduling:
-        # another video may have started while the record was being saved.
-        # The switch already asked for this viewing's last write; one more now
-        # could land after a write of the viewing that replaced it and, when
-        # both are the same video, put the older progress back on their card.
-        if safe["type"] in _EXPERIENCE_EVENTS and state.get("watch_together_id") == identifier:
-            _schedule_watch_experience(identifier, data)
+        safe = WatchEvent(event["type"], str(event.get("cue", ""))[:80])
+        fields = _card_fields(data, safe.order) if safe["type"] in _EXPERIENCE_EVENTS else None
+        if await _record_watch(state, data.get("lanlan_name"), identifier, position, safe, active=active):
+            _count_watch_event(state, identifier, safe["type"])
+        # A retired scene cannot publish live samples, but the accepted
+        # event is saved history. A same-scene switch already queued it.
+        if fields is not None and state.get("watch_together_id") == identifier:
+            _schedule_watch_experience(identifier, fields)
         return {"ok": True}
     except (KeyError, ValueError, TypeError):
         raise HTTPException(400, "Invalid viewing record")
@@ -312,6 +346,24 @@ async def watch(request: Request):
 # of the video, leaving the scene, and a pause (the last thing the scene
 # reports when its window is simply closed).
 _EXPERIENCE_EVENTS = frozenset({"ended", "exit", "pause"})
+
+
+def _card_fields(data, order=None):
+    """Number at acceptance so a new viewing never waits for an older save."""
+    from utils.shared_experience_client import ExperienceWriteOrder
+
+    fields = {"_order": order if order is not None else ExperienceWriteOrder()}
+    language = data.get("render_language")
+    if isinstance(language, str):
+        fields["render_language"] = language
+    return fields
+
+
+def _latest_fields(previous, incoming):
+    if (previous and previous.get("_order") and incoming.get("_order")
+            and previous["_order"] > incoming["_order"]):
+        return previous
+    return incoming
 
 
 # Card writes in flight, one per viewing, and the viewings that reported
@@ -342,7 +394,7 @@ def _schedule_watch_experience(identifier: str, data: dict) -> None:
     """
     running = _watch_card_tasks.get(identifier)
     if running is not None and not running.done() and running.get_loop() is asyncio.get_running_loop():
-        _watch_card_dirty[identifier] = dict(data)
+        _watch_card_dirty[identifier] = _latest_fields(_watch_card_dirty.get(identifier), dict(data))
         return
     # No write of this viewing is running on this loop (a task left behind by
     # a loop that has since stopped will never finish and counts as none).
@@ -360,7 +412,7 @@ def _schedule_watch_experience(identifier: str, data: dict) -> None:
             fields = request_fields
             while True:
                 # An event that arrived while this was waiting its turn is covered by this pass.
-                fields = _watch_card_dirty.pop(identifier, fields)
+                fields = _latest_fields(fields, _watch_card_dirty.pop(identifier, fields))
                 await _record_watch_experience(identifier, fields)
                 if identifier not in _watch_card_dirty:
                     return
@@ -408,8 +460,9 @@ async def _record_watch_experience(identifier: str, data: dict) -> None:
             brief = library.watch_brief(identifier)
             if brief is None or not brief["played"]:
                 return None
-            brief["title"] = library.title(brief["job"], brief["version"]) or brief["job"]
-            brief["duration"] = library.duration(brief["job"], brief["version"])
+            version = brief.get("completed_version") or brief["version"]
+            brief["title"] = library.title(brief["job"], version) or brief["job"]
+            brief["duration"] = None if brief["completed"] else library.duration(brief["job"], brief["version"])
             return brief
 
         brief = await asyncio.to_thread(read)
@@ -427,6 +480,10 @@ async def _record_watch_experience(identifier: str, data: dict) -> None:
                     position=_clock(brief["progress"]))
         await upsert_shared_experience(
             brief["character"],
+            # Only an individual viewing's progress can go backwards. A
+            # completion is a fresh aggregate across all played versions.
+            _order=None if brief["completed"] else data.get("_order"),
+            _snapshot_sequence=brief.get("progress_sequence"),
             key=f"watch:{brief['job']}",
             kind="video",
             source="watch_together",

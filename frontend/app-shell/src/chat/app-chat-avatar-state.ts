@@ -11,6 +11,7 @@ interface AvatarStateHost {
     };
     pageConfigReady?: Promise<unknown>;
     lanlan_config?: { lanlan_name?: string };
+    nekoWindowRole?: { pinnedName?: string; pinnedUid?: string };
 }
 
 export function init(): void {
@@ -358,7 +359,11 @@ export function init(): void {
             const name = host.lanlan_config?.lanlan_name || '';
             const character = config && config['猫娘'] && config['猫娘'][name];
             const uid = character && character._reserved && character._reserved.character_uid;
-            if (!UID.test(uid || '')) throw failure('chat_avatar_character_not_found', 404);
+            // The slot can change hands between page_config and this separate read.
+            const role = host.nekoWindowRole;
+            if (!UID.test(uid || '') || (role?.pinnedName && uid !== role.pinnedUid)) {
+                throw failure('chat_avatar_character_not_found', 404);
+            }
             await api.setIdentity({ uid: uid, name: name });
         } catch (cause) {
             if (generation === bootstrapGeneration) {

@@ -33,9 +33,9 @@ TOOLKIT_PREAMBLE = {
     "en": "Things you can do yourself; give component and action in one call. Call it only when the user asks for it in this turn.",
     "ja": "あなた自身でできること。component と action を一度に指定する。ユーザーがこのターンで頼んだときだけ呼ぶ。",
     "ko": "네가 직접 할 수 있는 일. component와 action을 한 번에 채운다. 사용자가 이번 턴에 요청할 때만 호출한다.",
-    "ru": "То, что ты можешь сделать сама; укажи component и action в одном вызове. Вызывай, только если пользователь просит об этом в этой реплике.",
-    "es": "Cosas que puedes hacer tú misma; indica component y action en una sola llamada. Llámala solo cuando el usuario lo pida en este turno.",
-    "pt": "Coisas que você mesma pode fazer; informe component e action numa só chamada. Chame apenas quando o usuário pedir neste turno.",
+    "ru": "То, что ты можешь сделать ⟦сама|сам⟧; укажи component и action в одном вызове. Вызывай, только если пользователь просит об этом в этой реплике.",
+    "es": "Cosas que puedes hacer tú ⟦misma|mismo⟧; indica component y action en una sola llamada. Llámala solo cuando el usuario lo pida en este turno.",
+    "pt": "Coisas que você ⟦mesma|mesmo⟧ pode fazer; informe component e action numa só chamada. Chame apenas quando o usuário pedir neste turno.",
 }
 
 # One section per component, keyed by component name.
@@ -326,17 +326,17 @@ TOOLKIT_FOLLOWUP_TEXTS = {
         "not_done": "방금 다 했다고 했지만, 그 턴의 toolkit 호출로는 되지 않았어. 지금 호출해서 하고, 안 되면 사용자에게 솔직하게 말해 줘.",
     },
     "ru": {
-        "can_do": "Ты только что сказала пользователю, что не можешь выполнить его просьбу, но можешь сделать это сама через инструмент toolkit. Вызови его сейчас и естественно сообщи пользователю.",
-        "not_called": "Ты согласилась выполнить просьбу пользователя, но не вызвала инструмент toolkit, так что ничего не сделано. Вызови его сейчас и естественно сообщи пользователю.",
-        "not_done": "Ты сказала, что всё сделано, но ни один вызов toolkit в той реплике этого не сделал. Вызови его сейчас; если не получится, честно скажи пользователю.",
+        "can_do": "Ты только что ⟦сказала|сказал⟧ пользователю, что не можешь выполнить его просьбу, но можешь сделать это ⟦сама|сам⟧ через инструмент toolkit. Вызови его сейчас и естественно сообщи пользователю.",
+        "not_called": "Ты ⟦согласилась|согласился⟧ выполнить просьбу пользователя, но не ⟦вызвала|вызвал⟧ инструмент toolkit, так что ничего не сделано. Вызови его сейчас и естественно сообщи пользователю.",
+        "not_done": "Ты ⟦сказала|сказал⟧, что всё сделано, но ни один вызов toolkit в той реплике этого не сделал. Вызови его сейчас; если не получится, честно скажи пользователю.",
     },
     "es": {
-        "can_do": "Acabas de decirle al usuario que no podías hacer lo que pidió, pero puedes hacerlo tú misma con la herramienta toolkit. Llámala ahora y díselo al usuario con naturalidad.",
+        "can_do": "Acabas de decirle al usuario que no podías hacer lo que pidió, pero puedes hacerlo tú ⟦misma|mismo⟧ con la herramienta toolkit. Llámala ahora y díselo al usuario con naturalidad.",
         "not_called": "Aceptaste lo que pidió el usuario pero no llamaste a la herramienta toolkit, así que no se ha hecho. Llámala ahora y díselo al usuario con naturalidad.",
         "not_done": "Dijiste que ya estaba hecho, pero ninguna llamada a toolkit en ese turno lo hizo. Llámala ahora; si no se puede, díselo al usuario con sinceridad.",
     },
     "pt": {
-        "can_do": "Você acabou de dizer ao usuário que não podia fazer o que ele pediu, mas pode fazer isso sozinha com a ferramenta toolkit. Chame-a agora e conte ao usuário com naturalidade.",
+        "can_do": "Você acabou de dizer ao usuário que não podia fazer o que ele pediu, mas pode fazer isso ⟦sozinha|sozinho⟧ com a ferramenta toolkit. Chame-a agora e conte ao usuário com naturalidade.",
         "not_called": "Você aceitou o pedido do usuário mas não chamou a ferramenta toolkit, então nada foi feito. Chame-a agora e conte ao usuário com naturalidade.",
         "not_done": "Você disse que já estava feito, mas nenhuma chamada do toolkit naquele turno fez isso. Chame-a agora; se não der, diga ao usuário com sinceridade.",
     },

@@ -29,6 +29,7 @@ import time
 from typing import Any
 import uuid
 
+from config.prompts._gender import current_prompt_gender, prompt_character
 from config.prompts.prompts_self_settings import (
     CARD_REPORT_ACCEPTED,
     CARD_REPORT_DECLINED,
@@ -142,6 +143,12 @@ def character_of(task_id: str) -> str:
     return parse_task_id(task_id)[0]
 
 
+def target_gender_of(character_name: str) -> str:
+    """Return the gender kind of the character's card, which picks between the two names of a preset."""
+    with prompt_character(character_name):
+        return current_prompt_gender()
+
+
 def _build_question_payload(
     *,
     question_id: str,
@@ -149,6 +156,7 @@ def _build_question_payload(
     risk: str,
     via: str,
     target_name: str,
+    target_gender: str,
     restarts_session: bool,
     clears_recent_history: bool,
     conflict_warnings: list[dict[str, Any]],
@@ -172,6 +180,7 @@ def _build_question_payload(
                 "risk": risk,
                 "via": via,
                 "target_name": target_name,
+                "target_gender": target_gender,
                 "restarts_session": bool(restarts_session),
                 "clears_recent_history": bool(clears_recent_history),
                 "conflict_warnings": [dict(w) for w in conflict_warnings],
@@ -238,6 +247,7 @@ def create_card(
         risk=risk,
         via=via,
         target_name=target_name,
+        target_gender=target_gender_of(character_name),
         restarts_session=restarts_session,
         clears_recent_history=clears_recent_history,
         conflict_warnings=conflict_warnings,

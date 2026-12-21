@@ -2647,7 +2647,7 @@ class TurnMixin:
                     self.note_user_engagement(at=_transcript_arrival_ts)
                     if isinstance(self.session, OmniRealtimeClient):
                         try:
-                            await self.session.cancel_response()
+                            await self.session.cancel_for_audio_takeover()
                             logger.info("[%s] session takeover: cancelled ordinary realtime response after STT transcript", self.lanlan_name)
                         except Exception as cancel_exc:
                             logger.debug("[%s] session takeover: realtime response cancel skipped/failed: %s", self.lanlan_name, cancel_exc)
@@ -3476,7 +3476,7 @@ class TurnMixin:
         self.release_speech_playback_gain(interrupted_speech_id)
         if isinstance(self.session, OmniRealtimeClient):
             try:
-                await self.session.cancel_response()
+                await self.session.cancel_for_audio_takeover()
             except Exception:
                 # Handler-level takeover guards still discard provider output.
                 pass
@@ -3514,7 +3514,7 @@ class TurnMixin:
         # tokens and stale audio still in the wire buffer.
         if isinstance(self.session, OmniRealtimeClient):
             try:
-                await self.session.cancel_response()
+                await self.session.cancel_for_audio_takeover()
             except Exception as cancel_exc:
                 logger.debug(
                     "[%s] mirror_assistant_speech: realtime cancel_response skipped/failed: %s",

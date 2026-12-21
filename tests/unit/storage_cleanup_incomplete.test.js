@@ -126,14 +126,42 @@ test('partial cleanup names the kept entries and keeps the card usable', async (
   });
   const cleanupButton = await openCardAndClickCleanup(env);
 
-  assert.strictEqual(env.toasts.length, 1);
-  assert.ok(env.toasts[0].startsWith(messages.storage.retainedSourceCleanupIncomplete), env.toasts[0]);
-  assert.ok(env.toasts[0].endsWith('config, memory'), env.toasts[0]);
-  assert.ok(!env.toasts[0].includes(messages.storage.cleanupRetainedRootFailed));
+  // The card covers the status toast, so the kept entries are named in the card itself.
+  assert.deepStrictEqual(env.toasts, []);
+  const note = env.created.find((el) => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.hidden, false);
+  assert.ok(note.textContent.startsWith(messages.storage.retainedSourceCleanupIncomplete), note.textContent);
+  assert.ok(note.textContent.endsWith('config, memory'), note.textContent);
+  assert.ok(!note.textContent.includes(messages.storage.cleanupRetainedRootFailed));
   assert.strictEqual(cleanupButton.disabled, false);
   // The notice is fetched again after the partial cleanup.
   const statusRequests = env.requests.filter((url) => url.endsWith('/api/storage/location/status'));
   assert.strictEqual(statusRequests.length, 2);
+});
+
+test('partial cleanup is reported without waiting for the status refresh', async () => {
+  const statusUrl = '/api/storage/location/status';
+  let env = null;
+  env = loadStorageLocation({
+    status: 409,
+    body: { ok: false, error_code: 'retained_source_cleanup_incomplete', remaining_entries: ['config'] },
+  }, {
+    // The refresh that follows the cleanup never answers.
+    get [statusUrl]() {
+      if (env.requests.some((url) => url.endsWith('/retained-source/cleanup'))) return new Promise(() => {});
+      return {
+        ok: true,
+        ready: true,
+        completion_notice: { completed: true, retained_root_exists: true, cleanup_available: true, retained_root: 'D:/old/N.E.K.O' },
+      };
+    },
+  });
+  await Promise.race([openCardAndClickCleanup(env), new Promise((resolve) => setImmediate(resolve))]);
+
+  assert.strictEqual(env.requests.filter((url) => url === statusUrl).length, 2);
+  const note = env.created.find((el) => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.hidden, false);
+  assert.ok(note.textContent.endsWith('config'), note.textContent);
 });
 
 test('cleanup that leaves other user files says the directory was kept', async () => {

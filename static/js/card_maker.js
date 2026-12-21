@@ -157,6 +157,7 @@
     const resetBtn      = $('#reset-composition-btn');
     const refreshBtn    = $('#refresh-preview-btn');
     const exportFullBtn = $('#export-full-btn');
+    const cardSaveStatus = $('#card-save-status');
 
     // ====== maker 模式检测 ======
     const _urlParams = new URLSearchParams(window.location.search);
@@ -1703,6 +1704,7 @@
             primaryActionBusy = true;
             updatePrimaryActionAvailability();
             exportFullBtn.textContent = options.statusText || t('cardExport.savingCardFace', '保存中...');
+            if (cardSaveStatus) cardSaveStatus.textContent = '';
 
             const cardBlob = await renderFullCard(options.renderOptions || {});
             if (!cardBlob) {
@@ -1724,7 +1726,10 @@
 
             const respJson = await response.json().catch(() => ({}));
             if (respJson.partial_success) {
-                exportFullBtn.textContent = t('cardExport.saveCardFacePartialSuccess', 'PNG 已保存，但元数据写入失败: {{error}}', { error: respJson.error || '' });
+                if (cardSaveStatus) {
+                    cardSaveStatus.textContent = t('cardExport.saveCardFacePartialSuccess', 'PNG 已保存，但元数据写入失败: {{error}}', { error: respJson.error || '' });
+                }
+                exportFullBtn.textContent = t('cardExport.saveCardFace', '保存卡面');
                 primaryActionBusy = false;
                 updatePrimaryActionAvailability();
                 cardFaceSaved = true;

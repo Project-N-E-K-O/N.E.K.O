@@ -249,10 +249,8 @@ class WorkDesk:
     async def _alert(self, phase, current, reminder, ticket):
         message = await asyncio.to_thread(_notice, self.owner.manager, phase)
         if reminder is not None:
-            item, reserved = reminder
             extra = await asyncio.to_thread(work_note._reply, self.owner.manager, "return")
-            if item.reminder == reserved and self.timer.bookmark is item and item.current(self):
-                item.reminder = None
+            if work_note.take_reminder(self, reminder):
                 message += "\n" + extra
         if not self._closed and current() and not self.quiet and ticket.claim():
             delivered = False
@@ -410,12 +408,14 @@ class WorkDesk:
         self.timer.sit()
 
 
-async def try_local_read(owner, text: str, *, on_dispatch_attempted=None) -> bool:
+async def try_local_read(owner, text: str, *, controller=None, on_dispatch_attempted=None) -> bool:
     """Dispatch a whole local instruction once, before a model turn begins."""
     work = owner.component("work")
     if work is None or not isinstance(text, str):
         return False
-    if await work_note.consume(work, text, selected, on_dispatch_attempted=on_dispatch_attempted):
+    if await work_note.consume(
+        work, text, selected, controller=controller, on_dispatch_attempted=on_dispatch_attempted,
+    ):
         return True
     read = getattr(owner.component("life"), "try_local_read", None)
     handled = bool(read and await read(text))

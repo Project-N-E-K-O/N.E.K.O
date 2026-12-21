@@ -2995,6 +2995,7 @@ export function init(): void {
             window.showVoicePreparingToast(window.t ? window.t('app.connectingToServer') : '\u6B63\u5728\u8FDE\u63A5\u670D\u52A1\u5668...');
 
             var micStartOwner: B.SessionOwner | null = null;
+            var openingMicrophone = false;
 
             // Every point this handler resumes from an await asks the same
             // question, and each await is wide open: on mobile the composer
@@ -3167,7 +3168,10 @@ export function init(): void {
                         window.sessionTimeoutId = null;
 
                         if (S.socket && S.socket.readyState === WebSocket.OPEN) {
-                            S.socket.send(JSON.stringify({ action: 'end_session' }));
+                            S.socket.send(JSON.stringify({
+                                action: 'end_session',
+                                failed_start_request_id: window.sessionStartRequestId(micStartOwner)
+                            }));
                             console.log(window.t('console.sessionTimeoutEndSession'));
                         }
 
@@ -3253,6 +3257,9 @@ export function init(): void {
                             && typeof window.startMicCapture === 'function') {
                         window.offerVoiceStartReceipt(voiceStartReceipt);
                     }
+                    // A timeout never reached device setup. Only an acknowledged
+                    // handoff may report failure while opening its own microphone.
+                    openingMicrophone = true;
                     var microphoneStarted = await window.startMicCapture();
                     if (microphoneStarted !== true) {
                         var microphoneStartCancelled: Error & B.ErrorFlags = new Error(
@@ -3261,6 +3268,7 @@ export function init(): void {
                         microphoneStartCancelled.microphoneStartCancelled = true;
                         throw microphoneStartCancelled;
                     }
+                    openingMicrophone = false;
                     ensureVoiceStartCurrent();
 
                     // getUserMedia and the worklet setup are another wide-open
@@ -3389,7 +3397,11 @@ export function init(): void {
                 if (micStartMustStandDown()) return;
 
                 if (!isVoiceStartCancelled && !(flags && flags.voiceConfigSwitchTimedOut) && S.socket && S.socket.readyState === WebSocket.OPEN) {
-                    S.socket.send(JSON.stringify({ action: 'end_session' }));
+                    S.socket.send(JSON.stringify({
+                        action: 'end_session',
+                        failed_start_request_id: window.sessionStartRequestId(micStartOwner),
+                        ...(openingMicrophone ? { capture_failed: true } : {})
+                    }));
                     console.log(window.t('console.sessionStartFailedEndSession'));
                 }
 
@@ -3398,7 +3410,9 @@ export function init(): void {
                 } else {
                     window.hideVoicePreparingToast();
                 }
-                window.stopRecording();
+                // The scoped cleanup above must not be followed by an
+                // unscoped pause of another window's active session.
+                window.stopRecording({ notifyServer: false });
 
                 if (sessionControl && typeof sessionControl.setMicState === 'function') {
                     sessionControl.setMicState({ active: false, recording: false }, 'voice-start-failed-clear');

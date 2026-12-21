@@ -572,6 +572,17 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   letter-spacing: var(--nk-type-group-track);
 }
 
+/* 字母语言的标签和值都可能很长（来源加状态那一行）：两边按各自长度分宽、各自折行，值不拆单词。
+   只给字母语言：日文、韩文能在任意字之间换行，标签一缩就会从词中间断开 */
+:is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .cloudsave-meta .nk-kv__label {
+  flex: 0 1 auto;
+}
+
+:is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .cloudsave-meta .nk-kv__value {
+  min-width: min-content;
+  overflow-wrap: break-word;
+}
+
 /* ---------- 告警与资源恢复说明（状态色只做记号，不铺大面积黄/红底） ---------- */
 .cloudsave-warning-list {
   display: grid;

@@ -73,6 +73,8 @@
   /* 这一列的宽度只跟窗口走。不写的话网格列最窄也有内容的最小宽度那么宽：代码行不折行，一条带长代码行的消息
      会把顶栏、消息列表、输入区一起撑出窗口，右边被裁掉。写了以后长代码行只在代码块自己里面横向滚动 */
   grid-template-columns: minmax(0, 1fr);
+  /* 窗口矮时消息区至少留一条，看得到她刚说的话；让出来的高度由灵感选项那一块收（full-composer.css） */
+  grid-template-rows: auto minmax(48px, 1fr) auto;
   color: var(--nk-ink);
   font-family: var(--nk-font);
   font-weight: var(--nk-fw-text);
@@ -836,12 +838,18 @@
   gap: var(--nk-s-2);
   padding: 6px var(--nk-s-3);
   border: var(--nk-stroke) solid var(--nk-line);
-  border-radius: var(--nk-r-pill);
+  /* 只有一行时高度不到两个圆角，看着就是胶囊；内容多几行时是普通卡片，不会撑成椭圆 */
+  border-radius: var(--nk-r-card);
   background: var(--nts-chip-bg, var(--nk-surface-solid));
   color: var(--nts-chip-text, var(--nk-ink-2));
   box-shadow: var(--nk-shadow-1);
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
+}
+
+/* 带按钮的、有好几段的：四周多留一点，按钮不贴着圆角 */
+:root .chat-window.chat-surface-mode-full .system-chip:not(.system-chip-card):has(.message-block-buttons, .message-block + .message-block) {
+  padding: 10px 14px 12px;
 }
 
 :root .chat-window.chat-surface-mode-full .system-chip.system-chip-card {
@@ -1002,4 +1010,13 @@
   outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;
   box-shadow: none;
+}
+
+/* 灵感选项上下还有没露出来的，那一边渐隐（用在 full-composer.css 的 .composer-galgame-slot 上） */
+@property --fc-choice-above { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fc-choice-below { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes fc-choice-more {
+  from { --fc-choice-above: 0px; --fc-choice-below: 20px; }
+  20%, 80% { --fc-choice-above: 20px; --fc-choice-below: 20px; }
+  to { --fc-choice-above: 20px; --fc-choice-below: 0px; }
 }

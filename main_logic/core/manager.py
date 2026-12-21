@@ -215,6 +215,10 @@ class LLMSessionManager(
             self.setting_store,
             self.recent_log
         ) = self._config_manager.get_character_data()
+        # Session start and prewarming refresh the profile map. They must not
+        # silently reassign the manager to a new character with the same name.
+        from main_logic.role_runtime.window import unique_uid
+        self._window_initial_uid = unique_uid(self.character_basic_config, character_name)
         # API configuration is now dynamically fetched via _config_manager.get_model_api_config().
         # core_api_type comes from realtime config, automatically 'local' for custom realtime APIs.
         realtime_config = self._config_manager.get_model_api_config('realtime')

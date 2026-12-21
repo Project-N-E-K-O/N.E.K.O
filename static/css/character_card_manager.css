@@ -1856,6 +1856,12 @@ body.nk-standalone-page.character-card-manager-page {
 
 .workshop-card .card-actions .nk-btn {
   width: 100%;
+  /* 卡片只有这么宽，字母语言的动作名放不下一行时折行，别冲出胶囊 */
+  height: auto;
+  min-height: 40px;
+  padding-block: 8px;
+  white-space: normal;
+  line-height: 1.4;
 }
 
 .pagination {
@@ -3085,6 +3091,16 @@ body.nk-standalone-page.character-card-manager-page {
   padding: 6px 8px;
 }
 
+/* 这几种语言的提示语更长：右边有空位时搜索框放宽到 250px；换行仍按原来的 200px 算，窗口窄时工具栏不会提前折成两排 */
+:is(:lang(en), :lang(es), :lang(pt)) .filter-controls .search-group {
+  flex: 1 1 200px;
+  max-width: 250px;
+}
+
+:is(:lang(en), :lang(es), :lang(pt)) .search-input-wrapper {
+  flex: 1 1 auto;
+}
+
 :is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .catgirl-panel-wrapper .panel-runtime-primary-grid .personality-select-action.nk-btn,
 :is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .catgirl-panel-wrapper .panel-runtime-primary-grid .voice-register-action.nk-btn {
   font-size: var(--nk-fs-xs);
@@ -3454,9 +3470,7 @@ body.nk-standalone-page.character-card-manager-page {
   min-width: 0;
   font: var(--nk-type-row, 500 15px/1.4 system-ui, sans-serif);
   color: var(--nk-ink, #222222);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 .character-chat-sync-choice {
@@ -4369,6 +4383,11 @@ body.nk-standalone-page.character-card-manager-page {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: var(--nk-s-3);
+}
+
+/* 字母语言的小标题和提示语放不进三列的格子：四格排成两行两列，标题各占一行，输入框也对得齐 */
+:is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .ccm-form-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
 }
 
 .ccm-hint,

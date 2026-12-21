@@ -133,7 +133,7 @@ TURN_CONTEXT_ROLE_HEADER = {
     "ko": "[캐릭터 참고]",
     "ru": "[Для персонажа]",
     "es": "[Notas para el personaje]",
-    "pt": "[Notas para a personagem]",
+    "pt": "[Notas para ⟦a|o⟧ personagem]",
 }
 
 TURN_CONTEXT_TURN_NOTE = {
