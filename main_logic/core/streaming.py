@@ -787,6 +787,13 @@ class StreamingMixin:
             return
         await self._stream_data_now(message)
 
+    def _buffer_stream_input(self, message: dict) -> None:
+        self.pending_input_data.append(message)
+        # Only a buffered image can follow its caption into a new session.
+        request = message.get(AttachmentRequest)
+        if request is not None and message.get("input_type") in _IMAGE_INPUT_TYPES:
+            request.accept_image()
+
     async def _stream_data_now(self, message: dict):
         input_type = message.get("input_type")
         if self._should_drop_live_vision_stream(input_type):
@@ -841,10 +848,8 @@ class StreamingMixin:
             message.pop(_RESERVED_TEXT_ORDER, None)
         # Check whether session is ready.
         async with self.input_cache_lock:
-            if request is not None and input_type in _IMAGE_INPUT_TYPES:
-                if not request.matches(self):
-                    return
-                request.accept_image()
+            if request is not None and input_type in _IMAGE_INPUT_TYPES and not request.matches(self):
+                return
             if (
                 getattr(self, "_pending_input_flush_active", False)
                 or getattr(self, "_pending_input_flush_scheduled", None) is not None
@@ -853,7 +858,7 @@ class StreamingMixin:
                 # Replay owns ordering until its current batch finishes. Queue
                 # live input behind it instead of racing the same offline
                 # session's stream_text/stream_image call.
-                self.pending_input_data.append(message)
+                self._buffer_stream_input(message)
                 return
             if not self.session_ready:
                 # Check whether session is starting; buffer only during startup.
@@ -861,7 +866,7 @@ class StreamingMixin:
                     if input_type == "audio":
                         return
                     # Session starting: buffer input data.
-                    self.pending_input_data.append(message)
+                    self._buffer_stream_input(message)
                     if len(self.pending_input_data) == 1:
                         logger.info("Session正在启动中，开始缓存输入数据...")
                     else:
@@ -1133,7 +1138,7 @@ class StreamingMixin:
                 logger.warning("⚠️ Session已发生致命错误，忽略新的输入数据")
                 return
         
-        # This should not happen during startup, because stream_data already checked.
+        # A new start can be reserved while the previous client is still ready.
         if self._starting_session_count > 0:
             operation = self._current_start_request()
             owns_ready_flush = (
@@ -1149,6 +1154,13 @@ class StreamingMixin:
                 logger.debug("Session正在启动中，跳过...")
                 if callable(on_dispatch_attempted):
                     return INPUT_DISPATCH_DEFERRED
+                # Live input will not be replayed, even if the start aborts
+                # and the original client stays active.
+                if request is not None:
+                    if input_type in _IMAGE_INPUT_TYPES:
+                        request.retired = True
+                    elif input_type == "text":
+                        await self._abandon_photo_caption(message)
                 return
 
         # If session is missing/inactive, check whether it can rebuild automatically.

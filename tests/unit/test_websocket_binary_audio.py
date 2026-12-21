@@ -1357,6 +1357,54 @@ async def test_starting_session_cannot_lose_a_scheduled_photo(startup_photos, ki
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["screen", "camera", "user_image", "avatar_drop_image"])
+@pytest.mark.parametrize("handoff", ["replaced", "starting", "aborted"])
+async def test_photo_skipped_during_handoff_withdraws_its_caption(startup_photos, kind, handoff):
+    from tests.unit.test_offline_reply_ownership import _system, _text
+    from tests.unit.test_terminal_control import _until
+
+    old, new, manager, send, replace_session = startup_photos
+    # A new start has been claimed, but the previous client is still ready.
+    manager.session_ready = True
+    old.script = [[_text("ok"), _text("", "stop")]]
+    await send(kind, 16)
+    await _until(lambda: not getattr(manager, "_pending_visual_uploads", None))
+    assert not manager.pending_input_data and not old._pending_images
+
+    if handoff == "aborted":
+        manager._starting_session_count = 0
+    elif handoff == "starting":
+        manager.session = new
+        manager.session_ready = False
+    else:
+        replace_session()
+    await send("text", "old caption")
+    if handoff == "starting":
+        replace_session()
+        await manager._flush_pending_input_data()
+
+    assert not old.requests and not new.requests
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+
+
+@pytest.mark.asyncio
+async def test_caption_skipped_during_handoff_releases_its_staged_photo(startup_photos):
+    from tests.unit.test_offline_reply_ownership import _system
+
+    old, new, manager, send, _ = startup_photos
+    manager.session_ready = True
+    manager._starting_session_count = 0
+    await send("user_image", 16)
+    assert len(old._pending_images) == 1
+
+    manager._starting_session_count = 1
+    await send("text", "old caption")
+    assert not old.requests and not new.requests
+    assert not old._pending_images and not manager._request_staged_images
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A")]
+
+
+@pytest.mark.asyncio
 async def test_fully_buffered_photos_replay_together_after_startup_replacement(startup_photos):
     from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode
     from tests.unit.test_offline_reply_ownership import _system
@@ -1367,6 +1415,10 @@ async def test_fully_buffered_photos_replay_together_after_startup_replacement(s
     await send("user_image", 16)
     await send("text", "caption")
     await _until(lambda: len(manager.pending_input_data) == 3)
+    # A replay deferred by another start must leave the whole request intact.
+    manager.session_ready = True
+    await manager._flush_pending_input_data()
+    assert len(manager.pending_input_data) == 3
     replace_session()
     await manager._flush_pending_input_data()
 
