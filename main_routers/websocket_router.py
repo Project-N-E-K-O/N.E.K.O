@@ -816,6 +816,15 @@ def _voice_owner_ref(manager):
         return lambda: manager
 
 
+def _bound_text_session(manager, websocket):
+    """A replacement may have inherited this display without taking its microphone."""
+    if (getattr(manager, "websocket", None) is websocket
+            and getattr(manager, "input_mode", None) == "text"
+            and not getattr(manager, "_voice_lease_connection_id", None)):
+        return getattr(manager, "session", None)
+    return None
+
+
 @router.websocket("/ws/{lanlan_name}")
 async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     _config_manager = get_config_manager()
@@ -2369,6 +2378,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 clear_music_playback_connection(routed, websocket)
             session_id = get_session_id()
             is_current = session_id.get(lanlan_name) == this_session_id
+            # A previous manager may still own the microphone while this page
+            # already has a text session on the replacement. Capture it before
+            # releasing the old lease can yield to another start or reconnect.
+            bound_text = _bound_text_session(routed, websocket) if detached and is_current else None
             # Drop this socket's own voice registration first: teardown must
             # never be deferred to the very socket that is disconnecting.
             registered_voice = _voice_connection_sockets.get(lanlan_name)
@@ -2461,7 +2474,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         and (recorder.websocket is None or recorder.websocket is websocket)):
                     await recorder.cleanup(expected_websocket=websocket, expected_session=live)
 
-        elif is_current and routed is not None:
+        if is_current and routed is not None:
             if voice_handover is not None:
                 # Deferred teardown: keep the session/ASR alive for the
                 # recorder and repoint the manager websocket at it so
@@ -2469,23 +2482,24 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # Guarded so a newer socket that already re-claimed the
                 # manager reference is never clobbered (mirrors cleanup's
                 # expected_websocket race protection).
-                voice_mgr = session_manager[lanlan_name]
-                owner_websocket = voice_handover[1]
-                websocket_lock = getattr(voice_mgr, "websocket_lock", None)
-                if websocket_lock:
-                    async with websocket_lock:
-                        if voice_mgr.websocket is websocket or voice_mgr.websocket is None:
-                            voice_mgr.websocket = owner_websocket
-                elif voice_mgr.websocket is websocket or voice_mgr.websocket is None:
-                    voice_mgr.websocket = owner_websocket
-                logger.info(
-                    "[%s] current socket closed while another socket owns the "
-                    "voice connection: deferring session teardown to the "
-                    "voice-owning socket",
-                    lanlan_name,
-                )
-            else:
-                await session_manager[lanlan_name].cleanup(expected_websocket=websocket)
+                owner_id, owner_websocket = voice_handover
+                async with (getattr(routed, "websocket_lock", None) or nullcontext()):
+                    if (session_manager.get(lanlan_name) is routed
+                            and get_session_id().get(lanlan_name) == owner_id
+                            and _voice_connection_sockets.get(lanlan_name) is voice_handover
+                            and routed._voice_lease_connection_id == str(owner_id)
+                            and window.matches(owner_websocket, lanlan_name, routed)
+                            and (routed.websocket is websocket or routed.websocket is None)):
+                        routed.websocket = owner_websocket
+                        logger.info("[%s] retained the recording window after display disconnect", lanlan_name)
+            elif not detached or (
+                bound_text is not None
+                and get_session_id().get(lanlan_name) is None
+                and session_manager.get(lanlan_name) is routed
+                and _bound_text_session(routed, websocket) is bound_text
+            ):
+                expected = {"expected_session": bound_text} if detached else {}
+                await routed.cleanup(expected_websocket=websocket, **expected)
         try:
             # The controller left while another terminal was queued: hand it
             # control now that the ordinary disconnect cleanup is done.
