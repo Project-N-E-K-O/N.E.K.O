@@ -1461,9 +1461,13 @@ class StreamingMixin:
                                 request.retired = True
                             if str(attachment_id) in attachment_ids and stream_owner.is_current(self):
                                 self.discard_text_attachments(attachment_id)
+                            source = message.get(_TEXT_SOURCE_SOCKET)
+                            if source is None and controller is not None and controller.scope:
+                                # Direct Core dispatch can skip the socket's attachment pairing.
+                                source = controller.socket
                             await coordinator.abandon_superseded_input(
                                 message.get("request_id"), context_job=_turn_context_job, reply_turn=reply,
-                                source_socket=message.get(_TEXT_SOURCE_SOCKET),
+                                source_socket=source,
                             )
 
                         # Resolving stickers can yield to a later submission.
@@ -1498,8 +1502,12 @@ class StreamingMixin:
                             revision = owner.input_revision
 
                             def _same_read_turn():
+                                # A retired local command must not interrupt the next
+                                # controller's reply, even if the session is unchanged.
                                 return (self.session is role_session and owner.current()
-                                        and owner.input_revision == revision)
+                                        and owner.input_revision == revision
+                                        and (not local_read or controller is None or not controller.scope
+                                             or controller.current(self)))
 
                             local_read = await try_local_read(
                                 owner, record_data, controller=controller,
@@ -1511,6 +1519,8 @@ class StreamingMixin:
                                     owner, record_data, on_dispatch_attempted=on_dispatch_attempted,
                                 )
                             if not _same_read_turn():
+                                if local_read:
+                                    await abandon_text()
                                 return
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,
                     # alongside interruption, TTS cleanup, and focused-cognition checks below; retrieve results before model submission,
