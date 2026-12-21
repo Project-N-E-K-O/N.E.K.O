@@ -19,6 +19,7 @@ from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from config import MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP
+from config.prompts._gender import prompt_character
 from utils.language_utils import get_global_language_full, normalize_language_code
 from utils.cloudsave_runtime import MaintenanceModeError
 from .lifecycle_gate import CharacterWriteMode, character_write_policy
@@ -147,11 +148,12 @@ async def browser_generate_imprint_note(
     name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import agenerate_imprint_note
     try:
-        note = await agenerate_imprint_note(
-            name,
-            language=request.language,
-            config_manager=_routes.runtime._config_manager,
-        )
+        with prompt_character(name):
+            note = await agenerate_imprint_note(
+                name,
+                language=request.language,
+                config_manager=_routes.runtime._config_manager,
+            )
         return {"success": True, "note": note}
     except MaintenanceModeError:
         raise
