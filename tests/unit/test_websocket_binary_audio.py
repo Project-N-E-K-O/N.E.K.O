@@ -2264,6 +2264,94 @@ async def test_controller_recorder_leaving_first_tears_down_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "original", "both", "successor", "during", "cancel", "error", "reclaimed", "resync", "resync_disconnect",
+])
+async def test_fixed_recorder_demotion_releases_only_its_connection(monkeypatch, case):
+    from unittest.mock import Mock
+    from uuid import uuid4
+    from tests.unit.test_terminal_control import _LiveSocket
+
+    monkeypatch.setattr(websocket_router, "_voice_connection_sockets", {})
+    uid = "a" * 32
+
+    def host():
+        manager = _ProtocolManager()
+        manager.lanlan_name = "Lan"
+        manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
+        manager.input_mode = "text"
+        manager._clear_voice_input_websocket = Mock()
+        return manager
+
+    page = _LiveSocket()
+    page.push(_LEASE_SYNC_MESSAGE)
+    page.push(_PCM_MESSAGE)
+    page.query_params = {"character_uid": uid, "tid": "fixed", "pid": "page"}
+    old = host()
+    ids, _ = _install_protocol_endpoint(monkeypatch, manager=old, websocket=page)
+    sessions = {"Lan": old}
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
+    task = asyncio.create_task(websocket_router.websocket_endpoint(page, "Lan"))
+    try:
+        await _drain_until(lambda: any(action == "stream_data" for action, _ in old.calls))
+        connection = str(ids["Lan"])
+        assert old._voice_lease_connection_id == connection
+        old.websocket = None
+        current = sessions["Lan"] = host()
+        current.websocket = page
+        if case in {"both", "during", "cancel", "error"}:
+            current._begin_voice_input_connection(connection)
+        if case == "successor":
+            current._begin_voice_input_connection("headset")
+        if case == "reclaimed":
+            old._begin_voice_input_connection("headset")
+        if case.startswith("resync"):
+            page.push(_LEASE_SYNC_MESSAGE)
+            if case == "resync_disconnect":
+                # No scheduling opportunity between the last frame and close.
+                page.hang_up()
+                await asyncio.wait_for(task, 2)
+                assert ("begin", connection) in current.calls
+                assert not old._voice_lease_connection_id and current.cleanup_calls == 1
+                return
+            await _drain_until(lambda: current._voice_lease_connection_id == connection)
+        reader = _TwoPhaseWebSocket([], [])
+        reader.query_params = {"character_uid": uid, "tid": "new", "pid": "new"}
+        roster = terminal_control._rosters["Lan"]
+        new = terminal_control.admit("Lan", reader, uuid4(), session_id_map=ids, session_manager=sessions)
+        revoke = old._revoke_voice_input_connection
+
+        async def release(connection_id):
+            released = await revoke(connection_id)
+            await asyncio.sleep(0)
+            if case == "during":
+                current._begin_voice_input_connection("headset")
+            elif case == "cancel":
+                raise asyncio.CancelledError
+            elif case == "error":
+                raise RuntimeError("synthetic failure after release")
+            return released
+
+        old._revoke_voice_input_connection = release
+        change = terminal_control._switch(roster, new, old=roster.holder)
+        if case == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await change
+        else:
+            assert await change
+        assert old._voice_lease_connection_id == ("headset" if case == "reclaimed" else "")
+        assert current._voice_lease_connection_id == ("headset" if case in {"successor", "during"} else "")
+        if case == "successor":
+            current._clear_voice_input_websocket.assert_not_called()
+        assert current.websocket is reader and ids["Lan"] == new.session_uuid
+        assert "Lan" not in websocket_router._voice_connection_sockets
+        assert not old.cleanup_calls and not current.cleanup_calls
+    finally:
+        page.hang_up()
+        await asyncio.wait_for(task, 2)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("handoff", ["none", "display", "new_lease", "during_revoke", "replacement", "same_uid"])
 async def test_expired_fixed_recorder_releases_only_its_own_voice(monkeypatch, handoff):
     uid = "a" * 32

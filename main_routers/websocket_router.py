@@ -860,6 +860,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     _config_manager = get_config_manager()
     session_manager = get_session_manager()
     voice_control_tasks = set()
+    voice_retirements = set()
+    voice_input_claimed = False
+    fixed_voice_owner = None
     await websocket.accept()
     # Telemetry: WebSocket connection count, without lanlan_name dimensions. Users control character names
     # through characters_router new_name; dimensions would leak raw strings to
@@ -933,6 +936,47 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         if host is not None:
             host.depart(websocket)
 
+    def _detach_voice_registration(routed):
+        """Drop only this socket's registration and preserve its actual recorder."""
+        nonlocal voice_input_claimed, fixed_voice_owner
+        recorder = fixed_voice_owner() if fixed_voice_owner is not None else routed
+        voice_input_claimed = False
+        fixed_voice_owner = None
+        registration = _voice_connection_sockets.get(lanlan_name)
+        departed = registration is not None and registration[0] == this_session_id
+        if departed:
+            _voice_connection_sockets.pop(lanlan_name, None)
+            if getattr(recorder, "_voice_lease_connection_id", None) == str(this_session_id):
+                clear = getattr(recorder, "_clear_voice_input_websocket", None)
+                if callable(clear):
+                    clear()
+        return recorder, departed
+
+    async def _revoke_voice_lease(manager):
+        connection = str(this_session_id)
+        revoke = getattr(manager, "_revoke_voice_input_connection", None)
+        if not callable(revoke) or getattr(manager, "_voice_lease_connection_id", connection) != connection:
+            return False
+        try:
+            return await revoke(connection)
+        except Exception as exc:
+            logger.warning("[%s] voice lease revoke failed: %s", lanlan_name, exc)
+            return False
+
+    async def _release_voice_bindings(recorder, routed):
+        try:
+            return await _revoke_voice_lease(recorder)
+        finally:
+            # A rebuild can inherit the same connection. Check its lease
+            # after the old recorder yields, even when its cleanup is cancelled.
+            if routed is not recorder and getattr(routed, "_voice_lease_connection_id", None) == str(this_session_id):
+                await _revoke_voice_lease(routed)
+
+    async def _settle_voice_tasks(*tasks):
+        if tasks:
+            from utils.asyncio_retirement import await_retirement
+            await await_retirement(asyncio.gather(*tasks, return_exceptions=True))
+
     async def _on_terminal_demoted() -> None:
         # This socket just handed input control to another terminal: drop the
         # registrations that route microphone control and capture requests to
@@ -946,9 +990,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # what the next controller has counted to: that controller's controls
         # would then be rejected as stale until its page reloads. Starting
         # voice again claims the lease anew.
-        nonlocal voice_input_claimed, fixed_voice_owner
-        voice_input_claimed = False
-        fixed_voice_owner = None
+        demoted_manager = session_manager.get(lanlan_name)
+        recorder, _ = _detach_voice_registration(demoted_manager)
         # The page stops its screen share once it is read-only, but that
         # screen_share_stopped is then a read-only frame and dropped: stop it
         # here, so frames it sent before do not reach the next controller's
@@ -956,7 +999,6 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # the first await below: the next controller is told its role once
         # this callback yields, and its own frames must come after this point.
         _depart_viewing()
-        demoted_manager = session_manager[lanlan_name] if lanlan_name in session_manager else None
         stop_share = getattr(demoted_manager, "handle_screen_share_stopped", None)
         if callable(stop_share):
             try:
@@ -970,22 +1012,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             unmark_capture_client(lanlan_name, expected_websocket=websocket)
         except Exception as exc:  # noqa: BLE001
             logger.debug("[capture_bridge] unmark on demotion failed: %s", exc)
-        registered_voice = _voice_connection_sockets.get(lanlan_name)
-        if registered_voice is not None and registered_voice[0] == this_session_id:
-            _voice_connection_sockets.pop(lanlan_name, None)
-            if lanlan_name in session_manager:
-                clear_voice_ws = getattr(session_manager[lanlan_name], "_clear_voice_input_websocket", None)
-                if callable(clear_voice_ws):
-                    clear_voice_ws()
-        if lanlan_name in session_manager:
-            revoke_voice_connection = getattr(
-                session_manager[lanlan_name], "_revoke_voice_input_connection", None,
-            )
-            if callable(revoke_voice_connection):
-                try:
-                    await revoke_voice_connection(str(this_session_id))
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug("[%s] voice lease revoke on demotion failed: %s", lanlan_name, exc)
+        try:
+            await _release_voice_bindings(recorder, demoted_manager)
+        finally:
+            await _settle_voice_tasks(*voice_retirements)
 
     async def _sync_action_state(manager) -> None:
         from config.session_settings import role_runtime_enabled
@@ -1095,9 +1125,6 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     # actions — newest socket always wins those), while voice-path messages
     # are gated against the voice connection identity, so a socket that lost
     # session_id but still holds the voice claim keeps its recording alive.
-    voice_input_claimed = False
-    fixed_voice_owner = None
-
     def _claim_voice_input_connection() -> None:
         nonlocal voice_input_claimed, fixed_voice_owner
         voice_mgr = session_manager[lanlan_name]
@@ -1139,6 +1166,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             if pinned:
                 # FixedSessions deliberately hides the manager after a UID
                 # mismatch. Only the original lease holder can release its turn.
+                previous = fixed_voice_owner() if fixed_voice_owner is not None else None
+                if previous is not None and previous is not voice_mgr:
+                    # This page engaged voice again after a same-role rebuild.
+                    # Retire its prior lease without delaying the new input.
+                    task = _fire_task(_revoke_voice_lease(previous))
+                    voice_retirements.add(task)
+                    task.add_done_callback(voice_retirements.discard)
                 fixed_voice_owner = _voice_owner_ref(voice_mgr)
             _voice_connection_sockets[lanlan_name] = (this_session_id, websocket)
             # Hand the socket to the manager too. mgr.websocket is reassigned
@@ -2360,12 +2394,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             voice_control_tasks.add(activity_task)
         for task in tuple(voice_control_tasks):
             task.cancel()
-        if voice_control_tasks:
-            from utils.asyncio_retirement import await_retirement
-            try:
-                await await_retirement(asyncio.gather(*tuple(voice_control_tasks), return_exceptions=True))
-            except asyncio.CancelledError as exc:
-                control_cancellation = exc
+        # A release scheduled by the final frame must run even on an
+        # immediate disconnect. Only the control operations are cancellable.
+        try:
+            await _settle_voice_tasks(*voice_control_tasks, *voice_retirements)
+        except asyncio.CancelledError as exc:
+            control_cancellation = exc
         if lanlan_name in session_manager:
             from main_logic.voice_input.preview import preview_isolation_registry
             preview_isolation_registry.release_connection(session_manager[lanlan_name], str(this_session_id))
@@ -2400,9 +2434,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # Security: lanlan_name may disappear after rename/deletion.
         async with _lock:
             routed = session_manager.get(lanlan_name)
-            claimed = fixed_voice_owner() if fixed_voice_owner is not None else None
+            recorder, departed_voice_owner = _detach_voice_registration(routed)
             # A rebuild can keep the same UID but replace the manager object.
-            detached = fixed_voice_owner is not None and claimed is not routed
+            detached = recorder is not routed
             if routed is not None:
                 # The listening record belongs to the player behind this socket.
                 clear_music_playback_connection(routed, websocket)
@@ -2412,18 +2446,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             # already has a text session on the replacement. Capture it before
             # releasing the old lease can yield to another start or reconnect.
             bound_text = _bound_text_target(routed, websocket) if detached and is_current else None
-            # Drop this socket's own voice registration first: teardown must
-            # never be deferred to the very socket that is disconnecting.
             registered_voice = _voice_connection_sockets.get(lanlan_name)
-            departed_voice_owner = False
-            if registered_voice is not None and registered_voice[0] == this_session_id:
-                _voice_connection_sockets.pop(lanlan_name, None)
-                registered_voice = None
-                departed_voice_owner = True
-                if not detached and getattr(routed, "_voice_lease_connection_id", None) == str(this_session_id):
-                    clear_voice_ws = getattr(routed, "_clear_voice_input_websocket", None)
-                    if callable(clear_voice_ws):
-                        clear_voice_ws()
             # Current-socket disconnect while a DIFFERENT still-open socket
             # owns the manager voice connection (closing the chat window while
             # the pet window records): the manager-wide cleanup below would
@@ -2481,28 +2504,17 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # that already lost the identity to a newer claim never clears the
         # winner's lease, and managers without the MicLease mixin no-op.
         if detached or (not is_current and departed_voice_owner):
-            recorder = claimed if detached else routed
-            revoke = getattr(recorder, "_revoke_voice_input_connection", None)
-            if callable(revoke):
-                live = getattr(recorder, "session", None)
-                try:
-                    released = await revoke(str(this_session_id))
-                except Exception as exc:  # noqa: BLE001
-                    released = False
-                    logger.warning(
-                        "[%s] voice lease revoke on disconnect failed: %s",
-                        lanlan_name,
-                        exc,
-                    )
-                # An expired fixed page may have lost its display binding while
-                # its original call is still live. Revocation can yield to a
-                # new controller, microphone claim or session on that manager.
-                if (released and is_current and live is not None
-                        and recorder.session is live and recorder.input_mode == "audio"
-                        and not recorder._voice_lease_connection_id
-                        and get_session_id().get(lanlan_name) is None
-                        and (recorder.websocket is None or recorder.websocket is websocket)):
-                    await recorder.cleanup(expected_websocket=websocket, expected_session=live)
+            live = getattr(recorder, "session", None)
+            released = await _release_voice_bindings(recorder, routed)
+            # An expired fixed page may have lost its display binding while
+            # its original call is still live. Revocation can yield to a
+            # new controller, microphone claim or session on that manager.
+            if (released and is_current and live is not None
+                    and recorder.session is live and recorder.input_mode == "audio"
+                    and not recorder._voice_lease_connection_id
+                    and get_session_id().get(lanlan_name) is None
+                    and (recorder.websocket is None or recorder.websocket is websocket)):
+                await recorder.cleanup(expected_websocket=websocket, expected_session=live)
 
         if is_current and routed is not None:
             if voice_handover is not None:
