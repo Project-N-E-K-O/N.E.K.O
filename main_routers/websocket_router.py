@@ -262,6 +262,7 @@ _greeting_tasks: dict[str, asyncio.Task] = {}
 _SESSION_INPUT_TYPES = frozenset({"audio", "screen", "camera", "text", "avatar_drop_image", "user_image"})
 _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
 _ORDERED_STREAM_INPUT_TYPES = frozenset({"audio", "avatar_drop_image", "user_image"})
+_MAX_UNCAPTIONED_REQUESTS = 64
 _CAT_GREETING_MAX_DURATION_SECONDS = 7 * 24 * 3600
 _CAT_GREETING_TIERS = frozenset({"cat1", "cat2", "cat3"})
 _CAT_GREETING_EPISODE_KINDS = frozenset({"rest_after_activity", "rested", "activity"})
@@ -274,6 +275,52 @@ def _fire_task(coro):
     _ws_bg_tasks.add(task)
     task.add_done_callback(_ws_bg_tasks.discard)
     return task
+
+
+async def _queue_visual_input(manager, message: dict, *, websocket=None, waiting=None) -> bool:
+    """Dispatch manual images and their dependents without blocking socket reads."""
+    pair = getattr(manager, "pair_visual_input", None)
+    request = pair(message, waiting=waiting, websocket=websocket) if callable(pair) else None
+    kind = message.get("input_type")
+    manual = kind in {"screen", "camera"} and (
+        callable(getattr(manager, "should_order_visual_attachment", None))
+        and manager.should_order_visual_attachment(message)
+    )
+    # The offline attachment queue is shared across controller handovers.
+    # Caption keys already include the socket id. Unpaired photos are for
+    # the next text, so every prospective consumer must wait for them.
+    pending = getattr(manager, "_pending_visual_uploads", None)
+    if not manual and not pending:
+        return False
+    if pending is None:
+        pending = manager._pending_visual_uploads = {}
+    session = manager.session
+    key = None if message.get("input_kind") == "image_only" else message.get("_attachment_request_id")
+    uploads = [task for task, (target, owner, _) in pending.items()
+               if target is session and not task.done() and owner in (None, key)]
+    if kind == "text":
+        if not uploads:
+            return False
+        _fire_task(manager.stream_after_attachments(
+            message, uploads, session,
+            source_socket=websocket if websocket is not None else manager.websocket,
+        ))
+        return True
+    if not manual and (kind not in {"avatar_drop_image", "user_image"} or not uploads):
+        return False
+
+    # Keep images from one submission in wire order, including extra uploads.
+    # Fall back to backpressure at the existing uncaptioned-request limit.
+    if len(pending) >= _MAX_UNCAPTIONED_REQUESTS:
+        await asyncio.wait(tuple(pending), return_when=asyncio.FIRST_COMPLETED)
+        if manager.session is not session:
+            if request is not None:
+                request.retired = True
+            return True
+    task = _fire_task(manager.stream_after_attachments(message, uploads, session))
+    pending[task] = (session, key, request)
+    task.add_done_callback(pending.pop)
+    return True
 
 
 def _visit_owns_input(lanlan_name: str) -> bool:
@@ -800,6 +847,21 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         return
     
     this_session_id = uuid.uuid4()
+    # A socket can close between the image and caption. Once the caption
+    # arrives, Core or the pairing guide owns cleanup, even after handover.
+    awaiting_caption: dict[str, object] = {}
+
+    def _discard_diverted_caption(message: dict) -> None:
+        # A rejected or externally handled text will never reach the ordinary
+        # pairing step. Never trust a client-supplied internal attachment key.
+        if not awaiting_caption or message.get("action") != "stream_data" or message.get("input_type") != "text":
+            return
+        rid = message.get("request_id")
+        if rid:
+            key = f"{this_session_id}:{rid}"
+            receipt = awaiting_caption.pop(key, None)
+            if receipt is not None:
+                mgr.discard_text_attachments(key, receipt=receipt)
 
     def _depart_viewing() -> None:
         # A natural invitation can exist before the optional viewer is loaded.
@@ -1254,6 +1316,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         break
                     continue
                 readonly_action = message.get("action")
+                _discard_diverted_caption(message)
                 if readonly_action == "ping":
                     await websocket.send_text(json.dumps(WsEventType.PONG.frame()))
                 elif readonly_action == "telemetry":
@@ -1360,6 +1423,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # Another terminal is queued and this one is finishing its
                     # turn before handing over: no new turn may start. Control
                     # messages (end, pause, microphone) keep flowing.
+                    _discard_diverted_caption(message)
                     continue
                 _terminals.note_input(_terminal, message)
             elif action == "cat_greeting_check" and _terminals.input_blocked(_terminal):
@@ -1689,6 +1753,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 ):
                     # Decline before stamping ingress so a dropped turn never
                     # counts as user engagement.
+                    _discard_diverted_caption(message)
                     await _decline_ordinary_input_for_theater(websocket, lanlan_name, input_type)
                     continue
                 if (
@@ -1710,6 +1775,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # can never look newer than a proactive commit merely because
                 # its task started later.
                 message = _stamp_user_input_ingress(message)
+                # A controller handover keeps the shared offline queue. Bind the
+                # attachment pair to its admitting socket before any await, even
+                # when startup delays replay. Keep the client's ID for receipts.
+                if input_type in _TEXT_SESSION_INPUT_TYPES or input_type in {"screen", "camera"}:
+                    rid = message.get("request_id")
+                    message["_attachment_request_id"] = f"{this_session_id}:{rid}" if rid else None
                 stream_mgr = session_manager[lanlan_name]
                 if input_type in {"screen", "camera"}:
                     # Screen consent at arrival, before validation awaits: a
@@ -1735,6 +1806,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # Microphone PCM still goes through routing: visits discard PCM and throttle voice-unavailable notices, without inspecting content.
                     from main_routers.visit_router import display_socket as _visit_display
 
+                    _discard_diverted_caption(message)
                     await _visit_display.refuse(websocket, message.get("request_id"))
                     continue
                 if input_type == "audio":
@@ -1750,6 +1822,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # reject before generic dispatch so no other route claims it and it cannot leak into ordinary chat.
                         from main_routers.visit_router import display_socket as _visit_display
 
+                        _discard_diverted_caption(message)
                         await _visit_display.refuse_orphan_line(websocket, message.get("request_id"))
                         continue
                     # Ownership can change during dispatch, with another route releasing as visits start. Pass the originating connection
@@ -1759,6 +1832,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         claim = await route_external_stream_message(lanlan_name, message)
                     finally:
                         DISPLAY_SOCKET_CONNECTION.reset(connection_token)
+                    if claim in (RouteClaim.CLAIMED, RouteClaim.UNSETTLED):
+                        _discard_diverted_caption(message)
                     if claim is RouteClaim.UNSETTLED:
                         # The owner kept changing: the input reached no route
                         # and must not leak into ordinary chat, but its request
@@ -1779,6 +1854,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # rejecting as saying-goodbye; frontend request_id marks non-delivery and restores text.
                         from main_routers.visit_router import display_socket as _visit_display
 
+                        _discard_diverted_caption(message)
                         await _visit_display.refuse_orphan_line(websocket, message.get("request_id"))
                         continue
                 if (input_type == "text" and isinstance(message.get("data"), str)
@@ -1788,7 +1864,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
                     if is_chat_input_source(message.get("source")) and await browser_host.guide(
                         stream_mgr, websocket, message.get("request_id"),
+                        attachment_id=message["_attachment_request_id"],
                     ):
+                        awaiting_caption.pop(message["_attachment_request_id"], None)
                         continue
                 # Only ordinary, selected text is observed here. Keep the original
                 # request_id and message publication semantics untouched.
@@ -1835,6 +1913,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     session_manager[lanlan_name]._avatar_position = av_pos
                 else:
                     session_manager[lanlan_name]._avatar_position = None
+                if input_type != "audio" and await _queue_visual_input(
+                    stream_mgr, message, websocket=websocket, waiting=awaiting_caption,
+                ):
+                    continue
                 if input_type in _ORDERED_STREAM_INPUT_TYPES:
                     await stream_mgr.stream_data(message)
                 else:
@@ -2201,6 +2283,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # Synchronous, before any await: no frame is copied to this socket and
         # no handover picks it once it is closing.
         _terminal_departure = _terminals.depart(_terminal)
+        if awaiting_caption:
+            discard = getattr(session_manager.get(lanlan_name), "discard_text_attachments", None)
+            if callable(discard):
+                for key in awaiting_caption:
+                    discard(key)
         _depart_viewing()
         unregister_chat_avatar_connection(websocket)
         control_cancellation = None

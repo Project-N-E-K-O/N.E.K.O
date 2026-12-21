@@ -1057,6 +1057,466 @@ async def _drain_until(predicate, *, attempts: int = 500) -> None:
     raise AssertionError("condition not reached while draining event loop")
 
 
+@pytest.fixture
+def visual_manager():
+    from main_logic.core.streaming import StreamingMixin
+    from main_logic.omni_offline_client import OmniOfflineClient
+
+    class VisualManager(_ProtocolManager, StreamingMixin):
+        # Exercise the production attachment policy, without a running provider.
+        def note_stream_input_ingress(self, message):
+            return False
+
+    manager = VisualManager()
+    manager.session = object.__new__(OmniOfflineClient)
+    manager.input_mode = "text"
+    manager._asr_route_mode = "blocked"
+    return manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_manual_visual_attachments_finish_before_text(monkeypatch, visual_manager, standalone):
+    image = {"action": "stream_data", "request_id": "photos", "data": "synthetic"}
+    if standalone:
+        image["input_kind"] = "image_only"
+    text_id = "next" if standalone else "photos"
+    socket = _EventWebSocket([
+        {**image, "input_type": "screen"},
+        {**image, "input_type": "camera"},
+        {"action": "stream_data", "input_type": "text", "request_id": text_id, "data": "look"},
+    ])
+    _install_protocol_endpoint(monkeypatch, manager=visual_manager, websocket=socket)
+    completed = []
+
+    async def stream_data(message):
+        if message["input_type"] != "text":
+            # Let the socket offer both following frames while validation is busy.
+            # The fixture yields once per receive. No wall-clock delay is needed.
+            for _ in range(4):
+                await asyncio.sleep(0)
+        completed.append((message["input_type"], message["request_id"]))
+
+    visual_manager.stream_data = stream_data
+    await websocket_router.websocket_endpoint(socket, "Lan")
+    await _drain_until(lambda: len(completed) == 3)
+    assert completed == [("screen", "photos"), ("camera", "photos"), ("text", text_id)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("input_type", ["screen", "camera"])
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_manual_photo_delays_only_its_text_without_holding_the_socket(
+    monkeypatch, visual_manager, input_type, standalone,
+):
+    image = {"action": "stream_data", "input_type": input_type, "request_id": "A", "data": "synthetic"}
+    text = {"action": "stream_data", "input_type": "text", "request_id": "B", "data": "next"}
+    if standalone:
+        image["input_kind"] = "image_only"
+    # An uncaptioned image belongs to the next text. A paired one waits for A only.
+    messages = [image, text]
+    if not standalone:
+        messages.append(dict(text, request_id="A", data="caption"))
+    socket = _TwoPhaseWebSocket([*messages, {"action": "ping"}], [])
+    _install_protocol_endpoint(monkeypatch, manager=visual_manager, websocket=socket)
+    validating, release = asyncio.Event(), asyncio.Event()
+    completed = []
+
+    async def stream_data(message):
+        if message["input_type"] == input_type:
+            validating.set()
+            await release.wait()
+        completed.append((message["input_type"], message["request_id"]))
+
+    visual_manager.stream_data = stream_data
+    endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    try:
+        await _drain_until(validating.is_set)
+        await _drain_until(lambda: any(json.loads(frame)["type"] == "pong" for frame in socket.sent_text))
+        before = [] if standalone else [("text", "B")]
+        if not standalone:
+            await _drain_until(lambda: bool(completed))
+        assert completed == before
+
+        # Disconnect must finish even though the already accepted pair is still waiting.
+        socket.release.set()
+        await _drain_until(endpoint.done)
+        assert visual_manager.cleanup_calls == 1
+        assert completed == before
+    finally:
+        release.set()
+        socket.release.set()
+        await endpoint
+
+    await _drain_until(lambda: len(completed) == len(messages))
+    assert completed == [*before, (input_type, "A"), ("text", "B" if standalone else "A")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("input_type", "swap_at"), [
+    (kind, when)
+    for kind in ("user_image", "avatar_drop_image", "screen", "camera")
+    for when in ("validation", "staged", "staged_before_new_photo")
+] + [("screen", "scheduled"), ("camera", "scheduled")])
+async def test_caption_cannot_outlive_its_photo_client(monkeypatch, input_type, swap_at):
+    from unittest.mock import Mock
+
+    from starlette.websockets import WebSocketState
+
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _bind_like_lifecycle, _client, _text, _wire_text_path
+    from tests.unit.test_terminal_control import _LiveSocket, _close, _connect, _install, _until
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    old, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.cleanup = AsyncMock()
+    new = _client()
+    _bind_like_lifecycle(manager, new)
+    new.script = [[_text("ok"), _text("", "stop")]]
+    release = asyncio.Event()
+    validations = []
+
+    async def pause():
+        validations.append(asyncio.current_task())
+        await release.wait()
+
+    async def validate(data):
+        if swap_at != "scheduled":
+            await pause()
+        return data
+
+    if swap_at == "scheduled":
+        upload = manager.stream_after_attachments
+
+        async def delayed_start(*args, **kwargs):
+            # The router registered the upload but Core has not started it yet.
+            await pause()
+            return await upload(*args, **kwargs)
+
+        manager.stream_after_attachments = delayed_start
+
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    _install(monkeypatch, manager)
+    socket = _LiveSocket("chat", "page")
+    socket.client_state = WebSocketState.CONNECTED
+    endpoint = _connect(socket)
+
+    def send(kind, request, data):
+        socket.push({"action": "stream_data", "input_type": kind, "request_id": request, "data": data})
+
+    def notices():
+        return [(m["data"], m.get("request_id")) for m in socket.frames() if m["type"] == "system"]
+
+    try:
+        await _until(lambda: manager.websocket is socket)
+        # Send only this photo, without an earlier upload to delay its caption.
+        send(input_type, "A", _png_b64(16, 16))
+        await _until(lambda: bool(validations))
+        if swap_at in ("staged", "staged_before_new_photo"):
+            release.set()
+            await _until(lambda: old._pending_images and not getattr(manager, "_pending_visual_uploads", None))
+
+        manager.session = new
+        if input_type in {"screen", "camera"}:
+            # Even a finished upload must retain its submitting client until the caption arrives.
+            release.set()
+            await _until(validations[0].done)
+            await _until(lambda: not getattr(manager, "_pending_visual_uploads", None))
+        fresh = _png_b64(24, 24)
+        if swap_at == "staged_before_new_photo":
+            # A newer upload prunes the manager's old reservations before A's caption.
+            send("user_image", "B", fresh)
+            await _until(lambda: bool(new._pending_images))
+        send("text", "A", "old caption")
+        release.set()
+        await _until(lambda: notices() or new.requests)
+        assert not old.requests and not new.requests
+        assert notices() == [("turn abandoned", "A")]
+        assert not old._pending_images and not getattr(old, "_request_staged_images", None)
+        if swap_at == "staged_before_new_photo":
+            assert new._pending_images == [fresh]
+        else:
+            assert not new._pending_images
+            send(input_type, "B", fresh)
+        send("text", "B", "fresh caption")
+        await _until(lambda: ("turn end", "B") in notices())
+        assert notices() == [("turn abandoned", "A"), ("turn end", "B")]
+        assert len(new.requests) == 1
+        assert [_decode(image).width for image in _attached_b64(new.requests)] == [24]
+        assert [p["text"] for p in new.requests[0][-1].content if p["type"] == "text"] == ["fresh caption"]
+        assert not manager._request_staged_images and not new._pending_images
+    finally:
+        release.set()
+        await _close((socket, endpoint))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_id", ["B", "A"])
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_delayed_caption_releases_only_its_original_socket(monkeypatch, new_id, standalone):
+    from unittest.mock import Mock
+
+    from starlette.websockets import WebSocketState
+
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+    from tests.unit.test_terminal_control import _LiveSocket, _close, _connect, _install, _until
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.cleanup = AsyncMock()
+    _install(monkeypatch, manager)
+    old, new = _LiveSocket("chat", "page"), _LiveSocket("chat", "page")
+    old.client_state = new.client_state = WebSocketState.CONNECTED
+    slow, fresh, spare = (_png_b64(size, size) for size in (16, 24, 32))
+    release, replying, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    focusing, resume = asyncio.Event(), asyncio.Event()
+    pending_caption = []
+    dispatch = manager.stream_after_attachments
+
+    async def observe(message, *args, **kwargs):
+        if message["input_type"] == "text":
+            pending_caption.append(asyncio.current_task())
+        return await dispatch(message, *args, **kwargs)
+
+    async def validate(data):
+        if data == slow:
+            await release.wait()
+        return data
+
+    async def focus(text):
+        if text == "old caption":
+            focusing.set()
+            await resume.wait()
+        return False
+
+    async def pause_reply():
+        replying.set()
+        await finish.wait()
+
+    def send(socket, kind, request_id, data, **fields):
+        socket.push({"action": "stream_data", "input_type": kind, "request_id": request_id, "data": data, **fields})
+
+    def notices(socket):
+        return [(m["data"], m.get("request_id")) for m in socket.frames() if m["type"] == "system"]
+
+    manager.stream_after_attachments = observe
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    session.script = [[_text("first "), pause_reply, _text("last"), _text("", "stop")], [_text("ok"), _text("", "stop")]]
+    sockets = [(old, _connect(old))]
+    try:
+        await _until(lambda: manager.websocket is old)
+        if standalone:
+            manager._focus_inline_decision = focus
+            send(old, "screen", "photo", slow, input_kind="image_only")
+        else:
+            send(old, "screen", "A", slow)
+        send(old, "text", "A", "old caption")
+        await _until(lambda: bool(pending_caption))
+
+        # A reconnect replaces only the socket. Its active request may reuse A's wire ID.
+        sockets.append((new, _connect(new)))
+        await _until(lambda: manager.websocket is new)
+        if standalone:
+            # Every consumer waits for a standalone photo. Let it finish, then
+            # hold the old text before submission so the new text can take over.
+            release.set()
+            await _until(focusing.is_set)
+            assert session._pending_images == [slow]
+        send(new, "user_image", "other", spare)
+        send(new, "user_image", new_id, fresh)
+        send(new, "text", new_id, "new caption")
+        await _until(replying.is_set)
+        release.set()
+        resume.set()
+        await asyncio.wait_for(pending_caption[0], 2)
+        assert manager.session is session and manager._active_text_request_id == new_id
+        assert session._pending_images == [spare]
+        finish.set()
+        await _until(lambda: ("turn end", new_id) in notices(new))
+        assert len(session.requests) == 1
+        expected = [16, 24] if standalone else [24]
+        assert [_decode(image).width for image in _attached_b64(session.requests)] == expected
+
+        send(new, "text", "other", "later")
+        await _until(lambda: ("turn end", "other") in notices(new))
+        assert [_decode(image).width for image in _attached_b64(session.requests[-1:])] == [32]
+        assert not session._pending_images and not manager._request_staged_images
+        assert (notices(old), notices(new)) == (
+            [("turn abandoned", "A")], [("turn end", new_id), ("turn end", "other")],
+        )
+    finally:
+        release.set()
+        resume.set()
+        finish.set()
+        await _close(*sockets)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["theater", "CLAIMED", "UNSETTLED", "readonly", "handover", "visit"])
+async def test_diverted_caption_retires_only_its_staged_and_validating_photos(monkeypatch, route):
+    from unittest.mock import Mock
+
+    from starlette.websockets import WebSocketState
+
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+    from tests.unit.test_terminal_control import _LiveSocket, _close, _connect, _install, _until
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.cleanup = AsyncMock()
+    session.script = [[_text("ok"), _text("", "stop")] for _ in range(2)]
+    staged, slow, other, standalone = (_png_b64(size, size) for size in (16, 20, 24, 32))
+    validating, release = asyncio.Event(), asyncio.Event()
+
+    async def validate(data):
+        if data == slow:
+            validating.set()
+            await release.wait()
+        return data
+
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    ids = _install(monkeypatch, manager)
+    socket = _LiveSocket("chat", "page")
+    socket.client_state = WebSocketState.CONNECTED
+    endpoint = _connect(socket)
+
+    def send(kind, request_id, data, **fields):
+        socket.push({"action": "stream_data", "input_type": kind, "request_id": request_id, "data": data, **fields})
+
+    try:
+        await _until(lambda: manager.websocket is socket)
+        send("user_image", "B", other)
+        send("user_image", "photo", standalone, input_kind="image_only")
+        send("screen", "A", staged)
+        send("camera", "A", slow)
+        await _until(validating.is_set)
+        assert session._pending_images == [other, standalone, staged]
+
+        with monkeypatch.context() as patch:
+            if route == "theater":
+                patch.setattr(websocket_router, "_is_theater_blocking", lambda _name: True)
+            elif route == "readonly":
+                patch.setattr(websocket_router._terminals, "is_readonly", lambda _terminal: True)
+            elif route == "handover":
+                patch.setattr(websocket_router._terminals, "input_blocked", lambda _terminal, _frame: True)
+            elif route == "visit":
+                from main_routers.visit_router import display_socket
+                patch.setattr(websocket_router, "_visit_owns_input", lambda _name: True)
+                patch.setattr(display_socket, "refuse", AsyncMock())
+            else:
+                claim = external_route_registry.RouteClaim[route]
+                patch.setattr(websocket_router, "route_external_stream_message", AsyncMock(return_value=claim))
+            send("text", "A", "diverted")
+            socket.push({"action": "ping"})
+            await _until(lambda: {"type": "pong"} in socket.frames())
+
+        # Cleanup must finish before disconnect and survive the late validation.
+        before = [_decode(image).width for image in session._pending_images]
+        release.set()
+        await _until(lambda: not manager._pending_visual_uploads)
+        after = [_decode(image).width for image in session._pending_images]
+        assert (before, after) == ([24, 32], [24, 32])
+        assert list(manager._request_staged_images) == [(f"{ids['Lan']}:B", other)]
+        assert not session.requests
+
+        for request_id, width in (("C", 32), ("B", 24)):
+            send("text", request_id, "look")
+            await _until(lambda rid=request_id: any(
+                m.get("data") == "turn end" and m.get("request_id") == rid for m in socket.frames()
+            ))
+            assert [_decode(image).width for image in _attached_b64(session.requests[-1:])] == [width]
+        assert not session._pending_images and not manager._request_staged_images
+    finally:
+        release.set()
+        await _close((socket, endpoint))
+
+
+@pytest.mark.asyncio
+async def test_disconnect_retires_a_manual_photo_still_awaiting_its_caption(monkeypatch, visual_manager):
+    socket = _TwoPhaseWebSocket([
+        {"action": "stream_data", "input_type": "screen", "request_id": "A", "data": "synthetic"},
+    ], [])
+    sessions, _ = _install_protocol_endpoint(monkeypatch, manager=visual_manager, websocket=socket)
+    release = asyncio.Event()
+    validating, retired = [], []
+
+    async def stream_data(message):
+        validating.append(asyncio.current_task())
+        await release.wait()
+
+    visual_manager.stream_data = stream_data
+    visual_manager.discard_text_attachments = retired.append
+    endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    try:
+        await _drain_until(lambda: bool(validating))
+        owner = f"{sessions['Lan']}:A"
+        socket.release.set()
+        await _drain_until(endpoint.done)
+        assert visual_manager.cleanup_calls == 1
+        assert retired == [owner]
+    finally:
+        release.set()
+        socket.release.set()
+        await endpoint
+        await asyncio.gather(*validating, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("input_type", ["screen", "camera"])
+@pytest.mark.parametrize("source", ["live", "tagged-live", "independent"])
+async def test_background_visual_validation_does_not_hold_audio(
+    monkeypatch, visual_manager, input_type, source,
+):
+    image = {"action": "stream_data", "input_type": input_type, "data": "synthetic"}
+    if source == "independent":
+        # A screenshot can carry a request ID in an offline voice session too.
+        visual_manager.input_mode = "audio"
+        visual_manager._asr_route_mode = "independent"
+        image["request_id"] = "voice-shot"
+    else:
+        image["live_share"] = True
+        if source == "tagged-live":
+            # An explicit live_share marker wins over a correlation ID.
+            image["request_id"] = "frame"
+    socket = _TwoPhaseWebSocket([image, dict(_PCM_MESSAGE)], [])
+    _install_protocol_endpoint(monkeypatch, manager=visual_manager, websocket=socket)
+    release = asyncio.Event()
+    tracked, processing = [], []
+    audio_received = asyncio.Event()
+
+    def track(task, *, captured_at):
+        tracked.append((task, captured_at))
+        return source == "independent"
+
+    async def stream_data(message):
+        if message["input_type"] == "audio":
+            audio_received.set()
+            return
+        processing.append((asyncio.current_task(), message["_visual_input_ingress_time"]))
+        await release.wait()
+
+    visual_manager._track_independent_visual_validation_task = track
+    visual_manager.stream_data = stream_data
+    endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
+    try:
+        await _drain_until(audio_received.is_set)
+        assert len(tracked) == 1 and tracked == processing
+        assert not tracked[0][0].done()
+    finally:
+        release.set()
+        socket.release.set()
+        await endpoint
+        await asyncio.gather(*(task for task, _ in tracked))
+
+
 @pytest.mark.asyncio
 async def test_second_non_voice_socket_does_not_reset_voice_connection(
     monkeypatch,

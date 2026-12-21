@@ -55,6 +55,10 @@ _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"
 _MAX_CLIENT_STICKER_ITEMS = 16
 _MAX_QUEUED_STICKER_ITEMS = 24
 _INTERNAL_STICKER_BATCH_TOKEN = object()
+# Only the local dispatcher may set input order and the socket for notices.
+_RESERVED_TEXT_ORDER = object()
+_TEXT_SOURCE_SOCKET = object()
+_MAX_UNCAPTIONED_REQUESTS = 64
 _IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
 _LIVE_VISION_STREAM_INPUT_TYPES = frozenset({"screen", "camera"})
 # How long after the last accepted live frame a user line still counts as said

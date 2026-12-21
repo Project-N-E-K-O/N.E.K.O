@@ -105,6 +105,7 @@ interface StreamMessage {
 }
 export interface ScreenshotMessage extends StreamMessage {
     input_type: 'user_image' | 'camera' | 'screen' | 'avatar_drop_image';
+    input_kind?: 'image_only';
     avatar_position?: AvatarPosition;
 }
 export interface TextMessage extends StreamMessage {
@@ -352,7 +353,7 @@ export interface ButtonController {
     normalizeImageDataUrlForPendingList(dataUrl: string): Promise<string>;
     compressScreenshotDataUrlTo720p(dataUrl: string): Promise<string>;
     normalizePendingAttachmentItem(item: HTMLElement): Promise<string>;
-    normalizeAllPendingComposerAttachments(): Promise<string[]>;
+    normalizeAllPendingComposerAttachments(items?: readonly HTMLElement[]): Promise<string[]>;
     addScreenshotToList(dataUrl: string, avatarPosition?: AvatarPosition | null,
         options?: { source?: string; title?: string; alt?: string }): HTMLDivElement;
     removeScreenshotFromList(item: HTMLElement): void;

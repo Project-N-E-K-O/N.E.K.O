@@ -1910,6 +1910,8 @@ class _LifecycleMixin:
         self._conversation_history = []
         self._spoken_turns().clear()
         self._pending_images.clear()
+        if hasattr(self, "_request_staged_images"):
+            self._request_staged_images.clear()
         self.set_proactive_screenshot(None)
         if self.llm:
             try:
