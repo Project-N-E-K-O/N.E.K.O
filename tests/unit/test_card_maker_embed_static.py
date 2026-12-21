@@ -93,7 +93,8 @@ def test_card_maker_embed_fixes_vrm_mmd_and_pngtuber_without_scanning_live2d() -
     assert "if (!embed) {" in vrm_core
     assert "if (!embed && !hasSavedRotation" in vrm_core
     assert "window.mmdManager.loadModel(modelPath, { embed: isEmbedMode })" in script
-    assert "await loadMMDIdleAnimation(window.mmdManager);" in script
+    assert "await loadMMDModel(cfg.model_path, cfg.mmd_idle_animation);" in script
+    assert "await loadMMDIdleAnimation(window.mmdManager, idleAnimation);" in script
     assert "mgr.pauseAnimation?.();" in script
     assert "const embed = options.embed === true;" in mmd_core
     assert "if (!embed) {\n                await this._restoreUserPreferences(mmd, modelUrl);" in mmd_core

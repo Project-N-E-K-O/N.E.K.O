@@ -227,7 +227,7 @@ test('reuses a valid layered snapshot and its measured bounds for every render',
     assert.deepEqual(calls[0].slice(1, 5), [5, 5, 50, 70]);
 });
 
-async function loadMMDPreview(mode, character, overrides = {}) {
+async function loadMMDPreview(mode, idleAnimation, overrides = {}) {
     const calls = [];
     const manager = {
         renderer: {},
@@ -245,9 +245,8 @@ async function loadMMDPreview(mode, character, overrides = {}) {
     const end = cardMakerSource.indexOf('    async function loadPNGTuberModel', start);
     const loadModel = vm.runInNewContext(cardMakerSource.slice(start, end) + '\nloadMMDModel', {
         window: { mmdManager: manager, mmdModuleLoaded: true },
-        currentCharaName: 'test',
         isEmbedMode: mode === 'embed',
-        fetch: overrides.fetch || (async () => ({ ok: true, json: async () => ({ '猫娘': { test: character } }) })),
+        async fetch(url) { calls.push(url); return { ok: false }; },
         AbortController,
         setTimeout: overrides.setTimeout || setTimeout,
         clearTimeout: overrides.clearTimeout || clearTimeout,
@@ -256,48 +255,46 @@ async function loadMMDPreview(mode, character, overrides = {}) {
         centerThreeCamera() { calls.push('center'); },
         frameMMDModelForEmbed() { calls.push('frame'); }
     });
-    await loadModel('/model.pmx');
+    await loadModel('/model.pmx', idleAnimation);
     return calls;
 }
 
-test('MMD maker plays the first configured idle before framing the preview', async () => {
-    const calls = await loadMMDPreview('maker', { mmd_idle_animations: ['', '/idle.vmd', '/other.vmd'] });
+test('MMD maker plays the page config idle without fetching character profiles', async () => {
+    const calls = await loadMMDPreview('maker', '/idle.vmd');
     assert.deepEqual(calls, ['model', '/idle.vmd', 'play:idle', 'center']);
 });
 
 test('MMD card export plays the bundled idle when the selected motion is missing or fails', async () => {
     const fallback = '/static/mmd/animation/wait03.vmd';
-    assert.deepEqual(await loadMMDPreview('export', {}), ['model', fallback, 'play:idle', 'center']);
-    const calls = await loadMMDPreview('export', { mmd_idle_animation: '/missing.vmd' });
+    assert.deepEqual(await loadMMDPreview('export'), ['model', fallback, 'play:idle', 'center']);
+    const calls = await loadMMDPreview('export', '/missing.vmd');
     assert.deepEqual(calls, ['model', '/missing.vmd', fallback, 'play:idle', 'center']);
 });
 
 test('MMD embed keeps the first idle frame paused before measuring the model', async () => {
-    const calls = await loadMMDPreview('embed', { mmd_idle_animation: '/idle.vmd' });
+    const calls = await loadMMDPreview('embed', '/idle.vmd');
     assert.deepEqual(calls, ['model', '/idle.vmd', 'pause', 'frame']);
 });
 
-test('MMD preview stops waiting for stalled settings or motions and ignores late results', async () => {
-    for (const stage of ['settings', 'motion', 'fallback']) {
-        const character = { mmd_idle_animation: stage === 'fallback' ? '/missing.vmd' : '/idle.vmd' };
+test('MMD preview stops waiting for stalled motions and ignores late results', async () => {
+    for (const idle of ['/idle.vmd', '/missing.vmd']) {
         let finish, signal;
         const stall = (url, options) => {
             signal = options?.signal;
             return new Promise(resolve => { finish = resolve; });
         };
-        const calls = await loadMMDPreview('maker', character, {
+        const calls = await loadMMDPreview('maker', idle, {
             // Expire the single deadline after all immediately available responses.
             setTimeout: setImmediate,
             clearTimeout: clearImmediate,
-            [stage === 'settings' ? 'fetch' : 'loadAnimation']: stall
+            loadAnimation: stall
         });
         assert.equal(signal.aborted, true);
-        const expected = ['model'];
-        if (stage === 'motion') expected.push('/idle.vmd');
-        if (stage === 'fallback') expected.push('/missing.vmd', '/static/mmd/animation/wait03.vmd');
+        const expected = ['model', idle];
+        if (idle === '/missing.vmd') expected.push('/static/mmd/animation/wait03.vmd');
         expected.push('center');
         assert.deepEqual(calls, expected);
-        finish({ ok: true, json: async () => ({ '猫娘': { test: character } }) });
+        finish({ name: 'late' });
         await new Promise(resolve => setImmediate(resolve));
         assert.deepEqual(calls, expected);
     }

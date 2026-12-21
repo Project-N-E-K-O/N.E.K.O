@@ -653,7 +653,7 @@
                 await loadVRMModel(cfg.model_path, cfg.lighting);
             } else if (type === 'mmd') {
                 mmdContainer.style.display = '';
-                await loadMMDModel(cfg.model_path);
+                await loadMMDModel(cfg.model_path, cfg.mmd_idle_animation);
             } else if (type === 'pngtuber') {
                 if (pngtuberContainer) pngtuberContainer.style.display = '';
                 await loadPNGTuberModel(cfg);
@@ -755,8 +755,8 @@
         else centerThreeCamera(window.vrmManager);
     }
 
-    async function loadMMDIdleAnimation(mgr) {
-        // 角色配置、选定动作和备用动作共用一个期限，不能一直阻塞制卡和自动保存。
+    async function loadMMDIdleAnimation(mgr, idleAnimation) {
+        // 选定动作和备用动作共用一个期限，不能一直阻塞制卡和自动保存。
         const controller = new AbortController();
         let timer;
         const deadline = new Promise(resolve => {
@@ -766,28 +766,14 @@
             }, 8000);
         });
         try {
-            await Promise.race([applyMMDIdleAnimation(mgr, controller.signal), deadline]);
+            await Promise.race([applyMMDIdleAnimation(mgr, idleAnimation, controller.signal), deadline]);
         } finally {
             clearTimeout(timer);
         }
     }
 
-    async function applyMMDIdleAnimation(mgr, signal) {
+    async function applyMMDIdleAnimation(mgr, idleAnimation, signal) {
         const model = mgr.currentModel;
-        let idleAnimation = '';
-        try {
-            const response = await fetch('/api/characters', { signal });
-            if (response.ok) {
-                const characters = await response.json();
-                const character = characters?.['猫娘']?.[currentCharaName];
-                const configured = character?.mmd_idle_animations ?? character?.mmd_idle_animation;
-                const paths = Array.isArray(configured) ? configured : [configured];
-                idleAnimation = paths.find(path => typeof path === 'string' && path.trim()) || '';
-            }
-        } catch (error) {
-            if (signal.aborted) return;
-            console.warn('[CardExport] 获取 MMD 待机姿势失败，使用内置姿势:', error);
-        }
         const fallbackAnimation = '/static/mmd/animation/wait03.vmd';
         const candidates = [idleAnimation, fallbackAnimation]
             .filter((path, index, values) => path && values.indexOf(path) === index);
@@ -812,7 +798,7 @@
         }
     }
 
-    async function loadMMDModel(modelPath) {
+    async function loadMMDModel(modelPath, idleAnimation) {
         await waitForCondition(() => window.mmdModuleLoaded, 10000, 'MMD 模块');
 
         if (!window.mmdManager) {
@@ -828,7 +814,7 @@
         }
         resizeModelRendererForCard('mmd');
         await window.mmdManager.loadModel(modelPath, { embed: isEmbedMode });
-        await loadMMDIdleAnimation(window.mmdManager);
+        await loadMMDIdleAnimation(window.mmdManager, idleAnimation);
         // 制卡页居中；嵌入页使用与 Live2D/VRM 对称的左侧半身构图。
         resizeModelRendererForCard('mmd');
         if (isEmbedMode) frameMMDModelForEmbed(window.mmdManager);
