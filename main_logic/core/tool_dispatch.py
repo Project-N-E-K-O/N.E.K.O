@@ -147,9 +147,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
             else:
                 from main_logic.role_runtime.plugin_call import capture
 
-                # Like native queries: by default a late transcript is not a new turn.
-                native = not include_offline_only and not settings.full_enabled()
-                invoke_plugin = capture(host, turn_session, call, native=native)
+                invoke_plugin = capture(host, turn_session, call, native=not include_offline_only)
         # A captured plugin only acts on admission. Other tools still count
         # at turn close, but keep their own removable mark while the holder
         # may change. A rejected call must not undo another tool's action.

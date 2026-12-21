@@ -575,9 +575,11 @@ async def test_game_input_expires_ready_live_progress(monkeypatch):
 @pytest.mark.parametrize("provider", ["raw", "proxy"])
 @pytest.mark.parametrize("mode, event, kept", [
     (None, "late_transcript", True), ("0", "late_transcript", True), ("1", "late_transcript", False),
-    (None, "typed_in_game", False), (None, "session_replaced", False),
+    (None, "typed_in_game", False), ("0", "typed_in_game", True), ("1", "typed_in_game", False),
+    (None, "session_replaced", False), (None, "reload", False),
 ])
-async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, event, kept):
+@pytest.mark.parametrize("queued", [False, True], ids=["executing", "waiting_to_send"])
+async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, event, kept, queued):
     """The words that asked for the plugin may be transcribed only while it runs."""
     started, release = asyncio.Event(), asyncio.Event()
     manager = _voice_query_manager(monkeypatch, started, release, mode)
@@ -622,6 +624,7 @@ async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, ev
     client.on_tool_call = record
     socket = client.ws = _QueueSocket()
     client._on_connection_attached()
+    gate = client._send_semaphore = _SendGate()
     receive = asyncio.create_task(client.handle_messages())
     try:
         async with asyncio.timeout(4):
@@ -630,6 +633,11 @@ async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, ev
             socket.feed({"type": "response.created", "response": {"id": "r1"}})
             socket.feed({**_raw_tool_event("c1", "r1"), "name": "weather", "arguments": "{}"})
             await started.wait()
+            if queued:
+                socket.feed({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+                release.set()
+                await gate.entered.wait()
+                assert not socket.sent
             if event == "late_transcript":
                 socket.feed({
                     "type": "conversation.item.input_audio_transcription.completed",
@@ -638,17 +646,35 @@ async def test_plugin_result_during_native_voice(monkeypatch, provider, mode, ev
                 await observed.wait()
             elif event == "typed_in_game":
                 await _game_message(monkeypatch, manager, {"data": "Let's focus on the match instead."})
+            elif event == "reload":
+                manager._reload_generation = getattr(manager, "_reload_generation", 0) + 1
             else:
                 manager.session = object()
             release.set()
-            while not results:
-                await asyncio.sleep(0)
+            if queued:
+                gate.release.set()
+                await _wait_for_tool_tasks(client)
+                if socket.sent:
+                    socket.feed({"type": "response.created", "response": {"id": "r2"}})
+                    socket.feed({"type": "response.done", "response": {"id": "r2"}})
+                await client._response_arbiter.wait_until_idle(timeout=1)
+            else:
+                while not results:
+                    await asyncio.sleep(0)
     finally:
+        gate.release.set()
         release.set()
         socket.finish()
         await asyncio.wait_for(receive, 2)
         if owner is not None:
             await owner.aclose()
     assert runs == [1]
-    expected = {"weather": "SUNNY"} if kept else {"error": "plugin_outcome_unknown", "retry": False}
+    expected = {"weather": "SUNNY"} if kept or queued else {"error": "plugin_outcome_unknown", "retry": False}
     assert results[0].output == expected
+    if queued:
+        if not kept:
+            assert not socket.sent
+        else:
+            [item] = [e["item"] for e in socket.sent if "item" in e]
+            assert item["call_id"] == "c1" and json.loads(item["output"]) == expected
+            assert sum(e["type"] == "response.create" for e in socket.sent) == int(provider == "raw")

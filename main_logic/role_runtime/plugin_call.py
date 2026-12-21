@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from main_logic.tool_calling import ToolResult
 
+from . import settings
 from .execution import capture_tool_action
 from .partitions import Partition
+from .runtime import SessionScope
 from .sessions import SessionError
 
 # The host bounds the entire handoff, including images. A plugin's execution
@@ -28,7 +30,8 @@ def capture(manager, session, call, *, native=False):
 
     A ``native`` voice client cancels its own tools on a new utterance, and the
     transcript of the utterance being answered can arrive while its tool runs.
-    Only input that bypasses that client supersedes such a call.
+    By default only input bypassing that client supersedes such a call.
+    Explicit full mode keeps the stricter turn boundary.
     """
     tool = manager.tool_registry.get(call.name)
     if tool is None or not str((tool.metadata or {}).get("source", "")).startswith("plugin:"):
@@ -37,9 +40,10 @@ def capture(manager, session, call, *, native=False):
     async def decline(*, on_attempt=None):
         return unavailable(call)
 
+    allow_transcript = native and not settings.full_enabled()
     try:
         ticket, key = capture_tool_action(
-            manager, call, f"plugin:{call.name}", scope="session" if native else "turn",
+            manager, call, f"plugin:{call.name}", scope="session" if allow_transcript else "turn",
         )
         host = ticket.owner
     except Exception:
@@ -49,14 +53,26 @@ def capture(manager, session, call, *, native=False):
         return None if ticket.current() else decline
     parent = host.root
     direct_input = host.direct_input_revision
+    input_revision, generation = host.input_revision, host.reload_generation
+    scope = SessionScope(host) if native else None
 
-    def current():
+    def bound():
         return (
-            ticket.current()
-            and host.direct_input_revision == direct_input
+            host.direct_input_revision == direct_input
             and host.root is parent and getattr(manager, "session", None) is session
             and manager.tool_registry.get(call.name) is tool
         )
+
+    def current():
+        return ticket.current() and bound()
+
+    def check_delivery():
+        # The action and its branch are closed before the transport can write.
+        # Recheck only delivery ownership, never claim or run the plugin again.
+        expected = host.input_revision if allow_transcript else input_revision
+        if scope is not None and scope.current(host, expected, generation) and bound():
+            return None
+        return unavailable(call, attempted=True)
 
     async def invoke(*, on_attempt=None):
         attempted = claimed = False
@@ -92,6 +108,8 @@ def capture(manager, session, call, *, native=False):
                     await manager._route_tool_images(result, invoking_session=session, abandon_if=abandoned)
                     if abandoned():
                         return unavailable(call, attempted=True)
+                if native:
+                    result.delivery_check = check_delivery
                 return result
         except SessionError:
             return unavailable(call, attempted=attempted)
