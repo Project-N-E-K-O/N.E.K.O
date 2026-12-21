@@ -35,6 +35,11 @@ from main_logic.session_state import set_manager_session_ready
 from ._shared import FRONTEND_START_SESSION_TIMEOUT_SECONDS, logger
 
 
+def duplicate_response_deadline(deadline: float, request_id: Any) -> float:
+    """Leave time to deliver a request-scoped reply before frontend cleanup."""
+    return deadline - (0.25 if request_id is not None else 0)
+
+
 class SessionStartGuardHost(Protocol):
     """Explicit host dependencies required by :class:`SessionStartGuardCoordinator`."""
 
@@ -704,7 +709,7 @@ class SessionStartGuardCoordinator:
                 )
 
         _lease_at_request = self._host.get_voice_lease_connection_id()
-        response_deadline = deadline - (0.25 if request_id is not None else 0)
+        response_deadline = duplicate_response_deadline(deadline, request_id)
         loop = aio.get_running_loop()
         lifecycle = self._host.get_stage2_lifecycle()
         lifecycle_signal = lifecycle.lifecycle_changed if lifecycle is not None else None
@@ -762,16 +767,20 @@ class SessionStartGuardCoordinator:
                 if conflict:
                     await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
                     return
-            routed = await self._host.rerun_route_for_deduped_start(
-                input_mode,
-                lease_connection_id=_lease_at_request,
-                remaining_deadline_seconds=(
-                    deadline - aio.get_running_loop().time()
-                ),
-                handshake_override=handshake_override,
-                resource_optimization_override=resource_optimization_override,
-                provider_preference_override=provider_preference_override,
-            )
+            # The socket verified the installed native route before changing
+            # recorders. Do not make a second settings decision after transfer.
+            routed = None
+            if not duplex_prechecked:
+                routed = await self._host.rerun_route_for_deduped_start(
+                    input_mode,
+                    lease_connection_id=_lease_at_request,
+                    remaining_deadline_seconds=(
+                        deadline - aio.get_running_loop().time()
+                    ),
+                    handshake_override=handshake_override,
+                    resource_optimization_override=resource_optimization_override,
+                    provider_preference_override=provider_preference_override,
+                )
             if check_request is not None and not await check_request():
                 return
             if routed is False or not inflight_is_current():

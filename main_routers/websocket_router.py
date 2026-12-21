@@ -914,33 +914,45 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             if manager.session is not None and manager.is_active:
                 record = manager._connection_record(manager.session)
                 if record is not None and record.operation is operation and not record.retired:
-                    return True
+                    if not operation.native_audio_only or manager._asr_route_mode == "native":
+                        return True
 
         from main_logic.core.asr_pipeline import reject_duplicate_voice_start
 
         await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
         return False
 
-    async def _resume_voice_start(message, manager, operation, request_id):
+    async def _resume_voice_start(message, manager, operation, request_id, deadline):
         from main_logic.core.asr_pipeline import duplex_asr_conflict, reject_duplicate_voice_start
+        from main_logic.core.session_start_guard import duplicate_response_deadline
 
-        conflict = False
+        respond_by = duplicate_response_deadline(deadline, request_id)
         try:
-            async with asyncio.timeout_at(operation.deadline):
+            async with asyncio.timeout_at(respond_by):
                 await operation.voice_target_ready.wait()
-                if operation.native_audio_only is True and _waiting_socket_current(manager):
+                if not await _can_join_voice_start(manager, operation, request_id):
+                    return
+                if operation.native_audio_only:
                     raw = message.get("independent_asr_enabled")
                     conflict = await duplex_asr_conflict(manager, raw if isinstance(raw, bool) else None)
+                    if not await _can_join_voice_start(manager, operation, request_id):
+                        return
+                    if conflict:
+                        await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
+                        return
+
+                # Taking the recorder invalidates the previous owner's ASR
+                # work. Let that owner finish before moving the lease, using
+                # the *requester's* budget. A cancelled waiter owns nothing.
+                recorder = getattr(manager, "_voice_lease_connection_id", None)
+                if operation.native_audio_only or (recorder and not _owns_voice_connection()):
+                    await operation.finished.wait()
         except TimeoutError:
             if _waiting_socket_current(manager):
                 await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
             return
-        if not await _can_join_voice_start(manager, operation, request_id):
-            return
-        if conflict:
-            await reject_duplicate_voice_start(websocket, request_id, incompatible=True)
-            return
-        await _dispatch_start(message, manager, request_id, pending=operation)
+        if await _can_join_voice_start(manager, operation, request_id):
+            await _dispatch_start(message, manager, request_id, pending=operation, deadline=deadline)
 
     def _waiting_start_done(task):
         nonlocal waiting_start, waiting_request_id
@@ -1318,7 +1330,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             return
         await voice_mgr.stream_data(message)
 
-    async def _dispatch_start(message, current_mgr, request_id, *, pending=None):
+    async def _dispatch_start(message, current_mgr, request_id, *, pending=None, deadline=None):
         """Keep ordinary starts in wire order. Recheck a delayed start after each handoff."""
         input_type = message.get("input_type", "audio")
         raw_handshake_override = message.get("independent_asr_enabled")
@@ -1385,7 +1397,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             )
             if pending is not None:
                 await current_mgr.session_start_guard_coordinator.acknowledge_duplicate(
-                    websocket, mode, inflight_operation=pending, deadline=pending.deadline,
+                    websocket, mode, inflight_operation=pending, deadline=deadline,
                     check_request=lambda: _can_join_voice_start(current_mgr, pending, request_id),
                     duplex_prechecked=pending.native_audio_only is True,
                     **options,
@@ -1406,8 +1418,15 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             )
             if claim is RouteClaim.CLAIMED:
                 return
-            if pending is not None and not await _can_join_voice_start(current_mgr, pending, request_id):
-                return
+            if pending is not None:
+                from main_logic.core.asr_pipeline import reject_duplicate_voice_start
+                from main_logic.core.session_start_guard import duplicate_response_deadline
+
+                if not await _can_join_voice_start(current_mgr, pending, request_id):
+                    return
+                if asyncio.get_running_loop().time() >= duplicate_response_deadline(deadline, request_id):
+                    await reject_duplicate_voice_start(websocket, request_id, incompatible=False)
+                    return
             if session_id.get(lanlan_name) != this_session_id:
                 # A newer window took the session while the route
                 # decided; this socket must not start one. Its next
@@ -1706,6 +1725,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
             action = message.get("action")
 
+            # A frame from a waiting window must not sidestep the handoff.
+            # The original recorder continues to own its controls and audio.
+            pending_handoff = (
+                waiting_start is not None and not waiting_start.done()
+                and not _owns_voice_connection()
+                and bool(getattr(session_manager[lanlan_name], "_voice_lease_connection_id", None))
+            )
             if waiting_start is not None and (
                 action in ("start_session", "pause_session")
                 or (action == "end_session" and message.get("failed_start_request_id", waiting_request_id) == waiting_request_id)
@@ -1716,6 +1742,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 ))
             ):
                 _cancel_waiting_start()
+            if pending_handoff and (
+                action == "voice_input_control"
+                or (action == "stream_data" and message.get("input_type") == "audio")
+            ):
+                continue
 
             if action in ("start_session", "stream_data", "avatar_interaction"):
                 if _terminals.input_blocked(_terminal, message):
@@ -1840,8 +1871,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 ):
                     from main_logic.core.asr_pipeline import reject_duplicate_voice_start
 
-                    # Do not claim the recorder while the first start is still
-                    # choosing a client. No need to wait for the handshake or ASR.
+                    # Model selection and recorder handoff must stay cancellable.
                     operation = getattr(current_mgr, "_start_operation", None)
                     ready = getattr(operation, "voice_target_ready", None)
                     if ready is not None and (
@@ -1851,9 +1881,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # Pin the duplicate before route and mic admission, even
                         # when selection already finished. Neither an await here
                         # nor a late fresh start may outlive a stop on this socket.
+                        from main_logic.core._shared import FRONTEND_START_SESSION_TIMEOUT_SECONDS
+
                         waiting_request_id = request_id
+                        deadline = asyncio.get_running_loop().time() + FRONTEND_START_SESSION_TIMEOUT_SECONDS
                         waiting_start = _fire_task(
-                            _resume_voice_start(message, current_mgr, operation, request_id)
+                            _resume_voice_start(message, current_mgr, operation, request_id, deadline)
                         )
                         voice_control_tasks.add(waiting_start)
                         waiting_start.add_done_callback(_waiting_start_done)
