@@ -656,7 +656,9 @@ class RealtimeResponseArbiter(
                 targets.idless_at = None
             if (
                 targets.generation != self._connection_generation
-                or self._response_owner is not None
+                # A failed create can leave its owner attached for terminal
+                # attribution. Only a new owner supersedes this cancellation.
+                or (self._response_owner is not None and self._response_owner is not targets.owner_at_start)
                 or not (targets.vad_pending or targets.handoff_pending or targets.ids or targets.idless_at is not None)
             ):
                 terminal.set()
@@ -665,6 +667,7 @@ class RealtimeResponseArbiter(
         """Bound the write and wait for the original responses, not the next idle lane."""
         targets = _UnownedCancelTargets(
             generation=self._connection_generation,
+            owner_at_start=self._response_owner,
             ids=set(self._server_response_ids),
             idless_at=self._idless_server_response_at,
             vad_pending=self._server_vad_response_pending,
@@ -682,6 +685,13 @@ class RealtimeResponseArbiter(
             self._settle_unowned_cancels()
             if terminal.is_set():
                 raise _EventExpiredBeforeWrite("server response already ended")
+            # response.cancel has no ID. A newer reply may already be live
+            # alongside the original one by the time we acquire the permit.
+            if (
+                targets.ids != self._server_response_ids.keys()
+                or targets.idless_at != self._idless_server_response_at
+            ):
+                raise _EventExpiredBeforeWrite("another server response started")
 
         self._unowned_cancels[terminal] = targets
         try:

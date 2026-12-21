@@ -72,6 +72,7 @@ class _UnownedCancelTargets:
     """Replies and outstanding announcements present when cancellation began."""
 
     generation: int
+    owner_at_start: _QueuedResponse | None
     ids: set[str]
     idless_at: float | None
     vad_pending: bool

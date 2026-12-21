@@ -837,6 +837,11 @@ class _ArbiterEventMixin:
         self._response_owner = None
         return True
 
+    def _finish_orphan_response(self, response_id: str) -> None:
+        """Wake cancels for this ID while the owner's lane stays reserved."""
+        self._server_response_ids.pop(response_id, None)
+        self._settle_unowned_cancels()
+
     def notify_response_terminal(self, event: dict[str, Any] | None = None) -> bool:
         """Attribute a terminal and report whether transport may finalize it."""
         from . import _response_arbiter as _arbiter_facade
@@ -963,7 +968,7 @@ class _ArbiterEventMixin:
                     # would leave the lifecycle waiter unresolved and the
                     # started timeout would tear the transport down anyway.
                 else:
-                    self._server_response_ids.pop(response_id, None)
+                    self._finish_orphan_response(response_id)
                     if not self._server_response_ids:
                         # The separately tracked server turn has ended. The
                         # pending owner still holds dispatch serialization,
@@ -992,7 +997,7 @@ class _ArbiterEventMixin:
                     # own response is still running. Releasing the lane here
                     # would let a queued response.create collide with it, so
                     # treat the mismatched terminal as an orphan.
-                    self._server_response_ids.pop(response_id, None)
+                    self._finish_orphan_response(response_id)
                     if self._trace:
                         self._trace_terminal(
                             event, owner, "orphan_mismatch", owner_was_unannounced
@@ -1002,7 +1007,7 @@ class _ArbiterEventMixin:
                 # The owner's response.created carried no id, but this
                 # terminal matches a known server-initiated response, so it
                 # cannot be the owner's own terminal.
-                del self._server_response_ids[response_id]
+                self._finish_orphan_response(response_id)
                 if self._trace:
                     self._trace_terminal(
                         event, owner, "server_response", owner_was_unannounced

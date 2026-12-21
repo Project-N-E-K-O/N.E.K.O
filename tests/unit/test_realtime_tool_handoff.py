@@ -437,6 +437,80 @@ async def test_unowned_cancel_rechecks_the_original_reply_after_send_contention(
         await arbiter.shutdown()
 
 
+@asynccontextmanager
+async def _cancel_with_retained_owner():
+    client = _no_server_vad_client()
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._ensure_response_arbiter()
+    owner, server = {"response": {"id": "owner"}}, {"response": {"id": "server"}}
+    gate = _SendGate()
+    cancel = None
+    try:
+        async with asyncio.timeout(2):
+            ticket = await arbiter.enqueue(source="proactive")
+            await ticket.sent
+            [create] = socket.sent
+            assert create["type"] == "response.create"
+            arbiter.notify_response_created(owner)
+            arbiter.notify_response_created(server)
+            arbiter.notify_error(create["event_id"], "create failed")
+            with pytest.raises(RuntimeError, match="create failed"):
+                await ticket.done
+            assert arbiter._current is None and arbiter._response_owner.ticket is ticket
+
+            client._send_semaphore = gate
+            socket.send_observed.clear()
+            cancel = asyncio.create_task(client.cancel_response(wait=True, timeout=1))
+            await gate.entered.wait()
+            yield arbiter, socket, gate, cancel, owner, server
+            assert arbiter._connection_available and not arbiter.is_busy
+    finally:
+        gate.release.set()
+        if cancel is not None:
+            cancel.cancel()
+            await asyncio.gather(cancel, return_exceptions=True)
+        await arbiter.shutdown()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["owner_before_write", "owner_first", "server_first"])
+async def test_unowned_cancel_after_create_error_with_retained_owner(order):
+    async with _cancel_with_retained_owner() as (arbiter, socket, gate, cancel, owner, server):
+        if order == "owner_before_write":
+            arbiter.notify_response_terminal(owner)
+        gate.release.set()
+        await socket.send_observed.wait()
+        assert [event["type"] for event in socket.sent] == ["response.create", "response.cancel"]
+        if order == "owner_first":
+            arbiter.notify_response_terminal(owner)
+            await asyncio.sleep(0)
+        assert not cancel.done()
+        arbiter.notify_response_terminal(server)
+        await cancel
+        if order == "server_first":
+            arbiter.notify_response_terminal(owner)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["replaced", "overlap_named", "overlap_idless"])
+async def test_unowned_cancel_after_create_error_spares_later_reply(order):
+    async with _cancel_with_retained_owner() as (arbiter, socket, gate, cancel, owner, server):
+        if order == "replaced":
+            arbiter.notify_response_terminal(server)
+        later = {"response": {} if order == "overlap_idless" else {"id": "later"}}
+        arbiter.notify_response_created(later)
+        gate.release.set()
+        await cancel
+        assert [event["type"] for event in socket.sent] == ["response.create"]
+        arbiter.notify_response_terminal(later)
+        if order != "replaced":
+            arbiter.notify_response_terminal(server)
+        arbiter.notify_response_terminal(owner)
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_unowned_cancel_terminal_at_deadline_preserves_successor():
