@@ -890,12 +890,30 @@ async def test_sub_zero_increment_reaches_archive_threshold(tmp_path):
             break
     assert found
 
-    # Reconciler replay from sentinel=None must not reintroduce the archived entry.
+    # Reconciler replay from sentinel=None must walk through the archive event
+    # without reintroducing the entry or duplicating it in the archive shard.
+    from memory.event_log import EVT_REFLECTION_STATE_CHANGED
+
+    events = ev.read_since("小天", None)
+    assert events
+    assert events[-1]["type"] == EVT_REFLECTION_STATE_CHANGED
+    tail_evt_id = events[-1]["event_id"]
+
     await ev.aadvance_sentinel("小天", None)
-    applied = await rec.areconcile("小天")
-    assert applied >= 0
+    assert ev.read_sentinel("小天") is None
+    await rec.areconcile("小天")
+    assert ev.read_sentinel("小天") == tail_evt_id
+
     remaining = await re.aload_reflections("小天", include_archived=True)
     assert all(r.get("id") != rid for r in remaining)
+    archived_count = 0
+    for fn in os.listdir(archive_dir):
+        if not fn.endswith(".json"):
+            continue
+        with open(os.path.join(archive_dir, fn), encoding="utf-8") as f:
+            data = json.load(f)
+        archived_count += sum(1 for e in data if e.get("id") == rid)
+    assert archived_count == 1
 
 
 @pytest.mark.asyncio
