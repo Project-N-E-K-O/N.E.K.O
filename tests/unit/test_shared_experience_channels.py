@@ -797,7 +797,7 @@ async def test_a_video_that_was_only_opened_writes_nothing(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["replay", "ended", "both_ended", "unplayed", "failed"])
+@pytest.mark.parametrize("case", ["same_watch", "replay", "ended", "both_ended", "unplayed", "failed"])
 async def test_watch_card_reaches_store_before_an_earlier_save_finishes(tmp_path, monkeypatch, case):
     import asyncio
     from threading import Event
@@ -839,18 +839,22 @@ async def test_watch_card_reaches_store_before_an_earlier_save_finishes(tmp_path
     record = library.record_watch
 
     def save(identifier, *args):
-        if identifier == old:
+        if identifier == old and args[0] == 19:
             loop.call_soon_threadsafe(entered.set)
             assert release.wait(10)
         record(identifier, *args)
 
     monkeypatch.setattr(library, "record_watch", save)
     event = "ended" if case in {"ended", "both_ended"} else "exit"
+    if case == "same_watch":
+        event = "pause"
     late = asyncio.create_task(watch(id=old, position=19, event={"type": event}))
     try:
         await asyncio.wait_for(entered.wait(), 5)
-        state = {"_route_activation_id": "second"}
-        new = (await watch(action="start", job="job-1", version="v2"))["id"]
+        new = old
+        if case != "same_watch":
+            state = {"_route_activation_id": "second"}
+            new = (await watch(action="start", job="job-1", version="v2"))["id"]
         if case != "unplayed":
             await watch(id=new, position=7, event={"type": "progress"})
         new_event = "ended" if case == "both_ended" else "pause"
@@ -866,6 +870,15 @@ async def test_watch_card_reaches_store_before_an_earlier_save_finishes(tmp_path
         await late
         if router._watch_card_tail:
             await router._watch_card_tail[-1]
+    if case == "same_watch":
+        # A later switch projects the same history again with a fresh write
+        # number. Its position must still agree with the early card.
+        assert "0:07" in early[0]["progress"]
+        await watch(action="start", job="job-1", version="v2")
+        await router._watch_card_tail[-1]
+        [reloaded] = store.load_cards(NAME)
+        assert "0:07" in reloaded["progress"]
+        return
     [final] = store.load_cards(NAME)
     if case in {"failed", "unplayed"}:
         assert not early and final["title"] == "v1" and "0:19" in final["progress"]

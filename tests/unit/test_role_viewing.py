@@ -175,6 +175,78 @@ async def test_progress_saved_after_retirement_cannot_refresh_role_advice(roles,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first,last,newer,case", [
+    ("pause", "pause", 44, "late"),
+    ("pause", "pause", 7, "late"),
+    ("progress", "progress", 44, "off"),
+    ("ended", "play", 7, "late"),
+    ("pause", "ended", 44, "late"),
+    ("pause", "pause", 44, "late_return"),
+    ("pause", "pause", 44, "failed"),
+])
+async def test_one_watch_keeps_successful_reports_in_acceptance_order(
+    roles, movies, monkeypatch, tmp_path, first, last, newer, case,
+):
+    from threading import Event
+
+    from fastapi import HTTPException
+
+    from main_logic.watch_together.library import Library
+
+    owner, _ = roles
+    owner.component("viewing")._clock = lambda: 100.0
+    monkeypatch.setattr(movies.scene, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    if case == "off":
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    library = Library(tmp_path)
+    monkeypatch.setattr(library, "manifest", lambda *_: {})
+    loop, entered, release = asyncio.get_running_loop(), asyncio.Event(), Event()
+
+    def save(method, *args):
+        if method == "start_watch":
+            return library.start_watch(*args)
+        if args[1] == 19:
+            if case == "late_return":
+                library.record_watch(*args)
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10)
+            if case == "late_return":
+                return
+        elif case == "failed":
+            raise ValueError("save failed")
+        library.record_watch(*args)
+
+    monkeypatch.setattr(movies.scene, "_library_call", save)
+    watch = movies.activate("Fern", "first")
+    identifier = (await watch("movie"))["id"]
+    library.record_watch(identifier, 1, {"type": "play"})  # Existing unnumbered event.
+    pending = asyncio.create_task(watch(identifier, 19, event=first))
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        if case == "failed":
+            with pytest.raises(HTTPException):
+                await watch(identifier, newer, event=last)
+        else:
+            await asyncio.wait_for(watch(identifier, newer, event=last), 3)
+            assert library.watch_brief(identifier)["progress"] == newer
+    finally:
+        release.set()
+        await pending
+
+    expected = 19 if case == "failed" else newer
+    if case != "off" and last != "ended":
+        assert activity(ask(owner))["last_reported_video_position_s"] == expected
+    with library.connect() as db:
+        row = db.execute("SELECT * FROM watches WHERE id=?", (identifier,)).fetchone()
+    assert row["progress"] == library.watch_brief(identifier)["progress"] == expected
+    assert bool(row["completed"]) == ("ended" in (first, last))
+    events = json.loads(row["events"])
+    assert [item["position"] for item in events] == ([1, 19] if case == "failed" else [1, 19, newer])
+    if first == "progress":
+        assert row["last_watched"] == events[-1]["recorded_at"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("event", ["pause", "ended", "exit"])
 async def test_saved_event_keeps_its_card_after_scene_retires(roles, movies, monkeypatch, event):
     owner, _ = roles

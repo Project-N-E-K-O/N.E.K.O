@@ -88,6 +88,7 @@ class Viewing:
         self._clock = clock
         self.media = MediaSession(clock=clock)
         self._watch: str | None = None
+        self._last_sequence = 0
         self._watch_current: Callable[[], bool] | None = None
         self._ended_at: float | None = None
         self._replay_confirmed_at: float | None = None
@@ -119,6 +120,8 @@ class Viewing:
 
     def clear_local_source(self, identifier: str | None = None, *, current: Callable[[], bool] | None = None):
         """Retire only local playback. An ending report is not a new selection."""
+        if self._watch != identifier:
+            self._last_sequence = 0
         self._watch = identifier
         self._watch_current = current
         self._ended_at = self._replay_confirmed_at = self._position = self._shown = None
@@ -175,9 +178,13 @@ class Viewing:
         self.clear_local_source(identifier, current=current)
         return True
 
-    def record(self, identifier: str, kind: str, position: float, observed: float):
+    def record(self, identifier: str, kind: str, position: float, observed: float, *, sequence: int | None = None):
         """After record_watch succeeds. Ignore stale writes and unconfirmed audio."""
         if not self.owner.current() or not identifier or self._watch != identifier or not self._still_selected():
+            return
+        # Several writes can share a monotonic clock tick. Publish only
+        # successful observations, independent of worker completion order.
+        if sequence is not None and sequence <= self._last_sequence:
             return
         if self._position is not None and observed < self._position[0]:
             return
@@ -189,8 +196,10 @@ class Viewing:
             # Replay reuses the watch ID. A trailing progress event is not a replay.
             self.clear_local_source(identifier, current=self._watch_current)
             self._ended_at = observed
+            if sequence is not None:
+                self._last_sequence = sequence
         elif kind in {"play", "pause", "seek", "progress", "rate"}:
-            if self._ended_at is not None and (kind != "play" or observed <= self._ended_at):
+            if self._ended_at is not None and (kind != "play" or (sequence is None and observed == self._ended_at)):
                 return
             if self._replay_confirmed_at is not None and observed < self._replay_confirmed_at:
                 return
@@ -204,6 +213,8 @@ class Viewing:
                         self._replay_confirmed_at = now
                 self._ended_at = None
                 self._position = (observed, kind, position)
+                if sequence is not None:
+                    self._last_sequence = sequence
 
     def captions(self, *, position_s=0.0, rate=1.0) -> Playback:
         """Start an already selected local caption stream, not a caption source."""
