@@ -128,7 +128,8 @@ async function answer(what: GivenAnswer, andStop: boolean) {
     // The card says it, where it still stands: answered elsewhere meanwhile, it is gone.
     if (question.value?.id === ask.id) throw failure
     if (last) said.value = describeAnswerError(failure, tt, te)
-    return
+    // To be stopped it was all the same, whoever answered.
+    if (!andStop) return
   }
   if (!store.live) void store.loadSessions()
   if (andStop) await stop(of)
@@ -178,7 +179,8 @@ async function stop(of: string = commission.value) {
     await stopCommission(of)
     if (!store.live) await store.loadSessions()
   } catch (failure) {
-    said.value = describe(failure)
+    // Behind what is said of the answer it came with.
+    said.value = [said.value, describe(failure)].filter(Boolean).join(' ')
   } finally {
     stopping.value = false
   }
@@ -216,7 +218,7 @@ async function recall() {
 .session__draft { display: flex; align-items: center; gap: 8px; height: 34px; margin: 6px 0 0; padding: 0 12px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .session__draft span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session__draft em { font-style: normal; color: var(--nk-ink-2); }
-.session__draft.is-bad { color: var(--nk-danger); }
+.session__draft.is-bad { height: auto; min-height: 34px; color: var(--nk-danger); }
 .session__under { height: 40px; }
 .aside { position: relative; margin-bottom: 10px; padding: 14px 44px 14px 18px; border-radius: var(--nk-r-card); background: var(--nk-surface-solid); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-shadow-1); }
 .aside__asked { margin: 0 0 6px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }

@@ -118,8 +118,9 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     const list = state.journals.get(session) ?? []
     state.journals.set(session, list)
     const at = list.findIndex((each) => each.id === entry.id)
-    // Changed, it is as new as the row that changed it.
-    const now = { ...entry, rev: at >= 0 ? ++state.cursor : entry.cursor }
+    // Written down it has the next row; changed, it stands where it stood, and is as new as the row that changed it.
+    state.cursor += 1
+    const now = { ...entry, cursor: at >= 0 ? list[at].cursor : state.cursor, rev: state.cursor }
     if (at >= 0) list[at] = now
     else list.push(now)
     push('item', { session, entry: now })
@@ -139,9 +140,9 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     const ran = entry('tool', turnId, commission, { call_id: 'b', tool: 'bash', tool_kind: 'shell', state: 'running', ended_at: null, subject: 'python tidy.py', args: 'python tidy.py', args_full: null, result: '', result_full: null })
     const said = entry('reply', turnId, commission, { text: '' })
     const words = ['办好了：', '清单按重量排过一遍，', '最重的三箱在最前面。', '\n\n- 书，9 箱\n- 锅和碗，4 箱\n- 米和面，1 箱']
-    const over = (end) => {
+    const over = (end, doing = '') => {
       put(session, { ...turn, ended_at: nowSeconds(), end })
-      change(session, { state: 'idle', unread: end === 'done', ask: null, doing: end === 'done' ? '办好了：清单按重量排过一遍' : '', commission: { ...rowOf(session).commission, status: end === 'done' ? 'done' : 'cancelled' } })
+      change(session, { state: 'idle', unread: end === 'done', ask: null, doing, commission: { ...rowOf(session).commission, status: end === 'done' ? 'done' : 'cancelled' } })
       state.waiting.delete(commission)
     }
     const steps = [
@@ -162,16 +163,21 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       () => put(session, { ...ran, state: 'ok', ended_at: nowSeconds() + 1.2, result: '排好了 14 箱\n', exit_code: 0, files: [{ path: 'notes/todo.md', status: 'modified', added: 3, deleted: 1, patch: '--- a/notes/todo.md\n+++ b/notes/todo.md\n@@ -1,2 +1,4 @@\n-- 书\n+- 书，9 箱\n+- 锅和碗，4 箱\n+- 米和面，1 箱\n - 锅和碗\n' }] }),
       ...words.map((text_) => () => push('delta', { session, entry: said.id, type: 'reply', turn: turnId, commission, text: text_ })),
       () => put(session, { ...said, text: words.join('') }),
-      () => over('done'),
+      () => over('done', '办好了：清单按重量排过一遍'),
+    ]
+    /** Not allowed to run it, it leaves the list as it is. */
+    const refused = [
+      () => put(session, { ...said, text: '好，那就不写回清单，原来的顺序没动。' }),
+      () => over('done', '清单没动'),
     ]
     let timer = null
     const cancel = () => { clearTimeout(timer); state.timers.delete(timer) }
-    const go = (at) => {
-      if (at >= steps.length) return
+    const go = (at, way = steps) => {
+      if (at >= way.length) return
       timer = setTimeout(() => {
         state.timers.delete(timer)
-        if (steps[at]() === 'wait') state.waiting.set(commission, { session, turnId, over, cancel, next: () => go(at + 1) })
-        else go(at + 1)
+        if (way[at]() === 'wait') state.waiting.set(commission, { session, turnId, over, cancel, next: (choice) => (choice === 'deny' ? go(0, refused) : go(at + 1)) })
+        else go(at + 1, way)
       }, pace)
       state.timers.add(timer)
     }
@@ -294,7 +300,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         if (open) put(row.id, { ...open, state: 'answered', choice: body.choice, answer: body.text ?? Object.values(body.selected ?? {}).flat().join('，') })
         push('ask', { session: row.id, commission: id, question_id: question, state: 'answered', choice: body.choice })
         change(row.id, { state: 'working', ask: null, asks_behind: 0, doing: '接着办', commission: { ...row.commission, status: 'working' } })
-        acting?.next()
+        acting?.next(body.choice)
         return json({ success: true, note_taken: body.note ? true : null })
       }
       if (what === 'stop') {

@@ -38,7 +38,7 @@ export interface TurnView {
   outline: TurnOutline | null
 }
 
-/** What is being written: all of it before its entry is there, what follows the entry afterwards. */
+/** What is being written, as it was heard in one go: all of it before its entry is there, what follows the entry afterwards. Where a piece was missed, what comes after it is one of its own. */
 export interface Draft {
   id: string
   type: 'reply' | 'thinking' | 'tool'
@@ -100,7 +100,8 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     else pieces.push({ kind: 'process', id: `process:${entry.id}`, steps: [entry] })
   }
   const reports: ReportEntry[] = []
-  const written = new Map(drafts.map((draft) => [draft.id, draft]))
+  const written = new Map<string, Draft[]>()
+  for (const draft of drafts) written.set(draft.id, [...(written.get(draft.id) ?? []), draft])
   for (const entry of entries) {
     if (entry.type === 'turn') continue
     if (entry.type === 'brief') {
@@ -114,8 +115,8 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     began = true
     if (entry.type === 'reply') {
       const more = written.get(entry.id)
-      if (more) written.delete(entry.id)
-      const text = more ? entry.text + more.text : entry.text
+      written.delete(entry.id)
+      const text = joined(entry.text, entry.text.length, more)
       speaks(entry.id, entry.at)
       const last = pieces[pieces.length - 1]
       // Said in one go, though it was written down in parts.
@@ -134,13 +135,15 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     }
   }
   // What is being written and has no entry yet comes last.
-  for (const draft of written.values()) {
+  for (const all of written.values()) {
+    const draft = all[0]!
+    const text = joined('', 0, all)
     if (draft.type === 'reply') {
       speaks(draft.id, draft.at)
-      pieces.push({ kind: 'reply', id: draft.id, text: draft.text, draft: true })
-      said ||= Boolean(draft.text.trim())
+      pieces.push({ kind: 'reply', id: draft.id, text, draft: true })
+      said ||= Boolean(text.trim())
     } else if (draft.type === 'thinking') {
-      step({ type: 'thinking', id: draft.id, cursor: Number.MAX_SAFE_INTEGER, rev: 0, at: draft.at, turn: id, commission: null, text: draft.text, full: null, ended_at: null })
+      step({ type: 'thinking', id: draft.id, cursor: Number.MAX_SAFE_INTEGER, rev: 0, at: draft.at, turn: id, commission: null, text, full: null, ended_at: null })
     }
   }
   // One that said nothing itself but reported: the report is what it said.
@@ -167,14 +170,23 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   }
 }
 
+/** What is there, which goes as far as `end`, and behind it what was written since. It says where something in between is not here. */
+function joined(text: string, end: number, drafts: readonly Draft[] = []): string {
+  for (const each of drafts) {
+    text += (each.from > end ? `${text && '\n'}…\n` : '') + each.text
+    end = each.from + each.text.length
+  }
+  return text
+}
+
 /** A call or a thought with what came of it since its row was written. */
-function withDraft(entry: StepEntry, written: Map<string, Draft>): StepEntry {
-  const draft = written.get(entry.id)
-  if (!draft) return entry
+function withDraft(entry: StepEntry, written: Map<string, Draft[]>): StepEntry {
+  const more = written.get(entry.id)
+  if (!more) return entry
   written.delete(entry.id)
-  // Of a long thought only the beginning is here; of what a tool gives, the end.
-  if (entry.type === 'thinking') return { ...entry, text: entry.text + (entry.full ? '\n…\n' : '') + draft.text }
-  if (entry.type === 'tool') return { ...entry, result: entry.result + draft.text }
+  // Of a long thought the beginning is here; of what a tool gives, the end.
+  if (entry.type === 'thinking') return { ...entry, text: joined(entry.text, entry.text.length, more) }
+  if (entry.type === 'tool') return { ...entry, result: joined(entry.result, entry.result_full?.size ?? entry.result.length, more) }
   return entry
 }
 

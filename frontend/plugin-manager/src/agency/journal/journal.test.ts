@@ -77,10 +77,9 @@ describe('a turn', () => {
 
   it('says that something is left out between the beginning of a long thought and what is thought now', () => {
     const thought = { type: 'thinking', id: 'y', cursor: 2, rev: 2, at: 1, turn: 't1', commission: 'c1', text: 'At first', ended_at: null }
-    const drafts = [{ id: 'y', type: 'thinking' as const, text: 'at last', from: 900, at: 2 }]
-    const said = (full: unknown) => turnView('t1', [{ ...thought, full } as unknown as JournalEntry], drafts, null, true).pieces
-    expect(said({ commission: 'c1', seq: 2, field: 'text', size: 900 })).toMatchObject([{ steps: [{ text: 'At first\n…\nat last' }] }])
-    expect(said(null)).toMatchObject([{ steps: [{ text: 'At firstat last' }] }])
+    const said = (full: unknown, from: number) => turnView('t1', [{ ...thought, full } as unknown as JournalEntry], [{ id: 'y', type: 'thinking', text: ' at last', from, at: 2 }], null, true).pieces
+    expect(said({ commission: 'c1', seq: 2, field: 'text', size: 900 }, 900)).toMatchObject([{ steps: [{ text: 'At first\n…\n at last' }] }])
+    expect(said(null, 8)).toMatchObject([{ steps: [{ text: 'At first at last' }] }])
   })
   it('says a report where nothing else was said', () => {
     const { id, mine } = turnOf(entriesOf(builtin), 'c-5')
@@ -390,6 +389,66 @@ describe('an open journal', () => {
     await vi.advanceTimersByTimeAsync(60)
     expect(holdOf(journal, 't1').view.value.pieces.map((piece) => piece.kind)).toEqual(['reply'])
     expect(holdOf(journal, 't1').view.value.pieces[0]).toMatchObject({ text: '2', draft: false })
+  })
+
+  it('writes nothing behind a turn that is over, though pieces of it still come', async () => {
+    host([[1, 1, 2, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    const late = (): DeltaEvent => ({ session: 's', entry: 'half', type: 'reply', turn: 't1', commission: 'c1', offset: 0, text: 'half a wo' })
+    const head = (rev: number, ended_at: number | null): JournalEntry => ({ type: 'turn', id: 't1', cursor: 1, rev, at: 1, turn: 't1', commission: 'c1', ended_at, end: ended_at ? 'stopped' : null })
+    const written = () => holdOf(journal, 't1').view.value.pieces.map((piece) => (piece.kind === 'reply' ? piece.text : piece.kind))
+    journal.put(head(9, 2))
+    journal.add(late())
+    await vi.advanceTimersByTimeAsync(60)
+    expect(written()).toEqual(['2'])
+    // Taken up again, it is written in again.
+    journal.put(head(10, null))
+    journal.add(late())
+    await vi.advanceTimersByTimeAsync(60)
+    expect(written()).toEqual(['2', 'half a wo'])
+  })
+
+  it('says where a piece in between was missed, and closes the hole when it is read', async () => {
+    host([[1, 1, 2, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    const say = (offset: number, text: string) => journal.add({ session: 's', entry: 'r', type: 'reply', turn: 't1', commission: 'c1', offset, text })
+    const read = (text: string, rev: number) => journal.put({ type: 'reply', id: 'r', cursor: 5, rev, at: 1, turn: 't1', commission: 'c1', text })
+    const written = () => holdOf(journal, 't1').view.value.pieces.map((piece) => (piece.kind === 'reply' ? piece.text : '')).pop()
+    say(0, 'abc')
+    say(6, 'ghi')
+    say(9, 'jkl')
+    await vi.advanceTimersByTimeAsync(60)
+    expect(written()).toBe('abc\n…\nghijkl')
+    read('abc', 5)
+    expect(written()).toMatch(/abc\n…\nghijkl$/)
+    expect(written()).not.toContain('abcabc')
+    read('abcdefg', 6)
+    expect(written()).toMatch(/abcdefghijkl$/)
+  })
+
+  it('reads a turn again after something was missed: one new entry says nothing of the others', async () => {
+    host([[1, 1, 9, null]])
+    const journal = openJournal('s')
+    await journal.load()
+    await journal.ensure('t1')
+    const text = (cursor: number, words: string, rev: number): JournalEntry => ({ type: 'reply', id: `t1:${cursor}`, cursor, rev, at: 1, turn: 't1', commission: 'c1', text: words })
+    // Two of them changed meanwhile: the page at the end has the later one only.
+    const pages = vi.mocked(getJournal).getMockImplementation()!
+    vi.mocked(getJournal).mockImplementation(async (...asked) => {
+      const page = await pages(...asked)
+      return { ...page, entries: page.entries.map((entry) => (entry.cursor === 3 ? text(3, 'changed', 201) : entry.cursor === 9 ? text(9, 'changed as well', 202) : entry)) }
+    })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 9), rev: 202, ended_at: null, end: null }], between: [] })
+    journal.missed()
+    await journal.load()
+    expect(holdOf(journal, 't1').loaded.value).toBe(false)
+    // What was there stays on the screen until then.
+    expect(holdOf(journal, 't1').view.value.loaded).toBe(true)
+    await journal.ensure('t1')
+    expect(holdOf(journal, 't1').loaded.value).toBe(true)
+    expect(holdOf(journal, 't1').entries.value.find((entry) => entry.cursor === 3)).toMatchObject({ text: 'changed' })
   })
 
   it('is as far as the latest that anything in it says', async () => {

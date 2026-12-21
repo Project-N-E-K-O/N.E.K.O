@@ -42,6 +42,8 @@ export interface Journal {
   failed: Ref<unknown>
   /** Read the table of contents and what is at the end: at first, after something was missed, while nothing is pushed. Whether that worked. */
   load: () => Promise<boolean>
+  /** Something may have been missed, nobody knows what: nothing that was read before is taken for certain any more. */
+  missed: () => void
   ensure: (turn: string) => Promise<void>
   put: (entry: JournalEntry) => void
   add: (delta: DeltaEvent) => void
@@ -86,14 +88,15 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     read.value = [...apart, { from: Math.min(from, ...joined.map((each) => each.from)), to: Math.max(to, ...joined.map((each) => each.to)) }].sort((a, b) => a.from - b.from)
   }
 
-  function hold(id: string): Held {
+  /** `looked`: it begins while the page looks on, and is on the screen from its first word. */
+  function hold(id: string, looked = false): Held {
     const had = holds.get(id)
     if (had) return had
     const outline = shallowRef<TurnOutline | null>(null)
     const entries = shallowRef<JournalEntry[]>([])
     const drafts = shallowRef<Draft[]>([])
     const checked = shallowRef<TurnOutline | null>(null)
-    const drawn = ref(ready.value)
+    const drawn = ref(looked && ready.value)
     const loaded = computed(() => {
       const told = outline.value
       // One that is not in the table of contents began while the page looks on: nothing of it is missing.
@@ -137,6 +140,7 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     }
   }
   function put(entry: JournalEntry) {
+    hold(homeOf(entry), true)
     place(entry)
     if (entry.type === 'brief' && entry.from === 'user') heard()
   }
@@ -172,18 +176,22 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
       byTurn.set(key, [...(byTurn.get(key) ?? []), delta])
     }
     for (const [id, list] of byTurn) {
-      const mine = hold(id)
-      const drafts = new Map(mine.drafts.value.map((draft) => [draft.id, draft]))
+      const mine = hold(id, true)
+      const head = mine.entries.value.find((each) => each.type === 'turn')
+      // Over, nothing is written in it any more: this was on its way still.
+      if (head ? head.ended_at !== null : mine.outline.value?.ended_at) continue
+      const drafts = [...mine.drafts.value]
       for (const delta of list) {
-        const had = drafts.get(delta.entry)
+        const at = drafts.map((draft) => draft.id).lastIndexOf(delta.entry)
+        const had = drafts[at]
         const entry = mine.entries.value.find((each) => each.id === delta.entry)
-        const end = had ? had.from + had.text.length : entry ? lengthOf(entry) : delta.offset
-        const piece = delta.text.slice(Math.max(0, end - delta.offset))
-        if (!piece) continue
-        const text = (had?.text ?? '') + piece
-        drafts.set(delta.entry, { id: delta.entry, type: delta.type, text, from: delta.offset + delta.text.length - text.length, at: had?.at ?? Date.now() / 1000 })
+        const end = had ? had.from + had.text.length : entry ? lengthOf(entry) : 0
+        const text = delta.text.slice(Math.max(0, end - delta.offset))
+        if (!text) continue
+        if (had && delta.offset <= end) drafts[at] = { ...had, text: had.text + text }
+        else drafts.push({ id: delta.entry, type: delta.type, text, from: Math.max(end, delta.offset), at: Date.now() / 1000 })
       }
-      mine.drafts.value = [...drafts.values()]
+      mine.drafts.value = drafts
     }
   }
   function add(delta: DeltaEvent) {
@@ -191,6 +199,10 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     timer ??= setTimeout(flush, DRAW_MS)
   }
 
+  function missed() {
+    read.value = []
+    for (const each of holds.values()) each.checked.value = null
+  }
   async function load(): Promise<boolean> {
     try {
       const [outline, page] = await Promise.all([getOutline(session), getJournal(session)])
@@ -232,7 +244,7 @@ export function openJournal(session: string, heard: () => void = () => {}): Jour
     if (!closed && !mine.failed.value && !mine.loaded.value) await ensure(turn)
   }
   return {
-    session, turns, ready, failed, load, ensure, put, add,
+    session, turns, ready, failed, load, missed, ensure, put, add,
     last: computed(() => [...holds.values()].reduce((most, each) => Math.max(most, each.outline.value?.rev ?? 0, newest(each.entries.value)), 0)),
     said: () => turns.value.flatMap((each) => each.entries.value.filter((entry): entry is BriefEntry => entry.type === 'brief' && entry.from === 'user')),
     since: () => read.value[read.value.length - 1]?.from ?? 0,

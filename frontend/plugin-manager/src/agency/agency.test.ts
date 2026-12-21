@@ -147,6 +147,28 @@ describe('a question in the place of the input', () => {
     expect(stopped).not.toHaveBeenCalled()
     expect(host.querySelector('[role="alert"]')!.textContent).not.toBe('')
   })
+  it('lets the next question be answered while the answer to the last one is still on its way', async () => {
+    vi.useFakeTimers()
+    const given: { text: GivenAnswer; done: () => void }[] = []
+    const { host, set } = card(permission, { answer: (text: GivenAnswer) => new Promise<void>((done) => { given.push({ text, done }) }) })
+    const main = () => get(host, 'ask-main') as HTMLButtonElement
+    main().click()
+    await nextTick()
+    expect(main().disabled).toBe(true)
+    await set({ ask: { ...permission, id: 'q-next' } })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(main().disabled).toBe(false)
+    main().click()
+    await nextTick()
+    expect(given).toHaveLength(2)
+    // The first one's reply is not the second one's.
+    given[0]!.done()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(main().disabled).toBe(true)
+    given[1]!.done()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(main().disabled).toBe(false)
+  })
   it('never offers for good what cannot be taken back', async () => {
     const { host } = card({ ...permission, detail: { ...permission.detail, irreversible: true } })
     expect(get(host, 'ask-main')!.className).toContain('nk-btn--danger')

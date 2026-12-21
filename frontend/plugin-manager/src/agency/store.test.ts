@@ -161,6 +161,44 @@ describe('the list', () => {
     expect(store.rowOf('a')).toMatchObject({ unread: false, read_cursor: 20 })
   })
 
+  it('goes on trying when an answer that was asked for earlier comes after one that failed', async () => {
+    await store.start()
+    store.show('a')
+    await settle()
+    const slow = later<SessionList>()
+    vi.mocked(getSessions).mockReturnValueOnce(slow.answer)
+    pushed.gap({})
+    vi.mocked(getJournal).mockRejectedValueOnce(new Error('busy'))
+    pushed.gap({})
+    await settle()
+    slow.give(list(row('a'), row('b')))
+    await settle()
+    vi.mocked(getJournal).mockClear()
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(getJournal).toHaveBeenCalledTimes(1)
+    // Read, once is enough.
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getJournal).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes nothing that was read for certain after something was missed, or the connection was lost', async () => {
+    store.show('a')
+    await store.start()
+    const missed = vi.spyOn(store.journal!, 'missed')
+    pushed.open()
+    pushed.gap({})
+    expect(missed).toHaveBeenCalledTimes(1)
+    pushed.lost()
+    await vi.advanceTimersByTimeAsync(1_000)
+    // Back before long, what came meanwhile is sent again.
+    pushed.open()
+    expect(missed).toHaveBeenCalledTimes(1)
+    pushed.lost()
+    await vi.advanceTimersByTimeAsync(3_000)
+    pushed.open()
+    expect(missed).toHaveBeenCalledTimes(2)
+  })
+
   it('asks again when what was missed could not be read', async () => {
     await store.start()
     store.show('a')

@@ -35,7 +35,7 @@
       </button>
     </Transition>
     <!-- A reply is read out once it is whole, not word by word. -->
-    <p class="stream__aloud" aria-live="polite">{{ aloud }}</p>
+    <p class="stream__aloud" aria-live="polite"><span :key="aloud.of">{{ aloud.text }}</span></p>
   </div>
 </template>
 
@@ -220,12 +220,13 @@ function look() {
 }
 watch(() => [props.journal.last.value, whole.value], () => void nextTick(look))
 
-const aloud = ref('')
-watch(() => {
-  const view = latest.value?.view.value
+/** The last turn's reply, and whose it is: the same words in the next turn are a reply of their own. */
+const aloud = ref({ of: '', text: '' })
+watch([() => latest.value?.id ?? '', () => {
+  const view = whole.value ? latest.value?.view.value : null
   const last = view?.pieces.filter((piece) => piece.kind === 'reply').pop()
   return view?.end && last?.kind === 'reply' ? last.text : ''
-}, (text, before) => { if (drawn.value && text && text !== before) aloud.value = text })
+}], ([of, text]) => { if (drawn.value && (text || of !== aloud.value.of)) aloud.value = { of, text } })
 defineExpose({ toLatest })
 </script>
 

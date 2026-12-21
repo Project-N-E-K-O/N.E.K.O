@@ -154,17 +154,19 @@ export const useAgencyStore = defineStore('agency', () => {
    */
   async function catchUp() {
     const [list, entries, kinds] = await Promise.all([loadSessions(), journal.value?.load() ?? true, abilities.size ? true : loadKinds()])
-    if (started) poll(lost || !list || !entries || !kinds)
+    if (lost || !list || !entries || !kinds) poll()
   }
-  function poll(on: boolean) {
-    if (!on) {
-      if (polling) clearTimeout(polling)
+  /** Once more in a while. Nobody calls off what another asked for: one that went well may have been on its way before the other began. */
+  function poll() {
+    if (started) polling ??= setTimeout(() => {
       polling = null
-    } else polling ??= setTimeout(() => {
-      polling = null
-      if (document.hidden) poll(true)
+      if (document.hidden) poll()
       else void catchUp()
     }, POLL_MS)
+  }
+  function missed() {
+    journal.value?.missed()
+    void catchUp()
   }
   function connect() {
     line?.close()
@@ -175,7 +177,7 @@ export const useAgencyStore = defineStore('agency', () => {
         live.value = true
         if (!lost) return
         lost = false
-        void catchUp()
+        missed()
       },
       lost: () => {
         // Every try that fails says so: asking for it instead has begun already.
@@ -187,7 +189,7 @@ export const useAgencyStore = defineStore('agency', () => {
           void catchUp()
         }, PATIENCE_MS)
       },
-      gap: () => void catchUp(),
+      gap: missed,
       sessions: (event) => {
         for (const row of event.sessions) putRow(row)
         if (!event.gone?.length) return
@@ -213,13 +215,14 @@ export const useAgencyStore = defineStore('agency', () => {
     if (!started || line) return
     connect()
     const entries = await (journal.value?.load() ?? true)
-    if (started) poll(lost || !list || !entries || !kinds)
+    if (lost || !list || !entries || !kinds) poll()
   }
   function stop() {
     started = false
     line?.close()
     line = null
-    poll(false)
+    if (polling) clearTimeout(polling)
+    polling = null
     if (patience) clearTimeout(patience)
     patience = null
     journal.value?.close()

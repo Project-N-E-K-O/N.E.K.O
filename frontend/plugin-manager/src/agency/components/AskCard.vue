@@ -105,7 +105,10 @@ const props = defineProps<{ row: SessionRow; ask: BoardAsk; commission: string; 
 const { t, n, has } = useWords()
 const { t: tt, te } = useI18n()
 
-const busy = ref('')
+/** The question an answer to which is on its way: the next one does not wait for it. */
+const going = ref<string | null>(null)
+const mine = () => props.ask.id ?? ''
+const busy = computed(() => (going.value === mine() ? 'answer' : ''))
 const error = ref('')
 const form = useAskForm({ ask: () => props.ask, busy: () => busy.value, place: () => props.commission, answer: (given) => void give(given), atOnce: false })
 const {
@@ -233,14 +236,15 @@ function everything(): GivenAnswer {
 
 async function give(given: GivenAnswer, andStop = false) {
   if (busy.value) return
-  busy.value = 'answer'
+  const id = mine()
+  going.value = id
   error.value = ''
   try {
     await props.answer(given, andStop)
   } catch (failure) {
     error.value = describeAnswerError(failure, tt, te)
   } finally {
-    busy.value = ''
+    if (going.value === id) going.value = null
   }
 }
 

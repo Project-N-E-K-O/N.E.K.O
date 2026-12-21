@@ -28,6 +28,15 @@ async function open(page: Page, session = 's-xiaodi') {
   await expect(page.locator('.stream__inner.is-drawn')).toBeVisible()
   await expect.poll(() => [...mock.state.listeners].some((each) => each.sessions.includes(session))).toBe(true)
 }
+/** What is read out from now on. */
+async function listen(page: Page) {
+  await page.evaluate(() => {
+    const said = ((window as unknown as { said: string[] }).said = [] as string[])
+    const region = document.querySelector('.stream__aloud')!
+    new MutationObserver(() => { if (region.textContent) said.push(region.textContent) }).observe(region, { subtree: true, childList: true, characterData: true })
+  })
+  return () => page.evaluate(() => (window as unknown as { said: string[] }).said)
+}
 const answers = () => mock.state.calls.filter((call) => call.path.endsWith('/answer')).map((call) => call.body)
 
 test('one thing from being told to being done: the steps, a question, the answer, the reply', async ({ page }) => {
@@ -114,6 +123,8 @@ test('a question answered in another window folds up here and says how', async (
 
 test('scrolled up, a conversation stays where it is while more is written below and read in above', async ({ page }) => {
   mock.set('long')
+  const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
+  Object.assign(last, { ended_at: null, end: null })
   await open(page)
   const bottom = () => scroller(page).evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))
   await expect.poll(bottom).toBeLessThan(4)
@@ -131,7 +142,6 @@ test('scrolled up, a conversation stays where it is while more is written below 
     return [seen.dataset.turn, Math.round(seen.getBoundingClientRect().top - top)]
   })
   const before = await first()
-  const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
   for (let at = 0; at < 6; at += 1) mock.push('delta', { session: 's-xiaodi', entry: 'more', type: 'reply', turn: last.id, commission: last.commission, text: '又写了一段。\n\n' })
   await page.waitForTimeout(300)
   expect(await first()).toEqual(before)
@@ -150,11 +160,12 @@ test('scrolled up, a conversation stays where it is while more is written below 
 
 test('while a lot is written it goes along, and lets go at the first turn of the wheel', async ({ page }) => {
   mock.set('long')
+  const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
+  Object.assign(last, { ended_at: null, end: null })
   await open(page)
   const bottom = () => scroller(page).evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))
   const top = () => scroller(page).evaluate((el) => Math.round(el.scrollTop))
   await expect.poll(bottom).toBeLessThan(4)
-  const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
   const writing = setInterval(() => mock.push('delta', { session: 's-xiaodi', entry: 'more', type: 'reply', turn: last.id, commission: last.commission, text: '又写了一段。\n\n' }), 15)
   try {
     await page.waitForTimeout(800)
@@ -184,10 +195,13 @@ test('scrolling in the output of a step is not leaving the end of the conversati
   const last = list.filter((entry) => entry.type === 'turn').pop()!
   const step = list.filter((entry) => entry.type === 'tool').pop()!
   Object.assign(step, { result_full: { commission: step.commission, seq: 1, field: 'result', size: 5000 } })
+  Object.assign(last, { ended_at: null, end: null })
   await open(page)
   const turn = page.locator('.turn', { has: page.getByTestId('process') }).last()
   // Pressed in the page: to get at what is still unfolding, the test's own click would scroll the conversation.
-  for (const each of [turn.locator('.process__head'), turn.locator('.step__line').last(), turn.getByTestId('read-whole')]) await each.evaluate((el: HTMLElement) => el.click())
+  // The process of a turn that is still at work stands open.
+  await expect(turn.getByTestId('process')).toHaveAttribute('data-open', 'true')
+  for (const each of [turn.locator('.step__line').last(), turn.getByTestId('read-whole')]) await each.evaluate((el: HTMLElement) => el.click())
   const output = turn.getByTestId('step-output').locator('pre')
   await expect.poll(() => output.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(400)
   const bottom = () => scroller(page).evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))
@@ -215,7 +229,7 @@ test('scrolling in the output of a step is not leaving the end of the conversati
   await expect(page.getByTestId('to-latest')).toBeVisible()
 })
 
-test('nobody touching it, it goes along through whatever is drawn, folded and slid in below', async ({ page }) => {
+test('nobody touching it, it goes along through whatever is drawn, folded and slid in below, and reads out each reply', async ({ page }) => {
   mock.set('idle')
   await page.setViewportSize({ width: 1440, height: 700 })
   await open(page)
@@ -228,6 +242,7 @@ test('nobody touching it, it goes along through whatever is drawn, folded and sl
     look()
     return seen
   })
+  const aloud = await listen(page)
   for (let at = 0; at < 2; at += 1) {
     await field(page).fill(`再办一件 ${at}`)
     await field(page).press('Enter')
@@ -237,6 +252,8 @@ test('nobody touching it, it goes along through whatever is drawn, folded and sl
     await page.waitForTimeout(500)
   }
   expect(await page.evaluate(() => (window as unknown as { left: number }).left)).toBe(0)
+  // The same words twice are two replies.
+  expect((await aloud()).map((text) => text.slice(0, 4))).toEqual(['办好了：', '办好了：'])
   expect(await scroller(page).evaluate((el) => el.scrollTop > 200 && el.scrollHeight - el.scrollTop - el.clientHeight < 4)).toBe(true)
 })
 
@@ -440,6 +457,25 @@ test('a reply that is still on its way is not taken for read', async ({ page }) 
   await expect.poll(reads).toEqual([4121])
 })
 
+test('a reply that is not here whole is not read out in part', async ({ page }) => {
+  mock.set('idle')
+  await open(page)
+  const aloud = await listen(page)
+  const list = mock.state.journals.get('s-xiaodi')!
+  const last = list.filter((entry) => entry.type === 'turn').pop()!
+  const turn = { ...last, id: 'c-long/1', turn: 'c-long/1', commission: 'c-long', cursor: 4000, rev: 4121 }
+  list.push(turn, ...Array.from({ length: 120 }, (_, at) => ({ type: 'reply', id: `c-long:${at}`, cursor: 4001 + at, rev: 4001 + at, at: last.at, turn: turn.id, commission: 'c-long', text: `第 ${at} 段` })))
+  await page.route('**/journal?*before=*', (route) => route.abort())
+  mock.push('gap', {})
+  await expect(page.getByText('再读一次').last()).toBeVisible()
+  await page.waitForTimeout(300)
+  expect(await aloud()).toEqual([])
+  await page.unroute('**/journal?*before=*')
+  await page.getByText('再读一次').last().click()
+  await expect.poll(async () => (await aloud()).length).toBe(1)
+  expect((await aloud())[0]).toContain('第 0 段')
+})
+
 test('answered here, it never says that it was answered elsewhere, whichever comes first: the push or the reply', async ({ page }) => {
   mock.set('asking')
   await open(page)
@@ -509,6 +545,43 @@ test('refused with a word, and stopped: that the word did not arrive is said, an
   await page.locator('[data-answer="stop"]').click()
   await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/stop')).length).toBe(1)
   await expect(page.locator('.session__draft')).toContainText('补的那句没送到')
+})
+
+test('refused with a word, and it could not be stopped: both are said', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  await page.route('**/answer', async (route) => {
+    const reply = await route.fetch()
+    await route.fulfill({ response: reply, json: { ...await reply.json(), note_taken: false } })
+  })
+  let refused = 0
+  await page.route('**/stop', async (route) => {
+    await route.abort()
+    refused += 1
+  })
+  await page.getByTestId('ask-more').click()
+  await page.getByTestId('ask-note').fill('先别删')
+  await page.locator('[data-answer="stop"]').click()
+  const said = page.locator('.session__draft.is-bad')
+  await expect.poll(() => refused).toBe(1)
+  await page.waitForTimeout(200)
+  await expect(said).toContainText(/补的那句没送到.{8,}/)
+  // Whole, however many lines that takes.
+  expect(await said.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0)
+})
+
+test('refused and to be stopped, it is stopped also where only the reply to the refusal got lost', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  await page.route('**/answer', async (route) => {
+    await route.fetch()
+    // Pushed long since.
+    await page.waitForTimeout(500)
+    await route.abort()
+  })
+  await page.getByTestId('ask-more').click()
+  await page.locator('[data-answer="stop"]').click()
+  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/stop')).length).toBe(1)
 })
 
 test('a line after the last turn does not take its place: what can be done about it is still there', async ({ page }) => {
