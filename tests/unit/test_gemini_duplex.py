@@ -1130,3 +1130,108 @@ async def test_duplex_defers_notice_until_supported_delivery(monkeypatch, card, 
         assert not manager.drain_agent_callbacks_for_llm()
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_duplex_slow_admission_keeps_playback_and_interrupts_live(monkeypatch, accepted):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def admit(text):
+        entered.set()
+        await release.wait()
+        return accepted
+
+    client.set_tools([ToolDefinition("timer", "time")])
+    client.on_tool_call = AsyncMock(return_value=ToolResult("one", "timer", {"minutes": 4}))
+    client.on_input_transcript = admit
+    client.on_audio_done = AsyncMock()
+    await client.connect("test")
+    conn = client.ws
+    conn.dialogue.transcript({"delta": "timer", "start_ms": 0, "end_ms": 0}, user=True)
+    conn.dialogue.input_deadline = conn.dialogue.clock()
+    loop = asyncio.create_task(conn._events())
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        sock.push("function_call", name="timer", call_id="one", arguments={})
+        sock.caption("model", "old", "interrupted")
+        sock.push("output.audio.append", data=base64.b64encode(b"\x01\x00" * 24000))
+        # The third slice needs a playback timer, not another SDK event.
+        await until(lambda: client.on_audio_delta.await_count >= 3)
+        sock.push("output.interrupted")
+        await until(lambda: client.on_audio_done.await_count == 1)
+        assert not conn.queue and not conn.dialogue.assistant.parts
+        sock.caption("model", "new", "current")
+        sock.push("output.audio.append", data="AgA=")
+        await until(lambda: client.on_audio_delta.await_args.args[0] == b"\x02\x00")
+        client.on_tool_call.assert_not_called()
+        client.on_output_transcript.assert_not_called()
+        assert not sock.sent
+        release.set()
+        await until(lambda: sock.sent and client.on_output_transcript.called)
+        assert sock.sent[0]["is_error"] is not accepted
+        assert client.on_tool_call.await_count == int(accepted)
+        client.on_output_transcript.assert_awaited_once()
+        assert client.on_output_transcript.await_args.args[0] == "current"
+    finally:
+        release.set()
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("next_event", ["new_input", "close"])
+async def test_duplex_retires_pending_admission(monkeypatch, next_event):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    inputs = []
+
+    async def admit(text):
+        inputs.append(text)
+        if text == "first":
+            entered.set()
+            try:
+                await release.wait()
+            finally:
+                finished.set()
+        return True
+
+    client.set_tools([ToolDefinition("timer", "time")])
+    client.on_input_transcript = admit
+    client.on_tool_call = AsyncMock(return_value=ToolResult("new", "timer", {"minutes": 3}))
+    await client.connect("test")
+    conn = client.ws
+    conn.dialogue.QUIET_S = 0
+    loop = asyncio.create_task(conn._events())
+    try:
+        sock.caption("user", "one", "first")
+        await asyncio.wait_for(entered.wait(), 1)
+        sock.push("function_call", call_id="old", name="timer", arguments={})
+        await until(lambda: "old" in conn.calls)
+        if next_event == "close":
+            sock.push("interaction.completed")
+            await asyncio.wait_for(loop, 1)
+            assert finished.is_set() and not conn.dialogue.admitting_input
+            client.on_tool_call.assert_not_called()
+            assert not sock.sent
+        else:
+            sock.caption("user", "two", "second")
+            sock.push("function_call", call_id="new", name="timer", arguments={})
+            await until(lambda: "new" in conn.calls)
+            assert inputs == ["first"] and not conn.dialogue.input_ready.is_set()
+            release.set()
+            await until(lambda: sock.sent)
+            assert inputs == ["first", "second"]
+            assert conn.dialogue.recent.text() == "second"
+            assert [event["call_id"] for event in sock.sent] == ["new"]
+            client.on_tool_call.assert_awaited_once()
+            assert client.on_tool_call.await_args.args[0].call_id == "new"
+    finally:
+        release.set()
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+        await client.close()

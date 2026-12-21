@@ -113,6 +113,7 @@ class DuplexConnection:
             tool.name: tool for tool in client._tool_definitions
         } if client.has_tools() else {}
         self.reader = None
+        self._admission = None
 
     def current(self):
         return (
@@ -319,9 +320,19 @@ class DuplexConnection:
             pcm, _ = self.queue.popleft()
             self.queued_bytes -= len(pcm)
             await dialogue.play_audio(pcm)
-        # A gap before queued speech is not the end of the reply. Keep
-        # admitting input, but do not reschedule an expired output timer.
-        await dialogue.settle(playback_pending=bool(self.queue))
+        if self._admission is not None and self._admission.done():
+            finished, self._admission = self._admission, None
+            finished.result()
+        if self._admission is None and dialogue.input_due():
+            self._admission = asyncio.create_task(dialogue.commit_input())
+            # Let commit_input capture this transcript before processing the
+            # next SDK event. Never wait here for host I/O.
+            await asyncio.sleep(0)
+        if self._admission is not None:
+            # The receiver also waits on admission itself. An expired caption
+            # or reply deadline must not busy-loop while the host is blocked.
+            return max(0.0, self._next_playback() - dialogue.clock()) if self.queue else None
+        await dialogue.settle_output(playback_pending=bool(self.queue))
         output_due = self._next_playback() if self.queue else dialogue.deadline
         deadlines = [t for t in (dialogue.input_deadline, output_due) if t is not None]
         return max(0.0, min(deadlines) - dialogue.clock()) if deadlines else None
@@ -338,7 +349,8 @@ class DuplexConnection:
                 if not self.current():
                     break
                 if not pending.done():
-                    await asyncio.wait((pending,), timeout=delay)
+                    waiting = (pending, self._admission) if self._admission is not None else (pending,)
+                    await asyncio.wait(waiting, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
                     if not pending.done():
                         continue
                 event = pending.result()
@@ -357,7 +369,7 @@ class DuplexConnection:
                         await self.client.on_audio_done()
                 elif kind.startswith("output.transcript."):
                     self._transcript(kind, event)
-                    if not self.dialogue.user.parts:
+                    if self._admission is None and not self.dialogue.user.parts:
                         await self.dialogue.flush_captions()
                 elif kind == "function_call":
                     self._function_call(event)
@@ -366,9 +378,11 @@ class DuplexConnection:
                 elif kind in ("interaction.completed", "interaction.cancelled", "interaction.canceled", "error"):
                     break
         finally:
-            if pending is not None:
-                pending.cancel()
-                await asyncio.gather(pending, return_exceptions=True)
+            tasks = [task for task in (pending, self._admission) if task is not None]
+            self._admission = None
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def run(self):
         if self.reader is not None:

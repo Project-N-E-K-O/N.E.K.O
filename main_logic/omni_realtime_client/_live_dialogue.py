@@ -437,7 +437,8 @@ class LiveDialogue:
         self.delegation_offset = None
         self.deadline = None
 
-    async def settle(self, *, playback_pending=False):
+    def input_due(self) -> bool:
+        """Apply the shared quiet and media-clock limits before admitting input."""
         if (
             self.input_deadline is not None
             and self.clock() >= self.input_deadline
@@ -451,7 +452,7 @@ class LiveDialogue:
             if 0 <= age < self.QUIET_S and now < self.input_limit:
                 self.input_deadline = min(self.input_limit, now + self.QUIET_S - age)
                 self.deadline = max(self.deadline or 0.0, self.input_deadline)
-                return
+                return False
             # Local PCM may already be several seconds ahead of the provider.
             # Bound the wait even when no more captions or audio arrive.
             if (
@@ -460,8 +461,16 @@ class LiveDialogue:
             ):
                 self.input_deadline = min(self.media_limit, now + self.QUIET_S)
                 self.deadline = max(self.deadline or 0.0, self.input_deadline)
-                return
+                return False
+            return True
+        return False
+
+    async def settle(self, *, playback_pending=False):
+        if self.input_due():
             await self.commit_input()
+        await self.settle_output(playback_pending=playback_pending)
+
+    async def settle_output(self, *, playback_pending=False):
         await self.flush_captions()
         if playback_pending or self.deadline is None or self.clock() < self.deadline or not self.current():
             return
