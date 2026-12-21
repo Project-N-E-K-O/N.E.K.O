@@ -78,14 +78,12 @@ async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, cas
         call = dict(call_id="one", name="save", arguments={"note": "blue"})
         first.push("function_call", **call)
         await until(lambda: attempts and not client._tool_tasks)
-        socket = first
         if case in ("interrupted", "interrupted_temp", "interrupted_screen"):
             first.push("output.interrupted")
         if case != "same_socket":
             first.push("interaction.requires_reconnection")
             first.items.put_nowait(None)
             await until(lambda: client.ws.socket is second)
-            socket = second
         if case == "withdraw":
             client.set_tools([])
         elif case == "next_turn":
