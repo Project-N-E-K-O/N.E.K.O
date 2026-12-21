@@ -32,9 +32,19 @@ def pool(monkeypatch):
     return budget
 
 
+def test_default_opening_tracks_its_role_and_turn(pool, monkeypatch):
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    mgr = _manager()
+    opening = Opportunity.capture(mgr)
+    assert opening is not None and opening.owner is runtime.get_runtime(mgr)
+    assert opening.current()
+    runtime.interrupt(mgr)
+    assert not opening.current()
+
+
 @pytest.mark.parametrize("pending", [False, True])
 def test_disabled_opening_does_not_create_a_role_or_read_work(monkeypatch, pending):
-    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     mgr = _manager()
     mgr._reload_pending = pending
     assert Opportunity.capture(mgr) is None

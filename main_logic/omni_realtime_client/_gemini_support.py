@@ -1023,13 +1023,23 @@ class _GeminiMixin:
 
             vad_signal = getattr(response, 'voice_activity_detection_signal', None)
             vad_signal_type = getattr(vad_signal, 'vad_signal_type', None)
-            if vad_signal_type is not None and str(getattr(vad_signal_type, 'value', vad_signal_type)).endswith("_SOS"):
+            activity = getattr(response, 'voice_activity', None)
+            activity_type = getattr(activity, 'voice_activity_type', None)
+            server_content = getattr(response, 'server_content', None)
+            # A provider interruption can arrive without VAD or cancelled call
+            # IDs. Retire tools before any callback can let a result escape.
+            # A terminal owed to a locally cancelled reply belongs to the old
+            # turn, even if the successor has already started a tool.
+            was_interrupted = bool(getattr(server_content, 'interrupted', False))
+            _owed_to_cancelled = was_interrupted and self._consume_cancelled_terminal()
+            if (
+                (vad_signal_type is not None and str(getattr(vad_signal_type, 'value', vad_signal_type)).endswith("_SOS"))
+                or getattr(activity_type, 'value', activity_type) == "ACTIVITY_START"
+                or (was_interrupted and not _owed_to_cancelled)
+            ):
                 self.note_user_turn_started()
 
-            # Check for server content.
-            if response.server_content:
-                server_content = response.server_content
-
+            if server_content:
                 # Handle user-input transcription: accumulate without immediate sending to avoid fragmented display.
                 if hasattr(server_content, 'input_transcription') and server_content.input_transcription:
                     input_trans = server_content.input_transcription
@@ -1226,25 +1236,6 @@ class _GeminiMixin:
                                     if not event_owner_is_current():
                                         return
 
-                # Check whether the turn is complete (getattr avoids errors if the SDK lacks this field).
-                was_interrupted = bool(
-                    getattr(server_content, 'interrupted', False)
-                )
-                # A server event may contain **both** turn_complete and interrupted,
-                # executing both terminal branches below. Debt is counted once per **terminal** event:
-                #   - Do not consume in each branch: the first sees True and skips settlement, while the second
-                #     sees False and uses the old turn's terminal to settle the newly minted token;
-                #   - Do not consume on every event either: **nonterminal** late content after cancellation would
-                #     clear debt early, letting the old turn's actual terminal settle the new token afterward.
-                # Therefore identify terminal events first, then consume only those, exactly once.
-                _is_terminal_event = bool(
-                    getattr(server_content, 'turn_complete', False)
-                ) or was_interrupted
-                _owed_to_cancelled = (
-                    self._consume_cancelled_terminal()
-                    if _is_terminal_event
-                    else False
-                )
                 # Warning: deliberately do **not** trigger on_audio_done here (issue #1566's audio-completion signal;
                 # see _transport.py's response.audio.done branch). Gemini (native +
                 # lanlan.app free proxy) has only turn_complete as its end signal, and it can
@@ -1255,6 +1246,11 @@ class _GeminiMixin:
                 # this issue. Gemini continues relying on the frontend give-up timer:
                 # missing the signal is an acceptable degradation; sending it early is not.
                 if getattr(server_content, 'turn_complete', False):
+                    # Consume once per terminal event. An interrupted completion
+                    # was classified above. For normal completion, first let
+                    # new content invalidate stale debt as usual.
+                    if not was_interrupted:
+                        _owed_to_cancelled = self._consume_cancelled_terminal()
                     # Gemini Live API does not return token counts; record call counts only.
                     try:
                         from utils.token_tracker import TokenTracker

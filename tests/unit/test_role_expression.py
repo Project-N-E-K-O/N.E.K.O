@@ -494,10 +494,14 @@ async def test_user_correction_during_a_tool_call_keeps_only_the_original_contex
     assert "previous-choice" not in _saved(client)
 
 
-async def test_default_off_typed_turn_is_unchanged(monkeypatch):
+@pytest.mark.parametrize("setting", [None, "0"])
+async def test_typed_turn_without_a_role_is_unchanged(monkeypatch, setting):
     from tests.unit.test_turn_context_providers import _drive_text_turn
 
-    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    if setting is None:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", setting)
     monkeypatch.setattr(expression, "begin", lambda *_: pytest.fail("unexpected role input"))
     context = (await _drive_text_turn(monkeypatch))["turn_context"]
     assert context.read_advice is None

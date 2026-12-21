@@ -176,13 +176,13 @@ def test_no_numeric_coercion_or_truncated_text_match():
         row = {**_FACT, "_tier": "fact", key: first}
         assert len(mtc._render([row, {**row, key: second}], "en")[2]) == 2
 
-@pytest.mark.parametrize('setting', [None, '0'])
-async def test_legacy_render_keeps_original_behavior(tmp_path, monkeypatch, setting):
+@pytest.mark.parametrize("setting, copies", [(None, 1), ("0", 2), ("1", 1)])
+async def test_duplicate_render_follows_runtime_switch(tmp_path, monkeypatch, setting, copies):
     if setting is None:
         monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
     else:
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", setting)
     result = await _recall(tmp_path, [deepcopy(_FACT), deepcopy(_FACT)])
     assert result["result"] == "matched"
-    assert result["memory_ids"] == ["f1", "f1"]
-    assert result["context"].count(_LINE) == 2
+    assert result["memory_ids"] == ["f1"] * copies
+    assert result["context"].count(_LINE) == copies

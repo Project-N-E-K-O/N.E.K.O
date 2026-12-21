@@ -124,6 +124,32 @@ def _query_view(result):
     return {"text": text} if len(text) <= 1024 else {"length": len(text)}
 
 
+def _query_unavailable(call):
+    return ToolResult(
+        call_id=call.call_id, name=call.name, is_error=True,
+        output={"error": "task_query_unavailable", "retry": False},
+    )
+
+
+def guard_native_query(manager, session, call):
+    """Fence a legacy native lookup across the wait bubble and its one registry call."""
+    scope = actions.capture(manager, call.name, scope="session")
+    # A routed input can supersede the tool without a new speech start.
+    # A late transcript alone cannot establish a new turn.
+    owner = scope.owner
+    direct_input = owner.direct_input_revision if owner is not None else None
+    tool = manager.tool_registry.get(call.name)
+
+    def check():
+        if (getattr(manager, "session", None) is session
+                and manager.tool_registry.get(call.name) is tool and scope.current()
+                and (owner is None or owner.direct_input_revision == direct_input)):
+            return None
+        return _query_unavailable(call)
+
+    return check
+
+
 def capture_query(manager, session, call):
     """Pin the existing built-in lookup before lighting the wait bubble."""
     tool = manager.tool_registry.get(call.name)
@@ -131,10 +157,7 @@ def capture_query(manager, session, call):
         return None
 
     async def decline():
-        return ToolResult(
-            call_id=call.call_id, name=call.name, is_error=True,
-            output={"error": "task_query_unavailable", "retry": False},
-        )
+        return _query_unavailable(call)
 
     try:
         host = get_runtime(manager)

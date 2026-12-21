@@ -76,7 +76,8 @@ async def _append_turn(sandbox, monkeypatch, config, role, previous_content, que
     assert not [name for name, original in original_stores.items() if getattr(runtime, name) is not original]
 
 
-async def test_role_runtime_off_on_off_preserves_chat_and_prompt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("activated", [None, "1"], ids=["default", "explicit"])
+async def test_role_runtime_off_on_off_preserves_chat_and_prompt(tmp_path, monkeypatch, activated):
     from main_logic.role_runtime.runtime import close_all, get_runtime
     from services.chat_history.store import browse
     from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
@@ -97,7 +98,7 @@ async def test_role_runtime_off_on_off_preserves_chat_and_prompt(tmp_path, monke
     archive = config.memory_dir / role / "time_indexed.db"
     turns = (
         ("0", "旧书签上写着雨停后去看蓝花楹。", "记住啦。"),
-        ("1", "书架留一点位置给明天。", "给明天留了一个位置。"),
+        (activated, "书架留一点位置给明天。", "给明天留了一个位置。"),
         ("0", "青瓷杯还在窗台上吗？", "还在呢。"),
     )
     sandbox = tmp_path / "lane"
@@ -105,7 +106,10 @@ async def test_role_runtime_off_on_off_preserves_chat_and_prompt(tmp_path, monke
     previous = []
     expected = []
     for flag, question, answer in turns:
-        monkeypatch.setenv("NEKO_ROLE_RUNTIME", flag)
+        if flag is None:
+            monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+        else:
+            monkeypatch.setenv("NEKO_ROLE_RUNTIME", flag)
         config = _make_config_manager(tmp_path)
         assert config.config_dir.resolve() == card.parent.resolve()
         assert config.memory_dir.resolve() == archive.parent.parent.resolve()
@@ -113,7 +117,7 @@ async def test_role_runtime_off_on_off_preserves_chat_and_prompt(tmp_path, monke
         assert prompt in prompts[role]
         manager = SimpleNamespace(lanlan_name=role, lanlan_basic_config=characters)
         owner = get_runtime(manager)
-        assert (owner is not None) == (flag == "1")
+        assert (owner is not None) == (flag == activated)
         if owner is not None:
             branch = owner.kernel.fork(owner.root, "game", permissions=frozenset({"publish", "share"}))
             owner.kernel.publish(branch, {"round": 1})

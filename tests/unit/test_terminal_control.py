@@ -234,7 +234,7 @@ def scopes_enabled(monkeypatch, request) -> bool:
         monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
     else:
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", request.param)
-    return request.param == "1"
+    return request.param != "0"
 
 
 def _scope_frame(controller: _LiveSocket) -> dict:

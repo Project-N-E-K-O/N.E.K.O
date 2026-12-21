@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -9,15 +10,58 @@ import pytest
 from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
 from main_logic import core
 from main_logic.omni_realtime_client import OmniRealtimeClient
-from main_logic.tool_calling import ToolRegistry
+from main_logic.role_runtime.runtime import get_runtime
+from main_logic.tool_calling import ToolCall, ToolRegistry
 from tests.unit.test_core_game_route_memory_contract import _make_transcript_manager
 from tests.unit.test_realtime_tool_ownership import (
+    _GeminiSession,
     _QueueSocket,
+    _gemini_response,
     _no_server_vad_client,
     _raw_tool_event,
     _wait_for_tool_tasks,
 )
-from tests.unit.test_role_expression import _owner
+from utils.config_manager.reserved_schema import assign_new_character_uid
+
+
+def _voice_query_manager(monkeypatch, started, release, mode, *, role="Lan"):
+    if mode is None:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", mode)
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    manager = _make_transcript_manager()
+    manager.lanlan_name = role
+    manager._fire_task = lambda coro: coro.close()
+    manager._is_agent_enabled = manager._nekopower_master_on = lambda: True
+    manager._push_focus_thinking = AsyncMock()
+    manager._focus_inline_decision = AsyncMock()
+    manager._start_turn_context = Mock()
+    manager.user_language = "en"
+    manager.input_mode = "voice"
+    manager.tool_registry = ToolRegistry()
+    manager._register_task_tools()
+    profile = {}
+    assign_new_character_uid(profile)
+    manager.lanlan_basic_config = {manager.lanlan_name: profile}
+
+    async def answer(_route, payload):
+        started.set()
+        await release.wait()
+        return {"text": f"progress on task {payload['id']}"}, True
+
+    manager._post_to_task_system = AsyncMock(side_effect=answer)
+    return manager
+
+
+def _assert_query_partition(owner, mode):
+    if mode == "0":
+        assert owner is None
+    else:
+        active = any(row.kind == "task_query" for row in owner.kernel.list_sessions())
+        assert active == (mode == "1")
 
 
 @pytest.mark.unit
@@ -25,6 +69,7 @@ from tests.unit.test_role_expression import _owner
 @pytest.mark.parametrize("order,provider", [(order, provider) for order in (
     "before", "during", "after", "older", "correction", "interrupt", "session", "reload",
     "idless", "missing_transcript_id", "corrected_then_older", "sequential", "duplicate_start",
+    "rotated_idless", "rotated_missing_transcript_id",
     "rotated_before", "rotated_during", "rotated_after", "rotated_older", "rotated_sequential",
     "interrupted_reply", "prior_announcement", "rotated_missing_response_id", "late_unannounced",
     "rotated_corrected_then_older", "rotated_session", "rotated_reload", "rotated_duplicate_start",
@@ -45,10 +90,31 @@ from tests.unit.test_role_expression import _owner
     ("rotated_expired_open_forward", "raw"), ("rotated_expired_open_reverse", "raw"),
 ])
 async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order, provider):
-    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
-    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
-    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
-    manager = _make_transcript_manager()
+    await _run_raw_query(monkeypatch, order, provider, "1")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["0", None], ids=["disabled", "default"])
+@pytest.mark.parametrize("provider", ["raw", "proxy"])
+@pytest.mark.parametrize("order", [
+    "during", "rotated_before", "rotated_during", "rotated_after",
+    "rotated_idless", "rotated_missing_transcript_id", "interrupt",
+])
+async def test_default_native_query_matches_legacy_transport(monkeypatch, mode, provider, order):
+    await _run_raw_query(monkeypatch, order, provider, mode)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["raw", "proxy"])
+async def test_default_native_query_stops_on_session_change(monkeypatch, provider):
+    await _run_raw_query(monkeypatch, "rotated_session", provider, None)
+
+
+async def _run_raw_query(monkeypatch, order, provider, mode):
+    started, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    manager = _voice_query_manager(monkeypatch, started, release, mode)
     full_turn = order.startswith("rotated_")
     order = order.removeprefix("rotated_")
     content_first = order == "content_first"
@@ -67,21 +133,6 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     open_send = order in {"open_forward", "open_reverse"}
     queued = order == "queue"
     initial_sid = manager.current_speech_id
-    manager._fire_task = lambda coro: coro.close()
-    manager._is_agent_enabled = manager._nekopower_master_on = lambda: True
-    manager._push_focus_thinking = AsyncMock()
-    manager._focus_inline_decision = AsyncMock()
-    manager._start_turn_context = Mock()
-    manager.user_language = "en"
-    manager.input_mode = "voice"
-    manager.tool_registry = ToolRegistry()
-    manager._register_task_tools()
-    started, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
-
-    async def answer(_route, _payload):
-        started.set()
-        await release.wait()
-        return {"text": "progress on task B"}, True
 
     async def accept(text, **kwargs):
         result = await manager.handle_input_transcript(text, **kwargs)
@@ -89,7 +140,6 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             observed.set()
         return result
 
-    manager._post_to_task_system = AsyncMock(side_effect=answer)
     callbacks = {
         "get_host_turn_id": lambda: manager.current_speech_id,
         "on_input_transcript_with_route": accept,
@@ -117,7 +167,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt", **callbacks,
         )
     manager.session = client
-    owner = _owner(monkeypatch, manager)
+    owner = get_runtime(manager)
     client.on_tool_call = manager._make_tool_call_handler(client)
     socket = client.ws = _QueueSocket()
     client._on_connection_attached()
@@ -162,6 +212,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         event["arguments"] = json.dumps({"question": "task status", "id": "B"})
         socket.feed(event)
         await started.wait()
+        _assert_query_partition(owner, mode)
         if content_first and response_id == "second":
             assert client._current_response_source == "tool_result"
             assert client._begin_response_lifecycle.call_count == 2
@@ -237,7 +288,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             await ticket.done
 
     receive = asyncio.create_task(client.handle_messages())
-    # Without an announced response, keep dispatching the call but let the
+    # In full mode without an announced response, dispatch the call but let the
     # accepted transcript invalidate its result, even for a genuine late final.
     unproven = pending_a or order in {"prior_announcement", "missing_response_id", "late_unannounced"} or (
         not full_turn and order in {"during", "older"}
@@ -414,7 +465,8 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         release.set()
         socket.finish()
         await asyncio.wait_for(receive, 2)
-        await owner.aclose()
+        if owner is not None:
+            await owner.aclose()
 
     call_ids = ["lookup-b", "lookup-b2"] if order == "sequential" else ["lookup-b"]
     if queued:
@@ -434,6 +486,14 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         earlier = outputs.pop(0)
         assert earlier["call_id"] == "prior-query"
         assert json.loads(earlier["output"]) == {"error": "task_query_unavailable", "retry": False}
+    if mode in {"0", None}:
+        # A proxy with a named start and an unlabelled final cannot pair them.
+        # The transport treats that final as a new turn even with runtime off.
+        if order == "interrupt" or (provider == "proxy" and order == "missing_transcript_id"):
+            assert not outputs
+            return
+        # The default host also checks the session around the native lookup.
+        expected = mode == "0" or order != "session"
     if order == "sequential" and not full_turn:
         # The first result completed before the transcript. Its continuation
         # was announced, but the original call itself was never confirmed.
@@ -452,3 +512,160 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         for item in outputs:
             assert item["call_id"] == "lookup-b"
             assert json.loads(item["output"]) == {"error": "task_query_unavailable", "retry": False}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,order", [
+    (mode, order) for mode in ("0", None, "1")
+    for order in ("before", "during", "after", "buffered", "interrupt", "cancel")
+] + [
+    ("1", "correction"), ("1", "session"), ("1", "reload"),
+    (None, "session"), (None, "reload"), (None, "retire"),
+])
+async def test_gemini_task_query_without_utterance_id(monkeypatch, mode, order):
+    """A Gemini call ID identifies the tool, never the utterance being transcribed."""
+    await _run_gemini_query(monkeypatch, mode, order)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["server_interrupt", "server_interrupt_with_correction"])
+async def test_gemini_server_interruption_stays_with_one_role(monkeypatch, order):
+    """The same call ID on another role must still receive its answer exactly once."""
+    both = asyncio.Barrier(2)
+    async with asyncio.TaskGroup() as group:
+        group.create_task(_run_gemini_query(monkeypatch, None, order, both=both))
+        group.create_task(_run_gemini_query(monkeypatch, None, "during", both=both, role="Mia", task_id="A"))
+
+
+async def _run_gemini_query(monkeypatch, mode, order, *, both=None, role="Lan", task_id="B"):
+    import main_logic.omni_realtime_client._gemini_support as gemini_support
+
+    monkeypatch.setattr(gemini_support, "types", SimpleNamespace(FunctionResponse=SimpleNamespace))
+    started, release = asyncio.Event(), asyncio.Event()
+    manager = _voice_query_manager(monkeypatch, started, release, mode, role=role)
+    manager._clear_tts_pipeline = AsyncMock()
+    manager.send_user_activity = AsyncMock()
+    accepted = AsyncMock(wraps=manager.handle_input_transcript)
+    client = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gemini-live", api_type="gemini",
+        get_host_turn_id=manager.read_current_speech_id,
+        on_new_message=manager.handle_new_message,
+        on_input_transcript=accepted,
+        on_input_transcript_with_route=accepted,
+    )
+    manager.session = client
+    owner = get_runtime(manager)
+    client.on_tool_call = manager._make_tool_call_handler(client)
+    session = client.ws = client._gemini_session = _GeminiSession()
+    client._on_connection_attached()
+
+    async def receive(event):
+        await client._process_gemini_response(
+            event, provider_session=session, connection_generation=client._connection_generation,
+        )
+
+    async def send_content(**content):
+        event = _gemini_response()
+        event.server_content = SimpleNamespace(model_turn=None, **content)
+        await receive(event)
+
+    async def start_reply():
+        await send_content(output_transcription=SimpleNamespace(text="Checking."))
+
+    try:
+        async with asyncio.timeout(4):
+            await receive(_gemini_response(vad_signal_type="VAD_SIGNAL_TYPE_SOS"))
+            question = "Where are we with this task?"
+            if order == "before":
+                await send_content(input_transcription=SimpleNamespace(text=question))
+                await start_reply()
+                accepted.assert_awaited_once()
+
+            call = _gemini_response(calls=(("lookup-b", QUERY_TOOL_NAME),))
+            call.tool_call.function_calls[0].args = {"question": "task status", "id": task_id}
+            await receive(call)
+            await started.wait()
+            _assert_query_partition(owner, mode)
+            if both is not None:
+                await both.wait()  # Both roles have an outstanding query.
+            if order in {"during", "buffered", "correction"}:
+                text = "Never mind, I meant the other task." if order == "correction" else question
+                await send_content(input_transcription=SimpleNamespace(text=text))
+                # The SDK callback buffers fragments until the reply opens.
+                accepted.assert_not_awaited()
+                if order != "buffered":
+                    await start_reply()
+                    accepted.assert_awaited_once()
+            elif order == "interrupt":
+                await receive(_gemini_response(vad_signal_type="VAD_SIGNAL_TYPE_SOS"))
+            elif order in {"server_interrupt", "server_interrupt_with_correction"}:
+                # No second SOS or tool cancellation ID. The server itself
+                # reports the interruption and flushes any pending transcript.
+                if order == "server_interrupt_with_correction":
+                    await send_content(input_transcription=SimpleNamespace(text="Never mind, I meant the other task."))
+                await send_content(interrupted=True)
+                if order == "server_interrupt_with_correction":
+                    accepted.assert_awaited_once()
+            elif order == "cancel":
+                await receive(_gemini_response(cancelled_ids=("lookup-b",)))
+            elif order == "session":
+                manager.session = object()
+            elif order == "reload":
+                manager._reload_generation = owner.reload_generation + 1
+            elif order == "retire":
+                owner.revoke()
+            if both is not None:
+                await both.wait()  # Neither result can arrive before the interruption.
+            release.set()
+            await _wait_for_tool_tasks(client)
+            if order in {"after", "buffered"}:
+                if order == "after":
+                    await send_content(input_transcription=SimpleNamespace(text=question))
+                await start_reply()
+                accepted.assert_awaited_once()
+    finally:
+        release.set()
+        if owner is not None:
+            await owner.aclose()
+
+    manager._post_to_task_system.assert_awaited_once_with(
+        "/nekopower/query", {"text": "task status", "lanlan_name": role, "language": "en", "id": task_id},
+    )
+    manager._focus_inline_decision.assert_not_called()
+    manager._start_turn_context.assert_not_called()
+    assert not session.client_contents
+    if order in {"interrupt", "cancel", "server_interrupt", "server_interrupt_with_correction"}:
+        assert not session.tool_responses
+        return
+    [[output]] = session.tool_responses
+    assert output.id == "lookup-b" and output.name == QUERY_TOOL_NAME
+    if order in {"before", "after", "buffered"} or (order == "during" and mode != "1"):
+        assert output.response == {"result": f"progress on task {task_id}"}
+    else:
+        assert output.response == {"error": "task_query_unavailable", "retry": False}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_default_native_query_stops_before_lookup_if_role_reloads_in_wait_bubble(monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+    release.set()
+    manager = _voice_query_manager(monkeypatch, started, release, None)
+    session = manager.session = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt",
+    )
+    owner = get_runtime(manager)
+
+    async def reload(_):
+        manager._reload_generation = owner.reload_generation + 1
+
+    manager._push_focus_thinking = reload
+    try:
+        query = ToolCall(QUERY_TOOL_NAME, {"question": "task status"}, "lookup-b")
+        result = await manager._make_tool_call_handler(session)(query)
+        assert result.is_error and result.output == {"error": "task_query_unavailable", "retry": False}
+        manager._post_to_task_system.assert_not_awaited()
+    finally:
+        await owner.aclose()

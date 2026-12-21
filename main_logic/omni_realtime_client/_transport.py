@@ -1380,20 +1380,19 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     # Ahead of the finalize branches below on purpose: several
                     # of them `continue`, and a stale or non-finalizing
                     # terminal still proves the response is over.
-                    self.close_raw_tool_batch(
-                        _response_id_text(event.get("response_id"))
-                        or _response_id_text(
-                            (event.get("response") or {}).get("id")
-                            if isinstance(event.get("response"), dict)
-                            else None
-                        )
-                    )
                     response = event.get("response")
                     response_status = (
                         str(response.get("status") or "").strip().lower()
                         if isinstance(response, dict)
                         else ""
                     )
+                    if (
+                        response_status in {"canceled", "cancelled"}
+                        and event_response_id is not None
+                        and _response_id_text(response.get("id")) in (None, event_response_id)
+                    ):
+                        self._cancel_voice_query_reply(event_response_id)
+                    self.close_raw_tool_batch(event_response_id)
                     terminal_event = event
                     if self._recovered_voice_response:
                         # Release the registration even if the terminal omits

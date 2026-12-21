@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from contextlib import suppress
-from typing import TypeVar
+from typing import Literal, TypeVar
 from weakref import ref
 
 from . import composition, settings
@@ -98,12 +98,18 @@ class RoleRuntime:
         self.root = self.kernel.create("expression", permissions=_ROOT, priority=100, max_bytes=8192)
         self._input_revision = 0
         self._last_unscoped_input = 0
+        self._direct_input_revision = 0
         self._components: dict[str, object] = {}
         self._closing: asyncio.Task | None = None
 
     @property
     def input_revision(self) -> int:
         return self._input_revision
+
+    @property
+    def direct_input_revision(self) -> int:
+        """Last input claimed directly by a route, independent of native transcripts."""
+        return self._direct_input_revision
 
     @property
     def reload_generation(self) -> int:
@@ -220,12 +226,17 @@ def get_runtime(manager) -> RoleRuntime | None:
         raise
     return owner
 
-def interrupt(manager, *, scoped_transcript: bool = False) -> None:
+
+def interrupt(
+    manager, *, source: Literal["direct", "synthetic", "transcript", "scoped_transcript"] = "direct",
+) -> None:
     """Cancel stale role work without allocating a runtime or waiting for cleanup."""
     owner = getattr(manager, "_role_runtime", None)
     if isinstance(owner, RoleRuntime) and owner.current():
         owner._input_revision += 1
-        if not scoped_transcript:
+        if source == "direct":
+            owner._direct_input_revision = owner._input_revision
+        if source != "scoped_transcript":
             owner._last_unscoped_input = owner._input_revision
         owner._notify("interrupt")
 

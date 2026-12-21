@@ -26,10 +26,12 @@ def local(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("enabled", [False, True])
-async def test_original_observations_survive_a_correction_and_reopen(tmp_path, monkeypatch, enabled):
-    if not enabled:
+@pytest.mark.parametrize("setting, enabled", [(None, True), ("0", False), ("1", True)])
+async def test_original_observations_survive_a_correction_and_reopen(tmp_path, monkeypatch, setting, enabled):
+    if setting is None:
         monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", setting)
     name = "Neko"
     facts, _ = _fact_store(tmp_path)
     pins = _store(tmp_path)

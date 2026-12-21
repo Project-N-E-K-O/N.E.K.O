@@ -585,7 +585,7 @@ async def test_drawing_guess_line_uses_one_local_game_slot(monkeypatch, case):
     monkeypatch.setattr(resources, "inference_budget", pool)
     monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"YUI": manager})
     if case == "disabled":
-        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     calls = []
 
     def receive(result):

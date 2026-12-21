@@ -290,7 +290,7 @@ async def test_first_output_rechecks_opening_inside_lock(monkeypatch, case):
         """Stop before any output, including the normal error fallback."""
 
     if case == "disabled":
-        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     mgr = await _claimed_turn()
     lifecycle = ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, "Yui", screenshot_request_id="old-round")
     previous_activity = mgr.state.last_user_activity

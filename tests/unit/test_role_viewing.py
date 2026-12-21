@@ -35,7 +35,7 @@ def activity(reader):
 
 
 def test_host_off(monkeypatch):
-    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     manager = SimpleNamespace(lanlan_name="A", lanlan_basic_config={
         "A": {"_reserved": {"character_uid": "a" * 32}},
     })
@@ -85,7 +85,7 @@ async def test_builtin_position_requires_a_successful_write_for_the_same_watch(r
 
     monkeypatch.setattr(shared_state, "get_session_manager", not_ready)
     assert scene._viewing("Pine") is None
-    monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     monkeypatch.setattr(shared_state, "get_session_manager", lambda: pytest.fail("unexpected lookup"))
     await scene._record_watch(state, "Pine", "next", 6, event)
     assert written == [("watch", 3, event), ("watch", 5, event), ("next", 6, event)]

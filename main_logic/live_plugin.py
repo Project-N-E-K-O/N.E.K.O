@@ -17,9 +17,9 @@ _ENVELOPE = 96
 
 
 def enabled():
-    from config.session_settings import role_runtime_enabled
+    from config.session_settings import role_runtime_explicitly_enabled
 
-    return os.getenv("NEKO_OPENAI_LIVE_PLUGINS") == "1" and role_runtime_enabled()
+    return os.getenv("NEKO_OPENAI_LIVE_PLUGINS") == "1" and role_runtime_explicitly_enabled()
 
 
 def _json(value):

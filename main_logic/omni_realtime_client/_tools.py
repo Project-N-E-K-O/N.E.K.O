@@ -59,6 +59,7 @@ class _ToolBatchEntry:
     # its result would still be collected.
     abandoned: bool = False
     announced_voice: bool = False
+    cancel_reply_with_parent: bool = False
 
 
 @dataclass
@@ -306,6 +307,30 @@ class _ToolingMixin:
         self._tool_batch_entries_by_task()[task] = entry
         batch.changed.set()
         return entry
+
+    def _cancel_voice_query_reply(self, response_id: str) -> None:
+        """Stop only the unsent continuation, never an executing tool."""
+        if (
+            response_id != self._current_response_id
+            or self._announced_voice_epoch != self._current_turn_epoch
+        ):
+            return
+        key = (self._connection_generation, self._tool_scope_generation, response_id)
+        # A sealed collector may already be queued behind the parent, so it
+        # is no longer in the open-batch registry. Refuse ambiguous ID reuse.
+        matches = [
+            (task, batch) for task, batch in self._tool_batch_by_collector_task().items()
+            if not task.done() and batch.registry_key == key
+        ]
+        if len(matches) != 1:
+            return
+        collector, batch = matches[0]
+        if batch.closed or not all(entry.cancel_reply_with_parent for entry in batch.entries):
+            return
+        # The collector owns the exact arbiter ticket. Do not use call IDs:
+        # those can recur on the next response or another batch in this turn.
+        self._seal_tool_batch(batch)
+        collector.cancel()
 
     def close_raw_tool_batch(self, response_id: str | None) -> None:
         """Mark the batch a provider response issued as complete.
@@ -713,6 +738,16 @@ class _ToolingMixin:
             response_id is not None and response_id == self._current_response_id
             and self._announced_voice_epoch == self._current_turn_epoch
         )
+        if entry.announced_voice:
+            from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
+
+            # Freeze the source now: set_tools() can replace a same-named
+            # plugin before the terminal. Some hosts dispatch builtins with
+            # no local definitions, but an explicit non-builtin always wins.
+            entry.cancel_reply_with_parent = call.name == QUERY_TOOL_NAME and not any(
+                tool.name == call.name and tool.metadata.get("source") != "builtin"
+                for tool in self._tool_definitions
+            )
         if batch.collector is None:
             self._register_tool_batch_collector(
                 batch,
