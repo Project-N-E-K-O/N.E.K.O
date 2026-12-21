@@ -227,7 +227,7 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first_reply", ["unannounced", "started", "finished"])
+@pytest.mark.parametrize("first_reply", ["unannounced", "started", "finished", "cancel_wait"])
 async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeypatch, first_reply):
     started, release = asyncio.Event(), asyncio.Event()
     manager = _voice_query_manager(monkeypatch, started, release, None)
@@ -238,6 +238,7 @@ async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeyp
     client._on_connection_attached()
     arbiter = client._ensure_response_arbiter()
     gate = _SendGate()
+    cancel_gate = _SendGate()
     send = socket.send
 
     async def block_second(payload):
@@ -271,9 +272,23 @@ async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeyp
                 await original.terminal
 
             await _game_message(monkeypatch, manager, {"data": "Let's play!"})
+            if first_reply == "cancel_wait":
+                client._send_semaphore = cancel_gate
             gate.release.set()
             await _wait_for_tool_tasks(client)
-            if first_reply != "finished":
+            if first_reply == "cancel_wait":
+                await cancel_gate.entered.wait()
+                socket.feed(done)
+                await original.terminal
+                socket.feed({"type": "response.created", "response": {"id": "other"}})
+                while "other" not in arbiter._server_response_ids:
+                    await asyncio.sleep(0)
+                cancel_gate.release.set()
+                await original.completed
+                assert not successor.sent.done()
+                assert socket.sent == [first]
+                socket.feed({"type": "response.done", "response": {"id": "other"}})
+            elif first_reply != "finished":
                 assert arbiter._response_owner is arbiter._current is original
                 assert not successor.sent.done()
                 if first_reply == "unannounced":
@@ -283,13 +298,15 @@ async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeyp
             await successor.sent
             assert not successor.started.done()
             assert original.submitted_item_event_ids == [first["event_id"]]
-            assert sum(e["type"] == "response.cancel" for e in socket.sent) == int(first_reply != "finished")
+            cancel_needed = first_reply in ("unannounced", "started")
+            assert sum(e["type"] == "response.cancel" for e in socket.sent) == int(cancel_needed)
             assert [e for e in socket.sent if "item" in e] == [first]
             socket.feed({"type": "response.created", "response": {"id": "next"}})
             socket.feed({"type": "response.done", "response": {"id": "next"}})
             await successor.done
             await arbiter.wait_until_idle(timeout=1)
     finally:
+        cancel_gate.release.set()
         gate.release.set()
         release.set()
         socket.finish()

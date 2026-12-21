@@ -1014,15 +1014,18 @@ class _ToolingMixin:
             if result.delivery_check is not None
         }
         pair_remaining = False
+        output_expired = False
         origin = ("tool_result", owner.scope_generation) if announced_voice and owner is not None else None
 
         def prepare_output(event: Dict[str, Any]) -> None:
+            nonlocal output_expired
             # Only pre_send can say definitively that no transport write was
             # attempted. The ownership guard also runs *after* a failed send.
             pairing = pair_remaining and event.get("type") == "conversation.item.create"
             if not pairing and len(guarded) == len(results) and all(
                 result.for_delivery() is not result for result in guarded.values()
             ):
+                output_expired = True
                 raise _EventExpiredBeforeWrite("tool output expired before dispatch")
             result = guarded.get(id(event))
             if result is not None and (current := result.for_delivery()) is not result:
@@ -1034,24 +1037,32 @@ class _ToolingMixin:
             if owner is not None and owner.scope_generation == self._identified_voice_scope:
                 self._pending_voice_origin = origin
 
+        def check_cancel(_event: Dict[str, Any]) -> None:
+            # A bare cancel would interrupt a successor if the first item
+            # finished while this cancel waited for the send semaphore.
+            if not arbiter.owns_live_response(ticket):
+                raise _EventExpiredBeforeWrite("tool response no longer owned")
+
         async def _send_owned_event(event: Dict[str, Any]) -> None:
             nonlocal pair_remaining
-            is_cancel = event.get("type") == "response.cancel"
+            if event.get("type") == "response.cancel":
+                try:
+                    await self.send_event(
+                        event,
+                        send_guard=lambda: owner is None or self._tool_task_connection_is_current(owner),
+                        pre_send=check_cancel if output_expired else None,
+                    )
+                except _EventExpiredBeforeWrite:
+                    # The ticket lost ownership before any cancel was written.
+                    return
+                return
             is_item = event.get("type") == "conversation.item.create"
             if batch is not None and event is item_events[0]:
                 batch.waiting_for_first_item = True
             # After a successful write, finish pairing an explicit-response
             # batch under the same owner. prepare_output still replaces stale
             # data, and response.create still needs a current result.
-            sent = await self.send_event(
-                event,
-                pre_send=None if is_cancel else prepare_output,
-                send_guard=(
-                    (lambda: owner is None or self._tool_task_connection_is_current(owner))
-                    if is_cancel
-                    else may_send_reply
-                ),
-            )
+            sent = await self.send_event(event, pre_send=prepare_output, send_guard=may_send_reply)
             if sent and is_item and guarded:
                 pair_remaining = not self._realtime_protocol_capabilities.responds_to_conversation_items
 

@@ -312,6 +312,14 @@ class RealtimeResponseArbiter(
     def current_source(self) -> str | None:
         return self._current.source if self._current is not None else None
 
+    def owns_live_response(self, ticket: ResponseTicket) -> bool:
+        """An interrupted ticket may still own the reply until its terminal."""
+        owner = self._response_owner
+        return (
+            owner is not None and owner.ticket is ticket
+            and owner.terminal is not None and not owner.terminal.done()
+        )
+
     def response_source_for(self, response_id: str | None) -> str | None:
         """Return the confirmed owner of this response, never a queued request."""
         owner = self._response_owner

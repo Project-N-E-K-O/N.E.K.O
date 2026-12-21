@@ -582,10 +582,7 @@ class _ArbiterDispatchMixin:
                     queued.event_ids = frozenset(queued.submitted_item_event_ids)
                     if not queued.submitted_item_event_ids:
                         queued.item_committed = queued.response_send_started = False
-                    elif (
-                        self._response_owner is queued and not queued.terminal.done()
-                        and not queued.server_vad_won_during_response_send
-                    ):
+                    elif self.owns_live_response(queued.ticket) and not queued.server_vad_won_during_response_send:
                         # The first item already owns a response. Release the
                         # producer without letting the next ticket steal it.
                         queued.interrupted = True
