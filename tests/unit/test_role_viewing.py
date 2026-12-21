@@ -211,10 +211,11 @@ async def test_one_watch_keeps_successful_reports_in_acceptance_order(
             loop.call_soon_threadsafe(entered.set)
             assert release.wait(10)
             if case == "late_return":
-                return
+                return None
         elif case == "failed":
             raise ValueError("save failed")
         library.record_watch(*args)
+        return None
 
     monkeypatch.setattr(movies.scene, "_library_call", save)
     watch = movies.activate("Fern", "first")
