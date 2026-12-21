@@ -37,6 +37,6 @@ def test_negated_or_part_of_another_word_is_not(text):
     assert _infer_emotion_from_text(text)[0] is None
 
 
-@pytest.mark.parametrize("form", ["был бы рад", "была бы рада", "были бы рады"])
+@pytest.mark.parametrize("form", ["был бы рад", "была бы рада", "были бы рады", "бы рад", "бы рада"])
 def test_would_be_glad_does_not_outweigh_sadness(form):
     assert _infer_emotion_from_text(f"Я {form} помочь, но мне грустно") == ("sad", 1)
