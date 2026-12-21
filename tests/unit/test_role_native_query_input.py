@@ -113,6 +113,9 @@ async def test_game_input_during_native_query(monkeypatch, phase, message, super
     ("raw", "queued", None, True), ("raw", "item", None, True), ("raw", "continuation", None, True),
     ("proxy", "item", None, True), ("raw", "item", "1", True),
     ("raw", "mixed", None, True), ("proxy", "mixed", None, True),
+    ("raw", "second", None, True), ("proxy", "second", None, True),
+    ("raw", "second", "1", True), ("raw", "second", "0", True),
+    ("raw", "second", None, False), ("raw", "retired", None, True),
     ("raw", "item", None, False), ("raw", "item", "0", True),
 ])
 async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode, changed):
@@ -127,6 +130,7 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
     client._on_connection_attached()
     arbiter = client._ensure_response_arbiter()
     gate = _SendGate()
+    two_queries = phase in ("second", "retired")
     if phase == "queued":
         arbiter.pause_dispatch("blocked")
     elif phase in ("item", "mixed"):
@@ -143,11 +147,11 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
     else:
         send = socket.send
 
-        async def block_continuation(payload):
+        async def block_after_first_write(payload):
             await send(payload)
             client._send_semaphore = gate
 
-        socket.send = block_continuation
+        socket.send = block_after_first_write
 
     receive = asyncio.create_task(client.handle_messages())
     try:
@@ -159,6 +163,11 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
             })
             if phase == "mixed":
                 socket.feed(_raw_tool_event("other"))
+            elif two_queries:
+                socket.feed({
+                    **_raw_tool_event("lookup-c"), "name": QUERY_TOOL_NAME,
+                    "arguments": json.dumps({"question": "another task", "id": "C"}),
+                })
             await started.wait()
             release.set()
             if phase == "queued":
@@ -166,8 +175,10 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
                     await asyncio.sleep(0)
             else:
                 await gate.entered.wait()
-            assert len(socket.sent) == int(phase == "continuation")
+            assert len(socket.sent) == int(phase == "continuation" or two_queries)
             await _game_message(monkeypatch, manager, {"data": "Let's play!"} if changed else None)
+            if phase == "retired":
+                client.note_user_turn_started()
             assert manager.session is client
             gate.release.set()
             arbiter.resume_dispatch()
@@ -192,6 +203,18 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
         assert query["call_id"] == "lookup-b"
         assert json.loads(query["output"]) == {"error": "task_query_unavailable", "retry": False}
         assert sibling["call_id"] == "other" and sibling["output"] == "sibling"
+    elif two_queries:
+        first, *rest = [event["item"] for event in socket.sent if "item" in event]
+        assert first["call_id"] == "lookup-b" and first["output"] == "progress on task B"
+        if phase == "retired" or (stale and provider == "proxy"):
+            assert not rest
+        else:
+            [second] = rest
+            assert second["call_id"] == "lookup-c"
+            if stale:
+                assert json.loads(second["output"]) == {"error": "task_query_unavailable", "retry": False}
+            else:
+                assert second["output"] == "progress on task C"
     elif stale and phase != "continuation":
         assert socket.sent == []
     else:
@@ -199,7 +222,7 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
         assert item["call_id"] == "lookup-b" and item["output"] == "progress on task B"
     expect_create = provider == "raw" and (not stale or phase == "mixed")
     assert sum(e["type"] == "response.create" for e in socket.sent) == int(expect_create)
-    manager._post_to_task_system.assert_awaited_once()
+    assert manager._post_to_task_system.await_count == (2 if two_queries else 1)
 
 
 @pytest.mark.unit
