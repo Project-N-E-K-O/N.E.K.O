@@ -567,6 +567,52 @@ async def test_persona_game_line_discards_hidden_answer_for_non_reveal_events(mo
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_persona_without_a_session_registry_keeps_the_original_model_call(monkeypatch, explicit):
+    from main_routers import shared_state
+
+    if explicit:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    else:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    monkeypatch.setitem(shared_state._state, "session_manager", shared_state._UNSET)
+    calls = []
+    _install_fake_character_llm(monkeypatch, '{"line":"Keep guessing!"}', on_response=calls.append)
+    args = {
+        "session": {"session_id": "line", "phase": "user_guessing", "ai_word_id": "train"},
+        "locale": "en", "character_name": "YUI",
+    }
+    assert await dgr._generate_persona_chat_line(**args, user_text="Hi", event="guessing_chat") == "Keep guessing!"
+    assert len(calls) == 1
+    assert await dgr._generate_persona_game_line(
+        **args, event="ai_drawing_ready", fallback="Local.",
+    ) == ("Keep guessing!", "persona_model")
+    assert len(calls) == 2
+
+
+@pytest.mark.unit
+def test_captured_persona_cannot_outlive_the_registry(monkeypatch):
+    from main_routers import shared_state
+    from main_routers.game_router._drawing_guess_models import _persona_scope
+
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    owner = SimpleNamespace(kernel=SimpleNamespace(role_id="role"), current=lambda: True, reload_generation=0)
+    monkeypatch.setitem(shared_state._state, "session_manager", {"YUI": SimpleNamespace(_role_runtime=owner)})
+    role_id, current = _persona_scope("YUI")
+    assert role_id == "role" and current()
+    monkeypatch.setitem(shared_state._state, "session_manager", shared_state._UNSET)
+    assert not current()
+
+    def broken_registry():
+        raise RuntimeError("bad registry configuration")
+
+    monkeypatch.setattr(shared_state, "get_session_manager", broken_registry)
+    with pytest.raises(RuntimeError, match="bad registry configuration"):
+        _persona_scope("YUI")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["chat", "event", "partial", "malformed", "timeout", "busy", "disabled", "hidden"])
 async def test_drawing_guess_line_uses_one_local_game_slot(monkeypatch, case):
     from contextlib import nullcontext
@@ -638,7 +684,7 @@ async def test_drawing_guess_line_uses_one_local_game_slot(monkeypatch, case):
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", [
-    "replaced", "retired", "reload", "setup", "queued_reload", "queued_replace", "closing",
+    "replaced", "retired", "reload", "setup", "queued_reload", "queued_replace", "closing", "registry_lost",
 ])
 async def test_persona_line_stays_with_the_original_role(monkeypatch, boundary):
     from main_logic.role_runtime import composition, resources, runtime
@@ -651,7 +697,7 @@ async def test_persona_line_stays_with_the_original_role(monkeypatch, boundary):
         lanlan_name="YUI", character_basic_config={"YUI": {"_reserved": {"character_uid": "a" * 32}}},
     )
     active = {"YUI": manager}
-    monkeypatch.setattr(shared_state, "get_session_manager", lambda: active)
+    monkeypatch.setitem(shared_state._state, "session_manager", active)
     owner = runtime.get_runtime(manager)
     pool = resources.InferenceBudget(max_concurrent=1)
     monkeypatch.setattr(resources, "inference_budget", pool)
@@ -664,6 +710,8 @@ async def test_persona_line_stays_with_the_original_role(monkeypatch, boundary):
             owner.revoke()
         elif boundary == "replaced":
             active["YUI"] = SimpleNamespace(lanlan_name="YUI")
+        elif boundary == "registry_lost":
+            monkeypatch.setitem(shared_state._state, "session_manager", shared_state._UNSET)
         elif boundary == "reload":
             manager._reload_generation = 1
 

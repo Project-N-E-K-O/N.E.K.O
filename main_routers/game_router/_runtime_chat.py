@@ -241,11 +241,18 @@ async def _aim_options(game_type: str, session_id: str, character_name: str, eve
     if not settings.enabled():
         return {}, None
     from main_logic.role_runtime.install_game import aim_options
+    from main_routers.shared_state import SharedStateNotInitialized
 
     from . import runtime as _rt
 
     match = _rt._find_game_route_state_for_session(game_type, session_id, character_name)
-    return await aim_options(_rt.get_session_manager().get(character_name), match, event)
+    if match is None:
+        return {}, None
+    try:
+        sessions = _rt.get_session_manager()
+    except SharedStateNotInitialized:
+        return {}, None
+    return await aim_options(sessions.get(character_name), match, event)
 
 
 async def _run_game_chat(

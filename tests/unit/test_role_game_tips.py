@@ -86,6 +86,17 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         return ctx
 
     try:
+        # The live game session can precede the optional role registry.
+        from main_routers import shared_state
+
+        with monkeypatch.context() as startup:
+            startup.setitem(shared_state._state, "session_manager", shared_state._UNSET)
+            startup.setattr(games, "get_session_manager", shared_state.get_session_manager)
+            assert await aim() is None
+            startup.setattr(games, "get_session_manager", Mock(side_effect=RuntimeError("invalid registry")))
+            with pytest.raises(RuntimeError, match="invalid registry"):
+                await aim()
+
         assert not await command(f"「{_HIDE}」")
         assert not await command(_HIDE + "？")
         assert not await command(_HIDE + "，换个游戏吧")
