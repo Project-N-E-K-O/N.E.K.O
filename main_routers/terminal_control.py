@@ -255,7 +255,8 @@ class _Roster:
     take_now: bool = False
     cycle_started: float = 0.0
     poll_task: asyncio.Task | None = None
-    switching: bool = False
+    # Non-None while a handover owns the slot. Expiry can wait for its exit.
+    switching: asyncio.Event | None = None
     # A send the controller has begun (see TEXT_OPENING_S): monotonic deadline,
     # and whether its text is still to come after a start_session.
     opening_until: float = 0.0
@@ -976,9 +977,18 @@ async def finish_departure(departure: Departure | None, *, require_manager: bool
         return
     roster = _rosters.get(departure.terminal.lanlan_name)
     target = departure.grant_to
-    if roster is None or roster.holder is not None or target.role != ROLE_READONLY:
+    if roster is None or target not in roster.terminals:
         return
-    await _switch(roster, target, old=None, require_manager=require_manager)
+    generation = roster.handover_gen
+    while roster.holder is None and target.role == ROLE_READONLY:
+        if not require_manager or roster.switching is None:
+            await _switch(roster, target, old=None, require_manager=require_manager)
+            return
+        # Both participants in the previous switch may have expired. Its
+        # replacement must wait for the slot, not reserve it against a reconnect.
+        await roster.switching.wait()
+        if _rosters.get(roster.lanlan_name) is not roster or roster.handover_gen != generation:
+            return
 
 
 def _remove_reader(roster: _Roster, terminal: Terminal) -> None:
@@ -1586,7 +1596,7 @@ async def _switch(
     """
     if roster.switching or new.role != ROLE_READONLY:
         return False
-    roster.switching = True
+    finished = roster.switching = asyncio.Event()
     gen = roster.handover_gen
     try:
         manager = roster.manager()
@@ -1639,7 +1649,7 @@ async def _switch(
                 if not window.matches(new.websocket, roster.lanlan_name, manager):
                     _expire(new, manager)
                     return False
-                if require_manager and manager is None:
+                if require_manager and (manager is None or _rosters.get(roster.lanlan_name) is not roster):
                     # The slot was removed while the UID replacement was waiting.
                     if roster.reservation is not None and roster.reservation.matches(new):
                         _cancel_reservation(roster)
@@ -1710,7 +1720,8 @@ async def _switch(
                 logger.debug("[%s] promoted terminal catch-up failed: %s", roster.lanlan_name, exc)
         return True
     finally:
-        roster.switching = False
+        roster.switching = None
+        finished.set()
         if (roster.take_now and roster.approved and roster.check is None
                 and roster.waiting and roster.holder is not None):
             # A take-now approved while this switch ran its callbacks was

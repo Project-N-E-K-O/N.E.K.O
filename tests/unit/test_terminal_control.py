@@ -2007,6 +2007,72 @@ async def test_seen_page_can_take_control_when_admission_expires_old_uid(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["replacement", "removed", "reader_left", "new_controller"])
+async def test_expiry_during_switch_rechecks_the_surviving_reader_after_unlock(monkeypatch, outcome) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager, ids, holder, first = await _fixed_controller(monkeypatch)
+    sessions = websocket_router.get_session_manager()
+    other = sessions["Mia"] = _Manager()
+    peer = _LiveSocket("peer", "peer")
+    requesting = _LiveSocket("requesting", "requesting")
+    requesting.query_params["character_uid"] = "a" * 32
+    observer = _LiveSocket("observer", "observer")
+    pairs = [(holder, first), (peer, _connect(peer, "Mia"))]
+    try:
+        await _until(lambda: other.websocket is peer)
+        peer_id = ids["Mia"]
+        for page in (requesting, observer):
+            pairs.append((page, _connect(page)))
+            await _until(lambda: page.control("role"))
+        roster = terminal_control._rosters["Lan"]
+        async with manager.websocket_lock:
+            await _approved_and_switching(holder, requesting)
+            await _until(lambda: roster.switching)
+            manager.websocket = None
+            manager._window_registry_uid = "b" * 32
+            terminal_control.expire_mismatched_windows("Lan", manager)
+            await _settle()  # the expiry grant runs before the old switch can finish
+            assert roster.switching and roster.holder is None and roster.reservation is None
+            assert not observer.control("action_scope")
+            if outcome == "reader_left":
+                await _close(pairs[-1])
+            elif outcome == "new_controller":
+                # A different tab reclaimed its reserved place while the old
+                # switch still held the slot. Its socket bind also waits for the lock.
+                incoming = _LiveSocket("incoming", "incoming")
+                terminal_control._set_reservation(roster, "tid", "incoming", strict=True)
+                pairs.append((incoming, _connect(incoming)))
+                await _until(lambda: roster.holder is not None and roster.holder.websocket is incoming)
+            if outcome != "removed":
+                replacement = sessions["Lan"] = _Manager()
+                replacement.websocket_lock = manager.websocket_lock
+                replacement.lanlan_name = "Lan"
+                replacement.character_basic_config = {"Lan": {"_reserved": {"character_uid": "b" * 32}}}
+                terminal_control.expire_mismatched_windows("Lan", replacement)
+            else:
+                del sessions["Lan"]
+                terminal_control.expire_mismatched_windows("Lan", None)
+
+        await _until(lambda: not roster.switching)
+        await _settle()
+        assert holder.close_code == requesting.close_code == 4409
+        assert not requesting.control("action_scope")
+        assert other.websocket is peer and peer_id == ids["Mia"]
+        if outcome == "replacement":
+            assert replacement.websocket is observer and roster.holder.websocket is observer
+            assert ids["Lan"] == roster.holder.session_uuid
+            assert [r["role"] for r in observer.control("role")] == ["readonly", "controller"]
+            assert observer.control("action_scope") == [_scope_frame(observer)]
+        elif outcome == "new_controller":
+            assert replacement.websocket is incoming and roster.holder.websocket is incoming
+            assert not observer.control("action_scope")
+        else:
+            assert roster.holder is None and not observer.control("action_scope")
+    finally:
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
 async def test_expired_controller_does_not_promote_a_page_awaiting_reload(monkeypatch) -> None:
     manager, _ids, old, old_task = await _fixed_controller(monkeypatch)
     stale = _LiveSocket("stale", "stale")
