@@ -1929,15 +1929,25 @@ class LifecycleMixin:
 
         live_session = self.session
         live_socket = getattr(self, "websocket", None)
+        pinned_uid = window.pin(live_socket)
+        reload_generation = getattr(self, "_reload_generation", 0)
         if getattr(live_session, "waiting_for_voice_activation", False) is True:
             return
         boundary_id = getattr(self, "_memory_summary_boundary_id", None)
 
         def still_current():
+            # A fixed window can reconnect without a reload, or reload without
+            # replacing the socket. Validate its generation at each publication.
+            if pinned_uid is not None and (
+                getattr(self, "_reload_pending", False)
+                or getattr(self, "_reload_generation", 0) != reload_generation
+            ):
+                return False
             return (
                 self.session is live_session
                 and getattr(self, "_memory_summary_boundary_id", None) == boundary_id
                 and self.background_preparation_task in (None, asyncio.current_task())
+                and window.pin(getattr(self, "websocket", None)) == pinned_uid
             )
 
         # Release previous pending sessions to prevent a third-instance leak.
@@ -1965,6 +1975,8 @@ class LifecycleMixin:
             realtime_config = await self._config_manager.aget_model_api_config(
                 'realtime', core_config=core_config_snapshot
             )
+            if not still_current():
+                return
             self.core_api_type = realtime_config.get('api_type', '') or core_config_snapshot.get('CORE_API_TYPE', '')
             self.audio_api_key = core_config_snapshot['AUDIO_API_KEY']
 
@@ -1986,15 +1998,16 @@ class LifecycleMixin:
 
             # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
             _, _, _, profiles, _, _, _, _, _ = await self._config_manager.aget_character_data()
-            controller = getattr(self, "websocket", None)
-            if not still_current() or (controller is not live_socket and (
-                window.pin(controller) is not None or window.pin(live_socket) is not None
-            )):
+            if not still_current():
                 return
-            await window.refresh_profiles(self, profiles, controller, prewarming_session=live_session)
+            # The original socket owns this read. A matching reconnect can
+            # reuse it, but a stale profile can never evict the new socket.
+            await window.refresh_profiles(self, profiles, live_socket, prewarming_session=live_session)
             settings_voice_id = await self.asettings_voice_over_default(
                 self._get_voice_id(), core_config_snapshot,
             )
+            if not still_current():
+                return
             old_voice_id = self.voice_id
             self._apply_voice_id_for_route(settings_voice_id)
 
@@ -2045,6 +2058,8 @@ class LifecycleMixin:
                 # Mirror main-session construction: character-data awaits separate the initial snapshot from here,
                 # so read a fresh snapshot shared by conversation / vision to avoid torn configuration.
                 _fresh_core_config = await self._config_manager.aget_core_config()
+                if not still_current():
+                    return
                 # Mirror main-session construction: region may flip during cleanup / character reads
                 # above because Steam fallback at preparation does not finalize _region_cache.
                 # self.voice_id came from the old region; apply the same fail-safe, clearing free
