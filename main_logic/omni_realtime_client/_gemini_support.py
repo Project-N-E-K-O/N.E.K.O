@@ -923,6 +923,30 @@ class _GeminiMixin:
             "_proactive_token": proactive_token,
         }
 
+    def _gemini_interrupt_retires_tools(self, *, reply, interrupted, complete) -> bool:
+        """An ID-less terminal can revoke tools only in an unambiguous reply."""
+        scope = getattr(self, "_tool_scope_generation", 0)
+        previous = getattr(self, "_gemini_reply_scope", None) not in (None, scope)
+        overlap = getattr(self, "_gemini_reply_overlap", False)
+        if reply:
+            # A tool call can be the only evidence of a reply. A new speech
+            # start retires its tools, but the old terminal can still arrive.
+            overlap = overlap or previous
+            self._gemini_reply_overlap = overlap
+            self._gemini_reply_scope = scope
+        if not (interrupted or complete):
+            return False
+
+        # External-ASR settlement has a deadline. Its expiry does not prove
+        # that an anonymous interruption belongs to the successor's tools.
+        ambiguous = previous or overlap or getattr(self, "_gemini_cancelled_terminal_pending", False)
+        if not (interrupted and overlap):
+            # A plain completion ends the overlap. During overlap even a
+            # repeated interruption cannot identify the successor.
+            self._gemini_reply_scope = None
+            self._gemini_reply_overlap = False
+        return interrupted and not ambiguous
+
     async def _process_gemini_response(
         self,
         response,
@@ -995,6 +1019,7 @@ class _GeminiMixin:
 
             if not event_owner_is_current():
                 return
+            fcs = []
             if hasattr(response, 'tool_call') and response.tool_call:
                 fcs = list(getattr(response.tool_call, 'function_calls', []) or [])
                 if fcs:
@@ -1026,16 +1051,21 @@ class _GeminiMixin:
             activity = getattr(response, 'voice_activity', None)
             activity_type = getattr(activity, 'voice_activity_type', None)
             server_content = getattr(response, 'server_content', None)
-            # A provider interruption can arrive without VAD or cancelled call
-            # IDs. Retire tools before any callback can let a result escape.
-            # A terminal owed to a locally cancelled reply belongs to the old
-            # turn, even if the successor has already started a tool.
+            # Resolve tool ownership before any callback can release a result.
             was_interrupted = bool(getattr(server_content, 'interrupted', False))
+            has_ai_content = bool(
+                getattr(server_content, 'model_turn', None)
+                or getattr(server_content, 'output_transcription', None)
+            )
+            retire_tools = self._gemini_interrupt_retires_tools(
+                reply=bool(fcs) or has_ai_content, interrupted=was_interrupted,
+                complete=getattr(server_content, 'turn_complete', False),
+            )
             _owed_to_cancelled = was_interrupted and self._consume_cancelled_terminal()
             if (
                 (vad_signal_type is not None and str(getattr(vad_signal_type, 'value', vad_signal_type)).endswith("_SOS"))
                 or getattr(activity_type, 'value', activity_type) == "ACTIVITY_START"
-                or (was_interrupted and not _owed_to_cancelled)
+                or retire_tools
             ):
                 self.note_user_turn_started()
 
@@ -1048,11 +1078,6 @@ class _GeminiMixin:
                         if self._interrupted:
                             self._gemini_user_transcript_after_interrupt = True
 
-                # Check for AI content (model_turn or output_transcription).
-                has_ai_content = (
-                    server_content.model_turn or 
-                    (hasattr(server_content, 'output_transcription') and server_content.output_transcription)
-                )
                 proactive_owner = getattr(self, "_gemini_proactive_outcome_owner", None)
                 proactive_token = None
                 if (

@@ -1114,6 +1114,8 @@ class _TransportLifecycleMixin:
         # its own turn; old-connection debt must not consume it and leave new tokens unsettled. Match retired proactive
         # outcomes above. Isolated reconnect calls connect() before handle_interruption()
         # in _responses_external_turns.py prepare_external_voice_turn, preserving newly armed debt.
+        self._gemini_reply_scope = None
+        self._gemini_reply_overlap = False
         self._gemini_cancelled_terminal_pending = False
         self._gemini_cancelled_terminal_deadline = None
         self._gemini_cancelled_terminal_awaiting_delivery = False

@@ -90,28 +90,100 @@ async def test_gemini_retires_pending_batch_before_callbacks_and_accepts_next(ge
     assert not session.client_contents
 
 
-async def test_gemini_already_cancelled_reply_cannot_retire_successor_tool(gemini):
+@pytest.mark.parametrize("boundary", ["local", "expired", "sos", "activity", "tool_only"])
+async def test_gemini_old_terminal_does_not_retire_successor_tool(gemini, boundary):
+    from google.genai import types
+
+    client, session, _ = gemini
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def receive(**payload):
+        await client._process_gemini_response(
+            types.LiveServerMessage(**payload),
+            provider_session=session,
+            connection_generation=client._connection_generation,
+        )
+
+    async def lookup(call):
+        if call.call_id == "next":
+            started.set()
+            await release.wait()
+        return ToolResult(call_id=call.call_id, name=call.name, output=call.call_id)
+
+    client.on_tool_call = lookup
+    if boundary == "tool_only":
+        await receive(tool_call={"function_calls": [{"id": "old", "name": "lookup"}]})
+        await _wait_for_tool_tasks(client)
+    else:
+        await receive(server_content={"output_transcription": {"text": "Previous answer"}})
+
+    if boundary in ("local", "expired"):
+        client.note_user_turn_started()
+        await client.handle_interruption()
+        assert client._gemini_cancelled_terminal_pending
+        if boundary == "expired":
+            await client._gemini_send_user_turn("Next question")
+            assert not client._gemini_cancelled_terminal_awaiting_delivery
+            client._gemini_cancelled_terminal_deadline = 0.0
+    elif boundary == "activity":
+        await receive(voice_activity={"voice_activity_type": "ACTIVITY_START"})
+    else:
+        await receive(voice_activity_detection_signal={"vad_signal_type": "VAD_SIGNAL_TYPE_SOS"})
+
+    token = client._gemini_external_outcome_token = object()
+    try:
+        await receive(tool_call={"function_calls": [{"id": "next", "name": "lookup"}]})
+        await asyncio.wait_for(started.wait(), timeout=2)
+        await receive(server_content={"interrupted": True, "turn_complete": True})
+        assert not client._gemini_cancelled_terminal_pending
+        assert client._gemini_external_outcome_token is (token if boundary == "local" else None)
+    finally:
+        release.set()
+        await _wait_for_tool_tasks(client)
+
+    assert [r.id for batch in session.tool_responses for r in batch] == (
+        ["old", "next"] if boundary == "tool_only" else ["next"]
+    )
+    assert session.tool_responses[-1][0].response == {"result": "next"}
+
+
+@pytest.mark.parametrize("signal", ["new_speech", "cancel_id", "old_done", "old_interrupted", "reconnect"])
+async def test_gemini_unambiguous_interruption_still_retires_tool(gemini, signal):
     client, session, receive = gemini
     started, release = asyncio.Event(), asyncio.Event()
 
     async def lookup(call):
         started.set()
         await release.wait()
-        return ToolResult(call_id=call.call_id, name=call.name, output="current")
+        return ToolResult(call_id=call.call_id, name=call.name, output="obsolete")
 
     client.on_tool_call = lookup
     await receive(output_transcription=SimpleNamespace(text="Previous answer"))
-    client.note_user_turn_started()
-    await client.handle_interruption()
-    assert client._gemini_cancelled_terminal_pending
+    if signal == "old_done":
+        await receive(turn_complete=True)
+    await receive(sos=True)
+    if signal == "old_interrupted":
+        await receive(interrupted=True)
+    elif signal == "reconnect":
+        client.ws = client._gemini_session = session = _GeminiSession()
+        client._on_connection_attached()
+
+    async def deliver(event):
+        await client._process_gemini_response(
+            event, provider_session=session, connection_generation=client._connection_generation,
+        )
+
     try:
-        await receive(call="next")
+        await deliver(_gemini_response(calls=(("next", "lookup"),)))
         await asyncio.wait_for(started.wait(), timeout=2)
-        await receive(turn_complete=True, interrupted=True)
-        assert not client._gemini_cancelled_terminal_pending
+        if signal == "new_speech":
+            await receive(activity="ACTIVITY_START")
+        elif signal == "cancel_id":
+            await deliver(_gemini_response(cancelled_ids=("next",)))
+        else:
+            await deliver(SimpleNamespace(server_content=SimpleNamespace(interrupted=True)))
     finally:
         release.set()
         await _wait_for_tool_tasks(client)
 
-    [[result]] = session.tool_responses
-    assert result.id == "next" and result.response == {"result": "current"}
+    assert not session.tool_responses
