@@ -862,12 +862,14 @@
     gap: var(--nk-s-5) var(--nk-s-10);
 }
 
-/* 雷达按 1 比 1 画（图里的字就是 12px），四周的维度名画在框外面，左右各让出一截。 */
+/* 雷达按 1 比 1 画（图里的字就是 12px），四周的维度名画在框外面，左右各让出一截。
+   名字从离框边 55px 的地方往外写；脚本把两侧最长的名字有几个字母宽写进 --radar-label，
+   译文长、要伸出去更多时跟着多让，不会被滚动区的左边裁掉。 */
 .imprint-radar-wrap {
     flex: none;
     width: 280px;
     max-width: 100%;
-    margin-inline: var(--nk-s-6);
+    margin-inline: max(var(--nk-s-6), calc(var(--radar-label, 0) * .62 * 12px - 55px));
 }
 
 .imprint-radar-svg {

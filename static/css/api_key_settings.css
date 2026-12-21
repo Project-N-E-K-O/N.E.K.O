@@ -241,6 +241,8 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
   transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
 }
 .field-row input::placeholder, .key-book-row input::placeholder { color: var(--nk-ink-3); opacity: 1; }
+/* 占位文字是一句说明，放不下时用省略号收尾，别切在半个字上（整句在悬停提示里，见 api_key_settings.js） */
+:is(.field-row, .key-book-row) input:placeholder-shown { text-overflow: ellipsis; }
 .field-row input:focus, .key-book-row input:focus { outline: none; border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
 .field-row input:disabled, .key-book-row input:disabled, .field-row input[readonly], .key-book-row input[readonly] {
   background: var(--nk-surface-sunken); color: var(--nk-ink-3); border-color: var(--nk-line); cursor: default;
@@ -250,6 +252,8 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 #apiKeyInput, #assistApiKeyInput, #mimoTokenPlanKeyInput { min-height: 48px; font-family: var(--nk-font-mono); letter-spacing: 0; }
 /* 等宽字只给填进去的 Key；占位文字是一句话，用界面字体 */
 :is(#apiKeyInput, #assistApiKeyInput, #mimoTokenPlanKeyInput)::placeholder { font-family: var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .04em); }
+/* 选了免费版，脚本锁住这两格、往里写一句「不需要 Key」：那也是一句话 */
+:is(#apiKeyInput, #assistApiKeyInput):disabled { font-family: var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .04em); }
 
 /* 「服务商和 Key」这一屏的排法：一张卡片管一种模型。标题下面一行小字说它管什么；
    服务商和它的 Key 并排成一行（左边选哪家，右边填它的 Key），窄窗口上下排。默认窗口里两张卡片连同 Host 一屏放完，不用滚。 */
@@ -257,6 +261,14 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 .ai-pair { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; gap: 18px 20px; }
 .ai-pair > .field-row { margin: 0; }
 .ai-pair:not(:last-child) { margin-bottom: 16px; }
+/* 并排的时候两格共用三行：标签、输入框、小字。哪边的标签折成两行（译文长），另一边跟着往下让，下拉和 Key 输入框始终对齐。
+   左格没有小字，下拉和它下面可能有的开关占后两行，不把右边的小字顶下去 */
+@media (min-width: 941px) {
+  .ai-pair { grid-template-rows: auto auto 1fr; row-gap: 8px; }
+  .ai-pair > .field-row { display: grid; grid-row: span 3; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); align-items: start; }
+  .ai-pair > .field-row > :first-child { align-self: end; }
+  .ai-pair > .field-row:first-child > :nth-child(2) { grid-row: 2 / span 2; }
+}
 /* 一格的标签行：左边是名字，右边可以带一个引导入口 */
 .ai-fieldhead { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; width: 100%; min-width: 0; }
 /* 新手引导的入口（怎么拿到 Key、怎么找到 Host）：就在它讲的那一格的标签旁边，一条带箭头的链接，不另占一行 */
@@ -392,9 +404,13 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 :is(.bailian-host-guide, .api-guide-steps, .subscription-card) a:not(.gsv-tutorial-link):hover { text-decoration-color: var(--nk-primary); }
 
 /* ---------- 7. 连通性的灯、出错文字、测试按钮（都是脚本生成的） ---------- */
-/* Key 输入框和模型 ID 输入框会被脚本就地包一层 .connectivity-input-row：灯、输入框、出错文字、按钮、链接横着排 */
+/* Key 输入框和模型 ID 输入框会被脚本就地包一层 .connectivity-input-row：灯、输入框、出错文字、按钮、链接横着排，放不下的折到下一行 */
 .connectivity-input-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; width: 100%; min-width: 0; }
 .connectivity-input-row > input { flex: 1 1 220px; min-width: 0; width: auto; }
+.connectivity-input-row:has(> .key-book-shortcut) { column-gap: 18px; }
+/* 模型卡里灯单占左边一条，折下去的链接、出错文字和输入框左边对齐，不退到灯底下 */
+.model-content .connectivity-input-row:has(> .connectivity-light) { position: relative; box-sizing: border-box; padding-inline-start: 20px; }
+.model-content .connectivity-input-row > .connectivity-light { position: absolute; left: 0; top: 21px; translate: 0 -50%; }
 .connectivity-light, .connectivity-summary-light {
   display: inline-block; flex: none; width: 10px; height: 10px; padding: 0; border: 0; border-radius: 50%;
   background: var(--nk-dot-off); box-shadow: 0 0 0 4px color-mix(in srgb, var(--nk-dot-off) 20%, transparent);
@@ -452,11 +468,15 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
   font: 500 var(--nk-fs-xs)/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .08em);
 }
 .subscription-badge { color: var(--nk-warn); background: var(--nk-warn-soft); }
-.subscription-tag { margin-inline-start: 8px; color: var(--nk-primary-ink); background: var(--nk-primary-soft); }
+.subscription-tag { color: var(--nk-primary-ink); background: var(--nk-primary-soft); }
 .subscription-switch { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--nk-ink); font: var(--nk-type-hint); }
-.subscription-tiers { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+/* 每个功能一行：名字一列（最长的名字多宽就多宽，译文长也让下拉左边对齐），后面是模型下拉和说明；
+   说明放不下就在自己那一格里折行，不会跑到下一个功能头上 */
+.subscription-tiers { display: grid; grid-template-columns: fit-content(60%) minmax(0, 1fr); gap: 8px 10px; margin: 12px 0; }
+.subscription-tiers > * { grid-column: 1 / -1; }
 .subscription-card .subscription-tiers-title { margin: 0; }
-.subscription-tier-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.subscription-tier-row { display: grid; grid-template-columns: subgrid; align-items: center; }
+.subscription-tier-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
 .subscription-tier-label { display: inline-flex; align-items: center; gap: 8px; min-width: 12em; cursor: pointer; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font); }
 /* 这两种勾选框是订阅脚本生成的原生 checkbox。api_key_home.js 给「使用这个订阅」加上样式库开关的类名，
    给每个功能的勾选框后面补一个样式库的猫爪格（.nk-pawmark，认前面那个 checkbox 的 :checked）。没补上之前还是原生的样子。 */
@@ -467,7 +487,7 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 .subscription-tier-label:hover > .nk-pawmark { border-color: var(--nk-primary); }
 .subscription-tier-label > input[type="checkbox"]:disabled + .nk-pawmark { opacity: .5; }
 .subscription-model, .subscription-region { width: auto; max-width: 260px; min-height: 34px; font-size: var(--nk-fs-sm); }
-.subscription-tier-note { color: var(--nk-ink-3); font: var(--nk-type-note); }
+.subscription-tier-note { flex: 1 1 12em; min-width: 0; color: var(--nk-ink-3); font: var(--nk-type-note); }
 .field-row.subscription-key-row { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
 .subscription-key-input { flex: 1 1 240px; min-width: 0; max-width: 420px; font-family: var(--nk-font-mono); }
 .subscription-actions, .chatgpt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
@@ -493,13 +513,14 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
    谁和谁在同一行写在脚本里（聊天配记忆、识别配决策、实时语音配语音合成、语音识别配使魔高级、使魔通用配使魔小型、小游戏配图片），
    下面逐个点名的那一段和它是一对，要改一起改。 */
 .custom-api-container { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; row-gap: 12px; align-items: start; }
-/* 最上面一行：左边是「测试单独指定的模型」和十二个小灯，右端是「清空」。两样在同一行，各占一头 */
-.connectivity-test-btn-wrapper { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; min-width: 0; min-height: 32px; padding-inline-end: 11em; }
+/* 最上面一行：左边是「测试单独指定的模型」和十二个小灯，右端是「清空」。两样在同一行，各占一头；一行放不下（译文长），「清空」折到下一行 */
+.custom-api-actions { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; min-width: 0; min-height: 32px; }
+.connectivity-test-btn-wrapper { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; min-width: 0; min-height: 32px; }
 .connectivity-summary-row { display: inline-flex; align-items: center; gap: 12px; }
 .connectivity-summary-light { position: relative; cursor: pointer; }
 .connectivity-summary-light::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; }
 .connectivity-summary-light:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; }
-.clear-custom-api-wrapper { grid-column: 1 / -1; grid-row: 1; justify-self: end; align-self: start; display: flex; align-items: center; min-width: 0; }
+.clear-custom-api-wrapper { margin-inline-start: auto; display: flex; align-items: center; min-width: 0; }
 .model-config-container { min-width: 0; }
 /* 卡头：一行名字加一个箭头。.toggle-icon 是脚本要找的，找不到这张卡就点不开 */
 :root .model-header {
@@ -514,7 +535,8 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 :root .custom-api-container > .model-config-container > .model-header:is([aria-expanded="true"], :has(+ .model-content.expanded)) {
   border-color: var(--nk-primary); background: var(--nk-primary-soft); box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
-.model-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 0; min-width: 0; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font); letter-spacing: var(--nk-type-row-track); }
+/* 名字长、「订阅」的小标签折到第二行时，上下留白靠这里的内边距；一行时还是 48px 高 */
+.model-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; padding-block: 8px; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font); letter-spacing: var(--nk-type-row-track); }
 /* 箭头：里面是登记表 chev-down（svg）；开合时脚本给外面这层写内联的 transform: rotate()，绕它自己的中心转 */
 .toggle-icon {
   flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--nk-ink-3);
@@ -536,6 +558,8 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 :root .nested-model-header { min-height: 42px; background: none; }
 .nested-model-content.expanded { max-height: 900px; background: none; }
 .model-content .api-provider-dropdown-trigger, .model-content .field-row input[type="text"] { min-height: 42px; }
+/* 两张卡并排时下拉只有半张卡宽：选中的名字放不下就折行，不省略 */
+.model-content .api-provider-dropdown-current { padding-block: 9px; white-space: normal; overflow-wrap: anywhere; }
 .gsv-tutorial-row { margin: 0 0 14px; }
 .gsv-voices-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
 .asr-slot-test-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
@@ -677,8 +701,7 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 @media (max-width: 940px) {
   .ai-pair { grid-template-columns: minmax(0, 1fr); }
   .custom-api-container { grid-template-columns: minmax(0, 1fr); }
-  .connectivity-test-btn-wrapper { padding-inline-end: 0; }
-  .clear-custom-api-wrapper { grid-row: auto; justify-self: start; }
+  .clear-custom-api-wrapper { margin-inline-start: 0; }
   .key-book-row { flex-wrap: wrap; }
   .key-book-row > label { width: 100%; }
 }
