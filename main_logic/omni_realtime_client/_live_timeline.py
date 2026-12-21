@@ -111,7 +111,27 @@ class SpeechTimeline:
             return self._dispute_pending()
         return True, self._source
 
-    def claim_route(self, span, captured, *, start_ms):
+    def _outlasts_old_source(self, span, prefix, captured, start_ms, end_ms):
+        """Whether the caption cannot be a shifted transcript of the old source.
+
+        Untranscribed noise before a source change stays pending. It only
+        blocks the next caption while it could still own it: a shifted
+        timestamp may move words into this recording, but not make them last
+        longer than what was recorded. Quiet time bounds what the onset
+        detector can miss around a recording.
+        """
+        old = [item for item in prefix if item.source_generation != span.source_generation]
+        if not old or (captured is not Ellipsis and captured != span.route
+                       and all(captured != item.route for item in old)):
+            return False
+        edge = self.quiet_ms // 2
+        return (
+            span.start - old[-1].end >= 2 * self.quiet_ms
+            and span.start - edge <= start_ms and end_ms <= span.end + edge
+            and end_ms - start_ms >= old[-1].end - old[0].start + self.quiet_ms
+        )
+
+    def claim_route(self, span, captured, *, start_ms, end_ms):
         """A time estimate cannot override the sources recorded at upload."""
         if span is None:
             return self._claim_unmatched(start_ms, captured)
@@ -144,10 +164,11 @@ class SpeechTimeline:
                 for item in prefix:
                     item.source_state = "disputed"
                 return False, None
-        elif conflict:
+        elif conflict and not self._outlasts_old_source(span, prefix, captured, start_ms, end_ms):
             return self._dispute_pending()
         for item in prefix:
-            item.source_state = "verified"
+            same = item.source_generation == span.source_generation
+            item.source_state = "verified" if same else "disputed"
         return True, span.route
 
     def separates(self, parts, start, end):
