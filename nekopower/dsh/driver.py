@@ -77,7 +77,7 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -427,10 +427,14 @@ class DshRuntime:
         session.seq += 1
         self._deliver(protocol.dump(event))
 
-    def _reject(self, session_id: str, command: str, message: str, serial: int | None = None) -> None:
+    def _reject(
+        self, session_id: str, command: str, message: str, serial: int | None = None, *, ask_id: str | None = None
+    ) -> None:
         self._deliver(
             protocol.dump(
-                protocol.ErrorEvent(session_id=session_id, command=command, message=message, serial=serial)
+                protocol.ErrorEvent(
+                    session_id=session_id, command=command, message=message, serial=serial, ask_id=ask_id
+                )
             )
         )
 
@@ -1675,8 +1679,17 @@ class DshRuntime:
             session.run = asyncio.ensure_future(self._run(session))
 
     async def prompt(
-        self, session_id: str, text: str, *, opening: bool = False, human: bool = True, serial: int | None = None
+        self,
+        session_id: str,
+        text: str,
+        *,
+        opening: bool = False,
+        human: bool = True,
+        serial: int | None = None,
+        images: Sequence[Any] | None = (),
     ) -> None:
+        # Its capabilities say it takes no pictures, so none is handed to it.
+        del images
 
         session = await self._session(session_id, "prompt", serial)
         if session is None:
@@ -1703,7 +1716,11 @@ class DshRuntime:
             return
         self._queue(session, text, human=human)
 
-    async def abort(self, session_id: str) -> None:
+    async def abort(
+        self, session_id: str, *, keep_queue: bool = False, spare_background_jobs: bool = False
+    ) -> None:
+        # ``session/cancel`` stops the turn whole: there is no part of it to spare.
+        del keep_queue, spare_background_jobs
         session = await self._session(session_id, "abort")
         if session is None:
             return
@@ -1714,6 +1731,28 @@ class DshRuntime:
         for task in list(session.asks):
             task.cancel()
         session.process.connection.notify("session/cancel", {"sessionId": session.dsh_id})
+
+    async def redirect(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        human: bool = True,
+        serial: int | None = None,
+        spare_background_jobs: bool = True,
+    ) -> None:
+        """Refuse: dsh takes one prompt at a time and cannot turn a run in another direction."""
+        del text, human, spare_background_jobs
+        self._reject(session_id, "redirect", "a run in dsh cannot be redirected: dsh has no command for it", serial)
+
+    async def ask_ephemeral(self, session_id: str, ask_id: str, question: str) -> None:
+        """Refuse: whatever dsh is asked becomes part of its session."""
+        del question
+        self._reject(session_id, "ask_ephemeral", "dsh answers no question beside its session", ask_id=ask_id)
+
+    async def cancel_ephemeral(self, session_id: str, ask_id: str) -> None:
+        """Refuse: no side question was ever under way in dsh."""
+        self._reject(session_id, "cancel_ephemeral", "dsh answers no question beside its session", ask_id=ask_id)
 
     async def close(self, session_id: str) -> None:
         session = self._sessions.get(session_id)
@@ -1729,14 +1768,24 @@ class DshRuntime:
         self._close_session(session)
 
     async def fork(
-        self, session_id: str, *, session_dir: str, source_session_id: str, source_dir: str, upto: str | None = None
+        self,
+        session_id: str,
+        *,
+        session_dir: str,
+        source_session_id: str,
+        source_dir: str,
+        upto: str | None = None,
+        pending_tool_call_id: str | None = None,
     ) -> None:
         """Refuse: dsh keeps what was said in its sessions itself and has no command that copies one."""
-        del session_dir, source_session_id, source_dir, upto
+        del session_dir, source_session_id, source_dir, upto, pending_tool_call_id
         self._reject(session_id, "fork", "a session that runs in dsh cannot be copied: dsh has no command for it")
 
-    async def compact(self, session_id: str) -> None:
+    async def compact(
+        self, session_id: str, *, sidecar: bool = False, expires_at: float | None = None
+    ) -> None:
         """Refuse: dsh sums a conversation up by itself, when it sees fit, and takes no command for it."""
+        del sidecar, expires_at
         self._reject(session_id, "compact", "dsh sums a conversation up by itself and takes no command for it")
 
     def _close_session(self, session: _Session) -> asyncio.Future[None]:
