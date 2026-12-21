@@ -636,8 +636,10 @@ class Library:
             ).fetchone()
             if row is None:
                 return None
+            # The creation order survives a delayed 'ended' from the older
+            # viewing. Its last_watched timestamp could be the newest.
             siblings = list(db.execute(
-                "SELECT completed,last_watched,events FROM watches WHERE job=? AND character=?",
+                "SELECT version,completed,events FROM watches WHERE job=? AND character=? ORDER BY rowid",
                 (row["job"], row["character"]),
             ))
         played_types = {"play", "progress", "ended", "audio-started"}
@@ -649,16 +651,21 @@ class Library:
                 return []
             return [event for event in events if isinstance(event, dict)] if isinstance(events, list) else []
 
-        stamps = [
-            str(event.get("recorded_at")) for sibling in siblings for event in events_of(sibling["events"])
-            if event.get("type") in played_types and event.get("recorded_at")
-        ]
+        stamps = []
+        latest_played = None
+        for sibling in siblings:
+            for event in events_of(sibling["events"]):
+                if event.get("type") in played_types:
+                    latest_played = sibling["version"]
+                    if event.get("recorded_at"):
+                        stamps.append(str(event["recorded_at"]))
+        completed = any(sibling["completed"] for sibling in siblings)
         progress = row["progress"]
         return {
             "job": row["job"], "version": row["version"], "character": row["character"],
             "progress": float(progress) if type(progress) in (int, float) and math.isfinite(progress) else None,
             "played": any(event.get("type") in played_types for event in events_of(row["events"])),
-            "completed": any(sibling["completed"] for sibling in siblings),
+            "completed": completed, "completed_version": latest_played if completed else None,
             "first_played": min(stamps) if stamps else None,
             "last_played": max(stamps) if stamps else None,
         }

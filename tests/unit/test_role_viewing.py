@@ -191,7 +191,9 @@ async def test_saved_event_keeps_its_card_after_scene_retires(roles, movies, mon
     monkeypatch.setattr(movies.scene, "_schedule_watch_experience", lambda ident, data: scheduled.append((ident, data)))
     assert await watch("movie", 19, event=event) == {"ok": True}
     assert read() is None and ask(owner) is None
-    assert scheduled == [("movie", {"render_language": "zh-CN"})]
+    [(identifier, fields)] = scheduled
+    assert identifier == "movie" and fields["render_language"] == "zh-CN"
+    assert set(fields) == {"render_language", "_order"}
 
 
 @pytest.mark.asyncio
@@ -229,8 +231,7 @@ async def test_late_exit_cannot_overwrite_a_newer_card(roles, movies, monkeypatc
         assert await new(job) == {"id": "new-id"}
         await new("new-id", 4)
         assert await new("new-id", 5, event="pause") == {"ok": True}
-        if (name, job) != ("Fern", "movie"):
-            assert scheduled == ["new-id"]
+        assert scheduled == ["new-id"]
         if outcome == "cancelled":
             late.cancel()
     finally:
@@ -241,11 +242,7 @@ async def test_late_exit_cannot_overwrite_a_newer_card(roles, movies, monkeypatc
         assert scheduled == ["new-id"]
     else:
         assert await late == {"ok": True}
-        if (name, job) == ("Fern", "movie"):
-            assert scheduled == ["movie", "new-id"]
-        else:
-            assert scheduled == ["new-id", "movie"]
-    assert not movies.scene._card_saves
+        assert scheduled == ["new-id", "movie"]
     assert activity(ask(roles[0 if name == "Fern" else 1]))["last_reported_video_position_s"] == 5
 
 

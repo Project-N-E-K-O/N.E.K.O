@@ -27,6 +27,7 @@ from __future__ import annotations
 import itertools
 import os
 import time
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
@@ -42,6 +43,13 @@ _TIMEOUT_SECONDS = 6.0
 # there, and must not land on top of the one sent after it.
 _WRITER = f"main-{os.getpid()}-{int(time.time())}"
 _sequence = itertools.count(1)
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class ExperienceWriteOrder:
+    """Reserve this process's next number before an asynchronous source write."""
+
+    sequence: int = field(init=False, default_factory=lambda: next(_sequence))
 
 
 def _url(lanlan_name: str, action: str) -> str:
@@ -68,7 +76,9 @@ async def _post(lanlan_name: str, action: str, body: dict) -> dict | None:
     return data
 
 
-async def upsert_shared_experience(lanlan_name: str, **card: Any) -> dict | None:
+async def upsert_shared_experience(
+    lanlan_name: str, *, _order: ExperienceWriteOrder | None = None, **card: Any,
+) -> dict | None:
     """Write (or update) the card of one keyed event; the answer body, or None when it was not written.
 
     ``card`` holds ``key``, ``kind``, ``source``, ``title`` and optionally
@@ -78,7 +88,8 @@ async def upsert_shared_experience(lanlan_name: str, **card: Any) -> dict | None
     if not str(lanlan_name or "").strip():
         return None
     body = {key: value for key, value in card.items() if value is not None}
-    # Numbered here, before anything is awaited: in the order the writes were asked for.
-    body.update(writer=_WRITER, sequence=next(_sequence))
+    # Only an internal reservation can move numbering before source I/O.
+    sequence = _order.sequence if type(_order) is ExperienceWriteOrder else next(_sequence)
+    body.update(writer=_WRITER, sequence=sequence)
     return await _post(lanlan_name, "upsert", body)
 
