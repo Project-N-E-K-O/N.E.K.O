@@ -2144,7 +2144,8 @@ def test_character_panel_personality_select_opens_onboarding(mock_page: Page, ru
     )
 
     mock_page.locator("[data-testid='character-personality-select']").click()
-    assert mock_page.evaluate("() => window.__openedPersonalityFor") == "测试角色"
+    # It opens once the card's queued saves have settled.
+    mock_page.wait_for_function("() => window.__openedPersonalityFor === '测试角色'")
 
 
 @pytest.mark.frontend

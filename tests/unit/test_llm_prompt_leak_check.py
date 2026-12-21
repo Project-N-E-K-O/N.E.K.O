@@ -271,3 +271,44 @@ def test_pr1075_regression_fixed_path():
     p = client._params([{"role": "system", "content": system_prompt}])
     assert "{master}" not in p["messages"][0]["content"]
     assert "Alice" in p["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("role", ["system", "user", "assistant", "tool"])
+def test_unresolved_gender_span_is_reported_in_every_role(role):
+    with pytest.raises(AssertionError, match="she"):
+        check_messages_for_leaks([{"role": role, "content": [{"type": "text", "text": "\u27e6she|he\u27e7 waits"}]}])
+
+
+def test_user_text_with_braces_or_plain_brackets_is_not_reported():
+    check_messages_for_leaks([{"role": "user", "content": "f'{name}' and \u27e6x\u27e7 and a|b"}])
+
+
+def test_unresolved_gender_span_in_a_session_config_is_reported():
+    with pytest.raises(AssertionError):
+        check_dict_strings_for_leaks({"session": {"instructions": "\u27e6Her|His\u27e7 reply"}})
+
+
+def test_the_log_counts_gender_spans_without_quoting_them(monkeypatch):
+    """The match may be the user's own words, so it must never reach a log file."""
+    lines = []
+    monkeypatch.setattr(llm_prompt_leak_check, "_is_test_or_forced", lambda: False)
+    monkeypatch.setattr(llm_prompt_leak_check.logger, "warning", lines.append)
+    private = "\u27e6my secret|my diary\u27e7"
+    for role in ("system", "user", "assistant", "tool"):
+        check_messages_for_leaks([{"role": role, "content": f"hello {private} {{master}}"}], context="ctx")
+    check_dict_strings_for_leaks({"session": {"instructions": private}}, context="ctx")
+    assert len(lines) == 5
+    assert not any("secret" in line or "diary" in line for line in lines)
+    assert all("1 unresolved gender span(s)" in line and "ctx" in line for line in lines)
+    assert "{master}" in lines[0] and "messages[0]" in lines[0] and "session.instructions" in lines[4]
+
+
+def test_a_gender_span_never_reaches_across_lines():
+    assert check_text_for_leaks("\u27e6first line\nsecond | line\u27e7") == []
+
+
+def test_gender_spans_are_scanned_with_the_pattern_that_defines_them():
+    """Any looser pattern also rescans every bar of a long unclosed message."""
+    from config.prompts import _gender
+
+    assert llm_prompt_leak_check._GENDER_SPAN_RE.pattern == _gender._SPAN.pattern.replace("(", "").replace(")", "")

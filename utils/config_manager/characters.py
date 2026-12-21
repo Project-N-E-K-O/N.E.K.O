@@ -28,6 +28,8 @@ from collections import Counter
 from copy import deepcopy
 from typing import NamedTuple
 
+from config import get_character_gender_kind
+from config.prompts._gender import record_character_genders
 from utils.file_utils import atomic_write_json, read_bytes_tolerating_replace
 
 from ._shared import logger
@@ -690,6 +692,12 @@ class CharactersMixin:
             name: _build_effective_character_payload(raw_character_data.get(name, {}), lang=lang)
             for name in catgirl_names
         }
+        if page_target_name is None:
+            # A named preview may carry no selected character; leave the record alone.
+            record_character_genders(
+                {name: get_character_gender_kind(raw_character_data.get(name)) for name in catgirl_names},
+                her_name,
+            )
         character_prompt_map = {}
         for name in catgirl_names:
             prompt_value = _resolve_effective_character_prompt(raw_character_data.get(name, {}))

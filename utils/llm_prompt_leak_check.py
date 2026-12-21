@@ -40,9 +40,14 @@ flow through it on the way out. So we hook the request-body construction in
 ``utils.llm_client.ChatOpenAI._params()`` and the realtime equivalent in
 ``main_logic.omni_realtime_client.OmniRealtimeClient.update_session()``.
 
-Scope: system role only
------------------------
-We deliberately scan only ``role == "system"`` messages. Justification:
+Two shapes, two scopes
+----------------------
+An unresolved gender span ``⟦she|he⟧`` (``config.prompts._gender``) is reported
+in every role: nobody types that shape by hand, and templates carrying it are
+also rendered into user turns.
+
+For ``{placeholder}`` we deliberately scan only ``role == "system"`` messages.
+Justification:
 
 * The bug class is "template not rendered". Templates are almost exclusively
   used in instructional/system prompts. Renderers do not pour templates into
@@ -92,7 +97,12 @@ logger = get_module_logger(__name__)
 # in this codebase but are also not the bug shape we're chasing.
 _PLACEHOLDER_RE = re.compile(r"(?<!\{)\{[A-Za-z_][A-Za-z_0-9]*\}(?!\})")
 
-# Roles where a template leak is plausible. Keep narrow on purpose — see the
+# A gender span that nothing resolved: the pattern of ``config.prompts._gender``.
+# One line only, so it cannot take in paragraphs around it; exactly one bar, so a
+# message full of bars is still scanned in linear time.
+_GENDER_SPAN_RE = re.compile("\u27e6[^\u27e6\u27e7|\n]*\\|[^\u27e6\u27e7|\n]*\u27e7")
+
+# Roles where a placeholder leak is plausible. Keep narrow on purpose — see the
 # module docstring.
 _SCANNED_ROLES = frozenset({"system"})
 
@@ -104,8 +114,10 @@ def _is_test_or_forced() -> bool:
     return flag.lower() in ("1", "true", "yes")
 
 
-def check_text_for_leaks(text: Any) -> list[str]:
-    """Return all unresolved ``{placeholder}`` substrings found in ``text``.
+def check_text_for_leaks(text: Any, *, placeholders: bool = True) -> list[str]:
+    """Return all unresolved ``{placeholder}`` and gender-span substrings in ``text``.
+
+    ``placeholders=False`` looks for gender spans only.
 
     ``text`` may be ``None`` or a non-string; in those cases we return ``[]``
     silently so callers can pass message ``content`` straight in without
@@ -114,7 +126,8 @@ def check_text_for_leaks(text: Any) -> list[str]:
     """
     if not isinstance(text, str) or not text:
         return []
-    return _PLACEHOLDER_RE.findall(text)
+    spans = _GENDER_SPAN_RE.findall(text)
+    return _PLACEHOLDER_RE.findall(text) + spans if placeholders else spans
 
 
 def _iter_text_parts(content: Any) -> Iterable[str]:
@@ -151,26 +164,34 @@ def _report(leaks: list[str], where: str) -> None:
     ``where`` is a short tag identifying the call-site (e.g. ``"_params:
     model=gpt-4o-mini, msg[0]"``). Kept free-form since callers know best
     what context to surface.
+
+    A gender-span match may be something the user typed: every role is scanned,
+    and a system message carries memories too. The log therefore only counts
+    those; the text itself appears in the test-mode error alone.
     """
     if not leaks:
         return
     # Dedupe for the message body but preserve count for the summary so we
     # don't bury a 50-instance leak under a tidy "{master}".
     unique = sorted(set(leaks))
-    msg = (
-        f"LLM payload contains {len(leaks)} unresolved placeholder occurrence(s) "
-        f"({len(unique)} unique): {unique} at {where}"
-    )
     if _is_test_or_forced():
-        raise AssertionError(msg)
-    logger.warning(msg)
+        raise AssertionError(
+            f"LLM payload contains {len(leaks)} unresolved placeholder occurrence(s) "
+            f"({len(unique)} unique): {unique} at {where}"
+        )
+    spans = sum(1 for leak in leaks if _GENDER_SPAN_RE.fullmatch(leak))
+    named = [leak for leak in unique if not _GENDER_SPAN_RE.fullmatch(leak)]
+    logger.warning(
+        f"LLM payload contains {len(leaks) - spans} unresolved placeholder occurrence(s) {named} "
+        f"and {spans} unresolved gender span(s) at {where}"
+    )
 
 
 def check_messages_for_leaks(messages: Any, context: str = "") -> None:
     """Scan an OpenAI-format ``messages`` list for unresolved placeholders.
 
-    Only inspects ``role == "system"`` messages — see the module docstring
-    for the rationale and the criteria for widening the scope.
+    Placeholders count in ``role == "system"`` messages only, gender spans in
+    every message — see the module docstring for the rationale.
 
     ``messages`` is permitted to be any iterable of dicts; non-dict entries
     are skipped silently (the message-normalization layer in ``llm_client``
@@ -188,11 +209,9 @@ def check_messages_for_leaks(messages: Any, context: str = "") -> None:
     for idx, msg in enumerate(iterator):
         if not isinstance(msg, dict):
             continue
-        role = msg.get("role")
-        if role not in _SCANNED_ROLES:
-            continue
+        placeholders = msg.get("role") in _SCANNED_ROLES
         for text in _iter_text_parts(msg.get("content")):
-            hits = check_text_for_leaks(text)
+            hits = check_text_for_leaks(text, placeholders=placeholders)
             if hits:
                 all_leaks.append((idx, hits))
     if not all_leaks:
