@@ -1348,6 +1348,7 @@ describe('interpage app-shell domain contract', () => {
     prepare();
     await settle();
     update({ visible: true, suppressions: [] });
+    env.advanceTimersByTime(49);
     env.advanceNow(5000);
     env.runDueTimers(1);
     await settle();
