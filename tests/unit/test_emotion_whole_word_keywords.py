@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Russian "glad" counts for both genders, and only as a word of its own."""
+"""Russian "glad" counts in every form, and only as a word of its own."""
 
 from __future__ import annotations
 
@@ -21,14 +21,14 @@ import pytest
 from main_routers.system_router.emotion import _infer_emotion_from_text
 
 
-@pytest.mark.parametrize("text", ["Рад тебя видеть!", "Я так рад", "Я так рада"])
-def test_glad_is_happy_in_both_genders(text):
+@pytest.mark.parametrize("text", ["Рад тебя видеть!", "Я так рад", "Я так рада", "Мы рады"])
+def test_glad_is_happy_in_every_form(text):
     assert _infer_emotion_from_text(text) == ("happy", 1)
 
 
 @pytest.mark.parametrize("text", [
     "Я не рад", "Я совсем не рада", "радаじゃない",
-    "На улице тридцать градусов", "Парад начнётся в полдень", "Включи радио", "Я страдаю", "Вот твоя награда",
+    "На улице тридцать градусов", "Парад начнётся в полдень", "Включи радио", "Я страдаю", "Вот твоя награда", "Все награды твои",
 ])
 def test_negated_or_part_of_another_word_is_not(text):
     assert _infer_emotion_from_text(text)[0] is None

@@ -854,7 +854,7 @@ async def _finalize_messenger_phase2_output(
             )
         )
 
-    response_text = _clean_proactive_reply(cleaned)
+    response_text = _clean_proactive_reply(cleaned, had_tools=True)
     if "[PASS]" in response_text.upper() or _text_is_pass_sentinel(response_text):
         await _release_draft(mgr, proactive_sid, current)
         return Phase2Generation(
@@ -3520,8 +3520,11 @@ def _strip_proactive_annotation(line: str) -> str | None:
     return None
 
 
-def _clean_proactive_reply(text: str) -> str:
-    """Return a speakable reply, or an empty string when its framing is unsafe."""
+def _clean_proactive_reply(text: str, *, had_tools: bool = False) -> str:
+    """Return a speakable reply, or an empty string when its framing is unsafe.
+
+    ``had_tools``: the request carried tools (the messenger's), so a tool name is no sign of a call written out as text.
+    """
     text = _unwrap_proactive_reply(text.strip())
     lines = []
     for line in text.splitlines():
@@ -3540,7 +3543,7 @@ def _clean_proactive_reply(text: str) -> str:
     response = _strip_proactive_intent_label_leak("\n".join(lines).strip())
     # A call to the tool the persona names, written out as text in whatever
     # format, often with a made-up result.
-    if "recall_memory" in response:
+    if not had_tools and "recall_memory" in response:
         return ""
     # A trailing colon / semicolon is a normal lead-in to an attached song or
     # link card; only comma-like endings still read as a cut-off half sentence.
