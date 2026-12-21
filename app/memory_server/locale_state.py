@@ -23,6 +23,7 @@ import os
 import threading
 import time
 
+from config.prompts._gender import prompt_character
 from utils.cloudsave_runtime import MaintenanceModeError
 from utils.file_utils import atomic_write_json
 from utils.language_utils import (
@@ -879,5 +880,5 @@ async def run_with_character_prompt_locale(
 ):
     """Run one async operation with the latest durable character locale."""
     selected = await asyncio.to_thread(get_character_prompt_locale, name)
-    with language_context(selected):
+    with language_context(selected), prompt_character(name):
         return await operation(*args, **kwargs)

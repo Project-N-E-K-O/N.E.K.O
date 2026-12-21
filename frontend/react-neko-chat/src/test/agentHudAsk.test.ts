@@ -697,7 +697,10 @@ describe('what the task agents a task agent started ask', () => {
           'agent.ask.settings.valueOff': '关闭',
           'agent.ask.settings.defaultValue': '默认',
           'memory.characterSelection.frail_younger_sister.name': '病弱妹妹',
+          'memory.characterSelection.frail_younger_sister.name_male': '病弱弟弟',
         };
+        // i18next's `context`: `name` + `male` -> `name_male`.
+        if (arg?.context && table[`${key}_${arg.context}`]) return table[`${key}_${arg.context}`];
         if (Object.prototype.hasOwnProperty.call(table, key)) return table[key];
         return typeof arg === 'string' ? arg : (arg && typeof arg.defaultValue === 'string' ? arg.defaultValue : key);
       };
@@ -711,6 +714,11 @@ describe('what the task agents a task agent started ask', () => {
       expect(cHeavyLoc.querySelector('.task-ask')?.dataset.tier).toBe('heavy');
       expect(cHeavyLoc.querySelector('.task-ask-line')?.textContent).toBe('人设预设 · Lan: 默认 → 病弱妹妹');
       expect(cHeavyLoc.querySelector('.task-ask-line')?.textContent).not.toContain('Change character.persona_preset');
+      // A male character's card names the preset by its male name; any other keeps today's name.
+      for (const [target_gender, name] of [['male', '病弱弟弟'], ['female', '病弱妹妹'], ['', '病弱妹妹']]) {
+        const change = { ...heavyPresetQuestion.detail.setting_change, target_gender };
+        expect(window.NekoPowerAsk.view({ ...heavyPresetQuestion, detail: { setting_change: change } }).settingChange.diffs[0].after).toBe(name);
+      }
 
       const lightBoolQuestion = {
         kind: 'permission', id: 'q-hud-bool-locale', category: 'self_setting', options: ['once', 'deny'], line: 'Change autoMemoryRecallEnabled: on -> off',

@@ -40,6 +40,8 @@ from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
+from config.prompts._gender import prompt_character
+
 from ._shared import logger, validate_character_name_param
 
 
@@ -591,7 +593,9 @@ class CharacterTaskRegistry:
         ``auto_cleanup`` is enabled, using identity comparison so a concurrent
         replacement task is never evicted.
         """
-        task = spawner(coro) if spawner is not None else self._spawn_detached(coro)
+        # The task inherits the character it works for, not the one its spawner was serving.
+        with prompt_character(name):
+            task = spawner(coro) if spawner is not None else self._spawn_detached(coro)
         if kind in MULTI_SLOT_KINDS:
             if task is not None:
                 return self.track_multi(kind, name, task)

@@ -46,6 +46,18 @@ _KEPT_AFTER_EVICTION = {'.json', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avi
 # Objects no manifest names may belong to an import in another process that
 # has not committed its version yet; they are deleted only once this old.
 _ORPHAN_GRACE = timedelta(days=1)
+_PLAYED = frozenset({"play", "progress", "ended", "audio-started"})
+
+
+class WatchEvent(dict):
+    """The server stamps one observation before dispatching its blocking write."""
+
+    def __init__(self, kind: str, cue: str):
+        from utils.shared_experience_client import ExperienceWriteOrder
+
+        super().__init__(type=kind, cue=cue)
+        self.order = ExperienceWriteOrder()
+        self.received_at = datetime.now(timezone.utc).isoformat()
 
 
 def is_disposable(name: str) -> bool:
@@ -608,19 +620,35 @@ class Library:
         return identifier
 
     def record_watch(self, identifier: str, progress: float, event: dict) -> None:
-        now = datetime.now(timezone.utc).isoformat()
+        now = event.received_at if isinstance(event, WatchEvent) else datetime.now(timezone.utc).isoformat()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT events FROM watches WHERE id=?", (identifier,)).fetchone()
             if row is None:
                 raise KeyError(identifier)
             events = json.loads(row["events"])
-            events.append({**event, "position": progress, "recorded_at": now})
-            watched = event.get("type") in {"play", "progress", "ended", "audio-started"}
-            db.execute("""UPDATE watches SET progress=?,
+            entry = {**event, "position": progress, "recorded_at": now}
+            entry.pop("_order", None)
+            watched = event.get("type") in _PLAYED
+            index = len(events)
+            if isinstance(event, WatchEvent):
+                # A fresh watch ID is issued for each start. Compare only
+                # this watch's numbered suffix, leaving legacy history intact.
+                entry["_order"] = event.order.sequence
+                while index:
+                    previous = events[index - 1]
+                    sequence = previous.get("_order")
+                    if type(sequence) is not int or sequence <= event.order.sequence:
+                        break
+                    if previous.get("type") in _PLAYED:
+                        watched = False
+                    index -= 1
+            events.insert(index, entry)
+            db.execute("""UPDATE watches SET progress=CASE WHEN ? THEN ? ELSE progress END,
                        last_watched=CASE WHEN ? THEN ? ELSE last_watched END,
                        completed=CASE WHEN ? THEN 1 ELSE completed END, events=? WHERE id=?""",
-                       (progress, watched, now, any(item.get('type') == 'ended' for item in events), json.dumps(events), identifier))
+                       (index == len(events) - 1, progress, watched, now, any(item.get('type') == 'ended' for item in events),
+                        json.dumps(events), identifier))
 
     def watch_brief(self, identifier: str):
         """What one viewing session amounts to, for the shared-experience card; None if unknown.
@@ -628,7 +656,9 @@ class Library:
         ``played`` is whether the media host ever reported actual playback in
         this session. ``completed`` and the times cover every session of the
         same video and character, so a later partial rewatch does not undo
-        "played through to the end".
+        "played through to the end". The completion card names the newest
+        viewing that reached the end. Version and progress below still
+        describe the requested viewing, even if it was only a partial replay.
         """
         with self.connect() as db:
             row = db.execute(
@@ -642,7 +672,6 @@ class Library:
                 "SELECT version,completed,events FROM watches WHERE job=? AND character=? ORDER BY rowid",
                 (row["job"], row["character"]),
             ))
-        played_types = {"play", "progress", "ended", "audio-started"}
 
         def events_of(raw):
             try:
@@ -652,20 +681,24 @@ class Library:
             return [event for event in events if isinstance(event, dict)] if isinstance(events, list) else []
 
         stamps = []
-        latest_played = None
+        completed_version = None
         for sibling in siblings:
+            if sibling["completed"]:
+                completed_version = sibling["version"]
             for event in events_of(sibling["events"]):
-                if event.get("type") in played_types:
-                    latest_played = sibling["version"]
-                    if event.get("recorded_at"):
-                        stamps.append(str(event["recorded_at"]))
-        completed = any(sibling["completed"] for sibling in siblings)
+                if event.get("type") in _PLAYED and event.get("recorded_at"):
+                    stamps.append(str(event["recorded_at"]))
         progress = row["progress"]
+        events = events_of(row["events"])
+        # The tail and progress come from the same row read. A later seek or
+        # progress report can supersede the pause that scheduled this card.
+        tail = events[-1] if events else {}
         return {
             "job": row["job"], "version": row["version"], "character": row["character"],
             "progress": float(progress) if type(progress) in (int, float) and math.isfinite(progress) else None,
-            "played": any(event.get("type") in played_types for event in events_of(row["events"])),
-            "completed": completed, "completed_version": latest_played if completed else None,
+            "progress_sequence": tail.get("_order") if tail.get("position") == progress else None,
+            "played": any(event.get("type") in _PLAYED for event in events),
+            "completed": completed_version is not None, "completed_version": completed_version,
             "first_played": min(stamps) if stamps else None,
             "last_played": max(stamps) if stamps else None,
         }

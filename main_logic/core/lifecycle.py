@@ -75,7 +75,7 @@ from .callback_render import (
 # those names here: a from-import snapshots the value at import time and the
 # facade patch would no longer reach this module's methods.
 from main_logic import core as _core_facade
-from .session_records import SessionIdentity, start_phase
+from .session_records import SessionIdentity, discard_buffered_inputs, start_phase
 from .tts_records import register_signal_loop
 from .multimodal_turn import (
     multimodal_turn_after_revocation,
@@ -1805,7 +1805,7 @@ class LifecycleMixin:
         # Clear buffered input; new conversations need no previous input.
         async with self.input_cache_lock:
             self._check_start_operation()
-            self.pending_input_data.clear()
+            discard_buffered_inputs(self.pending_input_data)
             self._clear_pending_context_appends(release_durable_cached=True)
             clear_stickers = getattr(self, "_clear_pending_stickers", None)
             if callable(clear_stickers):

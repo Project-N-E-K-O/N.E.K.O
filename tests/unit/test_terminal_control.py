@@ -2615,6 +2615,320 @@ async def test_reconnect_does_not_revive_a_cancelled_handoff(monkeypatch, close_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["switch", "lock"])
+@pytest.mark.parametrize("outcome", ["left", "overlap", "fresh", "new_uid", "legacy"])
+async def test_lapsed_handoff_selects_current_readers_at_commit(monkeypatch, phase, outcome) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager = _SlowCleanupManager()
+    manager.lanlan_name = "Lan"
+    if outcome != "legacy":
+        manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager, ids, holder, first, earlier, second = await _two_terminals(monkeypatch, manager)
+    applicant = _LiveSocket("applicant", "page")
+    pairs = [(holder, first), (earlier, second), (applicant, _connect(applicant))]
+    roster = terminal_control._rosters["Lan"]
+    try:
+        await _until(lambda: applicant.control("role"))
+        _request(applicant)
+        await _until(lambda: holder.control("check"))
+        holder.hang_up()
+        await _until(lambda: roster.holder is None)
+        original = roster.waiting[0]
+        async with manager.websocket_lock:
+            if phase == "switch":
+                manager.cleanup_gate.set()
+                await _until(lambda: roster.switching)
+            reservation = roster.reservation
+            roster.reservation_timer.cancel()
+            reservation.expires_at = time.monotonic() - 1
+            lapse = asyncio.create_task(terminal_control._reservation_lapsed(roster, reservation))
+            await _until(lambda: roster.reservation is None and roster.switching)
+            if outcome in ("left", "fresh"):
+                await _close(pairs[-1])
+            if outcome != "left":
+                again = _LiveSocket("applicant", "page")
+                pairs.append((again, _connect(again)))
+                await _until(lambda: again.control("role"))
+                assert [t.websocket for t in roster.waiting] == ([] if outcome == "fresh" else [again])
+            current = manager
+            if outcome in ("overlap", "new_uid"):
+                current = websocket_router.get_session_manager()["Lan"] = _Manager()
+                current.websocket_lock = manager.websocket_lock
+                current.lanlan_name = "Lan"
+                uid = ("a" if outcome == "overlap" else "b") * 32
+                current.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
+
+        manager.cleanup_gate.set()
+        await asyncio.wait_for(asyncio.gather(first, lapse), 2)
+        await _settle()
+        winner = again if outcome in ("overlap", "legacy") else earlier
+        assert current.websocket is winner and roster.holder.websocket is winner
+        assert ids["Lan"] == roster.holder.session_uuid != original.session_uuid
+        assert winner.control("action_scope") == [_scope_frame(winner)]
+        assert all(not page.control("action_scope") for page, _ in pairs[1:] if page is not winner)
+    finally:
+        manager.cleanup_gate.set()
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["cancelled", "reloading", "cleanup"])
+@pytest.mark.parametrize("copied_tid", [False, True])
+async def test_new_page_takes_an_unreserved_slot_with_only_ineligible_readers(monkeypatch, state, copied_tid) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    if state == "reloading":
+        manager, ids, holder, first = await _fixed_controller(monkeypatch)
+        reader = _LiveSocket("tid-b", "pid-b")
+        second = _connect(reader)
+        await _until(lambda: reader.control("role"))
+    else:
+        manager, ids, holder, first, reader, second = await _two_terminals(monkeypatch, _SlowCleanupManager())
+    roster = terminal_control._rosters["Lan"]
+    pairs = [(holder, first), (reader, second)]
+    try:
+        if state == "reloading":
+            await holder.send_json({"type": "reload_page"})
+            await _until(lambda: any(f["type"] == "reload_page" for f in reader.frames()))
+            manager._reload_pending = True
+            manager.websocket = None
+            manager._window_registry_uid = "b" * 32
+            terminal_control.expire_mismatched_windows("Lan", manager)
+        else:
+            _request(reader)
+            await _until(lambda: holder.control("check"))
+            holder.hang_up()
+            await _until(lambda: roster.holder is None)
+            _request(reader, "cancel")
+            await _until(lambda: reader.control("queue")[-1]["state"] == "cancelled")
+            if state == "cancelled":
+                manager.cleanup_gate.set()
+        if state != "cleanup":
+            await asyncio.wait_for(first, 2)
+            await _settle()
+            assert roster.holder is None and roster.reservation is None
+
+        fresh = _LiveSocket("tid-b" if copied_tid else "tid-c", "pid-c")
+        pairs.append((fresh, _connect(fresh)))
+        await _until(lambda: manager.websocket is fresh or fresh.control("role"))
+        if state == "cleanup":
+            assert roster.holder is None and roster.reservation is not None
+            assert fresh.control("role")[-1]["role"] == "readonly"
+            manager.cleanup_gate.set()
+            await asyncio.wait_for(first, 2)
+        await _settle()
+        assert manager.websocket is fresh and roster.holder.websocket is fresh
+        assert ids["Lan"] == roster.holder.session_uuid and roster.reservation is None
+        assert fresh.control("action_scope") == [_scope_frame(fresh)]
+        assert not reader.control("action_scope")
+        if copied_tid:
+            assert fresh.control("role")[0]["tid"] == roster.holder.tid != "tid-b"
+    finally:
+        if state != "reloading":
+            manager.cleanup_gate.set()
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["request", "take_now", "refresh", "next_request", "vacancy"])
+async def test_stale_inherited_request_releases_control_and_the_queue(monkeypatch, path) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager = _Manager()
+    manager.lanlan_name = "Lan"
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    ids = _install(monkeypatch, manager)
+    holder = _LiveSocket("holder", "holder")
+    if path == "vacancy":
+        holder.query_params["character_uid"] = "a" * 32
+    first = _connect(holder)
+    await _until(lambda: manager.websocket is holder)
+    old, again = _LiveSocket("a", "a"), _LiveSocket("a", "a")
+    pairs = [(holder, first), (old, _connect(old))]
+    roster = terminal_control._rosters["Lan"]
+    try:
+        await _until(lambda: old.control("role"))
+        _request(old, "take_now" if path == "take_now" else "request")
+        await _until(lambda: holder.control("check"))
+        pairs.append((again, _connect(again)))
+        await _until(lambda: again.control("queue"))
+        inherited, = roster.waiting
+        assert inherited.websocket is again and inherited.queue_origin is not None
+        if path != "vacancy":
+            other = _LiveSocket("other", "other")
+            pairs.append((other, _connect(other)))
+            await _until(lambda: other.control("role"))
+
+        async with manager.websocket_lock:
+            if path in ("request", "take_now"):
+                _answer(holder, "ok", holder.control("check")[-1])
+                await _until(lambda: len(holder.control("check")) == 2)
+                _answer(holder, "ok", holder.control("check")[-1])
+                await _until(lambda: roster.switching)
+            current = websocket_router.get_session_manager()["Lan"] = _Manager()
+            current.websocket_lock = manager.websocket_lock
+            current.lanlan_name = "Lan"
+            current.character_basic_config = {"Lan": {"_reserved": {"character_uid": "b" * 32}}}
+            current.websocket = None if path == "vacancy" else holder
+            if path in ("refresh", "vacancy"):
+                terminal_control.expire_mismatched_windows("Lan", current)
+        await _settle()
+        if path == "next_request":
+            _request(other)
+            await _settle()
+        assert inherited not in roster.waiting and inherited.queue_origin is None
+        assert [q["state"] for q in again.control("queue")].count("cancelled") == 1
+        if path == "vacancy":
+            assert holder.close_code == 4409
+            assert current.websocket is again and ids["Lan"] == inherited.session_uuid
+            assert again.control("action_scope") == [_scope_frame(again)]
+        else:
+            assert current.websocket is holder and not terminal_control.input_blocked(roster.holder)
+            assert not again.control("action_scope")
+            if path != "next_request":
+                assert not roster.approved and roster.check is None and roster.poll_task is None
+                holder.push({"action": "stream_data", "input_type": "text", "data": "still here"})
+                await _until(lambda: any(c[0] == "stream_data" for c in current.calls))
+                _request(other)
+            await _until(lambda: other.control("queue"))
+            assert not other.control("denied") and roster.waiting[0].websocket is other
+    finally:
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["missing", "duplicate", "old_snapshot"])
+async def test_ordinary_reader_can_request_again_without_a_unique_uid(monkeypatch, profile) -> None:
+    manager = _Manager()
+    manager.lanlan_name = "Lan"
+    manager._window_initial_uid = manager._window_registry_uid = "a" * 32
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager, ids, holder, first, old, second = await _two_terminals(monkeypatch, manager)
+    pairs = [(holder, first), (old, second)]
+    roster = terminal_control._rosters["Lan"]
+    try:
+        _request(old)
+        await _until(lambda: holder.control("check"))
+        again = _LiveSocket("tid-b", "pid-b")
+        pairs.append((again, _connect(again)))
+        await _until(lambda: again.control("queue"))
+        inherited, = roster.waiting
+        assert inherited.websocket is again and inherited.queue_origin is not None
+
+        # An ambiguous registry does not rebuild the active manager. Its
+        # local config may even still contain the previously unique UID.
+        manager._window_registry_uid = None
+        if profile == "missing":
+            manager.character_basic_config["Lan"] = {}
+        elif profile == "duplicate":
+            manager.character_basic_config["Other"] = manager.character_basic_config["Lan"]
+        terminal_control.expire_mismatched_windows("Lan", manager)
+        await _until(lambda: again.control("queue")[-1]["state"] == "cancelled")
+        assert not roster.waiting and not roster.approved and roster.check is None
+
+        await _hand_over(holder, again)
+        assert manager.websocket is again and ids["Lan"] == inherited.session_uuid
+    finally:
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    "publish", "late_cancel", "published_cancel", "reconnect", "left", "new_holder", "reload", "reserved",
+])
+async def test_late_profile_publication_resumes_only_the_unfilled_vacancy(monkeypatch, change) -> None:
+    from main_logic.role_runtime import window
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager, ids, holder, first = await _fixed_controller(monkeypatch)
+    manager._window_initial_uid = "a" * 32
+    old, again = _LiveSocket("a", "a"), _LiveSocket("a", "a")
+    pairs = [(holder, first), (old, _connect(old))]
+    roster = terminal_control._rosters["Lan"]
+    current = _Manager()
+    current.lanlan_name = "Lan"
+    current.websocket_lock = manager.websocket_lock
+    current.character_basic_config = {"Lan": {"_reserved": {"character_uid": "b" * 32}}}
+    try:
+        await _until(lambda: old.control("role"))
+        _request(old)
+        await _until(lambda: holder.control("check"))
+        pairs.append((again, _connect(again)))
+        await _until(lambda: again.control("queue"))
+        reader, = roster.waiting
+        expired = roster.holder
+
+        async def deliver_cancel():
+            # A click on the visible queue card can reach the server after
+            # it sent the cancellation notice. Wait for this connection to
+            # process the withdrawal before advancing the handoff.
+            _request(again, "cancel")
+            again.push({"action": "ping"})
+            await _until(lambda: any(f["type"] == "pong" for f in again.frames()))
+
+        # Startup and prewarm both read profiles outside the publication
+        # lock. Let recovery exhaust the old profile before the rebuild.
+        with pytest.raises(asyncio.CancelledError):
+            await window.refresh_profiles(manager, current.character_basic_config, holder)
+        await asyncio.wait_for(expired.expiry_recovery, 2)
+        await asyncio.wait_for(first, 2)
+        assert holder.close_code == 4409 and roster.holder is None and manager.websocket is None
+        assert not roster.waiting and reader.awaiting_profile and not again.control("action_scope")
+
+        if change == "reconnect":
+            again = _LiveSocket("a", "a")
+            pairs.append((again, _connect(again)))
+            await _until(lambda: again.control("role"))
+            reader, = roster.readers()
+            assert reader.websocket is again and reader.queue_origin is None and not roster.waiting
+            assert not again.control("action_scope") and not again.control("queue")
+        elif change == "left":
+            await _close(pairs[-1])
+        elif change == "new_holder":
+            other = _LiveSocket("other", "other")
+            pairs.append((other, _connect(other)))
+            await _until(lambda: manager.websocket is other)
+            current.websocket = other
+        elif change == "reserved":
+            terminal_control._set_reservation(roster, "pid", "other", strict=True)
+        elif change == "reload":
+            terminal_control._on_config_reload(roster)
+        if change in ("late_cancel", "reconnect", "reload"):
+            await deliver_cancel()
+            if change != "late_cancel":
+                assert not roster.declined(reader)  # another connection or vacancy
+
+        async with current.websocket_lock:
+            websocket_router.get_session_manager()["Lan"] = current
+            terminal_control.expire_mismatched_windows("Lan", current)
+            terminal_control.expire_mismatched_windows("Lan", current)
+            if change == "published_cancel":
+                await _until(lambda: roster.switching)
+                assert not reader.awaiting_profile
+                await deliver_cancel()
+        await _settle()
+
+        if change in ("publish", "reconnect"):
+            assert current.websocket is again and roster.holder is reader
+            assert ids["Lan"] == reader.session_uuid
+            assert again.control("action_scope") == [_scope_frame(again)]
+        else:
+            assert not again.control("action_scope")
+            if change == "new_holder":
+                assert current.websocket is other and roster.holder.websocket is other
+            else:
+                assert current.websocket is None and roster.holder is None
+                if change == "reserved":
+                    assert roster.reservation.value == "other"
+                if change in ("late_cancel", "published_cancel"):
+                    assert [f["state"] for f in again.control("queue")].count("cancelled") == 1
+                    _request(again)
+                    await _until(lambda: again.control("action_scope"))
+                    assert current.websocket is again and ids["Lan"] == reader.session_uuid
+                    assert again.control("action_scope") == [_scope_frame(again)]
+    finally:
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
 async def test_queued_terminal_keeps_its_turn_when_the_controller_leaves(monkeypatch) -> None:
     # A leaves while B is queued; until A's disconnect is handled, control is
     # kept for B. C asking in that gap is told so instead of taking it.

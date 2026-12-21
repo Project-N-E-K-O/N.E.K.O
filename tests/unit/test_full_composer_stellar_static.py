@@ -50,12 +50,12 @@ def _strip_comments(css: str) -> str:
 
 
 def _rules(css: str) -> list[tuple[str, str]]:
-    """Return (selector, body) pairs, descending into @media blocks."""
+    """Return (selector, body) pairs, descending into @media and @supports blocks."""
     css = _strip_comments(css)
     rules: list[tuple[str, str]] = []
-    for media_body in re.findall(r"@media[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", css):
+    for media_body in re.findall(r"@(?:media|supports)[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", css):
         rules.extend(_rules(media_body))
-    css = re.sub(r"@media[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", css)
+    css = re.sub(r"@(?:media|supports)[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", css)
     for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
         rules.append((" ".join(selector.split()), body))
     return rules

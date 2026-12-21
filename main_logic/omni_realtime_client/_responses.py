@@ -103,12 +103,9 @@ _GEMINI_PROACTIVE_SESSION_CLOSE_CANCEL = "Gemini session is closing"
 
 def _proactive_text_instruction(language: str, *, has_vision: bool) -> str:
     lang = normalize_proactive_prompt_locale(language or "en")
-    prompts = (
-        REALTIME_PROACTIVE_VISION_TRIGGER_PROMPTS
-        if has_vision
-        else REALTIME_PROACTIVE_GENERAL_TRIGGER_PROMPTS
+    return _loc(
+        REALTIME_PROACTIVE_VISION_TRIGGER_PROMPTS if has_vision else REALTIME_PROACTIVE_GENERAL_TRIGGER_PROMPTS, lang,
     )
-    return _loc(prompts, lang)
 
 
 class _ResponseMixin(

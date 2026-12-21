@@ -209,7 +209,7 @@
         "next": "다음",
         "back": "뒤로",
         "retry": "다시 시도",
-        "ok": "알았어",
+        "ok": "확인",
         "delete": "삭제",
         "edit": "편집",
         "add": "추가",
@@ -329,7 +329,7 @@
         "notesCleared": "메모가 지워졌습니다.",
         "selectModel": "모델",
         "selectVoice": "음성 선택",
-        "scanModels": "스캔 모델",
+        "scanModels": "모델 스캔",
         "scanningModels": "모델 검색 중...",
         "scanningVoices": "음성 검색 중...",
         "modelScanError": "스캔 실패",
@@ -356,7 +356,7 @@
         "mmdPreviewFailed": "MMD 모델 미리보기 로드 실패",
         "placeholderCharacterName": "캐릭터 이름 입력",
         "placeholderDescription": "설명 입력",
-        "placeholderCharacterSetting": "문자 설정 입력",
+        "placeholderCharacterSetting": "캐릭터 설정 입력",
         "placeholderAddTag": "태그 추가",
         "workshop": "Steam 창작마당",
         "workshopManager": "캐릭터 카드 관리 - Project N.E.K.O.",
@@ -530,9 +530,9 @@
         "tagsPlaceholder": "태그를 입력하고 Enter를 눌러 추가하세요.",
         "tagsPlaceholderSpace": "태그를 입력하고 스페이스바를 눌러 추가하세요.",
         "selectMotion": "애니메이션",
-        "selectExpression": "표현식",
-        "playMotion": "플레이",
-        "playExpression": "플레이",
+        "selectExpression": "표정",
+        "playMotion": "재생",
+        "playExpression": "재생",
         "placeholderCharacterDescription": "캐릭터 설명 입력...",
         "loadingSubscriptions": "구독 항목 로드 중...",
         "reload": "새로고침",
@@ -589,7 +589,7 @@
         "skipSave": "저장 건너뛰기",
         "cancelUpload": "업로드 취소",
         "cancelUploadConfirm": "업로드를 취소하시겠습니까? 취소 후 임시 파일은 삭제됩니다.",
-        "confirmCancel": "확인 취소",
+        "confirmCancel": "취소 확인",
         "characterCardAlreadyUploaded": "캐릭터 카드가 이미 업로드되었습니다.",
         "characterCardAlreadyUploadedMessage": "이 캐릭터 카드는 이미 창작마당에 업로드되었습니다.",
         "characterCardAlreadyUploadedWithId": "캐릭터 카드 '{{name}}'이(가) 이미 업로드되었습니다(아이템 ID: {{itemId}}). 업데이트하려면 업데이트 기능을 이용해 주세요.",
@@ -660,8 +660,8 @@
         "processAudioFileError": "오디오 파일 처리 오류 {{filePath}}: {{error}}",
         "readCharacterCardFileFailed": "캐릭터 카드 파일을 읽지 못했습니다. {{filePath}}: {{error}}",
         "processCharacterCardFileError": "캐릭터 카드 파일 처리 오류 {{filePath}}: {{error}}",
-        "loadCharacterDataFailed": "문자 데이터를 로드하지 못했습니다: {{error}}",
-        "loadCharacterDataFailedMessage": "문자 데이터를 로드하지 못했습니다.",
+        "loadCharacterDataFailed": "캐릭터 데이터를 로드하지 못했습니다: {{error}}",
+        "loadCharacterDataFailedMessage": "캐릭터 데이터를 로드하지 못했습니다.",
         "loadCharacterCardsFromFolderFailed": "Character_cards 폴더에서 캐릭터 카드를 로드하지 못했습니다: {{error}}",
         "parseFileFailed": "{{file}} 파일을 구문 분석하지 못했습니다: {{error}}",
         "getModelFileListFailed": "{{modelName}} 모델의 파일 ​​목록을 가져오지 못했습니다: {{error}}",
@@ -689,7 +689,7 @@
         "failedToLoadLive2DModel": "Live2D 모델을 로드하지 못했습니다: {{error}}",
         "missingRequiredDOMElements": "미리보기 컨트롤에 필요한 DOM 요소가 누락되었습니다.",
         "failedToPlayMotion": "모션 재생 실패: {{error}}",
-        "failedToPlayExpression": "표현식 재생 실패: {{error}}",
+        "failedToPlayExpression": "표정 재생 실패: {{error}}",
         "uploadPreviewImageFailed": "미리보기 이미지 업로드 실패: {{message}}",
         "uploadPreviewImageError": "미리보기 이미지 업로드 오류: {{error}}",
         "uploadingModel": "모델 업로드 중...",
@@ -748,7 +748,7 @@
         "listView": "목록 보기"
     },
     "dialogs": {
-        "confirmLeave": "휴가 확인",
+        "confirmLeave": "나가기 확인",
         "unsavedChanges": "저장되지 않은 설정이 있습니다. 나가시겠습니까?",
         "clearScreenshots": "스크린샷 지우기",
         "clearScreenshotsConfirm": "보류 중인 스크린샷을 모두 지우시겠습니까?"
@@ -1071,7 +1071,7 @@
         "avatarCropZoomOut": "축소",
         "avatarCropCancel": "취소",
         "avatarCropSave": "저장",
-        "emptyState": "채팅 내용이 연결되면 여기에 표시됩니다.",
+        "emptyState": "지금 나랑 이야기하자!",
         "companionEmptyState": "（여기서 곁에 있을게요.）",
         "messageStreaming": "생성 중",
         "messageFailed": "전송 실패",
@@ -1587,7 +1587,7 @@
         "stopShare": "공유 중지",
         "leave": "잠깐 쉬기",
         "return": "그녀에게 돌아오라고 요청하세요",
-        "speaking": "말하기...",
+        "speaking": "말하는 중...",
         "noSound": "마이크 소리가 감지되지 않음"
     },
     "microphone": {
@@ -1607,11 +1607,11 @@
         "gainLabel": "마이크 게인",
         "gainHint": "0dB는 원래 볼륨, 양수 증폭, 음수 감소",
         "volumeLabel": "실시간 마이크 볼륨",
-        "volumeIdle": "녹화하지 않음",
+        "volumeIdle": "녹음 중이 아님",
         "volumeNoSound": "소리 없음",
         "volumeLow": "낮은 볼륨",
         "volumeNormal": "보통",
-        "volumeHigh": "대용량",
+        "volumeHigh": "높은 볼륨",
         "volumeHint": "녹음을 시작하여 볼륨 확인",
         "volumeDetecting": "감지 중...",
         "volumeHintDetecting": "마이크 입력 감지 중...",
@@ -2006,7 +2006,7 @@
         "assistApiSelectLabel": "범용 모델 제공업체",
         "assistApiKeyLabel": "범용 모델 API 키",
         "assistApiAutoFillHint": "비어 있으면 관리 대장의 키를 자동 사용, 직접 입력하면 독립적으로 저장됩니다",
-        "modelIdCurrentPlaceholder": "현재 사용 중: {{model}}",
+        "modelIdCurrentPlaceholder": "사용 중: {{model}}",
         "modelIdFreePlaceholder": "무료 버전은 고정 모델을 사용합니다",
         "modelPicker": {
             "fetch": "모델 가져오기",
@@ -2037,7 +2037,7 @@
         "keyBookTitle": "API 관리 대장",
         "keyBookDescription": "모든 API 키를 한 곳에서 관리합니다. 음성 모델 제공업체나 범용 모델 제공업체를 전환하면 여기서 키를 자동으로 불러오고 저장합니다. 클라우드 음성 복제 및 음성 가져오기 서비스의 API 키도 이곳에 함께 저장됩니다.",
         "keyBookKeyPlaceholder": "API 키를 입력하세요",
-        "keyAutoFilledFromKeyBook": "API 관리 대장에서 자동 입력됩니다. 관리 대장에서 설정하세요.",
+        "keyAutoFilledFromKeyBook": "관리 대장에서 설정",
         "goToKeyBook": "관리 대장으로 이동",
         "providerLabel": "제공업체",
         "providerSelectPlaceholder": "제공업체를 선택하세요",
@@ -2059,7 +2059,7 @@
         "apiProtocolMigrationNoticePlan": "이 슬롯은 예전에 주소를 보고 {{provider}}(으)로 처리되었습니다. {{provider}} 전용 설정을 유지하려면 \"구독 및 요금제\"에서 {{provider}}을(를) 설정하세요.",
         "apiProtocolMigrationDismiss": "확인",
         "apiProtocolHint": "공식 주소를 사용한다면 제공업체 목록에서 해당 업체를 직접 선택하세요. \"사용자 지정 API\"는 중계, 자체 호스팅 서비스, 로컬 추론 엔진 전용입니다",
-        "keyAutoFilledFromModel": "Key는 선택한 모델 구성을 따릅니다",
+        "keyAutoFilledFromModel": "선택한 모델의 키를 사용",
         "keyBook": {
             "qwen": "Alibaba Bailian",
             "qwen_intl": "Alibaba 국제판",
@@ -2092,17 +2092,17 @@
             "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni"
         },
-        "freeVersionNoApiKey": "무료 버전에는 API 키가 필요하지 않습니다.",
+        "freeVersionNoApiKey": "무료 버전은 API 키 불필요",
         "pleaseEnterApiKey": "API 키를 입력하세요.",
         "coreApiKeyPlaceholder": "API 키를 입력하세요",
         "baseUrlExamplePlaceholder": "예: https://api.openai.com/v1",
         "modelExamplePlaceholder": "예: gpt-6-luna, qwen3.8-flash, glm-5.3-flash",
-        "conversationApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
+        "conversationApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
         "realtimeWsUrlExamplePlaceholder": "예: wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
         "realtimeModelExamplePlaceholder": "예: qwen-realtime-plus",
         "ttsBaseUrlExamplePlaceholder": "예: https://dashscope.aliyuncs.com/api/v1/services/aigc/tts/chat",
         "ttsModelExamplePlaceholder": "예: tts-1, speech-01-turbo",
-        "ttsVoiceExamplePlaceholder": "예: 중국 여성, 합금",
+        "ttsVoiceExamplePlaceholder": "예: Chinese Female, alloy",
         "ttsDeepSeekVoiceExamplePlaceholder": "예: stella / tide",
         "apiKeyChangeWarning": {
             "title": "중요 공지",
@@ -2137,13 +2137,13 @@
         "agentApiConfigTitle": "사역마 모델·범용",
         "agentSmallApiConfigTitle": "사역마 모델·소형",
         "agentAdvancedApiConfigTitle": "사역마 모델·고급",
-        "summaryModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "gameMainModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "gameSummaryModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "emotionModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "decisionModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "omniModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "ttsModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
+        "summaryModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "gameMainModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "gameSummaryModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "emotionModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "decisionModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "omniModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "ttsModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
         "ttsVoiceId": "음성 ID",
         "ttsProtocolHintOpenAI": "OpenAI 호환: HTTP(S) POST /v1/audio/speech로 전체 텍스트를 보내고 오디오 응답을 스트리밍합니다.",
         "ttsProtocolHintVllmOmni": "vLLM-Omni: WS(S) /v1/audio/speech/stream으로 텍스트와 오디오를 양방향 스트리밍합니다.",
@@ -2227,7 +2227,7 @@
         "bailianWorkspaceIdInvalid": "API Host 형식이 올바르지 않습니다: 콘솔의 API Host(예: ws-xxxx.ap-southeast-1.maas.aliyuncs.com)나 워크스페이스 ID만 입력하세요",
         "bailianWorkspaceConsoleLink": "워크스페이스 관리 페이지 열기",
         "bailianWorkspaceRegionUnsupported": "이 API Host의 리전({{region}})에는 의사결정 모델이 없어 채팅 모델로 판단합니다",
-        "mimoApiKeyLockedByTokenPlan": "MiMo Token Plan이 활성화되어 이 키는 사용되지 않습니다"
+        "mimoApiKeyLockedByTokenPlan": "미사용: MiMo Token Plan 사용 중"
     },
     "live2d": {
         "manager": "Live2D 모델 관리자",
@@ -2235,18 +2235,18 @@
         "pleaseSelect": "모델을 선택하세요.",
         "pleaseSelectModel": "모델을 선택하세요.",
         "pleaseSelectMotion": "먼저 모션을 선택하세요.",
-        "pleaseSelectExpression": "먼저 표현식을 선택하세요.",
+        "pleaseSelectExpression": "먼저 표정을 선택하세요.",
         "selectMotion": "애니메이션",
-        "selectExpression": "표현식",
-        "selectPersistentExpression": "지속 표현식 선택",
+        "selectExpression": "표정",
+        "selectPersistentExpression": "영구 표정 선택",
         "noMotion": "모션 없음",
-        "noExpression": "표현식 없음",
+        "noExpression": "표정 없음",
         "noMotionFiles": "모션 파일 없음",
         "noExpressionFiles": "표정 파일 없음",
         "touchAnim": {
             "title": "터치 애니메이션 설정",
             "selectMotion": "모션 바인딩",
-            "selectExpression": "표현식 바인딩",
+            "selectExpression": "표정 바인딩",
             "hitAreaId": "터치 영역",
             "close": "닫기",
             "configSaved": "터치 반응 설정 저장됨",
@@ -2276,19 +2276,19 @@
         },
         "emotionConfig": "감정",
         "saveSettings": "설정 저장",
-        "persistentExpression": "영구 표현식(표현식만 해당):",
+        "persistentExpression": "영구 표정(expression만 해당):",
         "pleaseLoadModel": "모델을 로드하세요.",
         "add": "추가",
         "delete": "삭제",
-        "savePersistent": "지속 표현식 저장",
-        "persistentHint": "영구 표현식은 항상 활성화됩니다.",
+        "savePersistent": "영구 표정 저장",
+        "persistentHint": "영구 표정은 항상 활성화됩니다.",
         "backToMain": "홈으로",
         "importModel": "가져오기",
         "motionPreview": "모션 미리보기",
-        "expressionPreview": "표현식 미리보기",
-        "play": "플레이",
+        "expressionPreview": "표정 미리보기",
+        "play": "재생",
         "modelNotSet": "캐릭터 {{name}}에는 모델 세트가 없습니다. 수동으로 선택하십시오.",
-        "noPersistentExpressions": "아직 추가된 영구 표현식이 없습니다.",
+        "noPersistentExpressions": "아직 추가된 영구 표정이 없습니다.",
         "modelLoaded": "로드된 캐릭터 {{name}}의 모델: {{model}}",
         "uploadingModel": "모델 업로드 중...",
         "modelListLoaded": "모델 목록이 성공적으로 로드되었습니다.",
@@ -2309,8 +2309,8 @@
         "playingMotion": "재생 모션: {{motion}}",
         "playMotionFailed": "모션 재생 실패: {{motion}}",
         "motionFileNotExists": "모션 파일이 존재하지 않습니다.",
-        "playingExpression": "표현식 재생: {{expression}}",
-        "playExpressionFailed": "표현식 재생 실패: {{expression}}",
+        "playingExpression": "표정 재생: {{expression}}",
+        "playExpressionFailed": "표정 재생 실패: {{expression}}",
         "savingSettings": "설정 저장 중...",
         "settingsSaved": "위치 및 모델 설정이 성공적으로 저장되었습니다!",
         "positionSavedModelFailed": "위치가 성공적으로 저장되었지만 모델 설정 저장에 실패했습니다!",
@@ -2321,11 +2321,11 @@
         "uploadFailed": "오류: {{error}}",
         "uploadError": "업로드 실패: {{error}}",
         "uploadingMotion": "모션 파일 업로드 중...",
-        "uploadingExpression": "표현식 파일 업로드 중...",
+        "uploadingExpression": "표정 파일 업로드 중...",
         "uploadMotionSuccess": "모션 파일 {{filename}}이(가) 성공적으로 업로드되었습니다.",
         "uploadMotionFailed": "업로드 실패: {{error}}",
         "uploadMotionError": "업로드 실패: {{error}}",
-        "uploadExpressionSuccess": "표현식 파일 {{filename}}이(가) 성공적으로 업로드되었습니다.",
+        "uploadExpressionSuccess": "표정 파일 {{filename}}이(가) 성공적으로 업로드되었습니다.",
         "uploadExpressionFailed": "업로드 실패: {{error}}",
         "uploadExpressionError": "업로드 실패: {{error}}",
         "reloadFilesFailed": "파일이 성공적으로 업로드되었지만 파일 목록을 다시 로드하지 못했습니다.",
@@ -2413,26 +2413,26 @@
         },
         "modelFilesFetchFailed": "모델 파일 목록을 가져오지 못했습니다.",
         "modelConfigFetchFailed": "모델 구성을 가져오지 못했습니다: {{status}}",
-        "updatedPersistentExpression": "업데이트된 영구 표현",
-        "appliedPersistentExpression": "영구 표현식 적용됨",
-        "savingPersistentExpression": "영구 표현식 저장 중...",
-        "persistentExpressionSaved": "영구 표현식이 성공적으로 저장되었습니다.",
-        "persistentExpressionSaveFailed": "영구 표현을 저장하지 못했습니다.",
-        "persistentExpressionAdded": "영구 표현식이 추가되었습니다.",
-        "persistentExpressionAddFailed": "영구 표현식을 추가하지 못했습니다.",
-        "persistentExpressionRemoved": "영구 표현식이 제거됨",
-        "persistentExpressionRemoveFailed": "영구 표현을 제거하지 못했습니다.",
-        "persistentExpressionExists": "이 표현식은 이미 영구 표현식으로 추가되었습니다.",
+        "updatedPersistentExpression": "영구 표정 업데이트됨",
+        "appliedPersistentExpression": "영구 표정 적용됨",
+        "savingPersistentExpression": "영구 표정 저장 중...",
+        "persistentExpressionSaved": "영구 표정이 성공적으로 저장되었습니다.",
+        "persistentExpressionSaveFailed": "영구 표정을 저장하지 못했습니다.",
+        "persistentExpressionAdded": "영구 표정이 추가되었습니다.",
+        "persistentExpressionAddFailed": "영구 표정을 추가하지 못했습니다.",
+        "persistentExpressionRemoved": "영구 표정이 제거됨",
+        "persistentExpressionRemoveFailed": "영구 표정을 제거하지 못했습니다.",
+        "persistentExpressionExists": "이 표정은 이미 영구 표정으로 추가되었습니다.",
         "vrmExpression": {
-            "title": "VRM 표현 설정:",
+            "title": "VRM 표정 설정:",
             "loadModelFirst": "모델 로드 후 표시",
-            "selectExpression": "표현식",
-            "noExpressions": "사용 가능한 표현식이 없습니다.",
-            "selectFirst": "먼저 표현식을 선택하세요.",
-            "playing": "표현식 재생: {{name}}",
-            "reset": "표현식 재설정",
-            "builtInOnly": "VRM 표현은 일반적으로 모델에 내장되어 있으며 별도로 업로드할 수 없습니다.",
-            "stopped": "표현식 재생이 중지되었습니다"
+            "selectExpression": "표정",
+            "noExpressions": "표정이 없습니다.",
+            "selectFirst": "먼저 표정을 선택하세요.",
+            "playing": "표정 재생: {{name}}",
+            "reset": "표정 재설정",
+            "builtInOnly": "VRM 표정은 일반적으로 모델에 내장되어 있으며 별도로 업로드할 수 없습니다.",
+            "stopped": "표정 재생이 중지되었습니다"
         },
         "selectFolder": "폴더 선택",
         "vrmUpload": {
@@ -2499,7 +2499,7 @@
         "localUpload": "로컬 업로드",
         "emotionMapping": {
             "title": "감정 매핑 관리자",
-            "description": "다양한 감정에 대한 동작과 표현 구성",
+            "description": "다양한 감정에 대한 동작과 표정 구성",
             "happy": "행복하다",
             "sad": "슬프다",
             "angry": "화남",
@@ -2507,7 +2507,7 @@
             "surprised": "놀랐다",
             "Idle": "유휴",
             "selectMotion": "모션 파일 선택",
-            "selectExpression": "표현식 파일 선택",
+            "selectExpression": "표정 파일 선택",
             "save": "감정 매핑 저장",
             "reset": "재설정",
             "loaded": "감정 매핑 로드됨",
@@ -3853,7 +3853,7 @@
         "confirmRestart": "확인 후 다시 시작",
         "confirmExistingTargetContent": "대상 폴더에 이미 N.E.K.O 실행 데이터가 들어 있습니다. 계속하면 대상에 있는 같은 이름의 실행 데이터 폴더를 덮어쓰고, 그 밖의 파일은 그대로 유지합니다. 계속할까요?",
         "currentPath": "현재 경로",
-        "customPathPlaceholder": "상위 폴더를 선택해 주세요. N.E.K.O 는 그 안의 N.E.K.O 하위 폴더를 사용합니다",
+        "customPathPlaceholder": "상위 폴더를 선택하세요. 그 안의 N.E.K.O 하위 폴더를 사용합니다",
         "dialogLabel": "저장 위치 선택",
         "errorTitle": "저장소 시작 정보를 지금은 불러올 수 없습니다",
         "estimatedPayload": "예상 데이터 크기",
@@ -4301,7 +4301,7 @@
         "gameVoiceSttNotSupported": "현재 브라우저는 게임 음성 전사를 지원하지 않습니다. 당분간 텍스트 입력을 사용하세요.",
         "micMuted": "마이크가 음소거되었습니다",
         "micUnmuted": "마이크 음소거가 해제되었습니다",
-        "speaking": "말하기...",
+        "speaking": "말하는 중...",
         "standby": "{{name}} 대기 중...",
         "micRequired": "먼저 마이크를 활성화해 주세요!",
         "micNotOpen": "마이크가 열려 있지 않습니다!",
@@ -5981,7 +5981,7 @@
             "title": "VRM 조명 설정",
             "ambientLight": "주변광",
             "mainLight": "메인 라이트",
-            "fillLight": "빛 채우기",
+            "fillLight": "필 라이트",
             "rimLight": "림 라이트",
             "topLight": "탑 라이트",
             "bottomLight": "하단 조명",
@@ -6124,8 +6124,8 @@
         "parameterEditorSavedNeedsModelSave": "얼굴 조정 파라미터를 저장했습니다. 캐릭터 설정에 동기화하려면 '설정 저장'을 클릭하세요.",
         "stopAnimationFailed": "애니메이션을 중지하지 못했습니다:",
         "playAnimationFailed": "애니메이션 재생 실패:",
-        "expressionPreviewLive2DOnly": "표현식 미리보기 기능은 Live2D 모델만 지원합니다.",
-        "playExpressionFailed": "표현식 재생 실패:",
+        "expressionPreviewLive2DOnly": "표정 미리보기 기능은 Live2D 모델만 지원합니다.",
+        "playExpressionFailed": "표정 재생 실패:",
         "vrmModelSavedSendMessage": "[메시지 보내기] VRM 모델이 성공적으로 저장되었으며 즉시 model_saved 메시지를 보냅니다.",
         "sendSaveSuccessMessageFailed": "저장 성공 메시지를 보내지 못했습니다.",
         "exitFullscreenFailed": "전체 화면을 종료하지 못했습니다:",
@@ -6135,7 +6135,7 @@
         "uploadMotionFileFailed": "모션 파일을 업로드하지 못했습니다:",
         "reloadVRMAnimationListFailed": "VRM 애니메이션 목록을 다시 로드하지 못했습니다:",
         "uploadVRMAnimationFileFailed": "VRM 애니메이션 파일 업로드 실패:",
-        "uploadExpressionFileFailed": "표현식 파일을 업로드하지 못했습니다:",
+        "uploadExpressionFileFailed": "표정 파일을 업로드하지 못했습니다:",
         "reloadModelListFailed": "모델 목록을 다시 로드하지 못했습니다.",
         "uploadFailed": "업로드 실패:",
         "uploadDetectionSaveFailed": "[업로드 감지] 저장 실패: {{modelUrl}}",
@@ -6147,9 +6147,9 @@
         "loadUserModelsFailed": "사용자 모델을 로드하지 못했습니다.",
         "deleteModelFailed": "{{modelName}} 모델을 삭제하지 못했습니다:",
         "deleteModelError": "모델 {{modelName}} 삭제 오류:",
-        "loadPersistentExpressionFailed": "영구 표현식을 로드하지 못했습니다.",
-        "addPersistentExpressionFailed": "영구 표현식을 추가하지 못했습니다.",
-        "deletePersistentExpressionFailed": "영구 표현식을 삭제하지 못했습니다.",
+        "loadPersistentExpressionFailed": "영구 표정을 로드하지 못했습니다.",
+        "addPersistentExpressionFailed": "영구 표정을 추가하지 못했습니다.",
+        "deletePersistentExpressionFailed": "영구 표정을 삭제하지 못했습니다.",
         "vrmCheckNullError": "【디버그 실패】 전달된 vrm이 null/정의되지 않았습니다! 감지할 수 없습니다.",
         "vrmCheckNoHumanoid": "【디버그 실패】모델이 존재하지만 휴머노이드 구성 요소가 없습니다!",
         "vrmCheckNoFootBones": "【VRM 확인】⚠️ 발 뼈가 발견되지 않음(왼쪽 발 또는 왼쪽 발가락 누락), 확인할 수 없습니다.",
@@ -6175,15 +6175,15 @@
             "desc": "이것은 당신의 가상 동반자입니다! 특징을 안내해드리겠습니다~"
         },
         "step1a": {
-            "title": "표현을 경험하려면 클릭하세요.",
-            "desc": "모델을 클릭해 보세요! 클릭할 때마다 다양한 표현과 동작이 실행됩니다. 다 하셨으면 다음을 눌러주세요~"
+            "title": "클릭해서 표정과 동작 보기",
+            "desc": "모델을 클릭해 보세요! 클릭할 때마다 다양한 표정과 동작이 실행됩니다. 다 하셨으면 다음을 눌러주세요~"
         },
         "step1b": {
             "title": "드래그 앤 줌",
             "desc": "모델을 끌어서 이동할 수 있고, <strong>마우스 휠</strong>을 사용하여 확대/축소할 수 있습니다. 한번 해보세요~"
         },
         "step1c": {
-            "title": "잠금 모델",
+            "title": "모델 잠금",
             "desc": "이 잠금 장치를 클릭하면 모델 위치가 잠기고 실수로 움직이는 것을 방지할 수 있습니다. 잠금 시 주변의 부동 도구 모음도 더 이상 표시되지 않습니다. 다시 클릭하시면 잠금이 해제됩니다~"
         },
         "step2": {
@@ -6325,12 +6325,12 @@
                     "desc": "Live2D 모델의 모션을 선택합니다. 미리 보려면 \"모션 재생\"을 클릭하세요."
                 },
                 "step3": {
-                    "title": "표현식 선택",
-                    "desc": "Live2D 모델의 표현식을 선택합니다. 영구 표현식을 설정할 수 있습니다."
+                    "title": "표정 선택",
+                    "desc": "Live2D 모델의 표정을 선택합니다. 영구 표정을 설정할 수 있습니다."
                 },
                 "step4": {
-                    "title": "지속적인 표현",
-                    "desc": "변경될 때까지 해당 표현식의 모델을 유지하려면 영구 표현식을 선택합니다."
+                    "title": "영구 표정",
+                    "desc": "영구 표정을 선택하면 다시 바꿀 때까지 모델이 그 표정을 유지합니다."
                 },
                 "step5": {
                     "title": "감정 구성",
@@ -6355,8 +6355,8 @@
                     "desc": "선택한 VRM 애니메이션을 미리 보려면 클릭하세요."
                 },
                 "step4": {
-                    "title": "표현식 선택",
-                    "desc": "VRM 모델에 대한 표현식을 선택합니다. VRM은 다양한 표정을 지원합니다."
+                    "title": "표정 선택",
+                    "desc": "VRM 모델에 대한 표정을 선택합니다. VRM은 다양한 표정을 지원합니다."
                 },
                 "step5": {
                     "title": "조명 시스템",
@@ -6427,7 +6427,7 @@
             },
             "step2": {
                 "title": "감정 구성 영역",
-                "desc": "다양한 감정에 대한 표현과 동작 조합을 구성합니다. 동반자는 대화에 따라 자동으로 감정을 전환합니다."
+                "desc": "다양한 감정에 대한 표정과 동작 조합을 구성합니다. 동반자는 대화에 따라 자동으로 감정을 전환합니다."
             },
             "step3": {
                 "title": "구성 재설정",
@@ -7182,7 +7182,7 @@
             "active": "준비 완료",
             "inactive": "구성되지 않음",
             "expired": "만료됨",
-            "invalid": "자격 증명 손상"
+            "invalid": "손상됨"
         },
         "qrLogin": {
             "tryQR": "또는... QR 코드 로그인을 시도해 보시겠습니까?",
@@ -7340,11 +7340,11 @@
         "actions": "액션",
         "bindings": "바인딩",
         "import": "가져오기",
-        "export": "낼볂내기",
-        "exportAll": "모두 낼볂내기",
-        "exportAllIgnoreHidden": "모두 낼볂내기(숨김 제외)",
-        "exportAllIncludeHidden": "모두 낼볂내기(숨김 포함)",
-        "exportSelected": "선택 항목 낼볂내기",
+        "export": "내보내기",
+        "exportAll": "모두 내보내기",
+        "exportAllIgnoreHidden": "모두 내보내기(숨김 제외)",
+        "exportAllIncludeHidden": "모두 내보내기(숨김 포함)",
+        "exportSelected": "선택 항목 내보내기",
         "deleteSelectedSongs": "선택 삭제({{count}})",
         "clearVisibleSongs": "현재 표시 항목 삭제({{count}})",
         "deleteSelectedActions": "선택 삭제({{count}})",
@@ -7414,8 +7414,8 @@
         "confirmDeleteAction": "애니메이션 \"{{name}}\"을(를) 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다!",
         "deleteFailed": "삭제 실패",
         "setDefaultFailed": "기본 설정 실패",
-        "exportFailed": "낼볂내기 실패",
-        "selectExportFirst": "낳아낼 노래나 애니메이션을 먼저 선택하세요",
+        "exportFailed": "내보내기 실패",
+        "selectExportFirst": "내보낼 노래나 애니메이션을 먼저 선택하세요",
         "notExist": "{{type}}이(가) 존재하지 않습니다",
         "songNotExist": "노래가 존재하지 않습니다",
         "actionNotExist": "애니메이션이 존재하지 않습니다",
@@ -7891,60 +7891,60 @@
          "lines": {
              "default": {
                  "shot_missed": [
-                     "?? ??? ???.",
-                     "?? ?? ???? ?."
+                     "괜찮아, 다음 공 가자.",
+                     "서두르지 말고 잘 봐."
                  ],
                  "game_over": [
-                     "?? ???? ????.",
-                     "? ? ? ???"
+                     "이번 판은 여기까지.",
+                     "한 판 더 할래?"
                  ],
                  "long_aim": [
-                     "???? ?? ?.",
-                     "?? ???? ??."
+                     "빨리 안 치면 떨어져.",
+                     "너무 오래 생각하면 굳어."
                  ],
                  "close_to_record": [
-                     "??? ???.",
-                     "? ?? ? ?????."
+                     "기록이 코앞이야.",
+                     "한 번만 더 잘 치면 돼."
                  ],
                  "new_record": [
-                     "??, ? ??.",
-                     "?? ? ????."
+                     "그래, 신기록이야.",
+                     "방금 건 인정할게."
                  ],
                  "streak_5": [
-                     "?? ? ????.",
-                     "??? ????."
+                     "다섯 번 연속이야.",
+                     "감이 올라오네."
                  ],
                  "streak_10": [
-                     "? ? ??, ??? ??.",
-                     "?? ???? ?."
+                     "열 번 연속? 꽤 안정적이네.",
+                     "우쭐하지 마, 아직 안 끝났어."
                  ],
                  "streak_15": [
-                     "??? ?? ????.",
-                     "?? ??? ??."
+                     "열다섯 번인데도 안 끊기네.",
+                     "이제 진지하게 볼게."
                  ],
                  "streak_20": [
-                     "?? ?? ?? ??.",
-                     "? ?? ??? ??"
+                     "스무 번은 너무 길어.",
+                     "이 랠리 아직도 안 끝났어?"
                  ],
                  "line_in": [
-                     "?? ?, ???.",
-                     "???? ???."
+                     "라인에 걸쳤어, 정확하네.",
+                     "방금 코스 좋았어."
                  ],
                  "net_touch": [
-                     "??? ????.",
-                     "??? ???? ??."
+                     "네트를 스치고 넘어갔네.",
+                     "각도가 아슬아슬했어."
                  ],
                  "zone_in": [
-                     "?? ? ????.",
-                     "??? ? ???."
+                     "딱 존 안이야.",
+                     "자리 참 잘 고르네."
                  ],
                  "out": [
-                     "?? ???.",
-                     "?? ??? ?? ???."
+                     "살짝 길었어.",
+                     "방금 건 너무 길게 날아갔네."
                  ],
                  "net": [
-                     "??? ???.",
-                     "?? ?? ??."
+                     "네트에 걸렸어.",
+                     "라켓 면을 조금 더 올려."
                  ]
              },
              "duel": {
@@ -7955,10 +7955,10 @@
                      "당황하지 마. 다음 공도 기다릴게"
                  ],
                  "game_over": [
-                     "?? ???? ????.",
-                     "?? ?? ???? ?.",
-                     "?? ??? ??? ??.",
-                     "???? ?? ?? ?."
+                     "이번엔 여기까지.",
+                     "다음 판엔 도망가지 마.",
+                     "이 세트는 여기서 끝낼게.",
+                     "점수판이 다 말해 주네."
                  ],
                  "long_aim": [
                     "이제 쳐 보자.",

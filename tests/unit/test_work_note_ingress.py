@@ -626,6 +626,53 @@ async def test_bookmark_confirmation_rechecks_control_after_focus_settings(desk,
         await owner.aclose()
 
 
+@pytest.mark.parametrize("text,line,body,focus", [
+    ("这轮专注结束提醒我看书签", "专注计时", "Next step: Compare drafts", False),
+    ("下次我说卡住就提醒我", "下一步", "Compare drafts", True),
+])
+async def test_impossible_reservation_explains_itself_without_a_card(desk, text, line, body, focus):
+    from main_logic.role_runtime import action_confirm
+
+    owner, _ = desk
+    work = owner.component("work")
+    try:
+        await send(owner, "/neko bookmark save " + body)
+        if focus:
+            await send(owner, "/neko focus")
+        item = work.timer.bookmark
+        turns = owner.manager.session.stream_text.await_count
+        assert line in (await send(owner, text) or "")
+        assert not action_confirm.pending(owner)
+        assert owner.manager.session.stream_text.await_count == turns
+        assert work.timer.bookmark is item and not item.has_reminders()
+        assert await send(owner, "/neko bookmark cancel")
+        # Once it can work the same request still needs a click.
+        if focus:
+            await send(owner, "/neko bookmark save Next step: Compare drafts")
+        else:
+            await send(owner, "/neko focus")
+        question, answer = await propose(owner, text)
+        assert question and not work.timer.bookmark.has_reminders()
+        assert await answer() == "applied"
+        assert work.timer.bookmark.has_reminders()
+    finally:
+        await owner.aclose()
+
+
+async def test_focus_ending_before_the_click_still_refuses_the_reservation(desk):
+    owner, now = desk
+    try:
+        await send(owner, "/neko bookmark save Next step: Compare drafts")
+        await send(owner, "/neko focus")
+        _, answer = await propose(owner, "这轮专注结束提醒我看书签")
+        now[0] += 1500
+        assert await answer() == "not_taken"
+        assert "专注计时" in owner.manager.render_chat_blocks.await_args.args[0][0]["text"]
+        assert not owner.component("work").timer.bookmark.has_reminders()
+    finally:
+        await owner.aclose()
+
+
 async def test_clear_only_after_confirmed_request_and_manual_fallback(desk, monkeypatch):
     from main_logic.role_runtime import action_confirm
 

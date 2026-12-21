@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from main_logic.watch_together import maintenance
-from main_logic.watch_together.library import application_library
+from main_logic.watch_together.library import WatchEvent, application_library
 from main_logic.watch_together.telemetry import count
 
 router = APIRouter(prefix="/api/watch-together", tags=["watch-together"])
@@ -276,7 +276,8 @@ async def _record_watch(state, name, identifier, position, event, *, active=None
     if active is not None and active() is not state:
         return False
     if viewing is not None and state.get("watch_together_id") == identifier:
-        viewing.record(identifier, event["type"], position, observed)
+        sequence = event.order.sequence if isinstance(event, WatchEvent) else None
+        viewing.record(identifier, event["type"], position, observed, sequence=sequence)
     return True
 
 
@@ -328,8 +329,8 @@ async def watch(request: Request):
             raise ValueError()
         if event.get("type") not in {"progress", "play", "pause", "seek", "rate", "ended", "audio-started", "audio-ended", "exit"}:
             raise ValueError()
-        safe = {"type": event["type"], "cue": str(event.get("cue", ""))[:80]}
-        fields = _card_fields(data) if safe["type"] in _EXPERIENCE_EVENTS else None
+        safe = WatchEvent(event["type"], str(event.get("cue", ""))[:80])
+        fields = _card_fields(data, safe.order) if safe["type"] in _EXPERIENCE_EVENTS else None
         if await _record_watch(state, data.get("lanlan_name"), identifier, position, safe, active=active):
             _count_watch_event(state, identifier, safe["type"])
         # A retired scene cannot publish live samples, but the accepted
@@ -347,11 +348,11 @@ async def watch(request: Request):
 _EXPERIENCE_EVENTS = frozenset({"ended", "exit", "pause"})
 
 
-def _card_fields(data):
+def _card_fields(data, order=None):
     """Number at acceptance so a new viewing never waits for an older save."""
     from utils.shared_experience_client import ExperienceWriteOrder
 
-    fields = {"_order": ExperienceWriteOrder()}
+    fields = {"_order": order if order is not None else ExperienceWriteOrder()}
     language = data.get("render_language")
     if isinstance(language, str):
         fields["render_language"] = language
@@ -482,6 +483,7 @@ async def _record_watch_experience(identifier: str, data: dict) -> None:
             # Only an individual viewing's progress can go backwards. A
             # completion is a fresh aggregate across all played versions.
             _order=None if brief["completed"] else data.get("_order"),
+            _snapshot_sequence=brief.get("progress_sequence"),
             key=f"watch:{brief['job']}",
             kind="video",
             source="watch_together",

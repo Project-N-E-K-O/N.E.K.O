@@ -1333,7 +1333,7 @@ async def _exercise_project_pr_delivery(
                     assert (await host.ledger.get(tree.commission_id)).status == "blocked"
                     await wait_until(repair_runtime_released, what="the disabled runtime releasing the worktree")
 
-                    runtime = host.task_agents._runtime
+                    runtime = host.task_agents._builtin_runtime
                     runtime_refused = False
 
                     async def refuse_repair_prompt(

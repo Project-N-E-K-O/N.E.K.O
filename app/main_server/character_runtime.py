@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from config import USER_NOTIFICATION_ERROR_MAX_CHARS
+from config.prompts._gender import prompt_character
 from config.session_settings import role_runtime_enabled
 from config.ws_events import WsEventType
 from main_logic import core, cross_server
@@ -1701,22 +1702,24 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
         if event_type == "self_settings_turn_check":
             from main_logic.self_settings.turn_check import handle_self_settings_turn_check_event
 
-            return _spawn_self_settings_turn_check_task(
-                handle_self_settings_turn_check_event(
-                    event,
-                    session_manager_getter=_get_session_manager,
+            with prompt_character(character):
+                return _spawn_self_settings_turn_check_task(
+                    handle_self_settings_turn_check_event(
+                        event,
+                        session_manager_getter=_get_session_manager,
+                    )
                 )
-            )
 
         if event_type == "builtin_turn_check":
             from main_logic.toolkit.turn_check import handle_builtin_turn_check_event
 
-            return _spawn_self_settings_turn_check_task(
-                handle_builtin_turn_check_event(
-                    event,
-                    session_manager_getter=_get_session_manager,
+            with prompt_character(character):
+                return _spawn_self_settings_turn_check_task(
+                    handle_builtin_turn_check_event(
+                        event,
+                        session_manager_getter=_get_session_manager,
+                    )
                 )
-            )
 
         if event_type == "voice_bridge_result":
             event_id = str(event.get("event_id") or "")
@@ -2804,7 +2807,7 @@ async def _init_character_resources(
         if mgr is not None:
             mgr._window_registry_uid = registry_uid
             if not window.matches(getattr(mgr, "websocket", None), k, mgr):
-                mgr.websocket = None
+                window.detach_display(mgr, session_retiring=not window.same_character(mgr, registry_uid))
             terminal_control.expire_mismatched_windows(k, mgr)
         has_active_session = mgr is not None and mgr.is_active
         has_starting_session = mgr is not None and mgr.is_starting and not mgr.is_active
