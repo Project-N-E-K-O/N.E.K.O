@@ -44,6 +44,7 @@ from utils.conversation_settings_constants import (
     normalize_independent_asr_provider_preference_handshake,
 )
 from main_logic import nekopower_enable
+from main_logic.role_runtime import window
 from utils.logger_config import get_module_logger
 from utils.chat_avatar_connections import register_chat_avatar_connection, unregister_chat_avatar_connection
 from utils.language_utils import is_supported_language_code, normalize_language_code
@@ -778,8 +779,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         pass
     _ws_connect_ts = time.time()
 
-    # If the character does not exist, notify frontend and close the connection.
+    pinned = window.pin(websocket) is not None
+    # Missing fixed roles are resolved by UID on the client, never redirected
+    # to the default. Ordinary windows keep the existing switch notification.
     if lanlan_name not in session_manager:
+        if pinned:
+            await websocket.close(code=window.CHANGED)
+            return
         logger.warning(f"❌ 角色 {lanlan_name} 不存在，当前可用角色: {list(session_manager.keys())}")
         if session_manager:
             try:
@@ -894,13 +900,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         if promoted_mgr.websocket is websocket:
             await _sync_action_state(promoted_mgr)
 
-    # [DIAG] Per-connection stream_data counters expose first packet #1 after reconnect.
-    # sd_log_counter = 0
-    async with _lock:
-        session_id = get_session_id()
-        # With several terminals only the controller takes the session id and
-        # the manager websocket; a single connection always takes both, as before.
-        _terminal = _terminals.admit(
+    def _admit():
+        terminal = _terminals.admit(
             lanlan_name,
             websocket,
             this_session_id,
@@ -909,57 +910,50 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             on_demoted=_on_terminal_demoted,
             on_promoted=_on_terminal_promoted,
         )
-        _terminal_readonly = _terminals.is_readonly(_terminal)
-        if not _terminal_readonly:
+        if not _terminals.is_readonly(terminal):
             session_id[lanlan_name] = this_session_id
-    logger.info(f"⭐ WebSocket accepted: {websocket.client}, new session id: {this_session_id}, lanlan_name: {lanlan_name}"
-                + (" (read-only terminal)" if _terminal_readonly else ""))
+        return terminal
 
+    # Ordinary reconnects retain their place in an ongoing handover, even
+    # when the switch itself is already waiting on the manager lock.
+    async with _lock:
+        session_id = get_session_id()
+        _terminal = None if pinned else _admit()
+
+    # Fixed windows wait for the final manager before admission. Even a
+    # transient grant by page ID could supersede another character's page.
     try:
-        # Set session_manager websocket immediately for proactive chat.
-        # Even if cleanup() runs after this, start_session sets websocket again.
-        # Serialize against character_runtime reload swaps (which hold rs.websocket_lock
-        # while replacing rs.session_manager) so a reconnecting socket cannot bind to an
-        # expiring manager and be discarded when the replacement manager is installed.
-        # A read-only terminal never wrote session_id above, so the
-        # ``session_id == this_session_id`` guards leave the manager alone for it.
-        mgr = None
         while True:
             candidate = session_manager.get(lanlan_name)
-            if candidate is None:
-                async with _lock:
+            ws_lock = getattr(candidate, "websocket_lock", None)
+            async with (ws_lock or nullcontext()), _lock:
+                mgr = session_manager.get(lanlan_name)
+                if getattr(mgr, "websocket_lock", None) is not ws_lock:
+                    continue
+                if mgr is None or not window.matches(websocket, lanlan_name, mgr):
                     if session_id.get(lanlan_name) == this_session_id:
                         session_id.pop(lanlan_name, None)
-                _terminals.depart(_terminal)
-                await websocket.close()
-                return
-            ws_lock = getattr(candidate, "websocket_lock", None)
-            if ws_lock is None:
+                    mgr = None
+                    break
+                if _terminal is None:
+                    _terminal = _admit()
                 if session_id.get(lanlan_name) == this_session_id:
-                    if getattr(candidate, "_reload_pending", False):
-                        candidate._reload_pending = False
-                    candidate.websocket = websocket
-                mgr = candidate
+                    if getattr(mgr, "_reload_pending", False):
+                        mgr._reload_pending = False
+                    mgr.websocket = websocket
                 break
-            async with ws_lock:
-                current = session_manager.get(lanlan_name)
-                if current is None:
-                    async with _lock:
-                        if session_id.get(lanlan_name) == this_session_id:
-                            session_id.pop(lanlan_name, None)
-                    _terminals.depart(_terminal)
-                    await websocket.close()
-                    return
-                current_lock = getattr(current, "websocket_lock", None)
-                if current_lock is not None and current_lock is not ws_lock:
-                    # Character slot was replaced with a fresh lock; release old lock and retry.
-                    continue
-                if session_id.get(lanlan_name) == this_session_id:
-                    if getattr(current, "_reload_pending", False):
-                        current._reload_pending = False
-                    current.websocket = websocket
-                mgr = current
-                break
+        if mgr is None:
+            _terminals.depart(_terminal)
+            await websocket.close(code=window.CHANGED if pinned else 1000)
+            return
+
+        # The roster needs the shared map. Restrict only this connection's
+        # lookups, including cleanup and actions resumed after an await.
+        if pinned:
+            session_manager = window.FixedSessions(session_manager, lanlan_name, websocket)
+        _terminal_readonly = _terminals.is_readonly(_terminal)
+        logger.info(f"⭐ WebSocket accepted: {websocket.client}, new session id: {this_session_id}, lanlan_name: {lanlan_name}"
+                    + (" (read-only terminal)" if _terminal_readonly else ""))
         if not _terminal_readonly:
             logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
         await _show_waiting_enable_card(websocket, lanlan_name)
@@ -1241,7 +1235,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             # Security: lanlan_name may disappear after rename/deletion.
             if lanlan_name not in session_manager:
                 logger.info(f"角色 {lanlan_name} 已被重命名或删除，关闭旧连接")
-                await websocket.close()
+                await websocket.close(code=window.CHANGED if pinned else 1000)
                 break
             if _terminals.is_readonly(_terminal):
                 # Read-only terminal (another terminal controls input): default
@@ -1711,6 +1705,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 # its task started later.
                 message = _stamp_user_input_ingress(message)
                 stream_mgr = session_manager[lanlan_name]
+                local_controller = None
+                if input_type == "text" and getattr(stream_mgr, "_role_runtime", None) is not None:
+                    # A route may yield before declining this input. Capture the
+                    # original grant but never pass it to the external route.
+                    from main_logic.role_runtime.action_confirm import Controller
+
+                    local_controller = Controller(stream_mgr)
                 if input_type in {"screen", "camera"}:
                     # Screen consent at arrival, before validation awaits: a
                     # revocation meanwhile must still reach this frame.
@@ -1835,6 +1836,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     session_manager[lanlan_name]._avatar_position = av_pos
                 else:
                     session_manager[lanlan_name]._avatar_position = None
+                if local_controller is not None:
+                    message = {**message, "_local_controller": local_controller}
                 if input_type in _ORDERED_STREAM_INPUT_TYPES:
                     await stream_mgr.stream_data(message)
                 else:
@@ -2180,6 +2183,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 logger.warning(f"Unknown action received: {action}")
                 await session_manager[lanlan_name].send_status(json.dumps({"code": "UNKNOWN_ACTION", "details": {"action": action}}))
 
+    except window.RoleChanged:
+        await websocket.close(code=window.CHANGED)
     except WebSocketDisconnect:
         logger.info(f"WebSocket disconnected: {websocket.client}")
         _ws_disconnect_reason = "client_disconnect"
@@ -2284,10 +2289,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     "_voice_lease_connection_id",
                     None,
                 )
-                if manager_lease_id == str(registered_voice[0]):
+                if (manager_lease_id == str(registered_voice[0])
+                        and window.matches(registered_voice[1], lanlan_name, session_manager[lanlan_name])):
                     voice_handover = registered_voice
             icebreaker_session_id = ""
-            if is_current and voice_handover is None:
+            if is_current and voice_handover is None and lanlan_name in session_manager:
                 icebreaker_session_id = get_active_icebreaker_route_session_id(lanlan_name)
             if is_current:
                 if voice_handover is not None:

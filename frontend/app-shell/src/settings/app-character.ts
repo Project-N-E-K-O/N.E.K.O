@@ -1561,7 +1561,8 @@ export function init(): void {
             // A later replacement can already own the renamed slot. Keep the old
             // binding unless the fetched target is still the role that was renamed.
             targetCharacterUid = catgirlConfig?._reserved?.character_uid || '';
-            if (!catgirlConfig || (rename && targetCharacterUid !== rename.uid)) {
+            if (!catgirlConfig || (rename && targetCharacterUid !== rename.uid)
+                || (role?.pinnedName && (!role.pinnedUid || targetCharacterUid !== role.pinnedUid))) {
                 throw new Error(`未找到角色 ${newCatgirl} 的配置`);
             }
 

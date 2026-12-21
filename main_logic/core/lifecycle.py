@@ -31,6 +31,7 @@ from fastapi import WebSocket
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.toolkit.turn_check import carry_user_turn_serial
+from main_logic.role_runtime import window
 from main_logic.turn_context import with_task_note
 from main_logic.session_state import (
     rotate_manager_speech_id,
@@ -686,6 +687,7 @@ class LifecycleMixin:
         if (
             getattr(self, "_reload_pending", False)
             or getattr(self, "_reload_generation", 0) != expected_reload_gen
+            or not window.matches(websocket, getattr(self, "lanlan_name", None), self)
         ):
             logger.info(
                 "[%s] start_session aborted before binding websocket: reload_page pending or superseded",
@@ -779,8 +781,9 @@ class LifecycleMixin:
             logger.warning(f"⚠️ start_session 绑定默认 YUI 音色失败，继续启动会话: {e}")
 
         # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-        master, _, _, self.lanlan_basic_config, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
+        master, _, _, profiles, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
         self._check_start_operation()
+        await window.refresh_profiles(self, profiles, websocket)
         # Snapshot the selected role rules at session start, including any authored prompt.
         from utils.config_manager import get_reserved
         name = self.lanlan_name
@@ -1980,7 +1983,8 @@ class LifecycleMixin:
                 logger.warning(f"⚠️ 热切换准备: 绑定默认 YUI 音色失败，继续准备会话: {e}")
 
             # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-            _, _, _, self.lanlan_basic_config, _, _, _, _, _ = await self._config_manager.aget_character_data()
+            _, _, _, profiles, _, _, _, _, _ = await self._config_manager.aget_character_data()
+            await window.refresh_profiles(self, profiles, getattr(self, "websocket", None))
             settings_voice_id = await self.asettings_voice_over_default(
                 self._get_voice_id(), core_config_snapshot,
             )

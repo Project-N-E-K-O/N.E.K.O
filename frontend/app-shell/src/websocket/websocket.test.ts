@@ -22,7 +22,7 @@ class Socket {
     sent: string[] = [];
     url: string;
     onopen!: () => void;
-    onclose!: () => void;
+    onclose!: (event?: {code: number}) => void;
     onmessage!: (event: { data: unknown }) => void;
     _nekoDroppedTurnTerminal?: boolean;
     _nekoDroppedClosedGameSessionIds?: Record<string, boolean>;
@@ -335,6 +335,27 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         for (const tick of intervals.values()) tick();
         expect(JSON.parse(socket.sent.at(-1)!)).toEqual({ action: 'ping' });
         expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('keeps the pinned UID through reconnect and reconciles a rejected binding before retrying', async () => {
+        const { host, state, activate, timeouts } = renderer(pathname);
+        activate();
+        const role = { pinnedName: '猫', pinnedUid: '', recover: vi.fn(async () => true) };
+        Object.assign(host, { nekoWindowRole: role });
+        host.connectWebSocket();
+        expect(state.socket).toBeNull();
+        role.pinnedUid = 'a'.repeat(32);
+        host.connectWebSocket();
+        const first = state.socket!;
+        expect(new URL(first.url).searchParams.get('character_uid')).toBe(role.pinnedUid);
+        host.connectWebSocket();
+        first.onclose({ code: 4409 });
+        expect(role.recover).not.toHaveBeenCalled();
+        const second = state.socket!;
+        second.onclose({ code: 4409 });
+        await [...timeouts.values()].find(timer => timer.delay === 3000)!.fn();
+        expect(role.recover).toHaveBeenCalledOnce();
+        expect(state.socket).toBe(second);
     });
 
     it('routes synchronously, relays unknown visit frames and preserves per-window ownership', () => {

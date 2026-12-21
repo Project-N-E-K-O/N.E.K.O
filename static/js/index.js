@@ -39,13 +39,61 @@ function explicitPageCharacterName() {
 // A named preview still follows the default unless the window opts in.
 // Pinning is local to this document and never writes the default character.
 function pageRoleBinding() {
-    const pin = roleWindowsEnabled && window.location?.search && new URLSearchParams(window.location.search).get('pin_role') === '1';
+    const query = roleWindowsEnabled ? new URLSearchParams(window.location?.search || '') : null;
+    const pin = query?.get('pin_role') === '1';
     let pinnedName = pin ? explicitPageCharacterName() : '';
+    const ids = query?.getAll('character_uid') || [];
+    const pinnedUid = pinnedName && ids.length === 1 && /^[0-9a-f]{32}$/.test(ids[0]) ? ids[0] : '';
+    let leaving = false;
+
+    function renamedUrl(name) {
+        const { pathname, search, hash } = window.location;
+        const params = new URLSearchParams(search);
+        params.set('lanlan_name', name);
+        // Canonicalize a /<role> preview so the old name is gone from the path, too.
+        return (isReservedPagePath(pathname) ? pathname : '/') + '?' + params + (hash || '');
+    }
+
+    // Called after a rejected snapshot or socket, never on the normal send path.
+    // A missing broadcast may leave this tab holding a name which has been reused.
+    async function recover(isCurrent = () => true) {
+        if (leaving || !pinnedName) return leaving;
+        const previous = pinnedName;
+        if (pinnedUid) {
+            let roles;
+            try {
+                roles = (await readPageSnapshot('/api/characters', { timeoutMs: 5000 }))?.['猫娘'];
+            } catch (_) {
+                return false; // transient failure: leave ordinary reconnect in charge
+            }
+            if (leaving || previous !== pinnedName || !isCurrent()) return true;
+            if (!roles) return false;
+            const matches = Object.keys(roles).filter(name => roles[name]?._reserved?.character_uid === pinnedUid);
+            if (matches.length === 1) {
+                if (matches[0] === previous) return false;
+                leaving = true;
+                window.location.replace(renamedUrl(matches[0]));
+                return true;
+            }
+        }
+        // Name-only bookmarks, missing roles and ambiguous IDs require a new choice.
+        leaving = true;
+        const key = 'character.pinnedRoleUnavailable';
+        const fallback = '无法确认这个窗口原来绑定的角色，请从角色卡重新选择。';
+        const message = window.t?.(key, { defaultValue: fallback });
+        await window.showAlert?.(message && message !== key ? message : fallback);
+        window.location.replace('/character_card_manager');
+        return true;
+    }
+
     return Object.freeze({
         get pinnedName() { return pinnedName; },
-        accepts(name) { return !pinnedName || name === pinnedName; },
+        get leaving() { return leaving; },
+        pinnedUid,
+        recover,
+        accepts(name) { return !leaving && (!pinnedName || name === pinnedName); },
         prepareRename(oldName, newName, uid, predecessor) {
-            if (!pinnedName || !newName || oldName === newName || !uid) return null;
+            if (leaving || !pinnedName || !newName || oldName === newName || !uid || uid !== pinnedUid) return null;
             // A successor may only extend the exact in-flight role. On replay
             // there is no predecessor, so re-check the committed pin and UID.
             if (!predecessor && oldName !== pinnedName) return null;
@@ -53,12 +101,7 @@ function pageRoleBinding() {
             if (identity?.name !== oldName || identity.uid !== uid) return null;
             // Wait for both the switch revision and the loaded target UID to match.
             return () => {
-                const { pathname, search, hash } = window.location;
-                const query = new URLSearchParams(search);
-                query.set('lanlan_name', newName);
-                // Canonicalize a /<role> preview so the old name is gone from the path, too.
-                const page = isReservedPagePath(pathname) ? pathname : '/';
-                window.history.replaceState(window.history.state, '', page + '?' + query + (hash || ''));
+                window.history.replaceState(window.history.state, '', renamedUrl(newName));
                 pinnedName = newName;
             };
         },
@@ -386,7 +429,13 @@ async function finishModelBootstrap(expected) {
 async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = false } = {}) {
     try {
         // Query and path-form previews share one parser.
-        const lanlanNameFromUrl = window.nekoWindowRole.pinnedName || explicitPageCharacterName();
+        const role = window.nekoWindowRole;
+        if (role.leaving) return false;
+        if (role.pinnedName && !role.pinnedUid) {
+            await role.recover();
+            return false;
+        }
+        const lanlanNameFromUrl = role.pinnedName || explicitPageCharacterName();
 
         // Only model/bootstrap reads opt into waiting for lifecycle settlement.
         const params = new URLSearchParams();
@@ -400,6 +449,10 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
             : { timeoutMs: bounded ? 1500 : 0 });
         if (modelBoot && window.__nekoPageModelConfigPending !== modelBoot) return false;
 
+        if (role.pinnedName && (!data.success || data.character_uid !== role.pinnedUid)) {
+            if (role.pinnedName === lanlanNameFromUrl) await role.recover();
+            return false;
+        }
         if (data.success) {
             // Check before applying any part of the snapshot, including paths, DOM and boot side effects.
             if (!window.nekoWindowRole.accepts(data.lanlan_name)) return false;
@@ -1116,7 +1169,8 @@ window.startPageConfigLoad = function startPageConfigLoad() {
             }
             await window.NekoAvatarFloatingBoot?.waitForAuthoritativeState?.();
 
-            if (window.__NEKO_MULTI_WINDOW__
+            // Desktop IPC carries the default name and no proof of the pinned identity.
+            if (!window.nekoWindowRole.pinnedName && window.__NEKO_MULTI_WINDOW__
                 && (isReservedPagePath(window.location.pathname) || !!explicitPageCharacterName())) {
                 return resolvePageConfig(await startMultiWindowPageConfigLoad());
             }

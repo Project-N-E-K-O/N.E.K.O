@@ -32,6 +32,7 @@ from ..characters_router.crud import (
     wait_for_current_catgirl_snapshot_settlement,
 )
 from utils.cloudsave_runtime import MaintenanceModeError
+from main_logic.role_runtime.window import unique_uid
 from utils.config_manager import get_reserved
 from utils.config_manager.characters import InvalidPageCurrentCharacter
 from config import (
@@ -385,6 +386,7 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
         result = {
             "success": True,
             "lanlan_name": target_name,
+            "character_uid": unique_uid(lanlan_basic_config, target_name),
             "switch_revision": target_switch_revision,
             "master_name": master_name or "",
             "master_profile_name": str(master_basic_config.get('档案名', '') or '') if isinstance(master_basic_config, dict) else "",

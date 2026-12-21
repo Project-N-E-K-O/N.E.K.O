@@ -91,6 +91,129 @@ async def test_builtin_position_requires_a_successful_write_for_the_same_watch(r
     assert written == [("watch", 3, event), ("watch", 5, event), ("next", 6, event)]
 
 
+@pytest.fixture
+def movies(roles, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from main_routers import shared_state
+    from main_routers import watch_together_router as scene
+    from utils import game_route_state
+
+    routes = {}
+    managers = {owner.manager.lanlan_name: owner.manager for owner in roles}
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: managers)
+    monkeypatch.setattr(game_route_state, "_get_active_game_route_state",
+                        lambda name, game: routes.get(name) if game == "watch-together" else None)
+    monkeypatch.setattr(scene, "count", lambda *args, **kwargs: None)
+    monkeypatch.setattr(scene, "_schedule_watch_experience", lambda *args: None)
+    monkeypatch.setattr(scene, "_library_call", lambda method, *args: args[0])
+
+    def activate(name, instance):
+        routes[name] = {
+            "game_route_active": True, "session_id": "same",
+            "_sdk_route_instance_id": instance, "_route_activation_id": instance,
+        }
+
+        async def watch(identifier, position=None, *, event="progress", report=True):
+            data = {"lanlan_name": name, "session_id": "same", "sdk_route_instance_id": instance}
+            if position is None:
+                data.update(action="start", job=identifier, version="v", report_superseded=report)
+            else:
+                data.update(id=identifier, position=position, event={"type": event})
+            return await scene.watch(SimpleNamespace(headers={}, json=AsyncMock(return_value=data)))
+
+        return watch
+
+    return SimpleNamespace(activate=activate, routes=routes, scene=scene)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["inactive", "removed", "exiting", "instance", "session", "restart", "other_movie"])
+async def test_inactive_movie_retires_prepared_and_new_position_reads(roles, movies, change):
+    a, b = roles
+    watch = movies.activate("Fern", "first")
+    other = movies.activate("Pine", "other")
+    await watch("movie")
+    await watch("movie", 8)
+    await other("independent")
+    await other("independent", 12)
+    read, independent = ask(a), ask(b)
+    assert activity(read)["last_reported_video_position_s"] == 8
+    state = movies.routes["Fern"]
+    # Passive runtime-inactive disposes the player without a final exit event.
+    if change == "removed":
+        del movies.routes["Fern"]
+    else:
+        state.update({
+            "inactive": {"game_route_active": False}, "exiting": {"_exit_flow_started": True},
+            "instance": {"_sdk_route_instance_id": "next"}, "session": {"session_id": "next"},
+            "restart": {"_route_activation_id": "next"},
+            "other_movie": {"watch_together_id": "next"},
+        }[change])
+    assert read() is None and ask(a) is None
+    assert activity(independent)["last_reported_video_position_s"] == 12
+
+
+@pytest.mark.asyncio
+async def test_progress_saved_after_retirement_cannot_refresh_role_advice(roles, movies, monkeypatch):
+    owner, _ = roles
+    watch = movies.activate("Fern", "first")
+    await watch("movie")
+    await watch("movie", 8)
+    read = await transcript_reader(owner, "我们看到哪了？")
+    assert activity(read)["last_reported_video_position_s"] == 8
+
+    def save(method, identifier, position, event):
+        assert (method, identifier, position, event["type"]) == ("record_watch", "movie", 19, "progress")
+        movies.routes["Fern"]["game_route_active"] = False
+
+    monkeypatch.setattr(movies.scene, "_library_call", save)
+    assert await watch("movie", 19) == {"ok": True}
+    assert read() is None
+    assert (await transcript_reader(owner, "我们看到哪了？"))() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("report", [True, False])
+async def test_slow_builtin_start_cannot_displace_new_sdk_owner(roles, movies, monkeypatch, report):
+    from threading import Event
+
+    from fastapi import HTTPException
+
+    owner, _ = roles
+    old = movies.activate("Fern", "first")
+    retired = movies.routes["Fern"]
+    loop, started, release = asyncio.get_running_loop(), asyncio.Event(), Event()
+
+    def save(method, identifier, *_):
+        if method == "start_watch" and identifier == "old":
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+        return identifier
+
+    monkeypatch.setattr(movies.scene, "_library_call", save)
+    late = asyncio.create_task(old("old", report=report))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        new = movies.activate("Fern", "second")
+        assert await new("current") == {"id": "current"}
+        await new("current", 24)
+        read = ask(owner)
+        assert activity(read)["last_reported_video_position_s"] == 24
+    finally:
+        release.set()
+    if report:
+        assert await late == {"status": "superseded"}
+    else:
+        with pytest.raises(HTTPException) as error:
+            await late
+        assert error.value.status_code == 409
+    assert "watch_together_id" not in retired
+    assert activity(read)["last_reported_video_position_s"] == 24
+    await new("current", 25)
+    assert activity(ask(owner))["last_reported_video_position_s"] == 25
+
+
 def test_english_position_needs_a_whole_question_and_a_fresh_sample(roles):
     owner, _ = roles
     view = owner.component("viewing")

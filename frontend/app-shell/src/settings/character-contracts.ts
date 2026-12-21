@@ -290,6 +290,8 @@ export interface CharacterWindow extends Pick<Window,
     lanlan_config: PageConfig;
     getPageSwitchRevision?(): number;
     nekoWindowRole?: {
+        pinnedName?: string;
+        pinnedUid?: string;
         prepareRename?(oldName: string, newName: string, uid: string, previous: Rename | null): (() => void) | null;
         accepts(name: string): boolean;
     };

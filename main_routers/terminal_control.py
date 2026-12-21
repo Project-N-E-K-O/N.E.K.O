@@ -52,6 +52,12 @@ from typing import Any, Awaitable, Callable
 
 from config.session_settings import role_runtime_enabled
 from config.ws_events import WsEventType
+from main_logic.input_frames import (
+    IMAGE_INPUT_TYPES as _ATTACHMENT_INPUT_TYPES,
+    TEXT_SESSION_INPUT_TYPES as _TEXT_INPUT_TYPES,
+    is_live_share_frame as _is_live_share_frame,
+)
+from main_logic.role_runtime import window
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -142,12 +148,6 @@ _SEEN_TIDS_MAX = 64
 # moment between an accepted stream_data and the reply being marked in progress.
 TEXT_OPENING_S = 20.0
 REPLY_START_GRACE_S = 3.0
-_TEXT_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
-# A typed send sends each attachment as its own stream_data before its text
-# (screenshots as screen / camera); while the text is still to come these are
-# part of the same send.
-_ATTACHMENT_INPUT_TYPES = frozenset({"avatar_drop_image", "user_image", "screen", "camera"})
-
 _ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _connect_seq = itertools.count(1)
 _bg_tasks: set[asyncio.Task] = set()
@@ -371,10 +371,17 @@ def _end_action_scope(terminal: Terminal) -> None:
 async def _pump(terminal: Terminal) -> None:
     _in_pump.set(True)
     queue = terminal.queue
-    while queue is not None:
+    # A send may finish just as depart() cancels wait_for. Even if that
+    # successful send wins the race, never wait on a detached queue again.
+    while queue is not None and terminal.queue is queue:
         text = await queue.get()
         if not terminal.alive:
             return
+        if window.pin(terminal.websocket) is not None:
+            roster = _rosters.get(terminal.lanlan_name)
+            if not roster or not window.matches(terminal.websocket, terminal.lanlan_name, roster.manager()):
+                _expire(terminal)
+                return
         try:
             await asyncio.wait_for(terminal.websocket.send_text(text), SEND_TIMEOUT_S)
             # A one-off grant needs no idle sender on a single window.
@@ -427,9 +434,9 @@ def _kick(terminal: Terminal, reason: str) -> None:
     _spawn(_close_quietly(terminal.websocket))
 
 
-async def _close_quietly(websocket: Any) -> None:
+async def _close_quietly(websocket: Any, *, code: int = CLOSE_CODE_TRY_AGAIN) -> None:
     try:
-        await asyncio.wait_for(websocket.close(code=CLOSE_CODE_TRY_AGAIN), CLOSE_TIMEOUT_S)
+        await asyncio.wait_for(websocket.close(code=code), CLOSE_TIMEOUT_S)
     except Exception:
         pass
 
@@ -524,6 +531,12 @@ def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
         message_type = payload.get("type")
         if not _is_mirrored_type(message_type):
             return
+        if message_type == "chat_blocks":
+            request = payload.get("request_id")
+            metadata = payload.get("metadata")
+            if (isinstance(request, str) and request.startswith("work-note:")
+                    and isinstance(metadata, dict) and metadata.get("source") == "system"):
+                return  # A local bookmark reply is only for the requesting controller.
         if message_type == "nekopower_question":
             from main_logic.role_runtime import action_confirm
 
@@ -711,6 +724,20 @@ def _remember_tid(roster: _Roster, tid: str) -> None:
     del roster.seen_tids[:-_SEEN_TIDS_MAX]
 
 
+def _expire(terminal: Terminal) -> None:
+    """Stop copies and grants synchronously, then let the page resolve its UID."""
+    depart(terminal)
+    _spawn(_close_quietly(terminal.websocket, code=window.CHANGED))
+
+
+def expire_mismatched_windows(name: str, manager: Any) -> None:
+    roster = _rosters.get(name)
+    if roster is not None:
+        for terminal in roster.active():
+            if not window.matches(terminal.websocket, name, manager):
+                _expire(terminal)
+
+
 def admit(
     lanlan_name: str,
     websocket: Any,
@@ -726,6 +753,7 @@ def admit(
     Synchronous on purpose: the router calls it between its own synchronous
     ``session_id`` bookkeeping, so no other connection can interleave.
     """
+    expire_mismatched_windows(lanlan_name, session_manager.get(lanlan_name))
     roster = _roster(lanlan_name)
     roster.session_id_map = session_id_map
     roster.session_manager = session_manager
@@ -1024,15 +1052,6 @@ def note_input(terminal: Terminal | None, message: dict) -> None:
                 # lone screen / camera frame (screen sharing) is not a send.
                 roster.opening_waits_text = False
                 roster.opening_until = max(roster.opening_until, now + REPLY_START_GRACE_S)
-
-
-def _is_live_share_frame(message: dict) -> bool:
-    try:
-        from main_logic.core._shared import _is_live_share_frame as is_live_share_frame
-        return is_live_share_frame(message)
-    except Exception:
-        # Same rule as the host's: only a tagged screen or camera frame.
-        return message.get("input_type") in ("screen", "camera") and message.get("live_share") is True
 
 
 def _clear_opening(roster: _Roster) -> None:
@@ -1536,6 +1555,9 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
     gen = roster.handover_gen
     try:
         manager = roster.manager()
+        if not window.matches(new.websocket, roster.lanlan_name, manager):
+            _expire(new)
+            return False
         if old is not None and old.role == ROLE_CONTROLLER:
             # Busy since the final check was sent: refuse before ending the
             # controller's voice session, which would be cut for nothing.
@@ -1579,6 +1601,9 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
                     return False
                 if roster.handover_gen != gen:
                     return False  # abandoned while waiting
+                if not window.matches(new.websocket, roster.lanlan_name, manager):
+                    _expire(new)
+                    return False
                 if _reload_stale(roster, new, manager):
                     # ``new`` is one of the pages about to reload; binding it
                     # would undo the reload guard (see _request).

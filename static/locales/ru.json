@@ -3923,6 +3923,7 @@
         "useRecommended": "Использовать рекомендуемый путь"
     },
     "character": {
+        "pinnedRoleUnavailable": "Не удалось определить, какой персонаж был привязан к этому окну. Выберите персонажа заново в списке карточек.",
         "openInNewWindow": "Открыть в новом окне",
         "moliliMasterTitle":  "Ваша личность",
         "moliliMasterDetected": "Вы в Molili: {{fields}}",

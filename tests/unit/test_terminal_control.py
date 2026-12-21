@@ -2,8 +2,8 @@
 
 One terminal controls input; the others are read-only, see a copy of the
 controller's display frames and may only ask for control (a queue, with a
-pre-handover check answered by the controller). With a single connection
-nothing new is sent and nothing is hooked.
+pre-handover check answered by the controller). A lone controller needs no
+mirror hook. Only the role runtime sends it a private action scope.
 """
 
 from __future__ import annotations
@@ -224,47 +224,83 @@ async def _hand_over(controller: _LiveSocket, requester: _LiveSocket) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Single terminal: nothing changes
+# Controller grants
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(params=[None, "1", "0"], ids=["default", "enabled", "disabled"])
+def scopes_enabled(monkeypatch, request) -> bool:
+    if request.param is None:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", request.param)
+    return request.param == "1"
+
+
+def _scope_frame(controller: _LiveSocket) -> dict:
+    scope = controller._neko_action_scope
+    parsed = uuid.UUID(scope)
+    assert parsed.hex == scope and parsed.version == 4
+    return {"type": terminal_control.CONTROL_TYPE, "event": "action_scope", "action_scope": scope}
+
+
+async def _controller_grant(controller: _LiveSocket, enabled: bool, *readers: _LiveSocket) -> list[dict]:
+    """Wait for the private sender, then check the entire initial control stream."""
+    if enabled:
+        await _until(lambda: controller.control("action_scope"))
+    await _settle()
+    frames = [_scope_frame(controller)] if enabled else []
+    if not enabled:
+        assert not getattr(controller, "_neko_action_scope", None)
+    assert controller.control() == frames
+    for reader in readers:
+        assert not getattr(reader, "_neko_action_scope", None)
+        assert reader.control("action_scope") == []
+    return frames
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("identity", [("tid-a", "pid-a"), ("", "")])
-async def test_single_terminal_sends_nothing_new_and_is_not_hooked(monkeypatch, identity) -> None:
+async def test_single_terminal_has_only_its_grant_and_is_not_hooked(monkeypatch, identity, scopes_enabled) -> None:
     manager = _Manager()
     session_ids = _install(monkeypatch, manager)
     a = _LiveSocket(*identity)
     task = _connect(a)
     await _until(lambda: manager.websocket is a)
+    grant = await _controller_grant(a, scopes_enabled)
     a.push({"action": "ping"})
     a.push({"action": "stream_data", "input_type": "text", "data": "hello"})
     await _until(lambda: ("stream_data" in [name for name, _ in manager.calls]))
 
-    assert a.frames() == [{"type": "pong"}]
+    assert a.frames() == [*grant, {"type": "pong"}]
     assert not getattr(a, "_neko_terminal_mirror", False)
     assert "Lan" in session_ids
     assert terminal_control.readonly_count("Lan") == 0
 
     await _close((a, task))
     assert manager.cleanup_calls == 1
-    assert a.frames() == [{"type": "pong"}]
+    assert not getattr(a, "_neko_action_scope", None)
+    assert a.frames() == [*grant, {"type": "pong"}]
 
 
 @pytest.mark.asyncio
-async def test_same_page_reconnect_takes_over_without_new_frames(monkeypatch) -> None:
+async def test_same_page_reconnect_takes_over_without_role_frames(monkeypatch, scopes_enabled) -> None:
     manager = _Manager()
     _install(monkeypatch, manager)
     a = _LiveSocket("tid-a", "pid-a")
     a_task = _connect(a)
     await _until(lambda: manager.websocket is a)
+    first = await _controller_grant(a, scopes_enabled)
     again = _LiveSocket("tid-a", "pid-a")
     again_task = _connect(again)
     await _until(lambda: manager.websocket is again)
 
-    assert a.control() == [] and again.control() == []
+    second = await _controller_grant(again, scopes_enabled)
+    assert a.control() == first and not getattr(a, "_neko_action_scope", None)
+    if scopes_enabled:
+        assert first != second
     assert terminal_control.readonly_count("Lan") == 0
-    await _close((a, again_task), (again, again_task))
-    await asyncio.wait_for(a_task, 2)
+    await _close((a, a_task), (again, again_task))
 
 
 # ---------------------------------------------------------------------------
@@ -329,8 +365,9 @@ async def test_readonly_page_still_reports_its_music_player_state(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None:
+async def test_controller_display_frames_are_copied_by_type(monkeypatch, scopes_enabled) -> None:
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    grant = await _controller_grant(a, scopes_enabled, b)
     setattr(b, VISIT_SOCKET_BOUND_ATTR, True)  # passed visit_bind
 
     await manager.websocket.send_json({"type": "gemini_response", "text": "hi", "isNewMessage": True})
@@ -344,11 +381,15 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None
     await _until(lambda: len(b.frames()) >= 5)
     await _settle()
 
-    copied = [frame for frame in b.frames() if frame.get("type") != terminal_control.CONTROL_TYPE]
-    # Default copy: a type added later is copied without being listed.
-    assert [frame["type"] for frame in copied] == ["gemini_response", "plugin_view", "visit_line", "brand_new_type"]
-    # Byte-identical copy of what the controller received.
-    assert a.sent_text[0] in b.sent_text
+    assert a.control() == grant
+    assert b.control() == [{"type": terminal_control.CONTROL_TYPE, "event": "role", "role": "readonly"}]
+    # Both sockets start with the exact control frames above. Only the four
+    # display frames, including the new type, are copied byte for byte.
+    assert [frame["type"] for frame in b.frames()[1:]] == [
+        "gemini_response", "plugin_view", "visit_line", "brand_new_type",
+    ]
+    display = a.sent_text[len(grant):]
+    assert b.sent_text[1:] == [display[0], display[1], display[2], display[7]]
     await _close((a, a_task), (b, b_task))
 
 
@@ -371,27 +412,31 @@ def test_sync_admission_tracks_controller_and_reader_without_starting_senders(mo
 
 
 @pytest.mark.asyncio
-async def test_action_scope_follows_control_not_the_shared_page_stamp(monkeypatch) -> None:
-    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+async def test_action_scope_follows_control_not_the_shared_page_stamp(monkeypatch, scopes_enabled) -> None:
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
     try:
-        await _settle()
-        assert len(a.control("action_scope")) == 1
-        first = a.control("action_scope")[0]["action_scope"]
-        assert first and first != a.query_params["pid"]
-        assert not b.control("action_scope")
+        first = await _controller_grant(a, scopes_enabled, b)
+        if scopes_enabled:
+            assert a._neko_action_scope != a.query_params["pid"]
+
         await _hand_over(a, b)
-        await _until(lambda: bool(b.control("action_scope")))
-        second = b.control("action_scope")[0]["action_scope"]
-        assert second and second != first
-        assert manager.websocket is b and not a._neko_action_scope
+        await _settle()
+        second = [_scope_frame(b)] if scopes_enabled else []
+        assert b.control("action_scope") == second
+        assert a.control("action_scope") == first
+        assert manager.websocket is b and not getattr(a, "_neko_action_scope", None)
+
         await _hand_over(b, a)
-        await _until(lambda: len(a.control("action_scope")) == 2)
-        assert a.control("action_scope")[-1]["action_scope"] not in (first, second)
-        assert not b._neko_action_scope
+        await _settle()
+        third = [_scope_frame(a)] if scopes_enabled else []
+        assert a.control("action_scope") == first + third
+        assert b.control("action_scope") == second
+        assert manager.websocket is a and not getattr(b, "_neko_action_scope", None)
+        if scopes_enabled:
+            assert len({f["action_scope"] for f in first + second + third}) == 3
     finally:
         await _close((a, a_task), (b, b_task))
-    assert not a._neko_action_scope
+    assert not getattr(a, "_neko_action_scope", None)
 
 
 @pytest.mark.asyncio
@@ -1300,8 +1345,9 @@ async def test_controller_leaving_hands_control_to_the_queued_terminal(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_controller_reconnecting_within_reservation_gets_control_back(monkeypatch) -> None:
+async def test_controller_reconnecting_within_reservation_gets_control_back(monkeypatch, scopes_enabled) -> None:
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    previous = await _controller_grant(a, scopes_enabled, b)
 
     await _close((a, a_task))
     assert manager.websocket is None
@@ -1309,7 +1355,10 @@ async def test_controller_reconnecting_within_reservation_gets_control_back(monk
     refreshed_task = _connect(refreshed)
     await _until(lambda: manager.websocket is refreshed)
 
-    assert refreshed.control() == []
+    current = await _controller_grant(refreshed, scopes_enabled, b)
+    assert not getattr(a, "_neko_action_scope", None)
+    if scopes_enabled:
+        assert current != previous
     assert b.control("role")[-1]["role"] == "readonly"
     await _close((refreshed, refreshed_task), (b, b_task))
 
@@ -1374,11 +1423,12 @@ async def test_duplicated_tab_comes_back_readonly_with_a_new_terminal_id(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_config_reload_gives_control_back_to_the_same_tab(monkeypatch) -> None:
+async def test_config_reload_gives_control_back_to_the_same_tab(monkeypatch, scopes_enabled) -> None:
     # Saving settings sends reload_page and every page reloads (new pid, same
     # tid). Whichever page comes back first, the tab that had control gets
     # it back and the other stays read-only.
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    previous = await _controller_grant(a, scopes_enabled, b)
 
     await manager.websocket.send_json({"type": "reload_page"})
     await _until(lambda: [m for m in b.frames() if m.get("type") == "reload_page"])
@@ -1403,7 +1453,10 @@ async def test_config_reload_gives_control_back_to_the_same_tab(monkeypatch) -> 
     a2 = _LiveSocket("tid-a", "pid-a2")
     a2_task = _connect(a2)
     await _until(lambda: manager.websocket is a2)
-    assert a2.control() == []
+    current = await _controller_grant(a2, scopes_enabled, b2, fresh)
+    assert not getattr(a, "_neko_action_scope", None)
+    if scopes_enabled:
+        assert current != previous
     assert [r["role"] for r in b2.control("role")] == ["readonly"]
     assert [r["role"] for r in fresh.control("role")] == ["readonly"]
     await _close((a2, a2_task), (b2, b2_task), (fresh, fresh_task))
@@ -1477,14 +1530,14 @@ async def test_lapsed_reservation_after_reload_ends_the_reload_wait(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_disconnected_readonly_terminal_reconnects_readonly(monkeypatch) -> None:
+async def test_disconnected_readonly_terminal_reconnects_readonly(monkeypatch, scopes_enabled) -> None:
     # A read-only page that was cut off (here: it stopped draining its copy)
     # reconnects as the same page: it is read-only again and the controller
     # never notices.
     monkeypatch.setattr(terminal_control, "QUEUE_MAX", 2)
     manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
     a_id = session_ids["Lan"]
-    await _settle()
+    grant = await _controller_grant(a, scopes_enabled, b)
     stuck = asyncio.Event()
 
     async def never_sends(_payload):
@@ -1505,7 +1558,7 @@ async def test_disconnected_readonly_terminal_reconnects_readonly(monkeypatch) -
 
     assert manager.websocket is a
     assert session_ids["Lan"] == a_id
-    assert a.control() == []
+    assert await _controller_grant(a, scopes_enabled, again) == grant
     again.push({"action": "stream_data", "input_type": "text", "data": "read-only"})
     a.push({"action": "stream_data", "input_type": "text", "data": "controller"})
     await _until(lambda: [c for c in manager.calls if c[0] == "stream_data"])
@@ -1539,7 +1592,7 @@ async def test_character_switch_reserves_the_new_character_for_the_switching_pag
 
 
 @pytest.mark.asyncio
-async def test_locked_page_asking_for_its_role_after_reconnect_is_told(monkeypatch) -> None:
+async def test_locked_page_asking_for_its_role_after_reconnect_is_told(monkeypatch, scopes_enabled) -> None:
     # A page that was read-only reconnects as the only terminal: no role frame
     # comes on its own, so it asks once and learns it is the controller.
     manager = _Manager()
@@ -1547,12 +1600,12 @@ async def test_locked_page_asking_for_its_role_after_reconnect_is_told(monkeypat
     alone = _LiveSocket("tid-b", "pid-b")
     alone_task = _connect(alone)
     await _until(lambda: manager.websocket is alone)
-    assert alone.control() == []
+    grant = await _controller_grant(alone, scopes_enabled)
 
     _request(alone, "sync")
     await _until(lambda: alone.control("role"))
-    assert alone.control("role") == [
-        {"type": terminal_control.CONTROL_TYPE, "event": "role", "role": "controller"}
+    assert alone.control() == [
+        *grant, {"type": terminal_control.CONTROL_TYPE, "event": "role", "role": "controller"}
     ]
 
     reader = _LiveSocket("tid-c", "pid-c")
@@ -1561,12 +1614,13 @@ async def test_locked_page_asking_for_its_role_after_reconnect_is_told(monkeypat
     _request(reader, "sync")
     await _until(lambda: len(reader.control("role")) == 2)
     assert reader.control("role")[-1]["role"] == "readonly"
+    assert reader.control("action_scope") == []
     assert manager.websocket is alone
     await _close((alone, alone_task), (reader, reader_task))
 
 
 @pytest.mark.asyncio
-async def test_desktop_chat_window_asking_on_open_is_answered_only_when_read_only(monkeypatch) -> None:
+async def test_desktop_chat_window_asking_on_open_is_answered_only_when_read_only(monkeypatch, scopes_enabled) -> None:
     # The desktop chat window borrows its pet window's socket and may open
     # after that socket's role frame: it asks once. A single terminal and a
     # controller get nothing new; a read-only connection is told again.
@@ -1575,10 +1629,11 @@ async def test_desktop_chat_window_asking_on_open_is_answered_only_when_read_onl
     alone = _LiveSocket("tid-a", "pid-a")
     alone_task = _connect(alone)
     await _until(lambda: manager.websocket is alone)
+    grant = await _controller_grant(alone, scopes_enabled)
     alone.push({"action": terminal_control.CONTROL_TYPE, "op": "sync", "initial": True})
     await _settle()
     await asyncio.sleep(0.02)
-    assert alone.control() == []
+    assert alone.control() == grant
 
     desktop = _LiveSocket("tid-d", "pid-d")
     desktop_task = _connect(desktop)
@@ -1590,7 +1645,7 @@ async def test_desktop_chat_window_asking_on_open_is_answered_only_when_read_onl
     alone.push({"action": terminal_control.CONTROL_TYPE, "op": "sync", "initial": True})
     await _settle()
     await asyncio.sleep(0.02)
-    assert alone.control() == []  # the controller is not told anything
+    assert await _controller_grant(alone, scopes_enabled, desktop) == grant
     await _close((alone, alone_task), (desktop, desktop_task))
 
 
@@ -1687,12 +1742,13 @@ async def test_requester_reconnecting_while_take_now_waits_still_gets_control(mo
 
 
 @pytest.mark.asyncio
-async def test_switch_gives_way_to_a_page_that_took_control_meanwhile(monkeypatch) -> None:
+async def test_switch_gives_way_to_a_page_that_took_control_meanwhile(monkeypatch, scopes_enabled) -> None:
     # The controller refreshed (its tab is reserved); a read-only page asks in
     # that gap and its switch waits for the lock while the refreshed page
     # comes back and takes control by the reservation. The switch must give
     # way instead of demoting the page that came back.
     manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    previous = await _controller_grant(a, scopes_enabled, b)
     await _close((a, a_task))
     await manager.websocket_lock.acquire()
     _request(b)
@@ -1713,7 +1769,10 @@ async def test_switch_gives_way_to_a_page_that_took_control_meanwhile(monkeypatc
     assert roster.holder is not None and roster.holder.websocket is refreshed
     assert session_ids["Lan"] == roster.holder.session_uuid
     assert manager.websocket is refreshed
-    assert refreshed.control() == []
+    current = await _controller_grant(refreshed, scopes_enabled, b)
+    assert not getattr(a, "_neko_action_scope", None)
+    if scopes_enabled:
+        assert current != previous
     assert [r["role"] for r in b.control("role")] == ["readonly"]
     await _close((refreshed, refreshed_task), (b, b_task))
 
@@ -1809,7 +1868,7 @@ async def test_promoted_terminal_delivers_pending_agent_results(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_failed_accept_leaves_no_dead_controller_behind(monkeypatch) -> None:
+async def test_failed_accept_leaves_no_dead_controller_behind(monkeypatch, scopes_enabled) -> None:
     # The accept fails before the connection's try/finally (character just
     # renamed, accept cancelled): the next page alone must still get control.
     manager = _Manager()
@@ -1830,7 +1889,8 @@ async def test_failed_accept_leaves_no_dead_controller_behind(monkeypatch) -> No
     alone = _LiveSocket("tid-n", "pid-n")
     alone_task = _connect(alone)
     await _until(lambda: manager.websocket is alone)
-    assert alone.control() == []
+    assert not getattr(dead, "_neko_action_scope", None)
+    await _controller_grant(alone, scopes_enabled)
     await _close((alone, alone_task))
 
 
@@ -2059,6 +2119,32 @@ async def test_queued_terminal_keeps_its_turn_when_the_controller_leaves(monkeyp
     assert manager.websocket is b
     assert [r["role"] for r in c.control("role")] == ["readonly"]
     await _close((b, b_task), (c, c_task))
+
+
+@pytest.mark.asyncio
+async def test_depart_during_completed_send_cannot_leave_an_orphan_pump(monkeypatch) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    socket = _LiveSocket()
+
+    async def send_and_disconnect(payload):
+        socket.sent_text.append(payload)
+        # Disconnect after send completes, before wait_for resumes its caller.
+        asyncio.get_running_loop().call_soon(terminal_control.depart, terminal)
+
+    socket.send_text = send_and_disconnect
+    terminal = terminal_control.admit(
+        "Lan", socket, uuid.uuid4(), session_id_map={}, session_manager={"Lan": _Manager()},
+    )
+    pump = terminal.pump
+    try:
+        done, _ = await asyncio.wait({pump}, timeout=1)
+        assert socket.control("action_scope")
+        assert terminal.queue is None and terminal.pump is None
+        assert pump in done, "detached sender is still waiting on its abandoned queue"
+    finally:
+        if not pump.done():
+            pump.cancel()
+        await asyncio.gather(pump, return_exceptions=True)
 
 
 @pytest.mark.asyncio

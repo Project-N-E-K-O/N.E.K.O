@@ -354,11 +354,14 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
         }
         _lanlanNameWaitAttempts = 0;
         _lanlanNameWaitLastLogAt = 0;
+        const role = window.nekoWindowRole;
+        if (role?.pinnedName && (!role.pinnedUid || !currentLanlanName || role.leaving)) return;
         var protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
         // 对 lanlan_name 做 percent-encode：WebSocket.url 会把非 ASCII 字符（中文角色名）
         // 编成 %XX，下面幂等守卫用 S.socket.url === wsUrl 比对，两侧编码口径必须一致，
         // 否则中文名时守卫永远失败、造不出真正的幂等。
         var wsUrl = protocol + '://' + window.location.host + '/ws/' + encodeURIComponent(currentLanlanName) + '?caps=task_outcome,spoken_delta';
+        if (role?.pinnedName) wsUrl += '&character_uid=' + encodeURIComponent(role.pinnedUid);
         // Terminal identity (tid/pid) for multi-terminal input control; fixed per
         // page load so the idempotency check below still compares equal URLs.
         if (window.nekoTerminalControl) wsUrl += '&' + window.nekoTerminalControl.urlQuery();
@@ -656,7 +659,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
 
 
         // ---- onclose ----
-        S.socket.onclose = function () {
+        S.socket.onclose = function (event: CloseEvent) {
             // Stale onclose guard: background-tab throttling (or async scheduling) can
             // delay an old socket's onclose until after a replacement connectWebSocket()
             // has already run onopen and started a new session. In that case the mutations
@@ -779,7 +782,15 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
             // replaced by a newer connectWebSocket() call (prevents reconnect storm
             // when the old socket's onclose fires after the switch completes).
             if (!S.isSwitchingCatgirl && S.socket === _thisSocket) {
-                S.autoReconnectTimeoutId = setTimeout(connectWebSocket, 3000);
+                if (event?.code === 4409 && role?.pinnedName) {
+                    const stillClosed = () => !S.isSwitchingCatgirl && S.socket === _thisSocket;
+                    S.autoReconnectTimeoutId = setTimeout(async () => {
+                        S.autoReconnectTimeoutId = null;
+                        if (stillClosed() && !await role.recover(stillClosed) && stillClosed()) connectWebSocket();
+                    }, 3000);
+                } else {
+                    S.autoReconnectTimeoutId = setTimeout(connectWebSocket, 3000);
+                }
             }
         };
 

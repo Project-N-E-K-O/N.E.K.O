@@ -817,9 +817,27 @@ async def test_explicit_voice_control_stays_on_authoritative_path(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("runtime_mode", [None, "0", "1"], ids=["default", "off", "on"])
 async def test_voice_input_control_noops_for_manager_without_mixin_hook(
-    monkeypatch,
+    monkeypatch, runtime_mode,
 ) -> None:
+    from uuid import UUID
+
+    from config.session_settings import role_runtime_enabled
+
+    if runtime_mode is None:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+        expect_grant = role_runtime_enabled()
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", runtime_mode)
+        expect_grant = runtime_mode == "1"
+
+    class _ObservedSocket(_EventWebSocket):
+        async def send_text(self, payload: str) -> None:
+            if json.loads(payload) == {"type": "pong"}:
+                self.scope_at_pong = getattr(self, "_neko_action_scope", None)
+            await super().send_text(payload)
+
     class _MixinlessManager:
         def __init__(self) -> None:
             self.pending_agent_callbacks = []
@@ -835,7 +853,7 @@ async def test_voice_input_control_noops_for_manager_without_mixin_hook(
             self.cleanup_calls += 1
 
     manager = _MixinlessManager()
-    websocket = _EventWebSocket(
+    websocket = _ObservedSocket(
         [
             {
                 "action": "voice_input_control",
@@ -855,9 +873,19 @@ async def test_voice_input_control_noops_for_manager_without_mixin_hook(
 
     # Without the getattr guard the missing hook raises AttributeError, the
     # loop dies with SERVER_ERROR and the trailing ping never gets its pong.
-    assert [json.loads(payload) for payload in websocket.sent_text] == [
-        {"type": "pong"}
-    ]
+    frames = [json.loads(payload) for payload in websocket.sent_text]
+    if expect_grant:
+        scope = websocket.scope_at_pong
+        grant = UUID(scope)
+        assert grant.version == 4 and grant.hex == scope
+        assert frames == [
+            {"type": "terminal_control", "event": "action_scope", "action_scope": scope},
+            {"type": "pong"},
+        ]
+        assert websocket._neko_action_scope == ""
+    else:
+        assert frames == [{"type": "pong"}]
+        assert websocket.scope_at_pong is None
     assert manager.statuses == []
     assert manager.cleanup_calls == 1
 

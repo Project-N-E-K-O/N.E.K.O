@@ -67,6 +67,15 @@ from main_logic import core as _core_facade
 class StreamingMixin:
     """Live input streaming methods (see module docstring)."""
 
+    def _input_controller(self, message):
+        """Preserve a server-captured grant across startup and pending-input replay."""
+        if getattr(self, "_role_runtime", None) is None:
+            return None
+        from main_logic.role_runtime.action_confirm import Controller
+
+        received = message.get("_local_controller")
+        return received if isinstance(received, Controller) else Controller(self)
+
     @staticmethod
     def _user_input_ingress_time(message: dict) -> float:
         """Return the server-captured ingress time, or sample a safe fallback."""
@@ -685,6 +694,8 @@ class StreamingMixin:
                 **message,
                 "_user_input_ingress_time": self._user_input_ingress_time(message),
             }
+            if input_type == "text" and (controller := self._input_controller(message)) is not None:
+                message["_local_controller"] = controller
             # Genuine one-shot input must reset unanswered evidence even if a
             # circuit breaker, failed startup, or final voice-mode flush drops
             # it before the normal text/image processing branches are reached.
@@ -932,6 +943,7 @@ class StreamingMixin:
         """Internal method: the actual stream_data processing logic"""
         data = message.get("data")
         input_type = message.get("input_type")
+        controller = self._input_controller(message) if input_type == "text" else None
         if input_type == "audio" and any(
             not retirement.handoff_safe.is_set()
             for retirement in getattr(self, "_session_retirements", ())
@@ -1220,7 +1232,8 @@ class StreamingMixin:
                                         and owner.input_revision == revision)
 
                             local_read = await try_local_read(
-                                owner, record_data, on_dispatch_attempted=on_dispatch_attempted,
+                                owner, record_data, controller=controller,
+                                on_dispatch_attempted=on_dispatch_attempted,
                             )
                             if not local_read and _same_read_turn():
                                 from main_logic.role_runtime import install_game

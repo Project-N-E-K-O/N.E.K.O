@@ -238,6 +238,21 @@ async def test_intermission_runs_without_held_cues(scene):
 
 
 @pytest.mark.asyncio
+async def test_live_line_rechecks_the_original_sdk_instance_before_speaking(scene):
+    scene.state["_sdk_route_instance_id"] = "old"
+
+    async def change_player(*args, **kwargs):
+        scene.state["_sdk_route_instance_id"] = "new"
+        return ["late"]
+
+    scene.compose.side_effect = change_player
+    request = _request(action="intermission", sdk_route_instance_id="old")
+    assert await router.live(request) == {"lines": []}
+    scene.speak.assert_not_awaited()
+    assert not scene.state[router._LIVE_BUSY_KEY]
+
+
+@pytest.mark.asyncio
 async def test_only_spoken_live_lines_are_counted(scene, monkeypatch):
     from utils import instrument
     counted = []

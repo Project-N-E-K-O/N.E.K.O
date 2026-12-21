@@ -556,6 +556,85 @@ test('page-config switch revision seeds central ordering before any live switch 
     assert.equal(h.window.appState._latestCatgirlSwitchRevision, 701);
 });
 
+function pinnedBoot(pathname, uid, profiles, snapshot) {
+    const h = harness(), redirects = [], notices = [], reads = [];
+    const search = '?lanlan_name=Old&pin_role=1&layout=compact' + (uid ? '&character_uid=' + uid : '');
+    h.context.URLSearchParams = URLSearchParams;
+    h.window.location = { pathname, search, hash: '#keep', replace(url) { redirects.push(url); } };
+    h.window.document = h.context.document;
+    h.window.document.documentElement = { dataset: { nekoRoleRuntime: '1' } };
+    h.window.showAlert = async message => notices.push(message);
+    h.window.t = key => key;
+    h.context.fetch = async url => {
+        reads.push(url);
+        return { ok: true, json: async () => url === '/api/characters' ? { '猫娘': profiles } : snapshot };
+    };
+    h.load('static/js/index.js');
+    return { ...h, redirects, notices, reads };
+}
+
+const oldOwner = { _reserved: { character_uid: UID_A } };
+const newOwner = { _reserved: { character_uid: UID_B } };
+const replacement = { success: true, lanlan_name: 'Old', character_uid: UID_B, model_type: 'live2d' };
+
+for (const pathname of ['/', '/Old', '/chat', '/chat_full']) {
+    test('pinned boot recovers a missed rename even when the old name was reused on ' + pathname, async () => {
+        for (const snapshot of [replacement, { success: false }]) {
+            const h = pinnedBoot(pathname, UID_A, { Old: newOwner, 'New + 猫': oldOwner }, snapshot);
+            assert.equal(await h.window.startPageConfigLoad(), false);
+            assert.equal(h.window.lanlan_config.lanlan_name, '');
+            assert.equal(h.redirects.length, 1);
+            const next = new URL(h.redirects[0], 'https://neko.invalid');
+            assert.equal(next.pathname, pathname === '/Old' ? '/' : pathname);
+            assert.equal(next.hash, '#keep');
+            assert.deepEqual(Object.fromEntries(next.searchParams), {
+                lanlan_name: 'New + 猫', pin_role: '1', layout: 'compact', character_uid: UID_A,
+            });
+        }
+    });
+}
+
+test('unverified pinned links prompt for a fresh choice and never adopt a same-name replacement', async () => {
+    for (const [uid, profiles] of [
+        ['', { Old: newOwner }], ['bad', { Old: newOwner }], [UID_A, { Old: newOwner }],
+        [UID_A, { A: oldOwner, B: oldOwner }],
+    ]) {
+        const h = pinnedBoot('/chat', uid, profiles, replacement);
+        assert.equal(await h.window.startPageConfigLoad(), false);
+        assert.equal(h.window.lanlan_config.lanlan_name, '');
+        assert.equal(h.notices.length, 1);
+        assert.notEqual(h.notices[0], 'character.pinnedRoleUnavailable', 'cold i18n must not show a raw key');
+        assert.deepEqual(h.redirects, ['/character_card_manager']);
+    }
+});
+
+test('a pinned page checks the snapshot UID before publishing even when desktop IPC sends the same name', async () => {
+    const h = pinnedBoot('/chat', UID_A, { Old: newOwner }, replacement);
+    h.window.__NEKO_MULTI_WINDOW__ = true;
+    h.window.__nekoInjectedConfig = { lanlan_name: 'Old', switch_revision: 1 };
+    assert.equal(await h.window.startPageConfigLoad(), false);
+    assert.equal(h.window.lanlan_config.lanlan_name, '');
+    assert.deepEqual(h.redirects, ['/character_card_manager']);
+});
+
+test('a late registry read cannot navigate after another socket replaced the rejected one', async () => {
+    const h = pinnedBoot('/chat', UID_A, { New: oldOwner }, replacement);
+    let current = true;
+    const recovery = h.window.nekoWindowRole.recover(() => current);
+    current = false;
+    await recovery;
+    assert.deepEqual(h.notices, []);
+    assert.deepEqual(h.redirects, []);
+});
+
+test('a matching pinned snapshot needs no extra registry read on the ordinary path', async () => {
+    const h = pinnedBoot('/', UID_B, { Old: newOwner }, replacement);
+    assert.equal(await h.window.startPageConfigLoad(), true);
+    assert.equal(h.window.lanlan_config.lanlan_name, 'Old');
+    assert.equal(h.reads.length, 1);
+    assert.deepEqual(h.redirects, []);
+});
+
 test('page bootstrap retains the authoritative positive switch revision from page_config', async () => {
     const h = harness(); h.context.URLSearchParams = URLSearchParams;
     h.context.fetch = async () => ({ json: async () => ({
