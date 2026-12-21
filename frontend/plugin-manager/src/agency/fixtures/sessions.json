@@ -34,7 +34,8 @@
       "workdir": "D:\\搬家",
       "model": "familiar-model",
       "cursor": 117,
-      "read_cursor": 117
+      "read_cursor": 117,
+      "rev": 117
     },
     {
       "id": "s-dagong",
@@ -69,7 +70,8 @@
       "workdir": "D:\\搬家",
       "model": "familiar-model",
       "cursor": 231,
-      "read_cursor": 231
+      "read_cursor": 231,
+      "rev": 231
     },
     {
       "id": "s-junshi",
@@ -122,7 +124,8 @@
       "workdir": "D:\\选题",
       "model": "familiar-model",
       "cursor": 190,
-      "read_cursor": 180
+      "read_cursor": 180,
+      "rev": 190
     },
     {
       "id": "s-zhencha",
@@ -157,7 +160,8 @@
       "workdir": "D:\\周报",
       "model": "familiar-model",
       "cursor": 327,
-      "read_cursor": 310
+      "read_cursor": 310,
+      "rev": 327
     },
     {
       "id": "s-xinshi",
@@ -192,7 +196,8 @@
       "workdir": null,
       "model": "familiar-model",
       "cursor": 60,
-      "read_cursor": 60
+      "read_cursor": 60,
+      "rev": 60
     },
     {
       "id": "s-sanhuo",
@@ -221,7 +226,8 @@
       "workdir": null,
       "model": "familiar-model",
       "cursor": 20,
-      "read_cursor": 20
+      "read_cursor": 20,
+      "rev": 20
     }
   ],
   "next": null,

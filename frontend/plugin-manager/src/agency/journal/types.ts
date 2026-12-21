@@ -28,6 +28,8 @@ export interface SessionCommission {
 
 export interface SessionRow {
   id: string
+  /** The ledger's row this row is as new as: of two of the same session the one with the larger counts. Whatever changes in it, it goes up. */
+  rev: number
   name: string
   /** Which kind of familiar it is: the name of its runtime (`builtin`, `dsh`, ...). */
   runtime: string

@@ -34,7 +34,8 @@
       "workdir": null,
       "model": "familiar-model",
       "cursor": 10,
-      "read_cursor": 10
+      "read_cursor": 10,
+      "rev": 10
     }
   ],
   "next": null,

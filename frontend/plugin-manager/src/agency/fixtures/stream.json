@@ -182,7 +182,8 @@
           "workdir": "D:\\搬家",
           "model": "familiar-model",
           "cursor": 262,
-          "read_cursor": 117
+          "read_cursor": 117,
+          "rev": 263
         }
       ]
     }

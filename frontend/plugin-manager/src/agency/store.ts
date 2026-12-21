@@ -92,7 +92,7 @@ export const useAgencyStore = defineStore('agency', () => {
   /** The one way in for a row, pushed or read: it never takes the place of a newer one, and what was read here stays read. */
   function putRow(row: SessionRow) {
     const before = rows.get(row.id)
-    if (before && before.cursor > row.cursor) return
+    if (before && before.rev > row.rev) return
     if (before?.state === 'waiting_user' && row.state === 'working') {
       held.add(row.id)
       const timer = holding.get(row.id)
@@ -109,7 +109,7 @@ export const useAgencyStore = defineStore('agency', () => {
       const { read, upTo } = await readSessions({})
       listedTo = Math.max(listedTo, upTo)
       // Not in the list: gone, unless it came after the list was made.
-      for (const row of [...rows.values()]) if (!read.has(row.id) && row.cursor <= upTo) rows.delete(row.id)
+      for (const row of [...rows.values()]) if (!read.has(row.id) && row.rev <= upTo) rows.delete(row.id)
       for (const row of read.values()) putRow(row)
       failure.value = null
       return true

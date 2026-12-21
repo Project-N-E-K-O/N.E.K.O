@@ -16,9 +16,9 @@ vi.mock('./journal/client', () => ({
 }))
 vi.mock('@/api/console', () => ({ tellCommission: vi.fn(async () => ({})), redirectCommission: vi.fn(async () => ({})), askEphemeralCommission: vi.fn(async () => ({})) }))
 
-const row = (id: string, more: Partial<SessionRow> = {}): SessionRow => ({ ...(fixture.sessions[0] as unknown as SessionRow), id, state: 'idle', ask: null, cursor: 5, read_cursor: 5, ...more })
+const row = (id: string, more: Partial<SessionRow> = {}): SessionRow => ({ ...(fixture.sessions[0] as unknown as SessionRow), id, state: 'idle', ask: null, cursor: 5, read_cursor: 5, rev: more.cursor ?? 5, ...more })
 /** A list as new as its newest row, unless the test says otherwise. */
-const list = (...sessions: SessionRow[]): SessionList => ({ sessions, next: null, cursor: Math.max(0, ...sessions.map((each) => each.cursor)) })
+const list = (...sessions: SessionRow[]): SessionList => ({ sessions, next: null, cursor: Math.max(0, ...sessions.map((each) => each.rev)) })
 /** An answer that comes when it is told to. */
 function later<T>() {
   let give!: (value: T) => void
@@ -48,7 +48,7 @@ describe('the list', () => {
     const slow = later<SessionList>()
     vi.mocked(getSessions).mockReturnValueOnce(slow.answer)
     pushed.gap({})
-    pushed.sessions({ sessions: [row('a', { state: 'waiting_user', cursor: 9 }), row('c', { cursor: 10 }), row('b', { archived: true, cursor: 11 })] })
+    pushed.sessions({ sessions: [row('a', { state: 'waiting_user', cursor: 9 }), row('c', { cursor: 10 }), row('b', { archived: true, rev: 11 })] })
     slow.give(list(row('a', { state: 'working', cursor: 7 }), row('b')))
     await settle()
     expect(store.sessions.map((each) => [each.id, each.state])).toEqual([['a', 'waiting_user'], ['c', 'idle']])

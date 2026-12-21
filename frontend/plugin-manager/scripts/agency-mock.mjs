@@ -78,6 +78,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     for (const row of state.sessions) {
       if (!state.journals.has(row.id)) continue
       row.cursor = revOf(row.id)
+      row.rev = row.cursor
       row.read_cursor = row.unread || row.last_failed ? Math.min(row.read_cursor, row.cursor - 1) : row.cursor
     }
     state.cursor = 1000 + Math.max(0, ...[...state.journals.keys()].map(revOf))
@@ -110,7 +111,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
   function change(id, changes) {
     const row = rowOf(id)
     if (!row) return
-    Object.assign(row, changes, { last_active_at: nowSeconds(), cursor: Math.max(row.cursor, revOf(id)) })
+    Object.assign(row, changes, { last_active_at: nowSeconds(), cursor: Math.max(row.cursor, revOf(id)), rev: ++state.cursor })
     push('sessions', { sessions: [row] })
   }
   function put(session, entry) {
