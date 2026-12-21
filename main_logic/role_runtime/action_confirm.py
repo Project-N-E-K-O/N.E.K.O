@@ -74,6 +74,7 @@ class _Question:
         self.current = current
         self.deadline = asyncio.get_running_loop().time() + CARD_SECONDS
         self.closed = asyncio.Event()
+        self.answering = None
         self.delivered = False
 
     def same_target(self) -> bool:
@@ -107,7 +108,7 @@ class _Question:
 
     async def display(self, inbox, on_unavailable):
         try:
-            if not self.same_target():
+            if self.closed.is_set() or not self.same_target():
                 return
             async with asyncio.timeout_at(self.deadline):
                 # Only a direct frame can seed a desktop view. List results,
@@ -165,6 +166,23 @@ def offer(
     return True
 
 
+async def offer_and_wait(owner, question, callback, *, current, controller) -> None:
+    """Wait only in a background tool job, never on the voice receive loop.
+
+    The caller owns its execution receipt. Closing the card does not imply
+    consent: only answer() can invoke callback, including after a slow close.
+    """
+    if not offer(owner, question, callback, current=current, controller=controller):
+        return
+    card = owner.component("action_confirmation").pending
+    try:
+        await card.closed.wait()
+        if card.answering is not None:
+            await card.answering.wait()
+    finally:
+        card.close()
+
+
 def _pending(card: _Question) -> bool:
     return (not card.closed.is_set() and card.job.get_loop().time() < card.deadline
             and card.same_target())
@@ -207,13 +225,18 @@ async def answer(task_id: str, payload: dict, managers, *, action_scope: str) ->
         return "not_taken"
     if choice == "no":
         return "declined"
-    await card.job
-    # The close frame may have taken the rest of the confirmation window.
-    if (card.job.get_loop().time() >= card.deadline
-            or managers.get(card.name) is not card.manager or not card.same_target()):
-        return "not_taken"
+    # Install this before yielding to a waiter woken by close().
+    card.answering = asyncio.Event()
     try:
-        return "applied" if await card.callback() is True else "not_taken"
-    except Exception:
-        # An exception can follow a write. Never claim success or retry.
-        return "unknown"
+        await card.job
+        # The close frame may have taken the rest of the confirmation window.
+        if (card.job.get_loop().time() >= card.deadline
+                or managers.get(card.name) is not card.manager or not card.same_target()):
+            return "not_taken"
+        try:
+            return "applied" if await card.callback() is True else "not_taken"
+        except Exception:
+            # An exception can follow a write. Never claim success or retry.
+            return "unknown"
+    finally:
+        card.answering.set()

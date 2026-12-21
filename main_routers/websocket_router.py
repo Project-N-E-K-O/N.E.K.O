@@ -1485,6 +1485,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             payload = WsEventType.SESSION_STARTED.frame(
                 input_mode="audio", request_id=request_id,
                 microphone_route=current_mgr._asr_route_mode,
+                **({"duplex_handoff": True} if pending.native_audio_only is True else {}),
             )
             # A cancelled or failed write never gives this socket cleanup
             # rights. Capture setup only begins after receiving this reply.

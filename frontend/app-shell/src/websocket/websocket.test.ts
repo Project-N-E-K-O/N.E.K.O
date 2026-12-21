@@ -337,6 +337,44 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(errors).not.toHaveBeenCalled();
     });
 
+    it('passes a Duplex handoff only to the acknowledged audio restart', () => {
+        const { host, state, activate, timeouts } = renderer(pathname);
+        Object.assign(host, {
+            sessionStartNotificationIsRetired: () => false,
+            sessionStartClaimSeq: () => 1,
+            sessionStartsSince: () => false,
+        });
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const accepted = vi.fn();
+        Object.assign(state, {
+            sessionStartedResolver: accepted, _pendingSessionStartMode: 'audio',
+            _pendingSessionStartRequestId: 'active',
+        });
+        const frame = { type: 'session_started', input_mode: 'audio', microphone_route: 'native', duplex_handoff: true };
+        socket.deliver({ ...frame, request_id: 'stale' });
+        for (const timer of timeouts.values()) if (timer.delay === 500) timer.fn();
+        expect(accepted).not.toHaveBeenCalled();
+        socket.deliver({ ...frame, request_id: 'active' });
+        for (const timer of timeouts.values()) if (timer.delay === 500) timer.fn();
+        expect(accepted).toHaveBeenCalledExactlyOnceWith('audio', true);
+    });
+
+    it('renders the deferred Duplex capability once as a local toast', () => {
+        const { host, state, activate } = renderer(pathname);
+        const toast = vi.fn();
+        Object.assign(host, { showStatusToast: toast });
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        toast.mockClear();
+        socket.deliver({ type: 'status', message: JSON.stringify({ code: 'GEMINI_DUPLEX_TOOLS_DEFERRED' }) });
+        expect(toast).toHaveBeenCalledExactlyOnceWith('errors.GEMINI_DUPLEX_TOOLS_DEFERRED', 5000);
+    });
+
     it('keeps the failed voice start id on cleanup and leaves manual stops unscoped', () => {
         const { host, state, activate } = renderer(pathname);
         activate();
@@ -351,14 +389,17 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(JSON.parse(socket.sent.at(-1)!)).not.toHaveProperty('failed_start_request_id');
     });
 
-    it.each(['capture', 'screen', 'takeover'])('scopes microphone restart cleanup to the %s phase', async phase => {
+    it.each(['capture', 'screen', 'duplex-screen', 'duplex-denied', 'takeover'])('scopes microphone restart cleanup to the %s phase', async phase => {
         const takeover = phase === 'takeover';
         const { host, state, activate, timeouts } = renderer(pathname);
         const mic = Object.assign(state, { isRecording: true, screenCaptureStream: null as object | null });
         let displaced = false;
         const stopped = vi.fn();
+        const toast = vi.fn();
+        const keepMic = phase === 'duplex-screen' || phase === 'duplex-denied';
         const startScreenSharing = vi.fn(async () => {
             displaced = takeover;
+            if (phase === 'duplex-denied') return;
             throw new Error('screen failed');
         });
         Object.assign(host, {
@@ -369,8 +410,9 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
             voiceStartEpochIsCurrent: () => true,
             sessionStartIsCurrent: () => !displaced,
             sessionStartRequestId: () => 'restart-id',
-            claimSessionStart: (_mode: string, resolve: () => void) => {
-                resolve();
+            showStatusToast: toast,
+            claimSessionStart: (_mode: string, resolve: (mode: string, handoff: boolean) => void) => {
+                resolve('audio', keepMic || takeover);
                 return resolve;
             },
             releaseSessionStart: vi.fn(),
@@ -384,6 +426,7 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
                 return true;
             },
             startScreenSharing,
+            isManualScreenSharing: () => false,
             stopRecording: (options?: { notifyServer?: boolean }) => {
                 // The capture module returns early after isRecording is reset.
                 if (mic.isRecording && options?.notifyServer === false) stopped();
@@ -402,10 +445,11 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         await restart!.fn();
         expect(startScreenSharing).toHaveBeenCalledTimes(phase === 'capture' ? 0 : 1);
         expect(stopped).toHaveBeenCalledTimes(phase === 'screen' ? 1 : 0);
-        expect(mic.isRecording).toBe(takeover);
+        expect(mic.isRecording).toBe(takeover || keepMic);
+        if (keepMic) expect(toast).toHaveBeenCalledWith('errors.GEMINI_DUPLEX_SCREEN_RESUME_FAILED', 5000);
         const ends = socket.sent.map(frame => JSON.parse(frame)).filter(msg => msg.action === 'end_session');
-        expect(ends).toHaveLength(takeover ? 0 : 1);
-        if (!takeover) {
+        expect(ends).toHaveLength(takeover || keepMic ? 0 : 1);
+        if (!takeover && !keepMic) {
             expect(ends[0].failed_start_request_id).toBe('restart-id');
             expect(ends[0].capture_failed).toBe(phase === 'capture' ? true : undefined);
         }

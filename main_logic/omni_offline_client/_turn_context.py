@@ -162,6 +162,7 @@ class TurnContext:
     # Local projection, revalidated for each request and never committed to history.
     read_advice: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
     advice_locale: str | None = field(default=None, kw_only=True)
+    read_card: Callable[[int], str] | None = field(default=None, kw_only=True, repr=False)
 
     proposal: Any = field(default=None, kw_only=True, repr=False)
 
@@ -176,7 +177,7 @@ class TurnContext:
     def empty(self) -> bool:
         return (
             self.resident is None and self.ephemeral is None
-            and self.read_advice is None and not self.task_note
+            and self.read_advice is None and self.read_card is None and not self.task_note
         )
 
     def _advice_layout(self) -> tuple[str, str, int]:
@@ -216,19 +217,30 @@ class TurnContext:
     def _advised_ephemeral(self):
         """Keep recall and its receipts unchanged when advice expires or cannot fit."""
         read = self.read_advice
-        if read is None:
+        if read is None and self.read_card is None:
             return self.ephemeral
         try:
             before, after, room = self._advice_layout()
             if not room:
                 return self.ephemeral
-            advice = read.project(room) if isinstance(read, AdviceProjection) else read()
-            if not isinstance(advice, str) or not advice.strip() or len(advice.encode("utf-8")) > room:
+            advice = ""
+            if read is not None:
+                projected = read.project(room) if isinstance(read, AdviceProjection) else read()
+                if isinstance(projected, str) and projected.strip() and len(projected.encode("utf-8")) <= room:
+                    advice = projected
+                    if self.proposal is not None:
+                        advice = self.proposal.supplement(advice, available=room)
+                        if not isinstance(advice, str) or not advice.strip() or len(advice.encode("utf-8")) > room:
+                            return self.ephemeral
+            if self.read_card is not None:
+                # Use only spare space. The reader consumes a delivered card
+                # once, even across retries or multiple requests for tools.
+                available = room - len(advice.encode("utf-8")) - bool(advice)
+                card = self.read_card(available)
+                if card and len(card.encode("utf-8")) <= available:
+                    advice = (advice + "\n" if advice else "") + card
+            if not advice:
                 return self.ephemeral
-            if self.proposal is not None:
-                advice = self.proposal.supplement(advice, available=room)
-                if not isinstance(advice, str) or not advice.strip() or len(advice.encode("utf-8")) > room:
-                    return self.ephemeral
             metadata = dict(getattr(self.ephemeral, "metadata", None) or {})
             metadata[TURN_CONTEXT_MARK] = "ephemeral"
             return HumanMessage(content=before + advice + after, metadata=metadata)

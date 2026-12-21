@@ -770,7 +770,20 @@ class ToolCallingMixin:
         held = getattr(self, "_nekopower_renewal", None)
         if held is not None and held[0] == count:
             return held[1]
-        task = self._fire_task(self._renew_once_dropped())
+        session = getattr(self, "session", None)
+        if getattr(session, "_is_gemini_duplex", False) is True:
+            # The interaction's tools are immutable. Panel and card share
+            # one notice, without starting a second paid connection.
+            async def deferred():
+                if (self.session is session and self.is_active and self._nekopower_master_on()
+                        and getattr(self, "_nekopower_on_count", 0) == count
+                        and getattr(session, "waiting_for_voice_activation", False) is not True):
+                    await self.send_status('{"code":"GEMINI_DUPLEX_TOOLS_DEFERRED"}')
+                return False
+
+            task = self._fire_task(deferred())
+        else:
+            task = self._fire_task(self._renew_once_dropped())
         self._nekopower_renewal = (count, task)
         return task
 

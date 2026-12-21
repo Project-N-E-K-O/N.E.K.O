@@ -42,6 +42,11 @@ export function createStatusHandlers(
                 return;
             }
 
+            if (statusCode === 'GEMINI_DUPLEX_TOOLS_DEFERRED') {
+                window.showStatusToast?.(window.t('errors.GEMINI_DUPLEX_TOOLS_DEFERRED'), 5000);
+                return;
+            }
+
             if (statusCode === 'sticker_queued') {
                 return;
             }
@@ -784,7 +789,9 @@ export function createStatusHandlers(
                                 // Owner token for every release in this
                                 // flow; see claimSessionStart in
                                 // app-state.js.
-                                restartStartOwner = window.claimSessionStart('audio', resolve, reject);
+                                restartStartOwner = window.claimSessionStart('audio', (_mode: string, handoff = false) => {
+                                    resolve(handoff === true);
+                                }, reject);
                                 // Re-arm the fail-closed latch on user
                                 // intent, strictly before start_session
                                 // goes out and therefore before any
@@ -845,7 +852,7 @@ export function createStatusHandlers(
                                 }
                             }, 15000);
 
-                            await sessionStartPromise;
+                            const duplexHandoff = await sessionStartPromise;
 
                             // Same takeover check as the mic-button flow
                             // (app-buttons.js): on mobile the composer stays
@@ -929,8 +936,20 @@ export function createStatusHandlers(
                                 throw microphoneStartCancelled;
                             }
                             openingMicrophone = false;
-                            if (S.screenCaptureStream != null) {
-                                if (typeof window.startScreenSharing === 'function') await window.startScreenSharing();
+                            let shareFailed = false;
+                            if (S.screenCaptureStream != null && typeof window.startScreenSharing === 'function') {
+                                try {
+                                    await window.startScreenSharing();
+                                    // The capture module also handles native permission failures
+                                    // locally. A cached preview stream alone is not a live share.
+                                    shareFailed = duplexHandoff === true && window.isManualScreenSharing?.() === false;
+                                } catch (error) {
+                                    // The recorder is already committed. A failed screen restart
+                                    // cannot unwind the other window's continuing voice session.
+                                    if (restartMustStandDown()) return;
+                                    if (!duplexHandoff || !S.isRecording) throw error;
+                                    shareFailed = true;
+                                }
                             }
 
                             // The capture awaits are the last wide-open window, and
@@ -944,12 +963,14 @@ export function createStatusHandlers(
 
                             if (window.live2dManager && window.live2dManager._floatingButtons) {
                                 if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(true);
-                                if (S.screenCaptureStream != null) {
-                                    if (typeof window.syncFloatingScreenButtonState === 'function') window.syncFloatingScreenButtonState(true);
+                                if (shareFailed || S.screenCaptureStream != null) {
+                                    window.syncFloatingScreenButtonState?.(!shareFailed);
                                 }
                             }
 
-                            if (typeof window.showStatusToast === 'function') {
+                            if (shareFailed) {
+                                window.showStatusToast?.(window.t('errors.GEMINI_DUPLEX_SCREEN_RESUME_FAILED'), 5000);
+                            } else if (typeof window.showStatusToast === 'function') {
                                 window.showStatusToast(window.t ? window.t('app.restartComplete', { name: window.lanlan_config.lanlan_name }) : ('重启完成，' + window.lanlan_config.lanlan_name + '回来了！'), 4000);
                             }
                         } catch (error) {

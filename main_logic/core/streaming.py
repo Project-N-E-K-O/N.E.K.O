@@ -29,7 +29,7 @@ from config.ws_events import WsEventType
 from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
-from main_logic.turn_context import retract_notices_on_record, with_task_note
+from main_logic.turn_context import prepare_duplex_cards, retract_notices_on_record, with_task_note
 from main_logic.music_context import bind_listening_packet, reset_listening_packet
 from main_logic.session_state import (
     ProactivePhase,
@@ -1810,6 +1810,10 @@ class StreamingMixin:
                             ),
                         )
 
+                        card_reader = None
+                        if not is_sticker_msg and is_chat_input_source(message_source):
+                            card_reader = await prepare_duplex_cards(self, self.session)
+
                         async def response_discarded_callback(
                             reason: str,
                             attempt: int,
@@ -2023,7 +2027,7 @@ class StreamingMixin:
                                 # Last, for the session that really takes this turn.
                                 _noted_context = with_task_note(
                                     self, stream_text_kwargs.get("turn_context"), self.session,
-                                    record_data, speech_id=new_user_sid,
+                                    record_data, speech_id=new_user_sid, card_reader=card_reader,
                                 )
                                 if _noted_context is not None:
                                     stream_text_kwargs["turn_context"] = _noted_context
