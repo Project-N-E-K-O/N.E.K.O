@@ -1563,8 +1563,9 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_reselecting_the_preset_after_the_gender_changed_refreshes_the_session():
-    """The gender edit may have been saved without reaching the live session."""
+@pytest.mark.parametrize("reached_session", [True, False])
+async def test_reselecting_the_preset_after_the_gender_changed(reached_session):
+    """Nothing to redo when the edit reached the live session; a full refresh when it did not."""
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         with patch("utils.config_manager._config_manager", config_manager):
@@ -1577,6 +1578,11 @@ async def test_reselecting_the_preset_after_the_gender_changed_refreshes_the_ses
                 card.pop(key, None)
             card["性别"] = "男"
             config_manager.save_characters(characters)
+            crud_module = router_module._crud_module
+            clear = AsyncMock(side_effect=None if reached_session else OSError("locked"))
+            with patch.object(crud_module, "_clear_character_recent_history", clear):
+                edit = await crud_module._refresh_catgirl_context_after_profile_change(config_manager, name, characters)
+            assert edit["context_refreshed"] is reached_session
 
             refreshed = []
             for _ in range(2):
@@ -1584,10 +1590,10 @@ async def test_reselecting_the_preset_after_the_gender_changed_refreshes_the_ses
                 init_one_catgirl.reset_mock()
                 result = await router_module.update_character_persona_selection(name, _DummyRequest(request))
                 assert result["selection"]["profile"]["性格原型"] == "病弱弟弟"
-                refreshed.append(init_one_catgirl.await_count)
-            # The first pick stores the male wording, so the second one changes nothing.
-            assert refreshed == [1, 0]
-            assert json.loads(recent_path.read_text(encoding="utf-8")) == _SYNTHETIC_RECENT
+                refreshed.append((init_one_catgirl.await_count, json.loads(recent_path.read_text(encoding="utf-8")) == []))
+            assert refreshed == [(0, False) if reached_session else (1, True), (0, False)]
+            stored = config_manager.load_characters()["猫娘"][name]["_reserved"]["persona_override"]
+            assert stored["profile"]["性格原型"] == "病弱弟弟"
 
 
 @pytest.mark.unit

@@ -201,8 +201,8 @@ _PERSONA_SOURCES_WITHOUT_SHORTCUT = frozenset({"chat_sync", "self_settings"})
 
 # Characters whose live session may not match the saved persona: a rollback
 # could not rebuild it, the manager was kept instead of recreated (session
-# still starting, or ending it failed), or chat_sync cleared an override without
-# restarting an active session. Same-value shortcuts are disabled for them until
+# still starting, or ending it failed), a card edit was saved but not applied to
+# the session (crud), or chat_sync cleared an override without restarting an active session. Same-value shortcuts are disabled for them until
 # a refresh recreates the manager. In-process only: a restart rebuilds from config.
 _PERSONA_RUNTIME_UNSYNCED: set[str] = set()
 _PERSONA_RUNTIME_UNSYNCED_TOKENS: dict[str, int] = {}
@@ -900,9 +900,9 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
         )
 
     previous_characters = copy.deepcopy(characters)
-    # Compared as stored: text saved before the gender on the card changed counts as a
-    # difference, so the live session is refreshed even if that change never reached it.
-    existing_override = get_reserved(character_payload, "persona_override", default=None)
+    # Worded for the gender now on the card, as the model already reads it. A gender
+    # change that did not reach the live session is in _PERSONA_RUNTIME_UNSYNCED.
+    existing_override = _get_persona_override(character_payload)
     if (
         _is_same_persona_reselection(name, existing_override, override_payload, source, character_payload)
         and not await _has_pending_self_settings_change(name)

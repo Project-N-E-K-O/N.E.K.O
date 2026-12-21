@@ -513,6 +513,9 @@ async def _refresh_catgirl_context_after_profile_change(
         raise
     except Exception as exc:
         logger.warning("清理角色近期上下文失败: name=%s err=%s", name, exc, exc_info=True)
+        # The saved card never reached the live session. Its gender decides the preset
+        # wording, so confirming the same preset must refresh instead of being skipped.
+        _chat_sync_host.mark_persona_runtime_unsynced(name)
         result.update({
             "success": False,
             "partial_success": True,
@@ -540,6 +543,7 @@ async def _refresh_catgirl_context_after_profile_change(
             result["session_restarted"] = True
         except Exception as exc:
             logger.error("角色设定更新后结束 session 失败: name=%s err=%s", name, exc)
+            _chat_sync_host.mark_persona_runtime_unsynced(name)
         reset_circuit = getattr(mgr, "reset_session_start_circuit", None)
         if callable(reset_circuit):
             reset_circuit()
