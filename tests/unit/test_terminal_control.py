@@ -2729,6 +2729,108 @@ async def test_new_page_takes_an_unreserved_slot_with_only_ineligible_readers(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["request", "take_now", "refresh", "next_request", "vacancy"])
+async def test_stale_inherited_request_releases_control_and_the_queue(monkeypatch, path) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager = _Manager()
+    manager.lanlan_name = "Lan"
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    ids = _install(monkeypatch, manager)
+    holder = _LiveSocket("holder", "holder")
+    if path == "vacancy":
+        holder.query_params["character_uid"] = "a" * 32
+    first = _connect(holder)
+    await _until(lambda: manager.websocket is holder)
+    old, again = _LiveSocket("a", "a"), _LiveSocket("a", "a")
+    pairs = [(holder, first), (old, _connect(old))]
+    roster = terminal_control._rosters["Lan"]
+    try:
+        await _until(lambda: old.control("role"))
+        _request(old, "take_now" if path == "take_now" else "request")
+        await _until(lambda: holder.control("check"))
+        pairs.append((again, _connect(again)))
+        await _until(lambda: again.control("queue"))
+        inherited, = roster.waiting
+        assert inherited.websocket is again and inherited.queue_origin is not None
+        if path != "vacancy":
+            other = _LiveSocket("other", "other")
+            pairs.append((other, _connect(other)))
+            await _until(lambda: other.control("role"))
+
+        async with manager.websocket_lock:
+            if path in ("request", "take_now"):
+                _answer(holder, "ok", holder.control("check")[-1])
+                await _until(lambda: len(holder.control("check")) == 2)
+                _answer(holder, "ok", holder.control("check")[-1])
+                await _until(lambda: roster.switching)
+            current = websocket_router.get_session_manager()["Lan"] = _Manager()
+            current.websocket_lock = manager.websocket_lock
+            current.lanlan_name = "Lan"
+            current.character_basic_config = {"Lan": {"_reserved": {"character_uid": "b" * 32}}}
+            current.websocket = None if path == "vacancy" else holder
+            if path in ("refresh", "vacancy"):
+                terminal_control.expire_mismatched_windows("Lan", current)
+        await _settle()
+        if path == "next_request":
+            _request(other)
+            await _settle()
+        assert inherited not in roster.waiting and inherited.queue_origin is None
+        assert [q["state"] for q in again.control("queue")].count("cancelled") == 1
+        if path == "vacancy":
+            assert holder.close_code == 4409
+            assert current.websocket is again and ids["Lan"] == inherited.session_uuid
+            assert again.control("action_scope") == [_scope_frame(again)]
+        else:
+            assert current.websocket is holder and not terminal_control.input_blocked(roster.holder)
+            assert not again.control("action_scope")
+            if path != "next_request":
+                assert not roster.approved and roster.check is None and roster.poll_task is None
+                holder.push({"action": "stream_data", "input_type": "text", "data": "still here"})
+                await _until(lambda: any(c[0] == "stream_data" for c in current.calls))
+                _request(other)
+            await _until(lambda: other.control("queue"))
+            assert not other.control("denied") and roster.waiting[0].websocket is other
+    finally:
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["missing", "duplicate", "old_snapshot"])
+async def test_ordinary_reader_can_request_again_without_a_unique_uid(monkeypatch, profile) -> None:
+    manager = _Manager()
+    manager.lanlan_name = "Lan"
+    manager._window_initial_uid = manager._window_registry_uid = "a" * 32
+    manager.character_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    manager, ids, holder, first, old, second = await _two_terminals(monkeypatch, manager)
+    pairs = [(holder, first), (old, second)]
+    roster = terminal_control._rosters["Lan"]
+    try:
+        _request(old)
+        await _until(lambda: holder.control("check"))
+        again = _LiveSocket("tid-b", "pid-b")
+        pairs.append((again, _connect(again)))
+        await _until(lambda: again.control("queue"))
+        inherited, = roster.waiting
+        assert inherited.websocket is again and inherited.queue_origin is not None
+
+        # An ambiguous registry does not rebuild the active manager. Its
+        # local config may even still contain the previously unique UID.
+        manager._window_registry_uid = None
+        if profile == "missing":
+            manager.character_basic_config["Lan"] = {}
+        elif profile == "duplicate":
+            manager.character_basic_config["Other"] = manager.character_basic_config["Lan"]
+        terminal_control.expire_mismatched_windows("Lan", manager)
+        await _until(lambda: again.control("queue")[-1]["state"] == "cancelled")
+        assert not roster.waiting and not roster.approved and roster.check is None
+
+        await _hand_over(holder, again)
+        assert manager.websocket is again and ids["Lan"] == inherited.session_uuid
+    finally:
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
 async def test_queued_terminal_keeps_its_turn_when_the_controller_leaves(monkeypatch) -> None:
     # A leaves while B is queued; until A's disconnect is handled, control is
     # kept for B. C asking in that gap is told so instead of taking it.

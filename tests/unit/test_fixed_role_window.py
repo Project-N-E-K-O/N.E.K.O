@@ -285,6 +285,111 @@ def _profile(uid):
     return ("tester", "cat", {}, _manager("cat", uid).character_basic_config, {}, {}, {}, {}, {})
 
 
+@pytest.mark.parametrize("phase", ["settings", "connecting", "published"])
+async def test_expired_fixed_text_retires_its_startup(host, active_slot, monkeypatch, phase):
+    from tests.unit.session_handoff_harness import (
+        ConnectedSocket, MemoryConfig, ProviderClient, drain_manager, make_full_manager,
+    )
+
+    runtime, slot, _ = active_slot
+    sessions, ids = host
+    monkeypatch.setattr(MemoryConfig, "get_character_data", lambda _: _profile(FIRST))
+    manager, _, clients = await make_full_manager(monkeypatch)
+    manager.websocket_lock = slot.websocket_lock
+    slot.session_manager = sessions["cat"] = manager
+    monkeypatch.setitem(runtime.role_state, "cat", slot)
+    client = ProviderClient()
+    manager._create_offline_vlm_client = lambda **_: client
+    manager.cleanup = AsyncMock(wraps=manager.cleanup)
+    settings = asyncio.Event()
+
+    async def voice_settings(*_):
+        settings.set()
+        if phase == "settings":
+            await asyncio.Event().wait()
+        return ""
+
+    manager.asettings_voice_over_default = voice_settings
+    page = _fixed()
+    page.client_state = ConnectedSocket.client_state
+    close = page.close
+    closing, resume = asyncio.Event(), asyncio.Event()
+
+    async def hold_close(code):
+        closing.set()
+        await resume.wait()
+        await close(code=code)
+
+    if phase == "published":
+        page.close = hold_close
+    task = _connect(page, "cat")
+    operation = None
+    try:
+        await _until(lambda: manager.websocket is page)
+        page.push({"action": "start_session", "input_type": "text", "request_id": "start"})
+        await asyncio.wait_for(settings.wait() if phase == "settings" else client.connect_entered.wait(), 3)
+        operation = manager._start_operation
+        assert operation.valid and manager.is_starting and manager.session is None
+        profiles = {"cat": {}}
+        if phase != "settings":
+            profiles["other"] = profiles["cat"] = _profile(FIRST)[3]["cat"]
+        monkeypatch.setattr(runtime, "character_basic_config", profiles)
+        await runtime._init_character_resources("cat", False)
+        assert slot.session_manager is manager and manager.websocket is None
+        if phase == "published":
+            await asyncio.wait_for(closing.wait(), 2)
+            client.allow_connect.set()
+            await asyncio.wait_for(operation.finished.wait(), 3)
+            assert manager.session is client and manager._connection_record(client).operation is operation
+            resume.set()
+        await asyncio.wait_for(task, 3)
+        assert page.close_code == 4409 and "cat" not in ids
+        manager.cleanup.assert_awaited_once_with(
+            expected_websocket=page, expected_session=client if phase == "published" else None,
+        )
+        assert operation.finished.is_set() and not manager.is_starting
+        assert manager.websocket is manager.session is None and not manager.is_active
+        if phase != "settings":
+            assert client.closed.is_set()
+    finally:
+        resume.set()
+        client.allow_connect.set()
+        await _close((page, task))
+        starts = (operation.task,) if operation is not None else ()
+        await drain_manager(manager, clients, *starts)
+
+
+@pytest.mark.parametrize("successor", ["start", "lease", "generation", "manager"])
+async def test_detached_text_start_cannot_retire_a_successor(successor):
+    from dataclasses import replace
+
+    from main_logic.core.session_records import StartOperation
+    from main_logic.role_runtime import window
+
+    owner = _manager()
+    page = owner.websocket = _fixed()
+    sessions = {"Lan": owner}
+    view = window.FixedSessions(sessions, "Lan", page)
+    owner._session_generation = 1
+    start = owner._start_operation = StartOperation(
+        owner, 1, page, "text-start", "text", asyncio.get_running_loop().time() + 10, asyncio.current_task(),
+    )
+    window.detach_display(owner, session_retiring=False)
+    assert view.detached_text is not None and owner.session is None
+    if successor == "start":
+        owner._start_operation = replace(start, request_id="other-start")
+    elif successor == "lease":
+        owner._voice_lease_connection_id = "new-microphone"
+    elif successor == "generation":
+        owner._session_generation += 1
+    else:
+        sessions["Lan"] = _manager(uid=SECOND)
+
+    await view.retire_detached_text({})
+    assert owner.cleanup_calls == sessions["Lan"].cleanup_calls == 0
+    assert view.detached_text is None
+
+
 async def test_prewarm_rejecting_a_reused_name_retires_the_live_session_once(host, monkeypatch):
     from tests.unit.session_handoff_harness import MemoryConfig, drain_manager, make_full_manager
 

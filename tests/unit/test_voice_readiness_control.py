@@ -1013,11 +1013,20 @@ async def test_actual_websocket_json_and_binary_pcm_are_blocked_after_owner_prev
         await cleanup(value)
 
 
-@pytest.mark.parametrize("change", [
-    "missing", "duplicate", "rebuild", "other_manager", "other_window", "new_ticket",
-    "cancel_reply", "second_preview",
-])
+_PREVIEW_CHANGES = ("rebuild", "other_manager", "other_window", "new_ticket", "cancel_reply", "second_preview")
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate", *_PREVIEW_CHANGES])
 async def test_fixed_preview_disconnect_releases_only_its_own_ticket(registry, monkeypatch, change):
+    await _preview_disconnect(registry, monkeypatch, change, fixed=True)
+
+
+@pytest.mark.parametrize("change", _PREVIEW_CHANGES)
+async def test_ordinary_preview_disconnect_releases_only_its_own_ticket(registry, monkeypatch, change):
+    await _preview_disconnect(registry, monkeypatch, change, fixed=False)
+
+
+async def _preview_disconnect(registry, monkeypatch, change, *, fixed):
     from main_routers import terminal_control
     from tests.unit.test_terminal_control import _LiveSocket
 
@@ -1028,8 +1037,9 @@ async def test_fixed_preview_disconnect_releases_only_its_own_ticket(registry, m
     value.lanlan_name = "Lan"
     value.character_basic_config = {"Lan": {"_reserved": {"character_uid": uid}}}
     value.cleanup = AsyncMock()
-    socket = _LiveSocket("fixed", "preview")
-    socket.query_params["character_uid"] = uid
+    socket = _LiveSocket("fixed" if fixed else "ordinary", "preview")
+    if fixed:
+        socket.query_params["character_uid"] = uid
     replies = []
     resume = asyncio.Event()
     send = socket.send_text
@@ -1057,6 +1067,7 @@ async def test_fixed_preview_disconnect_releases_only_its_own_ticket(registry, m
             successor = managers["Lan"] = _ProtocolManager()
             successor.lanlan_name = "Lan"
             successor.character_basic_config = value.character_basic_config
+            successor.websocket = socket
         if change == "second_preview":
             # HTTP finishes first. The recorder now uses the superseded
             # voice path while a newer window owns the display.

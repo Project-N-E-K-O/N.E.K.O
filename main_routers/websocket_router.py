@@ -1199,7 +1199,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     async def _start_voice_identity_control(manager, message):
         task = _fire_task(_dispatch_voice_identity_control(
             manager, websocket, message, connection_id=str(this_session_id),
-            owns_voice=_owns_voice_connection, remember_preview=_remember_preview if pinned else None,
+            owns_voice=_owns_voice_connection, remember_preview=_remember_preview,
         ))
         voice_control_tasks.add(task)
         task.add_done_callback(voice_control_tasks.discard)
@@ -2374,13 +2374,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             await _settle_voice_tasks(*voice_control_tasks, *voice_retirements)
         except asyncio.CancelledError as exc:
             control_cancellation = exc
+        from main_logic.voice_input.preview import preview_isolation_registry
         if preview_token is not None:
-            # FixedSessions can now hide the original manager. Release only
-            # this producer's exact grant, even if the same UID was rebuilt.
-            from main_logic.voice_input.preview import preview_isolation_registry
+            # A settings rebuild can replace either window's manager. Never
+            # fall back to connection ID if HTTP already released this grant.
             preview_isolation_registry.release(preview_token)
         elif not pinned and lanlan_name in session_manager:
-            from main_logic.voice_input.preview import preview_isolation_registry
+            # Legacy ordinary connections may have no grant receipt.
             preview_isolation_registry.release_connection(session_manager[lanlan_name], str(this_session_id))
         # Telemetry: connection lifecycle. reason is a low-cardinality enum; duration enters a histogram
         # measuring actual user dwell time, a key D2-D7 retention diagnostic.

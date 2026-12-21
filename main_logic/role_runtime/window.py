@@ -121,7 +121,7 @@ def detach_display(manager, *, session_retiring: bool) -> None:
     view = registered() if isinstance(registered, weakref.ReferenceType) else None
     if not session_retiring and view is not None and view.sessions.get(view.name) is manager:
         binding = PageBinding.capture(manager, socket)
-        if binding is not None and binding.session is not None:
+        if binding is not None and not binding.idle:
             view.detached_text = manager, binding
     manager.websocket = None
 
@@ -183,7 +183,9 @@ class FixedSessions(Mapping):
         self.detached_text = None
         if (session_ids.get(self.name) is None and self.sessions.get(self.name) is manager
                 and binding.matches(manager, self.socket, detached=True)):
-            await manager.cleanup(expected_websocket=self.socket, expected_session=binding.session)
+            # The captured start may have published during handoff. matches()
+            # verified the current client belongs to that same operation.
+            await manager.cleanup(expected_websocket=self.socket, expected_session=manager.session)
 
     def __getitem__(self, name):
         manager = self.sessions.get(name)

@@ -201,6 +201,8 @@ class Terminal:
     expiry_recovery: asyncio.Task | None = None
     # Carried only by a real queue transfer, never inferred from a page ID.
     queue_origin: tuple[uuid.UUID, str] | None = None
+    # An invalidated reader can participate normally on a published profile.
+    awaiting_profile: bool = False
     # Closed here because its frames could not get through (queue full, send
     # timeout); the page reconnects as itself.
     closing: bool = False
@@ -755,6 +757,14 @@ def _expire(terminal: Terminal, manager: Any) -> None:
         terminal.expiry_recovery = _spawn(_recover_vacancy(roster, roster.handover_gen))
 
 
+def _queue_uid(roster: _Roster, manager: Any) -> str | None:
+    # A retained manager can still have the old card after the registry
+    # loses a unique UID. Ordinary pages then follow the name as before.
+    if getattr(manager, "_window_registry_uid", "") is None:
+        return None
+    return window.unique_uid(getattr(manager, "character_basic_config", None), roster.lanlan_name)
+
+
 def _current_request(roster: _Roster, manager: Any, terminal: Terminal) -> bool:
     # A live ordinary page can follow a name. Transferring another connection's
     # queue place also requires the original character, when its UID is known.
@@ -764,9 +774,25 @@ def _current_request(roster: _Roster, manager: Any, terminal: Terminal) -> bool:
     return original == terminal.session_uuid or window.owns_uid(manager, roster.lanlan_name, uid)
 
 
+def _prune_stale_requests(roster: _Roster, manager: Any) -> None:
+    for terminal in tuple(roster.waiting):
+        if not _current_request(roster, manager, terminal):
+            terminal.awaiting_profile = True
+            _cancel_request(roster, terminal, withdrawn=False)
+
+    # Registry updates can precede publication of the replacement manager.
+    # Dropping an inherited priority must not re-grant it on the old profile.
+    pending = [t for t in roster.readers() if t.awaiting_profile]
+    if pending:
+        uid = _queue_uid(roster, manager)
+        if uid is None or window.owns_uid(manager, roster.lanlan_name, uid):
+            for terminal in pending:
+                terminal.awaiting_profile = False
+
+
 def _eligible_reader(roster: _Roster, manager: Any, candidates: Iterable[Terminal]) -> Terminal | None:
     return next((t for t in candidates if t.role == ROLE_READONLY and not t.closing
-                 and not roster.declined(t) and _current_request(roster, manager, t)
+                 and not roster.declined(t) and not t.awaiting_profile
                  and not _reload_stale(roster, t, manager)
                  and window.matches(t.websocket, roster.lanlan_name, manager)), None)
 
@@ -800,6 +826,7 @@ def expire_mismatched_windows(name: str, manager: Any) -> bool:
         for terminal in roster.active():
             if not window.matches(terminal.websocket, name, manager):
                 _expire(terminal, manager)
+        _prune_stale_requests(roster, manager)
     return holder is not None and holder.role == ROLE_GONE
 
 
@@ -951,6 +978,8 @@ def admit(
         if new_tid:
             fields["tid"] = new_tid
         _send_control(terminal, "role", **fields)
+        if replaced_reader is not None:
+            _prune_stale_requests(roster, manager)
         if terminal in roster.waiting:
             # The same page reconnected while queued: its frontend cleared the
             # queue card with the old socket, so show where it stands again.
@@ -1451,7 +1480,9 @@ async def handle_control(terminal: Terminal | None, message: dict) -> None:
 
 
 async def _request(roster: _Roster, terminal: Terminal, *, take_now: bool) -> None:
-    if terminal.seq <= roster.reload_seq and getattr(roster.manager(), "_reload_pending", False):
+    manager = roster.manager()
+    _prune_stale_requests(roster, manager)
+    if terminal.awaiting_profile or _reload_stale(roster, terminal, manager):
         # reload_page went out and every page is about to reload (the
         # frontend waits ~2.5s): this socket connected before it, so it is
         # one of the dying ones, and binding it would undo the reload guard.
@@ -1492,7 +1523,7 @@ async def _request(roster: _Roster, terminal: Terminal, *, take_now: bool) -> No
                 return
         _send_control(terminal, "queue", state=_queue_state(roster))
         return
-    uid = window.unique_uid(getattr(roster.manager(), "character_basic_config", None), roster.lanlan_name)
+    uid = _queue_uid(roster, manager)
     terminal.queue_origin = (terminal.session_uuid, uid) if uid else None
     roster.waiting.append(terminal)
     roster.take_now = take_now
@@ -1505,11 +1536,12 @@ def _queue_state(roster: _Roster) -> str:
     return "confirming" if roster.check is not None and roster.check.state == "confirming" else "queued"
 
 
-def _cancel_request(roster: _Roster, terminal: Terminal) -> None:
+def _cancel_request(roster: _Roster, terminal: Terminal, *, withdrawn: bool = True) -> None:
     if terminal not in roster.waiting:
         return
     roster.waiting.remove(terminal)
-    if roster.holder is None:
+    terminal.queue_origin = None
+    if withdrawn and roster.holder is None:
         # Withdraw only this application. Keep the cleanup barrier and timer
         # so a remaining reader can take over when either completes.
         roster.declined_pages[terminal.pid or terminal.seq] = roster.handover_gen
@@ -1682,6 +1714,7 @@ async def _switch(
     # Vacancy recovery validates the candidates under the manager lock.
     if roster.switching or (new is not None and new.role != ROLE_READONLY):
         return False
+    queued = new in roster.waiting
     finished = roster.switching = asyncio.Event()
     gen = roster.handover_gen
     expected_reservation = roster.reservation
@@ -1720,6 +1753,8 @@ async def _switch(
                     manager = current
                     continue
                 manager = current
+                if new is not None:
+                    _prune_stale_requests(roster, manager)
                 if roster.handover_gen != gen or not (roster.holder is None or roster.holder is old):
                     return False
                 if new is None:
@@ -1735,9 +1770,9 @@ async def _switch(
                         # The requester's own reconnect inherited its place.
                         new = next((t for t in roster.waiting
                                     if t.role == ROLE_READONLY and t.pid == new.pid), new)
-                    if new.role != ROLE_READONLY or (old is not None and (
-                        roster.declined(new) or not _current_request(roster, manager, new)
-                    )):
+                    if (new.role != ROLE_READONLY or new.awaiting_profile
+                            or (queued and new not in roster.waiting)
+                            or (old is not None and roster.declined(new))):
                         return False
                     if not window.matches(new.websocket, roster.lanlan_name, manager):
                         _expire(new, manager)
