@@ -229,6 +229,29 @@ async def test_a_refusal_that_is_heard_before_the_start_returns_is_a_refusal_all
         ]
 
 
+async def test_a_runtime_that_opens_nothing_and_does_not_say_why_is_left_alone_as_well(with_a_third, monkeypatch):
+    from nekopower.host.task_agents import scheduling
+    from nekopower.runtime.core import InProcessRuntime
+
+    monkeypatch.setattr(scheduling, "_START_REFUSAL_WAIT_SECONDS", 0.05)
+    host, third = with_a_third(ScriptedLLM([_report("ready", "done")]))
+    started = InProcessRuntime.start
+
+    async def says_nothing(runtime: Any, spec: Any) -> None:
+        if runtime is not host.task_agents.runtime_instance("third"):
+            await started(runtime, spec)
+
+    monkeypatch.setattr(InProcessRuntime, "start", says_nothing)
+    await host.open_session("Lan", "Shop site", runtime="third")
+    stuck = await wait_status(host, await _dispatch(host, "fix the header of the shop site"), "blocked")
+    assert "it opened no session" in stuck.status_reason and third.prepared == 1
+    # What does not ask for it by name is not made to try it at once.
+    await host.set_default_runtime("third")
+    done = await wait_status(host, await _dispatch(host, "back up the notes"), "done")
+    assert done.runtime == RUNTIME_BUILTIN and third.prepared == 1
+    assert "a moment ago: it opened no session" in (await _fallbacks(host, done.id))[0]["reason"]
+
+
 async def test_a_refusal_that_is_heard_after_the_built_in_runtime_took_over_is_not_taken_for_its_own(with_a_third, monkeypatch):
     from nekopower.runtime import protocol
     from nekopower.runtime.core import InProcessRuntime

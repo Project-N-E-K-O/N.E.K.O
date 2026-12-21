@@ -1502,7 +1502,7 @@ class SchedulingMixin:
                 # says why in an event, which came or is on its way.
                 if refusal is not None:
                     # It was asked for by name: nothing else takes its place.
-                    raise RuntimeUnavailable(where.name, await self._said_of_refused_start(refusal))
+                    raise RuntimeUnavailable(where.name, await self._said_of_refused_start(where.name, refusal))
                 # The reason is recorded there (``_on_error``). The runtime
                 # does not hold the commission, so the built-in one takes it
                 # here and now, as when it could not be made ready (starting
@@ -1887,14 +1887,19 @@ class SchedulingMixin:
             self._keep_unsent(session)
             return False
 
-    async def _said_of_refused_start(self, refusal: asyncio.Future[str]) -> str:
+    async def _said_of_refused_start(self, runtime_name: str, refusal: asyncio.Future[str]) -> str:
         """Return why the runtime a session was asked to run in opened none, as its event says (``_on_error``)."""
         await asyncio.wait({refusal}, timeout=_START_REFUSAL_WAIT_SECONDS)
         if not refusal.done():
             # It may be said and not taken in yet, behind a write that takes its time. Left for later,
             # it would be taken for word of whatever start the session has next.
             await self._caught_up()
-        return refusal.result() if refusal.done() else "it opened no session"
+        if refusal.done():
+            return refusal.result()
+        # Not said at all. It is left alone for a while by whatever does not ask for it by name, all the same.
+        reason = "it opened no session"
+        self._runtimes.refused(runtime_name, reason)
+        return reason
 
     async def _model_of(self, config: dict[str, Any], *, resolve_fallback: bool = True) -> Any:
         """Return the ``ModelConfig`` a session is opened with, from the model as it is configured.
