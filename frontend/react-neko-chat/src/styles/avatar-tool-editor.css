@@ -133,12 +133,12 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   box-sizing: border-box;
 }
 
+/* 不写 min-width: 0：平时两列等宽，哪边的字比半排长，那一列就跟着字变宽，字不伸出胶囊 */
 .avatar-tool-create-pane-tabs > button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: 0;
   border: 0;
   cursor: pointer;
 }
@@ -259,10 +259,22 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   min-width: 0;
 }
 
+/* 名字是输入框，不能折行：和两个按钮排不下时，按钮整组掉到下一行 */
+.avatar-tool-interaction-inspector-heading:has(> .avatar-tool-interaction-inspector-actions) {
+  flex-wrap: wrap;
+}
+
 .avatar-tool-interaction-inspector-heading > div:first-child {
   display: grid;
+  flex: 1 1 auto;
   min-width: 0;
   gap: 2px;
+}
+
+/* 报错只占名字那一栏的宽，自己折行，不参与决定按钮要不要掉下去 */
+.avatar-tool-interaction-inspector-heading > div:first-child > .avatar-tool-interaction-field-error {
+  width: 0;
+  min-width: 100%;
 }
 
 .avatar-tool-interaction-inspector-heading > div:first-child > span {
@@ -271,13 +283,14 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   letter-spacing: var(--nk-type-note-track);
 }
 
+/* 连线标题「从哪 → 到哪」：两头都得看得见，放不下就折行；不拆词，两行匀着分，断点就落在箭头旁边，不会把后一个名字劈开 */
 .avatar-tool-interaction-inspector-heading > div:first-child > strong {
-  overflow: hidden;
   color: var(--nk-ink);
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  word-break: keep-all;
 }
 
 .avatar-tool-interaction-name-input,
@@ -346,6 +359,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .avatar-tool-interaction-inspector-actions {
   display: inline-flex;
   flex: 0 0 auto;
+  margin-left: auto;
   gap: var(--nk-s-1);
 }
 
@@ -1124,20 +1138,24 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   background: transparent;
 }
 
+/* 名字、单选、删除排不下时，后两个整组掉到第二行并撑满：单选对齐名字左边，删除留在右边。
+   名字的伸展系数远大于它们，同一行时空余全归名字，后两个仍然紧挨着靠右 */
 .avatar-tool-image-detail-heading {
+  flex-wrap: wrap;
   gap: var(--nk-s-2);
 }
 
 .avatar-tool-image-detail-heading-actions {
   display: inline-flex;
-  flex: 0 0 auto;
+  flex: 1 0 auto;
   align-items: center;
+  justify-content: space-between;
   gap: var(--nk-s-2);
 }
 
 .avatar-tool-image-detail-identity {
   display: flex;
-  flex: 1 1 auto;
+  flex: 9999 1 auto;
   min-width: 0;
   align-items: center;
   gap: 6px;

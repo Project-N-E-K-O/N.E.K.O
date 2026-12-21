@@ -126,10 +126,13 @@ test('partial cleanup names the kept entries and keeps the card usable', async (
   });
   const cleanupButton = await openCardAndClickCleanup(env);
 
-  assert.strictEqual(env.toasts.length, 1);
-  assert.ok(env.toasts[0].startsWith(messages.storage.retainedSourceCleanupIncomplete), env.toasts[0]);
-  assert.ok(env.toasts[0].endsWith('config, memory'), env.toasts[0]);
-  assert.ok(!env.toasts[0].includes(messages.storage.cleanupRetainedRootFailed));
+  // The card covers the status toast, so the kept entries are named in the card itself.
+  assert.deepStrictEqual(env.toasts, []);
+  const note = env.created.find((el) => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.hidden, false);
+  assert.ok(note.textContent.startsWith(messages.storage.retainedSourceCleanupIncomplete), note.textContent);
+  assert.ok(note.textContent.endsWith('config, memory'), note.textContent);
+  assert.ok(!note.textContent.includes(messages.storage.cleanupRetainedRootFailed));
   assert.strictEqual(cleanupButton.disabled, false);
   // The notice is fetched again after the partial cleanup.
   const statusRequests = env.requests.filter((url) => url.endsWith('/api/storage/location/status'));

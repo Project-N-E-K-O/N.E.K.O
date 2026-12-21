@@ -199,6 +199,7 @@ interface StorageState {
     completionNoticeStartupReleased: boolean;
     completionNoticeDeferredKey: string;
     completionView: CompletionView | null;
+    cleanupProblem: CleanupResult | null;
     externalMaintenanceNoticeKey: string;
     selectionIntroView: HTMLElement | null;
     selectionView: HTMLElement | null;
@@ -279,6 +280,7 @@ export function init(): void {
         completionNoticeStartupReleased: false,
         completionNoticeDeferredKey: '',
         completionView: null,
+        cleanupProblem: null,
         externalMaintenanceNoticeKey: '',
         selectionIntroView: null,
         selectionView: null,
@@ -1581,6 +1583,7 @@ export function init(): void {
         pathList.appendChild(targetItem.item);
         pathList.appendChild(retainedItem.item);
         var skippedNote = createElement('p', 'storage-location-completion-skipped', '');
+        skippedNote.setAttribute('role', 'status');
         skippedNote.hidden = true;
 
         var actions = createElement('div', 'storage-location-actions storage-location-completion-actions');
@@ -1674,6 +1677,17 @@ export function init(): void {
         });
     }
 
+    // A dragged card is pinned by its top edge, so text added later grows it
+    // downwards. Pull it back up when that would push its buttons off screen.
+    function keepDraggedCardInWindow(card: HTMLElement) {
+        if (!card.style.top) return;
+        var rect = card.getBoundingClientRect();
+        var maxTop = Math.max(0, window.innerHeight - rect.height);
+        if (rect.top > maxTop) {
+            card.style.top = maxTop + 'px';
+        }
+    }
+
     function applyCompletionNotice(notice?: CompletionNotice | null) {
         state.completionNotice = notice && typeof notice === 'object' ? notice : null;
         var targetAccepted = state.completionNotice && state.completionNotice.accepted_existing_target === true;
@@ -1711,6 +1725,7 @@ export function init(): void {
             view.skipped.hidden = false;
             view.cleanupButton.hidden = true;
             view.card.hidden = false;
+            keepDraggedCardInWindow(view.card);
             return;
         }
         view.title.textContent = targetAccepted
@@ -1728,10 +1743,14 @@ export function init(): void {
         view.openRetainedButton.hidden = !state.completionNotice.retained_root_exists
             || !String(state.completionNotice.retained_root || '').trim();
         view.cleanupButton.hidden = targetAccepted || !state.completionNotice.cleanup_available;
-        var skippedText = withRetainedHobbyPaths(describeV1CatchUpSkipped(state.completionNotice), state.completionNotice);
+        var skippedText = [
+            state.cleanupProblem ? buildCleanupIncompleteMessage(state.cleanupProblem) : '',
+            withRetainedHobbyPaths(describeV1CatchUpSkipped(state.completionNotice), state.completionNotice)
+        ].filter(Boolean).join('\n');
         view.skipped.textContent = skippedText;
         view.skipped.hidden = !skippedText;
         view.card.hidden = false;
+        keepDraggedCardInWindow(view.card);
     }
 
     // Data an old (v1) migration left in the old directory that could not be
@@ -1863,16 +1882,24 @@ export function init(): void {
                 if (state.completionView) {
                     state.completionView.cleanupButton.disabled = false;
                 }
-                if (typeof window.showStatusToast === 'function') {
+                // The kept entries are listed in full, so this can be long. The card
+                // covers the status toast; show it in the card, where it stays. Keep the
+                // payload, not the text: a language switch builds the card again.
+                state.cleanupProblem = payload;
+                if (!await checkReadyStateCompletionNotice()) {
+                    applyCompletionNotice(state.completionNotice);
+                }
+                if ((!state.completionView || state.completionView.card.hidden)
+                    && typeof window.showStatusToast === 'function') {
                     window.showStatusToast(buildCleanupIncompleteMessage(payload), 8000);
                 }
-                await checkReadyStateCompletionNotice();
                 return;
             }
             if (!response.ok || !payload || payload.ok !== true) {
                 throw new Error(extractResponseError(payload, translate('storage.cleanupRetainedRootFailed', '清理旧数据目录失败，请稍后重试。')));
             }
 
+            state.cleanupProblem = null;
             applyCompletionNotice({ completed: false });
             if (typeof window.showStatusToast === 'function') {
                 window.showStatusToast(

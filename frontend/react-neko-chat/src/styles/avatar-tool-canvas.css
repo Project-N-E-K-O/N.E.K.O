@@ -444,20 +444,21 @@
   white-space: nowrap;
 }
 
+/* 两行共用一套列：标签栏跟着最长的标签变宽（至少 58px、最多六成），右边的值仍然上下对齐 */
 .avatar-tool-interaction-node-summary {
   display: grid;
-  gap: 5px;
+  grid-template-columns: fit-content(60%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 5px var(--nk-s-2);
   padding: var(--nk-s-2) var(--nk-s-3) var(--nk-s-3);
 }
 
 .avatar-tool-interaction-node-summary > div {
-  display: grid;
-  grid-template-columns: 58px minmax(0, 1fr);
-  align-items: baseline;
-  gap: var(--nk-s-2);
+  display: contents;
 }
 
 .avatar-tool-interaction-node-summary span {
+  min-width: 58px;
   color: var(--nk-ink-3);
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
