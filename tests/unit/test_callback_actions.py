@@ -93,6 +93,29 @@ async def test_silent_callback_keeps_role_guards_except_on_legacy_hosts(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_legacy_host_keeps_results_and_reminders_until_reload(monkeypatch):
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    mgr = _make_mgr(_Session())
+    mgr.proactive_manager = queue = ProactiveDeliveryManager(deliver=mgr._deliver_proactive_batch, ttl_s=1)
+    now = 100
+    queue._now = lambda: now
+    optional = _cue("topic_hook")
+    owed = [_cue("task_agent", origin="task_result"), _alarm()]
+    for cue in [optional, *owed]:
+        mgr.submit_proactive_callback(cue)
+
+    now += 2
+    queue._drop_stale()
+    queue.reset_gate()
+    queued = queue.drain_pending()
+    assert queued == owed
+    assert optional[DELIVERY_ACK_FUTURE_KEY].result() is False
+    assert not any(cb[DELIVERY_ACK_FUTURE_KEY].done() for cb in owed)
+    mgr._reload_generation = 1
+    assert mgr.filter_deliverable_callbacks(queued) == []
+
+
+@pytest.mark.asyncio
 async def test_queue_ttl_expires_only_optional_openings_not_owed_callbacks(manager):
     mgr = manager
     mgr.proactive_manager = queue = ProactiveDeliveryManager(deliver=mgr._deliver_proactive_batch, ttl_s=1)

@@ -92,11 +92,11 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         action = capture(
             self._host, "callback", source=source, scope="turn" if source == "ambient" else "role",
         )
-        # Legacy hosts keep their original queue deadlines. A reload, retirement
-        # or failed installation also lacks an owner but must retain its veto.
-        if action.owner is None and action.current():
-            return
         if source == "ambient":
+            # Only optional openings on a live legacy host keep the original TTL.
+            # Results and reminders still need a ticket to survive TTL and check reloads.
+            if action.owner is None and action.current():
+                return
             limit_callback_freshness(callback)
         callback[CALLBACK_ACTION_KEY] = action
 
