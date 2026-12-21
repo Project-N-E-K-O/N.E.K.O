@@ -141,7 +141,7 @@ async def test_ending_a_route_archives_it_for_the_character_who_played(monkeypat
 
 
 @pytest.mark.parametrize(("game_type", "male", "female"), [
-    ("badminton", "imediata do Yui", "imediata da Yui"),
+    ("badminton", "imediata do Ren", "imediata da Ren"),
     ("soccer", "Tom de neko", "Tom de garota gato"),
 ])
 async def test_quick_lines_and_their_cache_follow_the_card(game_type, male, female, monkeypatch):
