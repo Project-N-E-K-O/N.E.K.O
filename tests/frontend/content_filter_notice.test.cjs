@@ -57,7 +57,7 @@ function buildWebsocketStatusHarness(locale) {
 
     const assistantReqTrackStart = wsSource.indexOf('            var assistantResponseRequestId = resolveAssistantRequestId(');
     const assistantReqTrackEnd = wsSource.indexOf('            if (!S.assistantTurnId', assistantReqTrackStart);
-    assert.ok(assistantReqTrackStart >= 0 && assistantReqTrackEnd > assistantReqTrackStart, 'Failed to slice gemini_response requestId tracking');
+    assert.ok(assistantReqTrackStart >= 0 && assistantReqTrackEnd > assistantReqTrackStart, 'Failed to slice assistant_response requestId tracking');
 
     const toasts = [];
     const appendedStatus = [];
@@ -284,7 +284,7 @@ function buildWebsocketStatusHarness(locale) {
         runAssistantChunkMeta({ requestId = undefined, meta = undefined, turnId = 'turn-1', isNewMessage = true, sealedContinuation = false } = {}) {
             assistantReqTrackRunner(
                 {
-                    type: 'gemini_response',
+                    type: 'assistant_response',
                     request_id: requestId,
                     turn_id: turnId,
                     isNewMessage,
@@ -423,7 +423,7 @@ test('turn abandoned clears pending partial policy notice for its request even w
 });
 
 test('turn abandoned resolves owner from assistantTurnRequestId when status omits request_id and ignores other requests', () => {
-    // 1) Real backend send_status omits request_id; owner is captured via gemini_response -> S.assistantTurnRequestId.
+    // 1) Real backend send_status omits request_id; owner is captured via assistant_response -> S.assistantTurnRequestId.
     const h = buildWebsocketStatusHarness('zh-CN');
     h.runAssistantChunkMeta({ requestId: 'req-new', isNewMessage: true });
     assert.equal(h.S.assistantTurnRequestId, 'req-new');

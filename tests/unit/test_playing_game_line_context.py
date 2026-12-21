@@ -467,7 +467,7 @@ async def test_cross_server_independent_metadata_multi_segment_first_stamp_and_r
                 "playing_game": {"canonical": "Minecraft", "alias": "Minecraft"},
             },
         })
-        q.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "收到！", "isNewMessage": True}})
+        q.put_nowait({"type": "json", "data": {"type": "assistant_response", "text": "收到！", "isNewMessage": True}})
         q.put_nowait({"type": "system", "data": "turn end"})
 
         for _ in range(100):
