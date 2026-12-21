@@ -2292,6 +2292,7 @@ async def test_fixed_recorder_demotion_releases_only_its_connection(monkeypatch,
     sessions = {"Lan": old}
     monkeypatch.setattr(websocket_router, "get_session_manager", lambda: sessions)
     task = asyncio.create_task(websocket_router.websocket_endpoint(page, "Lan"))
+    new = None
     try:
         await _drain_until(lambda: any(action == "stream_data" for action, _ in old.calls))
         connection = str(ids["Lan"])
@@ -2348,7 +2349,16 @@ async def test_fixed_recorder_demotion_releases_only_its_connection(monkeypatch,
         assert not old.cleanup_calls and not current.cleanup_calls
     finally:
         page.hang_up()
-        await asyncio.wait_for(task, 2)
+        try:
+            await asyncio.wait_for(task, 2)
+        finally:
+            # This manually admitted terminal has no endpoint to detach its
+            # queue if send_text wins the race with pump cancellation.
+            if new is not None:
+                pump = new.pump
+                terminal_control.depart(new, reserve_reconnect=False)
+                if pump is not None:
+                    await asyncio.gather(pump, return_exceptions=True)
 
 
 @pytest.mark.asyncio
