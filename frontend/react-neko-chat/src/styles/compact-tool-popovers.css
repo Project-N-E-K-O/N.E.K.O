@@ -4,6 +4,8 @@
   left: 0;
   top: 0;
   z-index: 9;
+  /* 宽度只看内容：不写的话会被「所在位置右边还剩多少」压窄，名字长的语言就挤到折行 */
+  width: max-content;
   max-width: var(--hang-pop-max-w, 340px);
 }
 
@@ -98,8 +100,24 @@
 
 .compact-tool-pop-cells {
   display: grid;
-  grid-template-columns: repeat(4, minmax(64px, 76px));
+  /* 每格至少 64；名字长的那一格跟着名字变宽，屏幕窄到放不下时才收回来、名字折行 */
+  grid-template-columns: repeat(4, minmax(64px, max-content));
   gap: 2px;
+}
+
+/* 自带的名字放不下就折行，不省略；一格折了行，图标仍和旁边的对齐。
+   行距收紧、上下各补 .1em：只有一行时和原来一样高 */
+.compact-tool-pop-cells .compact-tool-pop-cell {
+  justify-content: flex-start;
+}
+
+.compact-tool-pop-cells .compact-tool-pop-cell-label {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  padding-block: .1em;
+  line-height: 1.3;
+  text-align: center;
+  white-space: normal;
 }
 
 @media (max-width: 356px) {
@@ -548,6 +566,7 @@
 
 .compact-plugin-pop-feedback {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--nk-s-2);
@@ -582,18 +601,23 @@
   background: var(--nk-danger-soft);
 }
 
+/* 说明至少留 96px：按钮太长时按钮换到下一行，不把说明挤成一竖条 */
 .compact-plugin-pop-feedback-text {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 96px;
   overflow-wrap: anywhere;
 }
 
-.compact-plugin-pop-cta {
+/* 选择器带上面板：要压过样式库的 :root .nk-btn--sm */
+.compact-tool-pop--plugin .compact-plugin-pop-feedback .compact-plugin-pop-cta {
+  --nk-btn-r: 13px;
   flex: none;
   min-height: 26px;
   height: 26px;
+  margin-left: auto;
   padding: 0 10px;
   font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
   white-space: nowrap;
 }
 
@@ -602,7 +626,7 @@
   flex: none;
   align-items: center;
   justify-content: space-between;
-  gap: var(--nk-s-2);
+  gap: var(--nk-s-1);
   margin-top: var(--nk-s-2);
   padding: var(--nk-s-2) var(--nk-s-1) 0;
   border-top: 1px solid var(--nk-line);
@@ -621,20 +645,27 @@
   flex: none;
   transform: scale(.78);
   transform-origin: left center;
+}
+
+/* 缩小以后右边空出来的一截收掉。选择器写长：要压过样式库开关的 margin: 0 */
+:root .compact-tool-pop--plugin .compact-plugin-pop-switch .compact-plugin-pop-switch-input {
   margin-right: -8px;
 }
 
+/* 放不下就折行，不省略：状态和说明没有别的地方能看全 */
 .compact-plugin-pop-status,
 .compact-plugin-pop-hint {
+  min-width: 0;
   color: var(--nk-ink-2);
   font: var(--nk-type-note);
+  line-height: 1.35;
   letter-spacing: var(--nk-type-note-track);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
-.compact-plugin-pop-open-panel {
+/* 选择器带上面板：要压过样式库的 :root .nk-btn--sm */
+.compact-tool-pop--plugin .compact-plugin-pop-foot .compact-plugin-pop-open-panel {
+  --nk-btn-r: 14px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -646,7 +677,7 @@
   letter-spacing: var(--nk-type-note-track);
 }
 
-.compact-plugin-pop-btn-icon {
+.compact-tool-pop--plugin .compact-plugin-pop-open-panel .compact-plugin-pop-btn-icon {
   display: block;
   flex: none;
   width: 14px;
