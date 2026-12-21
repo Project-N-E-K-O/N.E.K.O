@@ -9,7 +9,7 @@ from contextlib import AsyncExitStack, suppress
 import time
 
 from ._live_dialogue import LiveDialogue
-from ._shared import ToolCall, logger, normalize_gemini_tts_voice
+from ._shared import ToolCall, ToolDefinition, logger, normalize_gemini_tts_voice
 from ._transport_contract import (
     RealtimeTransportCapabilities, RealtimeTransportKind, WebSocketRealtimeTransportAdapter,
 )
@@ -45,6 +45,8 @@ def _argument_contract(schema):
 
 
 def _same_tool(advertised, current):
+    if advertised.name != current.name or current.metadata.get("offline_only"):
+        return False
     if advertised is current:
         return True
     # A language refresh rebuilds built-in definitions and their bound
@@ -60,7 +62,11 @@ def _same_tool(advertised, current):
         and before.__func__ is getattr(after, "__func__", None)
         and before.__self__ is after.__self__
     )
-    return same_handler and _argument_contract(advertised.parameters) == _argument_contract(current.parameters)
+    # The built-in toolkit has a narrower voice schema. Only take the
+    # schema from that view, never the identity of the actual handler.
+    voice = current.metadata.get("realtime_definition")
+    parameters = voice.parameters if isinstance(voice, ToolDefinition) else current.parameters
+    return same_handler and _argument_contract(advertised.parameters) == _argument_contract(parameters)
 
 
 def _tool_receipt(reply, *, withhold):
@@ -234,10 +240,9 @@ class DuplexConnection:
                 if not self._draining:
                     # The SDK marks a terminal interaction unwritable before
                     # yielding its final event. Give the reader a bounded
-                    # chance to report that end instead of cutting off audio.
-                    if not (self.queue or self.dialogue.has_audio):
-                        raise
-                    await asyncio.wait_for(self._receive_ended.wait(), 1)
+                    # chance to report that end, even for captions without audio.
+                    async with asyncio.timeout(1):
+                        await self._receive_ended.wait()
 
     def _transcript(self, kind, event):
         key = getattr(event, "transcript_id", None)
@@ -313,7 +318,10 @@ class DuplexConnection:
             args = {}
         if (not timed_out and allowed(name) and self.dialogue.recent.text() and isinstance(args, dict)
                 and self.client.on_tool_call is not None):
-            call = ToolCall(name=name, arguments=args, call_id=call_id, may_run=allowed, never_ran=never_ran)
+            call = ToolCall(
+                name=name, arguments=args, call_id=call_id, may_run=allowed, never_ran=never_ran,
+                matches_definition=lambda tool: _same_tool(self.tools[name], tool),
+            )
             reply = await self.client._execute_tool_call(call)
         async with self.send_lock:
             if not await self._writable() or not valid():
@@ -366,53 +374,54 @@ class DuplexConnection:
             self.queued_bytes -= len(pcm)
             await self.dialogue.play_audio(pcm)
 
-    async def _finish_playback(self):
-        # Only the local player remains live. Don't admit another input,
-        # wait for more SDK events, or push the whole backlog to the player.
-        dialogue = self.dialogue
-        while self.current() and not dialogue.muted and (self.queue or dialogue.has_audio):
-            due = self._next_playback() if self.queue else dialogue.play_until
-            delay = due - dialogue.clock()
-            if delay > 0:
-                # Recheck ownership even during a long pause between words.
-                await asyncio.sleep(min(delay, _GAP))
-            elif self.queue:
-                await self._play_due()
-            else:
-                # EOF replaces the quiet timer. Complete only after the
-                # last chunk has had time to play, before disconnect recovery.
-                dialogue.deadline = due
-                await dialogue.settle_output()
-                break
-
-    async def _pump(self):
+    async def _pump(self, *, final=False):
         dialogue = self.dialogue
         await self._play_due()
         if self._admission is not None and self._admission.done():
             finished, self._admission = self._admission, None
             finished.result()
-        if self._admission is None and dialogue.input_due():
+        # Clean EOF is itself a speech boundary. Only final transcript
+        # fragments already received can be pending here.
+        if self._admission is None and (dialogue.user.parts if final else dialogue.input_due()):
             self._admission = asyncio.create_task(dialogue.commit_input())
-            # Let commit_input capture this transcript before processing the
-            # next SDK event. Never wait here for host I/O.
+            # Capture the transcript before processing the next SDK event.
             await asyncio.sleep(0)
         if self._admission is not None:
             # The receiver also waits on admission itself. An expired caption
             # or reply deadline must not busy-loop while the host is blocked.
             return max(0.0, self._next_playback() - dialogue.clock()) if self.queue else None
+        if final:
+            # No more speech is coming. Preserve the playback clock, but
+            # don't wait out the normal quiet timer after the last sample.
+            dialogue.deadline = dialogue.play_until
         await dialogue.settle_output(playback_pending=bool(self.queue))
         output_due = self._next_playback() if self.queue else dialogue.deadline
         deadlines = [t for t in (dialogue.input_deadline, output_due) if t is not None]
         return max(0.0, min(deadlines) - dialogue.clock()) if deadlines else None
 
-    async def _events(self):
-        try:
-            if await self._read_events():
-                await self._finish_playback()
-        finally:
-            self._clear_playback()
+    async def _finish_exchange(self):
+        # Complete an in-flight callback before committing newer fragments.
+        # A stalled host may use the remaining playback time or one normal
+        # quiet window, but it cannot hold a closed stream indefinitely.
+        deadline = time.monotonic() + LiveDialogue.QUIET_S
+        while self.current() and not self.dialogue.muted:
+            delay = await self._pump(final=True)
+            if self._admission is not None:
+                if delay is None:
+                    delay = max(
+                        deadline - time.monotonic(),
+                        self.dialogue.play_until - self.dialogue.clock(),
+                    )
+                    if delay <= 0 and not self._admission.done():
+                        return
+                await asyncio.wait((self._admission,), timeout=min(_GAP, max(0, delay)))
+            elif delay is None:
+                return
+            else:
+                # Recheck ownership even during a long pause between words.
+                await asyncio.sleep(min(delay, _GAP))
 
-    async def _read_events(self) -> bool:
+    async def _events(self):
         # Never cancel a pending SDK read merely because a caption or a
         # playback timer fell due. A receive cancellation can detach a leg.
         pending = None
@@ -433,7 +442,9 @@ class DuplexConnection:
                 event = pending.result()
                 pending = None
                 if event is None or event.event_type == "interaction.completed":
-                    return True
+                    self._receive_ended.set()
+                    await self._finish_exchange()
+                    return
                 kind = event.event_type
                 if kind == "output.audio.append":
                     self._buffer(event.data)
@@ -452,9 +463,9 @@ class DuplexConnection:
                     self._function_call(event)
                 elif kind in ("interaction.cancelled", "interaction.canceled", "error"):
                     break
-            return False
         finally:
             self._receive_ended.set()
+            self._clear_playback()
             tasks = [task for task in (pending, self._admission) if task is not None]
             self._admission = None
             for task in tasks:

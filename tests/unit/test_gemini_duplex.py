@@ -1480,3 +1480,196 @@ async def test_duplex_padding_detects_terminal_before_receive_finishes(monkeypat
         client._recover_receive_loop_disconnect.assert_awaited_once()
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["interaction.completed", None, "interaction.cancelled", "error"])
+async def test_duplex_end_with_pending_final_transcript(monkeypatch, terminal):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    history = []
+    client.on_input_transcript.side_effect = lambda text: history.append(("user", text)) or True
+    client.on_output_transcript.side_effect = lambda text, *_: history.append(("model", text))
+    client.on_response_done.side_effect = lambda: history.append(("end", ""))
+    await client.connect("test")
+    conn = client.ws
+    try:
+        sock.caption("user", "u", "pending")
+        sock.caption("model", "a", "answer")
+        if terminal:
+            sock.push(terminal)
+        else:
+            sock.items.put_nowait(None)
+        await asyncio.wait_for(conn._events(), 2)
+        if terminal in ("interaction.completed", None):
+            assert history == [("user", "pending"), ("model", "answer"), ("end", "")]
+            assert not conn.dialogue.user.parts and not conn.dialogue.assistant.parts
+        else:
+            assert not history
+        client.on_audio_done.assert_not_awaited()
+        assert not sock.sent
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_clean_end_finishes_admission_while_playing(monkeypatch):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    entered, release = asyncio.Event(), asyncio.Event()
+    history = []
+
+    async def admit(text):
+        entered.set()
+        await release.wait()
+        history.append(("user", text))
+        return True
+
+    client.on_input_transcript = admit
+    client.on_output_transcript.side_effect = lambda text, *_: history.append(("model", text))
+    client.set_tools([ToolDefinition("timer", "time")])
+    client.on_tool_call = AsyncMock()
+    await client.connect("test")
+    conn = client.ws
+    conn.dialogue.QUIET_S = 0
+    reader = asyncio.create_task(conn._events())
+    try:
+        sock.caption("user", "u1", "first")
+        await asyncio.wait_for(entered.wait(), 1)
+        sock.caption("user", "u2", "second")
+        sock.caption("model", "a", "answer")
+        sock.push("function_call", name="timer", call_id="old", arguments={})
+        sock.push("output.audio.append", data=base64.b64encode(b"\x01\x00" * 14400))
+        sock.push("interaction.completed")
+        await until(lambda: conn._receive_ended.is_set() and client.on_audio_delta.await_count >= 3)
+        assert not history
+        release.set()
+        await asyncio.wait_for(reader, 2)
+        assert history == [("user", "first"), ("user", "second"), ("model", "answer")]
+        assert client.on_audio_delta.await_count == 6
+        client.on_audio_done.assert_awaited_once()
+        client.on_response_done.assert_awaited_once()
+        client.on_tool_call.assert_not_called()
+        assert not sock.sent
+    finally:
+        release.set()
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_padding_cannot_drop_last_transcript_before_clean_end(monkeypatch):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    await client.connect("test")
+    conn = client.ws
+    client._recover_receive_loop_disconnect = AsyncMock()
+    terminal = asyncio.Event()
+
+    async def failed_padding(_event):
+        terminal.set()
+        raise RuntimeError("socket already terminal")
+
+    sock.send = AsyncMock(side_effect=failed_padding)
+    sock.caption("user", "last", "question")
+    reader = asyncio.create_task(conn.run())
+    try:
+        await asyncio.wait_for(terminal.wait(), 1)
+        # The socket can become unwritable before receive yields completion.
+        await asyncio.sleep(0)
+        sock.push("interaction.completed")
+        await asyncio.wait_for(reader, 2)
+        client.on_input_transcript.assert_awaited_once_with("question")
+        client.on_response_done.assert_not_awaited()
+        sock.send.assert_awaited_once()
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["replace", "unregister", "retranslate", "realtime", "changed_handler"])
+async def test_duplex_checks_the_definition_selected_by_registry(monkeypatch, change):
+    from main_logic.tool_calling import ToolRegistry
+
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    registry = ToolRegistry()
+    original = Mock(return_value={"ok": True})
+    other = Mock(return_value={"ok": True})
+    builtin = change in ("retranslate", "realtime", "changed_handler")
+    metadata = {"source": "builtin" if builtin else "plugin:test"}
+    offered = ToolDefinition("lookup", "query", handler=original, metadata=metadata)
+    registry.register(offered)
+    client.set_tools(registry.all())
+
+    async def dispatch(call):
+        # Registration is synchronous. The session's tool list is refreshed
+        # asynchronously and deliberately hasn't caught up yet.
+        if change == "unregister":
+            registry.unregister("lookup")
+        else:
+            handler = other if change in ("replace", "changed_handler") else original
+            meta = dict(metadata)
+            if change in ("realtime", "changed_handler"):
+                meta["realtime_definition"] = offered
+            replacement = ToolDefinition("lookup", "translated", handler=handler, metadata=meta)
+            registry.register(replacement)
+        return await registry.execute(call)
+
+    client.on_tool_call = dispatch
+    await client.connect("test")
+    conn = client.ws
+    try:
+        conn.dialogue.transcript({"delta": "lookup", "start_ms": 0, "end_ms": 1}, user=True)
+        await conn.dialogue.commit_input()
+        conn._function_call(SimpleNamespace(name="lookup", call_id="one", arguments={}))
+        await until(lambda: sock.sent)
+        other.assert_not_called()
+        if change in ("retranslate", "realtime"):
+            original.assert_called_once_with({})
+            assert sock.sent[0]["result"] == {"ok": True}
+        else:
+            original.assert_not_called()
+            assert sock.sent[0]["is_error"] and sock.sent[0]["result"]["retry"] is False
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_ordinary_microphone_during_tail_is_not_reported_sent(monkeypatch):
+    from main_logic.core.asr_audio_ingress import OutputCommit, _route_microphone_audio_unfiltered
+
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    await client.connect("test")
+    conn = client.ws
+    host = SimpleNamespace(
+        session=client, _asr_route_mode="native", _voice_lease_owner="core",
+        _active_session_interception_required=False, _active_session_interception_bridge=None,
+        _voice_input_accepts_pcm=lambda: True, _capture_native_ingress_token=lambda: 1,
+        _record_omni_microphone_audio=Mock(),
+    )
+    reader = asyncio.create_task(conn._events())
+    pcm = b"\x01\x00" * 512
+    try:
+        assert await _route_microphone_audio_unfiltered(
+            host, pcm, sample_rate_hz=16000
+        ) is OutputCommit.TRANSPORT_WRITTEN
+        sock.push("output.audio.append", data=base64.b64encode(b"\x01\x00" * 12000))
+        sock.push("interaction.completed")
+        await asyncio.wait_for(conn._receive_ended.wait(), 1)
+        assert not reader.done()
+        assert await _route_microphone_audio_unfiltered(
+            host, pcm, sample_rate_hz=16000
+        ) is OutputCommit.NOT_SENT
+        host._record_omni_microphone_audio.assert_called_once_with(len(pcm))
+        assert len(sock.sent) == 1
+        await asyncio.wait_for(reader, 2)
+        assert client.on_audio_delta.await_count == 5
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+        await client.close()

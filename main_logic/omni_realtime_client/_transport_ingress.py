@@ -452,8 +452,8 @@ class _TransportIngressMixin:
         frame. ``None`` preserves the legacy locally-buffered result for DSP or
         resampler frames that did not produce a provider write yet.
 
-        ``require_output_commit`` is an activation-only receipt contract.  The
-        ordinary microphone path deliberately keeps the BASE return value of
+        Activation and Duplex microphone ingress request an explicit receipt.
+        Other ordinary microphone paths keep the BASE return value of
         ``None`` even when the transport reports a definitive result.
         """
         from . import _transport as _transport_facade

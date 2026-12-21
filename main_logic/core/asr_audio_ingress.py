@@ -1323,11 +1323,13 @@ async def _route_microphone_audio_unfiltered(
             return OutputCommit.NOT_SENT
         try:
             if isinstance(session_ref, _asr_facade._core_facade.OmniRealtimeClient):
-                if require_output_commit:
+                # Duplex can still own local playback after the provider has
+                # closed input. Don't count a rejected frame as delivered.
+                if require_output_commit or getattr(session_ref, "_is_gemini_duplex", False) is True:
                     written = await stream_audio(
                         pcm16,
                         captured_at=captured_at,
-                        raise_on_error=True,
+                        raise_on_error=require_output_commit,
                         require_output_commit=True,
                     )
                 else:
@@ -1339,7 +1341,7 @@ async def _route_microphone_audio_unfiltered(
             else:
                 await stream_audio(pcm16)
                 written = None
-            if require_output_commit and written is False:
+            if written is False:
                 return OutputCommit.NOT_SENT
             if not native_send_is_current():
                 return OutputCommit.UNKNOWN
