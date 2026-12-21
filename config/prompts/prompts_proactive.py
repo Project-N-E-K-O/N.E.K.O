@@ -1570,7 +1570,7 @@ PROACTIVE_PHASE2_BEGIN_REMINDER = {
 
 # Added after the reminder above when the request carries no tools. The persona
 # says to call recall_memory first; without this the free model wrote the call
-# out as text. The messenger has tools and does not get it.
+# out as text. Break reminders get it too; the messenger has tools and does not.
 PROACTIVE_PHASE2_NO_TOOLS_REMINDER = {
     "zh": "（这一轮没有工具可用：想不起来的事就别说细节，只写说出口的话，别写工具调用。）",
     "zh-TW": "（這一輪沒有工具可用：想不起來的事就別說細節，只寫說出口的話，別寫工具呼叫。）",
