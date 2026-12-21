@@ -146,6 +146,24 @@ async def test_a_third_runtime_takes_work_by_every_way_there_is(with_a_third):
     assert host.fake.dsh == [] and host.fake.builtin.created == []
 
 
+async def test_a_session_that_ran_in_a_third_runtime_stays_there_when_new_work_goes_elsewhere(with_a_third):
+    llm = ScriptedLLM([_report("failed", "the folder is missing"), _report("ready", "found it")])
+    host, _third = with_a_third(llm)
+    await host.set_default_runtime("third")
+    commission_id = await _dispatch(host, "sort the photos")
+    assert (await wait_status(host, commission_id, "failed")).runtime == "third"
+    await _at_rest(host)
+
+    # Nobody asked for it by name, so only what was said there holds it.
+    await host.set_default_runtime(RUNTIME_BUILTIN)
+    assert await host.tell(commission_id, "it is on drive D")
+    assert (await wait_status(host, commission_id, "done")).runtime == "third"
+    assert host.fake.builtin.created == []
+    # Gone on with where it was, and not begun anew: it is told what was said, and not once more what it is.
+    last = llm.requests[-1][-1]
+    assert "it is on drive D" in str(last) and "sort the photos" not in str(last)
+
+
 async def test_a_task_agent_follows_its_starter_into_a_third_runtime_and_out_of_it_by_name(with_a_third):
     lead, release = _waiting_llm()
     child = ScriptedLLM([_report("ready", "looked"), _report("ready", "looked again")])

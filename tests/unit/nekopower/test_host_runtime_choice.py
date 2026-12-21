@@ -217,6 +217,32 @@ async def test_a_commission_stuck_on_its_runtime_goes_on_there_once_it_is_back(h
     assert [item["reason"] for item in await _fallbacks(host, commission_id)] == ["dsh is no longer installed"]
 
 
+async def test_a_commission_is_not_given_to_the_built_in_runtime_once_its_session_went_on_elsewhere(hosts, tmp_path):
+    llm = ScriptedLLM([_report("ready", "page written"), _report("ready", "header fixed")])
+    installation = Installation()
+    host = _host(hosts, tmp_path, llm, installation)
+    made = await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
+    installation.is_installed = False
+    stuck = await _dispatch(host, "fix the header of the shop site")
+    await wait_status(host, stuck, "blocked")
+    await _at_rest(host)
+
+    # dsh is back, and the next commission of the same session runs there.
+    installation.is_installed = True
+    other = await wait_status(host, await _dispatch(host, "write a privacy page, it goes on the shop site"), "done")
+    await _at_rest(host)
+    assert (other.session_id, other.runtime) == (made["session_id"], RUNTIME_DSH)
+
+    # What was said in the session is in dsh by now. The built-in runtime would not take the first one, so it is not offered.
+    assert (await host.commission_detail(stuck))["stuck_on_runtime"] is None
+    assert not await host.give_to_builtin(stuck)
+    kept = await host.ledger.get_session(made["session_id"])
+    assert kept.wanted_runtime == RUNTIME_DSH and (await host.ledger.get(stuck)).status == "blocked"
+    # Said more to, it goes on where its session is.
+    assert await host.tell(stuck, "go on")
+    assert (await wait_status(host, stuck, "done")).runtime == RUNTIME_DSH
+
+
 async def test_a_stuck_commission_waits_for_a_place_like_any_other_when_it_is_given_to_the_built_in_runtime(hosts, tmp_path):
     busy, release = _waiting_llm()
     after = ScriptedLLM([_report("ready", "header fixed")])

@@ -1701,7 +1701,7 @@ class NekoPowerHost:
             "status_reason": commission.status_reason or "",
             # ``{"wanted", "reason"}`` of one that could not start in the runtime it was asked to
             # run in, which the built-in one can be given (``give_to_builtin``); None for any other.
-            "stuck_on_runtime": await self.ledger.stuck_on_runtime(commission_id),
+            "stuck_on_runtime": await self.task_agents.stuck_on_runtime(commission),
             "session_id": commission.session_id,
             "parent_id": commission.parent_id,
             "project": commission.project,

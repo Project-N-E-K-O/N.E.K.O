@@ -41,6 +41,7 @@ from nekopower.runtime_drivers import (
     LEGACY_SESSION_RUNTIMES,
     RUNTIME_BUILTIN,
     RUNTIME_DSH as RUNTIME_DSH,
+    BUILTIN_CAPABILITIES,
     UNKNOWN_CAPABILITIES,
     BuiltinDriver,
     EventSink,
@@ -212,7 +213,7 @@ class Runtimes:
     def session_owner(
         self, session: Any, directory: Path, legacy_probe: Callable[[Any, Path], str | None],
     ) -> str | None:
-        """Confirm the ledger owner using its own receipt, even when preferences changed."""
+        """Confirm the ledger owner using its own receipt, even when preferences changed. Blocking."""
         # A retired provider's receipt is opaque. Do not lose the ledger
         # identity and let a different driver treat this as a new session.
         # Both shipped formats remain readable without an installation.
@@ -220,8 +221,12 @@ class Runtimes:
         if owner and owner not in self._drivers and owner not in LEGACY_SESSION_RUNTIMES:
             return owner
         profile = self.capabilities(owner)
-        if profile.owns_transcript and profile.has_transcript is not None:
-            return session.runtime if profile.has_transcript(directory) else None
+        receipt = profile.has_transcript
+        if receipt is None and owner in self._optional and not profile.owns_transcript:
+            # Its record is the host's to read, so it is the one the built-in runtime keeps.
+            receipt = BUILTIN_CAPABILITIES.has_transcript
+        if receipt is not None and (owner in self._optional or profile.owns_transcript):
+            return owner if receipt(directory) else None
         # Keep both shipped formats readable when their installation is gone.
         return legacy_probe(session, directory)
 

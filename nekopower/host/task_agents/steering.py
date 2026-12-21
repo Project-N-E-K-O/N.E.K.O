@@ -50,6 +50,12 @@ from .types import (
     build_answers,
 )
 
+# Late-binding read point for symbols that tests rebind on
+# ``nekopower.host.task_agents`` via ``monkeypatch.setattr``. Do NOT
+# from-import those names here: a from-import snapshots the value at
+# import time and the facade patch would silently miss this module.
+from nekopower.host import task_agents as _task_agents_facade
+
 
 class SteeringMixin:
     # -- driving ----------------------------------------------------------
@@ -368,10 +374,28 @@ class SteeringMixin:
             return True
         return False
 
+    async def stuck_on_runtime(self, commission: Commission) -> dict[str, Any] | None:
+        """Return ``{"wanted", "reason"}`` of a commission the built-in runtime can take over, None for any other.
+
+        One that could not start in the runtime it was asked to run in
+        (``Ledger.stuck_on_runtime``), in a session in which nothing was said.
+        Once another commission was at work there, the session stays where
+        that was: said more to, this one goes on there as well.
+        """
+        stuck = await self._ledger.stuck_on_runtime(commission.id)
+        kept = await self._ledger.get_session(commission.session_id) if stuck is not None else None
+        if stuck is None or kept is None:
+            return None
+
+        def owner() -> str | None:
+            return self._runtimes.session_owner(kept, self._session_dir_of(kept), _task_agents_facade._begun_in)
+
+        return stuck if await asyncio.to_thread(owner) is None else None
+
     async def give_to_builtin(self, commission_id: str) -> bool:
         """Have the built-in runtime take a commission that is stuck on the one it was asked to run in, as the user says.
 
-        For one that could not start there (``Ledger.stuck_on_runtime``).
+        For one that could not start there (``stuck_on_runtime``).
         Its session is asked for in the built-in runtime from here on, over
         what its preset names too, and the commission is started anew with
         what it was given to start with. Returns whether it was started or
@@ -383,10 +407,9 @@ class SteeringMixin:
         commission = await self._ledger.get(commission_id)
         if commission is None or commission.route != "task_agent":
             raise LookupError(commission_id)
-        stuck = await self._ledger.stuck_on_runtime(commission_id)
+        stuck = await self.stuck_on_runtime(commission)
         if stuck is None or not await self._ledger.goes_on_in(commission.session_id):
             return False
-        # Nothing was ever said in the session, or it would have gone on where that is.
         await self._ledger.update_session(str(commission.session_id), wanted_runtime=RUNTIME_BUILTIN)
         await self._ledger.append_event(
             commission_id, "runtime_changed", {"wanted": stuck["wanted"], "runtime": RUNTIME_BUILTIN}

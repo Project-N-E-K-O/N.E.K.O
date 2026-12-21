@@ -70,8 +70,10 @@ class RuntimeCapabilities:
     per_session_model: bool = True
     compaction_is_activity: bool = False
     native_actions: NativeActions | None = None
-    # A replacement provider may keep its session receipt outside the two
-    # shipped transcript formats. The host invokes this only on a worker.
+    # Whether something was said in a session kept in that directory. A runtime
+    # that owns its transcripts has to tell, or its sessions are taken for new
+    # ones; for any other the host looks for the built-in runtime's record.
+    # The host invokes this only on a worker.
     has_transcript: Callable[[Path], bool] | None = None
     # Only a driver that owns transcripts uses this code. Keep the shipped
     # console's legacy reason without naming future providers in UI strings.
