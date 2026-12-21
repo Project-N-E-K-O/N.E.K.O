@@ -61,7 +61,7 @@ EXPECTED_MIXIN_BASES = (
     ("sessions", "SessionsMixin"),
     ("events", "EventsMixin"),
 )
-EXPECTED_TOTAL_LEDGER_METHODS = 223
+EXPECTED_TOTAL_LEDGER_METHODS = 224
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all four domain submodules. Any additional

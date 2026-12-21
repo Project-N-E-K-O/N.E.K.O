@@ -228,6 +228,37 @@ async def test_a_refusal_that_is_heard_before_the_start_returns_is_a_refusal_all
         ]
 
 
+async def test_a_refusal_that_is_heard_after_the_built_in_runtime_took_over_is_not_taken_for_its_own(with_a_third, monkeypatch):
+    from nekopower.runtime import protocol
+    from nekopower.runtime.core import InProcessRuntime
+
+    llm, release = _waiting_llm()
+    host, _third = with_a_third(llm)
+    started = InProcessRuntime.start
+
+    async def refuses(runtime: Any, spec: Any) -> None:
+        # The third one says nothing yet, and opens nothing.
+        if runtime is not host.task_agents.runtime_instance("third"):
+            await started(runtime, spec)
+
+    monkeypatch.setattr(InProcessRuntime, "start", refuses)
+    await host.set_default_runtime("third")
+    commission_id = await _working(host)
+    await wait_until(lambda: bool(llm.requests), what="the built-in runtime being at work")
+    session = host.task_agents._sessions[commission_id]
+    assert session.runtime_name == RUNTIME_BUILTIN
+    # Now it says why, with the commission at work elsewhere.
+    host.task_agents._on_runtime_event(
+        protocol.dump(protocol.ErrorEvent(session_id=session.session_id, command="start", message="no such directory"))
+    )
+    assert await _fallbacks(host, commission_id) == [
+        {"wanted": "third", "runtime": RUNTIME_BUILTIN, "reason": "no such directory"}
+    ]
+    assert (await host.ledger.get(commission_id)).status == "working"
+    release.set()
+    assert (await wait_status(host, commission_id, "done")).runtime == RUNTIME_BUILTIN
+
+
 async def test_a_session_at_work_in_a_third_runtime_is_copied_by_that_runtime(with_a_third, monkeypatch):
     """It has the last of what was said in hand, and writes it out first."""
     llm, release = _waiting_llm()

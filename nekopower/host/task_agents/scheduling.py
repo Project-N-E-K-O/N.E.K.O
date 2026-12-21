@@ -67,6 +67,7 @@ from .types import (
     logger,
     _SESSION_NOT_GIVEN_BACK,
     _SHUT_DOWN_REASON,
+    _START_REFUSAL_WAIT_SECONDS,
     _QUOTA_REASON,
     _QUOTA_RUN_REASON,
     _STOPPED_MEANWHILE_REASON,
@@ -92,10 +93,6 @@ from .types import (
 # from-import those names here: a from-import snapshots the value at
 # import time and the facade patch would silently miss this module.
 from nekopower.host import task_agents as _task_agents_facade
-
-# How long a start waits to be told why a runtime opened no session, which that runtime
-# has said by the time its ``start`` returns: only the queue of events is waited for.
-_START_REFUSAL_WAIT_SECONDS = 5.0
 
 
 class SchedulingMixin:
@@ -1027,7 +1024,10 @@ class SchedulingMixin:
                 # Only the runtime that opens the session is told its preset.
                 session.opened_in_runtime = False
                 return True  # Authorized. The caller decides what becomes of it.
-            session.refused_runtime = session.start_refusal = None
+            if driver is not None:
+                # (Not with the runtime that takes the place of one that refused: what that one
+                # says of it may still be on its way, and is no word of this start.)
+                session.refused_runtime = session.start_refusal = None
             session.opened_in_runtime = True
             if kept.model_was and choice.ident:
                 # Its row says it is sent to another model than its task agent last ran on (its
