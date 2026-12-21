@@ -1,6 +1,6 @@
 <template>
   <div class="stream">
-    <div ref="scroller" class="stream__scroll" tabindex="-1" data-testid="talk" @scroll.passive="onScroll">
+    <div ref="scroller" class="stream__scroll" :class="{ 'is-behind': behind }" tabindex="-1" data-testid="talk" @scroll.passive="onScroll">
       <div ref="inner" class="stream__inner" :class="{ 'is-drawn': drawn }">
         <div class="stream__col" :style="{ height: `${total}px` }">
           <div class="stream__turns" :style="{ transform: `translateY(${offset}px)` }">
@@ -30,7 +30,7 @@
       <button type="button" class="textlink" @click="journal.load()">{{ t('turn.readAgain') }}</button>
     </p>
     <Transition name="latest">
-      <button v-if="ready && !follow" type="button" class="nk-btn nk-btn--secondary nk-btn--sm stream__latest" data-testid="to-latest" @click="toLatest">
+      <button v-if="behind" type="button" class="nk-btn nk-btn--secondary nk-btn--sm stream__latest" data-testid="to-latest" @click="toLatest">
         <NekoIcon :icon="iconArrowDown" class="stream__down" /><span>{{ t('turn.toLatest') }}</span>
       </button>
     </Transition>
@@ -119,6 +119,8 @@ watch(items, (now) => {
 
 // -- going along with the end ---------------------------------------------------------------------
 const follow = ref(true)
+/** Scrolled up from the end: the way back stands over the last lines, which fade out under it. */
+const behind = computed(() => ready.value && !follow.value)
 const drawn = ref(false)
 const END = 32
 let lastTop = 0
@@ -195,12 +197,17 @@ defineExpose({ toLatest })
 </script>
 
 <style scoped>
+/* Registered, so that it can go from one height to the other. */
+@property --stream-fade { syntax: '<length>'; inherits: false; initial-value: 14px; }
 .stream { position: relative; min-height: 0; }
 .stream__scroll {
   height: 100%; overflow-y: auto; overflow-anchor: none; outline: none;
-  /* What is scrolled away fades out: nothing else says that there is more. */
-  mask-image: linear-gradient(180deg, transparent 0, black 28px, black calc(100% - 14px), transparent);
+  /* What is scrolled away fades out: nothing else says that there is more. Higher where the way back stands in it. */
+  --stream-fade: 14px;
+  mask-image: linear-gradient(180deg, transparent 0, black 28px, black calc(100% - var(--stream-fade)), transparent calc(100% - (var(--stream-fade) - 14px) * .6));
+  transition: --stream-fade var(--nk-t-base) var(--nk-ease);
 }
+.stream__scroll.is-behind { --stream-fade: 68px; }
 .stream__inner { opacity: 0; padding: 20px 0 10px; }
 .stream__inner.is-drawn { opacity: 1; transition: opacity calc(var(--nk-t-base) * .5) ease-out; }
 .stream__col, .stream__sent, .stream__empty { width: min(720px, 100% - 48px); margin-inline: auto; }
@@ -217,5 +224,5 @@ defineExpose({ toLatest })
 .textlink:hover { text-decoration: underline; text-underline-offset: 3px; }
 .latest-enter-active, .latest-leave-active { transition: opacity var(--nk-t-base) var(--nk-ease); }
 .latest-enter-from, .latest-leave-to { opacity: 0; }
-@media (prefers-reduced-motion: reduce) { .stream__inner.is-drawn, .latest-enter-active, .latest-leave-active { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .stream__scroll, .stream__inner.is-drawn, .latest-enter-active, .latest-leave-active { transition: none; } }
 </style>

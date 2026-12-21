@@ -85,6 +85,12 @@ export const NEKO_UI_CORE_SECTIONS = [
     end: '/* 没滚到底的提示',
   },
   {
+    // 安静的文字入口（.nk-quietlink）：使魔首页标题那一条里去事务所的入口用它
+    id: 'quietlink',
+    start: '/* 安静的文字入口：',
+    end: '/* 她和气泡：页面角落里的她',
+  },
+  {
     id: 'lang-fonts',
     start: '/* ---------- 10. 各语言的字体 ---------- */',
     end: null,
@@ -170,6 +176,7 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '@keyframes nk-star-blink',
   '[data-nk-scrollbar="float"]',
   '.nk-floatbar',
+  ':root .nk-quietlink {',
   ':lang(en), :lang(ru), :lang(es), :lang(pt)',
 ]
 
@@ -217,6 +224,8 @@ const PRUNED_MAIN_WINDOW_TOKEN_RES = [
   /^\s*--nk-gold(?:-[a-z]+)?:\s*[^;\n]+;?/gm,
   /^\s*--nk-on-gold:[^\n]+$/gm,
   /--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1|track-wide|type-title(?:-track)?|lit-stroke|z-dock|z-toast|fs-3xl|ink-inverse|nudge-(?:fx|star-fx)|t-nudge):\s*[^;\n]+;/g,
+  // The chat window's ball of yarn and what hangs from it.
+  /--nk-(?:t-)?(?:hang|yarn)(?:-[a-z-]+)?:\s*[^;\n]+;/g,
   /^@property --nk-nudge-wash[^\n]*$/gm,
   /^@keyframes nk-sheen\s*\{[^\n]*$/gm,
   /@keyframes nk-(?:edge-ignite|nudge-[a-z]+)\s*\{[\s\S]*?\n\}/g,

@@ -3,7 +3,7 @@
     <!-- Into the entry's head, beside the line on where things stand; here where there is no head (a test mounting the page alone). -->
     <Teleport defer :to="head?.actions.value ?? 'body'" :disabled="!head?.actions.value">
       <!-- The agency is a window of its own; the one lit button here stays "summon". -->
-      <el-button text class="agency-door" data-testid="open-agency" @click="openAgency()"><NekoIcon :icon="iconExternal" /><span class="nk-capbox">{{ t('power.home.agency') }}</span></el-button>
+      <button type="button" class="nk-quietlink nk-quietlink--sm agency-door" data-testid="open-agency" @click="openAgency()"><NekoIcon :icon="iconExternal" /><span>{{ t('power.home.agency') }}</span></button>
       <el-button
         :type="asking ? 'default' : 'primary'" class="create nk-starcorner" data-testid="familiar-create" @click="openCreate"
       ><NekoIcon :icon="iconPlus" /><span class="nk-capbox">{{ t('power.home.create') }}</span></el-button>
@@ -110,7 +110,6 @@ function made(project: string, sessionId: string) {
 .power-home :deep(.view.on) { color: var(--nk-on-lit); background: var(--nk-lit); box-shadow: var(--nk-lit-glow); }
 .power-home :deep(.view:focus-visible) { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
 .create { height: auto; padding: 9px 18px; }
-.agency-door { height: auto; padding: 9px 12px; }
 /* While the page is switched away and back (both there a moment, the old one fading): only the newer button shows. */
 .create:has(~ .create), .agency-door:has(~ .agency-door) { display: none; }
 @media (prefers-reduced-motion: reduce) { .power-home :deep(.view) { transition: none; } }

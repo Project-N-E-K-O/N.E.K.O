@@ -3045,7 +3045,7 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
    它不是只有字的按钮（.nk-btn--ghost）：下划线和箭头说明它能点、点了去别处。一屏一两个；再多就不「安静」了。 */
 :root .nk-quietlink {
   display: inline-flex; align-items: center; gap: 8px; padding: 0 0 5px; border-radius: 0;
-  border-bottom: 1px solid var(--nk-line-strong); text-decoration: none; cursor: pointer;
+  border: 0; border-bottom: 1px solid var(--nk-line-strong); background: none; text-decoration: none; cursor: pointer;
   color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-xl)/1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .26em);
   transition: color var(--nk-t-base) var(--nk-ease), border-color var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease);
 }
@@ -3054,6 +3054,8 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 :root .nk-quietlink:active { opacity: .7; }
 :root .nk-quietlink:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; border-radius: var(--nk-r-mark); }
 :lang(en) .nk-quietlink, :lang(ru) .nk-quietlink, :lang(es) .nk-quietlink, :lang(pt) .nk-quietlink { letter-spacing: calc(var(--nk-ls, 1) * .08em); }
+/* 小号：和页面标题、一颗按钮排在同一条上的入口（控制台里「打开事务所」）。字和按钮一样大，用主色，不和标题抢。 */
+:root .nk-quietlink--sm { gap: 6px; padding: 5px 0 4px; color: var(--nk-primary-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .06em); }
 
 /* 她和气泡：页面角落里的她，加一句她说的话。气泡是样式库的 .nk-bubble（字体跟着形象走，Q 版小人用圆体）。
    她的图多宽是 --nk-guide-pet；气泡不比她这一栏宽。换一句话时气泡重播一次进场（NekoUI 的工厂在 say() 里做）。

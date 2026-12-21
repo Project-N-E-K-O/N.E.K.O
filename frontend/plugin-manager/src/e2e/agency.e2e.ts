@@ -215,6 +215,12 @@ test('back to the latest: on the edge of the input and in its column, however wi
     expect(Math.abs(button.x + button.width - input.x - input.width)).toBeLessThanOrEqual(1)
     expect(input.y - button.y - button.height).toBeGreaterThan(0)
     expect(input.y - button.y - button.height).toBeLessThan(30)
+    // What lies under it fades out while it is there, and only then.
+    const fade = () => scroller(page).evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue('--stream-fade')))
+    await expect.poll(fade).toBeGreaterThan(input.y - button.y)
+    await page.getByTestId('to-latest').click()
+    await expect(page.getByTestId('to-latest')).toHaveCount(0)
+    await expect.poll(fade).toBe(14)
   }
 })
 

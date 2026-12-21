@@ -48,6 +48,9 @@ describe('extractNekoUiCore', () => {
     expect(agency).toMatch(/:lang\(ko\) \{ --nk-font-voice-round:/)
     expect(agency.match(/--nk-cat-1:/g)).toHaveLength(2)
     const core = extractNekoUiCore(source)
+    expect(core).toContain('.nk-quietlink--sm')
+    // The chat window's yarn ball is no part of the console, wherever its variables stand.
+    expect(core).not.toMatch(/--nk-(?:t-)?(?:hang|yarn)/)
     for (const only of ['--nk-cat-1:', '.nk-fam', '.nk-ktag', '.nk-diff', '.nk-guide', '--nk-font-voice-round']) expect(core).not.toContain(only)
   })
 
