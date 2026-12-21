@@ -2040,9 +2040,17 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         signal?.addEventListener('abort', release, { once: true });
         timer = resources.setTimeout(() => finish(false), YUI_GUIDE_COMPACT_CHAT_PREPARE_TIMEOUT_MS);
         try {
-            const stateBefore = host.getShellState?.();
-            if (!host.releaseLease || !host.renewLease || stateBefore?.suppressions.includes('drawing-guess')
-                || stateBefore?.suppressions.includes('user-closed')) return finish(false);
+            if (!host.releaseLease || !host.renewLease) return finish(false);
+            // The page bus can outrun the native relay that lifts an earlier
+            // close. Only watch for it, within the timeout above. The lease and
+            // the open request must never undo a close the desktop still holds.
+            for (;;) {
+                const suppressions = host.getShellState?.()?.suppressions;
+                if (suppressions?.includes('drawing-guess')) return finish(false);
+                if (!suppressions?.includes('user-closed')) break;
+                await new Promise<void>(resolve => resources.setTimeout(resolve, YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_DELAY_MS));
+                if (activeGuide !== lease) return;
+            }
             if (!await setPresentation('expanded')) return finish(false);
             if (activeGuide !== lease) return;
 

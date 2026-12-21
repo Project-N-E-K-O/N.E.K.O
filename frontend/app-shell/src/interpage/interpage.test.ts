@@ -1287,6 +1287,92 @@ describe('interpage app-shell domain contract', () => {
     expect(game.native.prepareExpandedForTutorial).not.toHaveBeenCalled();
   });
 
+  function closedTutorial() {
+    const page = desktopTutorial();
+    page.update({ visible: false, suppressions: ['user-closed'] });
+    return page;
+  }
+
+  it('opens a chat closed from the tray once the desktop lifts the closure', async () => {
+    const { env, native, prepare, ready, commands, update } = closedTutorial();
+    // The page bus delivers first. The relay that lifts the closure follows.
+    prepare();
+    await settle();
+    expect(ready()).toEqual([]);
+    expect(commands).toEqual([]);
+    update({ visible: true, suppressions: [] });
+    prepare('one', true);
+    env.advanceTimersByTime(50);
+    await settle();
+    expect(commands.map(command => command.kind)).toEqual(['acquire-lease', 'request-open']);
+    expect(native.prepareExpandedForTutorial).toHaveBeenCalledOnce();
+    expect(ready()).toMatchObject([{ requestId: 'prep-one', ready: true }]);
+  });
+
+  it('does the same for a click guide', async () => {
+    const { env, commands, update } = closedTutorial();
+    const api = env.win.appInterpage as InterpagePublicApi;
+    const preparation = api.prepareClickGuideChat('click', new AbortController().signal);
+    await settle();
+    expect(commands).toEqual([]);
+    update({ visible: true, suppressions: [] });
+    env.advanceTimersByTime(50);
+    expect(await preparation).not.toBeNull();
+    expect(commands.map(command => command.kind)).toEqual(['acquire-lease', 'request-open']);
+  });
+
+  async function pass(env: ReturnType<typeof closedTutorial>['env'], ms: number) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 50) {
+      env.advanceTimersByTime(50);
+      await settle();
+    }
+  }
+
+  it('fails at the shared deadline and never opens a chat that stays closed', async () => {
+    const { env, native, prepare, ready, commands, update } = closedTutorial();
+    prepare();
+    await pass(env, 4450);
+    expect(ready()).toEqual([]);
+    await pass(env, 50);
+    expect(ready()).toMatchObject([{ requestId: 'prep-one', ready: false }]);
+    // A reopen after the deadline belongs to the user, not to this guide.
+    update({ visible: true, suppressions: [] });
+    await pass(env, 200);
+    expect(commands).toEqual([]);
+    expect(native.prepareExpandedForTutorial).not.toHaveBeenCalled();
+    expect(ready()).toHaveLength(1);
+  });
+
+  it.each(['drawing-guess', 'ended'])('stops waiting for a closed chat on %s', async reason => {
+    const { env, send, prepare, ready, commands, update } = closedTutorial();
+    prepare();
+    await settle();
+    if (reason === 'ended') send('tutorial_lifecycle_ended');
+    update({ suppressions: reason === 'ended' ? [] : ['drawing-guess'] });
+    await pass(env, 100);
+    expect(commands).toEqual([]);
+    expect(ready().some(message => message.ready === true)).toBe(false);
+  });
+
+  it.each(['open', 'reopened'])('leaves an %s chat closed when the user closes it during preparation', async start => {
+    const { env, native, prepare, ready, commands, update } = start === 'open' ? desktopTutorial() : closedTutorial();
+    let complete!: (result: { ready: boolean }) => void;
+    native.prepareExpandedForTutorial.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    prepare();
+    await settle();
+    if (start === 'reopened') {
+      update({ visible: true, suppressions: [] });
+      await pass(env, 50);
+    }
+    expect(native.prepareExpandedForTutorial).toHaveBeenCalledOnce();
+    update({ visible: false, suppressions: ['user-closed'] });
+    complete({ ready: true });
+    await settle();
+    expect(ready()).toMatchObject([{ ready: false }]);
+    await pass(env, 200);
+    expect(commands.map(command => command.kind)).toEqual(['acquire-lease', 'request-open', 'release-lease']);
+  });
+
   it('does not reopen user-closed chat when another hint arrives during the tutorial', async () => {
     const { env, prepare, send, update, commands, host } = desktopTutorial();
     prepare();
