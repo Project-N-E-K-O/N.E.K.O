@@ -227,6 +227,79 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_reply", ["unannounced", "started", "finished"])
+async def test_expired_proxy_sibling_does_not_release_the_first_response(monkeypatch, first_reply):
+    started, release = asyncio.Event(), asyncio.Event()
+    manager = _voice_query_manager(monkeypatch, started, release, None)
+    client = manager.session = _no_server_vad_client()
+    owner = get_runtime(manager)
+    client.on_tool_call = manager._make_tool_call_handler(client)
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._ensure_response_arbiter()
+    gate = _SendGate()
+    send = socket.send
+
+    async def block_second(payload):
+        await send(payload)
+        client._send_semaphore = gate
+
+    socket.send = block_second
+    receive = asyncio.create_task(client.handle_messages())
+    try:
+        async with asyncio.timeout(4):
+            socket.feed({"type": "input_audio_buffer.speech_started", "item_id": "B"})
+            for key in ("B", "C"):
+                socket.feed({
+                    **_raw_tool_event("lookup-" + key), "name": QUERY_TOOL_NAME,
+                    "arguments": json.dumps({"question": "task status", "id": key}),
+                })
+            await started.wait()
+            release.set()
+            await gate.entered.wait()
+            [first] = socket.sent
+            assert first["item"]["call_id"] == "lookup-B"
+            original = arbiter._current
+            successor = await arbiter.enqueue(source="proactive")
+            created = {"type": "response.created", "response": {"id": "from-first-item"}}
+            done = {"type": "response.done", "response": {"id": "from-first-item"}}
+            if first_reply != "unannounced":
+                socket.feed(created)
+                await original.ticket.started
+            if first_reply == "finished":
+                socket.feed(done)
+                await original.terminal
+
+            await _game_message(monkeypatch, manager, {"data": "Let's play!"})
+            gate.release.set()
+            await _wait_for_tool_tasks(client)
+            if first_reply != "finished":
+                assert arbiter._response_owner is arbiter._current is original
+                assert not successor.sent.done()
+                if first_reply == "unannounced":
+                    socket.feed(created)
+                    await original.ticket.started
+                socket.feed(done)
+            await successor.sent
+            assert not successor.started.done()
+            assert original.submitted_item_event_ids == [first["event_id"]]
+            assert sum(e["type"] == "response.cancel" for e in socket.sent) == int(first_reply != "finished")
+            assert [e for e in socket.sent if "item" in e] == [first]
+            socket.feed({"type": "response.created", "response": {"id": "next"}})
+            socket.feed({"type": "response.done", "response": {"id": "next"}})
+            await successor.done
+            await arbiter.wait_until_idle(timeout=1)
+    finally:
+        gate.release.set()
+        release.set()
+        socket.finish()
+        await asyncio.wait_for(receive, 2)
+        await arbiter.shutdown()
+        await owner.aclose()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_game_input_during_gemini_sibling_keeps_batch_paired(monkeypatch):
     from google.genai import types
 

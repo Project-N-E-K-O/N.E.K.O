@@ -67,6 +67,7 @@ from main_logic.provider_failure_signals import (
     extract_safety_violation_error_code,
 )
 from utils.tts.providers.openai import normalize_openai_tts_voice
+from ._arbiter_types import _EventExpiredBeforeWrite
 from ._protocol_capabilities import (
     ID_BEARING_RESPONSE_CONTENT_EVENT_TYPES,
     _response_id_text,
@@ -729,7 +730,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         size=len(payload),
                     )
                 return True
-            except _RealtimeEventOwnerRetired:
+            except (_RealtimeEventOwnerRetired, _EventExpiredBeforeWrite):
                 raise
             except Exception as e:
                 if send_guard is not None and not send_guard():

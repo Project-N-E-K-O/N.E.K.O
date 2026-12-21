@@ -29,6 +29,10 @@ AbortTransport = Callable[[str], Awaitable[None]]
 OnStuckRelease = Callable[[str, "str | None"], Awaitable[None]]
 
 
+class _EventExpiredBeforeWrite(RuntimeError):
+    """This event was deliberately withheld before transport I/O."""
+
+
 class ResponseAdmissionRejected(RuntimeError):
     """Nothing was sent, or every committed item was confirmed deleted.
 

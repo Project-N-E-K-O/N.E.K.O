@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 
+from ._arbiter_types import _EventExpiredBeforeWrite
 from ._shared import (
     Any,
     asyncio,
@@ -1012,22 +1013,17 @@ class _ToolingMixin:
             id(event): result for event, result in zip(item_events, results)
             if result.delivery_check is not None
         }
-        expired = False
         pair_remaining = False
         origin = ("tool_result", owner.scope_generation) if announced_voice and owner is not None else None
 
-        def may_send_output() -> bool:
-            nonlocal expired
-            if not may_send_reply():
-                return False
-            # An item itself can trigger a response. On other transports,
-            # check again before response.create even after writing an item.
-            expired = len(guarded) == len(results) and all(
-                result.for_delivery() is not result for result in guarded.values()
-            )
-            return not expired
-
         def prepare_output(event: Dict[str, Any]) -> None:
+            # Only pre_send can say definitively that no transport write was
+            # attempted. The ownership guard also runs *after* a failed send.
+            pairing = pair_remaining and event.get("type") == "conversation.item.create"
+            if not pairing and len(guarded) == len(results) and all(
+                result.for_delivery() is not result for result in guarded.values()
+            ):
+                raise _EventExpiredBeforeWrite("tool output expired before dispatch")
             result = guarded.get(id(event))
             if result is not None and (current := result.for_delivery()) is not result:
                 event["item"]["output"] = current.output_as_json_string()
@@ -1047,14 +1043,13 @@ class _ToolingMixin:
             # After a successful write, finish pairing an explicit-response
             # batch under the same owner. prepare_output still replaces stale
             # data, and response.create still needs a current result.
-            guard = may_send_reply if is_item and pair_remaining else may_send_output
             sent = await self.send_event(
                 event,
                 pre_send=None if is_cancel else prepare_output,
                 send_guard=(
                     (lambda: owner is None or self._tool_task_connection_is_current(owner))
                     if is_cancel
-                    else guard
+                    else may_send_reply
                 ),
             )
             if sent and is_item and guarded:
@@ -1075,11 +1070,7 @@ class _ToolingMixin:
             await asyncio.shield(ticket.sent)
             if not may_send_reply():
                 await arbiter.cancel_ticket(ticket, wait=False)
-        except ConnectionError:
-            # send_event rejects a failed guard without touching the socket.
-            # Only a suppressed stale continuation is an expected retirement.
-            if not expired:
-                raise
+        except _EventExpiredBeforeWrite:
             if self._pending_voice_origin is origin:
                 self._pending_voice_origin = None
         except asyncio.CancelledError:
