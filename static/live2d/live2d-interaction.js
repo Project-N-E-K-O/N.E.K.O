@@ -2158,8 +2158,8 @@ async function resolveLive2DPeekDragPoint(crop, pointer, releasing) {
         cursor = await window.electronScreen?.getCursorPoint?.();
     } catch (_) { /* 主进程不可用时按上一个有效位置判断。 */ }
     if (!Number.isFinite(cursor?.screenX) || !Number.isFinite(cursor?.screenY)) return { point: previous };
-    // 松手后光标仍可能移动。若松手点已与上次位置重合，就保留该位置。
-    if (releasing && matches(previous, crop.last)) return { point: previous };
+    // 松手后若又收到鼠标移动，当前光标即使恰好命中另一候选，也不能代表松手时的位置。
+    if (releasing && (crop.movedAfterRelease || matches(previous, crop.last))) return { point: previous };
     const sample = { x: cursor.screenX - crop.origin.x, y: cursor.screenY - crop.origin.y };
     const measured = nearest(sample);
     if (matches(measured, sample)) return { point: measured, confirmedFullscreen: measured === pointer };
@@ -2203,73 +2203,75 @@ Live2DManager.prototype._settleLive2DDragTerminal = async function (model, optio
     const expectedGeneration = Number.isFinite(Number(options.dragGeneration))
         ? Number(options.dragGeneration)
         : (Number(this._live2DDragGeneration) || 0);
-    let settledWheelGeneration;
-    const isCurrentSettlement = () =>
+    const isCurrentDrag = () =>
         (Number(this._live2DDragGeneration) || 0) === expectedGeneration &&
-        (settledWheelGeneration === undefined || settledWheelGeneration === (this._live2DWheelZoomGeneration || 0)) &&
         !model.destroyed &&
         this.currentModel === model;
-    if (!isCurrentSettlement()) return false;
+    if (!isCurrentDrag()) return false;
 
     const switched = await this._checkAndSwitchDisplay(model, {
         releaseScreenPoint: options.releaseScreenPoint,
-        isCurrentSettlement
+        isCurrentSettlement: isCurrentDrag
     });
-    if (!isCurrentSettlement()) return false;
+    if (!isCurrentDrag()) return false;
     const displaySwitchIdle = this._live2DDisplaySwitchIdlePromise;
     if (displaySwitchIdle && typeof displaySwitchIdle.then === 'function') {
         await displaySwitchIdle;
-        if (!isCurrentSettlement()) return false;
+        if (!isCurrentDrag()) return false;
     }
     if (isLive2DPeekDesktopRuntime() && window.electronScreen) {
         const settledContext = await waitForLive2DDesktopCoordinateSettlement();
-        if (!isCurrentSettlement()) return false;
+        if (!isCurrentDrag()) return false;
         if (!settledContext) {
             console.warn('[Live2D] 桌面坐标尚未落稳，停止本次拖拽结算');
             return false;
         }
     }
 
-    // 用最新缩放和落稳后的窗口统一结算。即使同屏滚轮已保存，仍需检查拖动能否重新贴边。
-    let wheelAlreadySettled = false;
-    if (options.wheelZoomGeneration !== undefined) {
-        settledWheelGeneration = this._live2DWheelZoomGeneration || 0;
-        if (options.wheelZoomGeneration !== settledWheelGeneration) {
-            wheelAlreadySettled = !switched && !this._snapCheckTimer;
-            if (this._snapCheckTimer) {
-                clearTimeout(this._snapCheckTimer);
-                this._snapCheckTimer = null;
-            }
+    // 保存或应用贴边期间若再次缩放，仅重算模型边界，不重复换屏。新拖动仍会终止旧结算。
+    const trackWheel = options.wheelZoomGeneration !== undefined;
+    while (isCurrentDrag()) {
+        const wheelGeneration = this._live2DWheelZoomGeneration || 0;
+        const isCurrentSettlement = () => isCurrentDrag() &&
+            (!trackWheel || wheelGeneration === (this._live2DWheelZoomGeneration || 0));
+        const zoomed = trackWheel && options.wheelZoomGeneration !== wheelGeneration;
+        const wheelSnapCompleted = zoomed && !switched && !this._snapCheckTimer;
+        if (zoomed && this._snapCheckTimer) {
+            if (!switched) options.onWheelHandoff?.(wheelGeneration);
+            clearTimeout(this._snapCheckTimer);
+            this._snapCheckTimer = null;
         }
-    }
-    const edgeContact = isLive2DPeekEnabled()
-        ? getLive2DPeekEdgeContact(this, model, null, options)
-        : null;
-    const originalPosition = { x: model.x, y: model.y };
-    if (edgeContact && settleLive2DBaseAtEdgeContact(model, edgeContact)) {
-        const settledContact = validateLive2DPeekEdgeContact(this, model, edgeContact);
-        if (settledContact) {
-            if (!isCurrentSettlement()) return false;
-            await this._savePositionAfterInteraction({ isCurrentSettlement });
-            if (!isCurrentSettlement()) return false;
-            await this._tryApplyLive2DPeek(model, settledContact, { isCurrentSettlement });
-            if (!isCurrentSettlement()) return false;
-            return true;
-        }
-        if (!isCurrentSettlement()) return false;
-        model.x = originalPosition.x;
-        model.y = originalPosition.y;
-    }
 
-    if (!isCurrentSettlement()) return false;
-    if (wheelAlreadySettled) return true;
-    const snapped = await this._checkAndPerformSnap(model, { isCurrentSettlement });
-    if (!isCurrentSettlement()) return false;
-    if (!snapped) {
+        const edgeContact = isLive2DPeekEnabled()
+            ? getLive2DPeekEdgeContact(this, model, null, options)
+            : null;
+        const originalPosition = { x: model.x, y: model.y };
+        if (edgeContact && settleLive2DBaseAtEdgeContact(model, edgeContact)) {
+            const settledContact = validateLive2DPeekEdgeContact(this, model, edgeContact);
+            if (settledContact) {
+                if (!isCurrentSettlement()) continue;
+                await this._savePositionAfterInteraction({ isCurrentSettlement });
+                if (!isCurrentSettlement()) continue;
+                await this._tryApplyLive2DPeek(model, settledContact, { isCurrentSettlement });
+                if (!isCurrentSettlement()) continue;
+                return true;
+            }
+            if (!isCurrentSettlement()) continue;
+            model.x = originalPosition.x;
+            model.y = originalPosition.y;
+        }
+
+        // 定时器结束只代表滚轮已检查过吸附，不能据此推断偏好请求成功。
+        if (!isCurrentSettlement()) continue;
+        if (!wheelSnapCompleted) {
+            const snapped = await this._checkAndPerformSnap(model, { isCurrentSettlement });
+            if (!isCurrentSettlement()) return false;
+            if (snapped) return true;
+        }
         await this._savePositionAfterInteraction({ isCurrentSettlement });
-        if (!isCurrentSettlement()) return false;
+        return isCurrentSettlement();
     }
-    return true;
+    return false;
 };
 
 // 设置拖拽功能
@@ -2296,6 +2298,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     let edgePeekDragCleared = false;
     let peekDragCrop = null;
     let pendingPeekRelease = null;
+    let pendingZoomSave = null;
     const CLICK_THRESHOLD_DISTANCE = 10; // 移动距离阈值（像素）
     const CLICK_THRESHOLD_TIME = 300; // 时间阈值（毫秒）
 
@@ -2361,6 +2364,11 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             return;
         }
         releaseLocalDragUi();
+        if (hasMoved && pendingZoomSave) {
+            const save = pendingZoomSave;
+            pendingZoomSave = null;
+            void save();
+        }
         dragGrabLocalPoint = null;
         peekDragCrop = null;
         hasMoved = false;
@@ -2546,6 +2554,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         // ordinary pointerup cleanup.
         if (this._isDraggingModel) {
             releaseLocalDragUi();
+            if (hasMoved) pendingZoomSave = null;
             dragHintLastPointer = captureDragHintPointer(event) || dragHintLastPointer;
             if (isLive2DHostModelDragActive()) return;
 
@@ -2612,11 +2621,27 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
                 startScreenPoint: start ? { x: start.screenX, y: start.screenY } : null,
                 releaseScreenPoint: end ? { x: end.screenX, y: end.screenY } : null,
                 wheelZoomGeneration: release?.wheelZoomGeneration,
+                // 松手接手同屏滚轮保存后，下一次拖动可能在测量或保存期间打断它。
+                // 仅在该拖动取消时补存上一有效位置，绝不读取取消位置。
+                onWheelHandoff: wheelGeneration => {
+                    const positionSnapshot = { x: model.x, y: model.y };
+                    const origin = this._live2DModelCoordinateScreenOrigin;
+                    const isCurrentSettlement = () => this.currentModel === model && !model.destroyed &&
+                        this._live2DDragGeneration === dragGeneration + 1 &&
+                        this._live2DWheelZoomGeneration === wheelGeneration &&
+                        !this._pendingDisplaySwitch && this._live2DModelCoordinateScreenOrigin === origin &&
+                        !isCurtainBlockingDrag() && !isLive2DHostModelDragActive();
+                    pendingZoomSave = () => this._savePositionAfterInteraction({ positionSnapshot, isCurrentSettlement });
+                },
                 startedFromPeek,
                 dragGeneration
             };
             await recordDragHintPointerEdgeRelease(start, end);
-            await this._settleLive2DDragTerminal(model, settlementOptions);
+            try {
+                await this._settleLive2DDragTerminal(model, settlementOptions);
+            } finally {
+                if (this._live2DDragGeneration === dragGeneration) pendingZoomSave = null;
+            }
         }
     };
 
@@ -2625,6 +2650,9 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     };
 
     const onDragMove = (event, fromTouchGesture = false) => {
+        if (pendingPeekRelease && event.pointerType === 'mouse' && event.isTrusted !== false) {
+            pendingPeekRelease.movedAfterRelease = true;
+        }
         if (this._touchGestures?.active && !fromTouchGesture) return;
         if (!this._isModelReadyForInteraction) return;
         if (this._isDraggingModel) {
@@ -3850,7 +3878,7 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
         }
     }
 
-    const position = { x: this.currentModel.x, y: this.currentModel.y };
+    const position = options.positionSnapshot || { x: this.currentModel.x, y: this.currentModel.y };
     const scale = { x: this.currentModel.scale.x, y: this.currentModel.scale.y };
 
     // 验证数据有效性
