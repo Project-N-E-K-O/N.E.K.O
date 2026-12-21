@@ -10693,3 +10693,124 @@ def test_restart_conflicts_when_the_cold_archive_belongs_to_another_story(tmp_pa
         assert store._read(store._public_archive_path(scope["session_id"]))["story_id"] == "story_owned_elsewhere"
         assert store._session_path(scope["session_id"]).is_file() is True
         assert store.load(ended.json()["end_receipt_id"])["status"] == "written"
+
+
+def test_a_legacy_copy_keeps_the_receipt_that_confirms_its_own_version(tmp_path):
+    """An equal-revision legacy copy still leaves its written receipt as the only confirmation."""
+
+    session_id = "legacy_copy_same_revision"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_legacy_same_revision",
+    )
+    first = store.create_or_get(session(1))
+    first_id = str(first["receipt_id"])
+    store.update(first, status="written")
+    # A pre-upgrade publish wrote the whole performance but never recorded a confirmation.
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 1,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [{"revision": 1, "text": "本场第1幕"}],
+    })
+    assert store._bounds_a_backfilled_archive(store.load(first_id)) is True
+
+    second = store.create_or_get(session(2))
+
+    # The successor takes the pointer, but the version-1 confirmation must survive.
+    assert str(second["receipt_id"]) != first_id
+    assert store.load(first_id) is not None
+    store._session_path(session_id).unlink()
+
+    rebuilt = store.create_or_get(session(2))
+
+    assert rebuilt["status"] == "pending"
+    assert rebuilt["archive_from_revision"] == 2
+    assert rebuilt["include_opening"] is False
+
+
+def test_cleanup_keeps_the_receipt_that_confirms_an_equal_revision_copy(tmp_path):
+    """Cold-start cleanup must not delete the receipt when the legacy copy holds the same revision."""
+
+    session_id = "legacy_copy_cleanup_same_revision"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_legacy_cleanup_same_revision",
+    )
+    receipt = store.create_or_get(session(1))
+    receipt_id = str(receipt["receipt_id"])
+    store.update(receipt, status="written")
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 1,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [{"revision": 1, "text": "本场第1幕"}],
+    })
+    store._session_path(session_id).unlink()
+
+    result = store.cleanup_receipts({session_id})
+
+    assert result == {"receipts_removed": 0, "pointers_removed": 0}
+    assert store.load(receipt_id) is not None
+
+    reopened = store.create_or_get(session(1))
+
+    # The surviving written receipt is adopted again, so the saved performance is not re-offered.
+    assert reopened["status"] == "written"
+    assert reopened["receipt_id"] == receipt_id
+    assert store._read(store._session_path(session_id))["receipt_id"] == receipt_id
+
+
+def test_a_superseded_commit_finishes_when_the_staged_copy_cannot_be_deleted(tmp_path, monkeypatch):
+    """The confirmation is durable before the unlink, so a locked leftover must not block the handoff."""
+
+    session_id = "superseded_locked_staged"
+    store, session, binding, story_id, opening_performed_at = _boundary_store(
+        tmp_path, session_id, "character_superseded_locked",
+    )
+    first = store.create_or_get(session(1))
+    store.stage_public_archive(receipt=first, title="本场", session=session(1), ending=None)
+    first = store.update(first, status="written")
+    assert store.commit_staged_public_archive(first).status == "complete"
+    second = store.create_or_get(session(2))
+    store.stage_public_archive(receipt=second, title="本场", session=session(2), ending=None)
+    second = store.update(second, status="written")
+    second_id = str(second["receipt_id"])
+    staged_path = store._staged_archive_path(second_id)
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": binding["character_id"],
+        "catgirl_name": "小禾",
+        "revision": 3,
+        "confirmed_revision": 1,
+        "opening": {"performed_at": opening_performed_at},
+        "turns": [{"revision": 3, "text": "本场第3幕"}],
+    })
+    original_unlink = Path.unlink
+
+    def locked_unlink(self, *args, **kwargs):
+        if self == staged_path:
+            raise PermissionError("staged copy is locked")
+        return original_unlink(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", locked_unlink)
+        result = store.commit_staged_public_archive(second)
+
+    assert result.status == "superseded"
+    published = store._read(store._public_archive_path(session_id))
+    assert published["revision"] == 3
+    assert published["confirmed_revision"] == 2
+
+    successor = store.create_or_get(session(4))
+
+    assert str(successor["receipt_id"]) != second_id
+    assert successor["revision"] == 4

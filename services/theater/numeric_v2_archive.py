@@ -1389,11 +1389,14 @@ class NumericV2ArchiveStore:
             ):
                 existing["confirmed_revision"] = int(through_revision)
                 self._write(public_path, existing)
-            # Drop the redundant staged copy instead, and keep the visible copy untouched.
+            # Drop the redundant staged copy instead, and keep the visible copy untouched. The
+            # confirmation is already durable, so an undeletable leftover must not fail the handoff.
             try:
                 staged_path.unlink()
             except FileNotFoundError:
                 pass
+            except OSError:
+                logger.warning("Numeric v2 cannot delete a superseded staged archive", exc_info=True)
             return _CommitResult(0, status="superseded")
         if (
             existing is not None
@@ -1522,8 +1525,9 @@ class NumericV2ArchiveStore:
         A pre-upgrade reopen backfills the cold archive from the whole Session, so its revision can
         exceed the version that reached memory. A copy published by this version carries
         ``confirmed_revision`` and bounds itself; without it this receipt is the only bound, and
-        deleting it lets the next recovery credit turns the player never saved. Unreadable archives
-        keep the receipt for the same reason a failed scan must not read as "nothing to keep".
+        deleting it lets the next recovery credit turns the player never saved — or, at the same
+        revision, rebuild the saved turns as unsaved ones. Unreadable archives keep the receipt for
+        the same reason a failed scan must not read as "nothing to keep".
         """
 
         session_id = str(receipt.get("session_id") or "")
@@ -1551,7 +1555,9 @@ class NumericV2ArchiveStore:
         through_revision = receipt.get("archive_through_revision", receipt.get("revision"))
         if not isinstance(through_revision, int) or isinstance(through_revision, bool):
             return False
-        return archive_revision > through_revision
+        # Equal revisions still count: a legacy copy proves the receipt's own version was published,
+        # and this receipt is then the only record that memory confirmed exactly that version.
+        return archive_revision >= through_revision
 
     def _has_pending_forget(self, story_id: str, character_id: str) -> bool:
         """Whether an interrupted forget owns this story/character scope."""
