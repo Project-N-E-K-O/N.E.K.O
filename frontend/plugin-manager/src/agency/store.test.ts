@@ -14,7 +14,9 @@ vi.mock('./journal/client', () => ({
   getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(), getChanges: vi.fn(),
   markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
 }))
-vi.mock('@/api/console', () => ({ tellCommission: vi.fn(async () => ({})), redirectCommission: vi.fn(async () => ({})), askEphemeralCommission: vi.fn(async () => ({})) }))
+vi.mock('@/api/console', () => ({
+  consoleErrorCode: (reason: { response?: { data?: { detail?: { code?: string } } } }) => reason.response?.data?.detail?.code ?? null,
+  tellCommission: vi.fn(async () => ({})), redirectCommission: vi.fn(async () => ({})), askEphemeralCommission: vi.fn(async () => ({})) }))
 
 const row = (id: string, more: Partial<SessionRow> = {}): SessionRow => ({ ...(fixture.sessions[0] as unknown as SessionRow), id, state: 'idle', ask: null, cursor: 5, read_cursor: 5, rev: more.cursor ?? 5, ...more })
 /** A list as new as its newest row, unless the test says otherwise. */
@@ -311,6 +313,26 @@ describe('what the user said', () => {
     first.give(Promise.reject(new Error('late')) as never)
     await lost
     expect(store.aside).toMatchObject({ state: 'answered', answer: '还剩 12 箱' })
+  })
+  it('is said not to have arrived where the host wrote it down and could not pass it on', async () => {
+    pushed.open()
+    for (const [cursor, text, failure, states] of [
+      [20, '再称一下', { response: { status: 409, data: { detail: { code: 'not_taken' } } } }, ['failed']],
+      // Of a reply that got lost nothing is known, and there it is.
+      [30, '再排一下', new Error('Network Error'), []],
+    ] as const) {
+      const reply = later<never>()
+      vi.mocked(tellCommission).mockReturnValueOnce(reply.answer)
+      const saying = store.say('a', text, 'tell')
+      pushed.item({ session: 'a', entry: brief(cursor, text) })
+      await settle()
+      expect(shown()).toEqual([])
+      reply.fail(failure)
+      await saying
+      expect(store.sent.map((each) => each.state)).toEqual(states)
+      for (const each of store.sent) store.takeBack(each.id)
+    }
+    expect(store.drafts.a).toBe('再称一下')
   })
   it('stays where it could not be sent', async () => {
     pushed.open()

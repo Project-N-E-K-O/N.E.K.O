@@ -244,7 +244,10 @@ export interface JournalPage {
   /** Passed as `before` for what is older; null at the beginning. */
   before: number | null
 }
-/** What has a newer row than the one asked about, whether it is new or was changed: the oldest change first. */
+/**
+ * What has a newer row than the one asked about, whether it is new or was changed: the oldest change first. Entries of
+ * one `rev` are never on two pages: asked for what is newer than `next`, the host would leave out the rest of them.
+ */
 export interface JournalChanges {
   entries: JournalEntry[]
   /** Passed as `since` for the rest; null where that is all. */

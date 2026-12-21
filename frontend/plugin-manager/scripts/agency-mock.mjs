@@ -10,7 +10,8 @@
  *   VITE_BACKEND_URL=http://127.0.0.1:4191 npm run dev                the same as the backend of the dev server
  *
  * Scenes: home, working, asking, idle, stuck, long, empty. While it runs, another is chosen with
- * `POST /__mock/scene {"name": "asking"}`, and anything can be pushed with
+ * `POST /__mock/scene {"name": "asking"}`: load the page anew after that. A scene is another past, and not what came
+ * of the last one; a page that knows newer rows keeps those. Anything can be pushed with
  * `POST /__mock/push {"event": "item", "data": {…}}`. What is sent to a familiar that has nothing
  * in hand is acted out: it thinks, does a few things, asks, writes, and is done.
  */
@@ -82,7 +83,6 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       row.read_cursor = row.unread || row.last_failed ? Math.min(row.read_cursor, row.cursor - 1) : row.cursor
     }
     state.cursor = 1000 + Math.max(0, ...[...state.journals.keys()].map(revOf))
-    push('gap', {})
   }
 
   // -- pushing ----------------------------------------------------------------------------------

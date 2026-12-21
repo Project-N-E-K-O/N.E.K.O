@@ -12,7 +12,7 @@ import { openJournal } from './journal/journal'
 import type { Journal } from './journal/journal'
 import type { AskEvent, KindAbilities, SessionRow } from './journal/types'
 import { HOLD_MS } from './sessions/groups'
-import { askEphemeralCommission, redirectCommission, tellCommission } from '@/api/console'
+import { askEphemeralCommission, consoleErrorCode, redirectCommission, tellCommission } from '@/api/console'
 
 const POLL_MS = 3000
 const DRAFTS_KEY = 'neko-agency-drafts'
@@ -292,6 +292,8 @@ export const useAgencyStore = defineStore('agency', () => {
     } catch (reason) {
       const shown = now()
       if (shown) Object.assign(shown, { state: 'failed', failure: reason })
+      // Written down already, it was let go of here. The host says itself that it went nowhere all the same.
+      else if (consoleErrorCode(reason) === 'not_taken') sent.value.push({ ...mine, state: 'failed', failure: reason })
     }
   }
   /** Back into the input, where the user sees to whom it goes now: something else may be in hand than when it was said. */
