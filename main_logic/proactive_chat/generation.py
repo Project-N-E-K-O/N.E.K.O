@@ -3522,6 +3522,10 @@ def _strip_proactive_annotation(line: str) -> str | None:
 
 def _clean_proactive_reply(text: str) -> str:
     """Return a speakable reply, or an empty string when its framing is unsafe."""
+    # The persona names this tool but the request carries none, so a call can only
+    # be written out as text, in whatever format, often with a made-up result.
+    if "recall_memory" in text:
+        return ""
     text = _unwrap_proactive_reply(text.strip())
     lines = []
     for line in text.splitlines():

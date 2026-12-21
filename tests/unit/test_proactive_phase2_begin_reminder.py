@@ -41,6 +41,15 @@ def test_reminder_exists_for_every_begin_marker_language():
         assert "======" not in text, lang
 
 
+def test_reminder_says_there_are_no_tools():
+    # The persona says to call recall_memory first; this request carries no tools.
+    word = {"zh": "没有工具", "zh-TW": "沒有工具", "en": "No tools", "ja": "ツールを使えない", "ko": "도구를 쓸 수 없음",
+            "ru": "инструментов нет", "es": "no hay herramientas", "pt": "não há ferramentas"}
+    assert set(word) == set(P.PROACTIVE_PHASE2_BEGIN_REMINDER)
+    for lang, text in P.PROACTIVE_PHASE2_BEGIN_REMINDER.items():
+        assert word[lang] in text, lang
+
+
 def _user_text(message) -> str:
     content = message.content
     if isinstance(content, str):

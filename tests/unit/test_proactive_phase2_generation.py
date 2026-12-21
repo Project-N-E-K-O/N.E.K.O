@@ -304,6 +304,9 @@ def test_phase2_replays_model_parenthesized_source_label():
         ("source: screen/plugin", ""),
         ("要不我们先，", ""),
         ("先说一句。\n[屏幕/插件", ""),
+        # a tool call written out as text, in the formats seen from the free model
+        ('照片呢？\n\n{"tool": "recall_memory", "parameters": {"query": "照片"}}', ""),
+        ("tool_code\nprint(recall_memory(query='cita'))\n======\n¿Qué tal la cita?", ""),
     ],
 )
 def test_phase2_cleans_and_validates_every_reply_line(raw, expected):
