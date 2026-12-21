@@ -1218,9 +1218,8 @@ class SceneCGMixin(object):
         cg = payload.get('cg') or {}
         if not isinstance(cg, dict):
             cg = {}
-        heroine = str(payload.get('heroine') or '').strip()[:40]
-        if not heroine:
-            heroine = str(default_heroine or '').strip()[:40]
+        name = str(payload.get('heroine') or '').strip() or str(default_heroine or '').strip()
+        heroine = name[:40]
         kind = cg.get('kind')
         show = str(cg.get('show') or '').strip()
         because = str(cg.get('because') or '').strip()
@@ -1235,8 +1234,9 @@ class SceneCGMixin(object):
         before = [str(x)[:120] for x in raw_before][-2:]
         scene = str(payload.get('scene') or '')[:200]
         show, because, line = show[:300], because[:300], line[:300]
-        # Read here: the job runs on a worker thread, which has no character of its own.
-        with prompt_character(heroine):
+        # Read here: the job runs on a worker thread, which has no character of its own. By the
+        # full name: a card's name may be longer than the part kept in the key.
+        with prompt_character(name):
             gender = current_prompt_gender()
         key = cg_cache_key(scene, before, line, kind, show, because, heroine, gender)
         # The cache is looked up before the source switch: an illustration paid for while the

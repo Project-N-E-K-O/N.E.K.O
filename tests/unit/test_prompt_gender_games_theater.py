@@ -199,9 +199,11 @@ def test_theater_prompts_follow_the_character_on_stage():
         assert "⟦" not in build("Ren") + build("Yui")
 
 
-def test_illustrations_are_drawn_for_the_character_on_stage(tmp_path):
+@pytest.mark.parametrize("male_name", ["Ren", "R" * 60])
+def test_illustrations_are_drawn_for_the_character_on_stage(tmp_path, male_name):
     from services.theater.stage_media.service import StageMediaService
 
+    record_character_genders({male_name: "male", "Yui": "female"}, "Yui")
     service = StageMediaService(lambda: SimpleNamespace(app_docs_dir=str(tmp_path)))
     service.log = lambda text: None
     service.source_allows = lambda what: True
@@ -215,7 +217,7 @@ def test_illustrations_are_drawn_for_the_character_on_stage(tmp_path):
 
     service._call_real_model = model
     request = {"line": "hello", "scene": "hall", "cg": {"kind": "event", "show": "waves", "because": "b"}}
-    keys = [service.cg_start(dict(request, heroine=name))[1]["key"] for name in ("Ren", "Yui")]
+    keys = [service.cg_start(dict(request, heroine=name))[1]["key"] for name in (male_name, "Yui")]
     for run, args in jobs:
         # A worker thread starts without the request's context.
         worker = threading.Thread(target=run, args=args)
@@ -228,7 +230,7 @@ def test_illustrations_are_drawn_for_the_character_on_stage(tmp_path):
     def key(name, gender):
         return scene_media.cg_cache_key("hall", [], "hello", "event", "waves", "b", name, gender)
 
-    assert keys == [key("Ren", "male"), key("Yui", "female")]
+    assert keys == [key(male_name[:40], "male"), key("Yui", "female")]
     # A card that turns male gets its own pictures; everyone else keeps the ones already drawn.
     assert key("Yui", "male") != key("Yui", "female") == key("Yui", "")
 
