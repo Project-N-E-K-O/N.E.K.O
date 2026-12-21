@@ -289,6 +289,22 @@ test('made narrow, the list shows everybody, whatever it was asked to leave out 
   await expect(heads).toHaveCount(all)
 })
 
+test('narrow, the rest of a large group is a press away as well', async ({ page }) => {
+  const one = mock.state.sessions.find((each) => each.id === 's-zhencha')!
+  for (let at = 0; at < 9; at += 1) mock.state.sessions.push({ ...structuredClone(one), id: `x${at}`, name: `帮手${at}`, unread: false, state: 'idle', last_active_at: one.last_active_at - 100 - at })
+  await page.setViewportSize({ width: 1000, height: 1100 })
+  await open(page)
+  const last = page.locator('.rail [data-session="x8"]')
+  await expect(last).toHaveCount(0)
+  const more = page.locator('.rail__more')
+  const [rail, button] = [(await page.locator('.rail').boundingBox())!, (await more.boundingBox())!]
+  expect(button.x).toBeGreaterThanOrEqual(rail.x)
+  expect(button.x + button.width).toBeLessThanOrEqual(rail.x + rail.width)
+  await more.click()
+  await last.click()
+  await expect(page).toHaveURL(/\/s\/x8$/)
+})
+
 test('a reply that is still on its way is not taken for read', async ({ page }) => {
   // One turn longer than a page, its beginning not to be had yet.
   const list = mock.state.journals.get('s-xiaodi')!

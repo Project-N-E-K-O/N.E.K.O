@@ -30,7 +30,7 @@
             </button>
           </template>
           <SessionLine v-else-if="item.type === 'row'" :row="item.row" :current="item.row.id === current" :strip="strip" @click="emit('open', item.row.id)" />
-          <button v-else type="button" class="rail__more" :data-more="item.group.key" @click="toggleAll(item.group.key)">{{ opened.has(item.group.key) ? t('groups.fewer') : n('groups.more', item.group.hidden) }}</button>
+          <button v-else type="button" class="rail__more" :data-more="item.group.key" :aria-label="strip ? moreWords(item.group) : undefined" :title="strip ? moreWords(item.group) : undefined" @click="toggleAll(item.group.key)">{{ !strip ? moreWords(item.group) : opened.has(item.group.key) ? '−' : `+${item.group.hidden}` }}</button>
         </li>
       </TransitionGroup>
     </div>
@@ -76,6 +76,7 @@ function toggleFind() {
 const folded = reactive(new Set<string>())
 const opened = reactive(new Set<string>())
 const fold = (key: string) => { if (!folded.delete(key)) folded.add(key) }
+const moreWords = (group: SessionGroup) => (opened.has(group.key) ? t('groups.fewer') : n('groups.more', group.hidden))
 const toggleAll = (key: string) => { if (!opened.delete(key)) opened.add(key) }
 /** Those that were put away, in the place of the others: read when they are asked for. */
 const shelf = ref(false)
@@ -158,6 +159,7 @@ button.rail__head:hover { color: var(--nk-hover-ink); }
 .rail--strip .rail__summon { display: grid; justify-content: center; padding: 2px 0 6px; }
 .rail--strip .rail__plus { width: 40px; height: 40px; background: var(--nk-card); }
 .rail--strip .rail__list { padding-inline: 6px; }
+.rail--strip .rail__more { display: block; width: 40px; margin-inline: auto; padding: 0; text-align: center; }
 .rail--strip .rail__foot { justify-content: center; padding-inline: 0; }
 .rail__gap { display: block; width: 24px; height: 1px; margin: 4px auto; background: var(--nk-line); }
 .rail__item--head:first-child .rail__gap { visibility: hidden; }
