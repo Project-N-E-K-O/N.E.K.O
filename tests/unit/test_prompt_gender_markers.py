@@ -292,6 +292,7 @@ def test_marked_text_is_read_through_a_resolver():
     ("def f(guest, lang): return _loc(TABLE if guest else OTHER, lang)", True),
     ("def f(lang):\n    text = TABLE[lang]\n    return _loc(text, lang)", False),
     ("def f(out, lang): out.text = TABLE[lang]", False),
+    ("def f(out, lang): out['text'] = TABLE[lang]", False),
     ("def f(key): return key in TABLE", False),
 ])
 def test_unresolved_reads_are_reported(source, ok):

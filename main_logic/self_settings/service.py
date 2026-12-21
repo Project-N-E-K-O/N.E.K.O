@@ -841,6 +841,21 @@ def _read_character_uid(char_payload: Any) -> str | None:
     return None
 
 
+async def add_preset_change_genders(changes: list[dict[str, Any]]) -> None:
+    """Add to each preset change the gender kind of its character, which picks the preset's name shown.
+
+    Found by ``character_uid``: the character may be called something else now, and another one may have its old name.
+    """
+    changes = [change for change in changes if change["setting_key"] == "character.persona_preset"]
+    if not changes:
+        return
+    cards_by_name = (await _get_config_manager().aload_characters()).get(_CHARACTER_CATGIRL_KEY) or {}
+    genders = {_read_character_uid(card): get_character_gender_kind(card) for card in cards_by_name.values()}
+    for change in changes:
+        uid = (change.get("metadata") or {}).get("character_uid")
+        change["target_gender"] = genders.get(uid, "") if uid else ""
+
+
 def _character_cas_hash(character_uid: str | None, value: Any) -> str:
     """Hash both a character's identity (``character_uid``) and its current value for CAS."""
     return _json_hash({"uid": character_uid, "value": value})

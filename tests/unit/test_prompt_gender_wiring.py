@@ -378,6 +378,26 @@ def test_preset_card_says_the_gender_of_its_character(ren_next_to_selected_yui, 
     assert card.question["detail"]["setting_change"]["target_gender"] == gender
 
 
+@pytest.mark.asyncio
+async def test_preset_history_keeps_the_gender_of_a_renamed_character(monkeypatch):
+    from main_logic.self_settings import service
+
+    def card(uid, gender):
+        return {**_card(gender), "_reserved": {"character_uid": uid}}
+
+    async def load():
+        # Ren is called Leo now, and somebody else took the name.
+        return {"猫娘": {"Leo": card("u1", "男"), "Ren": card("u2", "女")}}
+
+    def change(uid, key="character.persona_preset"):
+        return {"setting_key": key, "lanlan_name": "Ren", "metadata": {"character_uid": uid} if uid else None}
+
+    monkeypatch.setattr(service, "_get_config_manager", lambda: SimpleNamespace(aload_characters=load))
+    changes = [change("u1"), change("u2"), change("gone"), change(None), change("u1", "character.voice_id")]
+    await service.add_preset_change_genders(changes)
+    assert [item.get("target_gender") for item in changes] == ["male", "female", "", "", None]
+
+
 def test_visit_prompts_are_worded_for_the_visiting_character(ren_next_to_selected_yui):
     from config.prompts import prompts_visit as visit
 
