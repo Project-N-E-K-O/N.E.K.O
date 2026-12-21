@@ -39,7 +39,7 @@ const REQUIRED = [
   // 分类色（使魔种类的牌子、图表）和代码高亮：样式库 9.9 节
   ['--nk-cat-1', true], ['--nk-cat-2', true], ['--nk-cat-3', true], ['--nk-cat-4', true], ['--nk-cat-5', true], ['--nk-on-cat', true],
   ['--nk-code-word', true], ['--nk-code-text', true], ['--nk-code-num', true], ['--nk-code-name', true], ['--nk-code-type', true], ['--nk-code-note', true],
-  ['--nk-code-bg', true], ['--nk-add-soft', true], ['--nk-del-soft', true],
+  ['--nk-code-bg', true], ['--nk-add-soft', true], ['--nk-add-ink', true], ['--nk-del-soft', true],
   ['--nk-t-fast', false], ['--nk-t-base', false], ['--nk-t-slow', false], ['--nk-t-glow', false], ['--nk-ease', false],
 ];
 
@@ -203,11 +203,11 @@ function measure({ required }) {
   add('代码的正文', 'code', '--nk-ink', 4.5, 'text');
   add('代码块里最淡的字（行号）', 'code', '--nk-ink-3', 4.5, 'text');
   add('加的一行：正文', 'codeAdd', '--nk-ink', 4.5, 'text');
-  add('加的一行：加号', 'codeAdd', '--nk-ok', 4.5, 'text');
-  add('加的一行：行号', 'codeAdd', '--nk-ink-3', 4.5, 'text');
+  add('加的一行：加号', 'codeAdd', '--nk-add-ink', 4.5, 'text');
+  add('加的一行：行号', 'codeAdd', '--nk-ink-2', 4.5, 'text');
   add('减的一行：正文', 'codeDel', '--nk-ink', 4.5, 'text');
   add('减的一行：减号', 'codeDel', '--nk-danger', 4.5, 'text');
-  add('减的一行：行号', 'codeDel', '--nk-ink-3', 4.5, 'text');
+  add('减的一行：行号', 'codeDel', '--nk-ink-2', 4.5, 'text');
   add('点亮上的字', 'lit', '--nk-on-lit', 4.5, 'onlit');
   add('勾选格里的记号', 'lit', '--nk-on-lit-mark', 3, 'onlit-mark');
 

@@ -3126,6 +3126,7 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
   --nk-code-note: #55677d;   /* 注释 */
   --nk-code-bg: color-mix(in srgb, var(--nk-ink-ice-3) 9%, transparent);
   --nk-add-soft: color-mix(in srgb, var(--nk-ok) 11%, transparent);
+  --nk-add-ink: color-mix(in srgb, var(--nk-ok) 82%, var(--nk-ink-ice));   /* 加的那一行上的加号：压在自己的浅绿底上，--nk-ok 只有 4.15，压深一档到 4.5 以上 */
   --nk-del-soft: color-mix(in srgb, var(--nk-danger) 9%, transparent);
   --nk-fam-plate: rgb(255 255 255 / .86);
   --nk-fam-shade: 0 1px 3px rgb(43 77 112 / .12);
@@ -3145,6 +3146,7 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
   --nk-code-note: #9d96bd;
   --nk-code-bg: rgb(255 255 255 / .05);
   --nk-add-soft: color-mix(in srgb, var(--nk-ok) 16%, transparent);
+  --nk-add-ink: var(--nk-ok);
   --nk-del-soft: color-mix(in srgb, var(--nk-danger) 14%, transparent);
   --nk-fam-plate: rgb(255 255 255 / .1);
   --nk-fam-shade: 0 0 0 0 transparent;
@@ -3205,9 +3207,11 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 .nk-diff__no { text-align: right; color: var(--nk-ink-3); }
 .nk-diff__sign { text-align: center; color: var(--nk-ink-3); }
 .nk-diff__line--add { background: var(--nk-add-soft); }
-.nk-diff__line--add > .nk-diff__sign { color: var(--nk-ok); }
+.nk-diff__line--add > .nk-diff__sign { color: var(--nk-add-ink); }
 .nk-diff__line--del { background: var(--nk-del-soft); }
 .nk-diff__line--del > .nk-diff__sign { color: var(--nk-danger); }
+/* 有底色的行，行号用深一级的字色：最淡的那一级压在上面不到 4.5 */
+.nk-diff__line:is(.nk-diff__line--add, .nk-diff__line--del) > .nk-diff__no { color: var(--nk-ink-2); }
 .nk-diff__gap { padding: 0 14px 0 56px; color: var(--nk-ink-3); }
 
 /* ---------- 10. 各语言的字体 ---------- */
