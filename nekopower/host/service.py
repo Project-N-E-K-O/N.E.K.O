@@ -114,7 +114,7 @@ from nekopower.host.plugin_dev import Workbench
 from nekopower.host.plugin_runs import ClientFactory, PluginCatalog, PluginRunner
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import CHANNEL_PLUGIN, CHANNEL_TASK_AGENT, Reporter
-from nekopower.host.runtime_settings import RuntimeSettingsStore, named as named_runtime
+from nekopower.host.runtime_settings import AUTO, RuntimeSettingsStore
 from nekopower.host.short_descriptions import ShortDescriptions
 from nekopower.host.space import TaskAgentSpace
 from nekopower.host.space_keeper import SpaceKeeper
@@ -2196,7 +2196,8 @@ class NekoPowerHost:
         return await self.dsh_status()
 
     async def set_dsh_preference(self, preference: str) -> dict[str, Any]:
-        await self.set_default_runtime(named_runtime(preference))
+        # What an earlier build called ``auto`` ("dsh wherever it is installed") is the built-in runtime.
+        await self.set_default_runtime(runtime_drivers.RUNTIME_BUILTIN if preference == AUTO else preference)
         return await self.dsh_status()
 
     async def dsh_plugins(self) -> dict[str, Any]:

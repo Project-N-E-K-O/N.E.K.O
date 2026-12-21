@@ -147,8 +147,9 @@ async def test_the_runtime_page_reads_dsh_and_its_plugins_and_sets_the_preferenc
     for preference, default in (("dsh", "dsh"), ("auto", "builtin"), ("dsh", "dsh"), ("builtin", "builtin")):
         changed = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": preference})
         assert changed.json()["dsh"]["preference"] == default == await host.default_runtime()
-    refused = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": "codex"})
-    assert refused.status_code == 400 and refused.json()["detail"]["code"] == "bad_preference"
+    for preference in ("codex", "", " ", None):
+        refused = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": preference})
+        assert refused.status_code == 400 and refused.json()["detail"]["code"] == "bad_preference"
     assert await host.default_runtime() == "builtin"
 
 
@@ -204,6 +205,7 @@ async def test_a_runtime_is_installed_and_removed_by_its_name(console):
     await listed(lambda item: item["installed"] and not item["installing"])
     one = (await client.get("/console/runtimes/dsh", headers=HEADERS)).json()["runtime"]
     assert one["installed"] is True and one["installation"]["version"] == "0.2.1rc2"
+    assert (one["installing"], one["install_error"]) == (False, None)
 
     # The default stays as it was set when the runtime goes.
     await host.set_default_runtime("dsh")

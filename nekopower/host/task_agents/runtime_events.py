@@ -1813,6 +1813,10 @@ class RuntimeEventsMixin:
                     )
                 ui_notice = {"parts": parts}
         if stuck_on is not None:
+            if commission is not None and commission.status == "failed":
+                # Taken up again after it failed of something else, which it is stuck after now, and
+                # told so: a commission that is over does not become another that is over by itself.
+                await self._ledger.transition(commission_id, "queued", reason="taken up again")
             # Before its status: whoever reads that it is stuck finds on what.
             await self._ledger.append_event(
                 commission_id, "runtime_unavailable", {"wanted": stuck_on.runtime, "reason": stuck_on.reason}

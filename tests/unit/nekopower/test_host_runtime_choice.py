@@ -254,6 +254,85 @@ async def test_a_commission_given_to_the_built_in_runtime_is_no_longer_stuck_on_
     assert (await wait_status(host, commission_id, "done")).runtime == RUNTIME_BUILTIN
 
 
+async def test_a_button_that_is_pressed_twice_gives_the_commission_once(hosts, tmp_path):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "header fixed")]), installation)
+    await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
+    installation.is_installed = False
+    commission_id = await _dispatch(host, "fix the header of the shop site")
+    await wait_status(host, commission_id, "blocked")
+    await _at_rest(host)
+
+    pressed = await asyncio.gather(host.give_to_builtin(commission_id), host.give_to_builtin(commission_id))
+    assert sorted(pressed) == [False, True]
+    assert (await wait_status(host, commission_id, "done")).runtime == RUNTIME_BUILTIN
+    assert len(await _events(host, commission_id, "runtime_changed")) == 1
+
+
+async def test_a_session_another_commission_is_being_started_in_is_not_given_away(hosts, tmp_path, monkeypatch):
+    llm = ScriptedLLM([_report("ready", "page written")])
+    installation = Installation()
+    host = _host(hosts, tmp_path, llm, installation)
+    made = await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
+    installation.is_installed = False
+    stuck = await _dispatch(host, "fix the header of the shop site")
+    await wait_status(host, stuck, "blocked")
+    await _at_rest(host)
+
+    # dsh is back, and the next one is on its way into it: nothing is said in the session yet.
+    installation.is_installed = True
+    reached, go_on = asyncio.Event(), asyncio.Event()
+    choose = host.task_agents._choose_runtime
+
+    async def held(model: Any, where: Any) -> Any:
+        reached.set()
+        await go_on.wait()
+        return await choose(model, where)
+
+    monkeypatch.setattr(host.task_agents, "_choose_runtime", held)
+    handing = asyncio.ensure_future(_dispatch(host, "write a privacy page, it goes on the shop site"))
+    await asyncio.wait_for(reached.wait(), 10)
+    assert (await host.commission_detail(stuck))["stuck_on_runtime"] is None
+    assert not await host.give_to_builtin(stuck)
+    assert (await host.ledger.get_session(made["session_id"])).wanted_runtime == RUNTIME_DSH
+    go_on.set()
+    assert (await wait_status(host, await handing, "done")).runtime == RUNTIME_DSH
+
+
+async def test_what_a_retry_fails_of_is_what_it_is_said_to_have_failed_of(hosts, tmp_path, monkeypatch):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "header fixed")]), installation)
+    await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
+    installation.is_installed = False
+    commission_id = await _dispatch(host, "fix the header of the shop site")
+    await wait_status(host, commission_id, "blocked")
+    await _at_rest(host)
+
+    async def broken(model: Any, where: Any) -> Any:
+        raise RuntimeError("no model is configured for task agents")
+
+    # Tried again, it fails of something else: that is no longer for another runtime to help with.
+    with monkeypatch.context() as patched:
+        patched.setattr(host.task_agents, "_choose_runtime", broken)
+        assert not await host.tell(commission_id, "try again")
+    failed = await host.ledger.get(commission_id)
+    assert failed.status == "failed" and "no model is configured" in failed.status_reason
+    assert (await host.commission_detail(commission_id))["stuck_on_runtime"] is None
+    await _at_rest(host)
+
+    # And the other way round: failed of something else, it is stuck on the runtime by the next try, and she is told.
+    before = len(await outbox(host, "task_result"))
+    assert not await host.tell(commission_id, "and again")
+    stuck = await host.ledger.get(commission_id)
+    assert stuck.status == "blocked" and "dsh is not installed" in stuck.status_reason
+    assert (await host.commission_detail(commission_id))["stuck_on_runtime"]["wanted"] == RUNTIME_DSH
+    told = await outbox(host, "task_result")
+    assert len(told) == before + 1 and "dsh is not installed" in told[-1].payload["summary"]
+    await _at_rest(host)
+    assert await host.give_to_builtin(commission_id)
+    assert (await wait_status(host, commission_id, "done")).runtime == RUNTIME_BUILTIN
+
+
 async def test_a_commission_is_not_given_to_the_built_in_runtime_once_its_session_went_on_elsewhere(hosts, tmp_path):
     llm = ScriptedLLM([_report("ready", "page written"), _report("ready", "header fixed")])
     installation = Installation()

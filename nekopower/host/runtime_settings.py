@@ -38,13 +38,13 @@ logger = logging.getLogger(__name__)
 
 _FILE_VERSION = 1
 # What the setting of an earlier build could say besides a name.
-_AUTO = "auto"
+AUTO = "auto"
 
 
-def named(value: Any) -> str:
-    """Return the runtime a stored or asked-for value names; the built-in one for ``auto`` and for what is no name."""
+def _named(value: Any) -> str:
+    """Return the runtime a stored value names; the built-in one for ``auto`` and for what is no name."""
     name = value.strip() if isinstance(value, str) else ""
-    return RUNTIME_BUILTIN if name in ("", _AUTO) else name
+    return RUNTIME_BUILTIN if name in ("", AUTO) else name
 
 
 class RuntimeSettingsStore:
@@ -69,7 +69,7 @@ class RuntimeSettingsStore:
         except (OSError, ValueError) as exc:
             logger.warning("the runtime new work goes to cannot be read (%s); it is the built-in one", type(exc).__name__)
             return RUNTIME_BUILTIN
-        return named(raw.get("default") if isinstance(raw, dict) else None)
+        return _named(raw.get("default") if isinstance(raw, dict) else None)
 
     def _write(self, name: str) -> None:
         from utils.file_utils import atomic_write_json

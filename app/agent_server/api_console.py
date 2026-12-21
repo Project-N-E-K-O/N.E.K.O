@@ -299,14 +299,16 @@ def build_console_router(
             raise _refuse(409, code, runtime=name, message=str(exc)) from None
         install["error"] = None
 
+    def with_install(item: dict[str, Any]) -> dict[str, Any]:
+        """A runtime as the host lists it, with whether it is being installed and why the last try came to nothing."""
+        install = install_of(item["name"])
+        running = install["task"]
+        installing = running is not None and not running.done()
+        return {**item, "installing": installing, "install_error": None if installing else install["error"]}
+
     async def runtimes_view(host: Any) -> dict[str, Any]:
         listed = await host.runtimes()
-        for item in listed["runtimes"]:
-            install = install_of(item["name"])
-            running = install["task"]
-            item["installing"] = running is not None and not running.done()
-            item["install_error"] = None if item["installing"] else install["error"]
-        return {"success": True, **listed}
+        return {"success": True, **listed, "runtimes": [with_install(item) for item in listed["runtimes"]]}
 
     @router.get("/runtimes")
     async def list_runtimes() -> dict[str, Any]:
@@ -326,7 +328,7 @@ def build_console_router(
     async def optional_runtime(host: Any, name: str) -> dict[str, Any]:
         """An optional runtime with what its installation says of itself; 404 for any other name."""
         try:
-            return await host.runtime_status(name)
+            return with_install(await host.runtime_status(name))
         except LookupError:
             raise _refuse(404, "no_runtime") from None
 

@@ -379,9 +379,11 @@ class SteeringMixin:
 
         One that could not start in the runtime it was asked to run in
         (``Ledger.stuck_on_runtime``), in a session in which nothing was said.
-        Once another commission was at work there, the session stays where
-        that was: said more to, this one goes on there as well.
+        Once another commission is or was at work there, the session stays
+        where that is: said more to, this one goes on there as well.
         """
+        if self._in_use(str(commission.session_id)):
+            return None
         stuck = await self._ledger.stuck_on_runtime(commission.id)
         kept = await self._ledger.get_session(commission.session_id) if stuck is not None else None
         if stuck is None or kept is None:
@@ -416,10 +418,9 @@ class SteeringMixin:
             or await self._ledger.awaits_project_pr(commission_id)
         ):
             return False
-        await self._ledger.update_session(str(commission.session_id), wanted_runtime=RUNTIME_BUILTIN)
-        await self._ledger.append_event(
-            commission_id, "runtime_changed", {"wanted": stuck["wanted"], "runtime": RUNTIME_BUILTIN}
-        )
+        if self._in_use(str(commission.session_id)) or not await self._ledger.give_to_runtime(commission_id, RUNTIME_BUILTIN):
+            # Taken up meanwhile, or given to it by another press of the same button.
+            return False
         await self._take_up_again(
             commission_id, None, excerpt=self._said_before(commission, upto=commission.created_at)
         )
