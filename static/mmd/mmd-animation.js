@@ -1,6 +1,6 @@
 /**
  * MMD 动画模块 - VMD 动画加载、播放控制、IK/Grant 解算、口型同步
- * 基于 @moeru/three-mmd 的 VMDLoader + buildAnimation
+ * 基于 @moeru/three-mmd 的 VmdObject + buildAnimation
  */
 
 class MMDAnimation {
@@ -153,16 +153,17 @@ class MMDAnimation {
         if (requestId !== this._loadRequestId || this.manager.currentModel !== mmd) return null;
         if (!mmdModule) throw new Error('three-mmd 模块不可用');
 
-        const { VMDLoader, buildAnimation, GrantSolver, processBones } = mmdModule;
+        const { VmdObject, buildAnimation, GrantSolver, processBones } = mmdModule;
 
         // 加载 VMD 文件（旧动画继续播放，不暴露 T-pose）
         // Animation lists and character config keep raw file names (the identity that
         // idle selections are matched by); escape '#', '?', '%' only for the request.
-        const vmdLoader = new VMDLoader();
-        const vmdObject = await new Promise((resolve, reject) => {
-            vmdLoader.load(MMDCore.toRequestUrl(vmdUrl), resolve, undefined, reject);
-        });
+        // VMDLoader 在 onLoad 回调里抛出的解析异常不会传给 onError。
+        // 下载后在当前 async 函数中解析，让调用方能捕获坏文件并回退。
+        const loader = new THREE.FileLoader().setResponseType('arraybuffer');
+        const buffer = await loader.loadAsync(MMDCore.toRequestUrl(vmdUrl));
         if (requestId !== this._loadRequestId || this.manager.currentModel !== mmd) return null;
+        const vmdObject = VmdObject.ParseFromBuffer(buffer);
 
         // 解析 IK 开关时间轴
         const ikSwitchTimeline = this._buildIkSwitchTimeline(vmdObject.propertyKeyFrames);

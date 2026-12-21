@@ -86,15 +86,26 @@ test('MMD / VRM: workshop animation paths are escaped per segment', () => {
     assert.equal(vrmToRequestUrl('/workshop/123/Folder #1/a?.vrma'), '/workshop/123/Folder%20%231/a%3F.vrma');
 });
 
-test('MMD player hands the escaped URL to VMDLoader', async () => {
-    const loaded = [];
-    const local = loadContext({ THREE: {} });
+function loadMMDPlayer(loadAsync, parse) {
+    class FileLoader {
+        setResponseType(type) {
+            assert.equal(type, 'arraybuffer');
+            return this;
+        }
+        loadAsync(url) { return loadAsync(url); }
+    }
+    const local = loadContext({ THREE: { FileLoader } });
     const MMDAnimation = vm.runInContext('MMDAnimation', local);
     const animation = new MMDAnimation({ currentModel: { mesh: {} } });
-    animation._getMMDModule = async () => ({
-        VMDLoader: class {
-            load(url, onLoad, onProgress, onError) { loaded.push(url); onError(new Error('fixture stop')); }
-        },
+    animation._getMMDModule = async () => ({ VmdObject: { ParseFromBuffer: parse } });
+    return animation;
+}
+
+test('MMD player hands the escaped URL to FileLoader', async () => {
+    const loaded = [];
+    const animation = loadMMDPlayer(async url => {
+        loaded.push(url);
+        throw new Error('fixture stop');
     });
     await assert.rejects(animation.loadAnimation('/user_mmd/animation/Dance #1.vmd'), /fixture stop/);
     assert.deepEqual(loaded, ['/user_mmd/animation/Dance%20%231.vmd']);
@@ -180,17 +191,17 @@ test('VRM player keeps a saved query on .vrma.gz and still takes the gzip branch
     ]);
 });
 
-test('MMD player keeps a saved query after .vmd', async () => {
+test('MMD player keeps a saved query after .vmd and rejects malformed downloads', async () => {
     const loaded = [];
-    const local = loadContext({ THREE: {} });
-    const MMDAnimation = vm.runInContext('MMDAnimation', local);
-    const animation = new MMDAnimation({ currentModel: { mesh: {} } });
-    animation._getMMDModule = async () => ({
-        VMDLoader: class {
-            load(url, onLoad, onProgress, onError) { loaded.push(url); onError(new Error('fixture stop')); }
-        },
+    const invalid = new ArrayBuffer(3);
+    const animation = loadMMDPlayer(async url => {
+        loaded.push(url);
+        return invalid;
+    }, buffer => {
+        assert.equal(buffer, invalid);
+        throw new Error('Invalid VMD data');
     });
-    await assert.rejects(animation.loadAnimation('/user_mmd/animation/Dance #1.vmd?v=1'), /fixture stop/);
+    await assert.rejects(animation.loadAnimation('/user_mmd/animation/Dance #1.vmd?v=1'), /Invalid VMD data/);
     assert.deepEqual(loaded, ['/user_mmd/animation/Dance%20%231.vmd?v=1']);
 });
 
