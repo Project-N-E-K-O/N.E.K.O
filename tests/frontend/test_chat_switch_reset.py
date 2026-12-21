@@ -247,7 +247,7 @@ def test_stale_socket_onmessage_does_not_replay_old_messages_or_audio(
 
             staleSocket.onmessage({
                 data: JSON.stringify({
-                    type: 'gemini_response',
+                    type: 'assistant_response',
                     text: 'stale should be ignored。',
                     isNewMessage: true
                 })
@@ -256,7 +256,7 @@ def test_stale_socket_onmessage_does_not_replay_old_messages_or_audio(
 
             liveSocket.onmessage({
                 data: JSON.stringify({
-                    type: 'gemini_response',
+                    type: 'assistant_response',
                     text: 'live should remain。',
                     isNewMessage: true
                 })

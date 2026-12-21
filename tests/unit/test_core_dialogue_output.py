@@ -66,7 +66,7 @@ async def test_default_desktop_keeps_existing_text_and_terminal_protocol(make_ma
     assert await publish(manager)
     await manager._emit_turn_end("request-A")
     frames = manager.websocket.messages
-    assert frames[0]["type"] == "gemini_response"
+    assert frames[0]["type"] == "assistant_response"
     assert frames[0]["request_id"] == "request-A"
     assert frames[0]["turn_id"] == "turn-A"
     assert frames[-1] == {"type": "system", "data": "turn end", "request_id": "request-A"}

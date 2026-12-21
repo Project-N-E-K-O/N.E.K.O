@@ -306,6 +306,12 @@ def get_character_gender_kind(payload: object) -> str:
     return ""
 
 
+def get_shipped_gender_values(language: str) -> tuple[str, str]:
+    """The ``(male, female)`` words the default cards of a full locale code are written with."""
+    table = _VALUE_TRANSLATIONS.get(language) or {}
+    return table.get("男", "男"), table.get("女", "女")
+
+
 def resolve_master_display_name(master_basic_config: object, fallback_name: str = "") -> str:
     """Resolve the user's preferred display name across all localized profile schemas."""
     nickname = get_character_nickname(master_basic_config)

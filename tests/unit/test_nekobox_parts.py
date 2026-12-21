@@ -640,9 +640,9 @@ def _page() -> HeadlessFrontend:
 async def test_reply_chunks_are_assembled_until_turn_end():
     page = _page()
     page._on_message({"type": "user_activity"})
-    page._on_message({"type": "gemini_response", "text": "Hel", "isNewMessage": True, "request_id": "r1", "turn_id": "t1"})
-    page._on_message({"type": "gemini_response", "text": "lo.", "isNewMessage": False, "request_id": "r1"})
-    page._on_message({"type": "gemini_response", "text": "Second bubble", "isNewMessage": True, "request_id": "r1"})
+    page._on_message({"type": "assistant_response", "text": "Hel", "isNewMessage": True, "request_id": "r1", "turn_id": "t1"})
+    page._on_message({"type": "assistant_response", "text": "lo.", "isNewMessage": False, "request_id": "r1"})
+    page._on_message({"type": "assistant_response", "text": "Second bubble", "isNewMessage": True, "request_id": "r1"})
     assert page.turn_in_progress
     page._on_message({"type": "system", "data": "turn end", "request_id": "r1"})
     turn = page._turns.get_nowait()
@@ -654,9 +654,9 @@ async def test_reply_chunks_are_assembled_until_turn_end():
 
 async def test_discarded_response_drops_the_text_so_far():
     page = _page()
-    page._on_message({"type": "gemini_response", "text": "bad start", "isNewMessage": True, "request_id": "r1"})
+    page._on_message({"type": "assistant_response", "text": "bad start", "isNewMessage": True, "request_id": "r1"})
     page._on_message({"type": "response_discarded", "request_id": "r1"})
-    page._on_message({"type": "gemini_response", "text": "better", "isNewMessage": True, "request_id": "r1"})
+    page._on_message({"type": "assistant_response", "text": "better", "isNewMessage": True, "request_id": "r1"})
     page._on_message({"type": "system", "data": "turn end", "request_id": "r1"})
     turn = page._turns.get_nowait()
     assert turn.text == "better" and turn.discarded == 1
@@ -665,7 +665,7 @@ async def test_discarded_response_drops_the_text_so_far():
 
 async def test_pushed_turns_without_a_request_id_are_unsolicited():
     page = _page()
-    page._on_message({"type": "gemini_response", "text": "Still there?", "isNewMessage": True, "turn_id": "p1"})
+    page._on_message({"type": "assistant_response", "text": "Still there?", "isNewMessage": True, "turn_id": "p1"})
     page._on_message({"type": "system", "data": "turn end agent_callback"})
     turns = page.take_unsolicited()
     assert [(turn.kind, turn.text, turn.end_marker) for turn in turns] == [

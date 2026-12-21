@@ -263,17 +263,6 @@ export interface LegacyTurnFields {
     _nekoCompactCaptionSegmentId: string;
 }
 
-/**
- * 旧版桌面壳（lanlan_frd）直接读写的三个旧全局名。它们只是别名：读写都转到
- * 新名（`_assistantReplyQueue` / `_assistantReplyVersion` / `createAssistantBubble`），
- * 不另存状态。旧版桌面壳在读，下一个桌面版本发出后删。
- */
-export interface DesktopShellLegacyAliases {
-    _realisticGeminiQueue: QueueItem[];
-    _realisticGeminiVersion: number;
-    createGeminiBubble: ChatCommands['createAssistantBubble'];
-}
-
 export type TurnEvent =
     | { type: 'legacy-write'; field: keyof LegacyTurnFields }
     | { type: 'reset'; reason: string; version: number }
@@ -481,7 +470,7 @@ interface MasterNames {
     master_nickname?: string;
 }
 
-export interface AdapterWindow extends MasterNames, Partial<LegacyTurnFields>, Partial<DesktopShellLegacyAliases>,
+export interface AdapterWindow extends MasterNames, Partial<LegacyTurnFields>,
     Pick<Window, 'location' | 'addEventListener' | 'dispatchEvent'>,
     Partial<Pick<AppChat, 'getCurrentTimeString' | 'checkAndUnlockFirstDialogueAchievement' |
         'appendMessage' | 'createAssistantBubble' | 'processRealisticQueue' | 'setReactMessageStatus' |

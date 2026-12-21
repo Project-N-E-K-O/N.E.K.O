@@ -269,6 +269,12 @@ class _Roster:
     # Abandon a waiting handover on cancellation, denial, reload, character
     # switch or a new holder taking the vacant slot, even if it leaves again.
     handover_gen: int = 0
+    # A reconnect of the same page cannot revive a withdrawn grant. Pages
+    # without a stamp only have a connection identity, never a shared key.
+    declined_pages: dict[str | int, int] = field(default_factory=dict)
+
+    def declined(self, terminal: Terminal) -> bool:
+        return self.declined_pages.get(terminal.pid or terminal.seq) == self.handover_gen
 
     def readers(self) -> list[Terminal]:
         return [t for t in self.terminals if t.role == ROLE_READONLY]
@@ -276,6 +282,7 @@ class _Roster:
     def set_holder(self, terminal: Terminal) -> None:
         if self.holder is None:
             self.handover_gen += 1
+        self.declined_pages.clear()
         self.holder = terminal
 
     def active(self) -> list[Terminal]:
@@ -749,15 +756,18 @@ def _expire(terminal: Terminal, manager: Any) -> None:
 
 def _eligible_reader(roster: _Roster, manager: Any, candidates: Iterable[Terminal]) -> Terminal | None:
     return next((t for t in candidates if t.role == ROLE_READONLY and not t.closing
+                 and not roster.declined(t)
                  and not _reload_stale(roster, t, manager)
                  and window.matches(t.websocket, roster.lanlan_name, manager)), None)
 
 
-async def _recover_vacancy(roster: _Roster, generation: int, *, reserved: Terminal | None = None) -> None:
-    # A prior switch may still be draining when a controller is evicted or
-    # its reconnect reservation lapses. Wait only while this vacancy survives.
+async def _recover_vacancy(
+    roster: _Roster, generation: int, *, reserved: Terminal | None = None, reservation: _Reservation | None = None,
+) -> None:
+    # Cleanup and expiry share one handoff. If expiry overtakes a slow
+    # cleanup, the old reservation no longer matches and only expiry may win.
     while (_rosters.get(roster.lanlan_name) is roster and roster.handover_gen == generation
-           and roster.holder is None and roster.reservation is None):
+           and roster.holder is None and roster.reservation is reservation):
         if roster.switching is None:
             await _switch(roster, None, old=None, reserved=reserved)
             return
@@ -812,9 +822,9 @@ def admit(
     takeover_from: Terminal | None = None
 
     if not active:
-        if reservation is None or reservation.matches(terminal):
+        if reservation is None or (reservation.matches(terminal) and not roster.declined(terminal)):
             terminal.role = ROLE_CONTROLLER
-        elif not reservation.strict and not (tid and tid in roster.seen_tids):
+        elif not reservation.strict and not roster.declined(terminal) and not (tid and tid in roster.seen_tids):
             # A terminal never seen here, with nothing else connected: this is
             # the single-terminal case (e.g. a new tab right after closing one).
             terminal.role = ROLE_CONTROLLER
@@ -841,9 +851,10 @@ def admit(
         # a refresh of the other would look like that terminal reloading.
         new_tid = str(uuid.uuid4())
         terminal.tid = new_tid
-    elif holder is None and ((reservation is not None and reservation.matches(terminal))
-                             or (expired_holder and reservation is None
-                                 and _eligible_reader(roster, manager, roster.waiting) is None)):
+    elif holder is None and not roster.declined(terminal) and (
+        (reservation is not None and reservation.matches(terminal))
+        or (expired_holder and reservation is None and _eligible_reader(roster, manager, roster.waiting) is None)
+    ):
         terminal.role = ROLE_CONTROLLER
 
     roster.terminals.append(terminal)
@@ -993,11 +1004,14 @@ async def finish_departure(departure: Departure | None) -> None:
     if departure is None or departure.grant_to is None:
         return
     roster = _rosters.get(departure.terminal.lanlan_name)
-    target = departure.grant_to
-    if (roster is None or roster.holder is not None or target not in roster.waiting
-            or roster.reservation is not departure.reservation):
+    if roster is None or roster.reservation is not departure.reservation:
         return
-    await _switch(roster, None, old=None, reserved=target)
+    recovery = _recover_vacancy(roster, roster.handover_gen, reserved=departure.grant_to,
+                                reservation=departure.reservation)
+    if roster.switching is not None:
+        _spawn(recovery)  # The previous switch may itself be waiting on disconnect.
+    else:
+        await recovery
 
 
 def _remove_reader(roster: _Roster, terminal: Terminal) -> None:
@@ -1446,16 +1460,14 @@ def _cancel_request(roster: _Roster, terminal: Terminal) -> None:
     if terminal not in roster.waiting:
         return
     roster.waiting.remove(terminal)
-    reservation = roster.reservation
-    if (roster.holder is None and reservation is not None and not reservation.strict
-            and reservation.kind == "tid" and reservation.value == terminal.tid):
-        # The departing controller reserved this request for its late cleanup.
-        # A cancelled request cannot be revived by that cleanup or its timer.
-        _cancel_reservation(roster)
+    if roster.holder is None:
+        # Withdraw only this application. Keep the cleanup barrier and timer
+        # so a remaining reader can take over when either completes.
+        roster.declined_pages[terminal.pid or terminal.seq] = roster.handover_gen
     # Said back on the connection: a desktop pet window shares it with the
     # chat window whose card was cancelled, and is still queued otherwise.
     _send_control(terminal, "queue", state="cancelled")
-    if not roster.waiting:
+    if not roster.waiting and roster.holder is not None:
         _end_cycle(roster, notify_holder=True)
 
 
@@ -1665,22 +1677,23 @@ async def _switch(
                     if (manager is None or _rosters.get(roster.lanlan_name) is not roster
                             or roster.reservation is not expected_reservation):
                         return False
-                    # A reservation follows only its original socket.
-                    # Reuse the explicit grant checks below, including UID eviction.
-                    if reserved is not None:
+                    # A withdrawn grant yields its place, not its identity, to the
+                    # next eligible reader. A replacement socket cannot inherit it.
+                    if reserved is not None and not roster.declined(reserved):
                         if reserved not in roster.terminals or reserved.role != ROLE_READONLY or reserved.closing:
                             return False
                         new = reserved
                 if new is None:
                     new = _eligible_reader(roster, manager, itertools.chain(roster.waiting, roster.terminals))
                     if new is None:
+                        _cancel_reservation(roster)
                         return False
                 else:
                     if new.role == ROLE_SUPERSEDED and new.pid:
                         # The requester's own reconnect inherited its place.
                         new = next((t for t in roster.waiting
                                     if t.role == ROLE_READONLY and t.pid == new.pid), new)
-                    if new.role != ROLE_READONLY:
+                    if new.role != ROLE_READONLY or (old is not None and roster.declined(new)):
                         return False
                     if not window.matches(new.websocket, roster.lanlan_name, manager):
                         _expire(new, manager)
