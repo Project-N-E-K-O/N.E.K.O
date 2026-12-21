@@ -6,7 +6,7 @@
           <div class="stream__turns" :style="{ transform: `translateY(${offset}px)` }">
             <div v-for="item in items" :key="String(item.key)" :ref="measure" :data-index="item.index">
               <TurnBlock
-                :hold="turns[item.index]!" :row="row" :latest="item.index === turns.length - 1" :fresh="isFresh(turns[item.index]!.id)"
+                :hold="turns[item.index]!" :row="row" :latest="turns[item.index] === latest" :fresh="isFresh(turns[item.index]!.id)"
                 @again="journal.ensure(turns[item.index]!.id)"
               />
             </div>
@@ -72,6 +72,8 @@ const scroller = ref<HTMLElement | null>(null)
 const inner = ref<HTMLElement | null>(null)
 const turns = computed(() => props.journal.turns.value)
 const ready = computed(() => props.journal.ready.value)
+/** The last turn: a line may stand after it that belongs to none. */
+const latest = computed(() => turns.value.filter((turn) => !isBetween(turn.id)).pop())
 const waiting = computed(() => store.sent.filter((item) => item.session === props.journal.session))
 
 // Those there when the conversation was opened did not just come in.
@@ -195,7 +197,7 @@ watch(() => waiting.value.length, (now, before) => {
   void nextTick(stick)
 })
 
-const whole = computed(() => turns.value[turns.value.length - 1]?.loaded.value ?? true)
+const whole = computed(() => latest.value?.loaded.value ?? true)
 /** The end was on the screen while the window was looked at: it is read. */
 function look() {
   if (!drawn.value || document.hidden || !atEnd()) return

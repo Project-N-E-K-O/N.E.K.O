@@ -25,7 +25,7 @@
             <!-- Kept while a question stands in its place: what was typed stays typed. -->
             <ComposerBox
               v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="stopping"
-              @send="(text, how) => store.say(session, text, how)" @stop="stop()" @typed="typedAt = Date.now()"
+              @send="(text, how) => store.say(session, text, how)" @stop="onStop" @typed="typedAt = Date.now()"
             />
           </div>
           <p v-if="(question || elsewhere) && draft.trim()" class="session__draft" data-testid="draft-kept"><NekoIcon :icon="iconEdit" :size="14" /><span>{{ t('composer.kept') }}<em>{{ t('composer.quoted', { text: draft.trim() }) }}</em></span></p>
@@ -171,7 +171,6 @@ const stopping = ref(false)
 async function stop(of: string = commission.value) {
   if (!of || stopping.value) return
   stopping.value = true
-  said.value = ''
   try {
     await stopCommission(of)
     if (!store.live) await store.loadSessions()
@@ -180,6 +179,11 @@ async function stop(of: string = commission.value) {
   } finally {
     stopping.value = false
   }
+}
+/** Pressed by itself. After an answer, what is said of that answer stays. */
+function onStop() {
+  said.value = ''
+  void stop()
 }
 const recalling = ref(false)
 async function recall() {

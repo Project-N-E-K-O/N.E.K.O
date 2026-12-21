@@ -327,6 +327,30 @@ test('answered here, it never says that it was answered elsewhere, whichever com
   await expect(field(page)).toBeVisible()
 })
 
+test('refused with a word, and stopped: that the word did not arrive is said, and stays', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  await page.route('**/answer', async (route) => {
+    const reply = await route.fetch()
+    await route.fulfill({ response: reply, json: { ...await reply.json(), note_taken: false } })
+  })
+  await page.getByTestId('ask-more').click()
+  await page.getByTestId('ask-note').fill('先别删')
+  await page.locator('[data-answer="stop"]').click()
+  await expect.poll(() => mock.state.calls.filter((call) => call.path.endsWith('/stop')).length).toBe(1)
+  await expect(page.locator('.session__draft')).toContainText('补的那句没送到')
+})
+
+test('a line after the last turn does not take its place: what can be done about it is still there', async ({ page }) => {
+  mock.set('stuck')
+  const list = mock.state.journals.get('s-xiaodi')!
+  list.push({ type: 'compacted', id: 'after', cursor: 900, rev: 900, at: Date.now() / 1000, turn: null, commission: null, tokens_before: 9, summary: '摘要' })
+  await open(page)
+  await expect(page.locator('.note--compacted')).toBeVisible()
+  await expect(page.getByTestId('turn-trouble')).toContainText('DeepSeek Harness')
+  await expect(page.getByTestId('trouble-act')).toBeVisible()
+})
+
 test('left before its end was on the screen, a conversation is not taken for read', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   mock.set('long')
