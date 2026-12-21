@@ -145,6 +145,12 @@ class _Question:
 _open: WeakValueDictionary[str, _Question] = WeakValueDictionary()
 
 
+def offered_this_turn(owner) -> bool:
+    """The role's single question slot stays used after a click or timeout."""
+    inbox = owner.component("action_confirmation")
+    return inbox is not None and inbox.revision >= owner.input_revision
+
+
 def offer(
     owner, question: str, callback: Callable[[], Awaitable[bool]], *, current: Callable[[], bool],
     on_unavailable: Callable[[], Awaitable[None]] | None = None,
@@ -165,9 +171,9 @@ def offer(
     card = _Question(owner, question, callback, current, controller or Controller(owner.manager), tool_arguments)
     if card.ticket.owner is not owner or not card.same_target():
         return False
-    inbox = owner.component("action_confirmation") or owner.attach("action_confirmation", _Inbox())
-    if inbox.revision >= owner.input_revision:
+    if offered_this_turn(owner):
         return False
+    inbox = owner.component("action_confirmation") or owner.attach("action_confirmation", _Inbox())
     inbox.interrupt()
     inbox.pending, inbox.revision = card, owner.input_revision
     _open[card.task_id] = card
@@ -175,26 +181,27 @@ def offer(
     return True
 
 
-async def offer_and_wait(owner, question, callback, *, current, controller) -> None:
-    """Wait only in a background tool job, never on the voice receive loop.
+async def offer_and_wait(owner, question, callback, *, current, controller) -> bool:
+    """Return whether a confirmation was delivered, never whether it ran.
 
     The caller owns both execution and its receipt. Closing the card does
     not imply consent: only answer() can release the original task to run.
     """
     if not offer(owner, question, callback, current=current, controller=controller, tool_arguments=True):
-        return
+        return False
     card = owner.component("action_confirmation").pending
     outcome = card.outcome = asyncio.get_running_loop().create_future()
     try:
         await card.closed.wait()
         if card.approval is None or not await card.approval:
-            return
+            return card.delivered
         # Run inside the original realtime tool task. A stop, new input or
         # disconnect cancels its await all the way into a cooperative handler.
         if outcome.get_loop().time() >= card.deadline or not card.same_target():
             outcome.set_result("not_taken")
-            return
+            return card.delivered
         outcome.set_result(await _execute(card))
+        return card.delivered
     finally:
         card.close()
         if not outcome.done():

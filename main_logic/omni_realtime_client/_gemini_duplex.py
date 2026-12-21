@@ -386,6 +386,12 @@ class DuplexConnection:
             temporary_epoch = None
             if self.tools_paused:
                 failed, result = True, {"error": "tools paused after stop", "stop": True, "retry": False}
+            elif never_ran and reply is not None and reply.is_error and isinstance(reply.output, dict):
+                # Return only the two local admission outcomes. Never forward
+                # arbitrary diagnostics or treat an unexecuted call as replayable.
+                reason = reply.output.get("error")
+                if reason in ("action_not_confirmed", "one_confirmation_per_turn"):
+                    result = {"error": reason, "retry": False}
             elif reply is not None and not never_ran:
                 if reply.expires_with_reply or reply.screen_evidence:
                     temporary_epoch = reply_epoch

@@ -357,14 +357,14 @@ async def prepare_duplex_cards(manager, session):
     def render():
         # Include a fresh localized reference envelope even when a shorter
         # one can be shared with existing advice. No cost on empty turns.
-        before, after = _advice_envelope("", locale)
+        before, after = _advice_envelope("", locale, card_only=True)
         allowance = max(0, 128 - count_tokens(before) - count_tokens(after) - 2)
         rows = []
         for key, card in snapshot:
-            row = {"status": card["status"], "summary": card["summary"]}
+            row = {"status": fence_safe(card["status"]), "summary": fence_safe(card["summary"])}
             text = json.dumps({"task_card": row}, ensure_ascii=False, separators=(",", ":"))
             cost = count_tokens("\n" + text)
-            rows.append((key, card, text, cost))
+            rows.append((key, card, text if row["summary"].strip() else "", cost))
         return rows, allowance
 
     try:
@@ -385,7 +385,7 @@ async def prepare_duplex_cards(manager, session):
             if cards.get(key) is not card:
                 continue
             cards.pop(key)
-            if card["role"] != role or callback_is_expired(card) or not card["summary"]:
+            if card["role"] != role or callback_is_expired(card) or not text:
                 continue
             size = len(text.encode("utf-8")) + 1
             if cost <= budget and size <= room:

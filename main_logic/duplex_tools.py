@@ -4,10 +4,20 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import unicodedata
 
 from main_logic import live_plugin
 from main_logic.role_runtime import action_confirm, runtime, settings
 from main_logic.tool_calling import ToolResult
+
+
+def _visible(text: str) -> str:
+    """Expose formatting controls while keeping readable Unicode and JSON escapes."""
+    return "".join(
+        json.dumps(ch, ensure_ascii=True)[1:-1]
+        if unicodedata.category(ch) in {"Cf", "Cc", "Cs", "Zl", "Zp"} else ch
+        for ch in text
+    )
 
 
 def _direct(host, tool, args):
@@ -34,9 +44,9 @@ async def dispatch(host, session, call):
     tool = registry.get(call.name)
     connection = session.ws
 
-    def declined():
+    def declined(reason="tool unavailable"):
         call.mark_never_ran()
-        return ToolResult(call.call_id, call.name, {"error": "action_not_confirmed", "retry": False}, is_error=True)
+        return ToolResult(call.call_id, call.name, {"error": reason, "retry": False}, is_error=True)
 
     def valid():
         return (connection is not None and connection.current() and host.session is session
@@ -57,8 +67,10 @@ async def dispatch(host, session, call):
     if not settings.enabled():
         return declined()
     owner = runtime.get_runtime(host)
-    if owner is None or action_confirm.pending(owner):
+    if owner is None:
         return declined()
+    if action_confirm.offered_this_turn(owner):
+        return declined("one_confirmation_per_turn")
     source = str(tool.metadata.get("source") or "")
     plugin = source.startswith("plugin:")
     if plugin and not live_plugin._eligible(tool):
@@ -72,7 +84,10 @@ async def dispatch(host, session, call):
         encoded = json.dumps(call.arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError, RecursionError):
         return declined()
-    question = f"{source} / {tool.name}\n{encoded}"
+    # JSON quoting distinguishes a literal backslash from an escaped
+    # character. Check the *displayed* length in the shared card service.
+    label = " / ".join(json.dumps(s, ensure_ascii=False)[1:-1] for s in (source, tool.name))
+    question = f"{_visible(label)}\n{_visible(encoded)}"
     result = None
 
     def current():
@@ -94,5 +109,7 @@ async def dispatch(host, session, call):
             raise RuntimeError("Duplex action outcome unknown")
         return True
 
-    await action_confirm.offer_and_wait(owner, question, execute, current=current, controller=controller)
-    return result if result is not None else declined()
+    shown = await action_confirm.offer_and_wait(owner, question, execute, current=current, controller=controller)
+    if result is not None:
+        return result
+    return declined("action_not_confirmed") if shown else declined()

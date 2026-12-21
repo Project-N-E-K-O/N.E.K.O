@@ -122,7 +122,8 @@ async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, cas
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["yes", "no", "off", "role_change", "replacement", "stop",
-                                  "read", "impersonation", "remote_old", "stale", "timeout", "long", "limit", "oversize"])
+                                  "read", "impersonation", "remote_old", "stale", "timeout", "long", "limit", "oversize",
+                                  "unicode", "escaped_overflow"])
 async def test_duplex_dispatch_requires_the_original_click(monkeypatch, case):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0" if case == "off" else "1")
     monkeypatch.setattr(composition, "install", lambda owner: None)
@@ -149,6 +150,10 @@ async def test_duplex_dispatch_requires_the_original_click(monkeypatch, case):
     runtime.get_runtime(host)
     session.ws = SimpleNamespace(current=lambda: True, tools_paused=False)
     title = "blue"
+    if case == "unicode":
+        title = "原文\u202e档案\u200b\u2066\U000e0001\u2069\\u202e"
+    if case == "escaped_overflow":
+        title = "\u200b" * 700
     if case in ("long", "limit", "oversize"):
         size = {"long": 1100, "limit": 4096, "oversize": 4097}[case]
         title += "海" * (size - len('plugin:notes / save\n{"title":"blue-END"}')) + "-END"
@@ -162,15 +167,22 @@ async def test_duplex_dispatch_requires_the_original_click(monkeypatch, case):
             handler.assert_awaited_once()
             host.websocket.send_json.assert_not_awaited()
             return
-        if case in ("off", "remote_old", "oversize"):
-            assert (await task).is_error
+        if case in ("off", "remote_old", "oversize", "escaped_overflow"):
+            rejected = await task
+            assert rejected.is_error and rejected.output == {"error": "tool unavailable", "retry": False}
+            host.websocket.send_json.assert_not_called()
             host._on_tool_call.assert_not_called()
             return
         assert not task.done()
         handler.assert_not_called()
         card = host.websocket.send_json.await_args.args[0]
         assert card["question"]["category"] == "tool_arguments"
-        assert json.loads(card["question"]["question"].split("\n", 1)[1]) == {"title": title}
+        shown = card["question"]["question"]
+        assert json.loads(shown.split("\n", 1)[1]) == {"title": title}
+        if case == "unicode":
+            import unicodedata
+            assert "原文" in shown and "档案" in shown and r"\u202e" in shown
+            assert all(unicodedata.category(c) != "Cf" for c in shown)
         payload = {"question_id": card["question_id"], "choice": "no" if case == "no" else "yes"}
 
         async def click():
@@ -189,7 +201,7 @@ async def test_duplex_dispatch_requires_the_original_click(monkeypatch, case):
         decision = await click()
         assert await click() == "not_taken"
         result = await asyncio.wait_for(task, 1)
-        if case in ("yes", "impersonation", "long", "limit"):
+        if case in ("yes", "impersonation", "long", "limit", "unicode"):
             assert decision == "applied" and not result.is_error
             handler.assert_awaited_once_with({"title": title})
         else:
@@ -277,7 +289,7 @@ async def test_duplex_card_at_next_text_request(monkeypatch, case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("retire", ["none", "stop", "turn", "close"])
+@pytest.mark.parametrize("retire", ["none", "stop", "turn", "close", "decline", "expire", "parallel", "sequential"])
 async def test_duplex_real_manager_admits_plugin_only_after_click(monkeypatch, retire):
     from tests.unit.test_core_reply_and_tool_dispatch import _host
 
@@ -324,6 +336,37 @@ async def test_duplex_real_manager_admits_plugin_only_after_click(monkeypatch, r
         card = host.websocket.send_json.await_args.args[0]
         await client.stream_audio(b"\x00\x11" * 1600)
         assert socket.sent and not any(e["event_type"] == "function_result" for e in socket.sent)
+        if retire in ("decline", "expire", "parallel", "sequential"):
+            async def reject():
+                return await action_confirm.answer(
+                    card["task_id"], {"question_id": card["question_id"], "choice": "no"},
+                    {"Lan": host}, action_scope="scope",
+                )
+
+            def receipts():
+                return {e["call_id"]: e for e in socket.sent if e["event_type"] == "function_result"}
+
+            if retire == "parallel":
+                conn._function_call(SimpleNamespace(name="save", call_id="two", arguments={"title": "red"}))
+                await until(lambda: "two" in receipts())
+            if retire == "expire":
+                action_confirm._open[card["task_id"]].deadline = 0
+                assert await reject() == "not_taken"
+            else:
+                assert await reject() == "declined"
+            await until(lambda: "one" in receipts())
+            if retire == "sequential":
+                conn._function_call(SimpleNamespace(name="save", call_id="two", arguments={"title": "red"}))
+                await until(lambda: "two" in receipts())
+            handler.assert_not_called()
+            assert not conn._unsent
+            assert receipts()["one"]["is_error"] is True
+            assert receipts()["one"]["result"] == {"error": "action_not_confirmed", "retry": False}
+            if retire in ("parallel", "sequential"):
+                assert receipts()["two"]["is_error"] is True
+                assert receipts()["two"]["result"] == {"error": "one_confirmation_per_turn", "retry": False}
+            return
+
         answer = asyncio.create_task(action_confirm.answer(
             card["task_id"], {"question_id": card["question_id"], "choice": "yes"},
             {"Lan": host}, action_scope="scope",
@@ -351,6 +394,13 @@ async def test_duplex_real_manager_admits_plugin_only_after_click(monkeypatch, r
         handler.assert_awaited_once_with({"title": "blue"})
         replies = [e for e in socket.sent if e["event_type"] == "function_result"]
         assert len(replies) == 1 and not replies[0]["is_error"]
+        # A second distinct write cannot reuse the first click.
+        conn._function_call(SimpleNamespace(name="save", call_id="two", arguments={"title": "red"}))
+        await until(lambda: not client._tool_tasks)
+        replies = [e for e in socket.sent if e["event_type"] == "function_result"]
+        assert replies[-1]["call_id"] == "two"
+        assert replies[-1]["result"] == {"error": "one_confirmation_per_turn", "retry": False}
+        handler.assert_awaited_once_with({"title": "blue"})
     finally:
         await client.close()
         runtime.retire(host)
