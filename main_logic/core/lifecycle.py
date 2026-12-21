@@ -1928,6 +1928,7 @@ class LifecycleMixin:
         """[Hot-swap related] Prewarm the pending session in the background"""
 
         live_session = self.session
+        live_socket = getattr(self, "websocket", None)
         if getattr(live_session, "waiting_for_voice_activation", False) is True:
             return
         boundary_id = getattr(self, "_memory_summary_boundary_id", None)
@@ -1985,7 +1986,12 @@ class LifecycleMixin:
 
             # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
             _, _, _, profiles, _, _, _, _, _ = await self._config_manager.aget_character_data()
-            await window.refresh_profiles(self, profiles, getattr(self, "websocket", None))
+            controller = getattr(self, "websocket", None)
+            if not still_current() or (controller is not live_socket and (
+                window.pin(controller) is not None or window.pin(live_socket) is not None
+            )):
+                return
+            await window.refresh_profiles(self, profiles, controller, prewarming_session=live_session)
             settings_voice_id = await self.asettings_voice_over_default(
                 self._get_voice_id(), core_config_snapshot,
             )

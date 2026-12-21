@@ -59,7 +59,7 @@ def same_character(manager, uid: str | None) -> bool:
     return uid is None or not isinstance(original, str) or original == uid
 
 
-async def refresh_profiles(manager, profiles, socket) -> None:
+async def refresh_profiles(manager, profiles, socket, *, prewarming_session=None) -> None:
     """Validate a newly read snapshot before using any prompt or voice from it."""
     name = getattr(manager, "lanlan_name", None)
     uid = unique_uid(profiles, name)
@@ -72,6 +72,14 @@ async def refresh_profiles(manager, profiles, socket) -> None:
     if manager.websocket is socket:
         manager.websocket = None
         manager._window_registry_uid = uid
+        if prewarming_session is not None:
+            # FixedSessions now hides this manager from disconnect cleanup.
+            # Bind retirement to the original session before close can yield.
+            # Renewal reset runs in the retirement worker. It would cancel
+            # this prewarm while it is still closing its own transport.
+            if manager.background_preparation_task is asyncio.current_task():
+                manager.background_preparation_task = None
+            manager.request_end_session(by_server=True, expected_session=prewarming_session)
         with suppress(Exception):
             await socket.close(code=CHANGED)
     raise asyncio.CancelledError("character changed during session preparation")

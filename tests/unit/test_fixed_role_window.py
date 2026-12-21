@@ -116,6 +116,86 @@ async def test_new_profile_detected_during_session_prepare_cannot_reassign_a_liv
     assert not window.matches(_fixed(SECOND), "Lan", original)
 
 
+def _profile(uid):
+    return ("tester", "cat", {}, _manager("cat", uid).character_basic_config, {}, {}, {}, {}, {})
+
+
+async def test_prewarm_rejecting_a_reused_name_retires_the_live_session_once(host, monkeypatch):
+    from tests.unit.session_handoff_harness import MemoryConfig, drain_manager, make_full_manager
+
+    monkeypatch.setattr(MemoryConfig, "get_character_data", lambda _: _profile(FIRST))
+    manager, _, clients = await make_full_manager(monkeypatch)
+    sessions, ids = host
+    sessions["cat"] = manager
+    page = _fixed()
+    connection = _connect(page, "cat")
+    await _until(lambda: manager.websocket is page)
+    client = manager.session = SimpleNamespace(close=AsyncMock())
+    manager._register_connection(client)
+    manager.is_active = True
+    listener = manager.message_handler_task = asyncio.create_task(asyncio.Event().wait())
+    manager._config_manager.aget_character_data = AsyncMock(return_value=_profile(SECOND))
+    close_sent, release = asyncio.Event(), asyncio.Event()
+    close = page.close
+
+    async def delayed_close(code):
+        await close(code)
+        close_sent.set()
+        await release.wait()
+
+    page.close = delayed_close
+    prep = manager.background_preparation_task = asyncio.create_task(manager._background_prepare_pending_session())
+    try:
+        await asyncio.wait_for(close_sent.wait(), 3)
+        await asyncio.wait_for(connection, 3)
+        await asyncio.wait_for(asyncio.gather(*manager._session_cleanup_tasks), 3)
+        assert page.close_code == 4409 and "cat" not in ids
+        assert manager.websocket is None and manager.pending_session is None
+        assert manager.session is None and not manager.is_active
+        assert listener.cancelled() and not prep.cancelling()
+        client.close.assert_awaited_once()
+        successor = manager.session = SimpleNamespace(close=AsyncMock())
+        controller = manager.websocket = _LiveSocket()
+        release.set()
+        await asyncio.wait_for(prep, 3)
+        assert manager.session is successor and manager.websocket is controller
+        successor.close.assert_not_called()
+    finally:
+        release.set()
+        await _close((page, connection))
+        await drain_manager(manager, clients, prep, listener)
+
+
+@pytest.mark.parametrize("change", ["session", "fixed_page", "ordinary_reconnect"])
+async def test_prewarm_rechecks_ownership_after_reading_profiles(monkeypatch, change):
+    from tests.unit.session_handoff_harness import MemoryConfig, drain_manager, make_full_manager
+
+    monkeypatch.setattr(MemoryConfig, "get_character_data", lambda _: _profile(FIRST))
+    manager, _, clients = await make_full_manager(monkeypatch)
+    ordinary = change == "ordinary_reconnect"
+    manager.websocket = _LiveSocket() if ordinary else _fixed()
+    manager.session = SimpleNamespace(close=AsyncMock())
+    controller = manager.websocket if change == "session" else (_LiveSocket() if ordinary else _fixed(tab="next"))
+    session = SimpleNamespace(close=AsyncMock()) if change == "session" else manager.session
+
+    async def read_then_replace():
+        manager.websocket, manager.session = controller, session
+        return _profile(FIRST if ordinary else SECOND)
+
+    manager._config_manager.aget_character_data = read_then_replace
+    # Observe whether preparation continues, stopping before any model call.
+    manager.asettings_voice_over_default = AsyncMock(side_effect=asyncio.CancelledError)
+    prep = manager.background_preparation_task = asyncio.create_task(manager._background_prepare_pending_session())
+    try:
+        await asyncio.wait_for(prep, 3)
+        assert manager.websocket is controller and not controller.closed
+        assert manager.session is session and manager.pending_session is None
+        session.close.assert_not_called()
+        assert manager.asettings_voice_over_default.await_count == int(ordinary)
+    finally:
+        await drain_manager(manager, clients, prep)
+
+
 async def test_named_page_returns_the_uid_of_its_model_snapshot(monkeypatch):
     row = {"_reserved": {"character_uid": FIRST, "avatar": {"model_type": "pngtuber"}}}
     data = ("User", "Default", {}, {"Lan": row})
@@ -184,6 +264,66 @@ async def test_fixed_reader_must_match_final_manager_after_wait_for_control(host
         assert [frame["role"] for frame in reader.control("role")] == ["readonly"]
     finally:
         await _close((controller, first), (reader, second))
+
+
+@pytest.mark.parametrize("outcome", ["buffered", "already_closed", "peer_gone", "cancel", "normal"])
+async def test_role_change_close_finishes_cleanup(host, monkeypatch, outcome, caplog):
+    from starlette.websockets import WebSocket
+
+    sessions, ids = host
+    previous = websocket_router._ws_active_count.get("Lan", 0)
+    replacement = _manager(uid=SECOND)
+    closing = asyncio.Event()
+    closes = []
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "websocket.connect"})
+    incoming.put_nowait({
+        "type": "websocket.receive", "text": '{"action":"stream_data","input_type":"text","data":"test"}',
+    })
+    incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
+
+    async def send(message):
+        if message["type"] == "websocket.close":
+            closes.append(message["code"])
+            closing.set()
+            if outcome == "peer_gone":
+                raise OSError("transport disconnected")
+            if outcome == "cancel":
+                await asyncio.Event().wait()
+
+    async def reload_role():
+        sessions["Lan"] = replacement
+        terminal_control.expire_mismatched_windows("Lan", replacement)
+        await asyncio.wait_for(closing.wait(), 2)
+
+    async def receive():
+        message = await incoming.get()
+        if outcome == "buffered" and message["type"] == "websocket.receive":
+            await reload_role()
+        return message
+
+    async def route(*_):
+        if outcome == "already_closed":
+            # A reload closes the fixed page while the route is still deciding.
+            await reload_role()
+        else:
+            sessions["Lan"] = replacement
+        return websocket_router.RouteClaim.UNCLAIMED
+
+    monkeypatch.setattr(websocket_router, "route_external_stream_message", route)
+    socket = WebSocket({"type": "websocket", "query_string": f"character_uid={FIRST}".encode()}, receive, send)
+    task = _connect(socket)
+    if outcome == "cancel":
+        await asyncio.wait_for(closing.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await asyncio.wait_for(task, 3)
+    assert "WebSocket handler error" not in caplog.text
+    assert closes == [4409]
+    assert "Lan" not in ids and websocket_router._ws_active_count["Lan"] == previous
+    assert not replacement.calls and not replacement.statuses and not replacement.cleanup_calls
 
 
 async def test_replaced_fixed_socket_cannot_end_or_clean_up_the_other_character(host):
