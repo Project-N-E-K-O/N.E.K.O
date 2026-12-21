@@ -868,8 +868,9 @@
 .imprint-radar-wrap {
     flex: none;
     width: 280px;
-    max-width: 100%;
-    margin-inline: max(var(--nk-s-6), calc(var(--radar-label, 0) * .62 * 12px - 55px));
+    --radar-pad: max(var(--nk-s-6), calc(var(--radar-label, 0) * .62 * 12px - 55px));
+    max-width: max(0px, 100% - 2 * var(--radar-pad));   /* 窄窗口里图自己缩，两侧的留白不往外撑 */
+    margin-inline: var(--radar-pad);
 }
 
 .imprint-radar-svg {

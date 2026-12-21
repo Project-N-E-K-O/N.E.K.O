@@ -490,6 +490,7 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 /* 窄窗口里两列放不下：下拉和说明排到名字下面 */
 @media (max-width: 640px) {
   .subscription-tiers { grid-template-columns: minmax(0, 1fr); }
+  .subscription-tier-row { row-gap: 4px; }
 }
 .subscription-tier-note { flex: 1 1 12em; min-width: 0; color: var(--nk-ink-3); font: var(--nk-type-note); }
 .field-row.subscription-key-row { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
