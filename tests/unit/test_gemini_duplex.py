@@ -1375,3 +1375,108 @@ async def test_duplex_padding_racing_normal_close_does_not_abort_reattach(monkey
         padding.cancel()
         await asyncio.gather(reader, padding, return_exceptions=True)
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["interaction.completed", None])
+async def test_duplex_natural_end_plays_buffer_in_order_before_recovery(monkeypatch, terminal):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    await client.connect("test")
+    conn = client.ws
+    client._recover_receive_loop_disconnect = AsyncMock()
+    chunks = [bytes([n, 0]) * 2400 for n in range(1, 7)]
+    times = []
+
+    async def played(_pcm):
+        times.append(conn.dialogue.clock())
+
+    client.on_audio_delta.side_effect = played
+    sock.push("output.audio.append", data=base64.b64encode(b"".join(chunks)))
+    if terminal:
+        sock.push(terminal)
+    else:
+        sock.items.put_nowait(None)
+    try:
+        await asyncio.wait_for(client.handle_messages(), 2)
+        assert [call.args[0] for call in client.on_audio_delta.await_args_list] == chunks
+        assert times[-1] - times[0] >= 0.30
+        assert not conn.queue and conn.queued_bytes == 0
+        client.on_audio_done.assert_awaited_once()
+        client.on_response_done.assert_awaited_once()
+        client._recover_receive_loop_disconnect.assert_awaited_once()
+        assert not sock.sent
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["interaction.cancelled", "interaction.canceled", "error"])
+async def test_duplex_abnormal_end_discards_buffer(monkeypatch, terminal):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    await client.connect("test")
+    conn = client.ws
+    sock.push("output.audio.append", data=base64.b64encode(b"\x01\x00" * 24000))
+    sock.push(terminal)
+    try:
+        await asyncio.wait_for(conn._events(), 1)
+        assert client.on_audio_delta.await_count <= 2
+        assert not conn.queue and not conn.queued_bytes
+        client.on_response_done.assert_not_awaited()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["interrupt", "retire"])
+async def test_duplex_natural_end_remains_interruptible_during_pause(monkeypatch, stop):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    await client.connect("test")
+    conn = client.ws
+    part = b"\x01\x00" * 2400
+    sock.push("output.audio.append", data=base64.b64encode(part + bytes(48000 * 5) + part))
+    sock.push("interaction.completed")
+    reader = asyncio.create_task(conn._events())
+    try:
+        await until(lambda: sock.items.empty() and client.on_audio_delta.called)
+        assert not reader.done()
+        if stop == "interrupt":
+            conn.interrupt()
+        else:
+            await client.close()
+        await asyncio.wait_for(reader, 1)
+        client.on_audio_delta.assert_awaited_once_with(part)
+        client.on_response_done.assert_not_awaited()
+        assert not conn.queue and not conn.queued_bytes
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_duplex_padding_detects_terminal_before_receive_finishes(monkeypatch):
+    sock = Socket()
+    client, _ = setup(monkeypatch, sock)
+    await client.connect("test")
+    conn = client.ws
+    client._recover_receive_loop_disconnect = AsyncMock()
+    part = b"\x01\x00" * 2400
+
+    async def terminal_before_yield(event):
+        assert event["event_type"] == "input.audio.append"
+        sock.push("interaction.completed")
+        raise RuntimeError("terminal")
+
+    sock.send = AsyncMock(side_effect=terminal_before_yield)
+    sock.push("output.audio.append", data=base64.b64encode(part * 5))
+    try:
+        await asyncio.wait_for(conn.run(), 2)
+        sock.send.assert_awaited_once()
+        assert client.on_audio_delta.await_count == 5
+        client.on_audio_done.assert_awaited_once()
+        client._recover_receive_loop_disconnect.assert_awaited_once()
+    finally:
+        await client.close()

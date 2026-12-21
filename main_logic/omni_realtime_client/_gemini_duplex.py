@@ -116,6 +116,7 @@ class DuplexConnection:
         } if client.has_tools() else {}
         self.reader = None
         self._admission = None
+        self._receive_ended = asyncio.Event()
 
     def current(self):
         return (
@@ -188,7 +189,7 @@ class DuplexConnection:
     async def _writable(self):
         # Called with send_lock held. Waiting on the condition releases it.
         await self.send_lock.wait_for(lambda: self._reattaching is None or not self.current())
-        return self.current() and self.socket is not None
+        return self.current() and not self._receive_ended.is_set() and self.socket is not None
 
     async def upload(self, pcm, *, sequence=0, route=None, silence=False):
         async with self.send_lock:
@@ -231,7 +232,12 @@ class DuplexConnection:
                 # padding writer before receive() finishes. Let the reader
                 # drain and reattach. Never retry user audio or tool results.
                 if not self._draining:
-                    raise
+                    # The SDK marks a terminal interaction unwritable before
+                    # yielding its final event. Give the reader a bounded
+                    # chance to report that end instead of cutting off audio.
+                    if not (self.queue or self.dialogue.has_audio):
+                        raise
+                    await asyncio.wait_for(self._receive_ended.wait(), 1)
 
     def _transcript(self, kind, event):
         key = getattr(event, "transcript_id", None)
@@ -274,7 +280,8 @@ class DuplexConnection:
 
     async def _answer_tool(self, owner, call_id, name, args):
         def valid():
-            return self.current() and self.client._tool_task_owner_is_current(owner)
+            return (self.current() and not self._receive_ended.is_set()
+                    and self.client._tool_task_owner_is_current(owner))
 
         def registered():
             return name in self.tools and any(
@@ -353,13 +360,34 @@ class DuplexConnection:
             return self.dialogue.play_until + gap
         return self.dialogue.play_until - _LEAD + 0.100
 
-    async def _pump(self):
-        dialogue = self.dialogue
-        now = dialogue.clock()
-        if self.queue and now >= self._next_playback():
+    async def _play_due(self):
+        if self.queue and self.dialogue.clock() >= self._next_playback():
             pcm, _ = self.queue.popleft()
             self.queued_bytes -= len(pcm)
-            await dialogue.play_audio(pcm)
+            await self.dialogue.play_audio(pcm)
+
+    async def _finish_playback(self):
+        # Only the local player remains live. Don't admit another input,
+        # wait for more SDK events, or push the whole backlog to the player.
+        dialogue = self.dialogue
+        while self.current() and not dialogue.muted and (self.queue or dialogue.has_audio):
+            due = self._next_playback() if self.queue else dialogue.play_until
+            delay = due - dialogue.clock()
+            if delay > 0:
+                # Recheck ownership even during a long pause between words.
+                await asyncio.sleep(min(delay, _GAP))
+            elif self.queue:
+                await self._play_due()
+            else:
+                # EOF replaces the quiet timer. Complete only after the
+                # last chunk has had time to play, before disconnect recovery.
+                dialogue.deadline = due
+                await dialogue.settle_output()
+                break
+
+    async def _pump(self):
+        dialogue = self.dialogue
+        await self._play_due()
         if self._admission is not None and self._admission.done():
             finished, self._admission = self._admission, None
             finished.result()
@@ -378,6 +406,13 @@ class DuplexConnection:
         return max(0.0, min(deadlines) - dialogue.clock()) if deadlines else None
 
     async def _events(self):
+        try:
+            if await self._read_events():
+                await self._finish_playback()
+        finally:
+            self._clear_playback()
+
+    async def _read_events(self) -> bool:
         # Never cancel a pending SDK read merely because a caption or a
         # playback timer fell due. A receive cancellation can detach a leg.
         pending = None
@@ -397,8 +432,8 @@ class DuplexConnection:
                     break
                 event = pending.result()
                 pending = None
-                if event is None:
-                    break
+                if event is None or event.event_type == "interaction.completed":
+                    return True
                 kind = event.event_type
                 if kind == "output.audio.append":
                     self._buffer(event.data)
@@ -415,9 +450,11 @@ class DuplexConnection:
                         await self.dialogue.flush_captions()
                 elif kind == "function_call":
                     self._function_call(event)
-                elif kind in ("interaction.completed", "interaction.cancelled", "interaction.canceled", "error"):
+                elif kind in ("interaction.cancelled", "interaction.canceled", "error"):
                     break
+            return False
         finally:
+            self._receive_ended.set()
             tasks = [task for task in (pending, self._admission) if task is not None]
             self._admission = None
             for task in tasks:
