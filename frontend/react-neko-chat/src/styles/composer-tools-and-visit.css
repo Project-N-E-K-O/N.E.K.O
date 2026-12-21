@@ -356,6 +356,21 @@
   }
 }
 
+/* 触屏没有悬停：照样一行加省略号，在字上左右滑动看全，滑动不算点选 */
+@media (hover: none) {
+  .composer-galgame-option-text {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    /* 按钮里的字平时不接指针，滑动要落在它自己身上 */
+    pointer-events: auto;
+  }
+
+  .composer-galgame-option-text-inner {
+    display: inline;
+  }
+}
+
 .composer-galgame-options.is-loading .composer-galgame-option {
   animation: composerGalgameLoadingPulse 1.6s ease-in-out infinite;
 }
