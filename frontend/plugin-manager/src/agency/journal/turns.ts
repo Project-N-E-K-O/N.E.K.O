@@ -4,7 +4,7 @@
  */
 import type {
   Artifact, AskEntry, BriefEntry, BriefFrom, CompactedEntry, FileChange, JournalEntry, NoticeEntry, PlanEntry,
-  ReplyEntry, ReportEntry, ThinkingEntry, ToolEntry, ToolKind, TurnEnd, TurnEntry, TurnOutline,
+  ReportEntry, ThinkingEntry, ToolEntry, ToolKind, TurnEnd, TurnEntry, TurnOutline,
 } from './types'
 
 /** What a step of a process can be. */
