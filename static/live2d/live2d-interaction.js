@@ -2143,20 +2143,24 @@ function getLive2DPeekDragCrop(event, pointer) {
     return { origin, offset, last: pointer, sequence: 0, pending: null };
 }
 
-// 只用主进程的系统光标辨别事件属于哪个窗口，仍按事件发生时的位置拖动。
-// 这样松手后移开的鼠标不会把已松开的模型带走。
+// 主进程读取的是处理 IPC 时的光标。松手时仅允许与事件吻合的采样辅助判断，
+// 两个窗口坐标都对不上时沿用上一次有效抓取点，避免跟着松手后移开的光标跳走。
 async function resolveLive2DPeekDragPoint(crop, pointer, releasing) {
+    const oldWindow = { x: pointer.x + crop.offset.x, y: pointer.y + crop.offset.y };
     let reference = crop.last;
     try {
         // 高频移动复用尚未返回的采样。松手单独采样，不能等旧的移动回包。
         if (releasing || !crop.pending) crop.pending = window.electronScreen?.getCursorPoint?.();
         const cursor = await crop.pending;
         if (Number.isFinite(cursor?.screenX) && Number.isFinite(cursor?.screenY)) {
-            reference = { x: cursor.screenX - crop.origin.x, y: cursor.screenY - crop.origin.y };
+            const sample = { x: cursor.screenX - crop.origin.x, y: cursor.screenY - crop.origin.y };
+            // 事件与系统光标可能有 1 CSS px 的取整差。若松手点与上次位置重合，优先保留它。
+            const matchesEvent = p => [pointer, oldWindow].some(candidate =>
+                Math.abs(candidate.x - p.x) <= 1 && Math.abs(candidate.y - p.y) <= 1);
+            if (!releasing || (!matchesEvent(crop.last) && matchesEvent(sample))) reference = sample;
         }
     } catch (_) { /* 主进程不可用时按上一个有效位置判断。 */ }
     finally { crop.pending = null; }
-    const oldWindow = { x: pointer.x + crop.offset.x, y: pointer.y + crop.offset.y };
     const distance = point => Math.hypot(point.x - reference.x, point.y - reference.y);
     return distance(oldWindow) < distance(pointer) ? oldWindow : pointer;
 }
@@ -2334,9 +2338,11 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     };
 
     const cancelLocalDragSession = () => {
-        // pointerup 已清理拖动 UI，但松手坐标可能仍在等主进程回包。
-        pendingPeekRelease = null;
-        if (!this._isDraggingModel) return;
+        // 松手后没有新手势时，取消等待中的采样。新手势越过阈值前，取消只属于这次按下。
+        if (!this._isDraggingModel) {
+            pendingPeekRelease = null;
+            return;
+        }
         releaseLocalDragUi();
         dragGrabLocalPoint = null;
         peekDragCrop = null;

@@ -645,6 +645,18 @@ test('peek release falls back to the last valid position when the cursor bridge 
     assert.deepEqual(settlements, [[121, 607, 142, 628]]);
 });
 
+for (const [clientY, cursorY, expectedY] of [[347, 428, 627], [627, 828, 627], [624, 905, 624]]) {
+    test(`post-release cursor at y=${cursorY} cannot switch the window used for y=${clientY}`, async () => {
+        const { window, send, settlements } = startPowerSavePeekDrag({ offsetX: 0, offsetY: 280 });
+        let finish;
+        window.electronScreen = { getCursorPoint: () => new Promise(resolve => { finish = resolve; }) };
+        send('pointerup', 141, clientY);
+        finish({ screenX: 142, screenY: cursorY });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(settlements, [[121, expectedY - 20, 142, expectedY + 1]]);
+    });
+}
+
 test('native resize can precede crop removal and synthetic moves do not end coordinate checks', async () => {
     const { window, model, bridge, send, settlements } = startPowerSavePeekDrag();
     window.electronScreen = { getCursorPoint: async () => ({ screenX: 1608, screenY: 460 }) };
@@ -697,7 +709,7 @@ for (const hideBeforeReply of [false, true]) {
     });
 }
 
-for (const action of ['blur', 'pointercancel', 'click', 'drag']) {
+for (const action of ['blur', 'pointercancel', 'click', 'cancelled click', 'drag']) {
     test(`a pending peek release followed by ${action} retains only the correct drag`, async () => {
         const { window, model, send, settlements, down } = startPowerSavePeekDrag();
         let finish;
@@ -707,10 +719,12 @@ for (const action of ['blur', 'pointercancel', 'click', 'drag']) {
             recordPointerEdgeRelease: (_, p) => hints.push([p.startScreenX, p.startScreenY, p.screenX, p.screenY])
         };
         send('pointerup', 130, 350);
-        if (action === 'click' || action === 'drag') {
+        if (action === 'click' || action === 'cancelled click' || action === 'drag') {
             down({ data: { global: { x: 1630, y: 500 }, originalEvent: { screenX: 1631, screenY: 501 } } });
             if (action === 'drag') {
                 send('pointermove', 1530, 550);
+            } else if (action === 'cancelled click') {
+                send('pointercancel', 1630, 500);
             } else {
                 window.live2dManager._canTriggerTouchSetArea = () => false;
                 send('pointerup', 1630, 500);
@@ -720,7 +734,7 @@ for (const action of ['blur', 'pointercancel', 'click', 'drag']) {
         }
         finish({ screenX: 1598, screenY: 464 });
         await new Promise(resolve => setImmediate(resolve));
-        if (action === 'click') {
+        if (action === 'click' || action === 'cancelled click') {
             assert.deepEqual(settlements, [[1577, 443, 1598, 464]]);
             assert.deepEqual(hints, [[1588, 334, 1598, 464]]);
         } else {
