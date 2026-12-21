@@ -469,6 +469,43 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
         await service.stop()
 
 
+@pytest.mark.parametrize("legacy_title, topic, question", [
+    ("官方文档和问题反馈", "guide-009", "遇到bug去哪里反馈"),
+    ("更新知识文档和订阅", "guide-082", "资料更新后能恢复旧版本吗"),
+    ("有哪些内置插件", "guide-087", "怎么查看装了哪些插件"),
+])
+async def test_chinese_only_upgrade_preserves_renamed_topics(tmp_path, legacy_title, topic, question):
+    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "project_guide_zh_cn_prerelease.json"
+    service = await _started(tmp_path)
+    try:
+        await _import(service, json.loads(fixture.read_text(encoding="utf-8")))
+        await service.set_entry_disabled(PACK_ID, legacy_title, True)
+    finally:
+        await service.stop()
+    registry = load_registry(tmp_path)
+    prior = replace(registry.packs[PACK_ID], origin="builtin", enabled=True, auto_context=True)
+    assert prior.pack_sha256 == knowledge_service._CHINESE_PROJECT_GUIDE_SHA256
+    knowledge_service.save_registry(tmp_path, registry.with_pack(prior))
+
+    service = knowledge_service.KnowledgeService(tmp_path, project_guide=GUIDES / f"{PACK_ID}.json")
+    try:
+        await service.start()
+        record = load_registry(tmp_path).packs[PACK_ID]
+        assert record.enabled and record.auto_context
+        assert not (await service.turn_context(text=question, language="zh-CN"))["knowledge"]["card_ids"]
+        titles = {}
+        for language in LANGUAGES:
+            path = GUIDES / f"neko.project-guide.{language}.json"
+            cards = json.loads(path.read_text(encoding="utf-8"))["entries"]
+            titles[language] = next(c["title"] for c in cards if f"translation:{topic}:{language}" in c["tags"])
+        assert set(record.disabled_titles) == {title_key(title) for title in titles.values()}
+        await service.set_entry_disabled(PACK_ID, titles["zh-cn"], False)
+        context = await service.turn_context(text=question, language="zh-CN")
+        assert context["knowledge"]["card_ids"] == [f"{PACK_ID}/{title_key(titles['zh-cn'])}"]
+    finally:
+        await service.stop()
+
+
 def test_retired_guide_aliases_preserve_editions_without_disabling_unrelated_titles():
     def card(title, topic, language, *aliases):
         return knowledge_service.KnowledgeEntry(title, "", title, {"alias": aliases},

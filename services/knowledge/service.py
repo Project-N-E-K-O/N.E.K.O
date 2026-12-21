@@ -131,6 +131,13 @@ MAX_PACKS = 200
 STATUS_SOURCES = 12
 # Pre-release editions installed before the registry tracked the guide's revision.
 _CHINESE_PROJECT_GUIDE_SHA256 = "8873ef662f7b84dad379dbe5492982c99c128d97f3bd7a8c23c4832491c6ddf9"
+# The Chinese-only guide had no translation tags. Keep these former titles
+# out of search aliases because parts of the original questions have moved.
+_CHINESE_GUIDE_RENAMES = {
+    "官方文档和问题反馈": ("guide-009", "zh-cn"),
+    "更新知识文档和订阅": ("guide-082", "zh-cn"),
+    "有哪些内置插件": ("guide-087", "zh-cn"),
+}
 _LEGACY_MULTILINGUAL_GUIDES = frozenset({
     "449ff6710574239bb0934cfe0cddf4884d2790ee2e0367b304cd1dd21d341a82",
     "25d2932d893d1f3180e02b34a2d434849bb24aca13de272ef0157f4a1add0ef7",
@@ -155,7 +162,7 @@ def _guide_opt_outs(
     editions, unique_aliases = translation_names(
         (entry.key, entry.tags, entry.terms.get("alias", ())) for entry in entries
     )
-    by_name = unique_aliases | editions
+    by_name = _CHINESE_GUIDE_RENAMES | unique_aliases | editions
     old = {entry.key: edition for entry in old_entries
            if (edition := card_translation(entry.tags) or by_name.get(entry.key))}
     # An older installer could leave a retired title in the registry after a
