@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -249,6 +249,61 @@ async def test_prewarm_rechecks_ownership_after_reading_profiles(monkeypatch, ch
         assert manager.session is session and manager.pending_session is None
         session.close.assert_not_called()
         assert manager.asettings_voice_over_default.await_count == int(ordinary)
+    finally:
+        await drain_manager(manager, clients, prep)
+
+
+@pytest.mark.parametrize("phase", ["core", "profiles_pending", "profiles_reloaded", "voice", "region"])
+async def test_prewarm_reload_on_the_same_fixed_socket_cannot_publish_old_settings(monkeypatch, phase):
+    from tests.unit.session_handoff_harness import MemoryConfig, drain_manager, make_full_manager
+
+    monkeypatch.setattr(MemoryConfig, "get_character_data", lambda _: _profile(FIRST))
+    manager, _, clients = await make_full_manager(monkeypatch)
+    page = manager.websocket = _fixed()
+    live = manager.session = SimpleNamespace(close=AsyncMock())
+    manager.input_mode = "text"
+    fresh = _profile(FIRST)[3]
+    fresh["cat"]["_reserved"]["voice_id"] = "new-voice"
+    reads = 0
+
+    def reload():
+        manager._reload_pending = phase == "profiles_pending"
+        if not manager._reload_pending:
+            manager._reload_generation = getattr(manager, "_reload_generation", 0) + 1
+        manager.character_basic_config = fresh
+        manager.core_api_type = "new-route"
+        manager.voice_id = "new-voice"
+
+    async def core_config():
+        nonlocal reads
+        reads += 1
+        if (phase == "core" and reads == 1) or (phase == "region" and reads == 2):
+            reload()
+        return {**manager._config_manager.core, "CORE_URL": str(reads)}
+
+    async def character_data():
+        if phase in ("profiles_pending", "profiles_reloaded"):
+            reload()
+        return _profile(FIRST)
+
+    async def voice_settings(*_):
+        if phase == "voice":
+            reload()
+        return "old-voice"
+
+    manager._config_manager.aget_core_config = core_config
+    manager._config_manager.aget_character_data = character_data
+    manager.asettings_voice_over_default = voice_settings
+    manager._drop_free_voice_on_route_flip = Mock()
+    manager._create_offline_vlm_client = Mock(side_effect=asyncio.CancelledError)
+    prep = manager.background_preparation_task = asyncio.create_task(manager._background_prepare_pending_session())
+    try:
+        await asyncio.wait_for(prep, 3)
+        assert manager.websocket is page and not page.closed and manager.session is live
+        assert manager.character_basic_config is fresh
+        assert manager.core_api_type == "new-route" and manager.voice_id == "new-voice"
+        manager._drop_free_voice_on_route_flip.assert_not_called()
+        manager._create_offline_vlm_client.assert_not_called()
     finally:
         await drain_manager(manager, clients, prep)
 
