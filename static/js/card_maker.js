@@ -755,17 +755,16 @@
         else centerThreeCamera(window.vrmManager);
     }
 
-    async function loadMMDIdlePoseForEmbed(mgr) {
+    async function loadMMDIdleAnimation(mgr) {
         let idleAnimation = '';
         try {
             const response = await fetch('/api/characters');
             if (response.ok) {
                 const characters = await response.json();
                 const character = characters?.['猫娘']?.[currentCharaName];
-                const configured = Array.isArray(character?.mmd_idle_animations)
-                    ? character.mmd_idle_animations
-                    : [character?.mmd_idle_animation];
-                idleAnimation = configured.find(path => typeof path === 'string' && path.trim()) || '';
+                const configured = character?.mmd_idle_animations ?? character?.mmd_idle_animation;
+                const paths = Array.isArray(configured) ? configured : [configured];
+                idleAnimation = paths.find(path => typeof path === 'string' && path.trim()) || '';
             }
         } catch (error) {
             console.warn('[CardExport] 获取 MMD 待机姿势失败，使用内置姿势:', error);
@@ -775,16 +774,20 @@
             .filter((path, index, values) => path && values.indexOf(path) === index);
         for (const path of candidates) {
             try {
-                await mgr.loadAnimation(path, { immediate: true, fadeDuration: 0 });
-                // loadAnimation applies frame zero synchronously and leaves the
-                // action paused. Mark it paused explicitly so IK/Grant and the
-                // render loop do not turn the forge pose into a moving reference.
-                mgr.pauseAnimation?.();
-                mgr.currentModel?.mesh?.updateMatrixWorld?.(true);
-                return;
+                const clip = await mgr.loadAnimation(path, { immediate: true, fadeDuration: 0 });
+                if (!clip) return; // 加载已被新的请求取代
             } catch (error) {
                 console.warn('[CardExport] MMD 待机姿势加载失败:', path, error);
+                continue;
             }
+            // loadAnimation 已应用首帧。嵌入预览固定姿势，避免缩放窗口时构图漂移。
+            if (isEmbedMode) {
+                mgr.pauseAnimation?.();
+                mgr.currentModel?.mesh?.updateMatrixWorld?.(true);
+            } else {
+                mgr.playAnimation('idle');
+            }
+            return;
         }
     }
 
@@ -804,9 +807,7 @@
         }
         resizeModelRendererForCard('mmd');
         await window.mmdManager.loadModel(modelPath, { embed: isEmbedMode });
-        if (isEmbedMode) {
-            await loadMMDIdlePoseForEmbed(window.mmdManager);
-        }
+        await loadMMDIdleAnimation(window.mmdManager);
         // 制卡页居中；嵌入页使用与 Live2D/VRM 对称的左侧半身构图。
         resizeModelRendererForCard('mmd');
         if (isEmbedMode) frameMMDModelForEmbed(window.mmdManager);
