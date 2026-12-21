@@ -238,6 +238,8 @@ def _resolve_pngtuber_image_path(image_path: str, _config_manager, target_name: 
     return ""
 
 
+# ``lanlan_name`` is a legacy name for the character name. FastAPI takes the query
+# parameter name from the argument name, so route arguments keep it.
 @router.get("/page_config")
 async def get_page_config(response: Response, lanlan_name: str = "", model_boot: bool = False):
     """Get page config (lanlan_name and model_path); supports Live2D, VRM and MMD (Live3D) models."""
