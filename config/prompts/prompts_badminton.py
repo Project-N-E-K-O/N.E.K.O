@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from config.prompts._gender import gendered
+
 # Re-export, not dead weight: NEKO_CORE_LOCALES used to be defined in this
 # module and tests/unit/test_badminton_improvement_contract.py still reads it
 # off this namespace.
@@ -259,7 +261,7 @@ Você é {name}. {personality}
 Gere falas curtas de caminho rápido para o minijogo de badminton. Retorne apenas JSON, sem Markdown nem explicações.
 Regras:
 - Cada key obrigatório deve ter 2-4 falas curtas.
-- As falas devem soar como reação imediata da Yui, não como narração do sistema.
+- As falas devem soar como reação imediata ⟦da|do⟧ Yui, não como narração do sistema.
 - Não inclua mood, expression, intensity nem JSON de controle.
 
 Cada chave obrigatória inclui 2 exemplos que mostram o evento e o tom; escreva suas próprias falas no personagem, não copie os exemplos.
@@ -383,7 +385,7 @@ BADMINTON_DUEL_DIFFICULTY_CONTROL_PROMPTS = {
 
 def get_badminton_quick_lines_prompt(lang: str | None = None, mode: str = "spectator") -> str:
     locale = normalize_badminton_prompt_locale(lang)
-    prompt = BADMINTON_QUICK_LINES_PROMPTS[locale]
+    prompt = gendered(BADMINTON_QUICK_LINES_PROMPTS[locale])
     mode_name = _normalize_mode(mode)
     if mode_name == "spectator":
         return prompt
@@ -945,7 +947,7 @@ Decision rules:
 - With insufficient evidence, gameStance must be neutral_play.
 - neutral_play means ordinary play, not relationship repair or punishment.
 - In duel mode, punishing may start more serious or stronger only when NEKO is angry and recent evidence is strong.
-- If NEKO is low or withdrawn, the player's focused companionship in the badminton game may soften her slightly.
+- If NEKO is low or withdrawn, the player's focused companionship in the badminton game may soften ⟦her|him⟧ slightly.
 - A happy or ordinary opening may still drift into dissatisfaction during in-game interaction; this is not relationship-repair failure.
 - The player's in-game words may naturally affect mood later. This prompt only sets the opening.
 - If nekoInviteText is already NEKO's own invitation, openingLine must not repeat it.
@@ -1032,7 +1034,7 @@ _BADMINTON_PREGAME_CONTEXT_PROMPT_KO = """\
 _BADMINTON_PREGAME_CONTEXT_PROMPT_RU = """\
 Ты анализатор вступительного контекста бадминтонной мини-игры. Выводи только JSON, без Markdown и объяснений.
 
-Задача: по недавней истории и параметрам запуска решить, с каким начальным тоном NEKO должна войти в эту мини-игру. Обычная совместная игра является значением по умолчанию; не объясняй каждый запуск как утешение или восстановление отношений.
+Задача: по недавней истории и параметрам запуска решить, с каким начальным тоном NEKO ⟦должна|должен⟧ войти в эту мини-игру. Обычная совместная игра является значением по умолчанию; не объясняй каждый запуск как утешение или восстановление отношений.
 
 Поля вывода фиксированы:
 {
@@ -1061,7 +1063,7 @@ _BADMINTON_PREGAME_CONTEXT_PROMPT_RU = """\
 
 Ограничения: gameStance только neutral_play, teaching, soft_teasing, competitive, punishing, withdrawn. initialMood только calm, happy, angry, relaxed, sad, surprised. initialExpression только cheer, shock, hype, anticipate, bored, tease. initialIntensity только low, medium, high. initialDifficulty только max, lv2, lv3, lv4 и важна только в duel.
 
-Правила: при недостатке доказательств используй neutral_play. neutral_play означает обычную игру, не ремонт отношений и не наказание. В duel punishing может начать серьезнее только при злости NEKO и сильных доказательствах. Если NEKO подавлена или замкнута, сосредоточенная игра в бадминтон может немного смягчить ее. Если nekoInviteText уже является приглашением NEKO, не повторяй его в openingLine.
+Правила: при недостатке доказательств используй neutral_play. neutral_play означает обычную игру, не ремонт отношений и не наказание. В duel punishing может начать серьезнее только при злости NEKO и сильных доказательствах. Если NEKO ⟦подавлена или замкнута|подавлен или замкнут⟧, сосредоточенная игра в бадминтон может немного смягчить ⟦ее|его⟧. Если nekoInviteText уже является приглашением NEKO, не повторяй его в openingLine.
 
 Режимы: spectator — наблюдение со стороны, duel — поочередное соперничество.
 """
@@ -1098,7 +1100,7 @@ Devuelve exactamente estos campos:
 
 Restricciones: gameStance debe ser neutral_play, teaching, soft_teasing, competitive, punishing o withdrawn. initialMood debe ser calm, happy, angry, relaxed, sad o surprised. initialExpression debe ser cheer, shock, hype, anticipate, bored o tease. initialIntensity debe ser low, medium o high. initialDifficulty debe ser max, lv2, lv3 o lv4 y solo importa en duel.
 
-Reglas: con evidencia insuficiente usa neutral_play. neutral_play es juego ordinario, no reparación ni castigo. En duel, punishing puede empezar más serio solo si NEKO está enojada y hay evidencia fuerte. Si NEKO está decaída o retraída, concentrarse juntos en el bádminton puede suavizarla un poco. Si nekoInviteText ya es invitación de NEKO, openingLine no debe repetirla.
+Reglas: con evidencia insuficiente usa neutral_play. neutral_play es juego ordinario, no reparación ni castigo. En duel, punishing puede empezar más serio solo si NEKO está ⟦enojada|enojado⟧ y hay evidencia fuerte. Si NEKO está ⟦decaída o retraída|decaído o retraído⟧, concentrarse juntos en el bádminton puede ⟦suavizarla|suavizarlo⟧ un poco. Si nekoInviteText ya es invitación de NEKO, openingLine no debe repetirla.
 
 Modos: spectator observa desde la banda, duel es competencia por turnos.
 """
@@ -1135,7 +1137,7 @@ Retorne exatamente estes campos:
 
 Restrições: gameStance deve ser neutral_play, teaching, soft_teasing, competitive, punishing ou withdrawn. initialMood deve ser calm, happy, angry, relaxed, sad ou surprised. initialExpression deve ser cheer, shock, hype, anticipate, bored ou tease. initialIntensity deve ser low, medium ou high. initialDifficulty deve ser max, lv2, lv3 ou lv4 e só importa em duel.
 
-Regras: com evidência insuficiente use neutral_play. neutral_play é jogo comum, não reparo nem punição. Em duel, punishing pode começar mais sério apenas se NEKO estiver com raiva e houver evidência forte. Se NEKO estiver abatida ou retraída, focar juntos no badminton pode suavizá-la um pouco. Se nekoInviteText já for convite da NEKO, openingLine não deve repetir.
+Regras: com evidência insuficiente use neutral_play. neutral_play é jogo comum, não reparo nem punição. Em duel, punishing pode começar mais sério apenas se NEKO estiver com raiva e houver evidência forte. Se NEKO estiver ⟦abatida ou retraída|abatido ou retraído⟧, focar juntos no badminton pode ⟦suavizá-la|suavizá-lo⟧ um pouco. Se nekoInviteText já for convite ⟦da|do⟧ NEKO, openingLine não deve repetir.
 
 Modos: spectator observa da lateral, duel é disputa por turnos.
 """

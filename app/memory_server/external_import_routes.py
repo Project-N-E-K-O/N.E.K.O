@@ -18,6 +18,7 @@ from datetime import datetime
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from config.prompts._gender import prompt_character
 from utils.language_utils import is_supported_language_code, language_context, normalize_language_code
 from memory.external_import_target import ImportTargetChanged, resolve_import_target
 from memory.external_markdown_import import MAX_ENTRIES, MAX_ENTRY_CHARS
@@ -248,7 +249,7 @@ async def _import_external_markdown(
         explicit_language,
         render_language=request.render_language,
     )
-    with language_context(memory_language):
+    with language_context(memory_language), prompt_character(name):
         async def _fuse_and_mark(entity: str, entity_candidates: list[dict]):
             outcome = await _routes.runtime.persona_manager.afuse_external_facts(
                 name, entity, entity_candidates, request.source_format,
@@ -346,7 +347,7 @@ async def _import_external_markdown(
     daily_added = 0
     if daily_candidates:
         try:
-            with language_context(memory_language):
+            with language_context(memory_language), prompt_character(name):
                 def _on_daily_progress(update: dict) -> None:
                     progress.update(update)
                     progress['stage'] = 'daily'

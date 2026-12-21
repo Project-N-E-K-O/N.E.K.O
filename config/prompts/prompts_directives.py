@@ -1196,7 +1196,7 @@ PROACTIVE_FORMAT_FIX_INSTRUCTION = {
         "말며, 태그와 본문 외에는 아무것도 출력하지 마세요."
     ),
     'ru': (
-        "[Исправь формат] Прошлый вывод не соответствовал формату — ты выдал правила, как "
+        "[Исправь формат] Прошлый вывод не соответствовал формату — ты ⟦выдала|выдал⟧ правила, как "
         "будто это сообщение. Перепиши: первая строка — один тег источника (выбери из тегов, "
         "перечисленных в разделе формата вывода выше, напр. [CHAT], [WEB], [MUSIC], [MEME]), "
         "далее со следующей строки — только сами слова, которые ты скажешь {master_name}; если "
@@ -1227,7 +1227,7 @@ PROACTIVE_FORMAT_FIX_INSTRUCTION = {
 def render_format_fix_instruction(lang: str, master_name: str = "") -> str:
     """Render the "format fix" self-rescue instruction. ``master_name`` defaults to a neutral placeholder."""
     short = _norm_lang(lang)
-    template = PROACTIVE_FORMAT_FIX_INSTRUCTION.get(short) or PROACTIVE_FORMAT_FIX_INSTRUCTION['en']
+    template = _loc(PROACTIVE_FORMAT_FIX_INSTRUCTION, short)
     return template.format(master_name=master_name or _DEFAULT_ADDRESSEE.get(short, "them"))
 
 
