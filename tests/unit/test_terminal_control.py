@@ -2471,6 +2471,8 @@ async def test_old_disconnect_cannot_replay_a_cancelled_or_replaced_grant(monkey
             if interrupt.startswith("cancel"):
                 _request(waiter, "cancel")
                 await _until(lambda: waiter.control("queue")[-1]["state"] == "cancelled")
+                await _settle()
+                assert roster.holder is None  # cleanup has not finished and the timer has not fired
             else:
                 terminal_control._set_reservation(roster, "pid", "pid-d", strict=True)
                 successor = roster.reservation
@@ -2479,13 +2481,12 @@ async def test_old_disconnect_cannot_replay_a_cancelled_or_replaced_grant(monkey
         manager.cleanup_gate.set()
         await asyncio.wait_for(first, 2)
         await _settle()
-        assert roster.holder is None and not waiter.control("action_scope")
+        assert not waiter.control("action_scope")
         if interrupt.startswith("cancel"):
             assert roster.reservation is None
-            _request(next_page)
-            await _until(lambda: manager.websocket is next_page)
+            assert manager.websocket is next_page and roster.holder.websocket is next_page
         else:
-            assert roster.reservation is successor
+            assert roster.holder is None and roster.reservation is successor
     finally:
         manager.cleanup_gate.set()
         await _close((holder, first), (waiter, second), (next_page, third))
@@ -2530,6 +2531,86 @@ async def test_new_character_reservation_supersedes_a_lapsed_grant_even_when_bot
     finally:
         manager.cleanup_gate.set()
         await asyncio.gather(*timers, return_exceptions=True)
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queue", ["reader", "second_waiter", "alone"])
+async def test_withdrawn_waiter_never_wins_a_lapsed_handoff(monkeypatch, queue) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager, ids, holder, first, waiter, second = await _two_terminals(monkeypatch, _SlowCleanupManager())
+    pairs = [(holder, first), (waiter, second)]
+    roster = terminal_control._rosters["Lan"]
+    other = _LiveSocket("other", "other")
+    try:
+        _request(waiter)
+        await _until(lambda: holder.control("check"))
+        if queue != "alone":
+            pairs.append((other, _connect(other)))
+            await _until(lambda: other.control("role"))
+            _request(other)
+            await _until(lambda: other.control("denied"))
+            assert other.control("denied")[-1]["reason"] == "another_request"
+            assert [t.websocket for t in roster.waiting] == [waiter]
+            if queue == "second_waiter":
+                # The current UI admits one request. Also exercise the review's
+                # hypothetical multi-request state without changing that rule.
+                roster.waiting.append(roster.readers()[-1])
+        holder.hang_up()
+        await _until(lambda: roster.holder is None)
+        async with manager.websocket_lock:
+            manager.cleanup_gate.set()
+            await _until(lambda: roster.switching)
+            reservation = roster.reservation
+            roster.reservation_timer.cancel()
+            reservation.expires_at = time.monotonic() - 1
+            lapse = asyncio.create_task(terminal_control._reservation_lapsed(roster, reservation))
+            await _settle()
+            _request(waiter, "cancel")
+            await _until(lambda: waiter.control("queue")[-1]["state"] == "cancelled")
+        await asyncio.wait_for(asyncio.gather(first, lapse), 2)
+        await _settle()
+        assert not waiter.control("action_scope")
+        if queue == "alone":
+            assert roster.holder is None and manager.websocket is None
+            _request(waiter)
+            await _until(lambda: manager.websocket is waiter)
+        else:
+            assert manager.websocket is other and roster.holder.websocket is other
+            assert ids["Lan"] == roster.holder.session_uuid
+            assert other.control("action_scope") == [_scope_frame(other)]
+    finally:
+        manager.cleanup_gate.set()
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("close_first", [True, False])
+async def test_reconnect_does_not_revive_a_cancelled_handoff(monkeypatch, close_first) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    manager, _ids, holder, first, waiter, second = await _two_terminals(monkeypatch, _SlowCleanupManager())
+    pairs = [(holder, first), (waiter, second)]
+    try:
+        _request(waiter)
+        await _until(lambda: holder.control("check"))
+        holder.hang_up()
+        roster = terminal_control._rosters["Lan"]
+        await _until(lambda: roster.holder is None)
+        _request(waiter, "cancel")
+        await _until(lambda: waiter.control("queue")[-1]["state"] == "cancelled")
+        if close_first:
+            await _close((waiter, second))
+        again = _LiveSocket("tid-b", "pid-b")
+        pairs.append((again, _connect(again)))
+        await _until(lambda: again.control("role") or manager.websocket is again)
+        manager.cleanup_gate.set()
+        await asyncio.wait_for(first, 2)
+        await _settle()
+        assert roster.holder is None and not again.control("action_scope")
+        _request(again)
+        await _until(lambda: manager.websocket is again)
+    finally:
+        manager.cleanup_gate.set()
         await _close(*pairs)
 
 
