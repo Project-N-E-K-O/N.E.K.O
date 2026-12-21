@@ -5,17 +5,14 @@
     </template>
     <template v-else>
       <BriefBubble v-for="brief in view.briefs" :key="brief.id" :from="fromWords(brief)" :time="momentWords(brief.at, now, locale)" :text="brief.text" :fresh="fresh" />
-      <div class="turn__who">
-        <FamiliarBadge size="lg" :avatar="row.avatar" :preset="row.preset" :runtime="row.runtime" :pose="view.end === null ? pose : 'idle'" />
-        <span class="turn__name">{{ row.name }}</span>
-        <span class="turn__time">{{ momentWords(view.at, now, locale) }}</span>
-      </div>
+      <SpeakerLine class="turn__who" :row="row" :at="view.at" :live="view.end === null && lastWho < 0" />
       <div class="turn__body">
         <template v-if="view.loaded">
           <template v-for="(piece, index) in view.pieces" :key="piece.id">
               <ProcessGroup v-if="piece.kind === 'process'" :block="piece" :end="view.end" :waiting="waiting && index === lastProcess" />
               <ReplyBlock v-else-if="piece.kind === 'reply'" :text="piece.text" :draft="piece.draft" />
               <BriefBubble v-else-if="piece.kind === 'brief'" class="turn__aside" :from="fromWords(piece.entry)" :time="momentWords(piece.entry.at, now, locale)" :text="piece.entry.text" />
+              <SpeakerLine v-else-if="piece.kind === 'who'" class="turn__again" :row="row" :at="piece.at" :live="view.end === null && index === lastWho" />
               <LineNote v-else :entry="piece.entry" />
             </template>
           <p v-if="writing" class="turn__writing"><i class="nk-star" /><span>{{ t('turn.writing') }}</span></p>
@@ -36,10 +33,10 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BriefBubble from './BriefBubble.vue'
-import FamiliarBadge from './FamiliarBadge.vue'
 import LineNote from './LineNote.vue'
 import ProcessGroup from './ProcessGroup.vue'
 import ReplyBlock from './ReplyBlock.vue'
+import SpeakerLine from './SpeakerLine.vue'
 import TurnTail from './TurnTail.vue'
 import { momentWords } from '../format'
 import { isBetween } from '../journal/journal'
@@ -47,7 +44,6 @@ import type { TurnHold } from '../journal/journal'
 import { countedOfOutline } from '../journal/turns'
 import type { LineBlock } from '../journal/turns'
 import type { BriefEntry, SessionRow } from '../journal/types'
-import { poseOf } from '../sessions/status'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
@@ -61,8 +57,9 @@ const view = computed(() => props.hold.view.value)
 const failed = computed(() => props.hold.failed.value)
 const between = computed(() => isBetween(props.hold.id))
 const lines = computed(() => view.value.pieces.filter((piece): piece is LineBlock => piece.kind === 'line'))
-const pose = computed(() => poseOf(props.row))
 const waiting = computed(() => view.value.end === null && props.row.state === 'waiting_user')
+/** Of several lines with its name in one turn, the last is where it is now. */
+const lastWho = computed(() => view.value.pieces.map((piece) => piece.kind).lastIndexOf('who'))
 const lastProcess = computed(() => view.value.pieces.map((piece) => piece.kind).lastIndexOf('process'))
 const writing = computed(() => {
   const last = view.value.pieces[view.value.pieces.length - 1]
@@ -79,11 +76,9 @@ function fromWords(brief: BriefEntry): string {
 <style scoped>
 .turn { padding-bottom: 26px; }
 .turn > .brief + .brief { margin-top: 12px; }
-.turn__who { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
-.turn__name { font: var(--nk-type-row); font-size: var(--nk-fs-sm); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); }
-.turn__time { font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; color: var(--nk-ink-3); }
+.turn__who { margin-top: 14px; }
 .turn__body { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 10px; margin: 8px 0 0 44px; }
-.turn__aside { margin-left: -44px; }
+.turn__aside, .turn__again { margin-left: -44px; }
 .turn__writing { display: inline-flex; align-items: center; gap: 8px; margin: 0; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-3); }
 .turn__writing .nk-star { width: 10px; height: 10px; color: var(--nk-primary); }
 .turn__wait { display: grid; row-gap: 10px; padding: 6px 0; }

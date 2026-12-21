@@ -312,7 +312,6 @@ defineExpose({ focus: () => card.value?.focus({ preventScroll: true }) })
 .ask__why { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: pre-line; overflow-wrap: anywhere; }
 .ask__caution { display: flex; gap: 8px; margin: 0; color: var(--nk-warn); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .ask__sign { width: 16px; height: 16px; margin-top: 2px; }
-.ask__whole { font-size: 13px; }
 .ask__whole > .nk-code__body { max-height: 200px; }
 .ask__whole > .nk-code__foot { margin: -4px 0 0; font-family: var(--nk-font-mono); letter-spacing: 0; }
 .ask__facts, .ask__changes { display: grid; row-gap: 4px; margin: 0; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
@@ -335,7 +334,7 @@ defineExpose({ focus: () => card.value?.focus({ preventScroll: true }) })
   display: flex; align-items: center; gap: 12px; width: 100%; min-height: 38px; padding: 7px 10px; border: 0; border-radius: var(--nk-r-row); background: none;
   cursor: pointer; text-align: start; color: var(--nk-ink); transition: background var(--nk-t-fast) var(--nk-ease);
 }
-.opt:hover:not(:disabled) { background: var(--nk-primary-soft); }
+.opt:is(:hover, :focus-visible):not(:disabled) { background: var(--nk-primary-soft); }
 .opt:disabled { cursor: default; opacity: .5; }
 .opt[aria-checked="true"] { background: color-mix(in srgb, var(--nk-primary) 10%, transparent); }
 .opt__text { display: grid; row-gap: 2px; min-width: 0; }

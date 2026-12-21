@@ -47,7 +47,7 @@ import { useWords } from '../words'
 
 /** What came of a turn: the files it changed, what it handed over; and a word on one that did not get done. */
 const props = defineProps<{ view: TurnView; row: SessionRow; latest: boolean }>()
-const { t, n } = useWords()
+const { t, n, has } = useWords()
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
 const SHOWN = 6
@@ -61,14 +61,17 @@ const stuck = computed(() => {
   const commission = props.row.commission
   return props.latest && commission && commission.id === props.view.commission ? commission.stuck_on_runtime ?? null : null
 })
+/** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
+const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : reason)
 const trouble = computed(() => {
   if (stuck.value) {
     const kind = kindOf(stuck.value.wanted).full ?? t('kind.house')
-    return { kind: 'stuck', what: t('trouble.stuck', { kind }), why: stuck.value.reason, how: t('trouble.stuckHow', { kind }), act: t('trouble.useHouse') }
+    return { kind: 'stuck', what: t('trouble.stuck', { kind }), why: whyOf(stuck.value.code, stuck.value.reason), how: t('trouble.stuckHow', { kind }), act: t('trouble.useHouse') }
   }
-  const { end, reason } = props.view
-  if (end === 'failed') return { kind: 'failed', what: t('trouble.failed'), why: reason, how: '', act: t('trouble.again') }
-  if (end === 'blocked') return { kind: 'blocked', what: t('trouble.blocked'), why: reason, how: '', act: t('trouble.again') }
+  const { end } = props.view
+  const why = whyOf(props.view.code, props.view.reason)
+  if (end === 'failed') return { kind: 'failed', what: t('trouble.failed'), why, how: '', act: t('trouble.again') }
+  if (end === 'blocked') return { kind: 'blocked', what: t('trouble.blocked'), why, how: '', act: t('trouble.again') }
   if (end === 'stopped') return { kind: 'stopped', what: t('trouble.stopped'), why: '', how: '', act: '' }
   return null
 })

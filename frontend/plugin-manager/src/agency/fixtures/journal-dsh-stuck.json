@@ -173,7 +173,8 @@
         "requests": 0,
         "tokens": 0
       },
-      "reason": "找不到 dsh 的程序，可能被移走了"
+      "code": "runtime_not_installed",
+      "reason": "dsh is not installed"
     },
     {
       "type": "brief",

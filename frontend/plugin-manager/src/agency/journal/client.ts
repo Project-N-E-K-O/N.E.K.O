@@ -42,19 +42,33 @@ const RETRY_MS = 1500
 const RETRY_MOST_MS = 30_000
 const EVENTS = ['sessions', 'item', 'delta', 'ask', 'gap'] as const
 
-/** Listen: to the sessions, and to what happens in `session` when one is shown. Returns how to stop. */
-export function openStream(session: string | null, handlers: StreamHandlers): () => void {
+/** A connection, and the number of the last thing heard on it: the next one is asked to go on from there. */
+export interface Line { close: () => void; last: () => string }
+
+/**
+ * Listen: to the sessions, and to what happens in `session` when one is shown; after `after`, where
+ * something was heard before. What comes twice that way replaces itself: every entry keeps its id.
+ */
+export function openStream(session: string | null, handlers: StreamHandlers, after = ''): Line {
   if (typeof EventSource !== 'function') {
     handlers.lost()
-    return () => {}
+    return { close: () => {}, last: () => after }
   }
-  const query = session ? `?session=${encodeURIComponent(session)}` : ''
+  let last = after
+  // The browser says by itself where it was when it takes up a broken connection; one made anew has to be told.
+  const query = () => {
+    const asked = new URLSearchParams()
+    if (session) asked.set('session', session)
+    if (last) asked.set('after', last)
+    const text = asked.toString()
+    return text && `?${text}`
+  }
   let source: EventSource | null = null
   let again: ReturnType<typeof setTimeout> | null = null
   let tries = 0
   function connect() {
     again = null
-    const mine = new EventSource(`${API_BASE_URL}/console/stream${query}`)
+    const mine = new EventSource(`${API_BASE_URL}/console/stream${query()}`)
     source = mine
     mine.addEventListener('open', () => {
       tries = 0
@@ -70,6 +84,7 @@ export function openStream(session: string | null, handlers: StreamHandlers): ()
     })
     for (const name of EVENTS) {
       mine.addEventListener(name, (event) => {
+        if (event.lastEventId) last = event.lastEventId
         let data: unknown
         try {
           data = JSON.parse((event as MessageEvent<string>).data)
@@ -82,8 +97,11 @@ export function openStream(session: string | null, handlers: StreamHandlers): ()
     }
   }
   connect()
-  return () => {
-    if (again) clearTimeout(again)
-    source?.close()
+  return {
+    close: () => {
+      if (again) clearTimeout(again)
+      source?.close()
+    },
+    last: () => last,
   }
 }

@@ -131,6 +131,15 @@ const messages: AgencyMessages = {
     stuck: '{kind} 실행이 안 돼요',
     stuckHow: '{kind} 문제가 풀릴 때까지 기다리거나 우리 집 사역마에게 맡길 수 있어요.',
     useHouse: '우리 집 사역마에게 맡기기',
+    why: {
+      runtime_unknown: '그런 이름의 종류가 없어요',
+      runtime_not_installed: '프로그램이 설치되어 있지 않거나 옮겨졌어요',
+      runtime_not_started: '프로그램이 실행되지 않아요',
+      runtime_too_old: '설치된 버전이 너무 오래됐어요',
+      runtime_busy: '설치 중이거나 설정을 바꾸는 중이에요',
+      runtime_one_model: '공용 사역마 모델만 쓸 수 있는데, 이 사역마에는 따로 정한 모델이 있어요',
+      runtime_uncounted: '요청 횟수를 세지 못하는데, 이 역할은 횟수에 제한이 있어요',
+    },
   },
   notice: {
     compacted: '앞의 대화를 요약했어요',

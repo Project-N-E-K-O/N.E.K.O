@@ -197,7 +197,8 @@
       "commission": "c-5",
       "question_id": "q-w",
       "kind": "permission",
-      "summary": "写进 记录/风力.md",
+      "tool_kind": "write",
+      "summary": "记录/风力.md",
       "state": "answered",
       "choice": "session",
       "answer": ""

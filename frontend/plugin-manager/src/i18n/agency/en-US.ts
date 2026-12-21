@@ -139,6 +139,15 @@ const messages = {
     stuck: '{kind} will not start',
     stuckHow: 'Wait until {kind} works again, or have an in-house familiar do it.',
     useHouse: 'Have it done in-house',
+    why: {
+      runtime_unknown: 'There is no kind of that name',
+      runtime_not_installed: 'Its program is not installed, or was moved away',
+      runtime_not_started: 'Its program does not start',
+      runtime_too_old: 'The installed version is too old',
+      runtime_busy: 'It is being installed, or its settings are being changed',
+      runtime_one_model: 'It can only use the shared familiar model, and this one has a model of its own',
+      runtime_uncounted: 'It does not count its requests, and this role may make only so many',
+    },
   },
   notice: {
     compacted: 'What came before was summed up',

@@ -153,6 +153,8 @@ test('one stuck on a kind that will not start is done in-house at a press', asyn
   await open(page)
   const trouble = page.getByTestId('turn-trouble')
   await expect(trouble).toContainText('DeepSeek Harness')
+  await expect(trouble).toContainText('它的程序没装')
+  await expect(trouble).not.toContainText('dsh')
   await expect(page.locator('[data-session="s-xiaodi"]')).toHaveAttribute('data-status', 'failed')
   await trouble.getByTestId('trouble-act').click()
   await expect(card(page)).toBeVisible()
@@ -180,6 +182,40 @@ test('goes on by asking when the stream is lost, and catches up when it is back'
   for (const each of mock.state.listeners) each.response.destroy()
   mock.state.sessions.push({ ...structuredClone(mock.state.sessions[0]), id: 's-late', name: '新来的' })
   await expect(page.locator('[data-session="s-late"]')).toBeVisible({ timeout: 12_000 })
+})
+
+test('a connection that breaks for a moment misses nothing and shows nothing twice', async ({ page }) => {
+  await open(page)
+  const asked: string[] = []
+  page.on('request', (request) => { if (request.url().includes('/console/sessions')) asked.push(request.url()) })
+  const last = mock.state.journals.get('s-xiaodi')!.filter((entry) => entry.type === 'turn').pop()!
+  const said = (id: string, text: string) => ({ session: 's-xiaodi', entry: { type: 'reply', id, cursor: mock.state.cursor + 1, at: Date.now() / 1000, turn: last.id, commission: last.commission, text } })
+  mock.push('item', said('one', '断线之前说的'))
+  await expect(scroller(page).getByText('断线之前说的')).toHaveCount(1)
+  for (const each of [...mock.state.listeners]) each.response.destroy()
+  await expect.poll(() => mock.state.listeners.size).toBe(0)
+  mock.push('item', said('one', '断线之前说的，又补了半句'))
+  mock.push('item', said('two', '断着的时候说的'))
+  await expect(scroller(page).getByText('断着的时候说的')).toBeVisible()
+  await expect(scroller(page).getByText('断线之前说的')).toHaveCount(1)
+  await expect(scroller(page).getByText('又补了半句')).toBeVisible()
+  // Taken from the stream: nothing had to be read again.
+  expect(asked.filter((url) => !url.endsWith('/read'))).toEqual([])
+})
+
+test('back to the latest: on the edge of the input and in its column, however wide the window is', async ({ page }) => {
+  mock.set('long')
+  for (const width of [1440, 1000]) {
+    await page.setViewportSize({ width, height: 720 })
+    await open(page)
+    await scroller(page).hover()
+    await page.mouse.wheel(0, -1600)
+    const button = (await page.getByTestId('to-latest').boundingBox())!
+    const input = (await page.getByTestId('composer').boundingBox())!
+    expect(Math.abs(button.x + button.width - input.x - input.width)).toBeLessThanOrEqual(1)
+    expect(input.y - button.y - button.height).toBeGreaterThan(0)
+    expect(input.y - button.y - button.height).toBeLessThan(30)
+  }
 })
 
 test('the list is as wide as it was dragged, within its bounds, also after opening the window anew', async ({ page }) => {

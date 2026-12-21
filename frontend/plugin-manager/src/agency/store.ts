@@ -7,6 +7,7 @@
 import { computed, reactive, ref, shallowReactive, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { getKinds, getSessions, markRead, openStream, startCommission } from './journal/client'
+import type { Line } from './journal/client'
 import { openJournal } from './journal/journal'
 import type { Journal } from './journal/journal'
 import type { AskEvent, KindAbilities, SessionRow } from './journal/types'
@@ -106,7 +107,7 @@ export const useAgencyStore = defineStore('agency', () => {
 
   // -- the connection ---------------------------------------------------------------------------
   let started = false
-  let hangUp: (() => void) | null = null
+  let line: Line | null = null
   let patience: ReturnType<typeof setTimeout> | null = null
   let polling: ReturnType<typeof setInterval> | null = null
   let missed = false
@@ -124,8 +125,8 @@ export const useAgencyStore = defineStore('agency', () => {
     void journal.value?.refresh().catch(() => {})
   }
   function connect() {
-    hangUp?.()
-    hangUp = openStream(journal.value?.session ?? null, {
+    line?.close()
+    line = openStream(journal.value?.session ?? null, {
       open: () => {
         if (patience) clearTimeout(patience)
         patience = null
@@ -163,19 +164,19 @@ export const useAgencyStore = defineStore('agency', () => {
         if (event.state === 'open') settled.delete(event.session)
         else settled.set(event.session, event)
       },
-    })
+    }, line?.last())
   }
 
   async function start() {
     if (started) return
     started = true
     await Promise.all([loadSessions(), loadKinds()])
-    if (started && !hangUp) connect()
+    if (started && !line) connect()
   }
   function stop() {
     started = false
-    hangUp?.()
-    hangUp = null
+    line?.close()
+    line = null
     poll(false)
     if (patience) clearTimeout(patience)
     patience = null

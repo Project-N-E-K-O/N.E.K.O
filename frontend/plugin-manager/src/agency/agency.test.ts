@@ -11,11 +11,16 @@ import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProcessGroup from './components/ProcessGroup.vue'
 import ProseText from './components/ProseText'
+import TurnTail from './components/TurnTail.vue'
 import { DETAIL } from './detail'
 import fixture from './fixtures/sessions.json'
 import dsh from './fixtures/journal-dsh.json'
+import asking from './fixtures/journal-dsh-asking.json'
+import stuck from './fixtures/journal-dsh-stuck.json'
 import runtimes from './fixtures/runtimes.json'
-import type { KindAbilities, SessionRow, ToolEntry } from './journal/types'
+import { openStream } from './journal/client'
+import { turnView } from './journal/turns'
+import type { AskEntry, JournalEntry, KindAbilities, SessionRow, ToolEntry } from './journal/types'
 import { AGENCY_WORDS, provideWords, russianForm } from './words'
 
 vi.mock('@/api/console', async (load) => ({
@@ -262,6 +267,74 @@ describe('a process', () => {
   it('says what was done in a line', () => {
     const { host } = show(ProcessGroup, { block: { ...block, steps: [...tools.slice(0, 6), ...tools.slice(-1)] }, end: 'done' })
     expect(host.querySelector('.process__what')!.textContent).toBe('看了 4 个文件，搜了 2 次，跑了 1 条命令')
+  })
+})
+
+describe('what is asked for', () => {
+  const ask = asking.entries.find((entry) => entry.type === 'ask') as unknown as AskEntry
+  const isCode = (entry: AskEntry) => {
+    const { host } = show(ProcessGroup, { block: { kind: 'process', id: 'p', steps: [entry] }, end: null, waiting: true })
+    return host.querySelector('.step__what')!.classList.contains('is-code')
+  }
+  it('stands in the letters it is typed in where it is a command or a path, by what kind of thing it is', () => {
+    expect(isCode(ask)).toBe(true)
+    unmount?.()
+    expect(isCode({ ...ask, tool_kind: 'plugin', summary: '记一笔' })).toBe(false)
+    unmount?.()
+    expect(isCode({ ...ask, tool_kind: undefined })).toBe(false)
+  })
+})
+
+describe('why one is stuck', () => {
+  const entries = stuck.entries as unknown as JournalEntry[]
+  const head = entries.filter((entry) => entry.type === 'turn').pop()!
+  const why = (code: string | null, latest: boolean) => {
+    const mine = entries.filter((entry) => entry.turn === head.id).map((entry) => (entry.type === 'turn' ? { ...entry, code } : entry))
+    const commission = { ...row.commission!, id: head.commission!, status: 'blocked', stuck_on_runtime: { wanted: 'dsh', code, reason: 'as the host wrote it' } }
+    const { host } = show(TurnTail, { view: turnView(head.id, mine, [], null, true), row: { ...row, commission }, latest })
+    const said = get(host, 'turn-trouble')!.querySelector('p')!.textContent
+    unmount?.()
+    return said
+  }
+  it('is said in the page\'s words by its code, and as the host wrote it only where there are none', () => {
+    expect(why('runtime_not_installed', true)).toBe('它的程序没装，或者被移走了')
+    expect(why('runtime_not_installed', false)).toBe('它的程序没装，或者被移走了')
+    expect(why('something_new', true)).toBe('as the host wrote it')
+    expect(why(null, true)).toBe('as the host wrote it')
+  })
+})
+
+describe('the connection', () => {
+  class Source extends EventTarget {
+    static CLOSED = 2
+    static all: Source[] = []
+    readyState = 1
+    constructor(readonly url: string) { super(); Source.all.push(this) }
+    close() { this.readyState = 2 }
+    hear(name: string, lastEventId: string) { this.dispatchEvent(new MessageEvent(name, { data: '{}', lastEventId })) }
+  }
+  const after = (source: Source) => new URL(source.url, 'http://host').searchParams.get('after')
+  it('made anew asks to go on from the last thing that was heard', () => {
+    vi.useFakeTimers()
+    Source.all = []
+    vi.stubGlobal('EventSource', Source)
+    const handlers = { open: vi.fn(), lost: vi.fn(), sessions: vi.fn(), item: vi.fn(), delta: vi.fn(), ask: vi.fn(), gap: vi.fn() }
+    const line = openStream('s-xiaodi', handlers)
+    const first = Source.all[0]!
+    expect(after(first)).toBeNull()
+    first.hear('item', '41')
+    // What is only passing carries no number: the browser goes on giving the one before.
+    first.hear('delta', '41')
+    first.close()
+    first.dispatchEvent(new Event('error'))
+    vi.advanceTimersByTime(2_000)
+    expect(after(Source.all[1]!)).toBe('41')
+    line.close()
+    const other = openStream('s-zhencha', handlers, line.last())
+    expect(after(Source.all[2]!)).toBe('41')
+    expect(new URL(Source.all[2]!.url, 'http://host').searchParams.get('session')).toBe('s-zhencha')
+    other.close()
+    vi.unstubAllGlobals()
   })
 })
 

@@ -34,12 +34,25 @@ describe('a turn', () => {
 
   it('splits the process where the user put in a word, and lists each kind of entry somewhere', () => {
     const turn = view(entriesOf(builtin), 'c-5')
-    expect(turn.pieces.map((piece) => piece.kind)).toEqual(['process', 'brief', 'process', 'reply'])
+    expect(turn.pieces.map((piece) => piece.kind)).toEqual(['process', 'brief', 'who', 'process', 'reply'])
     const first = turn.pieces[0]!
     expect(first.kind === 'process' && first.steps.map((step) => step.type)).toEqual([
       'thinking', 'plan', 'tool', 'tool', 'notice', 'tool', 'tool', 'ask', 'tool', 'tool',
     ])
     expect(turn.artifacts.map((item) => item.name)).toEqual(['风力.md', '周末风力图.png'])
+  })
+
+  it('says who goes on after a word in between: once, however many words there were, and also where only drafts follow', () => {
+    const { id, mine } = turnOf(entriesOf(builtin), 'c-5')
+    const at = mine.findIndex((entry, index) => index > 1 && entry.type === 'brief')
+    const word = mine[at]!
+    const twice = [...mine.slice(0, at + 1), { ...word, id: 'again', cursor: word.cursor + 0.5 }, ...mine.slice(at + 1)]
+    expect(turnView(id, twice, [], null, true).pieces.map((piece) => piece.kind)).toEqual(['process', 'brief', 'brief', 'who', 'process', 'reply'])
+    // Not heard yet: nobody goes on.
+    expect(turnView(id, mine.slice(0, at + 1), [], null, true).pieces.map((piece) => piece.kind)).toEqual(['process', 'brief'])
+    const writing = turnView(id, mine.slice(0, at + 1), [{ id: 'next', type: 'reply', text: '有雨', at: 9 }], null, true).pieces.slice(2)
+    // Named after what it stands before: it stays where it is when the entry takes the place of the draft.
+    expect(writing.map((piece) => [piece.kind, piece.id])).toEqual([['who', 'who:next'], ['reply', 'next']])
   })
 
   it('sums up the files it changed, each once', () => {

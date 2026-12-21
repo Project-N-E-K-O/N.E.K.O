@@ -133,6 +133,15 @@ const messages: AgencyMessages = {
     stuck: '{kind} não inicia',
     stuckHow: 'Dá para esperar {kind} voltar a funcionar ou passar para um da casa.',
     useHouse: 'Passar para um da casa',
+    why: {
+      runtime_unknown: 'Não há nenhum tipo com esse nome',
+      runtime_not_installed: 'O programa não está instalado ou foi movido',
+      runtime_not_started: 'O programa não inicia',
+      runtime_too_old: 'A versão instalada é antiga demais',
+      runtime_busy: 'Está sendo instalado ou as configurações estão sendo alteradas',
+      runtime_one_model: 'Só pode usar o modelo comum dos familiares, e este tem um próprio',
+      runtime_uncounted: 'Não conta os pedidos, e esta função tem um limite',
+    },
   },
   notice: {
     compacted: 'O que veio antes foi resumido',

@@ -210,7 +210,7 @@ defineExpose({ toLatest })
 .stream__lost { display: flex; gap: 12px; color: var(--nk-danger); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .stream__empty { padding: 24vh 0 0; text-align: center; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .stream__empty--bad { position: absolute; inset: 0 0 auto; }
-.stream__latest { position: absolute; right: max(24px, calc((100% - 720px) / 2 - 136px)); bottom: 12px; z-index: 2; background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-1); }
+.stream__latest { position: absolute; right: max(24px, calc((100% - 720px) / 2)); bottom: 10px; z-index: 2; background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-1); }
 .stream__down { width: 14px; height: 14px; stroke-width: 2; }
 .stream__aloud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .textlink { padding: 0; border: 0; background: none; cursor: pointer; color: var(--nk-primary-ink); font: inherit; letter-spacing: inherit; }

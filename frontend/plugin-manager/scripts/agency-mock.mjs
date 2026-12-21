@@ -37,13 +37,14 @@ function moved(value, by) {
 const RM_ASK = read('stream').find((each) => each.event === 'ask' && each.data.state === 'open').data.ask
 
 export function createMock({ scene = 'working', pace = 260 } = {}) {
-  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], timers: new Set(), waiting: new Map() }
+  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], timers: new Set(), waiting: new Map() }
   const nowSeconds = () => Date.now() / 1000
 
   function set(name) {
     for (const timer of state.timers) clearTimeout(timer)
     state.timers.clear()
     state.waiting.clear()
+    state.log = []
     state.scene = name
     const by = nowSeconds() - FIXTURES_NOW
     state.sessions = moved(read('sessions').sessions, by)
@@ -65,7 +66,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     }
     if (name === 'stuck') {
       Object.assign(mine, { state: 'idle', last_failed: true, subagents_running: 0, doing: '' })
-      mine.commission = { id: 'c-7', title: '把总表按重量排一下', status: 'blocked', started_at: null, stuck_on_runtime: { wanted: 'dsh', reason: '找不到 dsh 的程序，可能被移走了' } }
+      mine.commission = { id: 'c-7', title: '把总表按重量排一下', status: 'blocked', started_at: null, stuck_on_runtime: { wanted: 'dsh', code: 'runtime_not_installed', reason: 'dsh is not installed' } }
     }
     if (name === 'empty') state.sessions = []
     if (name === 'long') state.journals.set('s-xiaodi', longJournal(nowSeconds()))
@@ -74,12 +75,16 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
   }
 
   // -- pushing ----------------------------------------------------------------------------------
+  /** What is on record has a number, and is sent again to whoever comes back; what is only passing (`delta`, `gap`) has none. */
   function push(event, data) {
-    const session = data.session
-    for (const listener of state.listeners) {
-      if (['item', 'delta', 'usage'].includes(event) && !listener.sessions.includes(session)) continue
-      listener.response.write(`id: ${state.cursor}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
-    }
+    const kept = !['delta', 'gap'].includes(event)
+    const row = { id: kept ? ++state.cursor : null, event, data: clone(data) }
+    if (kept) state.log.push(row)
+    for (const listener of state.listeners) send(listener, row)
+  }
+  function send(listener, { id, event, data }) {
+    if (['item', 'delta', 'usage'].includes(event) && !listener.sessions.includes(data.session)) return
+    listener.response.write(`${id === null ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
   }
   const rowOf = (id) => state.sessions.find((row) => row.id === id)
   function change(id, changes) {
@@ -126,7 +131,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       () => put(session, { ...looked, state: 'ok', ended_at: nowSeconds(), result: '- 书\n- 锅和碗\n', count: 2 }),
       () => {
         const ask = { id: `q-${commission}`, kind: 'permission', category: 'run_command', options: ['once', 'session', 'always', 'deny'], detail: { command: 'python tidy.py --write', cwd: 'D:\\搬家', reason: '要把排好的顺序写回清单' } }
-        put(session, entry('ask', turnId, commission, { question_id: ask.id, kind: 'permission', summary: 'python tidy.py --write', state: 'open' }))
+        put(session, entry('ask', turnId, commission, { question_id: ask.id, kind: 'permission', tool_kind: 'shell', summary: 'python tidy.py --write', state: 'open' }))
         change(session, { state: 'waiting_user', ask, commission: { ...rowOf(session).commission, status: 'waiting_user' } })
         push('ask', { session, commission, question_id: ask.id, state: 'open', ask })
         return 'wait'
@@ -208,6 +213,9 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
       response.write('retry: 300\n\n')
       const listener = { response, sessions: url.searchParams.getAll('session') }
+      // Come back after a break: the browser says in a header where it was, a connection made anew in its address. The header counts.
+      const after = request.headers['last-event-id'] ?? url.searchParams.get('after')
+      if (after) for (const row of state.log) if (row.id > Number(after)) send(listener, row)
       state.listeners.add(listener)
       const beat = setInterval(() => response.write(': still here\n\n'), 15_000)
       request.on('close', () => { clearInterval(beat); state.listeners.delete(listener) })

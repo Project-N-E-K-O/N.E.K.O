@@ -131,6 +131,15 @@ const messages: AgencyMessages = {
     stuck: '{kind} が動きません',
     stuckHow: '{kind} が直るのを待つか、うちの子に任せられます。',
     useHouse: 'うちの子に任せる',
+    why: {
+      runtime_unknown: 'その名前の種類はありません',
+      runtime_not_installed: 'プログラムが入っていないか、移動されています',
+      runtime_not_started: 'プログラムが起動しません',
+      runtime_too_old: '入っているバージョンが古すぎます',
+      runtime_busy: 'インストール中か、設定の変更中です',
+      runtime_one_model: '使い魔共通のモデルしか使えませんが、この子には別のモデルが設定されています',
+      runtime_uncounted: 'リクエスト回数を数えられませんが、この役割には回数の上限があります',
+    },
   },
   notice: {
     compacted: 'ここまでの会話を要約しました',

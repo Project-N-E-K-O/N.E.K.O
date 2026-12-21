@@ -131,6 +131,15 @@ const messages: AgencyMessages = {
     stuck: '{kind} 起不来',
     stuckHow: '可以等 {kind} 修好，或者改用家里的来办。',
     useHouse: '改用家里的办',
+    why: {
+      runtime_unknown: '没有叫这个名字的种类',
+      runtime_not_installed: '它的程序没装，或者被移走了',
+      runtime_not_started: '它的程序打不开',
+      runtime_too_old: '装着的版本太旧了',
+      runtime_busy: '它正在安装，或者正在改设置',
+      runtime_one_model: '它只能用统一的使魔模型，这一只单独设了一个',
+      runtime_uncounted: '它不会数请求次数，而这种职能要限次数',
+    },
   },
   notice: {
     compacted: '前面的对话收成了摘要',

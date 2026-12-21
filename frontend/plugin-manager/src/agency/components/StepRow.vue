@@ -92,7 +92,7 @@ const subject = computed(() => {
   return entry.type === 'report' ? entry.text : ''
 })
 /** Paths and commands stand in the letters they are typed in. */
-const code = computed(() => props.entry.type === 'tool' && !child.value && ['read', 'edit', 'write', 'shell', 'search'].includes(props.entry.tool_kind))
+const code = computed(() => (props.entry.type === 'tool' || props.entry.type === 'ask') && !child.value && ['read', 'edit', 'write', 'shell', 'search'].includes(props.entry.tool_kind ?? ''))
 const changed = computed(() => {
   const entry = props.entry
   if (entry.type !== 'tool' || !entry.files?.length || entry.state !== 'ok') return null

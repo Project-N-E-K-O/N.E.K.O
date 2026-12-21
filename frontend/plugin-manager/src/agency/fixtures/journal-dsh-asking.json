@@ -277,6 +277,7 @@
       "commission": "c-2",
       "question_id": "q-rm",
       "kind": "permission",
+      "tool_kind": "shell",
       "summary": "rm -r 清单/旧版/",
       "state": "open"
     }

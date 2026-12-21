@@ -14,8 +14,10 @@ export type CountedKind = ToolKind | 'thinking'
 export interface ProcessBlock { kind: 'process'; id: string; steps: StepEntry[] }
 export interface ReplyBlock { kind: 'reply'; id: string; text: string; draft: boolean }
 export interface BriefBlock { kind: 'brief'; id: string; entry: BriefEntry }
+/** Whose turn it is to speak again, after somebody said something in the middle. */
+export interface WhoBlock { kind: 'who'; id: string; at: number }
 export interface LineBlock { kind: 'line'; id: string; entry: NoticeEntry | CompactedEntry }
-export type TurnPiece = ProcessBlock | ReplyBlock | BriefBlock | LineBlock
+export type TurnPiece = ProcessBlock | ReplyBlock | BriefBlock | LineBlock | WhoBlock
 
 export interface TurnView {
   id: string
@@ -24,6 +26,8 @@ export interface TurnView {
   endedAt: number | null
   end: TurnEnd | null
   reason: string
+  /** Why, by its code, where the page has words of its own for it. */
+  code: string
   /** What it was told before it began. */
   briefs: BriefEntry[]
   pieces: TurnPiece[]
@@ -74,7 +78,14 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   const pieces: TurnPiece[] = []
   let began = false
   let said = false
+  // Somebody spoke in between: what the familiar does next starts with its own name again.
+  let interrupted = false
+  const speaks = (id: string, at: number) => {
+    if (interrupted) pieces.push({ kind: 'who', id: `who:${id}`, at })
+    interrupted = false
+  }
   const step = (entry: StepEntry) => {
+    speaks(entry.id, entry.at)
     const last = pieces[pieces.length - 1]
     if (last?.kind === 'process') last.steps.push(entry)
     // Named after its first step: the group stays itself while it grows.
@@ -86,7 +97,10 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     if (entry.type === 'turn') continue
     if (entry.type === 'brief') {
       if (!began) briefs.push(entry)
-      else pieces.push({ kind: 'brief', id: entry.id, entry })
+      else {
+        pieces.push({ kind: 'brief', id: entry.id, entry })
+        interrupted = true
+      }
       continue
     }
     began = true
@@ -94,6 +108,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
       const more = written.get(entry.id)
       if (more) written.delete(entry.id)
       const text = more ? entry.text + more.text : entry.text
+      speaks(entry.id, entry.at)
       const last = pieces[pieces.length - 1]
       // Said in one go, though it was written down in parts.
       if (last?.kind === 'reply') {
@@ -113,6 +128,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   // What is being written and has no entry yet comes last.
   for (const draft of written.values()) {
     if (draft.type === 'reply') {
+      speaks(draft.id, draft.at)
       pieces.push({ kind: 'reply', id: draft.id, text: draft.text, draft: true })
       said ||= Boolean(draft.text.trim())
     } else if (draft.type === 'thinking') {
@@ -121,7 +137,10 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
   }
   // One that said nothing itself but reported: the report is what it said.
   const last = reports[reports.length - 1]
-  if (!said && last?.text.trim()) pieces.push({ kind: 'reply', id: last.id, text: last.text, draft: false })
+  if (!said && last?.text.trim()) {
+    speaks(last.id, last.at)
+    pieces.push({ kind: 'reply', id: last.id, text: last.text, draft: false })
+  }
   const end = head ? head.end : outline?.end ?? null
   return {
     id,
@@ -130,6 +149,7 @@ export function turnView(id: string, entries: readonly JournalEntry[], drafts: r
     endedAt: head ? head.ended_at : outline?.ended_at ?? null,
     end,
     reason: head?.reason ?? '',
+    code: head?.code ?? '',
     briefs: briefs.length || loaded || !outline ? briefs : [briefFrom(outline)],
     pieces,
     files: filesOf(entries),

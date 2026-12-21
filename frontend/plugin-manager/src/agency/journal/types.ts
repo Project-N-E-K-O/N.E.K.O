@@ -23,7 +23,7 @@ export interface SessionCommission {
   status: string
   started_at: number | null
   /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. */
-  stuck_on_runtime?: { wanted: string; reason: string } | null
+  stuck_on_runtime?: { wanted: string; code?: string | null; reason: string } | null
 }
 
 export interface SessionRow {
@@ -110,6 +110,8 @@ export interface TurnEntry extends EntryBase {
   end: TurnEnd | null
   /** Why it ended as it did, for one that was not done: what happened, in the user's language. */
   reason?: string
+  /** The same by its code, where it has one (`trouble.why` of the words): the page says it in its own words then. */
+  code?: string | null
   usage?: TurnUsage
 }
 export interface BriefEntry extends EntryBase {
@@ -175,6 +177,8 @@ export interface AskEntry extends EntryBase {
   kind: 'permission' | 'confirmation' | 'questions' | 'report'
   /** What it asks, for a person to read. */
   summary: string
+  /** What it wants to do, as with a call. Where that is done to a path or is a command, `summary` is that and nothing else. */
+  tool_kind?: ToolKind | null
   state: 'open' | 'answered' | 'withdrawn'
   /** The choice that was made (`once`, `deny`, ...), and the words of the answer. */
   choice?: string
