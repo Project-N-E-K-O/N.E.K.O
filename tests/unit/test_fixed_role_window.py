@@ -116,6 +116,61 @@ async def test_new_profile_detected_during_session_prepare_cannot_reassign_a_liv
     assert not window.matches(_fixed(SECOND), "Lan", original)
 
 
+@pytest.mark.parametrize("reader_online", [True, False])
+async def test_profile_mismatch_has_no_reconnect_reservation(host, reader_online):
+    from main_logic.role_runtime import window
+
+    sessions, ids = host
+    owner = sessions["Lan"]
+    fixed, reader = _fixed(), _LiveSocket("ordinary", "first")
+    fixed.close = AsyncMock(wraps=fixed.close)
+    pairs = [(fixed, _connect(fixed))]
+    try:
+        await _until(lambda: owner.websocket is fixed)
+        pairs.append((reader, _connect(reader)))
+        await _until(lambda: reader.control("role"))
+        if not reader_online:
+            await _close(pairs.pop())
+
+        with pytest.raises(asyncio.CancelledError):
+            await window.refresh_profiles(owner, _manager(uid=SECOND).character_basic_config, fixed)
+        await asyncio.wait_for(pairs[0][1], 2)
+        if not reader_online:
+            reader = _LiveSocket("ordinary", "return")
+            pairs.append((reader, _connect(reader)))
+            await _until(lambda: owner.websocket is reader or reader.control("role"))
+        await _settle()
+        roster = terminal_control._rosters["Lan"]
+        fixed.close.assert_awaited_once_with(code=4409)
+        assert roster.reservation is None and owner.websocket is reader
+        assert roster.holder.websocket is reader and ids["Lan"] == roster.holder.session_uuid
+    finally:
+        await _close(*pairs)
+
+
+async def test_previous_manager_cannot_close_a_socket_inherited_by_a_valid_successor(host):
+    from main_logic.role_runtime import window
+
+    sessions, ids = host
+    old = sessions["Lan"]
+    page = _fixed()
+    task = _connect(page)
+    try:
+        await _until(lambda: old.websocket is page)
+        session_id = ids["Lan"]
+        # A same-character settings rebuild retains the page while an old
+        # read from the previous manager is still in flight.
+        live = sessions["Lan"] = _manager()
+        live.websocket = page
+        with pytest.raises(asyncio.CancelledError):
+            await window.refresh_profiles(old, _manager(uid=SECOND).character_basic_config, page)
+        await _settle()
+        assert not page.closed and live.websocket is page and ids["Lan"] == session_id
+        assert terminal_control._rosters["Lan"].holder.websocket is page
+    finally:
+        await _close((page, task))
+
+
 def _profile(uid):
     return ("tester", "cat", {}, _manager("cat", uid).character_basic_config, {}, {}, {}, {}, {})
 

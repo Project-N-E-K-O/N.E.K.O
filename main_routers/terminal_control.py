@@ -47,6 +47,7 @@ import json
 import re
 import time
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable
 
@@ -801,6 +802,26 @@ def expire_mismatched_windows(name: str, manager: Any) -> bool:
     return holder is not None and holder.role == ROLE_GONE
 
 
+def _bind_profile_expiry(terminal: Terminal) -> None:
+    """Let a profile read expel its own page without retaining the terminal."""
+    registered = weakref.ref(terminal)
+
+    def expire(owner: Any) -> bool:
+        page = registered()
+        if page is None or page.role == ROLE_GONE:
+            return True
+        roster = _rosters.get(page.lanlan_name)
+        if roster is None or page not in roster.terminals:
+            return False
+        if roster.manager() is not owner:
+            # A rebuild may have transferred this socket to its successor.
+            return True
+        expire_mismatched_windows(page.lanlan_name, owner)
+        return page.role == ROLE_GONE
+
+    terminal.websocket._neko_expire_profile = expire
+
+
 def admit(
     character_name: str,
     websocket: Any,
@@ -879,6 +900,8 @@ def admit(
         terminal.role = ROLE_CONTROLLER
 
     roster.terminals.append(terminal)
+    if window.pin(websocket) is not None:
+        _bind_profile_expiry(terminal)
     _remember_tid(roster, terminal.tid)
 
     if replaced_reader is not None:

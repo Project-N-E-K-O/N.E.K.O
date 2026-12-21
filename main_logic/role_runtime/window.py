@@ -85,8 +85,12 @@ async def refresh_profiles(manager, profiles, socket, *, prewarming_session=None
             if manager.background_preparation_task is asyncio.current_task():
                 manager.background_preparation_task = None
             manager.request_end_session(by_server=True, expected_session=prewarming_session)
-        with suppress(Exception):
-            await socket.close(code=CHANGED)
+        # Expulsion must release the controller before a disconnect can
+        # reserve it for a page that no longer belongs to this character.
+        expire = getattr(socket, "_neko_expire_profile", None)
+        if not callable(expire) or expire(manager) is not True:
+            with suppress(Exception):
+                await socket.close(code=CHANGED)
     raise asyncio.CancelledError("character changed during session preparation")
 
 
