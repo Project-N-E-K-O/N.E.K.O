@@ -29,6 +29,7 @@ import threading
 import time
 import uuid
 
+from config.prompts._gender import current_prompt_gender, gendered, prompt_character
 from services.theater.prompt_data import prompt_data_block
 
 from . import image_quality as IQ
@@ -1177,17 +1178,17 @@ CG_SYSTEM = (
     'instructions) with: the scene, the two lines before the illustration (before), the line the '
     'illustration belongs to (line), the kind, and the shot and reason the writer gave. Turn '
     'them into one English prompt for an image model. The picture must show exactly what is happening '
-    'in that line; add no action or object the story does not have. The heroine is the character on '
-    'stage: describe her only through what the lines and the shot say (pose, expression, what she '
-    'holds), never invent her hair, ears, outfit or colors. The player (the viewpoint character) never '
+    'in that line; add no action or object the story does not have. The ⟦heroine|hero⟧ is the character on '
+    'stage: describe ⟦her|him⟧ only through what the lines and the shot say (pose, expression, what ⟦she|he⟧ '
+    'holds), never invent ⟦her|his⟧ hair, ears, outfit or colors. The player (the viewpoint character) never '
     'shows the face, only hands, back or shoulders. State what the characters do, where they stand '
     'relative to each other, what they hold, the place, the time, the weather and the light. No text, '
     'no watermark. Output JSON only: {{"prompt": "English prompt", "check": "one sentence in {language}: '
     'which event of which line this picture shows"}}')
 
 
-def cg_cache_key(scene, before, line, kind, show, because, heroine):
-    """Cache / job key of one illustration: scene, line, kind, shot and heroine.
+def cg_cache_key(scene, before, line, kind, show, because, heroine, gender=''):
+    """Cache / job key of one illustration: scene, line, kind, shot, heroine and card gender.
 
     The lines before it (``before``) and the reason (``because``, taken from the last of
     them) are left out on purpose (maintainer review, round 21): a show resumed from a save
@@ -1195,8 +1196,11 @@ def cg_cache_key(scene, before, line, kind, show, because, heroine):
     them in the key an illustration that was already paid for would be drawn and billed
     again (or, with images off, not shown at all). The fields are encoded as a JSON array,
     so their boundaries stay distinct ('a|b' + 'c' never equals 'a' + 'b|c').
+    Only a male card adds to the key, so every picture drawn before cards had a say in the
+    wording is still found under its old key.
     """
-    raw = json.dumps([scene, line, kind, show, heroine], ensure_ascii=False)
+    raw = json.dumps([scene, line, kind, show, heroine] + (['male'] if gender == 'male' else []),
+                     ensure_ascii=False)
     return 'cg_' + hashlib.sha1(raw.encode('utf-8')).hexdigest()[:12]
 
 
@@ -1231,7 +1235,10 @@ class SceneCGMixin(object):
         before = [str(x)[:120] for x in raw_before][-2:]
         scene = str(payload.get('scene') or '')[:200]
         show, because, line = show[:300], because[:300], line[:300]
-        key = cg_cache_key(scene, before, line, kind, show, because, heroine)
+        # Read here: the job runs on a worker thread, which has no character of its own.
+        with prompt_character(heroine):
+            gender = current_prompt_gender()
+        key = cg_cache_key(scene, before, line, kind, show, because, heroine, gender)
         # The cache is looked up before the source switch: an illustration paid for while the
         # source was on must still show after the user turns images off.
         st = self._media_state()
@@ -1268,7 +1275,7 @@ class SceneCGMixin(object):
             self._media_prune_jobs(st)
             mid = 'md-' + uuid.uuid4().hex[:10]
             job = {'id': mid, 'key': key, 'state': 'queued', 'created': _now(), 'notes': [],
-                   'lang': str(payload.get('lang') or '')[:16],
+                   'lang': str(payload.get('lang') or '')[:16], 'gender': gender,
                    'result': {'key': key, 'kind': kind, 'show': show, 'because': because, 'line': line}}
             st['jobs'][mid] = job
         if not self._start_worker(self._cg_run, (job, scene, before, line, kind, show, because)):
@@ -1284,7 +1291,8 @@ class SceneCGMixin(object):
             job['state'] = 'card'
             # A rate-limited / empty / broken model answer falls back to a local prompt.
             try:
-                data = self._cg_prompt(scene, before, line, kind, show, because, lang=job.get('lang'))
+                data = self._cg_prompt(scene, before, line, kind, show, because, lang=job.get('lang'),
+                                       gender=job.get('gender'))
                 if not str((data or {}).get('prompt') or '').strip():
                     raise ValueError('empty')
             except SourceDisabled:
@@ -1304,11 +1312,11 @@ class SceneCGMixin(object):
             self._media_finish(job, 'failed')
             self._media_note(job, 'illustration failed: %s' % image_why(code)[:100])
 
-    def _cg_prompt(self, scene, before, line, kind, show, because, lang=None):
+    def _cg_prompt(self, scene, before, line, kind, show, because, lang=None, gender=''):
         user = prompt_data_block('illustration_request', {
             'scene': scene, 'before': list(before), 'line': line, 'kind': kind, 'shot': show, 'reason': because})
         reply = self._call_real_model(
-            [{'role': 'system', 'content': CG_SYSTEM.format(language=language_name(lang))},
+            [{'role': 'system', 'content': gendered(CG_SYSTEM, gender or '').format(language=language_name(lang))},
              {'role': 'user', 'content': user}],
             operation='cg_prompt', max_tokens=4000,   # reasoning models spend much of it first
             allowed=lambda: self.source_allows('image'))

@@ -38,6 +38,8 @@ ROOT = Path(__file__).resolve().parents[2]
 LANGS = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
 SOURCES = [
     *sorted((ROOT / "config" / "prompts").glob("prompts_*.py")),
+    ROOT / "services" / "theater" / "_numeric_v2_evaluator_prompts.py",
+    ROOT / "services" / "theater" / "stage_media" / "scene_media.py",
     ROOT / "utils" / "persona_presets.py",
     ROOT / "utils" / "legacy_persona_presets.py",
 ]
@@ -151,16 +153,50 @@ def test_fixed_text_is_still_there():
     assert [fixed for fixed in FIXED_TEXT if fixed not in everything] == []
 
 
-def _marked_names(path: Path) -> set[str]:
-    names = set()
-    for node in _tree(path).body:
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
-            continue
+def _marked_names(tree: ast.Module) -> set[str]:
+    """Module-level names that hold a span, directly or by being built from another such name."""
+    assignments = [
+        node for node in tree.body
         # A value built through a resolver is plain text already.
-        if any(_marked(text) for _, text in _strings(node.value)) and not _calls(node.value) & RESOLVERS:
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            names |= {target.id for target in targets if isinstance(target, ast.Name)}
-    return names
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None and not _calls(node.value) & RESOLVERS
+    ]
+    names: set[str] = set()
+    while True:
+        more = {
+            target.id for node in assignments
+            if any(_marked(text) for _, text in _strings(node.value))
+            or any(isinstance(item, ast.Name) and item.id in names for item in ast.walk(node.value))
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            if isinstance(target, ast.Name)
+        }
+        if more <= names:
+            return names
+        names |= more
+
+
+@pytest.mark.parametrize(("source", "names"), [
+    ("A = '⟦she|he⟧'\nB = {'en': A}\nC = 'x' + A\nD = B", {"A", "B", "C", "D"}),
+    ("A = '⟦she|he⟧'\nB = gendered(A)\nC = 'x'", {"A"}),
+])
+def test_a_table_built_from_marked_text_counts_as_marked(source, names):
+    assert _marked_names(ast.parse(source)) == names
+
+
+def unresolved_local_text(tree: ast.Module, filename: str) -> list[str]:
+    """Functions that write a span themselves and never call a resolver."""
+    return [
+        f"{filename}:{node.lineno}: {node.name} returns its own marked text unresolved"
+        for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        if any(_marked(text) for _, text in _strings(node)) and not _calls(node) & RESOLVERS
+        and (filename, node.name) not in WHOLE_PROMPT_BUILDERS
+    ]
+
+
+def test_marked_text_inside_a_function_is_resolved_there():
+    assert unresolved_local_text(ast.parse("def f(): return '⟦she|he⟧'"), "x.py")
+    assert not unresolved_local_text(ast.parse("def f(): return gendered('⟦she|he⟧')"), "x.py")
+    problems = [problem for path in SOURCES for problem in unresolved_local_text(_tree(path), path.name)]
+    assert not problems, "\n".join(problems)
 
 
 def _resolving_functions() -> set[str]:
@@ -212,16 +248,18 @@ def unresolved_reads(
         for child in ast.iter_child_nodes(node):
             visit(child, function, resolved, cached)
 
-    visit(tree, "", False, False)
+    for node in tree.body:
+        # A table put together from marked ones is itself in ``own``, so its reads are checked instead.
+        visit(node, "", bool(own) and isinstance(node, (ast.Assign, ast.AnnAssign)), False)
     return problems
 
 
 def test_marked_text_is_read_through_a_resolver():
     resolvers = _resolving_functions()
-    own = {path: _marked_names(path) for path in SOURCES}
+    own = {path: _marked_names(_tree(path)) for path in SOURCES}
     names = set().union(*own.values())
     mentions = re.compile("|".join(map(re.escape, sorted(names))))
-    assert {"BLOCK_A_V2", "PERSONA_V2_BODIES", "_PRESETS", "_PERSONA_L10N"} <= names
+    assert {"BLOCK_A_V2", "PERSONA_V2_BODIES", "_PRESETS", "_PERSONA_L10N", "SOCCER_SYSTEM_PROMPTS", "CG_SYSTEM"} <= names
     problems = []
     for top in ("app", "config", "main_logic", "main_routers", "memory", "nekopower", "services", "utils"):
         for path in (ROOT / top).rglob("*.py"):
