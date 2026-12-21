@@ -967,3 +967,74 @@ async def test_duplex_handoff_before_execution_blocks_action(monkeypatch, stage)
     finally:
         release.set()
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["early", "late", "late_event", "duplex", "duplex_event", "regular"])
+async def test_duplex_music_on_start(monkeypatch, mode):
+    from main_logic.core import lifecycle
+    from main_logic.music_playback import handle_music_playback_state
+    from tests.unit.session_handoff_harness import make_full_manager, drain_manager
+    from tests.unit.test_music_listening_context import _receipt
+
+    manager, created, clients = await make_full_manager(monkeypatch)
+    monkeypatch.setattr(lifecycle.OmniRealtimeClient, "_is_gemini_duplex", mode != "regular", raising=False)
+    manager._config_manager.core["CORE_API_TYPE"] = "gemini"
+    manager._config_manager.model.update(model=MODEL if mode != "regular" else "gemini-3.8-live", api_type="gemini")
+    manager._toolkit_is_builtin = lambda: True
+    manager.send_status = AsyncMock()
+    late = mode in {"late", "late_event"}
+    reads = iter((mode == "early", late))
+    manager._read_asr_config = lambda: SimpleNamespace(slot_may_override=next(reads, False))
+    assert handle_music_playback_state(manager, _receipt(name="Track A"))
+    assert not manager.pending_agent_callbacks
+    if mode in {"late_event", "duplex_event"}:
+        from main_logic import omni_realtime_client
+
+        activate = manager._start_independent_asr_if_enabled
+
+        async def report_during_activation(*args, **kwargs):
+            # Music routing imports the client type at event time.
+            with monkeypatch.context() as patch:
+                patch.setattr(omni_realtime_client, "OmniRealtimeClient", lifecycle.OmniRealtimeClient)
+                assert handle_music_playback_state(manager, _receipt(
+                    name="Track C", playback_id="pb-live", started_at=1005.0,
+                ))
+            return await activate(*args, **kwargs)
+
+        manager._start_independent_asr_if_enabled = report_during_activation
+    ws = manager.websocket
+    starting = asyncio.create_task(manager.start_session(
+        ws, input_mode="audio", request_id="music-start", handshake_override=False,
+    ))
+    try:
+        client = await asyncio.wait_for(created.get(), 3)
+        if mode != "early":
+            await asyncio.wait_for(client.connect_entered.wait(), 3)
+            if mode == "regular":
+                assert "Track A" in manager.pending_agent_callbacks[0]["detail"]
+            elif mode == "duplex":
+                assert handle_music_playback_state(manager, _receipt(
+                    name="Track B", playback_id="pb-2", started_at=1010.0,
+                ))
+        client.allow_connect.set()
+        await asyncio.wait_for(starting, 3)
+        if mode == "early" or late:
+            await asyncio.wait_for(client.closed.wait(), 3)
+            assert client.connect_entered.is_set() is late
+            assert any(msg.get("type") == "session_failed" for msg in ws.messages)
+            assert not any(msg.get("type") == "session_started" for msg in ws.messages)
+            assert handle_music_playback_state(manager, _receipt(
+                name="Track B", playback_id="pb-2", started_at=1010.0,
+            ))
+            assert manager._music_confirmed_state["name"] == "Track B"
+            prompt = manager.drain_agent_callbacks_for_llm()
+            assert "Track A" not in prompt and "Track C" not in prompt
+        else:
+            assert any(msg.get("type") == "session_started" for msg in ws.messages)
+            music = [cb for cb in manager.pending_agent_callbacks if cb.get("channel") == "music_playback"]
+            assert len(music) == 1
+            track = {"regular": "Track A", "duplex": "Track B", "duplex_event": "Track C"}[mode]
+            assert track in music[0]["detail"]
+    finally:
+        await drain_manager(manager, clients, starting)

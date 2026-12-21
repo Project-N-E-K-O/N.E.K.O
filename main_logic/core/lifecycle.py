@@ -1726,7 +1726,7 @@ class LifecycleMixin:
                 tool_definitions=_initial_tool_defs,
                 noise_reduction_enabled=nr_enabled,
             )
-            self._queue_music_record_for_voice()
+            self._queue_music_record_for_voice(starting_session=new_session)
             if getattr(new_session, "_is_gemini_duplex", False) is True:
                 from .asr_pipeline import duplex_asr_conflict
 
@@ -1922,6 +1922,10 @@ class LifecycleMixin:
             await self._drain_pending_context_appends_before_ready()
             self._check_start_operation()
             set_manager_session_ready(self, True)
+            if getattr(self.session, "_is_gemini_duplex", False) is True:
+                # ASR can reject even after connect. Include player updates
+                # through activation, with no yield between readiness and read.
+                self._queue_music_record_for_voice()
             flush_reservation = object()
             self._pending_input_flush_scheduled = flush_reservation
 
@@ -2401,10 +2405,10 @@ class LifecycleMixin:
                 return True
         return getattr(self, "input_mode", None) == "audio"
 
-    def _queue_music_record_for_voice(self) -> None:
-        """A new realtime session has no listening tools: queue the track this
-        character is playing as passive background, delivered on the next
-        hot-swap prime like any routine player receipt."""
+    def _queue_music_record_for_voice(self, *, starting_session=None) -> None:
+        """Queue the latest track on construction, or at activation for Duplex."""
+        if getattr(starting_session, "_is_gemini_duplex", False) is True:
+            return
         try:
             from main_logic.music_playback import queue_live_record_for_voice
 
