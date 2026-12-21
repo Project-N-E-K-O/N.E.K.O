@@ -89,6 +89,7 @@ import ipaddress
 from urllib.parse import urlparse
 
 import httpx2 as httpx
+from cachetools import TTLCache
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
@@ -711,8 +712,8 @@ def _resolve_target_managers(role: Optional[str]) -> List[Any]:
 #   Dead-plugin eviction → remove registrations matching the failed callback or host.
 #   Character slot delete/rename → ``forget_role``: manager/registry gone together.
 # Process-local: main_server restart clears ledger, still requiring plugin reregistration.
-# Known edge: all-target wire-sync failures still record (registries already written), but plugins receive
-# ok=false and do not track; tools survive rebuilds until source clear succeeds.
+# A failed session sync can still leave a definition in the registry. Report
+# stored IDs so the host can reconcile a refresh or withdraw a failed first write.
 @dataclass
 class _LedgerEntry:
     tool: ToolDefinition
@@ -721,6 +722,10 @@ class _LedgerEntry:
 
 
 _remote_tool_ledger: Dict[Tuple[Optional[str], str], _LedgerEntry] = {}
+# A targeted withdrawal can beat a cancelled POST to this process. Remember
+# the operation, not a role's current definition. Five minutes covers the
+# local registration request (10 s) and cleanup (2 s), with bounded storage.
+_withdrawn_registrations = TTLCache(maxsize=4096, ttl=300)
 
 
 def _current_live_registration(name: str, role: str, metadata: dict) -> bool:
@@ -870,6 +875,14 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
             "host_process_started_at": req.host_process_started_at,
         }
     registration_id = req.registration_id or uuid.uuid4().hex
+    if host_metadata and req.registration_id and any(
+        (req.host_instance_id, req.source, req.name, scope, registration_id) in _withdrawn_registrations
+        for scope in (None, req.role)
+    ):
+        return {
+            "ok": False, "registered": req.name, "registration_id": registration_id,
+            "affected_roles": [], "failed_roles": [], "error": "registration already withdrawn",
+        }
     tool = ToolDefinition(
         name=req.name,
         description=req.description,
@@ -1012,6 +1025,11 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
 @router.post("/unregister", dependencies=_PLUGIN_SERVER_ONLY)
 async def unregister_tool(req: ToolUnregisterRequest) -> Dict[str, Any]:
     targets = _resolve_target_managers(req.role)
+    # Record cancellation before any await, even if no target has stored the
+    # registration yet. A fresh ID, another host or a sibling role is independent.
+    if req.expected_host_instance_id and req.expected_registration_id and _is_plugin_source(req.expected_source or ""):
+        key = (req.expected_host_instance_id, req.expected_source, req.name, req.role, req.expected_registration_id)
+        _withdrawn_registrations[key] = True
 
     def matches_owner(tool: ToolDefinition) -> bool:
         return (

@@ -1006,11 +1006,8 @@ async def _remove_registration(
     """Best-effort removal of one registration by id (caller holds the
     per-name lock). Returns whether main_server confirmed it is gone.
 
-    Residual risk, accepted: when the register being withdrawn was
-    cancelled mid-request, main_server may process that register after this
-    removal (``removed: false``) and keep it. Both travel over loopback and
-    the register was sent first, so this needs main_server to reorder two
-    requests; the plugin-stop cleanup still removes it then.
+    A versioned main_server also remembers targeted withdrawals for late
+    requests. Never turn withdrawal into a new local registration.
     """
     try:
         await _unregister_remote_tool_locked(
@@ -1289,15 +1286,6 @@ async def _apply_unregister_answer(
             r for r in (refused_roles or [])
             if isinstance(r, dict) and r.get("reason") == "different registration"
         ]
-        # A withdrawal may reach main before the cancelled refresh. Keep
-        # just its local budget with the existing registrations, without
-        # making the refresh current or inheriting a Live handler.
-        pending = entry.get("pending_timeout")
-        if pending and drop_tracking_only_of == pending[0] and body.get("removed") is False:
-            records = entry.get("scopes", {None: entry}).values() if role is None else [_registration(entry, role)]
-            for record in records:
-                if record:
-                    record.setdefault("unsettled_timeouts", {})[pending[0]] = pending[1]
         # A late response for a different ID must not remove a sibling.
         _forget_registration(
             plugin_id, name, role, expected if _uses_registration_ids(entry) else drop_tracking_only_of,

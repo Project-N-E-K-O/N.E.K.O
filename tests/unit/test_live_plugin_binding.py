@@ -32,6 +32,7 @@ async def _services(monkeypatch, managers, *, old_service=False):
         manager.session = SimpleNamespace(_is_openai_live=True, supports_live_plugin_proposals=True)
     monkeypatch.setattr(tool_router, "get_session_manager", lambda: managers)
     monkeypatch.setattr(tool_router, "_remote_tool_ledger", {})
+    monkeypatch.setattr(tool_router, "_withdrawn_registrations", tool_router.TTLCache(maxsize=4096, ttl=300))
     monkeypatch.setattr(tool_registration_credential, "_token", "test-token")
     monkeypatch.setattr(registry, "_tool_host_instance", registry._ToolHostInstance("host-A", 123, 1.0))
     monkeypatch.setattr(registry, "_plugin_tools", defaultdict(dict))
@@ -522,14 +523,33 @@ async def test_failed_first_notification_does_not_enable_callbacks(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_late_refresh_after_early_withdrawal_keeps_ordinary_timeout(monkeypatch):
-    manager = _Session("A")
-    async with _services(monkeypatch, {"A": manager}) as host:
-        await registry.register_remote_tool(
-            plugin_id="demo", name="save", description="old", parameters={},
-            timeout_seconds=90, registration_id="first",
-        )
+@pytest.mark.parametrize("case", ["global", "new_role", "restored", "newer_live"])
+async def test_cancelled_registration_cannot_arrive_after_withdrawal(monkeypatch, case):
+    managers = {role: _Session(role) for role in ("A", "B")}
+    role = None if case == "global" else "B"
+    async with _services(monkeypatch, managers) as host:
+        async def register(target, number, seconds):
+            return await registry.register_remote_tool(
+                plugin_id="demo", name="save", description="test", parameters={}, role=target,
+                timeout_seconds=seconds, registration_id=number, live_handler_id="handler-" + number,
+            )
+
+        await register("A" if case == "new_role" else role, "first", 90)
         original = registry._post_register
+        if case == "restored":
+            async def lost(*args, **kwargs):
+                with pytest.raises(registry.RemoteToolError, match="rejected"):
+                    await original(*args, **kwargs)
+                raise registry.RemoteToolError("lost rejection", code="timeout")
+
+            managers["B"].session.supports_live_plugin_proposals = False
+            with monkeypatch.context() as patch:
+                patch.setattr(registry, "_post_register", lost)
+                patch.setattr(registry, "_remove_registration", AsyncMock(return_value=False))
+                with pytest.raises(registry.RemoteToolError, match="lost rejection"):
+                    await register(role, "second", 40)
+            managers["B"].session.supports_live_plugin_proposals = True
+
         late = []
 
         async def delay(*args, **kwargs):
@@ -539,21 +559,34 @@ async def test_late_refresh_after_early_withdrawal_keeps_ordinary_timeout(monkey
         with monkeypatch.context() as patch:
             patch.setattr(registry, "_post_register", delay)
             with pytest.raises(asyncio.CancelledError):
-                await registry.register_remote_tool(
-                    plugin_id="demo", name="save", description="refresh", parameters={},
-                    timeout_seconds=45, registration_id="late", live_handler_id="handler",
-                )
+                await register(role, "late", 45)
 
-        assert registry.get_plugin_tool_timeout("demo", "save") == 90
+        if case == "newer_live":
+            await register(role, "final", 60)
         args, kwargs = late.pop()
-        await original(*args, **kwargs)
-        assert manager.tool_registry.get("save").metadata["registration_id"] == "late"
-        result = await manager.tool_registry.execute(ToolCall(name="save", arguments={}, call_id="ordinary"))
-        assert not result.is_error
-        assert host.trigger.await_args.args[2] == 45
-        assert registry.confirmed_tool_binding("demo", "save", "A", "late", host) is None
-        await registry.register_remote_tool(
-            plugin_id="demo", name="save", description="new", parameters={},
-            timeout_seconds=60, registration_id="final",
-        )
+        with pytest.raises(registry.RemoteToolError, match="rejected"):
+            await original(*args, **kwargs)
         assert registry.get_plugin_tool_timeout("demo", "save", "late") is None
+        assert registry.confirmed_tool_binding("demo", "save", "B", "late", host) is None
+        if case == "new_role":
+            assert managers["B"].tool_registry.get("save") is None
+            assert tool_router.replay_remote_tools(_Session("B"), "B") == []
+
+        surviving_role = "A" if case == "new_role" else "B"
+        active, seconds = ("final", 60) if case == "newer_live" else ("first", 90)
+        rebuilt = _Session(surviving_role)
+        assert tool_router.replay_remote_tools(rebuilt, surviving_role) == ["save"]
+        for manager in (managers[surviving_role], rebuilt):
+            assert manager.tool_registry.get("save").metadata["registration_id"] == active
+            result = await manager.tool_registry.execute(ToolCall(name="save", arguments={}, call_id="ordinary"))
+            assert not result.is_error
+            assert host.trigger.await_args.args[2] == seconds
+        if case == "newer_live":
+            confirmed = ToolCall(
+                name="save", call_id="confirmed", arguments={},
+                provider_meta={"live_confirmation": ("host-A", "final"), "live_role": "B"},
+            )
+            result = await rebuilt.tool_registry.execute(confirmed)
+            assert not result.is_error
+            assert host.trigger.await_args.args[1]["_ctx"]["_live_handler_id"] == "handler-final"
+            assert host.trigger.await_args.args[2] == 60
