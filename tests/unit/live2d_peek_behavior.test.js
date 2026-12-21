@@ -548,13 +548,13 @@ test('terminal settlement waits for every in-flight display move before snap and
     assert.equal(saveCalls, 1);
 });
 
-function startPowerSavePeekDrag({ offsetX = 1467, offsetY = 113, originX = 1 } = {}) {
+function startPowerSavePeekDrag({ offsetX = 1467, offsetY = 113, originX = 1, currentDisplay, timers } = {}) {
     const crop = {
         enabled: true, source: 'power-save:peek-activate', offsetX, offsetY,
         virtualBounds: { x: originX, y: 1, width: 1706, height: 1066 }
     };
-    const { window, Live2DManager, bodyClasses } = createHarness({
-        controls: { 'live2d-canvas': { style: {} } }, physicalCropState: crop
+    const { window, Live2DManager, bodyClasses, rafQueue } = createHarness({
+        controls: { 'live2d-canvas': { style: {} } }, physicalCropState: crop, currentDisplay, timers
     });
     window.__nekoNiriPetPhysicalCrop.getEventCoordinates = event => ({
         active: true,
@@ -589,7 +589,7 @@ function startPowerSavePeekDrag({ offsetX = 1467, offsetY = 113, originX = 1 } =
     delete window.__nekoNiriPetPhysicalCrop;
     window.screenX = originX;
     window.screenY = 1;
-    return { window, model, send, settlements, bridge, bodyClasses, down: handlers.get('pointerdown') };
+    return { window, model, send, settlements, bridge, bodyClasses, rafQueue, down: handlers.get('pointerdown') };
 }
 
 test('peek release keeps the grab point through stale moves and immediate mouseup', async () => {
@@ -748,26 +748,137 @@ test('continuous peek moves advance on each cursor reply and keep the latest ful
     assert.equal(pending.length, 0);
 });
 
-test('wheel zoom takes ownership of position while a peek release is awaiting the cursor', async () => {
-    const { window, model, send, settlements } = startPowerSavePeekDrag();
+function startPeekReleaseWithWheel(releaseX) {
+    const displays = [
+        { id: 'a', bounds: { x: 1, y: 1, width: 1706, height: 1066 } },
+        { id: 'b', bounds: { x: 1707, y: 1, width: 1706, height: 1066 } }
+    ];
+    const currentDisplay = { ...displays[0] };
+    let snapTimer;
+    const timers = {
+        setTimeout(callback) { snapTimer = callback; return callback; },
+        clearTimeout() { snapTimer = null; }
+    };
+    const harness = startPowerSavePeekDrag({ currentDisplay, timers });
+    const { window, model, send, bridge } = harness;
+    bridge.getState().enabled = false;
     const manager = window.live2dManager;
+    delete manager._settleLive2DDragTerminal;
     let finish;
-    let snapChecks = 0;
-    window.electronScreen = { getCursorPoint: () => new Promise(resolve => { finish = resolve; }) };
+    const hints = [];
+    const moves = [];
+    const snaps = [];
+    window.NekoAvatarMultiScreenDragHint = {
+        recordPointerEdgeRelease: (kind, point) => hints.push([kind, point.screenX, point.screenY])
+    };
+    window.electronScreen.getCursorPoint = () => new Promise(resolve => { finish = resolve; });
+    window.electronScreen.getAllDisplays = async () => displays;
+    window.electronScreen.moveWindowToDisplay = async (x, y) => {
+        moves.push([x, y]);
+        Object.assign(currentDisplay, displays[1]);
+        return { success: true, sameDisplay: false, windowBounds: currentDisplay.bounds };
+    };
     model.scale.set = value => { model.scale.x = model.scale.y = value; };
     model.toGlobal = p => ({ x: model.x + p.x * model.scale.x, y: model.y + p.y * model.scale.y });
     model.hitTest = () => ['body'];
     manager.pixi_app = { view: { addEventListener() {} } };
-    manager._debouncedSnapCheck = () => { snapChecks++; };
+    manager._checkAndPerformSnap = async () => {
+        snaps.push(currentDisplay.id);
+        model.x = 1350;
+        return true;
+    };
     manager.setupWheelZoom(model);
-    send('pointerup', 140, 344);
-    manager.pixi_app.view.lastWheelListener({ clientX: 1607, clientY: 457, deltaY: -100, preventDefault() {} });
+    send('pointerup', releaseX, 344);
+    const wheel = deltaY => manager.pixi_app.view.lastWheelListener({
+        clientX: 1607, clientY: 457, deltaY, preventDefault() {}
+    });
+    const reply = async () => {
+        finish({ screenX: releaseX + 1468, screenY: 458 });
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    const runSnap = () => {
+        const callback = snapTimer;
+        snapTimer = null;
+        return callback();
+    };
+    return { ...harness, wheel, reply, hints, moves, snaps, runSnap };
+}
+
+test('wheel zoom takes ownership of position while a peek release is awaiting the cursor', async () => {
+    const { model, wheel, reply, hints, moves, snaps, runSnap } = startPeekReleaseWithWheel(140);
+    wheel(-100);
     assert.equal(model.scale.x, 1.08);
-    assert.equal(snapChecks, 1);
-    finish({ screenX: 1608, screenY: 458 });
-    await new Promise(resolve => setImmediate(resolve));
+    await reply();
     assert.deepEqual([model.x, model.y], [1587, 437]);
-    assert.deepEqual(settlements, []);
+    assert.deepEqual(hints, [['live2d', 1608, 458]]);
+    assert.deepEqual(moves, []);
+    await runSnap();
+    assert.deepEqual(snaps, ['a']);
+});
+
+test('zooming in and back out before a peek reply preserves a completed wheel snap', async () => {
+    const { model, wheel, reply, runSnap, snaps, hints } = startPeekReleaseWithWheel(140);
+    wheel(-100);
+    wheel(100);
+    assert.equal(model.scale.x, 1);
+    await runSnap();
+    assert.equal(model.x, 1350);
+    await reply();
+    assert.equal(model.x, 1350);
+    assert.deepEqual(snaps, ['a']);
+    assert.deepEqual(hints, [['live2d', 1608, 458]]);
+});
+
+test('wheel zoom leaves the corrected peek release hint and display switch intact', async () => {
+    const drag = startPeekReleaseWithWheel(300);
+    drag.wheel(-100);
+    await drag.runSnap();
+    await drag.reply();
+    assert.deepEqual(drag.hints, [['live2d', 1768, 458]]);
+    assert.deepEqual(drag.moves, [[1768, 458]]);
+    flushNextFrame(drag);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([drag.model.x, drag.model.y], [1350 - 1706, 437]);
+    await drag.runSnap();
+    assert.deepEqual(drag.snaps, ['a', 'b']);
+});
+
+test('a new drag supersedes the wheel snap queued after a peek display switch', async () => {
+    const drag = startPeekReleaseWithWheel(300);
+    drag.wheel(-100);
+    await drag.reply();
+    flushNextFrame(drag);
+    await new Promise(resolve => setImmediate(resolve));
+    drag.down({ data: { global: { x: 30, y: 500 }, originalEvent: { screenX: 1737, screenY: 501 } } });
+    drag.send('pointermove', 230, 550);
+    const position = [drag.model.x, drag.model.y];
+    await drag.runSnap();
+    assert.deepEqual(drag.snaps, []);
+    assert.deepEqual([drag.model.x, drag.model.y], position);
+});
+
+test('a pending snap from the old display cannot reposition the model after the peek release switches screens', async () => {
+    const drag = startPeekReleaseWithWheel(300);
+    const manager = drag.window.live2dManager;
+    delete manager._checkAndPerformSnap;
+    const saves = [];
+    manager._savePositionAfterInteraction = async () => { saves.push(drag.model.x); };
+    let finishSnap;
+    manager._checkSnapRequired = () => new Promise(resolve => { finishSnap = resolve; });
+    drag.wheel(-100);
+    const oldSnap = drag.runSnap();
+    await drag.reply();
+    flushNextFrame(drag);
+    await new Promise(resolve => setImmediate(resolve));
+    finishSnap({ startX: 1587, startY: 437, targetX: 1350, targetY: 437 });
+    await new Promise(resolve => setImmediate(resolve));
+    if (drag.rafQueue.length) flushNextFrame(drag, 1000);
+    await oldSnap;
+    assert.deepEqual([drag.model.x, drag.model.y], [1587 - 1706, 437]);
+    assert.deepEqual(saves, []);
+    manager._checkSnapRequired = async () => null;
+    await drag.runSnap();
+    assert.deepEqual(saves, [1587 - 1706]);
 });
 
 test('peek drag coalesces cursor reads and ignores an outstanding sample after cancellation', async () => {

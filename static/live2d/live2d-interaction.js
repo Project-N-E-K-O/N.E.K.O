@@ -2209,11 +2209,19 @@ Live2DManager.prototype._settleLive2DDragTerminal = async function (model, optio
         this.currentModel === model;
     if (!isCurrentSettlement()) return false;
 
-    await this._checkAndSwitchDisplay(model, {
+    const screenOrigin = this._live2DModelCoordinateScreenOrigin;
+    const switched = await this._checkAndSwitchDisplay(model, {
         releaseScreenPoint: options.releaseScreenPoint,
         isCurrentSettlement
     });
     if (!isCurrentSettlement()) return false;
+    // 滚轮已接管吸附和保存，但不能吞掉拖动的换屏请求。换屏后需按新窗口重新检查。
+    if (options.wheelZoomGeneration !== undefined &&
+            options.wheelZoomGeneration !== (this._live2DWheelZoomGeneration || 0)) {
+        // 换屏请求开始时就会更新原点并中止旧吸附，即使请求失败也需重新检查。
+        if (switched || screenOrigin !== this._live2DModelCoordinateScreenOrigin) this._debouncedSnapCheck();
+        return true;
+    }
     const displaySwitchIdle = this._live2DDisplaySwitchIdlePromise;
     if (displaySwitchIdle && typeof displaySwitchIdle.then === 'function') {
         await displaySwitchIdle;
@@ -2462,9 +2470,10 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     const placePeekDragPoint = async (event, pointer, releasing) => {
         const crop = releasing ? pendingPeekRelease : peekDragCrop;
         const grab = dragGrabLocalPoint;
+        const toScreenPoint = point => ({ screenX: crop.origin.x + point.x, screenY: crop.origin.y + point.y });
         const place = point => {
             crop.last = point;
-            const screenPoint = { screenX: crop.origin.x + point.x, screenY: crop.origin.y + point.y };
+            const screenPoint = toScreenPoint(point);
             placeLive2DGrabPointAtPointer(model, grab, point);
             if (!releasing) {
                 dragHintLastPointer = screenPoint;
@@ -2500,13 +2509,16 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             const { point, confirmedFullscreen } = await resolveLive2DPeekDragPoint(crop, sample.local, releasing);
             if (!releasing) crop.sampling = false;
             if (!isCurrent()) return null;
-            // 松手后缩放会自行吸附并保存，不能按新缩放重新放置旧抓取点。
-            if (releasing && (model.scale.x !== scaleX || model.scale.y !== scaleY)) return null;
             if (isCurtainBlockingDrag()) {
                 if (!releasing) galDragBlocked = true;
                 return null;
             }
-            if (releasing) return place(point);
+            if (releasing) {
+                // 即使滚轮缩回原倍率，旧抓取点也不能覆盖吸附位置。保留松手坐标用于提示和换屏。
+                if (crop.wheelZoomGeneration !== (this._live2DWheelZoomGeneration || 0)) return toScreenPoint(point);
+                if (model.scale.x !== scaleX || model.scale.y !== scaleY) return null;
+                return place(point);
+            }
             // 排队的事件必须独立采样。仅当最后一个原生事件与整屏光标吻合时结束校验。
             if (!crop.queuedMove && sample.nativeFullscreen && confirmedFullscreen) peekDragCrop = null;
             place(point);
@@ -2578,9 +2590,10 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             let end = dragHintLastPointer;
             const startedFromPeek = edgePeekStartedDrag;
             const dragGeneration = Number(this._live2DDragGeneration) || 0;
-            if (peekDragCrop && edgePeekDragCleared) {
+            const release = edgePeekDragCleared ? peekDragCrop : null;
+            if (release) {
                 const pointer = getLive2DRendererPointer(event, this);
-                const release = peekDragCrop;
+                release.wheelZoomGeneration = this._live2DWheelZoomGeneration || 0;
                 pendingPeekRelease = release;
                 peekDragCrop = null;
                 end = await placePeekDragPoint(event, pointer, true);
@@ -2591,6 +2604,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             const settlementOptions = {
                 startScreenPoint: start ? { x: start.screenX, y: start.screenY } : null,
                 releaseScreenPoint: end ? { x: end.screenX, y: end.screenY } : null,
+                wheelZoomGeneration: release?.wheelZoomGeneration,
                 startedFromPeek,
                 dragGeneration
             };
@@ -2796,6 +2810,7 @@ Live2DManager.prototype.setupWheelZoom = function (model) {
         newScale = Math.max(SCALE_LIMITS.MIN, newScale);
 
         this.currentModel.scale.set(newScale);
+        this._live2DWheelZoomGeneration = (this._live2DWheelZoomGeneration || 0) + 1;
 
         // 缩放后触发分级恢复检测（含保存），替代原 _debouncedSavePosition
         this._debouncedSnapCheck();
@@ -3921,16 +3936,25 @@ Live2DManager.prototype._debouncedSnapCheck = function () {
     if (this._savePositionDebounceTimer) {
         clearTimeout(this._savePositionDebounceTimer);
     }
+    // 等待防抖、测量、动画或保存时，后续拖动、缩放和换屏都可能接管位置。
+    const model = this.currentModel;
+    const dragGeneration = this._live2DDragGeneration;
+    const wheelGeneration = this._live2DWheelZoomGeneration;
+    const screenOrigin = this._live2DModelCoordinateScreenOrigin;
+    const isCurrentSettlement = () => this.currentModel === model && !model.destroyed &&
+        this._live2DDragGeneration === dragGeneration && this._live2DWheelZoomGeneration === wheelGeneration &&
+        !this._pendingDisplaySwitch && this._live2DModelCoordinateScreenOrigin === screenOrigin;
     this._snapCheckTimer = setTimeout(async () => {
-        if (!this.currentModel || this._isSnapping) return;
+        if (!model || !isCurrentSettlement()) return;
+        if (this._isSnapping && this._live2DActiveSnapAnimation?.isCurrentSettlement?.() !== false) return;
 
         // 统一复用现有吸附流程（含守卫、动画、保存）
         // _checkSnapRequired 会根据 overflow 方向计算最近边缘，
         // 无论模型是部分出界还是完全消失都能正确处理
-        const snapped = await this._checkAndPerformSnap(this.currentModel);
-        if (!snapped) {
+        const snapped = await this._checkAndPerformSnap(model, { isCurrentSettlement });
+        if (!snapped && isCurrentSettlement()) {
             // 未触发吸附（模型在合理范围内），仅保存缩放后的位置
-            await this._savePositionAfterInteraction();
+            await this._savePositionAfterInteraction({ isCurrentSettlement });
         }
     }, 300);  // 300ms 防抖，等待连续滚轮操作结束
 };
