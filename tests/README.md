@@ -111,10 +111,8 @@ tests/
 │   ├── test_api_settings.py # API key settings page
 │   ├── test_chara_settings.py # Character management page
 │   ├── test_memory_browser.py # Memory browser page
-│   ├── test_voice_clone.py  # Voice clone page
-│   └── test_emotion.py      # Live2D + VRM emotion manager pages
-├── e2e/
-│   └── test_e2e_full_flow.py# Full app journey (8 stages)
+│   └── test_voice_clone.py  # Voice clone page
+├── e2e/                     # End-to-end tests (Playwright)
 ├── utils/
 │   └── llm_judger.py        # LLM-based response quality evaluator
 └── test_inputs/

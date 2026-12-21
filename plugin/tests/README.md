@@ -58,8 +58,7 @@ Which test belongs to which part of the host: the test map in
   then write into your real N.E.K.O data.
 - The app fixture replaces the admin check, so route tests do not test
   authentication. That is covered by the `*_mutation_auth` tests.
-- There are no browser tests here. The marker `plugin_e2e` is skipped unless you
-  pass `--run-plugin-e2e`.
+- There are no browser tests here.
 - `test_neko_plugin_agent_guides.py` and `test_neko_plugin_agent_error_texts.py`
   check the text of the agent guides. Run them after you edit
   `.agent/skills/neko-plugin/` or the templates in

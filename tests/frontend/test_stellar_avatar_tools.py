@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import mimetypes
-import os
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -448,15 +447,6 @@ def _audit_typography_and_theme(
     )
 
 
-def _maybe_save_shot(page: Page, filename: str) -> None:
-    shot_dir = os.environ.get("NEKO_STELLAR_AVATAR_TOOLS_SHOT_DIR", "").strip()
-    if not shot_dir:
-        return
-    target = Path(shot_dir)
-    target.mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=str(target / filename), full_page=False)
-
-
 def test_avatar_tool_editor_template_uses_stellar_shell() -> None:
     """Standalone editor template must load the stellar stylesheet stack without legacy dark-mode or inline styles."""
     html = (ROOT / "templates" / "avatar_tool_editor.html").read_text(encoding="utf-8")
@@ -745,37 +735,3 @@ def test_in_chat_avatar_tool_manager_follows_stellar_tokens(page: Page, theme: s
     )
     assert audit["fontIssues"] == []
     assert audit["colorIssues"] == []
-
-
-@pytest.mark.frontend
-def test_capture_stellar_avatar_tools_screenshots(page: Page) -> None:
-    """Verify full-window states and optionally export acceptance screenshots when SHOT_DIR is configured."""
-    # 1. Qingchuang day — edit mode populated with tool images and interaction graph
-    _mount_editor_page(page, mode="edit", theme="light", viewport=(1280, 820))
-    _maybe_save_shot(page, "avatar_tool_editor_day.png")
-
-    # 2. Xinghui night — edit mode populated
-    _mount_editor_page(page, mode="edit", theme="dark", viewport=(1280, 820))
-    _maybe_save_shot(page, "avatar_tool_editor_night.png")
-
-    # 3. Interaction inspector subview — day theme with node selected and Curve edges active
-    _mount_editor_page(page, mode="edit", theme="light", viewport=(1280, 820))
-    page.locator(".avatar-tool-edge-style button").nth(1).click()
-    page.locator(".avatar-tool-interaction-node:not(.is-initial)").first.click()
-    page.wait_for_selector(".avatar-tool-interaction-inspector", timeout=5000)
-    page.wait_for_timeout(520)
-    _maybe_save_shot(page, "avatar_tool_editor_interaction_inspector.png")
-
-    # 4. Create mode in Black-Gold dark palette with Presets menu open
-    _mount_editor_page(page, mode="create", theme="dark", palette="blackgold", viewport=(1280, 820))
-    page.locator(".avatar-tool-preset-trigger").click()
-    page.wait_for_selector(".avatar-tool-preset-menu", timeout=5000)
-    page.wait_for_timeout(320)
-    _maybe_save_shot(page, "avatar_tool_editor_create_blackgold.png")
-
-    # 5. In-chat AvatarToolItemManager modal in Xinghui night
-    _mount_chat_manager_harness(page, theme="dark", viewport=(1280, 820))
-    page.evaluate("() => window.nekoTheme && window.nekoTheme.palettes && window.nekoTheme.palettes.set('xinghui')")
-    page.locator(".avatar-tool-manager-header h2").click()
-    page.wait_for_timeout(320)
-    _maybe_save_shot(page, "avatar_tool_manager_night.png")

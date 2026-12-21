@@ -815,7 +815,7 @@ async def test_sub_zero_increment_reaches_archive_threshold(tmp_path):
     simulated days via aincrement_sub_zero, then verify aarchive_reflection
     moves it. End-to-end stand-in for `_periodic_archive_sweep_loop`
     minus the asyncio.sleep + per-character iteration boilerplate."""
-    _ev, _fs, _pm, re, _rec, _cm = _install(str(tmp_path))
+    ev, _fs, _pm, re, rec, _cm = _install(str(tmp_path))
     rid = "ref_sweep"
     base = datetime(2026, 4, 23, 12, 0, 0)
     # Seed with disputation high enough to keep score < 0 indefinitely.
@@ -862,6 +862,13 @@ async def test_sub_zero_increment_reaches_archive_threshold(tmp_path):
             found = True
             break
     assert found
+
+    # Reconciler replay from sentinel=None must not reintroduce the archived entry.
+    await ev.aadvance_sentinel("小天", None)
+    applied = await rec.areconcile("小天")
+    assert applied >= 0
+    remaining = await re.aload_reflections("小天", include_archived=True)
+    assert all(r.get("id") != rid for r in remaining)
 
 
 @pytest.mark.asyncio
