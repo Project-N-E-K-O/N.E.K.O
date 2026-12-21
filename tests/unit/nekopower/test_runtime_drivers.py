@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, RuntimeUnavailable, Runtimes
+from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, Runtimes
 from nekopower.runtime_drivers import (
     BUILTIN_CAPABILITIES,
     UNKNOWN_CAPABILITIES,

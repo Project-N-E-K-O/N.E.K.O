@@ -204,7 +204,8 @@ async def test_a_refusal_that_is_heard_before_the_start_returns_is_a_refusal_all
 
     async def refuses(runtime: Any, spec: Any) -> None:
         if runtime is not host.task_agents.runtime_instance("third"):
-            return await started(runtime, spec)
+            await started(runtime, spec)
+            return
         host.task_agents._on_runtime_event(
             protocol.dump(protocol.ErrorEvent(session_id=spec.session_id, command="start", message="no such directory"))
         )
