@@ -22,7 +22,7 @@ describe('avatar tool display names across editor consumers', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
   it.each([
-    { locale: 'es', imageName: 'Imagen de la herramienta 1', clickName: 'Clic del ratón 2' },
+    { locale: 'es', imageName: 'Imagen 1', clickName: 'Clic del ratón 2' },
     { locale: 'none', imageName: 'Tool image 1', clickName: 'Mouse click 2' },
   ])('shares image names in cards, canvas, actions and validation with $locale', ({ locale, imageName, clickName }) => {
     if (locale === 'es') {
@@ -44,7 +44,7 @@ describe('avatar tool display names across editor consumers', () => {
     expect(screen.getByText('Custom click')).toBeVisible();
     expect(screen.getAllByRole('option', { name: imageName })).toHaveLength(2);
     fireEvent.click(screen.getByRole('tab', { name: 'Tool settings' }));
-    fireEvent.click(screen.getByRole('button', { name: /Edit (Tool image 2|Imagen de la herramienta 2)/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Edit (Tool image 2|Imagen 2)/ }));
     fireEvent.change(screen.getByLabelText('Image name'), { target: { value: imageName } });
     expect(screen.getByLabelText('Image name')).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes(imageName))).toBe(true);
