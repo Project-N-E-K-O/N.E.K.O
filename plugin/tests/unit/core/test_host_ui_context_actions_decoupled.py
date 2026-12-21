@@ -286,7 +286,7 @@ def test_get_wrapped_meta_attr_unwraps_functools_wraps_decorator() -> None:
     from plugin.sdk.plugin.ui import UI_CONTEXT_META_ATTR
 
     def outer(fn):
-        @functools.wraps(fn)
+        @functools.wraps(fn, updated=())
         def wrapper(*args, **kwargs):
             return fn(*args, **kwargs)
 
@@ -298,6 +298,9 @@ def test_get_wrapped_meta_attr_unwraps_functools_wraps_decorator() -> None:
         def dashboard(self):
             return {}
 
-    meta = get_wrapped_meta_attr(Demo().dashboard, UI_CONTEXT_META_ATTR)
+    bound = Demo().dashboard
+    assert getattr(bound, UI_CONTEXT_META_ATTR, None) is None
+    assert getattr(bound.__func__, UI_CONTEXT_META_ATTR, None) is None
+    meta = get_wrapped_meta_attr(bound, UI_CONTEXT_META_ATTR)
     assert meta is not None
     assert meta["id"] == "dashboard"

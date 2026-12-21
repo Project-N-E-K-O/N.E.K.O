@@ -806,6 +806,33 @@ async def test_aarchive_persona_entry_protected_skipped(tmp_path):
     )
 
 
+@pytest.mark.asyncio
+async def test_persona_aincrement_sub_zero_protected_returns_none(tmp_path):
+    """Protected persona entry: aincrement_sub_zero returns None across a week of ticks."""
+    _ev, _fs, pm, _re, _rec, _cm = _install(str(tmp_path))
+    base = datetime(2026, 4, 23, 12, 0, 0)
+    persona = await pm.aensure_persona("小天")
+    persona.setdefault("master", {}).setdefault("facts", []).append({
+        "id": "card_protected_inc", "text": "user is 主人",
+        "source": "character_card", "protected": True,
+        "reinforcement": 0.0, "disputation": 100.0,
+        "disp_last_signal_at": base.isoformat(),
+        "sub_zero_days": 0,
+    })
+    await pm.asave_persona("小天", persona)
+
+    for d in range(7):
+        result = await pm.aincrement_sub_zero(
+            "小天", "master", "card_protected_inc", base + timedelta(days=d),
+        )
+        assert result is None
+
+    persona = await pm.aensure_persona("小天")
+    facts = persona.get("master", {}).get("facts", [])
+    entry = next(f for f in facts if f.get("id") == "card_protected_inc")
+    assert entry.get("sub_zero_days", 0) == 0
+
+
 # ── sweep loop end-to-end ───────────────────────────────────────────
 
 

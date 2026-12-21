@@ -86,7 +86,7 @@ uv run pytest tests/frontend -s
 ```
 
 ### Run End-to-End (E2E) Tests
-Full user journey tests (requires `--run-e2e` flag):
+Playwright E2E tests covering minigame pages and Watch Together (requires `--run-e2e` flag):
 ```bash
 uv run pytest tests/e2e --run-e2e -s
 ```
@@ -112,7 +112,7 @@ tests/
 │   ├── test_chara_settings.py # Character management page
 │   ├── test_memory_browser.py # Memory browser page
 │   └── test_voice_clone.py  # Voice clone page
-├── e2e/                     # End-to-end tests (Playwright)
+├── e2e/                     # Minigame and Watch Together E2E tests (Playwright)
 ├── utils/
 │   └── llm_judger.py        # LLM-based response quality evaluator
 └── test_inputs/
