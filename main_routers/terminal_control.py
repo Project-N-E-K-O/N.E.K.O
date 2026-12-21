@@ -867,10 +867,15 @@ def admit(
         # a refresh of the other would look like that terminal reloading.
         new_tid = str(uuid.uuid4())
         terminal.tid = new_tid
-    elif holder is None and not roster.declined(terminal) and (
-        (reservation is not None and reservation.matches(terminal))
-        or (expired_holder and reservation is None and _eligible_reader(roster, manager, roster.waiting) is None)
-    ):
+    elif holder is None and reservation is not None and reservation.matches(terminal) and not roster.declined(terminal):
+        terminal.role = ROLE_CONTROLLER
+
+    # Resolve duplicates first: a new tab may have copied a reader's tid.
+    # A lapse awaiting its timer and a reader already eligible for the slot
+    # both take precedence. On eviction during this admission, keep queue priority.
+    if (holder is None and roster.reservation is None and replaced_reader is None
+            and not roster.declined(terminal)
+            and _eligible_reader(roster, manager, roster.waiting if expired_holder else active) is None):
         terminal.role = ROLE_CONTROLLER
 
     roster.terminals.append(terminal)
@@ -907,6 +912,8 @@ def admit(
         return terminal
 
     if terminal.role == ROLE_CONTROLLER:
+        if new_tid:
+            _send_control(terminal, "role", role=ROLE_CONTROLLER, tid=new_tid)
         _grant_action_scope(terminal)
         if roster.readers():
             _install_mirror(roster, websocket)

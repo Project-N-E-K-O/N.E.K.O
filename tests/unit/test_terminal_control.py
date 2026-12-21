@@ -2672,6 +2672,63 @@ async def test_lapsed_handoff_selects_current_readers_at_commit(monkeypatch, pha
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["cancelled", "reloading", "cleanup"])
+@pytest.mark.parametrize("copied_tid", [False, True])
+async def test_new_page_takes_an_unreserved_slot_with_only_ineligible_readers(monkeypatch, state, copied_tid) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    if state == "reloading":
+        manager, ids, holder, first = await _fixed_controller(monkeypatch)
+        reader = _LiveSocket("tid-b", "pid-b")
+        second = _connect(reader)
+        await _until(lambda: reader.control("role"))
+    else:
+        manager, ids, holder, first, reader, second = await _two_terminals(monkeypatch, _SlowCleanupManager())
+    roster = terminal_control._rosters["Lan"]
+    pairs = [(holder, first), (reader, second)]
+    try:
+        if state == "reloading":
+            await holder.send_json({"type": "reload_page"})
+            await _until(lambda: any(f["type"] == "reload_page" for f in reader.frames()))
+            manager._reload_pending = True
+            manager.websocket = None
+            manager._window_registry_uid = "b" * 32
+            terminal_control.expire_mismatched_windows("Lan", manager)
+        else:
+            _request(reader)
+            await _until(lambda: holder.control("check"))
+            holder.hang_up()
+            await _until(lambda: roster.holder is None)
+            _request(reader, "cancel")
+            await _until(lambda: reader.control("queue")[-1]["state"] == "cancelled")
+            if state == "cancelled":
+                manager.cleanup_gate.set()
+        if state != "cleanup":
+            await asyncio.wait_for(first, 2)
+            await _settle()
+            assert roster.holder is None and roster.reservation is None
+
+        fresh = _LiveSocket("tid-b" if copied_tid else "tid-c", "pid-c")
+        pairs.append((fresh, _connect(fresh)))
+        await _until(lambda: manager.websocket is fresh or fresh.control("role"))
+        if state == "cleanup":
+            assert roster.holder is None and roster.reservation is not None
+            assert fresh.control("role")[-1]["role"] == "readonly"
+            manager.cleanup_gate.set()
+            await asyncio.wait_for(first, 2)
+        await _settle()
+        assert manager.websocket is fresh and roster.holder.websocket is fresh
+        assert ids["Lan"] == roster.holder.session_uuid and roster.reservation is None
+        assert fresh.control("action_scope") == [_scope_frame(fresh)]
+        assert not reader.control("action_scope")
+        if copied_tid:
+            assert fresh.control("role")[0]["tid"] == roster.holder.tid != "tid-b"
+    finally:
+        if state != "reloading":
+            manager.cleanup_gate.set()
+        await _close(*pairs)
+
+
+@pytest.mark.asyncio
 async def test_queued_terminal_keeps_its_turn_when_the_controller_leaves(monkeypatch) -> None:
     # A leaves while B is queued; until A's disconnect is handled, control is
     # kept for B. C asking in that gap is told so instead of taking it.
