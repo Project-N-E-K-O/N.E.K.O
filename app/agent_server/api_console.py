@@ -1836,8 +1836,10 @@ def build_console_router(
         ``run``, where the page sends it, is the run of the commission it
         meant to stop (``commission.run`` of a session's row): one that ended
         and was taken up again since is not stopped (409 ``not_taken``).
-        Without it, as it always was. ``stopped`` says whether it was stopped
-        and all that worked on it closed; where not, ``code`` says why.
+        Without it, as it always was. Where what worked on it could not be
+        closed it is down as stopped all the same, and this fails as it did
+        (500), with the code ``stop_unclosed`` and how it stands: stopped
+        once more, what is left is closed.
         """
         run = (payload or {}).get("run")
         if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
@@ -1849,6 +1851,8 @@ def build_console_router(
             said = await stop_and_say(host, commission_id)
         except LookupError:
             raise _refuse(404, "no_commission") from None
+        if not said["stopped"] and said.get("code"):
+            raise HTTPException(500, {"code": said["code"], "status": said["status"]})
         return {"success": True, **said}
 
     @router.post("/space/projects/archive")

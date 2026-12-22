@@ -273,3 +273,29 @@ async def test_the_plugin_server_passes_on_no_answer_that_is_not_an_event_stream
     assert refused.value.status_code == 502
     told = await console_proxy.stream_console(_request({}))
     assert told.status_code == 403
+
+
+async def test_a_stop_that_could_not_close_what_worked_fails_as_before_and_says_why(agency, monkeypatch):
+    client, host, llm = agency
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    llm.turns.extend([[held, say("ok"), finish()]])
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
+    await wait_status(host, cid, "working")
+
+    async def half_stopped(commission_id: str, *, reason: str = "stopped") -> Any:
+        # Down as stopped first, as the host does; then closing what worked on it fails.
+        await host.ledger.transition(commission_id, "cancelled", reason=reason)
+        raise RuntimeError("the familiar did not close")
+
+    monkeypatch.setattr(host, "abort", half_stopped)
+    try:
+        stopped = await client.post(f"/console/commissions/{cid}/stop", headers=HEADERS)
+    finally:
+        gate.set()
+    assert stopped.status_code == 500
+    assert stopped.json()["detail"] == {"code": "stop_unclosed", "status": "cancelled"}
