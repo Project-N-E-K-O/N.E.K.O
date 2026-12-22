@@ -14,7 +14,7 @@
 ## 回归验证
 
 ```powershell
-uv run python -m pytest -q tests/integration/test_archive_publication.py tests/integration/test_archive_sweep.py tests/unit/test_memory_reload_shared_state.py
+uv run python -m pytest -q tests/integration/test_archive_publication.py tests/unit/test_evidence_archive.py tests/unit/test_memory_reload_shared_state.py
 uv run python -m pytest -q tests/unit/test_workshop_memory_release.py tests/unit/test_workshop_main_restart.py tests/unit/test_workshop_unsubscribe_theater_cascade.py
 ```
 

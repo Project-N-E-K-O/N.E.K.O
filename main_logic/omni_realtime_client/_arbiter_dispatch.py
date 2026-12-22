@@ -28,8 +28,10 @@ from typing import TYPE_CHECKING
 from ._arbiter_types import (
     ResponseAdmissionRejected,
     ResponseDispatchResult,
+    _EventExpiredBeforeWrite,
     _ItemDeleteWaiter,
     _QueuedResponse,
+    _RealtimeEventOwnerRetired,
     _retrieve_exception,
 )
 
@@ -455,6 +457,104 @@ class _ArbiterDispatchMixin:
                 if not waiter.future.done():
                     waiter.future.cancel()
 
+    def _release_response_reservation(self, queued: _QueuedResponse) -> None:
+        """Leave live replies under the server gates when this ticket exits."""
+        if not self._detach_response_owner(queued):
+            return
+        if queued.terminal is not None and not queued.terminal.done():
+            started = queued.ticket.started
+            if started.done() and not started.cancelled() and started.exception() is None:
+                # A provider announcement can precede even a failed write.
+                if queued.response_id is None:
+                    self._remember_idless_server_response()
+                else:
+                    self._remember_server_response_id(queued.response_id)
+            elif (
+                not started.done() and queued.server_vad_won_during_response_send
+                and queued.item_driven and queued.submitted_item_event_ids
+            ):
+                # A submitted item can still announce after VAD, even when
+                # its socket write failed without a delivery verdict.
+                self._handoff_item_pending = True
+                # Pending VAD owns the shared timer, including the interval
+                # when receive handling has deliberately deferred it.
+                if not self._server_vad_response_pending:
+                    self.arm_server_vad_response_pending_timeout()
+            queued.terminal.cancel()
+        self._release_lane_if_clear()
+
+    async def _stop_triggered_response(
+        self, queued: _QueuedResponse, refusal: Exception | None = None
+    ) -> None:
+        """A submitted trigger owns a reply, even if its batch never finished."""
+        if queued.item_driven:
+            queued.event_ids = frozenset(queued.submitted_item_event_ids)
+        started = queued.ticket.started
+        provider_error = started.exception() if started.done() and not started.cancelled() else None
+        if queued.server_vad_won_during_response_send:
+            # A bare cancel could now hit the user's automatic reply.
+            self._release_response_reservation(queued)
+            raise provider_error or refusal or RuntimeError(
+                "response dispatch interrupted by pending server VAD response"
+            )
+
+        error = provider_error or refusal or RuntimeError("response dispatch interrupted")
+        if self.owns_live_response(queued.ticket) and provider_error is None:
+            queued.interrupted = True
+            queued.interrupt_event.set()
+            # Let the producer resume receiving provider events while the
+            # original ticket still owns the cancellation and its deadline.
+            if not queued.ticket.sent.done():
+                queued.ticket.sent.set_exception(error)
+            await self._cancel_and_wait(queued)
+        raise error
+
+    async def _send_response_trigger(
+        self, queued: _QueuedResponse, event: dict
+    ) -> None:
+        """Reserve before the first item-driven write or explicit create."""
+        from . import _response_arbiter as _arbiter_facade
+
+        if queued.terminal is None:
+            queued.terminal = _arbiter_facade.asyncio.get_running_loop().create_future()
+            self._response_owner = queued
+            queued.response_send_started = True
+        # Only earlier writes have already returned successfully.
+        previous_item_sent = bool(queued.submitted_item_event_ids)
+        if queued.item_driven:
+            # Registration must precede a synchronous provider echo.
+            queued.submitted_item_event_ids.append(str(event["event_id"]))
+        try:
+            await self._worker_send(queued, event)
+        except Exception as exc:
+            refused = isinstance(exc, (_EventExpiredBeforeWrite, _RealtimeEventOwnerRetired))
+            if refused and queued.item_driven:
+                queued.submitted_item_event_ids.pop()
+            if previous_item_sent:
+                # The earlier trigger owns a reply regardless of why a
+                # sibling failed. Keep it until cancellation or VAD handoff.
+                await self._stop_triggered_response(queued, exc)
+            if refused:
+                if queued.item_driven:
+                    queued.event_ids = frozenset()
+                    queued.item_committed = False
+                # Only a definite pre-write refusal rules out this origin.
+                self._retire_unannounced_origin(queued)
+                queued.response_send_started = False
+            self._release_response_reservation(queued)
+            raise
+
+        if queued.interrupted:
+            await self._stop_triggered_response(queued)
+
+    async def _check_dispatch_admission(self, queued: _QueuedResponse) -> None:
+        if queued.admission_check is not None and not queued.admission_check():
+            if queued.response_send_started:
+                await self._stop_triggered_response(queued)
+            if queued.item_committed:
+                await self._compensate_rejected_commit(queued)
+            raise ResponseAdmissionRejected("response dispatch admission rejected")
+
     async def _process(self, queued: _QueuedResponse) -> None:
         from . import _response_arbiter as _arbiter_facade
         self._current = queued
@@ -501,13 +601,7 @@ class _ArbiterDispatchMixin:
                 raise RuntimeError("response dispatch interrupted")
             if not self._connection_available:
                 raise ConnectionError("realtime connection is unavailable")
-            if (
-                queued.admission_check is not None
-                and not queued.admission_check()
-            ):
-                raise ResponseAdmissionRejected(
-                    "response dispatch admission rejected"
-                )
+            await self._check_dispatch_admission(queued)
             self._idle.clear()
             if self._trace:
                 self._trace_decision(
@@ -541,13 +635,8 @@ class _ArbiterDispatchMixin:
                             raise item_error
                     if queued.terminal is not None and queued.terminal.done():
                         raise RuntimeError("item-driven batch terminated before all items were submitted")
-                admission_rejected = bool(
-                    queued.admission_check is not None
-                    and not queued.admission_check()
-                )
-                if queued.interrupted or admission_rejected:
-                    if queued.item_committed and admission_rejected:
-                        await self._compensate_rejected_commit(queued)
+                await self._check_dispatch_admission(queued)
+                if queued.interrupted:
                     raise RuntimeError("response dispatch interrupted")
                 if queued.pre_commit is not None:
                     # At the last moment before commit, let callers downgrade this event in place using their own criteria.
@@ -556,21 +645,10 @@ class _ArbiterDispatchMixin:
                     # leaving a window that caller checks before enqueue cannot cover.
                     queued.pre_commit(event)
                 queued.item_committed = True
-                if item_driven and queued.terminal is None:
-                    # This route starts generation on item submission and does
-                    # not acknowledge the item. Own the lifecycle before the
-                    # write so even a synchronous response cannot be orphaned.
-                    # Install once for the whole batch: replacing the future
-                    # on a sibling item loses an early terminal, and reverting
-                    # batches to response.create duplicates generation.
-                    queued.terminal = loop.create_future()
-                    self._response_owner = queued
-                    queued.response_send_started = True
-                # Since main(#2837), _worker_send routes by ticket (queued.event_sender),
-                # taking an additional queued parameter; round commit accounting remains around the call site.
                 if item_driven:
-                    queued.submitted_item_event_ids.append(str(event["event_id"]))
-                await self._worker_send(queued, event)
+                    await self._send_response_trigger(queued, event)
+                else:
+                    await self._worker_send(queued, event)
                 item = event.get("item")
                 item_id = item.get("id") if isinstance(item, dict) else None
                 if (
@@ -597,14 +675,8 @@ class _ArbiterDispatchMixin:
                     },
                 )
 
-            admission_rejected = bool(
-                queued.admission_check is not None
-                and not queued.admission_check()
-            )
-            if queued.item_committed and admission_rejected:
-                await self._compensate_rejected_commit(queued)
-
             if queued.item_ack is not None:
+                await self._check_dispatch_admission(queued)
                 if queued.item_committed and queued.interrupted:
                     item_acked = False
                     queued.item_acked = False
@@ -666,24 +738,11 @@ class _ArbiterDispatchMixin:
                                 },
                             )
 
-            admission_rejected = bool(
-                queued.admission_check is not None
-                and not queued.admission_check()
-            )
-            if queued.item_committed and admission_rejected:
-                await self._compensate_rejected_commit(queued)
+            await self._check_dispatch_admission(queued)
             if queued.interrupted:
                 raise RuntimeError("response dispatch interrupted")
             if not self._connection_available:
                 raise ConnectionError("realtime connection is unavailable")
-            if (
-                queued.admission_check is not None
-                and not queued.item_committed
-                and not queued.admission_check()
-            ):
-                raise ResponseAdmissionRejected(
-                    "response dispatch admission rejected"
-                )
             if queued.ticket.started.done():
                 if queued.ticket.started.cancelled():
                     raise RuntimeError(
@@ -695,23 +754,13 @@ class _ArbiterDispatchMixin:
             if self._response_owner is not None and self._response_owner is not queued:
                 raise RuntimeError("response owner is already assigned")
             if not item_driven:
-                queued.terminal = loop.create_future()
-                self._response_owner = queued
-                queued.response_send_started = True
-            try:
-                if not item_driven:
-                    await self._worker_send(queued, queued.response_event)
-                _arbiter_facade.logger.info(
-                    "[voice-chain] stage=response_create_sent source=%s item_driven=%s item_acked=%s",
-                    queued.source,
-                    item_driven,
-                    item_acked,
-                )
-            except Exception:
-                self._detach_response_owner(queued)
-                if not queued.terminal.done():
-                    queued.terminal.cancel()
-                raise
+                await self._send_response_trigger(queued, queued.response_event)
+            _arbiter_facade.logger.info(
+                "[voice-chain] stage=response_create_sent source=%s item_driven=%s item_acked=%s",
+                queued.source,
+                item_driven,
+                item_acked,
+            )
             if self._trace:
                 self._trace_decision(
                     "dispatch",
@@ -724,69 +773,6 @@ class _ArbiterDispatchMixin:
                         "owner_response_id": queued.response_id,
                     },
                 )
-            if queued.server_vad_won_during_response_send:
-                # The possibly-live explicit create is now indistinguishable
-                # from a server response. Detach its ticket without cancelling
-                # the user's pending VAD response; pending/remembered server
-                # lifecycle state keeps the lane closed until all live work
-                # reaches a terminal event.
-                provider_error = (
-                    queued.ticket.started.exception()
-                    if queued.ticket.started.done()
-                    and not queued.ticket.started.cancelled()
-                    else None
-                )
-                self._detach_response_owner(queued)
-                if not queued.terminal.done():
-                    queued.terminal.cancel()
-                if provider_error is not None:
-                    raise provider_error
-                raise RuntimeError(
-                    "response dispatch interrupted by pending server VAD response"
-                )
-            if queued.interrupted:
-                # Same shape as ``_cancel_after_timeout`` below, and for the
-                # same reason: with the send outside the try, a transport that
-                # refused this cancel raised straight past the escalation, so
-                # the connection that had just failed a write was never torn
-                # down. ``_worker_send``'s finally has already lowered the
-                # in-flight flag by then, which is why the failure has to be
-                # remembered rather than re-read.
-                cancel_write_failed = False
-                try:
-                    try:
-                        await self._worker_send(
-                            queued,
-                            {"type": "response.cancel"},
-                        )
-                    except Exception:
-                        cancel_write_failed = True
-                        raise
-                    with self._report_wait_margin(
-                        "interrupted cancel", queued.cancel_timeout
-                    ):
-                        await _arbiter_facade.asyncio.wait_for(
-                            _arbiter_facade.asyncio.shield(queued.terminal), queued.cancel_timeout
-                        )
-                except Exception:
-                    if not queued.terminal.done():
-                        queued.terminal.cancel()
-                    if self._trace:
-                        self._trace_decision(
-                            "timeout",
-                            {
-                                "kind": "interrupted_cancel",
-                                "source": queued.source,
-                                "owner_response_id": queued.response_id,
-                                "cancel_write_failed": cancel_write_failed,
-                            },
-                        )
-                    await self._escalate(
-                        "interrupted response could not reach a terminal state",
-                        observed=queued,
-                        transport_write_failed=cancel_write_failed,
-                    )
-                raise RuntimeError("response dispatch interrupted")
             if not queued.ticket.sent.done():
                 queued.ticket.sent.set_result(None)
 
@@ -825,7 +811,7 @@ class _ArbiterDispatchMixin:
                 if adopted_id is not None:
                     self._adopt_announcement(queued, adopted_id)
                 else:
-                    await self._cancel_after_timeout(queued, started_timeout)
+                    await self._cancel_and_wait(queued, started_timeout)
             try:
                 with self._report_wait_margin(
                     "response completion", queued.response_done_timeout
@@ -845,7 +831,7 @@ class _ArbiterDispatchMixin:
                             "server_response_ids": len(self._server_response_ids),
                         },
                     )
-                await self._cancel_after_timeout(queued, done_timeout)
+                await self._cancel_and_wait(queued, done_timeout)
 
             if queued.interrupted:
                 raise RuntimeError("response dispatch interrupted")
@@ -891,19 +877,12 @@ class _ArbiterDispatchMixin:
                     and queued.ticket.started.exception() is not None
                 )
                 if not self._server_response_active or (
-                    started_failed and self._server_response_ids
+                    started_failed and (not queued.response_send_started or self._server_response_ids)
                 ):
-                    # A response.create rejected before response.created owns
-                    # no live response. Detach it even when a server-VAD
-                    # response started during the preceding item-ack wait.
-                    # The separately remembered server response id continues
-                    # holding the lane until its own terminal event. For an
-                    # id-less server response, retain the owner as the only
-                    # safe terminal correlation instead of reopening early.
-                    self._detach_response_owner(queued)
-                    if queued.terminal is not None and not queued.terminal.done():
-                        queued.terminal.cancel()
-                    self._release_lane_if_clear()
+                    # A definite pre-write refusal cannot own a response.
+                    # Keep independent pending VAD/announced IDs as gates;
+                    # retain a possibly sent owner for id-less correlation.
+                    self._release_response_reservation(queued)
             if (
                 not requeued
                 and queued.completed is not None
@@ -914,6 +893,46 @@ class _ArbiterDispatchMixin:
                 self._queued_by_ticket.pop(id(queued.ticket), None)
             if not self._server_response_active:
                 self._idle.set()
+
+    async def _cancel_and_wait(
+        self, queued: _QueuedResponse, original_timeout: asyncio.TimeoutError | None = None
+    ) -> None:
+        """Bound cancel dispatch and the terminal echo by one deadline."""
+        from . import _response_arbiter as _arbiter_facade
+
+        interrupted = original_timeout is None
+        label = "interrupted cancel" if interrupted else "cancel grace"
+        cancel_written = False
+        try:
+            with self._report_wait_margin(label, queued.cancel_timeout):
+                async with _arbiter_facade.asyncio.timeout(queued.cancel_timeout):
+                    await self._worker_send(queued, {"type": "response.cancel"})
+                    # _worker_send lowers the in-flight flag even on failure.
+                    # Only a completed write permits terminal-only recovery.
+                    cancel_written = True
+                    assert queued.terminal is not None
+                    await _arbiter_facade.asyncio.shield(queued.terminal)
+        except Exception:
+            if queued.terminal is not None and not queued.terminal.done():
+                queued.terminal.cancel()
+            if self._trace:
+                self._trace_decision(
+                    "timeout",
+                    {
+                        "kind": "interrupted_cancel" if interrupted else "cancel_grace",
+                        "source": queued.source,
+                        "owner_response_id": queued.response_id,
+                        "cancel_write_failed": not cancel_written,
+                    },
+                )
+            await self._escalate(
+                "interrupted response could not reach a terminal state" if interrupted
+                else "response lifecycle could not reach a terminal state",
+                observed=queued,
+                transport_write_failed=not cancel_written,
+            )
+        if original_timeout is not None:
+            raise original_timeout
 
     def _yield_to_higher_priority(self, queued: _QueuedResponse) -> bool:
         """Put a pre-created request back if a user turn arrived while paused."""
@@ -929,42 +948,3 @@ class _ArbiterDispatchMixin:
             return False
         self._queue.put_nowait(queued)
         return True
-
-    async def _cancel_after_timeout(
-        self, queued: _QueuedResponse, original_timeout: asyncio.TimeoutError
-    ) -> None:
-        from . import _response_arbiter as _arbiter_facade
-        cancel_write_failed = False
-        try:
-            try:
-                await self._worker_send(queued, {"type": "response.cancel"})
-            except Exception:
-                # ``_worker_send``'s finally has already lowered the in-flight
-                # flag, so without remembering this the escalation below would
-                # read a usable transport moments after this one refused a write.
-                cancel_write_failed = True
-                raise
-            assert queued.terminal is not None
-            with self._report_wait_margin("cancel grace", queued.cancel_timeout):
-                await _arbiter_facade.asyncio.wait_for(
-                    _arbiter_facade.asyncio.shield(queued.terminal), queued.cancel_timeout
-                )
-        except Exception:
-            if queued.terminal is not None and not queued.terminal.done():
-                queued.terminal.cancel()
-            if self._trace:
-                self._trace_decision(
-                    "timeout",
-                    {
-                        "kind": "cancel_grace",
-                        "source": queued.source,
-                        "owner_response_id": queued.response_id,
-                        "cancel_write_failed": cancel_write_failed,
-                    },
-                )
-            await self._escalate(
-                "response lifecycle could not reach a terminal state",
-                observed=queued,
-                transport_write_failed=cancel_write_failed,
-            )
-        raise original_timeout

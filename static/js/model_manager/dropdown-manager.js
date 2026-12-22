@@ -241,29 +241,37 @@ class DropdownManager {
         return target;
     }
 
+    getItemText(option) {
+        const text = this.config.getText(option);
+        // 有些选项的文字本身就是 i18n 键（包含点号，如 "live2d.addMotion"）
+        if (typeof text === 'string' && text.includes('.') && !text.includes(' ')) {
+            try {
+                if (window.t && typeof window.t === 'function') {
+                    return window.t(text) || text;
+                }
+            } catch (e) {
+                // 翻译失败，继续使用原文本
+            }
+        }
+        return text;
+    }
+
+    // 菜单开着时切语言：就地换字，不重建，键盘焦点和滚动位置都不动
+    updateItemText() {
+        if (!this.select) return;
+        this.getOptionItems().forEach((item) => {
+            const option = this.select.options[Number(item.dataset.optionIndex)];
+            const textSpan = item.querySelector('.dropdown-item-text');
+            if (!option || option.value !== item.dataset.value || !textSpan) return;
+            const text = this.getItemText(option);
+            textSpan.textContent = text;
+            textSpan.setAttribute('data-text', text);
+        });
+    }
+
     updateDropdown() {
         if (!this.dropdown || !this.select) return;
         this.dropdown.innerHTML = '';
-
-        // 辅助函数：尝试翻译 i18n 键
-        const translateText = (text) => {
-            if (!text) return text;
-            // 如果文本看起来像 i18n 键（包含点号，如 "live2d.addMotion"）
-            if (typeof text === 'string' && text.includes('.') && !text.includes(' ')) {
-                try {
-                    if (window.t && typeof window.t === 'function') {
-                        const translated = window.t(text);
-                        // 如果翻译成功（返回的不是键本身），使用翻译结果
-                        if (translated && translated !== text) {
-                            return translated;
-                        }
-                    }
-                } catch (e) {
-                    // 翻译失败，继续使用原文本
-                }
-            }
-            return text;
-        };
 
         const selectedOption = this.select.options[this.select.selectedIndex] || null;
         let hasFocusableOption = false;
@@ -284,9 +292,7 @@ class DropdownManager {
                 item.dataset.itemId = option.dataset.itemId;
             }
 
-            let text = this.config.getText(option);
-            // 尝试翻译文本（如果是 i18n 键）
-            text = translateText(text);
+            const text = this.getItemText(option);
 
             // Steam 徽章放在最前面
             if (option.dataset.itemId) {
@@ -360,7 +366,10 @@ class DropdownManager {
     }
 
     static updateAllButtonText() {
-        DropdownManager.instances.forEach(instance => { instance.updateButtonText(); });
+        DropdownManager.instances.forEach(instance => {
+            instance.updateButtonText();
+            instance.updateItemText();
+        });
     }
 
     async showDropdown(options = {}) {

@@ -96,9 +96,15 @@ def bind_live_lookup(host, session):
             may_run=lambda candidate: candidate == name and current() and valid(),
         )
         result = await session._execute_tool_call(call)
-        if result.is_error or result.images or not valid():
+        check = result.delivery_check
+
+        def can_deliver():
+            # Carry only the host check through the Live update lock.
+            return valid() and (check is None or check() is None)
+
+        if result.is_error or result.images or not can_deliver():
             return None
         content = await asyncio.to_thread(_project, name, result.output)
-        return LiveResult(content, announce=True, valid=valid) if content and valid() else None
+        return LiveResult(content, announce=True, valid=can_deliver) if content and can_deliver() else None
 
     return answer

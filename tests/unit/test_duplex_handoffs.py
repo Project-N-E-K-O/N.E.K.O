@@ -189,11 +189,14 @@ async def test_receipt_after_reconnect_never_replays_the_action(monkeypatch, cas
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["yes", "no", "off", "role_change", "replacement", "stop",
+@pytest.mark.parametrize("case", ["yes", "no", "off", "unset", "role_change", "replacement", "stop",
                                   "read", "impersonation", "remote_old", "stale", "timeout", "long", "limit", "oversize",
                                   "unicode", "escaped_overflow"])
 async def test_duplex_dispatch_requires_the_original_click(monkeypatch, case):
-    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0" if case == "off" else "1")
+    if case == "unset":
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0" if case == "off" else "1")
     monkeypatch.setattr(composition, "install", lambda owner: None)
     monkeypatch.setattr(action_confirm, "is_remote_backend_deployment", lambda: False)
     host, session = _bootstrap("gemini", "gemini-live-duplex-1", "")
@@ -235,7 +238,9 @@ async def test_duplex_dispatch_requires_the_original_click(monkeypatch, case):
             handler.assert_awaited_once()
             host.websocket.send_json.assert_not_awaited()
             return
-        if case in ("off", "remote_old", "oversize", "escaped_overflow"):
+        if case in ("off", "unset", "remote_old", "oversize", "escaped_overflow"):
+            assert task.done()
+            handler.assert_not_called()
             rejected = await task
             assert rejected.is_error and rejected.output == {"error": "tool unavailable", "retry": False}
             host.websocket.send_json.assert_not_called()
@@ -372,6 +377,95 @@ def _confirmation_host(monkeypatch):
     host._fire_task = asyncio.create_task
     host.tool_registry = ToolRegistry()
     return host
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "change"), [
+    ("query", "current"), ("query", "direct_input"),
+    ("plugin", "current"), ("plugin", "direct_input"),
+    ("plugin", "session"), ("plugin", "reload"), ("plugin", "unregistered"),
+])
+async def test_reconnect_rechecks_role_before_replaying_frozen_receipt(monkeypatch, kind, change):
+    from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
+
+    host = _confirmation_host(monkeypatch)
+    plugin = kind == "plugin"
+    if not plugin:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    host.input_mode = "audio"
+    payload = {"value": "original"}
+    handler = AsyncMock(return_value=payload)
+    item = candidate(handler=handler) if plugin else ToolDefinition(
+        QUERY_TOOL_NAME, "query", handler=handler, metadata={"source": "builtin"},
+    )
+    host.tool_registry.register(item)
+    runtime.get_runtime(host)
+    first, second = Socket(), Socket()
+    first.send = AsyncMock(side_effect=ConnectionError("connection ended"))
+    client, api = setup(monkeypatch, first, second)
+    host.session = client
+    client.set_tools([item])
+    client.on_tool_call = host._make_tool_call_handler(client)
+    await client.connect("test")
+    conn = client.ws
+    try:
+        conn.dialogue.transcript({"delta": "check", "start_ms": 0, "end_ms": 1}, user=True)
+        await conn.dialogue.commit_input()
+        args = {"title": "blue"} if plugin else {"question": "status"}
+        call = dict(name=item.name, call_id="one", arguments=args)
+        conn._function_call(SimpleNamespace(**call))
+        tasks = tuple(client._tool_tasks)
+        if plugin:
+            await until(lambda: host.websocket.send_json.await_count or first.send.await_count)
+            handler.assert_not_called()
+            card = host.websocket.send_json.await_args.args[0]
+            assert await action_confirm.answer(
+                card["task_id"], {"question_id": card["question_id"], "choice": "yes"},
+                {"Lan": host}, action_scope="scope",
+            ) == "applied"
+        with pytest.raises(ConnectionError, match="connection ended"):
+            await asyncio.wait_for(asyncio.gather(*tasks), 2)
+        first.send.assert_awaited_once()
+        original = {"event_type": "function_result", "call_id": "one", "name": item.name,
+                    "is_error": False, "result": {"value": "original"}}
+        assert first.send.await_args.args[0] == original
+        payload["value"] = "changed after failure"
+
+        first.push("interaction.requires_reconnection")
+        first.items.put_nowait(None)
+        second.push("function_call", **call)
+        repeated = await asyncio.wait_for(conn._next_event(), 2)
+        assert conn.socket is second and not second.sent
+        writable = conn._writable
+
+        async def wait_for_socket():
+            # Even a no-retry receipt belongs only to the original session and tool.
+            if change != "current":
+                runtime.interrupt(host, source="direct")
+            if change == "session":
+                host.session = object()
+            elif change == "reload":
+                host._reload_generation = getattr(host, "_reload_generation", 0) + 1
+            elif change == "unregistered":
+                host.tool_registry.unregister(item.name)
+            return await writable()
+
+        monkeypatch.setattr(conn, "_writable", wait_for_socket)
+        conn._function_call(repeated)
+        await asyncio.wait_for(asyncio.gather(*client._tool_tasks), 2)
+        conn._function_call(repeated)
+        assert not client._tool_tasks and not conn._unsent
+        if plugin and change == "direct_input":
+            assert second.sent == [{
+                **original, "is_error": True, "result": {"error": "plugin_outcome_unknown", "retry": False},
+            }]
+        else:
+            assert second.sent == ([original] if change == "current" else [])
+        api.create.assert_awaited_once()
+        handler.assert_awaited_once_with(args)
+    finally:
+        await client.close()
+        runtime.retire(host)
 
 
 @pytest.mark.asyncio

@@ -24,9 +24,17 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-SendEvent = Callable[[dict[str, Any]], Awaitable[None]]
+SendEvent = Callable[[dict[str, Any]], Awaitable[bool | None]]
 AbortTransport = Callable[[str], Awaitable[None]]
 OnStuckRelease = Callable[[str, "str | None"], Awaitable[None]]
+
+
+class _RealtimeEventOwnerRetired(ConnectionError):
+    """The explicit send guard rejected this event before transport I/O."""
+
+
+class _EventExpiredBeforeWrite(RuntimeError):
+    """This event was deliberately withheld before transport I/O."""
 
 
 class ResponseAdmissionRejected(RuntimeError):
@@ -57,6 +65,18 @@ class ResponseTicket:
     sent: asyncio.Future[None]
     started: asyncio.Future[None]
     done: asyncio.Future[ResponseDispatchResult]
+
+
+@dataclass(slots=True)
+class _UnownedCancelTargets:
+    """Replies and outstanding announcements present when cancellation began."""
+
+    generation: int
+    owner_at_start: _QueuedResponse | None
+    ids: set[str]
+    idless_at: float | None
+    vad_pending: bool
+    handoff_pending: bool
 
 
 @dataclass(frozen=True, slots=True)
