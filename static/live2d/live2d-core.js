@@ -1397,31 +1397,50 @@ class Live2DManager {
 
             const body = JSON.stringify(preferences);
             const layout = layoutWrite || this._beginLive2DLayoutWrite(modelPath);
-            const post = signal => fetch('/api/config/preferences', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body,
-                signal
-            });
-            const confirm = async response => {
+            const post = async signal => {
+                const response = await fetch('/api/config/preferences', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body,
+                    signal
+                });
+                // 偏好接口落盘后才返回 200，失败返回 4xx/5xx。尽早让其他窗口淘汰旧位置。
+                if (response.status === 200 && !response.redirected &&
+                    response.headers?.get('content-type')?.includes('application/json')) {
+                    layout.confirm();
+                }
+                return response;
+            };
+            const readResult = async response => {
                 const result = await response.json();
                 if (result.success) layout.confirm();
                 return result.success;
             };
             // 参数编辑器直接提交，等待确认后再通知主页重载。
-            if (preferences.parameters) return await confirm(await post());
+            if (preferences.parameters) return await readResult(await post());
 
             // 同一模型的位置按顺序提交，防止较早的拖动写在手动保存之后。
             const writes = this._live2DPositionWrites ??= new Map();
+            let manualResponse;
             const send = async () => {
                 if (window.isViewerMode || layout.superseded()) return false;
-                // 偏好接口写入结束才返回响应头。手动保存可在队列外等待响应体。
-                if (!autoSave) return post();
+                // 手动保存只让队列等待响应头，最多 5 秒。按钮仍等待原请求的实际结果。
+                if (!autoSave) {
+                    manualResponse = post();
+                    let timer;
+                    const deadline = new Promise(resolve => { timer = setTimeout(resolve, 5000); });
+                    try {
+                        await Promise.race([manualResponse, deadline]);
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                    return;
+                }
                 // 从实际发送开始计时，超时也覆盖响应体读取，避免阻塞后续复位或保存。
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), 5000);
                 try {
-                    return await confirm(await post(controller.signal));
+                    return await readResult(await post(controller.signal));
                 } finally {
                     clearTimeout(timeoutId);
                 }
@@ -1435,8 +1454,7 @@ class Live2DManager {
             } finally {
                 if (writes.get(modelPath) === write) writes.delete(modelPath);
             }
-            if (autoSave || result === false) return result;
-            return await confirm(result);
+            return manualResponse ? await readResult(await manualResponse) : result;
         } catch (error) {
             console.error("保存偏好失败:", error);
             return false;

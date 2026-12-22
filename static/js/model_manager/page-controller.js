@@ -1843,7 +1843,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     window.stageModelManagerPNGTuberPlacement = stageModelManagerPNGTuberPlacement;
 
-    async function saveModelToCharacter(modelName, itemId = null, isCurrentPreview = null) {
+    async function saveModelToCharacter(modelName, itemId = null, live2dSave = null) {
         let effectiveLive3dSubType = currentLive3dSubType || '';
 
         function decodeMaybeUrlComponent(value) {
@@ -1875,9 +1875,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         try {
             // 1. 获取角色名并验证
-            const characterName = await getCharacterName();
+            const characterName = live2dSave ? live2dSave.characterName : await getCharacterName();
             // 位置保存和角色名查询期间可能切换预览，不能把新预览写入旧保存请求。
-            if (isCurrentPreview && !isCurrentPreview()) {
+            if (live2dSave && !live2dSave.isCurrentPreview()) {
                 return createModelSaveResult('fail', t('live2d.saveFailedGeneral', '保存失败!'), { reason: 'preview_changed' });
             }
             if (!characterName || characterName.trim() === '') {
@@ -6624,6 +6624,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             || (live2dPreviewStillCurrent(loadGeneration) && currentModelInfo === previewInfo));
 
         try {
+            // 未指定角色的窗口也要在位置请求排队前固定目标，和后续卡面流程共用同一角色。
+            const live2dSave = previewType === 'live2d'
+                ? { characterName: await resolveModelManagerCharacterName(), isCurrentPreview }
+                : null;
+            if (!isCurrentPreview()) return;
             const parameterEditedSinceSave = window._modelManagerParameterEditedSinceSave === true
                 || await restorePendingParameterEditorSaveState(savePositionBtn, { currentModelInfo });
             if (!isCurrentPreview()) return;
@@ -6698,7 +6703,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 );
 
                 // 保存模型设置到角色，同时传入item_id
-                modelSaveResult = await saveModelToCharacter(previewInfo.name, previewInfo.item_id, isCurrentPreview);
+                modelSaveResult = await saveModelToCharacter(previewInfo.name, previewInfo.item_id, live2dSave);
             }
             const savedFallbackModelAsExplicitBinding = window._modelManagerLoadedFallbackModel === true;
 

@@ -1372,12 +1372,44 @@ test('a later drag waits for manual persistence but not a delayed confirmation b
     assert.deepEqual(beforeBody, [700, 1556]);
 });
 
-for (const switchAt of ['position', 'character', 'never']) {
+test('a stalled manual request releases the queue without aborting its own confirmation', async () => {
+    const timers = new Set();
+    const positions = [];
+    let finishManual;
+    const { manager } = createPositionSaveHarness(async (_, request) => {
+        const x = JSON.parse(request.body).position.x;
+        positions.push(x);
+        if (x === 700) await new Promise((resolve, reject) => {
+            request.signal?.addEventListener('abort', () => reject(request.signal.reason));
+            finishManual = resolve;
+        });
+        return { json: async () => ({ success: true }) };
+    }, {
+        setTimeout(callback, ms) { const timer = { callback, ms }; timers.add(timer); return timer; },
+        clearTimeout(timer) { timers.delete(timer); }
+    });
+    const manual = manager.saveUserPreferences(manager._lastLoadedModelPath, { x: 700, y: 480 }, manager.currentModel.scale);
+    const reset = manager.resetModelPosition();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(positions, [700]);
+    assert.deepEqual([...timers].map(timer => timer.ms), [5000]);
+    [...timers][0].callback();
+    await reset;
+    assert.deepEqual(positions, [700, 500]);
+    assert.equal(timers.size, 0);
+    finishManual();
+    assert.equal(await manual, true);
+});
+
+for (const switchAt of ['position', 'character', 'other window changes role', 'never']) {
     test(`manual Live2D save binds only its original preview (switch at ${switchAt})`, async () => {
         const source = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-controller.js'), 'utf8');
+        const bridge = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-bridge.js'), 'utf8');
+        const resolveRole = bridge.indexOf('async function resolveModelManagerCharacterName(');
         const binding = source.indexOf('async function saveModelToCharacter(');
         const handler = source.indexOf('let savingInProgress = false;');
         const writes = [];
+        let role = 'original';
         let save, cleared = false, offered = false;
         const preview = name => `/workshop/42/${name}.model3.json`;
         const changePreview = () => {
@@ -1389,7 +1421,11 @@ for (const switchAt of ['position', 'character', 'never']) {
             console: testConsole, document: { getElementById: () => null },
             window: { _modelManagerParameterEditedSinceSave: true, live2dManager: {
                 _lastLoadedModelPath: preview('A'),
-                async saveUserPreferences() { if (switchAt === 'position') changePreview(); return true; }
+                async saveUserPreferences() {
+                    if (switchAt === 'position') changePreview();
+                    if (switchAt === 'other window changes role') role = 'another';
+                    return true;
+                }
             } },
             savePositionBtn: { addEventListener(_, callback) { save = callback; } },
             currentModelType: 'live2d', currentLive3dSubType: '', currentModelFiles: {},
@@ -1398,19 +1434,26 @@ for (const switchAt of ['position', 'character', 'never']) {
             live2DPreferencePath: info => info.path, captureSettingsSnapshot: () => ({}),
             captureModelManagerSaveContext: state => state,
             isModelManagerSaveContextCurrent: state => state.modelInfo === context.currentModelInfo,
-            async getCharacterName() { if (switchAt === 'character') changePreview(); return 'test'; },
-            RequestHelper: { async fetchJson(_, init) { writes.push(JSON.parse(init.body).live2d); return { success: true }; } },
+            async getCharacterName() { if (switchAt === 'character') changePreview(); return role; },
+            rememberModelManagerCharacterNameFallback() {},
+            RequestHelper: { async fetchJson(url, init) {
+                if (url === '/api/config/page_config') return { success: true, lanlan_name: await context.getCharacterName() };
+                writes.push([url, JSON.parse(init.body).live2d]);
+                return { success: true };
+            } },
             createModelSaveResult: (status, message) => ({ status, message }),
             t: key => key, showStatus() {}, showModelManagerToast() {}, notifyModelManagerCardSaved() {},
             clearPendingParameterEditorSaveState() { cleared = true; },
             async offerCardFaceAfterModelSave() { offered = true; }
         };
-        vm.runInNewContext(source.slice(binding, source.indexOf('\n    }', binding) + 6)
+        vm.runInNewContext(bridge.slice(resolveRole, bridge.indexOf('\n}', resolveRole) + 2)
+            + '\n' + source.slice(binding, source.indexOf('\n    }', binding) + 6)
             + '\n' + source.slice(handler, source.indexOf('\n    });', handler) + 8), context);
         await save();
-        assert.deepEqual(writes, switchAt === 'never' ? [preview('A')] : []);
-        assert.equal(cleared, switchAt === 'never');
-        assert.equal(offered, switchAt === 'never');
+        const saved = switchAt === 'never' || switchAt === 'other window changes role';
+        assert.deepEqual(writes, saved ? [['/api/characters/catgirl/l2d/original', preview('A')]] : []);
+        assert.equal(cleared, saved);
+        assert.equal(offered, saved);
         assert.equal(context.savePositionBtn.disabled, undefined);
     });
 }
@@ -1505,6 +1548,29 @@ for (const scenario of ['success', 'failure', 'other model', 'older editor']) {
         h.manager.currentModel.x = 700;
         await h.manager._savePositionAfterInteraction();
         assert.equal(h.writes.at(-1), 700);
+    });
+}
+
+for (const status of [200, 500]) {
+    test(`manual save headers protect the persisted layout before a delayed body (HTTP ${status})`, async () => {
+        const h = createLayoutWindows();
+        await h.manager._savePositionAfterInteraction();
+        h.manager.currentModel.x = 900;
+        await h.manager._savePositionAfterInteraction();
+        let finishBody;
+        const manual = createPositionSaveHarness(async () => ({
+            status, headers: new Headers({ 'Content-Type': 'application/json' }),
+            json: () => new Promise(resolve => { finishBody = () => resolve({ success: status === 200 }); })
+        }));
+        manual.coreWindow.localStorage = h.coreWindow.localStorage;
+        const saving = manual.manager.saveUserPreferences(h.manager._lastLoadedModelPath,
+            { x: 700, y: 480 }, h.manager.currentModel.scale);
+        await new Promise(resolve => setImmediate(resolve));
+        h.finishHome();
+        await new Promise(resolve => setImmediate(resolve));
+        finishBody();
+        assert.equal(await saving, status === 200);
+        assert.deepEqual(h.writes, status === 200 ? [1556] : [1556, 900]);
     });
 }
 
