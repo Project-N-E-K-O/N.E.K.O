@@ -6634,8 +6634,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (characterName?.trim()) {
             window._modelManagerReloadCharacterName = characterName;
             pendingModelReload = null;
-        } else if (!window._modelManagerReloadCharacterName) {
-            // 仅位置成功时保留已有通知目标。首次保存没有目标，退出时再按路径核对。
+        } else if (positionPath) {
+            // 正常退出时核对本次保存的路径，直接关窗或核对失败时仍通知上次确认的角色。
             pendingModelReload = { modelType: 'live2d', path: positionPath };
         }
     }

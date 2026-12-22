@@ -1586,6 +1586,7 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
         const switched = ['position', 'character', 'restore', 'failed position'].includes(switchAt);
         const positionSaved = switchAt !== 'failed position';
         let role = cached ? 'another' : 'original';
+        let pageConfig;
         let lookups = 0;
         let remembered, restoredFor;
         const positions = [];
@@ -1630,6 +1631,7 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
             RequestHelper: { async fetchJson(url, init) {
                 if (url === '/api/config/page_config') {
                     lookups++;
+                    if (pageConfig) return pageConfig;
                     if (switchAt === 'character') changePreview();
                     return { success: switchAt !== 'lookup failed', lanlan_name: switchAt === 'empty role' ? '' : role };
                 }
@@ -1722,22 +1724,32 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
         await context.prepareModelManagerExit();
         assert.deepEqual(reloads, positionSaved ? [['reload_model', missingRole ? 'retried' : target]] : []);
         if (switchAt === 'never') {
-            // 再次保存只确认了位置，退出前切到另一角色不能覆盖上次已确认的刷新目标。
-            context.getCharacterName = async () => '';
+            // 已有确认目标后再保存另一条路径，角色查询失败时只写位置。
+            changePreview();
+            pageConfig = { success: false };
             await save();
+            assert.deepEqual(positions, [preview('A'), preview('B')]);
             assert.equal(messages.at(-1), 'live2d.positionSavedModelFailed');
             assert.deepEqual(notifications, [target]);
             assert.equal(writes.length, 1);
             reloads.length = 0;
-            context.getCharacterName = async () => 'new target';
-            role = 'new target';
             unload();
+            assert.equal(lookups, 2);
             await context.prepareModelManagerExit();
             assert.deepEqual(reloads, [['reload_model', target], ['reload_model', target]]);
-            assert.equal(lookups, 1);
-            await save();
+            pageConfig = { success: true, lanlan_name: 'new target', model_type: 'live2d', model_path: preview('A') };
+            await context.prepareModelManagerExit();
+            assert.deepEqual(reloads.at(-1), ['reload_model', target]);
+            pageConfig.model_path = preview('B');
             await context.prepareModelManagerExit();
             assert.deepEqual(reloads.at(-1), ['reload_model', 'new target']);
+            assert.deepEqual(notifications, [target]);
+            assert.equal(writes.length, 1);
+            pageConfig = null;
+            role = 'next save';
+            await save();
+            await context.prepareModelManagerExit();
+            assert.deepEqual(reloads.at(-1), ['reload_model', role]);
         }
         assert.equal(cleared, saved && !changedDuringPut);
         assert.equal(offered, saved && !changedDuringPut);
