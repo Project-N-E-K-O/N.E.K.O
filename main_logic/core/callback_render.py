@@ -517,7 +517,11 @@ def _build_callback_instruction(
             # the joined output is clean.
             parts.append(header.rstrip())
     rendered = "\n\n".join(parts)
-    if include_plugin_guidance:
+    # On a speech-only turn, the guidance "合适的台词可以照说" would contradict
+    # the speech-only header "别照念原文" — drop the generic guidance here and
+    # let the speech-only header be the only wording (plugin pushes declared
+    # speech_only are retold in her own words, per docs/plugins/push-message).
+    if include_plugin_guidance and not speech_only:
         rendered = _plugin_callback_guidance(callbacks, lang) + rendered
     # Total input budget: many callbacks accumulating must not blow up the turn.
     from utils.tokenize import count_tokens, truncate_to_tokens

@@ -489,20 +489,20 @@ SYSTEM_NOTIFICATION_PLUGIN_OWN_TOOLS_ACTIVE = {
 # 2026-12-21: the wording asks for HER OWN VOICE (not reading the message out
 # verbatim) — the earlier "直接把内容说给…听" pushed the model into parroting.
 SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE = {
-    'zh': '======[系统通知] 来自{source}的新消息。请{name}用自己的口吻把这件事讲给{master}听：别照念原文，自然、简洁，可以带一点自己的语气和小性子。这一轮只开口说话，说完就结束======\n',
-    'zh-TW': '======[系統通知] 來自{source}的新訊息。請{name}用自己的口吻把這件事講給{master}聽：別照念原文，自然、簡潔，可以帶一點自己的語氣和小性子。這一輪只開口說話，說完就結束======\n',
-    'en': '======[System Notice] New message from {source}. {name}, tell {master} about it in your own voice: do not just read the message out, be natural and brief, and feel free to add a little of your own tone. This turn is only for speaking and ends once you have said it.======\n',
-    'ja': '======[システム通知] {source}からの新しいメッセージ。{name}は、そのまま読み上げずに、{master}に自分のいつもの口調で自然に短く伝えてください（自分らしさを少し出してもいい）。このターンは話すだけで、言い終えたら終わりです。======\n',
-    'ko': '======[시스템 알림] {source}의 새 메시지. {name}은(는) 그대로 읽지 말고, {master}에게 평소 자신의 말투로 자연스럽고 간결하게 전해 주세요(자기다운 느낌을 조금 묻혀도 좋아요). 이번 차례에는 말만 하고, 말을 마치면 끝입니다.======\n',
-    'ru': '======[Системное уведомление] Новое сообщение от {source}. {name}, расскажите об этом {master} своим обычным голосом: не зачитывайте текст дословно, говорите естественно и коротко, можно со своим характером. В этот раз нужно только сказать это вслух, и на этом ход закончен.======\n',
-    'es': '======[Aviso del sistema] Nuevo mensaje de {source}. {name}, cuéntaselo a {master} con tu propia voz: no lo leas tal cual, sé natural y breve, y puedes poner algo de tu propio tono. Este turno es solo para hablar y termina en cuanto lo digas.======\n',
-    'pt': '======[Aviso do sistema] Nova mensagem de {source}. {name}, conte isso a {master} com a sua própria voz: não leia o texto ao pé da letra, seja natural e breve, e pode trazer um pouco do seu próprio tom. Este turno é só para falar e termina assim que você disser.======\n',
+    'zh': '======[系统通知] 来自{source}的新消息。请{name}用自己的口吻把这件事讲给{master}听：别照念原文，自然、简洁，可以带一点自己的语气（关键的数字、名字要说对）。这一轮只开口说话，说完就结束======\n',
+    'zh-TW': '======[系統通知] 來自{source}的新訊息。請{name}用自己的口吻把這件事講給{master}聽：別照念原文，自然、簡潔，可以帶一點自己的語氣（關鍵的數字、名字要說對）。這一輪只開口說話，說完就結束======\n',
+    'en': '======[System Notice] New message from {source}. {name}, tell {master} about it in your own voice: do not just read the message out, be natural and brief, and feel free to add a little of your own tone (keep key numbers and names right). This turn is only for speaking and ends once you have said it.======\n',
+    'ja': '======[システム通知] {source}からの新しいメッセージ。{name}は、そのまま読み上げずに、{master}に自分のいつもの口調で自然に短く伝えてください（自分らしさを少し出してもいい／大事な数字や名前は間違えないで）。このターンは話すだけで、言い終えたら終わりです。======\n',
+    'ko': '======[시스템 알림] {source}의 새 메시지. {name}은(는) 그대로 읽지 말고, {master}에게 평소 자신의 말투로 자연스럽고 간결하게 전해 주세요(자기다운 느낌을 조금 묻혀도 좋아요; 핵심 숫자와 이름은 틀리지 마세요). 이번 차례에는 말만 하고, 말을 마치면 끝입니다.======\n',
+    'ru': '======[Системное уведомление] Новое сообщение от {source}. {name}, расскажите об этом {master} своим обычным голосом: не зачитывайте текст дословно, говорите естественно и коротко, можно со своим характером (важные числа и имена не перепутайте). В этот раз нужно только сказать это вслух, и на этом ход закончен.======\n',
+    'es': '======[Aviso del sistema] Nuevo mensaje de {source}. {name}, cuéntaselo a {master} con tu propia voz: no lo leas tal cual, sé natural y breve, y puedes poner algo de tu propio tono (sin equivocarte con los números y nombres importantes). Este turno es solo para hablar y termina en cuanto lo digas.======\n',
+    'pt': '======[Aviso do sistema] Nova mensagem de {source}. {name}, conte isso a {master} com a sua própria voz: não leia o texto ao pé da letra, seja natural e breve, e pode trazer um pouco do seu próprio tom (não erre os números e nomes importantes). Este turno é só para falar e termina assim que você disser.======\n',
 }
 
 # Last line of a speech-only turn, after the messages themselves.
 SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL = {
-    'zh': '（这一次只写要说出口的那句角色台词，用你自己的口吻；不要调用工具。）',
-    'zh-TW': '（這一次只寫要說出口的那句角色台詞，用你自己的口吻；不要呼叫工具。）',
+    'zh': '（这一次只写要说出口的那句话，用你自己的口吻；不要调用工具。）',
+    'zh-TW': '（這一次只寫要說出口的那句話，用你自己的口吻；不要呼叫工具。）',
     'en': '(This time, write only the line to say out loud, in your own voice; do not call any tool.)',
     'ja': '（今回は口に出すセリフだけを自分の口調で書き、ツールは呼び出さないでください。）',
     'ko': '(이번에는 입 밖으로 낼 대사만 자신의 말투로 쓰고, 도구는 호출하지 마세요.)',
