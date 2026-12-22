@@ -276,6 +276,8 @@ const RequestHelper = {
      * @throws {Error} 如果请求失败、超时或响应不是有效的 JSON
      */
     async fetchJson(url, options = {}, timeout = 10000) {
+        const method = (options.method || 'GET').toUpperCase();
+        const needsConfirmation = method === 'PUT' || method === 'DELETE';
         const controller = new AbortController();
         const id = setTimeout(() => controller.abort(), timeout);
         let response;
@@ -318,13 +320,21 @@ const RequestHelper = {
             }
 
             const data = await response.json();
+            // 模型保存和删除以明确的 success 回执为准，空对象也无法确认结果。
+            if (needsConfirmation && typeof data?.success !== 'boolean') {
+                throw new Error(modelManagerText('modelManager.serverNotReturnedValidJSON', '服务器未返回有效的 JSON 数据'));
+            }
             return data;
         } catch (error) {
-            if (error.name === 'AbortError') {
-                const timeoutError = new Error(modelManagerText('modelManager.requestTimedOut', '请求超时，请检查后端服务'));
-                // 绑定接口的 200 响应也可能包含 success: false，仅读到响应头无法确认写入结果。
-                timeoutError.writeUnconfirmed = options.method === 'PUT' && (!response || response.ok);
-                throw timeoutError;
+            // 断线和响应解析失败也可能发生在服务端写入后。明确的 HTTP 错误仍按失败处理。
+            const writeUnconfirmed = needsConfirmation && (!response || response.ok);
+            if (error?.name === 'AbortError' || writeUnconfirmed) {
+                const message = error?.name === 'AbortError'
+                    ? modelManagerText('modelManager.requestTimedOut', '请求超时，请检查后端服务')
+                    : error?.message || String(error);
+                const failure = new Error(message, { cause: error });
+                failure.writeUnconfirmed = writeUnconfirmed;
+                throw failure;
             }
             throw error;
         } finally {

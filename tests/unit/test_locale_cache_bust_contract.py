@@ -964,6 +964,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-22-model-preview-settings-skipped",
         "2026-12-22-leftover-chinese-text",
         "2026-12-22-model-preview-translations-merge",
+        "2026-12-22-model-save-timeout",
     }
 )
 
@@ -976,7 +977,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "859ca9d4f5b408e450a3a0d4b63d4b69d85b7e7acdca740a8854cd74212d4a9c"
+LOCALE_KEY_SIGNATURE = "e4b0b9bb1d2e791dd3cf74d3215159980655cd24ff7f57140976d15ace6e29a0"
 
 
 _BUMP_INSTRUCTIONS = (

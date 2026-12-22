@@ -2193,7 +2193,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (settingsSkipped) {
                 saveMessage = t('live2d.modelSavedSettingsSkipped', '模型已保存。预览已切换，附加设置未保存。');
             } else if (settingsUnconfirmed) {
-                saveMessage = t('live2d.modelSavedSettingsUnconfirmed', '模型已保存。附加设置保存超时，请核对后再试。');
+                saveMessage = t('live2d.modelSavedSettingsUnconfirmed', '模型已保存。附加设置的保存结果未确认，请核对后再试。');
             } else if (mmdSettingsFailed) {
                 saveMessage = t('live2d.modelSavedMmdSettingsFailed', `已保存模型设置，MMD设置保存失败`, { name: modelDisplayName });
             } else if (lightingFailed) {
@@ -2223,7 +2223,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         } catch (error) {
             if (error?.writeUnconfirmed) {
-                const message = t('live2d.modelSaveUnconfirmed', '保存超时，无法确认模型绑定结果。请核对后再试。');
+                const message = t('live2d.modelSaveUnconfirmed', '无法确认模型绑定结果，请核对后再试。');
                 return createModelSaveResult('unconfirmed', message, { error });
             }
             console.error('保存模型设置失败:', error);
@@ -6763,7 +6763,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 let message = modelMessage;
                 if (savingModelType === 'live2d') {
                     message = positionSuccess
-                        ? t('live2d.positionSavedModelUnconfirmed', '位置已保存。模型绑定超时，请核对后再试。')
+                        ? t('live2d.positionSavedModelUnconfirmed', '位置已保存。模型绑定结果未确认，请核对后再试。')
                         : `${modelMessage} ${positionSaveFailedSuffix}`;
                 }
                 showStatus(message, 4000);
@@ -8173,6 +8173,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         let successCount = 0;
         let failCount = 0;
+        let unconfirmedCount = 0;
         let skippedBoundCount = 0;
         let lastErrorMessage = '';
         let deletedLive2D = false;
@@ -8201,25 +8202,21 @@ document.addEventListener('DOMContentLoaded', async () => {
                         `/api/live2d/model/${encodeURIComponent(key)}`,
                         { method: 'DELETE' }
                     );
-                    deletedLive2D = true;
                 } else if (type === 'vrm') {
                     result = await RequestHelper.fetchJson(
                         '/api/model/vrm/model',
                         { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: key }) }
                     );
-                    deletedLive3D = true;
                 } else if (type === 'mmd') {
                     result = await RequestHelper.fetchJson(
                         '/api/model/mmd/model',
                         { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: key }) }
                     );
-                    deletedLive3D = true;
                 } else if (type === 'pngtuber') {
                     result = await RequestHelper.fetchJson(
                         '/api/model/pngtuber/model',
                         { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: key }) }
                     );
-                    deletedPNGTuber = true;
                 }
                 if (result && result.success) {
                     successCount++;
@@ -8229,10 +8226,18 @@ document.addEventListener('DOMContentLoaded', async () => {
                     failCount++;
                 }
             } catch (error) {
-                console.error(`Error deleting model ${modelId}:`, error);
-                lastErrorMessage = error && error.message ? String(error.message) : String(error);
-                failCount++;
+                if (!error?.writeUnconfirmed) {
+                    console.error(`Error deleting model ${modelId}:`, error);
+                    lastErrorMessage = error && error.message ? String(error.message) : String(error);
+                    failCount++;
+                    continue;
+                }
+                unconfirmedCount++;
             }
+            // 删除可能已经执行。只重读受影响的列表，不重发 DELETE。
+            if (type === 'live2d') deletedLive2D = true;
+            if (type === 'vrm' || type === 'mmd') deletedLive3D = true;
+            if (type === 'pngtuber') deletedPNGTuber = true;
         }
 
         await loadUserModels(generation);
@@ -8342,9 +8347,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 列表刷新，用户「选了 3 个只删了 2 个」时需要一个持久的说明。文案只计算
         // 一次，全拦下分支复用同一段；结果弹窗必带跳过数量后，循环后的 2 秒状态条
         // 属于重复反馈，已移除。
-        const skippedMessage = skippedBoundCount > 0
-            ? t('live2d.deleteSkippedBound', '跳过 {{count}} 个正在使用的模型', { count: skippedBoundCount })
-            : '';
+        const skippedMessage = [
+            skippedBoundCount > 0 && t('live2d.deleteSkippedBound', '跳过 {{count}} 个正在使用的模型', { count: skippedBoundCount }),
+            unconfirmedCount > 0 && t('live2d.deleteUnconfirmed', '有 {{count}} 项删除结果未确认，请先核对列表。', { count: unconfirmedCount })
+        ].filter(Boolean).join(' ');
         const skippedPart = skippedMessage ? `，${skippedMessage}` : '';
         if (successCount > 0) {
             const successMessage = t('live2d.deleteSuccess', '成功删除 {{count}} 个模型', { count: successCount }) + (failCount > 0 ? `，${t('live2d.deleteFailed', '失败 {{count}} 个', { count: failCount })}` : '') + skippedPart;
