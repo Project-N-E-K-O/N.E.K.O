@@ -1030,7 +1030,7 @@ def test_screen_source_hover_panel_lifecycle(page: Page) -> None:
 
 
 @pytest.mark.frontend
-def test_screen_source_subwindow_header_has_remember_window_toggle(
+def test_screen_source_subwindow_footer_has_remember_window_toggle(
     page: Page,
 ) -> None:
     install_voice_popover_harness(page, deferred_permission=False)
@@ -1056,10 +1056,12 @@ def test_screen_source_subwindow_header_has_remember_window_toggle(
                 initiallyChecked,
                 checkedAfterClick: input.checked,
                 ariaLabel: input.getAttribute('aria-label'),
-                controlBeforeClose: Boolean(
-                    control.compareDocumentPosition(closeButton)
-                        & Node.DOCUMENT_POSITION_FOLLOWING
-                ),
+                // The header holds only the title and the close button; the
+                // option sits below the scrolling list, last in the panel.
+                headerControls: closeButton.parentElement.querySelectorAll(
+                    'button, input'
+                ).length,
+                controlIsPanelFooter: panel.lastElementChild === control,
                 setterCalls: window.__rememberWindowSetCalls,
                 enabledAfterClick: test.rememberWindowEnabled(),
             };
@@ -1071,7 +1073,8 @@ def test_screen_source_subwindow_header_has_remember_window_toggle(
         "initiallyChecked": True,
         "checkedAfterClick": False,
         "ariaLabel": "app.screenSource.rememberWindow",
-        "controlBeforeClose": True,
+        "headerControls": 1,
+        "controlIsPanelFooter": True,
         "setterCalls": [False],
         "enabledAfterClick": False,
     }

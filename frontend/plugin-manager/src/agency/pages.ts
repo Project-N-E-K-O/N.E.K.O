@@ -1,0 +1,4 @@
+/** The agency's window in one chunk: it opens as a whole, and the console's bootstrap has one entry for it instead of three. */
+export { default as AgencyShell } from './AgencyShell.vue'
+export { default as AgencyHome } from './AgencyHome.vue'
+export { default as AgencySession } from './AgencySession.vue'

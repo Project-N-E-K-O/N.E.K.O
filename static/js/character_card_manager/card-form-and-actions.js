@@ -1548,7 +1548,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     registerVoiceBtn.className = 'btn sm row-action-btn voice-register-action nk-btn nk-btn--secondary';
     registerVoiceBtn.disabled = !!isNew;
     const registerVoiceText = (window.t && typeof window.t === 'function')
-        ? '<img src="/static/icons/sound.png" alt="" class="sound-icon"> <span data-i18n="character.registerNewVoice">' + window.t('character.registerNewVoice') + '</span>'
+        ? '<img src="/static/icons/sound.png" alt="" class="sound-icon"> <span data-i18n="character.registerNewVoice">' + window.t('character.registerNewVoice', '注册音色') + '</span>'
         : '<img src="/static/icons/sound.png" alt="" class="sound-icon"> 注册音色';
     registerVoiceBtn.innerHTML = registerVoiceText;
     registerVoiceBtn.addEventListener('click', async function () {
@@ -1587,6 +1587,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     {
         const row = document.createElement('div');
         row.className = 'character-chat-sync-row';
+        // 鼠标移到这一行的任何地方，放不下的设置名都滚动着看全（static/neko-ui.js）
+        row.dataset.nkHoverRow = '.character-chat-sync-label';
         const title = document.createElement('label');
         title.className = 'character-chat-sync-label';
         title.textContent = typeof window.t === 'function' ? window.t('chatSync.newRoleSync') : 'Sync character and chat';

@@ -42,6 +42,16 @@ _ROUTE_HOSTS: tuple[tuple[str, str], ...] = (
     ("lanlan.tech", FREE_ROUTE_MAINLAND),
     ("lanlan.app", FREE_ROUTE_OVERSEAS),
 )
+_DIRECT_TEXT_URLS = frozenset(f"https://www.{domain}/text/v1" for domain, _ in _ROUTE_HOSTS)
+
+
+def is_direct_free_text_route(is_free: bool, url: str | None) -> bool:
+    """Match only the built-in text endpoints, excluding livestream prefixes.
+
+    A relay can keep the free dialect and model, even on a regional host.
+    Region alone does not guarantee support for optional request fields.
+    """
+    return is_free and (url or "").strip().removesuffix("/") in _DIRECT_TEXT_URLS
 
 
 def free_route_region(is_free: bool, url: str | None) -> str:

@@ -12,6 +12,9 @@ export declare const NEKO_UI_CORE_SECTIONS: readonly NekoUiSectionSpec[]
 export declare const NEKO_UI_ICON_MOTION_SECTION: NekoUiSectionSpec
 export declare const REQUIRED_ICON_MOTION_TOKENS: readonly string[]
 export declare function extractNekoUiIconMotion(sourceCss: string): string
+export declare const NEKO_UI_AGENCY_SECTIONS: readonly NekoUiSectionSpec[]
+export declare const REQUIRED_AGENCY_TOKENS: readonly string[]
+export declare function extractNekoUiAgency(sourceCss: string): string
 export declare const NEKO_UI_BLACKGOLD_SECTION: NekoUiSectionSpec
 export declare const NEKO_UI_PAW_KEYFRAMES_SECTION: NekoUiSectionSpec
 export declare const NEKO_UI_FLOATBAR_SCRIPT_SECTION: NekoUiSectionSpec

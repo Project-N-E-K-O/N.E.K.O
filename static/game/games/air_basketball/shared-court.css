@@ -96,7 +96,7 @@
   aspect-ratio: auto;
 }
 /* Stays over the player's half: longer translations take a second line instead of running under the opponent's status. */
-.shared-court .gesture-guide { width: max-content; max-width: max(107%, 330px); font-size: 9px; bottom: 8px; white-space: normal; }
+.shared-court .gesture-guide { width: max-content; max-width: 107%; font-size: 9px; bottom: 8px; white-space: normal; }
 .shared-court .gesture-guide span { flex: none; }
 .shared-court .gesture-guide b { text-wrap: balance; word-break: auto-phrase; }
 .shared-court .gesture-guide b:lang(ko) { word-break: keep-all; }

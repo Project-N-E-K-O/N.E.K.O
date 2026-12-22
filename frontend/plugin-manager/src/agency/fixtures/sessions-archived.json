@@ -1,0 +1,43 @@
+{
+  "success": true,
+  "sessions": [
+    {
+      "id": "s-old",
+      "name": "记账猫",
+      "runtime": "builtin",
+      "preset": "inspector",
+      "avatar": "inspector",
+      "label": "",
+      "title": "",
+      "leader": false,
+      "project": "记账",
+      "parent_id": null,
+      "forked_from": null,
+      "lanlan_name": "YUI",
+      "state": "idle",
+      "subagents_running": 0,
+      "unread": false,
+      "last_failed": false,
+      "unlanded": false,
+      "archived": true,
+      "last_active_at": 1762844000,
+      "doing": "十一月的账对完了",
+      "commission": {
+        "id": "c-0",
+        "title": "对十一月的账",
+        "status": "done",
+        "started_at": 1762844000,
+        "stuck_on_runtime": null
+      },
+      "ask": null,
+      "asks_behind": 0,
+      "workdir": null,
+      "model": "familiar-model",
+      "cursor": 10,
+      "read_cursor": 10,
+      "rev": 10
+    }
+  ],
+  "next": null,
+  "cursor": 400
+}

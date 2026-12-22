@@ -195,11 +195,15 @@ function loadSubmodulesInVm() {
             }
         },
     });
+    const loadListeners = {};
+    win.addEventListener = (type, handler) => { loadListeners[type] = handler; };
     for (const mod of SUBMODULES) {
         const filePath = path.join(MODEL_MANAGER_DIR, mod.file);
         const code = fs.readFileSync(filePath, 'utf8');
         vm.runInContext(code, context, { filename: mod.file });
     }
+    delete win.addEventListener;
+    win.loadListeners = loadListeners;
     return win;
 }
 
@@ -518,6 +522,179 @@ test('mmd delete modal takes every visible string from the locale pack and leave
     assert.equal(list.children[0].textContent, locale.common.loadFailed);
 
     for (const text of [...confirms, ...statuses]) assert.doesNotMatch(text, han);
+});
+
+// updatePageTexts in static/i18n-i18next.js: rewrite every node that carries data-i18n.
+function retranslate(element, translate) {
+    const key = element.getAttribute('data-i18n');
+    if (key) element.textContent = translate(key, JSON.parse(element.getAttribute('data-i18n-params') || '{}'));
+    element.children.forEach((child) => retranslate(child, translate));
+}
+
+function localeTranslator(language) {
+    const locale = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, `static/locales/${language}.json`), 'utf8'));
+    return (key, params = {}) => String(key.split('.').reduce((node, part) => node?.[part], locale) ?? key)
+        .replace(/\{\{(\w+)\}\}/g, (_, name) => String(params[name] ?? ''));
+}
+
+function loadPageBridgeText(win, extra = {}) {
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'page-bridge.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('function modelManagerText(');
+    const end = source.indexOf('const MODEL_MANAGER_SETTINGS_WAITING_EVENT', start);
+    assert.ok(start > 0 && end > start);
+    const context = vm.createContext({ window: win, console, ...extra });
+    vm.runInContext(source.slice(start, end), context, { filename: 'page-bridge.js' });
+    return context;
+}
+
+test('status bar text follows a language change and never returns to the initial template text', () => {
+    const win = loadSubmodulesInVm();
+    win.setTimeout = setTimeout;
+    win.clearTimeout = clearTimeout;
+    win.t = localeTranslator('ru');
+    const text = createFakeElement('span');
+    text.setAttribute('data-i18n', 'live2d.initializing');
+    const status = createFakeElement('div');
+    status.appendChild(createFakeElement('span', { classes: ['nk-status-dot'] }));
+    const doc = createFakeDocument({ status, 'status-text': text });
+    win.document = doc;
+    const bridge = loadPageBridgeText(win, { document: doc });
+    const controls = win.createModelManagerStatusNotifications({
+        window: win, document: doc, t: bridge.modelManagerText, getCurrentModelInfo: () => null,
+    });
+    const switchTo = (language) => {
+        win.t = localeTranslator(language);
+        retranslate(text, win.t);
+        win.loadListeners.localechange();
+    };
+
+    controls.showStatus(bridge.modelManagerText('live2d.modelUploaded', '', { name: 'Tama' }), 0);
+    assert.equal(text.textContent, localeTranslator('ru')('live2d.modelUploaded', { name: 'Tama' }));
+    switchTo('es');
+    assert.equal(text.textContent, localeTranslator('es')('live2d.modelUploaded', { name: 'Tama' }));
+    assert.equal(text.title, text.textContent);
+
+    // The page bridge writes the same element from outside the factory.
+    bridge.setModelManagerStatusText(bridge.modelManagerText('modelManager.requestTimedOut', ''));
+    switchTo('pt');
+    assert.equal(text.textContent, localeTranslator('pt')('modelManager.requestTimedOut'));
+
+    // The save flow keeps its result while it translates other text, then shows it.
+    const saved = bridge.modelManagerText('live2d.modelSettingsSaved', '', { name: 'Tama' });
+    bridge.modelManagerText('live2d.partialSaveWarning', '');
+    bridge.modelManagerText('live2d.positionSaveFailedSuffix', '');
+    controls.showStatus(saved, 0);
+    switchTo('ko');
+    assert.equal(text.textContent, localeTranslator('ko')('live2d.modelSettingsSaved', { name: 'Tama' }));
+    assert.notEqual(text.textContent, saved);
+    assert.equal(text.title, text.textContent);
+
+    // Parameters can hold file names and raw errors, so the retranslation must not read them as HTML.
+    controls.showStatus(bridge.modelManagerText('live2d.modelUploaded', '', { name: '<img src=x>' }), 0);
+    assert.notEqual(text.getAttribute('data-i18n-plain'), null);
+
+    // Text assembled by the caller has no key: it stays as written.
+    controls.showStatus('Tama.pmx', 0);
+    switchTo('ja');
+    assert.equal(text.textContent, 'Tama.pmx');
+    assert.equal(text.title, 'Tama.pmx');
+    assert.equal(text.getAttribute('data-i18n-params'), null);
+});
+
+test('a fatal startup error is shown even when the status and translation scripts did not load', () => {
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'page-controller.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('  } catch (_fatalError) {');
+    const end = source.indexOf('\n  }\n});', start);
+    assert.ok(start > 0 && end > start);
+    const run = (win) => {
+        const text = createFakeElement('span', { textContent: 'initializing' });
+        text.setAttribute('data-i18n', 'live2d.initializing');
+        const status = createFakeElement('div');
+        const doc = createFakeDocument({ status, 'status-text': text });
+        const context = vm.createContext({ window: win, document: doc, console: { error() {} } });
+        vm.runInContext(`try { throw new Error('boom'); \n${source.slice(start, end)}\n}`, context);
+        assert.equal(status.dataset.tone, 'error');
+        assert.equal(text.title, text.textContent);
+        return text;
+    };
+
+    const bare = run({});
+    assert.match(bare.textContent, /boom/);
+    assert.equal(bare.getAttribute('data-i18n'), null);
+
+    const win = loadSubmodulesInVm();
+    win.t = localeTranslator('ru');
+    win.modelManagerText = loadPageBridgeText(win).modelManagerText;
+    const localized = run(win);
+    assert.equal(localized.textContent, win.t('modelManager.initFailedStatus', { error: 'boom' }));
+    assert.equal(localized.getAttribute('data-i18n'), 'modelManager.initFailedStatus');
+
+    // Startup stopped before the page created its status controls; the tooltip still has to follow.
+    win.t = localeTranslator('es');
+    win.document = createFakeDocument({ 'status-text': localized });
+    retranslate(localized, win.t);
+    win.loadListeners.localechange();
+    assert.equal(localized.title, win.t('modelManager.initFailedStatus', { error: 'boom' }));
+});
+
+test('model file errors are shown from their code, and as sent when the code is unknown', () => {
+    const win = { t: localeTranslator('en') };
+    const bridge = loadPageBridgeText(win);
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'path-request-fullscreen.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('const describeModelFileError = ');
+    const end = source.indexOf('\n};\n', start);
+    assert.ok(start > 0 && end > start);
+    const describe = vm.runInContext(`${source.slice(start, end)}\n}; describeModelFileError`, bridge);
+
+    const sent = { error: '文件过大，最大允许 500MB', error_code: 'model_file_too_large', error_params: { max_mb: 500 } };
+    assert.equal(describe(sent), win.t('modelManager.fileError.too_large', { max_mb: 500 }));
+    assert.match(describe(sent), /500/);
+    assert.equal(describe({ error: 'raw', error_code: 'model_file_from_a_newer_server' }), 'raw');
+    assert.equal(describe({ error: 'raw', error_code: 'workshop_busy' }), 'raw');
+    assert.equal(describe({ error: 'raw' }), 'raw');
+    assert.equal(describe(undefined), '');
+});
+
+test('mmd animation delete modal leaves keys behind so an open dialog follows a language change', async () => {
+    const win = loadSubmodulesInVm();
+    const translate = localeTranslator('ru');
+    const list = createFakeElement('div', { id: 'mmd-user-animation-list' });
+    const confirmBtn = createFakeElement('button', { id: 'confirm-delete-mmd-animation-btn' });
+    const doc = createFakeDocument({ 'mmd-user-animation-list': list, 'confirm-delete-mmd-animation-btn': confirmBtn });
+    let animations = [{ name: 'wave', filename: 'wave.vmd', url: '/user_mmd/animation/wave.vmd', location: 'user', size: 10 }];
+    const modals = win.createModelManagerMmdDeleteModals({
+        document: doc,
+        window: win,
+        requestHelper: {
+            async fetchJson() {
+                if (!animations) throw new Error('offline');
+                return { success: true, animations };
+            },
+        },
+        showConfirm: async () => true,
+        showStatus() {},
+        t: (key, fallback, params) => translate(key, params),
+    });
+    const spanish = localeTranslator('es');
+    const loading = modals.loadMMDUserAnimations();
+    retranslate(list, spanish);
+    assert.equal(list.children[0].textContent, spanish('common.loading'));
+    await loading;
+    const checkbox = list.children[0].children[0];
+    checkbox.checked = true;
+    checkbox.dispatchEvent({ type: 'change' });
+    assert.equal(confirmBtn.textContent, translate('live2d.mmdAnimation.deleteSelectedCount', { count: 1 }));
+    retranslate(confirmBtn, spanish);
+    assert.equal(confirmBtn.textContent, spanish('live2d.mmdAnimation.deleteSelectedCount', { count: 1 }));
+
+    animations = [];
+    await modals.loadMMDUserAnimations();
+    retranslate(list, spanish);
+    assert.equal(list.children[0].textContent, spanish('live2d.mmdAnimation.noUserAnimations'));
+    animations = null;
+    await modals.loadMMDUserAnimations();
+    retranslate(list, spanish);
+    assert.equal(list.children[0].textContent, spanish('common.loadFailed'));
 });
 
 test('upload progress keeps its locale key until the next message replaces it', () => {

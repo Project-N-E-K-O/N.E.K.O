@@ -1961,13 +1961,12 @@ def test_cloudsave_groupcard_alignment_and_empty_local_vs_workshop_conflict(page
             const btn = item.querySelector('.cloudsave-item-expand').getBoundingClientRect();
             const mid = (r) => r.top + r.height / 2;
             const note = document.getElementById('cloudsave-name-note');
-            const sub = item.querySelector('.cloudsave-item-subtitle').textContent.trim();
             const actionBtns = Array.from(item.querySelectorAll('.cloudsave-item-actions button'));
             return {
                 usesGroupcard: Boolean(document.querySelector('.cloudsave-group.nk-groupcard')),
                 alignDiffPx: Math.abs(mid(btn) - mid(copy)),
                 conflictNoteVisible: Boolean(note && !note.hidden),
-                subtitleDeduped: !sub.startsWith('小葵 -'),
+                subtitleShown: Boolean(item.querySelector('.cloudsave-item-subtitle')),
                 kvRowCount: item.querySelectorAll('.nk-kv__row').length,
                 allActionsUseNkBtn: actionBtns.length > 0 && actionBtns.every((b) => b.classList.contains('nk-btn')),
             };
@@ -1976,7 +1975,8 @@ def test_cloudsave_groupcard_alignment_and_empty_local_vs_workshop_conflict(page
     assert metrics["usesGroupcard"] is True
     assert metrics["alignDiffPx"] <= 2.0
     assert metrics["conflictNoteVisible"] is True
-    assert metrics["subtitleDeduped"] is True
+    # The name is the profile name, and the relation state is a badge already: no second line repeats either.
+    assert metrics["subtitleShown"] is False
     assert metrics["kvRowCount"] >= 6
     assert metrics["allActionsUseNkBtn"] is True
 

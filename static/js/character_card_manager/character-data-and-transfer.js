@@ -694,7 +694,8 @@ function applyCardFaceUpdated(name, timestamp) {
                 if (!panelImg) {
                     panelImg = document.createElement('img');
                     panelImg.className = 'card-face-img';
-                    panelImg.alt = '角色卡面';
+                    panelImg.alt = window.t ? window.t('steam.characterCardCover', '角色卡面') : '角色卡面';
+                    panelImg.setAttribute('data-i18n-alt', 'steam.characterCardCover');
                     cardImage.insertBefore(panelImg, placeholder || cardImage.firstChild);
                 }
                 panelImg.onload = () => {
