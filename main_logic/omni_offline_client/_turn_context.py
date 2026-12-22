@@ -102,10 +102,18 @@ _CONTEXT_BYTES = 6144
 
 @dataclass(frozen=True)
 class CardProjection:
-    """A single-use card. A local request builder can defer consumption until dispatch."""
+    """One turn's card. Builders preview it until the first response or uncertain delivery."""
 
     preview: Callable[[int], str]
     consume: Callable[[], None]
+
+    @staticmethod
+    def can_retry_refusal(exc: BaseException) -> bool:
+        """Only for a classified tool refusal before any chunk, never a timeout or 5xx."""
+        status = (getattr(exc, "status_code", None)
+                  or getattr(getattr(exc, "response", None), "status_code", None)
+                  or getattr(exc, "code", None))
+        return status in (400, 422)
 
     def __call__(self, room: int) -> str:
         text = self.preview(room)

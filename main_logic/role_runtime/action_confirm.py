@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
+from typing import Literal
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -152,7 +153,7 @@ def offered_this_turn(owner) -> bool:
 
 
 def offer(
-    owner, question: str, callback: Callable[[], Awaitable[bool]], *, current: Callable[[], bool],
+    owner, question: str, callback: Callable[[], Awaitable[bool | Literal["pending"]]], *, current: Callable[[], bool],
     on_unavailable: Callable[[], Awaitable[None]] | None = None,
     controller: Controller | None = None,
     tool_arguments: bool = False,
@@ -210,7 +211,10 @@ async def offer_and_wait(owner, question, callback, *, current, controller) -> b
 
 async def _execute(card: _Question) -> str:
     try:
-        return "applied" if await card.callback() is True else "not_taken"
+        result = await card.callback()
+        if result == "pending":
+            return "pending"
+        return "applied" if result is True else "not_taken"
     except Exception:
         # An exception can follow a write. Never claim success or retry.
         return "unknown"

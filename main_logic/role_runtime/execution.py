@@ -6,6 +6,7 @@ import asyncio
 import logging
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Literal
 
 from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
 from main_logic.tool_calling import ToolResult
@@ -32,7 +33,7 @@ tool_action: ContextVar[tuple[actions.Ticket, str | None] | None] = ContextVar("
 class DispatchReceipt:
     """Host-only verdict for one confirmation. The provider still receives the localized text."""
 
-    accepted: bool | None = False
+    outcome: Literal["not_taken", "pending", "applied", "unknown"] = "not_taken"
 
 
 dispatch_receipt: ContextVar[DispatchReceipt | None] = ContextVar("dispatch_receipt", default=None)
@@ -64,7 +65,7 @@ async def dispatch_task(manager, body):
         pending = ticket.current()
         receipt = dispatch_receipt.get()
         if receipt is not None and pending:
-            receipt.accepted = None
+            receipt.outcome = "unknown"
         return None, pending
     outcome = "failed"
     try:
@@ -82,15 +83,17 @@ async def dispatch_task(manager, body):
         if receipt is not None:
             # A duplicate keeps the replay guard but handed over no new work.
             # A failed stop can be partial. Never infer success from HTTP 200.
-            if data is None and not sent:
-                receipt.accepted = False
-            elif kind in ("duplicate", "no_capability", "ambiguous", "nothing_active", "unclear_answer"):
-                receipt.accepted = False
+            if (data is None and not sent) or kind in (
+                "duplicate", "no_capability", "ambiguous", "nothing_active", "unclear_answer",
+            ):
+                receipt.outcome = "not_taken"
             elif (outcome in ("accepted", "done") and data.get("success", True) is True
                   and isinstance(data.get("text"), str) and data["text"].strip()):
-                receipt.accepted = True
+                # The task service owns the still-running first round. Its
+                # interim receipt suppresses replay but cannot promise a job.
+                receipt.outcome = "pending" if kind == "received" else "applied"
             else:
-                receipt.accepted = None
+                receipt.outcome = "unknown"
         return data, sent
     except asyncio.CancelledError:
         # Once the POST starts, cancellation gives us no delivery verdict.

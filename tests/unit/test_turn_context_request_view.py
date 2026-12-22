@@ -538,6 +538,77 @@ async def test_duplex_card_native_config_fallback(monkeypatch, failure):
     assert "BLUE-CARD-135" not in _saved(client)
 
 
+@pytest.mark.parametrize("case", [
+    "rejected", "rejected_422", "timeout", "server_error", "after_chunk", "no_room",
+    "both_reject", "second_uncertain", "replaced_before_retry", "expired_before_retry",
+])
+async def test_duplex_card_across_lazy_native_and_compat_streams(monkeypatch, case):
+    """The SDK returns a stream before it submits the request. Both endpoints may refuse tools."""
+    from types import SimpleNamespace
+
+    from google.genai.errors import ClientError, ServerError
+
+    from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
+    from main_logic.turn_context import prepare_duplex_cards
+
+    client = _client("gemini", handler=_handler())
+    card = {"role": ("Lan", "uid"), "status": "completed", "summary": "LAZY-CARD"}
+    cards = {"one": card}
+    owner = SimpleNamespace(session=client, lanlan_name="Lan", _window_initial_uid="uid",
+                            _task_outcome=SimpleNamespace(duplex_cards=cards), _user_turn_serial=1)
+    context = TurnContext(
+        ephemeral=HumanMessage(content="x" * 7000) if case == "no_room" else None,
+        read_card=await prepare_duplex_cards(owner, client),
+    )
+    attempts = []
+
+    def observe(messages, provider, tools):
+        count = sum("LAZY-CARD" in text for _, text, _ in _view(messages, provider))
+        attempts.append((provider, bool(tools), count))
+
+    async def native(**kwargs):
+        async def stream():
+            observe(kwargs["contents"], "gemini", kwargs["config"].tools)
+            if case == "after_chunk":
+                yield _GenaiChunk([])
+            error = {"error": {"message": "function declarations are not supported on this model"}}
+            if case == "timeout":
+                raise TimeoutError("response lost")
+            if case == "server_error":
+                raise ServerError(503, error)
+            raise ClientError(422 if case == "rejected_422" else 400, error)
+        return stream()
+
+    twice = case in ("both_reject", "second_uncertain", "replaced_before_retry", "expired_before_retry")
+
+    async def compat(messages, **kwargs):
+        observe(messages, "openai", kwargs.get("tools"))
+        if twice and kwargs.get("tools"):
+            if case == "replaced_before_retry":
+                cards["one"] = {"role": card["role"], "status": "completed", "summary": "NEW-CARD"}
+            if case == "expired_before_retry":
+                card[CALLBACK_EXPIRES_AT_KEY] = 1.0
+            error = RuntimeError("this model does not support tools")
+            error.status_code = 503 if case == "second_uncertain" else 400
+            raise error
+        for chunk in _text_step("openai", "ok"):
+            yield chunk
+
+    monkeypatch.setattr(client._genai_client.aio.models, "generate_content_stream", native)
+    monkeypatch.setattr(client.llm, "astream", compat)
+    await client.stream_text("task", turn_context=context)
+    carry = case not in ("timeout", "server_error", "after_chunk", "no_room")
+    expected = [("gemini", True, int(case != "no_room")), ("openai", True, int(carry))]
+    if twice:
+        expected.append(("openai", False, int(case == "both_reject")))
+    assert attempts == expected
+    if case == "replaced_before_retry":
+        assert cards["one"]["summary"] == "NEW-CARD"
+    else:
+        assert not cards
+    assert "LAZY-CARD" not in _saved(client)
+
+
 @pytest.mark.parametrize("language", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
 @pytest.mark.parametrize("with_empty_reader", [False, True])
 async def test_duplex_card_fences_and_budget(language, with_empty_reader):

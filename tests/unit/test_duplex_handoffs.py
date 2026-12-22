@@ -376,7 +376,7 @@ def _confirmation_host(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("kind", "status", "outcome"), [
-    ("accepted", 200, "applied"), ("received", 200, "applied"), ("stopped", 200, "applied"),
+    ("accepted", 200, "applied"), ("received", 202, "pending"), ("stopped", 200, "applied"),
     ("answered", 200, "applied"), ("told", 200, "applied"), ("duplicate", 409, "not_taken"),
     ("missing_text", 504, "unknown"), ("ambiguous", 409, "not_taken"),
     ("no_capability", 409, "not_taken"), ("unreachable", 409, "not_taken"),
@@ -417,6 +417,9 @@ async def test_duplex_confirmation_requires_task_receipt(monkeypatch, kind, stat
         host._post_to_task_system.assert_awaited_once()
         if status == 200:
             assert reply == {"success": True, "applied": True}
+        elif status == 202:
+            assert getattr(reply, "status_code", 200) == status, reply
+            assert json.loads(reply.body) == {"success": True, "applied": False, "pending": True}
         else:
             assert getattr(reply, "status_code", 200) == status, reply
             assert json.loads(reply.body)["detail"]["code"] == outcome

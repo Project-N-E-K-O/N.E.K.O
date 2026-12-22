@@ -114,9 +114,11 @@ async def dispatch(host, session, call):
                 result = await host._on_tool_call(approved, invoking_session=session)
             finally:
                 dispatch_receipt.reset(token)
-            if result.is_error or receipt.accepted is None:
+            if result.is_error or receipt.outcome == "unknown":
                 raise RuntimeError("Duplex task outcome unknown")
-            return receipt.accepted
+            if receipt.outcome == "pending":
+                return "pending"
+            return receipt.outcome == "applied"
         result = await host._on_tool_call(approved, invoking_session=session)
         if result.is_error:
             raise RuntimeError("Duplex action outcome unknown")
