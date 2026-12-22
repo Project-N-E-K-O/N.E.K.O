@@ -502,6 +502,8 @@ async def test_a_call_that_takes_longer_than_it_may_is_answered_and_its_result_s
     await driver.events.wait_ended("s1", start=position)
     late = driver.record("session/prompt")[-1]["text"]
     assert late.startswith("[From the host] The result of your earlier call of note_lesson")
+    # Not numbered among the host's texts.
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1]
 
 
 # ---------------------------------------------------------------------------
@@ -604,6 +606,10 @@ async def test_at_the_time_limit_the_turn_is_stopped_before_the_user_is_asked_an
     texts = [row["text"] for row in driver.record("session/prompt")]
     assert texts[1:] == [ACP_WORK_GO_ON, "[From the host] Hand over now."]
     assert ended["reason"] == "completed"
+    # What the driver said of itself is none of the host's: only the host's one text is numbered.
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1] and ended["inputs"] == 1
+    await driver.run("s1", "next")
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1, 2]
 
 
 async def test_a_commission_taken_up_in_another_process_goes_on_with_what_it_took(tmp_path: Path, agent, monkeypatch) -> None:

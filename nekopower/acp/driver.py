@@ -646,7 +646,7 @@ class AcpRuntime:
         session = self._sessions.get(session_id)
         if session is None or session.closing is not None or self._shutdowns:
             return
-        self._queue(session, ACP_TOOL_LATE_RESULT.replace("<<TOOL>>", tool).replace("<<RESULT>>", text), human=False)
+        self._queue_own(session, ACP_TOOL_LATE_RESULT.replace("<<TOOL>>", tool).replace("<<RESULT>>", text))
 
     # -- processes --------------------------------------------------------
 
@@ -1102,7 +1102,7 @@ class AcpRuntime:
                 return False
             meter.allow_more(measure, loop.time())
             if cut:
-                self._queue(session, ACP_WORK_GO_ON, human=False)
+                self._queue_own(session, ACP_WORK_GO_ON)
             return True
         finally:
             # Only now: what was queued above is there when the run looks.
@@ -1121,7 +1121,7 @@ class AcpRuntime:
             meter.allow_more("time", now, float(ACP_WORK_WIND_UP_SECONDS))
             meter.allow_more("messages", now, 1)
         session.queue.clear()
-        self._queue(session, notice, human=False)
+        self._queue_own(session, notice)
         process = session.process
         if session.in_turn and process is not None and process.connection.alive:
             session.cut = True
@@ -1408,6 +1408,18 @@ class AcpRuntime:
             given.images = tuple(images)
         self._mark_given(session, given, human=human, opening=opening)
         session.queue.append(given)
+        if session.run is None:
+            session.aborting = False
+            session.run = asyncio.ensure_future(self._run(session))
+
+    def _queue_own(self, session: AcpSession, text: str) -> None:
+        """Queue a text the driver sends of itself (a late result, the word to go on or to hand over).
+
+        Not numbered: the host numbers what it sends, and counts the agent's
+        ``taken`` against that. A text of the driver's own taking a number
+        would make every later one of the host's look taken one too early.
+        """
+        session.queue.append(text)
         if session.run is None:
             session.aborting = False
             session.run = asyncio.ensure_future(self._run(session))
