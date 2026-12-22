@@ -269,17 +269,10 @@ body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-g
   font: 500 var(--nk-fs-sm)/1 var(--nk-font-num);
 }
 
+/* 一条只占一行，放不下末尾省略；鼠标移上去或键盘聚焦时滚动着看全（composer-option-marquee） */
 body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option-text {
   padding-top: 1px;
   line-height: 22px;
-  white-space: normal;
-  overflow: visible;
-}
-
-body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option-text-inner {
-  white-space: normal;
-  animation: none;
-  transform: none;
 }
 
 body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option.is-placeholder {

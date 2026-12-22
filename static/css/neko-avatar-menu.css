@@ -889,10 +889,10 @@
   .nk-groupcard > .nk-setreveal.is-revealing:not([hidden]) { height: 0; padding-block: 0; border-top-width: 0; opacity: 0; }
 }
 
-/* 屏幕来源子窗标题栏里的「记住窗口」：没有说明的小勾选格，收紧一点，字用小号 */
+/* 屏幕来源子窗页脚里的「记住窗口」：没有说明的小勾选格，收紧一点，字用小号；勾选框的左边对着上面筛选框的左边 */
 .neko-screen-source-remember-control .nk-check { min-height: 28px; padding: 4px 8px 4px 32px; }
 .neko-screen-source-remember-control .nk-check > .nk-pawmark { left: 6px; top: 4px; }
-.neko-screen-source-remember-control .nk-check__title { font-size: var(--nk-fs-sm); line-height: 20px; white-space: nowrap; }
+.neko-screen-source-remember-control .nk-check__title { font-size: 11px; font-weight: var(--nk-fw-text); line-height: 20px; white-space: nowrap; }
 
 /* 设置行：左边一句人话，右边一个控件。整行开关（.nk-setrow--legacy）和普通设置行共用这套声明式样式 */
 .nk .nk-setrow { display: grid; }

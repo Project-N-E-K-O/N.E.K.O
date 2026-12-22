@@ -170,6 +170,7 @@ const messages: PowerMessages = {
     create: '使い魔を召喚',
     view: '使い魔の表示方法',
     views: { colony: 'コロニー', list: '一覧' },
+    agency: '事務所を開く',
     createTitle: '使い魔を召喚',
     createHint: '長く続く用事のために使い魔を一匹召喚します。使い魔は自分のプロジェクトを持ち、そこに属する用事を彼女が任せます。用事ができるまでは何も始まりません。',
     about: '何をする使い魔？',
