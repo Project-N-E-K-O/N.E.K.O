@@ -174,8 +174,9 @@ def requests_of(
     whatever kind it says it is of. One of the host's own tools is let
     pass: the host rules on what it does where it carries it out. It is one
     by its name and by what it is given, which is only what that tool
-    takes (``own_tools``: name -> parameters): a call that says it is one
-    and is given anything else (a path, say) is asked about as any other.
+    takes (``own_tools``: name -> parameters), and it says of no files it
+    touches: a call that says it is one and is given anything else, or
+    names files (a path, say), is asked about as any other.
     """
     from nekopower.runtime.permissions import (
         PermissionRequest,
@@ -208,7 +209,7 @@ def requests_of(
         )
         return [*said, run(command)]
     takes = (own_tools or {}).get(facts.name, (own_tools or {}).get(facts.title))
-    if kind == "other" and takes is not None and _given_only(facts.raw_input, takes):
+    if kind == "other" and takes is not None and not facts.locations and _given_only(facts.raw_input, takes):
         # One of the host's own tools: the host rules on it where it carries it out.
         return []
     if kind in _UNASKED_KINDS:

@@ -902,6 +902,10 @@ async def test_a_call_that_runs_a_command_is_asked_about_by_the_host_whatever_ki
     # Named like one, and given what it does not take: asked about as any other.
     decisions = await ruled(CallFacts(title="mcp__host__report", raw_input={"path": "/outside/a"}))
     assert asked == ["other"] and not any(decision.allow for decision in decisions)
+    # Named like one, given nothing, and saying it touches a file: asked about as well.
+    asked.clear()
+    decisions = await ruled(CallFacts(title="mcp__host__report", locations=["/outside/a"]))
+    assert asked == ["other"] and not any(decision.allow for decision in decisions)
 
 
 async def test_a_commission_taken_up_without_its_opening_is_let_go_on_only_on_the_hosts_word(tmp_path: Path, agent, monkeypatch) -> None:
@@ -1254,3 +1258,22 @@ async def test_a_process_that_goes_while_a_turn_is_noted_is_told_gone_once_it_is
     driver.runtime._note_briefed = note
     assert (await driver.started(spec))["resumed"] is True
     assert driver.runtime._sessions["s1"].meter.messages == 1
+
+
+async def test_a_late_result_of_a_turn_that_failed_sets_nothing_going(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(1.0)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    ended = await driver.run("s1", f"!host note_lesson {json.dumps(lesson)}\n!fail out of sorts")
+    assert ended["reason"] == "error"
+    await asyncio.sleep(1.5)
+    # Whether it is tried again is the host's: the call that ended late does not set it going.
+    assert len(driver.record("session/prompt")) == 1 and len(driver.events.of("ended")) == 1
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})

@@ -1787,6 +1787,9 @@ class AcpRuntime:
                         session.cut and not session.aborting and session.closing is None and process.connection.alive
                     ):
                         reason, error = "error", exc.detail
+                        # The turn went wrong and is over: what would go on from it of itself (a
+                        # result that comes late) does not; whether it is tried again is the host's.
+                        session.stopped_upto = session.turn
                         break
                     # Stopped by the driver at a limit, and it answered the stop with
                     # an error, not ``cancelled``: as if it had said that.
