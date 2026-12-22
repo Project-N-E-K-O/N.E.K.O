@@ -38,6 +38,7 @@ from nekopower.host.ledger import (
 from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
 from .types import (
+    _NOT_HANDED_OVER,
     logger,
     _STOPPED_MEANWHILE_REASON,
     _WOKEN_REASON,
@@ -2285,6 +2286,7 @@ class MessagingMixin:
         if not places:
             return None
         kept_files = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
+        from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 
         def look() -> tuple[bool, bool, bool, bool, bool, bool]:
             # Whether the path is in another session's own directory,
@@ -2347,6 +2349,13 @@ class MessagingMixin:
                 and searched
                 and any(session_dir and is_inside(Path(session_dir), target) for _id, _workdir, session_dir in places)
             )
+            # The whole of the long texts of its journal is its record as well: a file of it is not
+            # read, and it is not searched.
+            if any(session_dir and is_inside(target, Path(session_dir) / JOURNAL_DIR_NAME) for _id, _workdir, session_dir in places):
+                if searched:
+                    holds = True
+                else:
+                    record = True
             aliased = False
             if searched:
                 # Only a record that has a second name can lie anywhere
@@ -2441,7 +2450,19 @@ class MessagingMixin:
         """
         async with self.families.placing:
             commission = await self._file_in_session(session_id, text, still_wanted)
-        await self.submit(commission, still_wanted=still_wanted, room_to_work=room_to_work)
+        try:
+            handed = await self.submit(commission, still_wanted=still_wanted, room_to_work=room_to_work)
+        except BaseException:
+            # Not left waiting for its turn with nothing to start it (the session would be busy for good):
+            # put down as failed, and what failed is told as before.
+            await asyncio.shield(self._ledger.transition(commission.id, "failed", reason=_NOT_HANDED_OVER, only_from=("queued",)))
+            raise
+        if not handed:
+            stands = await self._ledger.get(commission.id)
+            if stands is not None and stands.status == "queued":
+                # Nothing took it (the host is shutting down): not left on record as taken.
+                await self._ledger.transition(commission.id, "cancelled", reason=_NOT_HANDED_OVER, only_from=("queued",))
+                raise ValueError("not_taking_work")
         return commission.id
 
     async def _file_in_session(self, session_id: str, text: str, still_wanted: Callable[[], bool] | None) -> Commission:
@@ -2450,8 +2471,10 @@ class MessagingMixin:
         from utils.tokenize import truncate_to_tokens
 
         target = await self._ledger.get_session(session_id)
-        if target is None or target.status == "cleared":
+        if target is None:
             raise LookupError(session_id)
+        # (One whose record was cleared, being old, takes work as its kind says: a leader does,
+        # starting over: ``session_alive``.)
         if not await self._ledger.session_alive(target) or await self._ledger.shelved(target):
             raise ValueError("not_taking_work")
         if await self._ledger.under_way_in([target.id]):

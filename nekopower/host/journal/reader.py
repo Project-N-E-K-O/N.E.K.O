@@ -324,26 +324,40 @@ class Journal:
             return None
         wanted = _FIELD_ROWS[field]
 
-        def work(conn: sqlite3.Connection) -> Any:
+        def work(conn: sqlite3.Connection) -> list[Any]:
             row = conn.execute(
                 "SELECT e.type FROM events e JOIN commissions c ON c.id = e.commission_id "
                 "WHERE e.commission_id = ? AND e.seq = ? AND c.session_id = ?",
                 (commission_id, int(seq), session_id),
             ).fetchone()
             if row is None or row["type"] != wanted:
-                return None
-            return conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+                return []
+            # Where it was written: the session it is in, or one it was in before (a leader's that
+            # handed it on, a copy that handed it back), the latest first.
+            were = [
+                str(_parsed(item["payload"]).get("from") or "")
+                for item in conn.execute(
+                    "SELECT payload FROM events WHERE commission_id = ? AND type = 'moved_to_session' ORDER BY rowid DESC",
+                    (commission_id,),
+                )
+            ]
+            found = []
+            for each in dict.fromkeys([session_id, *were]):
+                held = conn.execute("SELECT * FROM sessions WHERE id = ?", (each,)).fetchone() if each else None
+                if held is not None:
+                    found.append(held)
+            return found
 
-        found = await self._ledger.run(work)
-        if found is None:
-            return None
         from nekopower.host.ledger.schema import _session
 
-        session = _session(found)
-        directory = await asyncio.to_thread(self._session_dir_of, session)
-        if not directory:
-            return None
-        return await self._texts.read(Path(directory), commission_id, int(seq), field, max(0, int(offset)))
+        for held in await self._ledger.run(work):
+            directory = await asyncio.to_thread(self._session_dir_of, _session(held))
+            if not directory:
+                continue
+            read = await self._texts.read(Path(directory), commission_id, int(seq), field, max(0, int(offset)))
+            if read is not None:
+                return read
+        return None
 
     # -- what a session's row says of its journal --------------------------
 

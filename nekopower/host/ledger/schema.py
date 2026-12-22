@@ -137,6 +137,7 @@ AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "
 # handed what it was handed before they were written.
 JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
     "turn_start", "reply_start", "thinking", "thinking_end", "asked", "plan", "notice", "session_changed",
+    "moved_to_session",
 )
 # What the rows of a session itself are put under, in place of a commission (``events.commission_id``):
 # that it changed (``session_changed``), and a summary of it made while no commission was under way.

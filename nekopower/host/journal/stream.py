@@ -389,6 +389,10 @@ def _rows_after(conn: sqlite3.Connection, since: int) -> list[dict[str, Any]]:
             sessions.append(str(row["session_id"]))
         if row["type"] == "status" and row["parent_session"]:
             sessions.append(str(row["parent_session"]))
+        if row["type"] == "moved_to_session":
+            left = str(_parsed(row["payload"]).get("from") or "")
+            if left:
+                sessions.append(left)
         found.append(
             {"rowid": int(row["rowid"]), "type": str(row["type"]), "payload": row["payload"], "sessions": sessions}
         )

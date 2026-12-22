@@ -184,6 +184,32 @@ class RuntimeEventsMixin:
         self.journal_texts.put(await self._journal_dir(session), session.commission_id, seq, field, text, append=append)
         return True
 
+    @staticmethod
+    def _journal_view(event: dict[str, Any], payload: dict[str, Any]) -> None:
+        """Put in the row of a call what the journal shows of it (``_subject``, ``_detail``, ``_steps`` of a list)."""
+        from nekopower.host.journal import kinds
+
+        name = str(event.get("tool_name") or "")
+        kind = kinds.tool_kind(name, event.get("tool_kind"))
+        args = kinds.arguments(event.get("args"))
+        capability = payload.get("capability_target")
+        subject = kinds.subject_of(kind, args, title=event.get("title"), capability=capability)
+        if subject:
+            payload["_subject"] = subject
+        detail = kinds.detail_of(kind, args, capability=capability)
+        if detail:
+            payload["_detail"] = detail
+        todos = args.get("todos")
+        if name == "todo_write" and isinstance(todos, list):
+            payload["_steps"] = [
+                {
+                    "text": str(item.get("content") or item.get("text") or "")[:1000],
+                    "status": item.get("status") if item.get("status") in ("pending", "in_progress", "completed") else "pending",
+                }
+                for item in todos[:200]
+                if isinstance(item, dict)
+            ]
+
     async def _end_thought(self, session: _Session) -> None:
         """Put the thought the session was having on record as over: its beginning, and the whole where it is long."""
         from nekopower.host.journal.entries import PREVIEW_UNITS
@@ -211,6 +237,10 @@ class RuntimeEventsMixin:
             args = event.get("args")
             text = args if isinstance(args, str) else json.dumps(args or {}, ensure_ascii=False, default=str)
             cut = len(text) > TASK_AGENT_EVENT_TEXT_MAX_CHARS or units(text) > PREVIEW_UNITS
+            if len(text) > TASK_AGENT_EVENT_TEXT_MAX_CHARS:
+                # The row keeps a cut of them, which reads as no arguments: what the call is about is
+                # worked out now, while they are whole, and kept beside it.
+                self._journal_view(event, payload)
             if cut and await self._may_keep(session, text):
                 wholes.append(("args", text))
         elif kind == "tool_end":

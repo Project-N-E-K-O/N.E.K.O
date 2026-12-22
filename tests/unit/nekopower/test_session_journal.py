@@ -577,3 +577,104 @@ async def test_a_session_whose_record_is_cleared_and_what_a_thread_writes_is_tol
         await wait_until(lambda: bool(told), what="the rows written being told")
     finally:
         unsubscribe()
+
+
+async def test_a_call_whose_arguments_are_too_long_for_its_row_still_says_what_it_is_about(hosts, tmp_path):
+    big = "x" * 5000
+    todos = [{"content": f"step {at} " + "y" * 200, "status": "pending"} for at in range(25)]
+    llm = ScriptedLLM(
+        [
+            [
+                call("write", {"file_path": "a.txt", "content": big}, "c1", index=0),
+                call("write", {"file_path": "b.txt", "content": big}, "c2", index=1),
+                call("write", {"file_path": "s.txt", "content": "short"}, "c3", index=2),
+                call("todo_write", {"todos": todos}, "c4", index=3),
+                finish("tool_calls"),
+            ],
+            _report("ready", "written"),
+        ]
+    )
+    host = _builtin(hosts, tmp_path, llm)
+    done = await _over(host, await _dispatch(host, "write three files"))
+    entries = (await host.journal.page(done.session_id, before=None, limit=50))["entries"]
+    writes = [entry for entry in entries if entry["type"] == "tool" and entry["tool"] == "write"]
+    assert [entry["subject"] for entry in writes] == ["a.txt", "b.txt", "s.txt"]
+    assert all(entry.get("files") for entry in writes)
+    plan = next(entry for entry in entries if entry["type"] == "plan")
+    assert len(plan["steps"]) == 25 and plan["steps"][0]["text"].startswith("step 0")
+    outline = (await host.journal.outline(done.session_id))["turns"][0]
+    assert outline["kinds"]["write"] == 3 and outline["files_changed"] == 3
+
+
+async def test_a_leader_whose_record_was_cleared_is_handed_work_and_starts_over(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("again"), finish()]]))
+    leader = await host.ledger.create_session(name="Boss", lanlan_name="Lan", kind="project", project="Moving", status="closed")
+    await host.ledger.mark_session_cleared(leader.id)
+    cleared = await host.ledger.get_session(leader.id)
+    assert cleared.status == "cleared" and await host.ledger.session_alive(cleared)
+    cid = await host.commission_in_session(leader.id, "go on")
+    assert (await host.ledger.get(cid)).session_id == leader.id
+
+
+async def test_what_fails_as_it_is_handed_over_is_put_down_and_leaves_the_session_free(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("ok"), finish()]]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    original = host.task_agents.submit
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the ledger could not be read")
+
+    monkeypatch.setattr(host.task_agents, "submit", broken)
+    try:
+        await host.commission_in_session(sid, "one")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a failure to hand it over was taken for success")
+    (first,) = await host.ledger.select(session_id=sid)
+    assert first.status == "failed"
+    monkeypatch.setattr(host.task_agents, "submit", original)
+    second = await host.commission_in_session(sid, "two")
+    await _over(host, second)
+
+
+async def test_a_session_recalled_lately_is_listed_at_rest_however_long_ago_it_last_worked(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    sid = done.session_id
+    now = host.ledger._clock()
+    session = await host.ledger.get_session(sid)
+    await host.ledger.run(
+        lambda conn: (
+            conn.execute("UPDATE sessions SET last_active_at = ? WHERE id = ?", (now - 20 * 86400.0, sid)),
+            conn.execute("UPDATE agents SET recalled_at = ? WHERE id = ?", (now - 4 * 86400.0, session.agent_id)),
+        )
+        and None
+    )
+    assert not await host.ledger.shelved(await host.ledger.get_session(sid))
+    assert sid in {row["id"] for row in (await host.sessions_listing())["sessions"]}
+
+
+async def test_a_commission_moved_to_another_session_is_new_there_whole_and_its_long_texts_still_open(hosts, tmp_path):
+    content = "line of the list\n" * 500
+    llm = ScriptedLLM([[call("write", {"file_path": "big.txt", "content": content}), finish("tool_calls")], _report("ready", "w")])
+    host = _builtin(hosts, tmp_path, llm)
+    done = await _over(host, await _dispatch(host, "write the list"))
+    tool = next(entry for entry in (await host.journal.page(done.session_id, before=None, limit=50))["entries"] if entry["type"] == "tool")
+    await wait_until(lambda: _kept(host, done, tool["args_full"]), what="the whole being written")
+    other = (await host.open_session("Lan", "Other"))["session_id"]
+    seen = (await host.sessions_listing())["cursor"]
+    left_rev = next(row["rev"] for row in (await host.sessions_listing())["sessions"] if row["id"] == done.session_id)
+    await host.ledger.update(done.id, session_id=other)
+    changed = await host.journal.changes(other, since=seen, limit=100)
+    assert {"turn", "brief", "tool", "report"} <= {entry["type"] for entry in changed["entries"]}
+    ref = tool["args_full"]
+    whole = await host.journal.content(other, ref["commission"], ref["seq"], "args", 0)
+    assert whole is not None and whole["size"] == ref["size"]
+    # The session it left is newer for it.
+    left = await host.ledger.run(
+        lambda conn: conn.execute(
+            "SELECT MAX(rowid) FROM events WHERE commission_id = ?", (f"session:{done.session_id}",)
+        ).fetchone()[0]
+    )
+    assert left > left_rev

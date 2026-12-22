@@ -209,6 +209,8 @@ class _Builder:
         self.briefed = False
         # How the commission ended while its run went on (its run ends a moment later, and the turn with it).
         self.ending: tuple[Row, str, str | None] | None = None
+        # The latest row by which it was moved into the session it is in: all of it is new there from it.
+        self.moved = 0
 
     # -- making entries --------------------------------------------------
 
@@ -327,6 +329,9 @@ class _Builder:
         if detail:
             values["detail"] = detail
         self._entry("notice", row, **values)
+
+    def _on_moved_to_session(self, row: Row, payload: Mapping[str, Any]) -> None:
+        self.moved = max(self.moved, row.rowid)
 
     def _on_turn_start(self, row: Row, payload: Mapping[str, Any]) -> None:
         self._open_turn(row)
@@ -484,6 +489,12 @@ class _Builder:
             # What ends it is of no entry either (a call's id may be given again).
             self.calls.pop(call_id, None)
             return
+        kept_steps = payload.get("_steps")
+        if name == "todo_write" and isinstance(kept_steps, list):
+            # Its arguments were too long for the row: the list as it was kept beside them.
+            self._entry("plan", row, steps=[dict(item) for item in kept_steps if isinstance(item, dict)])
+            self.calls.pop(call_id, None)
+            return
         if name == "todo_write" and isinstance(args.get("todos"), list):
             # The list is the call: shown as the plan it is.
             steps = [
@@ -507,13 +518,13 @@ class _Builder:
             tool_kind=kind,
             state="running",
             ended_at=None,
-            subject=kinds.subject_of(kind, args, title=payload.get("title"), capability=capability),
+            subject=str(payload.get("_subject") or "") or kinds.subject_of(kind, args, title=payload.get("title"), capability=capability),
             args=_preview(payload.get("args")),
             args_full=_full(self.facts.id, row.seq, "args", full.get("args")),
             result="",
             result_full=None,
         )
-        detail = kinds.detail_of(kind, args, capability=capability)
+        detail = str(payload.get("_detail") or "") or kinds.detail_of(kind, args, capability=capability)
         if detail:
             entry["detail"] = detail
         if call_id:
@@ -647,6 +658,9 @@ class _Builder:
         if self.open_ask is not None and self.facts.status != "waiting_user" and self.left_waiting:
             self.open_ask["state"] = "withdrawn"
             _bump(self.open_ask, self.left_waiting)
+        for entry in self.entries if self.moved else ():
+            # A page of the session it went to never read any of it: all of it is as new as that.
+            _bump(entry, self.moved)
         entries = sorted(self.entries, key=lambda entry: (entry["cursor"], entry["type"] != "turn"))
         outlines = [outline_of(turn, [entry for entry in entries if entry["turn"] == turn["id"]]) for turn in entries if turn["type"] == "turn"]
         return Normalized(entries=entries, outlines=outlines, rev=max((entry["rev"] for entry in entries), default=0))

@@ -904,11 +904,15 @@ def _may_be_a_record(path: str) -> bool:
 
     from nekopower.runtime.snapshot import SYSTEM_FILE
 
+    from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
+
     kept = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
-    if Path(path).name in kept or _has_second_name(path):
+    # And whatever lies in a session's journal directory (the whole of its long texts).
+    if Path(path).name in kept or Path(path).parent.name == JOURNAL_DIR_NAME or _has_second_name(path):
         return True
     try:
-        return Path(os.path.realpath(path)).name in kept
+        real = Path(os.path.realpath(path))
+        return real.name in kept or real.parent.name == JOURNAL_DIR_NAME
     except OSError:
         return False
 
@@ -1005,6 +1009,8 @@ def _lies_in(
     return False
 
 
+# Why work the user handed a session in the agency was not taken up after all.
+_NOT_HANDED_OVER = "it could not be handed to its task agent"
 # That a caller did not say which question the user saw (``SteeringMixin.tell``).
 _NOT_SAID: Any = object()
 # What ends the thought a session was having (``RuntimeEventsMixin._end_thought``): anything it

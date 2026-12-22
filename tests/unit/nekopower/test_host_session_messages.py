@@ -1743,6 +1743,14 @@ async def test_another_sessions_files_are_read_without_asking_and_never_written(
     record = await ruling("read", "outside_read", Path(place.session_dir) / "transcript.jsonl")
     assert record == {"allow": False, "reason": words.SESSION_RECORD_READ_REFUSED}
     assert (await ruling("read", "outside_read", Path(place.session_dir) / "system.json"))["allow"] is False
+    # Nor the whole of its journal's long texts, nor is that searched.
+    journal = Path(place.session_dir) / "journal"
+    journal.mkdir(parents=True, exist_ok=True)
+    (journal / "c-8-text.txt").write_text("a long thought", encoding="utf-8")
+    thought = await ruling("read", "outside_read", journal / "c-8-text.txt")
+    assert thought == {"allow": False, "reason": words.SESSION_RECORD_READ_REFUSED}
+    searched = await ruling("grep", "outside_read", journal)
+    assert searched == {"allow": False, "reason": words.SESSION_RECORD_SEARCH_REFUSED}
     # Nothing is written there, whatever the settings say.
     await host.permission_store.set_mode("outside_write", "allow")
     written = await ruling("write", "outside_write", Path(place.workdir) / "index.html")

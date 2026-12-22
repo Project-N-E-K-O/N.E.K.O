@@ -160,9 +160,12 @@ def _not_on_board(conn: sqlite3.Connection, shown: set[str], since: float) -> li
     from nekopower.host.ledger.schema import _session
 
     kinds = sorted(SHELVED_KINDS)
+    # In use last when it was last active or recalled, whichever is later: as shelving counts it.
+    used = "MAX(s.last_active_at, COALESCE(a.recalled_at, 0))"
     rows = conn.execute(
-        f"SELECT * FROM sessions WHERE kind IN ({', '.join('?' for _ in kinds)}) AND status != 'cleared' "
-        "AND last_active_at >= ? ORDER BY last_active_at DESC",
+        f"SELECT s.* FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id "
+        f"WHERE s.kind IN ({', '.join('?' for _ in kinds)}) AND s.status != 'cleared' "
+        f"AND {used} >= ? ORDER BY {used} DESC",
         (*kinds, since),
     ).fetchall()
     return [found for found in (_session(row) for row in rows) if found is not None and found.id not in shown]
