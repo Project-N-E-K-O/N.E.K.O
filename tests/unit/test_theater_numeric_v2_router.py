@@ -8384,6 +8384,73 @@ def test_restart_backfills_a_legacy_written_receipt_at_its_own_revision(tmp_path
         assert store.load(receipt["receipt_id"]) is None
 
 
+def test_restart_backfills_a_legacy_receipt_by_its_readable_range(tmp_path, monkeypatch):
+    """A damaged revision must not widen the backfill to the newer Session snapshot."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    scope = {"story_id": "numeric_v2_contract", "session_id": "legacy_range_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        first_end = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        archived = client.post("/api/theater-numeric/session/archive", json={
+            **scope,
+            "revision": 0,
+            "end_receipt_id": first_end["end_receipt_id"],
+            "archive_request_id": first_end["archive_request_id"],
+        })
+        assert archived.status_code == 200, archived.text
+        receipt = store.load(first_end["end_receipt_id"])
+        assert receipt["status"] == "written"
+        assert receipt["archive_through_revision"] == 0
+        try:
+            store._staged_archive_path(receipt["receipt_id"]).unlink()
+        except FileNotFoundError:
+            pass
+        store._public_archive_path(scope["session_id"]).unlink()
+        # The only damaged field is the version; the confirmed range survives.
+        receipt["revision"] = "?"
+        store._write(store._receipt_path(receipt["receipt_id"]), receipt)
+        resumed = client.post("/api/theater-numeric/session/resume", json={
+            **scope,
+            "base_revision": 0,
+            "base_lifecycle_revision": first_end["session"]["lifecycle_revision"],
+        })
+        assert resumed.status_code == 200, resumed.text
+        assert client.post("/api/theater-numeric/session/input", json={
+            **scope,
+            "client_turn_id": "continued_beside_damaged_revision",
+            "base_revision": 0,
+            "message": "这段续演内容玩家没有确认归档。",
+        }).status_code == 200
+        second_end = client.post("/api/theater-numeric/session/end", json={
+            **scope,
+            "base_revision": 1,
+            "base_lifecycle_revision": resumed.json()["session"]["lifecycle_revision"],
+        })
+        assert second_end.status_code == 200, second_end.text
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "legacy_range_target", "replace_existing": True,
+        })
+
+        assert restarted.status_code == 200, restarted.text
+        published = store._read(store._public_archive_path(scope["session_id"]))
+        assert published["revision"] == 0
+        assert "这段续演内容玩家没有确认归档。" not in json.dumps(published, ensure_ascii=False)
+
+
 def test_written_receipt_retry_publishes_its_staged_copy_after_its_pointer_moved(tmp_path, monkeypatch):
     """A non-pointed written receipt finishes its own publication instead of answering "already written" forever."""
 

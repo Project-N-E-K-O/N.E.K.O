@@ -1769,7 +1769,16 @@ async def _start_numeric_session(request: Request):
                         or existing.session.story_package_id
                         or ""
                     )
-                    legacy_revision = (legacy_receipt or {}).get("revision")
+                    # Order by the range the receipt actually confirmed: a damaged ``revision``
+                    # beside a readable range must not fall through to the Session snapshot, which
+                    # may already hold turns the player never confirmed for archiving.
+                    # Order by the range the receipt actually confirmed: a damaged ``revision``
+                    # beside a readable range must not fall through to the Session snapshot, which
+                    # may already hold turns the player never confirmed for archiving.
+                    legacy_revision = (legacy_receipt or {}).get(
+                        "archive_through_revision",
+                        (legacy_receipt or {}).get("revision"),
+                    )
                     if not isinstance(legacy_revision, int) or isinstance(legacy_revision, bool):
                         legacy_revision = session_revision if isinstance(session_revision, int) else None
                     needs_legacy_archive = legacy_receipt is not None
