@@ -335,8 +335,8 @@ def reset_for_tests() -> None:
         _cancel_reservation(roster)
         _stop_cycle_timers(roster)
         for terminal in roster.terminals:
-            if terminal.pump is not None:
-                terminal.pump.cancel()
+            # Detach the queue as well: a cancel alone can be lost, see _pump.
+            _stop_pump(terminal)
     _rosters.clear()
 
 
