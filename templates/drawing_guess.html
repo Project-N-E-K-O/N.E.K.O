@@ -1207,6 +1207,8 @@
       min-height: 0;
       height: 100%;
       display: grid;
+      /* Without a row height the player's picture takes its natural height and loses its bottom edge. */
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
       place-items: center;
       border: 1px dashed var(--dg-line);
       border-radius: 8px;
@@ -1580,6 +1582,8 @@
 
     .dg-chat {
       display: grid;
+      /* Never wider than the panel: the input's own width would push a long send button out of it. */
+      grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto minmax(0, 1fr) auto;
       height: 100%;
     }
@@ -1893,6 +1897,18 @@
       /* The page scrolls here, so a round's two cards stack as well once a save button would not fit. */
       .dg-summary-grid {
         grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+      }
+    }
+
+    /* Phone-sized: the two cards end up one under the other here. */
+    @media (max-width: 560px) {
+      /* The next-round and end buttons float over the top right corner: the heading goes below them. */
+      .dg-summary:not(.dg-summary-final) {
+        padding-top: 58px;
+      }
+
+      .dg-summary:not(.dg-summary-final) .dg-thumb-preview {
+        height: 180px;
       }
     }
 
