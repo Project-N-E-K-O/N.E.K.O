@@ -8495,6 +8495,27 @@ def test_restart_publishes_a_staged_receipt_beyond_the_pointer_receipt(tmp_path,
         staged_pointer = json.loads(
             store._staged_archive_path(pointer_receipt["receipt_id"]).read_text(encoding="utf-8"),
         )
+        # The Session reaches the newer revision by being resumed, so a copy staged at that
+        # revision is credible; a staged copy past the Session revision is refused elsewhere.
+        resumed = client.post("/api/theater-numeric/session/resume", json={
+            **scope,
+            "base_revision": 0,
+            "base_lifecycle_revision": ended["session"]["lifecycle_revision"],
+        })
+        assert resumed.status_code == 200, resumed.text
+        assert client.post("/api/theater-numeric/session/input", json={
+            **scope,
+            "client_turn_id": "beyond_pointer_continued",
+            "base_revision": 0,
+            "message": "这一段续演只存在于更新修订的会话里。",
+        }).status_code == 200
+        second_end = client.post("/api/theater-numeric/session/end", json={
+            **scope,
+            "base_revision": 1,
+            "base_lifecycle_revision": resumed.json()["session"]["lifecycle_revision"],
+        })
+        assert second_end.status_code == 200, second_end.text
+        assert second_end.json()["end_receipt_id"] == ended["end_receipt_id"]
         # A newer confirmed version stayed staged while the older receipt kept the pointer.
         newer_id = "theater_end_" + "7" * 40
         newer = {**pointer_receipt, "receipt_id": newer_id, "revision": 1, "archive_through_revision": 1}
@@ -10549,6 +10570,172 @@ def test_has_pending_public_archive_ignores_a_foreign_performances_newer_copy(tm
     # The version-only rule would call this covered; the staged copy is still the only one.
     assert store.has_valid_public_archive(session_id=session_id, story_id=story_id, revision=1) is True
     assert store.has_pending_public_archive(receipt) is True
+
+
+def test_restart_backfills_a_confirmation_whose_staged_copy_was_quarantined(tmp_path, monkeypatch):
+    """Setting a copy aside must not let the stale pointer flag skip the backfill of its revision."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    fail_commit = {"value": True}
+
+    def flaky_commit(self, receipt, **kwargs):
+        if fail_commit["value"]:
+            raise NumericV2ArchiveError("numeric_end_receipt_write_failed")
+        return original_commit(self, receipt, **kwargs)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", flaky_commit)
+    scope = {"story_id": "numeric_v2_contract", "session_id": "quarantined_backfill_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        first_end = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        archived = client.post("/api/theater-numeric/session/archive", json={
+            **scope,
+            "revision": 0,
+            "end_receipt_id": first_end["end_receipt_id"],
+            "archive_request_id": first_end["archive_request_id"],
+        })
+        assert archived.status_code == 502, archived.text
+        pointer_receipt = store.load(first_end["end_receipt_id"])
+        staged_pointer = json.loads(
+            store._staged_archive_path(pointer_receipt["receipt_id"]).read_text(encoding="utf-8"),
+        )
+        resumed = client.post("/api/theater-numeric/session/resume", json={
+            **scope,
+            "base_revision": 0,
+            "base_lifecycle_revision": first_end["session"]["lifecycle_revision"],
+        })
+        assert resumed.status_code == 200, resumed.text
+        assert client.post("/api/theater-numeric/session/input", json={
+            **scope,
+            "client_turn_id": "turn_before_quarantine",
+            "base_revision": 0,
+            "message": "这一轮只存在于更新修订的会话里。",
+        }).status_code == 200
+        second_end = client.post("/api/theater-numeric/session/end", json={
+            **scope,
+            "base_revision": 1,
+            "base_lifecycle_revision": resumed.json()["session"]["lifecycle_revision"],
+        })
+        assert second_end.status_code == 200, second_end.text
+        # The pointer receipt still confirms only the version whose staged copy it kept.
+        assert store.load(pointer_receipt["receipt_id"])["revision"] == 0
+
+        # A newer confirmation stayed staged and its copy is damaged, so it can only be set aside.
+        newer_id = "theater_end_" + hashlib.sha1(b"quarantined-backfill-newer").hexdigest()
+        newer = {**pointer_receipt, "receipt_id": newer_id, "revision": 1, "archive_through_revision": 1}
+        store._write(store._receipt_path(newer_id), newer)
+        store._write(store._staged_archive_path(newer_id), {**staged_pointer, "revision": 1})
+        store._staged_archive_path(newer_id).write_text("{broken", encoding="utf-8")
+
+        fail_commit["value"] = False
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "quarantined_backfill_target", "replace_existing": True,
+        })
+        assert restarted.status_code == 200, restarted.text
+        # Publishing the pointer receipt leaves its own pending flag stale; the backfill still has to
+        # run, or the replacement deletes the newer confirmation with no archive covering its turns.
+        published = json.loads(store._public_archive_path(scope["session_id"]).read_text(encoding="utf-8"))
+        assert published["revision"] == 1
+        assert len(published["turns"]) == 1
+        assert store.has_staged_public_archive(newer_id) is False
+        assert store.load(newer_id) is None
+
+
+def test_staged_verdict_refuses_a_copy_past_the_session_revision(tmp_path):
+    """An unorderable receipt cannot bound the copy, so the Session revision must."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = _write_unordered_receipt(
+        store,
+        session_id="verdict_past_session",
+        story_id="story_verdict",
+        character_id="char_verdict",
+        receipt_seed="verdict-past-session",
+        staged_revision=999,
+    )
+    receipt = store.load(receipt_id)
+
+    # Identity alone accepts it: the commit would persist 999 as the confirmation watermark.
+    assert store.staged_archive_verdict(receipt) == "publishable"
+    assert store.staged_archive_verdict(receipt, session_revision=3) == "unverifiable"
+
+
+def test_forget_retry_aborts_when_the_quarantine_listing_fails(tmp_path, monkeypatch):
+    """A listing failure must not complete a forget that still owns a quarantined copy."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "forget_listing_failure")
+    character_id = "character_orphan_forget_listing_failure"
+    pending = store.prepare_forget(
+        story_id=session.story_package_id,
+        character_id=character_id,
+        legacy_catgirl_name="小葵",
+    )
+    store.delete_session_receipts(session.session_id, session=session)
+    orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
+    assert orphan.is_file()
+    orphan.write_text("{damaged", encoding="utf-8")
+    store.cleanup_receipts(set())
+    quarantine_root = store.public_archive_quarantine_root
+    quarantined = sorted(quarantine_root.glob(f"*{receipt['receipt_id']}.json"))
+    assert quarantined
+
+    real_scandir = os.scandir
+
+    def failing_scandir(path):
+        if Path(path) == quarantine_root:
+            raise PermissionError("listing denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", failing_scandir)
+    with pytest.raises(NumericV2ArchiveError):
+        store.delete_forget_files(pending)
+
+    # The intent survives, so the retried forget still owns the copy it could not list.
+    assert store.pending_forget(session.story_package_id, character_id) is not None
+    assert quarantined[0].is_file()
+
+
+def test_cleanup_removes_staged_copies_before_an_unreadable_set_aside_confirmation(tmp_path, monkeypatch):
+    """Aborting on a transient read failure must not leave staged copies claiming their Session id."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = "theater_end_" + hashlib.sha1(b"staged-before-orphan-audit").hexdigest()
+    staged_path = store._staged_archive_path(receipt_id)
+    store._write(staged_path, {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_cleanup_order",
+        "session_id": "session_cleanup_order",
+        "character_id": "character_cleanup_order",
+        "revision": 1,
+        "turns": [],
+    })
+    damaged = store.root / f"orphaned-theater_end_{hashlib.sha1(b'damaged-orphan-order').hexdigest()}.json"
+    damaged.write_text("{not json", encoding="utf-8")
+    original_read = NumericV2ArchiveStore._read
+
+    def flaky_read(path):
+        if Path(path).name == damaged.name:
+            raise NumericV2ArchiveError("numeric_end_receipt_read_failed") from PermissionError("held")
+        return original_read(path)
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "_read", staticmethod(flaky_read))
+    with pytest.raises(NumericV2ArchiveError):
+        store.cleanup_receipts(set())
+
+    assert not staged_path.exists()
+    assert damaged.is_file()
 
 
 def test_a_published_copy_with_a_leftover_staged_file_is_not_reported_as_pending(tmp_path):

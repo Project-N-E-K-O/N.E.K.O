@@ -1597,6 +1597,7 @@ async def _start_numeric_session(request: Request):
                         staged_verdict = await asyncio.to_thread(
                             archive_store.staged_archive_verdict,
                             previous_receipt,
+                            session_revision=getattr(existing.session, "revision", None),
                         )
                     except (NumericV2ArchiveError, OSError) as exc:
                         # An unreadable staged copy may be readable on retry; abort instead of
@@ -1677,6 +1678,7 @@ async def _start_numeric_session(request: Request):
                             staged_verdict = await asyncio.to_thread(
                                 archive_store.staged_archive_verdict,
                                 staged_receipt,
+                                session_revision=getattr(existing.session, "revision", None),
                             )
                         except (NumericV2ArchiveError, OSError) as exc:
                             logger.warning(
@@ -1702,6 +1704,11 @@ async def _start_numeric_session(request: Request):
                                 "Numeric v2 重新开始前隔离了无法核验的暂存冷档: %s",
                                 staged_receipt.get("receipt_id"),
                             )
+                            # This copy was the only cold copy of its confirmed version. The pointer
+                            # receipt published above leaves ``pending_written_archive`` stale, and
+                            # skipping the legacy backfill for that reason would delete the receipt
+                            # without any archive covering its revision.
+                            pending_written_archive = False
                             continue
                         publish_result = await archive_store.acommit_staged_public_archive(
                             staged_receipt,

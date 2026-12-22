@@ -219,9 +219,30 @@ class NumericV2ArchiveStore:
         return [self._forget_path(story_id, character_id)
                 for story_id in self.pending_forget_story_ids(character_id)]
 
+    def _quarantined_file_names(self) -> list[str]:
+        """List the quarantine directory strictly, so a failure never reads as "nothing there".
+
+        ``Path.glob`` reports an unlistable directory as having no matches. A forget retried on that
+        empty listing would delete the files it does know, drop the frozen intent and report success
+        while the quarantined copy it was written for stays on disk.
+        """
+
+        quarantine_root = self.public_archive_quarantine_root
+        if not quarantine_root.is_dir():
+            return []
+        try:
+            with os.scandir(quarantine_root) as entries:
+                return sorted(entry.name for entry in entries if entry.is_file())
+        except OSError as exc:
+            error = NumericV2ArchiveError("numeric_end_receipt_read_failed")
+            error.path = str(quarantine_root)
+            raise error from exc
+
     def delete_forget_files(self, pending: Mapping[str, Any]) -> None:
         """Retry the original deletion list, including pointers orphaned by an interruption."""
+
         targets = []
+        quarantined_names: list[str] | None = None
         for key, root in (
             ("archive_files", self.public_archive_root),
             ("receipt_files", self.root),
@@ -240,9 +261,16 @@ class NumericV2ArchiveStore:
                     # next startup may quarantine the damaged set-aside copy under a generated name
                     # that still ends with this file name. Both copies belong to the frozen intent.
                     targets.append(root / f"{_ORPHANED_RECEIPT_PREFIX}{name}")
+                    if quarantined_names is None:
+                        # Listed once and strictly: an unlistable directory must abort the retry
+                        # instead of completing it with the quarantined copy left behind.
+                        quarantined_names = self._quarantined_file_names()
                     quarantine_root = self.public_archive_quarantine_root
-                    if quarantine_root.is_dir():
-                        targets.extend(sorted(quarantine_root.glob(f"*{name}")))
+                    targets.extend(
+                        quarantine_root / candidate
+                        for candidate in quarantined_names
+                        if candidate.endswith(name)
+                    )
         # Intents written before session-quarantine purging carry no such list.
         session_names = pending.get("quarantined_session_files", [])
         if not isinstance(session_names, list):
@@ -1557,7 +1585,12 @@ class NumericV2ArchiveStore:
 
         return self._staged_archive_path(receipt_id).is_file()
 
-    def staged_archive_verdict(self, receipt: Mapping[str, Any]) -> str:
+    def staged_archive_verdict(
+        self,
+        receipt: Mapping[str, Any],
+        *,
+        session_revision: int | None = None,
+    ) -> str:
         """Classify a written receipt's staged copy before a restart publishes or discards it.
 
         ``publishable``: the copy passes the read contract and belongs to this receipt.
@@ -1567,6 +1600,11 @@ class NumericV2ArchiveStore:
         ``absent``: no staged copy at all.
         Transient I/O failures propagate: they may clear on retry and must not be mistaken for a
         damaged copy.
+
+        ``session_revision`` is the caller's own Session snapshot. A staged copy newer than it was
+        staged from another state, so publishing it would credit turns this Session never reached —
+        the commit takes both the published revision and the confirmation watermark from the staged
+        body, and an unorderable receipt revision (``"?"``) would not bound it on its own.
         """
 
         receipt_id = str(receipt.get("receipt_id") or "")
@@ -1581,6 +1619,17 @@ class NumericV2ArchiveStore:
         if staged is None or not self._valid_public_archive_payload(staged):
             return "unverifiable"
         if str(staged.get("session_id") or "") != str(receipt.get("session_id") or ""):
+            return "unverifiable"
+        staged_revision = staged.get("revision")
+        if (
+            isinstance(staged_revision, int)
+            and not isinstance(staged_revision, bool)
+            and isinstance(session_revision, int)
+            and not isinstance(session_revision, bool)
+            and staged_revision > session_revision
+        ):
+            # The receipt's own version may be unorderable, so the identity check cannot bound this
+            # copy. Committing it would persist its revision as the confirmation watermark.
             return "unverifiable"
         return "publishable" if self._receipt_matches_staged(receipt, staged) else "unverifiable"
 
@@ -3167,6 +3216,25 @@ class NumericV2ArchiveStore:
                 receipts_removed += 1
             except FileNotFoundError:
                 pass
+        for staged_path in staged_paths:
+            receipt_id = staged_path.stem.removeprefix("staged-")
+            if receipt_id in kept_receipt_ids:
+                continue
+            if blocked_stories:
+                try:
+                    staged = self._read(staged_path)
+                except NumericV2ArchiveError:
+                    # Unreadable now: it may belong to a blocked story, keep it.
+                    continue
+                if blocked(staged):
+                    continue
+            try:
+                staged_path.unlink()
+            except FileNotFoundError:
+                pass
+        # Auditing the set-aside confirmations runs after the staged copies above: a transient read
+        # failure aborts cleanup, and aborting earlier would leave staged copies of already-deleted
+        # receipts on disk, where they keep claiming their Session id until the next startup.
         for orphan_path in self._orphaned_receipt_paths(raise_on_io_error=True):
             try:
                 self._read(orphan_path)
@@ -3189,22 +3257,6 @@ class NumericV2ArchiveStore:
                         "Numeric v2 cannot quarantine an unreadable set-aside confirmation",
                         exc_info=True,
                     )
-        for staged_path in staged_paths:
-            receipt_id = staged_path.stem.removeprefix("staged-")
-            if receipt_id in kept_receipt_ids:
-                continue
-            if blocked_stories:
-                try:
-                    staged = self._read(staged_path)
-                except NumericV2ArchiveError:
-                    # Unreadable now: it may belong to a blocked story, keep it.
-                    continue
-                if blocked(staged):
-                    continue
-            try:
-                staged_path.unlink()
-            except FileNotFoundError:
-                pass
         return {
             "receipts_removed": receipts_removed,
             "pointers_removed": pointers_removed,
