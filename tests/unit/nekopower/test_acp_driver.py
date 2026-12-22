@@ -1030,3 +1030,53 @@ async def test_after_the_host_could_not_say_nothing_is_sent_without_asking_it_ag
     assert (await driver.run("s1", "three"))["reason"] == "aborted"
     assert [row["text"] for row in driver.record("session/prompt")] == ["one"] and answers == []
 
+
+async def test_a_session_the_agent_could_not_be_made_to_let_go_is_taken_up_whole_in_a_new_process(tmp_path: Path, agent) -> None:
+    # It can take a session up, and has no command to close one.
+    driver = agent(FAKE_ACP_SESSIONS="resume")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    spec = make_spec(tmp_path / "a")
+    await driver.started(spec)
+    # Another session keeps the process it is in at work.
+    await driver.started(make_spec(tmp_path / "b", "s2"))
+    await driver.run("s1", "!say I renamed it")
+    position = len(driver.events.events)
+    await driver.runtime.close("s1")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    # Opened again: not in the process that still holds it (which would refuse it as active), and with what was said.
+    again = await driver.started(spec)
+    assert again["resumed"] is True and driver.launches == 2
+    # The other goes on where it was, and that process ends with it.
+    assert (await driver.run("s2", "!say still here"))["reason"] == "completed"
+    position = len(driver.events.events)
+    await driver.runtime.close("s2")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    for _ in range(200):
+        if len(driver.record("initialize")) == 2 and len(driver.runtime.process_ids) == 1:
+            break
+        await asyncio.sleep(0.02)
+    assert len(driver.runtime.process_ids) == 1
+
+
+async def test_the_turn_to_hand_over_in_has_the_time_given_for_it_and_no_more(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 3600)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_WIND_UP_SECONDS", 0.5)
+    asked: list[str] = []
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        work = payload["work"]
+        if work.get("standing"):
+            return {"allow": True}
+        asked.append(work["measure"])
+        # More messages refused: one turn to hand over in; at the end of its time, stopped.
+        return {"notice": "[From the host] Hand over now."} if work["measure"] == "messages" else {"stop": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    # A short turn: its clock is left asleep until the hour is up.
+    await driver.run("s1", "one", opening=True)
+    ended = await driver.run("s1", "!sleep 30", timeout=10)
+    assert asked == ["messages", "time"] and ended["reason"] == "aborted"
+

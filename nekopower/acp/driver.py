@@ -150,6 +150,11 @@ class AcpProcess:
     by_agent_id: dict[str, "AcpSession"] = field(default_factory=dict)
     # No new session is given to it: it is being ended, or has gone.
     retiring: bool = False
+    # It holds a session it could not be told to let go of (the agent has no command to close
+    # one): no new session is given to it, since taking that one up again in it would find it
+    # there still. It is ended once the others it has are closed. (One whose closing failed is
+    # left to ``_forget``.)
+    unreleased: bool = False
     idle_since: float | None = None
     watcher: asyncio.Task[None] | None = None
     # What is used of the agent, from its answer to ``initialize``; None for a subclass that reads it itself.
@@ -749,7 +754,7 @@ class AcpRuntime:
     async def _ensure_process(self, key: Hashable) -> AcpProcess:
         async with self._process_lock:
             process = self._processes.get(key)
-            if process is not None and process.connection.alive and not process.retiring:
+            if process is not None and process.connection.alive and not process.retiring and not process.unreleased:
                 changed = not process.sessions and await self._stale(process)
                 # Looked at again: meanwhile it may have been ended for being idle.
                 if process.connection.alive and not process.retiring:
@@ -1118,6 +1123,15 @@ class AcpRuntime:
             return
         session.clock = asyncio.ensure_future(self._watch_time(session))
 
+    def _rewind_clock(self, session: AcpSession) -> None:
+        """The time a commission may work changed: a clock asleep until the time that was left is wound anew."""
+        clock = session.clock
+        if clock is not None and clock is not asyncio.current_task():
+            clock.cancel()
+            session.clock = None
+        if session.in_turn:
+            self._wind_clock(session)
+
     async def _watch_time(self, session: AcpSession) -> None:
         loop = asyncio.get_running_loop()
         try:
@@ -1230,6 +1244,8 @@ class AcpRuntime:
             now = asyncio.get_running_loop().time()
             meter.allow_more("time", now, float(ACP_WORK_WIND_UP_SECONDS))
             meter.allow_more("messages", now, 1)
+            # Less time than before, likely: the clock wakes by what is left now.
+            self._rewind_clock(session)
         # What is queued goes with it (a late result, what the user said, also what comes before it is sent):
         # the notice is the turn's last word.
         self._queue_own(session, notice, last=True)
@@ -1936,9 +1952,12 @@ class AcpRuntime:
                         # The agent may still hold the session; see ``_forget``.
                         let_go = False
                         logger.warning("closing %s session %s failed: %s", self._name, session.id, exc)
-                elif session.run is not None:
-                    # Without a command to close it, its turn is at least stopped.
-                    process.connection.notify("session/cancel", {"sessionId": session.agent_id})
+                else:
+                    # Without a command to close it, the agent keeps it.
+                    process.unreleased = True
+                    if session.run is not None:
+                        # Its turn is at least stopped.
+                        process.connection.notify("session/cancel", {"sessionId": session.agent_id})
             run = session.run
             if run is not None:
                 await asyncio.wait({run}, timeout=close_seconds)
@@ -1951,8 +1970,11 @@ class AcpRuntime:
             self._emit(session, protocol.EndedEvent(session_id=session.id, reason="closed"))
             closed.set_result(None)
             process = session.process
-            if process is not None and not process.sessions and not process.retiring and isinstance(process.key, OwnProcess):
-                # A process that held this session only has nothing left to do.
+            if process is not None and not process.sessions and not process.retiring and (
+                isinstance(process.key, OwnProcess) or process.unreleased
+            ):
+                # A process that held this session only has nothing left to do; one that holds
+                # sessions it was not let go of is not given new ones, and ends with its last.
                 process.retiring = True
                 if self._processes.get(process.key) is process:
                     del self._processes[process.key]

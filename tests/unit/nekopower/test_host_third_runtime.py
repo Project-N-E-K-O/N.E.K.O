@@ -461,9 +461,11 @@ async def test_work_in_a_runtime_on_the_users_own_account_is_not_counted_against
         await host.open_session("Lan", "Shop site", runtime="third")
         done = await wait_status(host, await _dispatch(host, "fix the header of the shop site"), "done", "failed")
         assert (done.status, done.runtime) == ("done", "third") and counted == []
-        # Woken again later, once its session is no longer open: not counted ahead either.
+        # Woken again later, once its session is no longer open: not counted ahead either,
+        # also where it went there by default and not by name (it goes on where it was opened).
         kept = await host.ledger.get_session(done.session_id)
         assert await host.task_agents._goes_free(kept) is False
+        assert await host.task_agents._goes_free(dataclasses.replace(kept, wanted_runtime="")) is False
     finally:
         for made in hosts:
             await made.shutdown()

@@ -565,8 +565,11 @@ class BillingUsageMixin:
         last ran. None (a new one), by what it would be settled on. Not
         known: as if it did, so it is counted as before there were settings.
         """
-        if kept is not None and kept.wanted_runtime and self._on_own_account(kept.wanted_runtime):
-            # Asked for in a runtime that works on the user's own account there.
+        # Where it goes on: where it was opened last (what was said there stays there),
+        # or, opened nowhere yet, where it was asked to run.
+        goes_to = (kept.runtime or kept.wanted_runtime) if kept is not None else ""
+        if goes_to and self._on_own_account(goes_to):
+            # A runtime that works on the user's own account there.
             return False
         try:
             choice = await (self.session_model(kept, record=False) if kept is not None else self._new_session_model())
