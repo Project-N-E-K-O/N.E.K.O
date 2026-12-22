@@ -224,6 +224,34 @@ def break_lookup(stage, monkeypatch, how):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("duplex", [True, False])
+async def test_second_window_lets_a_slow_settings_read_finish(stage, monkeypatch, duplex):
+    """Until the model is known, nobody may take the microphone from a Duplex start."""
+    if duplex:
+        stage.choose_duplex()
+    known = asyncio.Event()
+
+    async def slow(host):
+        await known.wait()
+        return await duplex_selected(host)
+
+    monkeypatch.setattr(client_bootstrap, "duplex_selected", slow)
+    begin = stage.manager._begin_voice_input_connection
+    owners = []
+    stage.manager._begin_voice_input_connection = lambda connection: (owners.append(connection), begin(connection))[1]
+    await stage.both_click("selecting")
+    assert len(set(owners)) == 1
+    known.set()
+    await answered(stage.b)
+    assert len(set(owners)) == (1 if duplex else 2)
+    await stage.finish_start()
+    stage.b.sync(1)
+    stage.b.speak()
+    await until(lambda: stage.heard == ["b"])
+    assert running(stage)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["raises", "hangs"])
 @pytest.mark.parametrize("action", ["failed_start", "pause_session"])
 async def test_broken_settings_never_hold_up_a_stop(stage, monkeypatch, how, action):

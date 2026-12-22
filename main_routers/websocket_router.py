@@ -266,6 +266,8 @@ _SESSION_INPUT_TYPES = frozenset({"audio", "screen", "camera", "text", "avatar_d
 _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
 _ORDERED_STREAM_INPUT_TYPES = frozenset({"audio", "avatar_drop_image", "user_image"})
 _MAX_UNCAPTIONED_REQUESTS = 64
+# The read normally takes milliseconds. Broken settings may not hold up a stop.
+_DUPLEX_LOOKUP_WAIT_SECONDS = 0.5
 _CAT_GREETING_MAX_DURATION_SECONDS = 7 * 24 * 3600
 _CAT_GREETING_TIERS = frozenset({"cat1", "cat2", "cat3"})
 _CAT_GREETING_EPISODE_KINDS = frozenset({"rest_after_activity", "rested", "activity"})
@@ -2004,6 +2006,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
             if action == "start_session":
                 current_mgr = session_manager[lanlan_name]
+                lookup = getattr(getattr(current_mgr, "_start_operation", None), "duplex_lookup", None)
+                if message.get("input_type", "audio") == "audio" and lookup is not None and not lookup.done():
+                    # Another voice start is still reading its settings. Taking
+                    # the microphone now would cut off a Duplex recorder.
+                    await asyncio.wait({lookup}, timeout=_DUPLEX_LOOKUP_WAIT_SECONDS)
+                    if session_id.get(lanlan_name) != this_session_id:
+                        continue
                 if getattr(current_mgr, "_reload_pending", False):
                     # A reload_page notice was sent and the manager is waiting for the
                     # reloaded page to reconnect (which clears _reload_pending under

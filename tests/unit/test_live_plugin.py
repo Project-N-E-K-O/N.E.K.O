@@ -181,7 +181,7 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
 @pytest.mark.parametrize("case, checks", [
     ("none", 1), ("error", 1), ("open", 1), ("card", 0), ("acted", 0), ("new_input", 0), ("speaking", 0),
     ("continued", 1), ("continued_acted", 0), ("continued_renewed", 1),
-    ("card_lost", 1), ("card_lost_first", 1), ("swapped", 1), ("noise", 1),
+    ("card_lost", 1), ("card_lost_first", 1), ("swapped", 1), ("noise", 1), ("blank", 1), ("blank_speaking", 0),
     ("card_wordless", 0), ("wordless", 1), ("wordless_acted", 0),
 ])
 async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkeypatch, case, checks, agent_enabled):
@@ -292,7 +292,11 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
             client._voice_handoff_input_sequence = client._voice_handoff_sent_input_sequence = 9
             live.dialogue.timeline.sent(5000, 6000, 9, None)
             assert not live.dialogue.committed_input_current()
-        elif case == "speaking":
+        if case.startswith("blank"):
+            # The provider can caption a sound without any words.
+            await live.handle(caption(" ", 400))
+            await live.dialogue.commit_input()
+        if case.endswith("speaking"):
             await live.handle(caption("cancel", 500))
         finish.set()
         await asyncio.gather(*live.pending, return_exceptions=True)

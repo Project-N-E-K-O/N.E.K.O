@@ -107,6 +107,8 @@ class LiveDialogue:
         self.speaking = False
         self.muted = False
         self.revision = 0
+        # The newest revision that carried words, not just a blank caption.
+        self.worded_revision = 0
 
     def _touch(self):
         self.deadline = max(self.clock(), self.play_until) + self.QUIET_S
@@ -130,6 +132,8 @@ class LiveDialogue:
             # Every correction invalidates the earlier task's projection, even
             # if both fragments still belong to the same conversation bubble.
             self.revision += 1
+            if text.strip():
+                self.worded_revision = self.revision
             self.client._live_result_grace = None
             # Keep the sequence from the last fragment, not the most recent
             # PCM by the time the quiet timer or the callback finally runs.
@@ -449,6 +453,7 @@ class LiveDialogue:
         self.client._live_result_grace = None
         self.muted = True
         self.revision += 1
+        self.worded_revision = self.revision
         self.user = _Transcript()
         self.recent = _Transcript()
         self.input_ready.clear()
