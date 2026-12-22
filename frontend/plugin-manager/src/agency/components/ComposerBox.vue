@@ -8,7 +8,7 @@
       <PickMenu v-if="busy && ways.length > 1" :word="wayWord" :label="t('composer.how')" :picked="way" :items="ways" testid="composer-way" @pick="way = $event as Say" />
       <span v-else-if="busy" class="box__way">{{ wayWord }}</span>
       <span class="box__end">
-        <button v-if="busy" type="button" class="round" :disabled="stopping" :aria-label="t('composer.stop')" :title="t('composer.stop')" data-testid="composer-stop" @click="emit('stop')"><NekoIcon :icon="iconMediaStop" class="round__stop" /></button>
+        <button v-if="stoppable" type="button" class="round" :disabled="stopping" :aria-label="t('composer.stop')" :title="t('composer.stop')" data-testid="composer-stop" @click="emit('stop')"><NekoIcon :icon="iconMediaStop" class="round__stop" /></button>
         <button ref="go" type="button" class="round round--send" :class="{ 'is-lit': ready }" :disabled="!ready" :aria-label="t('composer.send')" :title="t('composer.send')" data-testid="composer-send" @click="send"><NekoIcon :icon="iconArrowUp" class="round__up" /></button>
       </span>
     </div>
@@ -28,9 +28,10 @@ import { useWords } from '../words'
 /**
  * Where the user talks to a familiar. With nothing in hand, what is sent is a new thing for it to
  * do. At work it is a word in passing; it can be told to change course, or asked something beside
- * the work, where its kind can do that. What it cannot do is not offered.
+ * the work, where its kind can do that. What it cannot do is not offered. `stoppable`: at work, or put down as stopped with
+ * something of it left open.
  */
-const props = defineProps<{ name: string; busy: boolean; abilities: KindAbilities | null; stopping: boolean }>()
+const props = defineProps<{ name: string; busy: boolean; abilities: KindAbilities | null; stoppable: boolean; stopping: boolean }>()
 const text = defineModel<string>({ required: true })
 const emit = defineEmits<{ send: [text: string, how: Say | 'start']; stop: []; typed: [] }>()
 const { t } = useWords()

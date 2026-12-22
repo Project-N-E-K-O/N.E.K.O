@@ -796,25 +796,53 @@ test('stuck, and taken up again under the same name: what is known of stopping i
 })
 
 for (const first of ['row', 'reply'] as const) {
-  test(`put down as stopped, and what works on it could not be closed: it says so, the ${first} first`, async ({ page }) => {
+  test(`put down as stopped, and what works on it could not be closed: it says so and can be stopped once more, the ${first} first`, async ({ page }) => {
     mock.set('working')
     await open(page)
     const reply = await replies(page)
     const held: Route[] = []
     await page.route('**/stop', (route) => { held.push(route) })
     const said = page.locator('.session__draft.is-bad')
+    const stop = page.getByTestId('composer-stop')
     const { id } = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
-    await page.getByTestId('composer-stop').click()
+    await stop.click()
     await expect.poll(() => held.length).toBe(1)
     const failed = () => reply(held[0]!, { detail: 'Internal Server Error' }, 500)
     if (first === 'reply') await failed()
     await inHand(page, id, 'cancelled')
     if (first === 'row') await failed()
-    await expect(page.getByTestId('composer-stop')).toHaveCount(0)
     await expect(said).toContainText('出了点问题')
+    await stop.click()
+    await expect(said).toHaveCount(0)
+    await expect(stop).toBeDisabled()
+    await expect.poll(() => held.map((route) => new URL(route.request().url()).pathname.split('/').at(-2))).toEqual([id, id])
+    await reply(held[1]!, { status: 'cancelled' })
+    await expect(stop).toHaveCount(0)
+    await expect(said).toHaveCount(0)
+  })
+  test(`refused, put down as stopped, and not closed: it says so and can be stopped once more, the ${first} first`, async ({ page }) => {
+    mock.set('asking')
+    await open(page)
+    const reply = await replies(page)
+    const held: Route[] = []
+    await page.route('**/answer', (route) => { held.push(route) })
+    const said = page.locator('.session__draft.is-bad')
+    const stop = page.getByTestId('composer-stop')
+    const { id } = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
+    await page.getByTestId('ask-more').click()
+    await page.locator('[data-answer="stop"]').click()
+    await expect.poll(() => held.length).toBe(1)
+    const taken = () => reply(held[0]!, { success: true, stopped: false })
+    if (first === 'reply') await taken()
+    await inHand(page, id, 'cancelled')
+    if (first === 'row') await taken()
+    await expect(said).toContainText('没能让它停下')
+    await expect(stop).toBeEnabled()
     // Of that one only.
     await inHand(page, 'c-next')
     await expect(said).toHaveCount(0)
+    await inHand(page, 'c-next', 'cancelled')
+    await expect(stop).toHaveCount(0)
   })
 }
 
@@ -898,17 +926,6 @@ test('refused and to be stopped: it says so when it did not stop, and can be sto
   await page.getByTestId('composer-stop').click()
   await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
   await expect.poll(stops).toEqual(['/console/commissions/c-2/stop'])
-})
-
-test('refused, and it did not stop, then stopped from elsewhere: that it can be stopped once more is not said any longer', async ({ page }) => {
-  mock.set('asking')
-  await open(page)
-  await notStopped(page)
-  await page.getByTestId('ask-more').click()
-  await page.locator('[data-answer="stop"]').click()
-  await expect(page.locator('.session__draft.is-bad')).toContainText('没能让它停下')
-  await inHand(page, mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission.id, 'cancelled')
-  await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
 })
 
 test('a word in passing does not answer a question that was not on the screen yet', async ({ page }) => {

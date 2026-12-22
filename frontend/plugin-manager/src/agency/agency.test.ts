@@ -318,7 +318,7 @@ describe('the input', () => {
   const box = (more: Record<string, unknown> = {}) => {
     const sent: unknown[][] = []
     const made = show(ComposerBox, {
-      name: '猫小弟', busy: false, abilities: ABLE, stopping: false, modelValue: '排一下', onSend: (...args: unknown[]) => sent.push(args), ...more,
+      name: '猫小弟', busy: false, abilities: ABLE, stoppable: false, stopping: false, modelValue: '排一下', onSend: (...args: unknown[]) => sent.push(args), ...more,
     })
     return { ...made, sent }
   }

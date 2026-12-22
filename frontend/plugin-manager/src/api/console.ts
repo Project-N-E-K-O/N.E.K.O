@@ -739,7 +739,9 @@ export const askEphemeralCommission = (commissionId: string, question: string, t
  * for the options of its questions that were picked (by each question's id). `note` is a sentence
  * added to a choice, passed on to the familiar once the answer is in: `note_taken` says whether it was
  * (null: it took longer than the route waits for it, and is still being passed on). `then_stop`: once
- * the answer is taken, the run that asked is stopped as well; `stopped` says whether it was.
+ * the answer is taken, the run that asked is stopped as well; `stopped` says whether it was, and what worked on it closed.
+ * Where it is false it can be stopped once more, also when it is down as stopped. What fails once the answer is taken is not
+ * an error of the request.
  */
 export interface CommissionAnswer {
   text?: string
