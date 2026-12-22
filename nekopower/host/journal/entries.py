@@ -84,6 +84,8 @@ _CHILD_STATE: dict[str, str] = {
     "done": "done", "failed": "failed", "blocked": "failed", "cancelled": "failed",
 }
 _ENDED = frozenset({"done", "failed", "cancelled", "blocked"})
+# The longest a call's output is kept whole as it runs (``fulltext.FullTexts.put``), in bytes.
+_OUTPUT_KEPT_MAX = 4 * 1024 * 1024
 # Calls an entry of their own tells of already: a report, and a lesson noted.
 _TOLD_OTHERWISE = frozenset({"report", "note_lesson"})
 _DENIED_MARKS = ("permission denied",)
@@ -526,7 +528,10 @@ class _Builder:
         size = (start if isinstance(start, int) and start >= 0 else 0) + units(text)
         call["result"] = shown
         seq = int(call["id"].rsplit(":", 1)[1])
-        call["result_full"] = _full(self.facts.id, seq, "output", size) if size > units(shown) else None
+        # Said to be whole only where it may be: output that could be longer than one whole may be
+        # (three bytes a unit at most) stops being added to its file at that length.
+        kept_whole = size * 3 <= _OUTPUT_KEPT_MAX
+        call["result_full"] = _full(self.facts.id, seq, "output", size) if size > units(shown) and kept_whole else None
         _bump(call, row.rowid)
 
     def _on_tool_end(self, row: Row, payload: Mapping[str, Any]) -> None:

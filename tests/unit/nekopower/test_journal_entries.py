@@ -284,3 +284,23 @@ def test_a_question_is_over_as_of_the_row_its_commission_stops_waiting_and_its_a
     assert not _by_type(normalize(_facts(), rows), "brief")
     stopped = normalize(_facts(status="cancelled"), [*rows[:3], *_rows(("status", {"from": "waiting_user", "to": "cancelled"}), start=200)])
     assert _by_type(stopped, "ask")[0]["state"] == "withdrawn"
+
+
+def test_the_output_of_a_call_still_running_is_not_said_to_be_whole_where_it_may_have_been_cut():
+    from nekopower.host.journal.entries import _OUTPUT_KEPT_MAX
+
+    big = _OUTPUT_KEPT_MAX // 3 + 1
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "x" * 4000, "offset": big}),
+    )
+    tool = _by_type(normalize(_facts(), rows), "tool")[0]
+    assert tool["result_full"] is None and len(tool["result"]) == 4000
+
+
+def test_what_is_kept_of_output_as_it_runs_is_as_long_as_one_whole_may_be():
+    from config.nekopower_settings import JOURNAL_FULL_TEXT_MAX_BYTES
+    from nekopower.host.journal.entries import _OUTPUT_KEPT_MAX
+
+    assert _OUTPUT_KEPT_MAX == JOURNAL_FULL_TEXT_MAX_BYTES
