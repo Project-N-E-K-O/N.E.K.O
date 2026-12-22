@@ -1773,18 +1773,15 @@ async def _start_numeric_session(request: Request):
                         or existing.session.story_package_id
                         or ""
                     )
-                    # Order by the range the receipt actually confirmed: a damaged ``revision``
-                    # beside a readable range must not fall through to the Session snapshot, which
-                    # may already hold turns the player never confirmed for archiving.
-                    # Order by the range the receipt actually confirmed: a damaged ``revision``
-                    # beside a readable range must not fall through to the Session snapshot, which
-                    # may already hold turns the player never confirmed for archiving.
-                    legacy_revision = None
-                    for key in ("archive_through_revision", "revision"):
-                        value = (legacy_receipt or {}).get(key)
-                        if isinstance(value, int) and not isinstance(value, bool):
-                            legacy_revision = value
-                            break
+                    # Order by the version the receipt actually confirmed, under the same
+                    # non-negative rule that publication, watermarking and receipt ordering use:
+                    # taking a raw ``-1`` range here would truncate this backfill to no turns and,
+                    # because the old Session is deleted afterwards, drop dialogue the receipt had
+                    # already saved. Falls back to the Session only when both fields are unreadable,
+                    # which may hold turns the player never confirmed for archiving.
+                    legacy_revision = NumericV2ArchiveStore.orderable_confirmation_revision(
+                        legacy_receipt or {}
+                    )
                     if legacy_revision is None and isinstance(session_revision, int):
                         legacy_revision = session_revision
                     needs_legacy_archive = legacy_receipt is not None

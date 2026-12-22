@@ -459,7 +459,7 @@ class NumericV2ArchiveStore:
         # a restart that publishes the pointer receipt skips the backfill that would have rebuilt the
         # missing tail from the Session snapshot. Refusing keeps the copy for quarantine (restart
         # treats it as unverifiable and backfills at the confirmed revision) instead.
-        through_revision = cls._orderable_confirmation_revision(receipt)
+        through_revision = cls.orderable_confirmation_revision(receipt)
         if through_revision is None:
             return True
         staged_revision = staged.get("revision")
@@ -487,7 +487,7 @@ class NumericV2ArchiveStore:
         return None
 
     @staticmethod
-    def _orderable_confirmation_revision(receipt: Mapping[str, Any]) -> int | None:
+    def orderable_confirmation_revision(receipt: Mapping[str, Any]) -> int | None:
         """The version this receipt confirmed that an ordering step can compare.
 
         ``dict.get(key, default)`` only falls back when the key is missing, so a damaged
@@ -560,7 +560,7 @@ class NumericV2ArchiveStore:
         receipt never reached.
         """
 
-        if cls._orderable_confirmation_revision(receipt) is not None:
+        if cls.orderable_confirmation_revision(receipt) is not None:
             return False
         return "archive_through_revision" in receipt or "revision" in receipt
 
@@ -616,7 +616,7 @@ class NumericV2ArchiveStore:
         # range beside a readable revision would report "nothing to backfill" and leave the
         # pointer behind the confirmation memory already holds, while a negative range names no
         # version at all and would hide the version publication just confirmed.
-        completed_revision = NumericV2ArchiveStore._orderable_confirmation_revision(receipt)
+        completed_revision = NumericV2ArchiveStore.orderable_confirmation_revision(receipt)
         if completed_revision is None:
             return None
         current_revision = pointer.get("archived_through_revision", -1)
@@ -741,7 +741,7 @@ class NumericV2ArchiveStore:
         # ``>= 0``), so such a field counts as damaged too: carrying it would persist an obligation
         # that can never be delivered and block every later save and skip of its successors.
         # ``_confirmation_revision`` deliberately stays permissive for listings and proofs; the paths
-        # that credit a written receipt's version go through ``_orderable_confirmation_revision``, so a
+        # that credit a written receipt's version go through ``orderable_confirmation_revision``, so a
         # damaged negative field cannot hide the version publication already confirmed.
         through = None
         for key in ("archive_through_revision", "revision"):
@@ -1043,7 +1043,7 @@ class NumericV2ArchiveStore:
                     if detached.get("status") == "written":
                         # Credit the version the publication gate ordered this receipt by: a
                         # negative range names no version, so the readable ``revision`` wins.
-                        completed_revision = self._orderable_confirmation_revision(detached)
+                        completed_revision = self.orderable_confirmation_revision(detached)
                         if completed_revision is None:
                             completed_revision = int(session.revision)
                         self._write(session_path, {
@@ -1092,7 +1092,7 @@ class NumericV2ArchiveStore:
                         # and the capsule re-archives revisions the player already recorded.
                         # Same order as the publication gate: a negative range proves nothing,
                         # so the readable ``revision`` carries the confirmed watermark instead.
-                        published_through = self._orderable_confirmation_revision(unpublished)
+                        published_through = self.orderable_confirmation_revision(unpublished)
                         if published_through is not None:
                             archived_through_revision = max(archived_through_revision, published_through)
                 # A version that already published leaves no staged copy, so the loop above sees nothing even
@@ -1119,7 +1119,7 @@ class NumericV2ArchiveStore:
                     # Selection already ordered this receipt by its readable fields; reading the
                     # range with ``dict.get`` here would discard that same receipt when only its
                     # range is damaged, dropping a confirmation the older readable sibling proves.
-                    newest_through = self._orderable_confirmation_revision(newest_written)
+                    newest_through = self.orderable_confirmation_revision(newest_written)
                     if newest_through is not None:
                         receipt_confirmed = min(newest_through, ended_revision)
                         recovered_through = max(recovered_through, receipt_confirmed)
@@ -1343,7 +1343,7 @@ class NumericV2ArchiveStore:
                 continue
             if receipt.get("status") != "written":
                 continue
-            revision = self._orderable_confirmation_revision(receipt)
+            revision = self.orderable_confirmation_revision(receipt)
             if revision is None:
                 continue
             if revision > newest_revision:
@@ -1382,7 +1382,7 @@ class NumericV2ArchiveStore:
                     # The same non-negative order the publication gate uses. A negative range names
                     # no version, so crediting it would leave the watermark behind the version this
                     # receipt is about to publish and make every successor re-send that range.
-                    completed_revision = self._orderable_confirmation_revision(updated)
+                    completed_revision = self.orderable_confirmation_revision(updated)
                     if completed_revision is not None:
                         archived_through_revision = max(archived_through_revision, completed_revision)
                 self._write(session_path, {
