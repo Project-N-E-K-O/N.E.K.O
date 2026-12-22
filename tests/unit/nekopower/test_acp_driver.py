@@ -1227,3 +1227,30 @@ async def test_an_agent_that_goes_while_the_user_is_asked_for_more_is_told_gone_
     finally:
         answered.set()
 
+
+async def test_a_process_that_goes_while_a_turn_is_noted_is_told_gone_once_it_is(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget))
+    note = driver.runtime._note_briefed
+    writing = asyncio.Event()
+
+    async def slow_note(session: Any) -> None:
+        writing.set()
+        await asyncio.sleep(1.0)
+        await note(session)
+
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    driver.runtime._note_briefed = slow_note
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "one", opening=True)
+    # The turn is over, and what it took is being written: the process goes now.
+    await asyncio.wait_for(writing.wait(), 10)
+    driver.runtime._sessions["s1"].process.connection.kill()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
+    # Taken up as soon as the end is told: it goes on from what the turn took.
+    driver.runtime._note_briefed = note
+    assert (await driver.started(spec))["resumed"] is True
+    assert driver.runtime._sessions["s1"].meter.messages == 1

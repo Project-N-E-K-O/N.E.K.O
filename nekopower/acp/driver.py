@@ -280,6 +280,8 @@ class AcpSession:
     # Its process went while a run of it was under way, and the run tells of the end once it kept
     # what the commission took (``_on_process_gone``).
     gone: bool = False
+    # The note is being written at the end of a turn (``_note_turn``).
+    noting: bool = False
     # The steps of each plan of the session, by its id.
     plans: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     # Calls the host refused.
@@ -842,9 +844,12 @@ class AcpRuntime:
             if session.closing is not None and not session.closing.done():
                 # Its close is waiting for the agent's answer and announces the end itself.
                 continue
-            if session.meter is not None and session.in_turn and session.run is not None and not session.run.done():
-                # Its run, at a turn it is told now went nowhere, keeps what the commission took
-                # first and then tells of the end: a session taken up as soon as it is told finds
+            if (
+                session.meter is not None and (session.in_turn or session.noting)
+                and session.run is not None and not session.run.done()
+            ):
+                # Its run, at a turn it is told now went nowhere (or writing what the one before
+                # took), keeps what the commission took first and then tells of the end: a session taken up as soon as it is told finds
                 # the count as it is, and nothing of the old one is written over it. (Between
                 # turns, waiting for the user say, nothing of it is unkept: told at once.)
                 session.gone = True
@@ -1605,6 +1610,14 @@ class AcpRuntime:
         # start): a note written late would replace what came after it.
         await to_thread_through_cancellation(_write_note, session.spec.session_dir, self._session_note(session))
 
+    async def _note_turn(self, session: AcpSession) -> None:
+        """Write the note at the end of a turn; the process going meanwhile is told of only after (``_on_process_gone``)."""
+        session.noting = True
+        try:
+            await self._note_briefed(session)
+        finally:
+            session.noting = False
+
     async def _note_briefed(self, session: AcpSession) -> None:
         try:
             await self._note(session)
@@ -1789,11 +1802,11 @@ class AcpRuntime:
                     # then the next message carries it (again, at worst): told
                     # twice does no harm, never told loses the commission.
                     session.briefed = True
-                    await self._note_briefed(session)
+                    await self._note_turn(session)
                 stop_reason = str(answer.get("stopReason") or "") if isinstance(answer, dict) else ""
                 if session.meter is not None:
                     # What it took so far, for a session that is taken up in another process.
-                    await self._note_briefed(session)
+                    await self._note_turn(session)
                 if session.cut and not session.aborting:
                     # Stopped by the driver: it goes on with what is queued once the user answered.
                     if session.limit_asked is not None and not session.limit_asked.done():
