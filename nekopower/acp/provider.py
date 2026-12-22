@@ -32,6 +32,7 @@ maker's own instructions instead.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,8 @@ from nekopower.runtime_drivers import EventSink, RuntimeCapabilities, StopRuntim
 
 # Where a session directory notes which session of the agent is its own; ``driver.NOTE_FILE``, read without importing it.
 NOTE_FILE = "acp-session.json"
+# A switch for development: set to 1, the kinds that were never tried on a real computer are registered too.
+UNVERIFIED_VARIABLE = "NEKO_ACP_UNVERIFIED_KINDS"
 NOT_INSTALLED_BY_THIS_BUILD = "installing it is left to the user in this build: see its maker's instructions"
 
 
@@ -102,6 +105,8 @@ class AcpKindDriver:
 
         self.kind = kind
         self.name = kind.id
+        # What a page calls it; the name is the ledger's.
+        self.display = kind.display
         self.capabilities = capabilities_of(kind)
         self._environment = environment
         self._finder = Finder(kind, search=search, environment=environment)
@@ -201,8 +206,21 @@ class AcpKindDriver:
         raise AcpUnavailable(NOT_INSTALLED_BY_THIS_BUILD)
 
 
+def unverified_kinds_registered() -> bool:
+    """Whether the kinds no one tried on a real computer yet are registered too (``NEKO_ACP_UNVERIFIED_KINDS``)."""
+    return os.environ.get(UNVERIFIED_VARIABLE, "").strip().lower() in ("1", "true", "yes")
+
+
 def catalog_drivers() -> tuple[AcpKindDriver, ...]:
-    """Return a driver for every kind of the catalog, in its order; none is looked for or started."""
+    """Return a driver for every kind of the catalog that was tried on a real computer, in its order.
+
+    One that was not (``Kind.verified`` empty) is not registered: no page
+    lists it, no work goes to it, and it cannot be made the default. For
+    trying one out, ``NEKO_ACP_UNVERIFIED_KINDS=1`` registers them all. What
+    a kind can do is known by its name either way (``shipped_capabilities``),
+    for a session on record that ran in it. None is looked for or started.
+    """
     from nekopower.acp.catalog import CATALOG
 
-    return tuple(AcpKindDriver(kind) for kind in CATALOG)
+    every = unverified_kinds_registered()
+    return tuple(AcpKindDriver(kind) for kind in CATALOG if kind.verified or every)

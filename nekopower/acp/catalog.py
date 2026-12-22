@@ -169,7 +169,9 @@ CATALOG: tuple[Kind, ...] = (
         needs_node="18",
         # Its mode that asks before it edits or runs anything.
         cautious=Cautious(modes=("read-only",)),
-        usage="context",
+        # Its documents say it reports how full its context is, and its account's quota; the host
+        # receives none of it yet (no event carries it until the usage work adds one).
+        usage="none",
         resume=True,
         images=True,
         config_home="CODEX_HOME",
@@ -203,7 +205,8 @@ CATALOG: tuple[Kind, ...] = (
         args=("acp",),
         install_help="https://opencode.ai/docs/",
         # Not with ``--auto``: what it asks about comes to the host.
-        usage="context",
+        # Its documents say it reports tokens and cost; the host receives none of it yet.
+        usage="none",
         resume=True,
         images=True,
         config_home="XDG_DATA_HOME",

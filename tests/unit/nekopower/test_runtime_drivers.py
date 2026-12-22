@@ -429,6 +429,7 @@ def test_every_capability_is_filled_in_for_both_shipped_runtimes_and_none_for_an
         "resume": True,
         "usage": "full", "asks_before": "every_tool", "model_route": "forwarded",
     }
+    # (``codex`` is a kind of the catalog: known by its name, registered or not.)
     unknown = recorded_capabilities("no-such-runtime")
     assert unknown is UNKNOWN_CAPABILITIES and unknown.owns_transcript and unknown.native_actions is None
     can = ("counts_requests", "per_session_model", "redirect", "ephemeral_ask", "steer_mid_turn", "host_compacts", "images", "resume")
@@ -623,8 +624,7 @@ def test_recorded_provider_policy_is_lightweight_and_does_not_inspect_an_install
         assert recorded_capabilities(RUNTIME_DSH).owns_transcript
         assert not recorded_capabilities(RUNTIME_BUILTIN).owns_transcript
         installation = SimpleNamespace(installed=Mock())
-        # dsh first; the kinds of the catalog after it are looked for no more than dsh is.
-        driver = shipped_drivers(installation)[0]
+        (driver,) = shipped_drivers(installation)
         assert _registry(driver).driver_for(RUNTIME_DSH) is driver
         installation.installed.assert_not_called()
 

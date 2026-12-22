@@ -2137,8 +2137,11 @@ class NekoPowerHost:
 
     async def _runtime_view(self, name: str, default: str) -> dict[str, Any]:
         driver = self._runtime_drivers.get(name)
+        display = getattr(driver, "display", None)
         return {
             "name": name,
+            # What a page calls a kind of agent of another maker; the others go by their name.
+            **({"display": display} if isinstance(display, str) and display else {}),
             "installed": driver is None or await asyncio.to_thread(driver.installed),
             "default": name == default,
             "capabilities": self.task_agents.runtime_capabilities(name).to_json(),

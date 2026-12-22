@@ -128,9 +128,8 @@ async def test_a_third_runtime_takes_work_by_every_way_there_is(with_a_third):
     llm = ScriptedLLM([_report("failed", "one"), _report("ready", "two"), _report("ready", "three")])
     host, _third = with_a_third(llm)
     listed = (await host.runtimes())["runtimes"]
-    # After dsh and the kinds of the catalog.
-    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, "codex", "claude-code", "opencode", "third"]
-    assert listed[-1]["installed"] is True and listed[-1]["capabilities"]["steer_mid_turn"] is False
+    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, "third"]
+    assert listed[2]["installed"] is True and listed[2]["capabilities"]["steer_mid_turn"] is False
 
     # Asked for by name, and gone on with where it began.
     made = await host.open_session("Lan", "Shop site", runtime="third")
@@ -370,3 +369,35 @@ async def test_a_third_runtime_that_fails_is_backed_off_alone_and_leaves_only_wh
     assert status["installed"] is True and status["last_error"] is None and status["installation"] == {"version": "1"}
     await host.set_default_runtime("third")
     assert (await wait_status(host, await _dispatch(host, "water the plants"), "done")).runtime == "third"
+
+
+async def test_a_runtime_its_sessions_cannot_be_handed_the_gateway_in_is_neither_handed_it_nor_told_of_it(tmp_path, monkeypatch):
+    import dataclasses
+
+    from config.prompts import prompts_nekopower_brain as brain
+    from nekopower import runtime_drivers
+
+    shipped = runtime_drivers.shipped_drivers
+    specs: list[Any] = []
+    llm = ScriptedLLM([_report("ready", "done")])
+
+    def pick(spec: Any) -> Any:
+        specs.append(spec)
+        return llm
+
+    third = Third(pick)
+    third.capabilities = dataclasses.replace(Third.capabilities, gateway=False)
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), third))
+    hosts: list[Any] = []
+    host = _host(hosts, tmp_path, pick, Installation(), default=RUNTIME_BUILTIN)
+    try:
+        await host.open_session("Lan", "Shop site", runtime="third")
+        done = await wait_status(host, await _dispatch(host, "fix the header of the shop site"), "done")
+        assert done.runtime == "third"
+        (spec,) = specs
+        # The host has a gateway (the built-in runtime's sessions are handed it: ``test_host_task_agents``).
+        assert host.gateway is not None
+        assert spec.gateway is None and brain.TASK_AGENT_BRIEF_GATEWAY_NOTE not in (spec.instructions or "")
+    finally:
+        for made in hosts:
+            await made.shutdown()

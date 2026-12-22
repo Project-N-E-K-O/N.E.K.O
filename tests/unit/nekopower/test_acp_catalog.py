@@ -49,9 +49,18 @@ def test_a_session_kept_by_a_kind_is_known_by_its_note(tmp_path: Path) -> None:
     assert has(tmp_path)
 
 
-def test_every_kind_is_registered_after_dsh_and_none_is_looked_for() -> None:
+def test_a_kind_no_one_tried_on_a_real_computer_is_registered_only_by_the_switch(monkeypatch) -> None:
+    from nekopower.acp.provider import UNVERIFIED_VARIABLE
+
+    unverified = [kind.id for kind in CATALOG if not kind.verified]
+    monkeypatch.delenv(UNVERIFIED_VARIABLE, raising=False)
+    assert not set(unverified) & {driver.name for driver in shipped_drivers()}
+    # Known by name all the same, for a session on record that ran in one.
+    assert all(recorded_capabilities(name) is not UNKNOWN_CAPABILITIES for name in unverified)
+    monkeypatch.setenv(UNVERIFIED_VARIABLE, "1")
     drivers = shipped_drivers()
     assert [driver.name for driver in drivers] == [RUNTIME_DSH, "codex", "claude-code", "opencode"]
+    assert [driver.display for driver in drivers[1:]] == ["Codex", "Claude Code", "OpenCode"]
 
 
 @pytest.mark.parametrize(
@@ -219,3 +228,20 @@ def test_the_bridge_handles_only_so_many_messages_at_once(monkeypatch) -> None:
     lines = [b'{"jsonrpc": "2.0", "method": "notifications/x"}\n'] * 6
     bridge.Bridge("http://127.0.0.1:1/tools/mcp", "t", io.BytesIO()).relay_lines(iter(lines))
     assert most[0] == 2 and running[0] == 0
+
+
+async def test_with_the_switch_the_kinds_are_listed_by_the_names_a_page_shows(tmp_path: Path, monkeypatch) -> None:
+    from nekopower.acp.provider import UNVERIFIED_VARIABLE
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    monkeypatch.setenv(UNVERIFIED_VARIABLE, "1")
+    host = make_host(tmp_path, decision_llm=FakeDecisionLLM(), plugins_enabled=lambda: False)
+    try:
+        listed = (await host.runtimes())["runtimes"]
+        assert [(item["name"], item.get("display")) for item in listed] == [
+            ("builtin", None), (RUNTIME_DSH, None), ("codex", "Codex"), ("claude-code", "Claude Code"), ("opencode", "OpenCode"),
+        ]
+        assert listed[2]["capabilities"]["usage"] == "none" and listed[2]["capabilities"]["gateway"] is False
+        assert (await host.set_default_runtime("codex"))["default"] == "codex"
+    finally:
+        await host.shutdown()

@@ -2772,8 +2772,8 @@ there all the same: only dsh has what was said in it."""
 
 ACP_READY_SECONDS = 60.0
 """How long an agent's process may take to answer ``initialize`` once it was
-started. Some are started through ``npx`` or start a server of their own
-first, which takes a while on the first start."""
+started. Some start a server of their own first (Codex's adapter starts
+Codex), which takes a while on the first start."""
 
 ACP_REQUEST_SECONDS = 60.0
 """How long an agent may take to open, resume or load a session, or to set
