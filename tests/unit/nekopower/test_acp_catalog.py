@@ -97,20 +97,43 @@ def test_the_handshake_reads_what_is_declared_and_takes_away_what_the_catalog_wi
     assert not (bare.resume or bare.load or bare.close or bare.http or bare.images)
 
 
-@pytest.fixture
-def tmp_path(tmp_path: Path) -> Path:
-    """Where the test programs go: on Windows by its short name where the long one has spaces.
-
-    A ``.cmd`` that npm did not write is started through cmd.exe, which takes
-    no path with spaces (``command_for``); a user's temporary directory may have them.
-    """
-    if os.name == "nt" and " " in str(tmp_path):
+def _without_spaces(path: Path) -> Path:
+    """The path, on Windows by its short (8.3) name where the long one has spaces; as it is where it has none."""
+    if os.name == "nt" and " " in str(path):
         import ctypes
 
         buffer = ctypes.create_unicode_buffer(32768)
-        if ctypes.windll.kernel32.GetShortPathNameW(str(tmp_path), buffer, len(buffer)):
+        if ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, len(buffer)):
             return Path(buffer.value)
-    return tmp_path
+    return path
+
+
+@pytest.fixture
+def tmp_path(tmp_path: Path) -> Path:
+    """Where the test programs go: by a name without spaces.
+
+    A ``.cmd`` that npm did not write is started through cmd.exe, which takes
+    no path with spaces (``command_for``, as it is to be); a user's temporary
+    directory may have them. Where it has, and no short name to go by
+    (they can be switched off), these programs cannot be started there at all.
+    """
+    path = _without_spaces(tmp_path)
+    if os.name == "nt" and " " in str(path):
+        pytest.skip("the temporary directory has spaces and no short name: cmd.exe cannot start a program there")
+    return path
+
+
+@pytest.mark.skipif(os.name != "nt", reason="short names are Windows'")
+def test_a_directory_with_spaces_is_gone_to_by_its_short_name(tmp_path: Path) -> None:
+    spaced = tmp_path / "with spaces" / "bin"
+    spaced.mkdir(parents=True)
+    short = _without_spaces(spaced)
+    if " " in str(short):
+        pytest.skip("short names are switched off on this volume")
+    assert os.path.samefile(short, spaced)
+    _program(short, "fake-agent", "fake-agent 1.4.2")
+    found = find(Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",))), search=[str(short)])
+    assert found.version == "fake-agent 1.4.2"
 
 
 def _program(directory: Path, name: str, says: str) -> None:

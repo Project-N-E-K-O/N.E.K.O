@@ -151,9 +151,9 @@ class AcpProcess:
     # No new session is given to it: it is being ended, or has gone.
     retiring: bool = False
     # It holds a session it could not be told to let go of (the agent has no command to close
-    # one): no new session is given to it, since taking that one up again in it would find it
-    # there still. It is ended once the others it has are closed. (One whose closing failed is
-    # left to ``_forget``.)
+    # one, or closing it failed: ``_close_failed``): no new session is given to it, since taking
+    # that one up again in it would find it there still. It is ended once the others it has are
+    # closed.
     unreleased: bool = False
     idle_since: float | None = None
     watcher: asyncio.Task[None] | None = None
@@ -1413,8 +1413,18 @@ class AcpRuntime:
             await process.connection.request("session/close", {"sessionId": agent_id}, timeout=self._timeouts().close)
         except (AcpError, asyncio.TimeoutError):
             # The agent may still hold the session: what is held back stays out of use.
+            self._close_failed(process)
+            self._end_if_done(process)
             return
         self._give_back(process, held)
+
+    def _close_failed(self, process: AcpProcess) -> None:
+        """The agent did not confirm that it let a session go: it may hold it still.
+
+        The process is given no new session (``unreleased``), and ends with
+        its last one: taking that session up again in it would find it there.
+        """
+        process.unreleased = True
 
     async def _session(self, session_id: str, command: str, serial: int | None = None) -> AcpSession | None:
         session = self._sessions.get(session_id)
@@ -2011,6 +2021,7 @@ class AcpRuntime:
                     except (AcpError, asyncio.TimeoutError) as exc:
                         # The agent may still hold the session; see ``_forget``.
                         let_go = False
+                        self._close_failed(process)
                         logger.warning("closing %s session %s failed: %s", self._name, session.id, exc)
                 else:
                     # Without a command to close it, the agent keeps it.

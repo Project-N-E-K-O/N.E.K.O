@@ -25,6 +25,7 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_IGNORE_CANCEL=1``: it does not stop a turn when told to.
 * ``FAKE_ACP_CANCEL_ERROR=1``: a turn it is told to stop ends in an error, not ``cancelled``.
 * ``FAKE_ACP_EXIT_SECONDS``: how long it takes to exit once its input ends.
+* ``FAKE_ACP_CLOSE_FAILS=1``: ``session/close`` fails, and the session stays.
 
 What a prompt does is scripted by the prompt itself. Each line that starts
 with ``!`` is a step, carried out in order::
@@ -435,6 +436,8 @@ def dispatch(method: str, params: dict[str, Any]) -> dict[str, Any]:
     if method == "session/close":
         if "close" not in capabilities:
             raise RpcError(-32601, "Method not found: session/close")
+        if os.environ.get("FAKE_ACP_CLOSE_FAILS") == "1":
+            raise RpcError(-32603, "Internal error: the session is busy")
         session["closed"] = True
         session["cancel"].set()
         for service in session["services"].values():

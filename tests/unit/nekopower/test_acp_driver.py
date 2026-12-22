@@ -1277,3 +1277,19 @@ async def test_a_late_result_of_a_turn_that_failed_sets_nothing_going(tmp_path: 
     assert len(driver.record("session/prompt")) == 1 and len(driver.events.of("ended")) == 1
     (notice,) = driver.events.of("notice")
     assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+
+
+async def test_a_session_whose_closing_failed_is_taken_up_whole_in_a_new_process(tmp_path: Path, agent) -> None:
+    driver = agent(FAKE_ACP_CLOSE_FAILS="1")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    spec = make_spec(tmp_path / "a")
+    await driver.started(spec)
+    # Another session keeps the process it is in at work.
+    await driver.started(make_spec(tmp_path / "b", "s2"))
+    position = len(driver.events.events)
+    await driver.runtime.close("s1")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    # The agent did not let it go: opened again, it is taken up in a new process, with what was said.
+    again = await driver.started(spec)
+    assert again["resumed"] is True and driver.launches == 2
