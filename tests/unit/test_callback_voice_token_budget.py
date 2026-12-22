@@ -160,6 +160,7 @@ async def test_the_rest_still_comes_when_the_first_part_is_never_heard(clock):
     _queue(manager, cues)
     assert await manager.trigger_agent_callbacks() is True
 
+    assert await manager.trigger_agent_callbacks() is False
     clock.value += callback_delivery._VOICE_TAIL_AUDIO_WAIT_S - 0.1
     assert await manager.trigger_agent_callbacks() is False
     clock.value += 0.2
@@ -177,7 +178,10 @@ async def test_the_wait_for_audio_starts_when_a_slow_reply_is_complete(clock):
     session._is_responding = True
     clock.value += callback_delivery._VOICE_TAIL_AUDIO_WAIT_S * 2
     assert await manager.trigger_agent_callbacks() is False
+    # It completes between two looks at the queue. None of that time counts.
+    clock.value += 1.9
     session._is_responding = False
+    assert await manager.trigger_agent_callbacks() is False
     clock.value += callback_delivery._VOICE_TAIL_AUDIO_WAIT_S - 0.1
     assert await manager.trigger_agent_callbacks() is False
     assert _told(session, cues) == [[0, 1, 2]]

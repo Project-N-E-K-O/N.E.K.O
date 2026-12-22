@@ -34,7 +34,7 @@ class CallbackDelivery:
 
     __slots__ = (
         "_host", "_takeover_wait", "_text_claimed", "_tail_since", "_tail_timer", "_turn_taken",
-        "_voice_tail", "_voice_tail_busy_ts", "_voice_tail_timer",
+        "_voice_tail", "_voice_tail_idle_since", "_voice_tail_timer",
     )
 
     def __init__(self, host: Any) -> None:
@@ -49,8 +49,8 @@ class CallbackDelivery:
         # (when the part before it was sent, delivery ids) of the rest of a
         # voice batch. Those cues never left the queue.
         self._voice_tail: tuple[float, frozenset] | None = None
-        # When the reply to that part was last seen unfinished.
-        self._voice_tail_busy_ts = 0.0
+        # When the reply to that part was first seen complete.
+        self._voice_tail_idle_since: float | None = None
         self._voice_tail_timer: asyncio.TimerHandle | None = None
 
     def submit_proactive_callback(
@@ -449,7 +449,7 @@ class CallbackDelivery:
         self.forget_voice_tail()
         if callbacks:
             self._voice_tail = (sent_at, frozenset(self._delivery_ids(callbacks)))
-            self._voice_tail_busy_ts = sent_at
+            self._voice_tail_idle_since = None
             # response.done and voice_play_end look at the queue as well, but
             # neither is certain to arrive.
             self._wake_voice_tail()
@@ -491,12 +491,15 @@ class CallbackDelivery:
             return False
         host = self._host
         sent_at = self._voice_tail[0]
+        now = bridge.time.monotonic()
+        if self._voice_tail_idle_since is None:
+            self._voice_tail_idle_since = now
         # The caller has checked that nothing plays now. Without a start since
         # the inject, its audio is still on the way: response.done comes before
         # that whenever a separate TTS voices the reply.
         if (
             getattr(host, "_voice_playback_started_ts", 0.0) <= sent_at
-            and bridge.time.monotonic() - self._voice_tail_busy_ts < _VOICE_TAIL_AUDIO_WAIT_S
+            and now - self._voice_tail_idle_since < _VOICE_TAIL_AUDIO_WAIT_S
         ):
             self._wake_voice_tail()
             return True
@@ -646,7 +649,7 @@ class CallbackDelivery:
                 )
                 if self._voice_tail is not None:
                     # The wait for its audio starts once the reply is complete.
-                    self._voice_tail_busy_ts = bridge.time.monotonic()
+                    self._voice_tail_idle_since = None
                 if recent_activity_remaining > 0.0:
                     # Recent PCM can arrive without ever producing
                     # response.done / voice_play_end (noise, partial ASR,
