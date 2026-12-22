@@ -8,11 +8,13 @@ unacknowledged, and follow once she has finished speaking.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
+from main_logic.core import proactive
 from main_logic.core.callback_render import _build_callback_instruction, split_callbacks_by_instruction_budget
 from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY, ProactiveDeliveryManager
 from tests.unit.test_proactive_sm_integration import _FakeOmniOffline, _make_mgr
@@ -292,6 +294,8 @@ async def test_the_last_part_is_woken_again_only_when_the_user_cut_it_off(moment
 
     preempt = manager.state.mark_user_input_preempt
     session._delivered = False
+    newer = _cue("newer", 50)
+    _queue(manager, [newer])
     if moment == "before the claim":
         manager._retract_unavailable_topic_hook_snapshots = lambda _cues: preempt()
     elif moment == "during the hint":
@@ -299,7 +303,7 @@ async def test_the_last_part_is_woken_again_only_when_the_user_cut_it_off(moment
     elif moment == "during the reply":
         session.during = preempt
     assert await manager.trigger_agent_callbacks() is False
-    assert manager.pending_agent_callbacks == cues[3:]
+    assert manager.pending_agent_callbacks == [*cues[3:], newer]
     assert manager._schedule_proactive_retry.call_count == (0 if moment == "provider failure" else 1)
 
 
@@ -322,3 +326,61 @@ async def test_a_topic_hook_held_back_as_voice_starts_goes_back_to_its_pool():
     assert await manager.trigger_agent_callbacks() is False
     assert topic[DELIVERY_ACK_FUTURE_KEY].result() is False
     assert manager.pending_agent_callbacks == cues[:3]
+
+
+async def test_the_last_part_stays_ahead_of_a_notice_that_arrives_while_it_fails():
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+
+    newer = _cue("newer", 50)
+    session._delivered = False
+    session.during = lambda: _queue(manager, [newer])
+    assert await manager.trigger_agent_callbacks() is False
+    assert manager.pending_agent_callbacks == [cues[3], newer]
+
+
+@pytest.mark.parametrize("audio_done", [True, False])
+async def test_the_rest_waits_for_the_audio_tts_still_owes(monkeypatch, audio_done):
+    """Her text is over and nothing plays yet, but a new speech id would drop the audio on its way."""
+    now = 1000.0
+    monkeypatch.setattr(proactive, "time", SimpleNamespace(time=lambda: 10.0 ** 9, monotonic=lambda: now))
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    manager._schedule_proactive_retry.reset_mock()
+
+    speech_id = manager.current_speech_id
+    manager.use_tts = manager._tts_completion_supported = manager._tts_audio_output_supported = True
+    manager.tts_thread = SimpleNamespace(is_alive=lambda: True)
+    manager._tts_replay_speech_id, manager._tts_audio_done_speech_id = speech_id, None
+    now += 30
+    assert await manager.trigger_agent_callbacks() is False
+    assert manager.current_speech_id == speech_id
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+
+    if audio_done:
+        manager._tts_audio_done_speech_id = speech_id
+    else:
+        # A worker that broke never reports the end. The rest must not wait for good.
+        now += manager._VOICE_PLAYBACK_STALE_S
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+async def test_a_new_chat_during_the_first_part_keeps_the_card_of_the_rest():
+    session = _Session()
+    manager = _manager(session)
+    card = {"type": "task_outcome", "commissionId": "t1", "status": "completed", "title": "Task"}
+    cues = [_cue(str(i)) for i in range(3)] + [_cue("task", _task_outcome_block=card)]
+    _queue(manager, cues)
+    session.during = manager.invalidate_staged_task_outcomes_for_reset
+
+    assert await manager.trigger_agent_callbacks() is True
+    assert manager.pending_agent_callbacks == cues[3:]
+    assert not cues[3].get("_task_outcome_committed")
+    assert cues[3]["_task_outcome_generation"] == proactive.ProactiveMixin._get_task_outcome_generation(manager)

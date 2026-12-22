@@ -33,7 +33,7 @@ class CallbackDelivery:
     """Share the manager's live queues across voice, text and passive delivery."""
 
     __slots__ = (
-        "_host", "_takeover_wait", "_text_claimed", "_tail_waiting", "_turn_taken",
+        "_host", "_takeover_wait", "_text_claimed", "_tail_since", "_turn_taken",
         "_voice_tail", "_voice_tail_timer",
     )
 
@@ -41,8 +41,8 @@ class CallbackDelivery:
         self._host = host
         self._takeover_wait: tuple[asyncio.AbstractEventLoop, set[str]] | None = None
         self._text_claimed = False
-        # The rest of a batch split over several text turns is still queued.
-        self._tail_waiting = False
+        # Since when the rest of a batch split over several text turns is queued.
+        self._tail_since: float | None = None
         # The current text turn stopped because someone else took it over.
         self._turn_taken = False
         # (when the part before it was sent, delivery ids) of the rest of a
@@ -393,8 +393,14 @@ class CallbackDelivery:
             return False
         if isinstance(host.session, bridge.OmniRealtimeClient):
             return await self._deliver_voice_callbacks()
-        if self._tail_waiting:
-            if host._is_voice_playing():
+        if self._tail_since is not None:
+            # A new speech id drops the audio TTS still owes for the last one.
+            # Give up on that after a while: a broken worker never says it is done.
+            generating = (
+                host._is_tts_generating()
+                and bridge.time.monotonic() - self._tail_since < host._VOICE_PLAYBACK_STALE_S
+            )
+            if generating or host._is_voice_playing():
                 # Do not talk over the first part of the batch. voice_play_end
                 # wakes this too, but a browser that is gone never sends it.
                 self._retry_tail()
@@ -636,7 +642,7 @@ class CallbackDelivery:
                 "[%s] trigger_agent_callbacks: SM denied claim (phase=%s), re-queuing",
                 host.lanlan_name, host.state.phase.value,
             )
-            if self._tail_waiting:
+            if self._tail_since is not None:
                 # This was its only wake-up. Whoever holds the turn may not
                 # look at the queue when done.
                 self._retry_tail()
@@ -675,8 +681,9 @@ class CallbackDelivery:
         # AFTER the exception path restores callbacks_snapshot and the queue
         # keeps the order the cues arrived in.
         host._proactive_turn_overflow = []
-        resuming_tail = self._tail_waiting
-        self._tail_waiting = self._turn_taken = False
+        resuming_tail = self._tail_since is not None
+        self._tail_since = None
+        self._turn_taken = False
         try:
             auto_start = not isinstance(host.session, bridge.OmniOfflineClient)
             if auto_start:
@@ -706,9 +713,9 @@ class CallbackDelivery:
             # lands behind the prefix it was split from, if that went back too.
             # Both are older than what arrived meanwhile: a steady stream of
             # new cues must not keep pushing them back.
-            _overflow = getattr(host, "_proactive_turn_overflow", None)
+            _overflow = getattr(host, "_proactive_turn_overflow", None) or []
             _restored = [cb for cb in host.pending_agent_callbacks if id(cb) in snapshot_ids]
-            if _overflow:
+            if _overflow or resuming_tail:
                 # The sweep at voice start cannot see a topic hook parked here.
                 host._retract_unavailable_topic_hook_snapshots(_overflow)
                 host.pending_agent_callbacks = _restored + _overflow + [
@@ -721,13 +728,13 @@ class CallbackDelivery:
             # turn is no failure, and the user's turn may end without a reply
             # that would look at the queue.
             if _restored:
-                _wake_tail = bool(_overflow or resuming_tail) and (
+                _wake_tail = (bool(_overflow) or resuming_tail) and (
                     self._turn_taken or host.state.is_proactive_preempted()
                 )
             else:
                 _wake_tail = bool(_overflow)
             if _wake_tail:
-                self._tail_waiting = True
+                self._tail_since = bridge.time.monotonic()
             await host.state.fire(bridge.SessionEvent.PROACTIVE_DONE)
             if _wake_tail:
                 # Nothing else re-drives a deferred tail on the TEXT path: the
