@@ -311,6 +311,12 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
             else:
                 assert "好，这就开" in said["reply_text"]
         # Settled for good: nothing later checks the turn again.
+        if checks and not early:
+            # Not even the same reply ending once more without a caption.
+            host._turn_acted_through_tools = False
+            host._queue_turn_end(None)
+            await drained()
+            assert check.await_count == checks
         if checks:
             queue.put({"type": "system", "data": "turn check", "user_turn_serial": 1})
         queue.put({"type": "system", "data": "session end"})

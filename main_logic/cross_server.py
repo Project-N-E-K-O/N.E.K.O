@@ -2593,6 +2593,8 @@ async def run_sync_connector(
                                     and skipped["user_turn_serial"] == message.get("user_turn_serial")
                                     and not shutdown_event.is_set()
                                 ):
+                                    # Checked now. That reply may still end again without a caption.
+                                    had_user_input_this_turn = False
                                     await _check_ended_turn(**skipped)
 
                             elif message["data"] == 'session end': # Current session ended.

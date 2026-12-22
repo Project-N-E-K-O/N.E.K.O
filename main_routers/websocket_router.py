@@ -950,7 +950,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         joined_start = None
         manager = session_manager[lanlan_name]
         if (
-            getattr(manager, "_starting_session_count", 0) > 0
+            (getattr(manager, "_starting_session_count", 0) > 0
+             and (getattr(manager, "_starting_input_mode", None) or "audio") == "audio")
             or (manager.is_active and manager.session is not None and manager.input_mode == "audio")
         ):
             return True

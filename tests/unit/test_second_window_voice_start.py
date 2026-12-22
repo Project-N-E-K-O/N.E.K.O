@@ -358,18 +358,23 @@ async def test_duplex_giving_up_after_the_recorder_left_ends_the_start(stage, ph
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text_starts", [False, True])
 @pytest.mark.parametrize("first", ["lease", "audio"])
-async def test_duplex_window_learns_that_the_recorder_stopped_voice(stage, first):
+async def test_duplex_window_learns_that_the_recorder_stopped_voice(stage, first, text_starts):
     stage.choose_duplex()
     await stage.both_click("active")
     await stage.finish_start()
     stage.a.push(action="pause_session")
     await until(lambda: not running(stage))
+    if text_starts:
+        stage.open_text()
+        await until(lambda: stage.manager._starting_session_count > 0)
+    owner = stage.manager._voice_lease_connection_id
     stage.b.messages.clear()
     # The browser granted the microphone after voice was already over.
     stage.b.sync(2) if first == "lease" else stage.b.speak()
     await until(lambda: any(m.get("type") == "session_ended_by_server" for m in stage.b.messages))
-    assert not stage.heard
+    assert not stage.heard and stage.manager._voice_lease_connection_id == owner
 
 
 @pytest.mark.asyncio
