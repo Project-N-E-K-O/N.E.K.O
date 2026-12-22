@@ -427,27 +427,36 @@ class CallbackDelivery:
         self._arm_tail(max(0.5, self._host.proactive_manager.min_gap_s))
 
     def _arm_tail(self, delay: float) -> None:
-        self._cancel_tail_timer()
+        if self._tail_timer is not None:
+            self._tail_timer.cancel()
         self._tail_timer = self._host._schedule_proactive_retry(delay)
 
     def schedule_retry(self, callbacks: list, delay: float) -> None:
-        """Look at the queue again later, unless the session is closed before that
-        and only the rest of a split batch is waiting."""
-        if self.only_split_tail(callbacks):
+        """Look at the queue again later. With the rest of a split batch in it,
+        one timer is enough however many events ask."""
+        if has_split_tail(callbacks):
             self._arm_tail(delay)
         else:
             self._host._schedule_proactive_retry(delay)
 
-    def _cancel_tail_timer(self) -> None:
-        timer, self._tail_timer = self._tail_timer, None
-        if timer is not None:
-            timer.cancel()
+    def wake_from_timer(self) -> None:
+        """Look at the queue, unless that would open a session just for leftovers.
+
+        Decided only now: since the timer was set, the session may have closed
+        and an ordinary notice may have joined the rest of a split batch. That
+        rest waits for the next session, which looks at the queue when it starts.
+        """
+        host = self._host
+        host._purge_undeliverable_callbacks()
+        if host.session is None and self.only_split_tail(host.pending_agent_callbacks):
+            return
+        host._fire_task(host.trigger_agent_callbacks())
 
     def forget_tails(self) -> None:
-        """Leave the rest of a split batch to the next session, which looks at the queue."""
+        """The part before the rest belongs to a session that is over. Timers stay:
+        an ordinary notice may be waiting for the same one."""
         self._tail_since = None
-        self._cancel_tail_timer()
-        self.forget_voice_tail()
+        self._voice_tail = None
 
     def defer_voice_tail(self, callbacks: list, sent_at: float) -> None:
         """Hold the cues a voice inject had no room for until she has said it."""
@@ -484,7 +493,7 @@ class CallbackDelivery:
 
         def wake() -> None:
             self._voice_tail_timer = None
-            host._fire_task(host.trigger_agent_callbacks())
+            self.wake_from_timer()
 
         self._voice_tail_timer = asyncio.get_running_loop().call_later(delay, wake)
 

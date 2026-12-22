@@ -16,7 +16,7 @@ import pytest
 from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
 from main_logic.core import callback_delivery, proactive
 from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY, DELIVERY_RETRACTED_KEY
-from tests.unit.test_callback_text_token_budget import _cue, _queue, _text
+from tests.unit.test_callback_text_token_budget import _cue, _queue, _text, _wakes
 from tests.unit.test_hot_swap_cancellation import (
     _extra_entry, _FakeSession, _make_swap_manager, _run_swap_as_final_swap_task,
 )
@@ -295,8 +295,9 @@ async def test_closing_the_session_ends_the_retry_of_the_last_part(clock, closed
     if closed == "before the send fails":
         manager._schedule_proactive_retry.assert_not_called()
     else:
+        assert _wakes(manager) is True
         close()
-        manager._schedule_proactive_retry.return_value.cancel.assert_called_once_with()
+    assert _wakes(manager) is False
     assert manager.pending_agent_callbacks == cues[3:]
 
 
@@ -352,17 +353,41 @@ async def test_the_rest_prepares_no_new_session(clock):
     manager._trigger_immediate_preparation_for_extra.assert_awaited_once_with()
 
 
-async def test_closing_the_session_leaves_no_timer(clock):
-    """It would open a new session just for the rest."""
+@pytest.mark.parametrize("newer", [False, True])
+@pytest.mark.parametrize("closed", ["during the inject", "after it"])
+async def test_closing_the_session_opens_none_for_the_rest(clock, closed, newer):
+    """The inject may still return normally once the session is gone."""
     session = _make_voice_sess()
     manager = _manager(session)
-    _queue(manager, [_cue(str(i)) for i in range(4)])
-    assert await manager.trigger_agent_callbacks() is True
-    timer = _tail(manager)._voice_tail_timer
-
     manager.proactive_manager.drain_pending.return_value = []
-    manager._reset_proactive_gate()
-    assert timer.cancelled() and _tail(manager)._voice_tail is None
+    manager.proactive_manager.min_gap_s = 0.0
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    inject = session.inject_text_and_request_response
+
+    def close():
+        manager.session = None
+        manager._reset_proactive_gate()
+
+    async def closing(*args, **kwargs):
+        await inject(*args, **kwargs)
+        close()
+
+    if closed == "during the inject":
+        session.inject_text_and_request_response = closing
+    assert await manager.trigger_agent_callbacks() is True
+    if closed == "after it":
+        close()
+        assert _tail(manager)._voice_tail is None
+    if newer:
+        cues.append(_cue("newer", 50))
+        _queue(manager, cues[4:])
+
+    fired = []
+    manager._fire_task = lambda task: (fired.append(task), task.close())
+    await asyncio.sleep(0.6)
+    assert bool(fired) is newer
+    assert manager.pending_agent_callbacks == cues[3:]
 
 
 async def test_a_session_swap_leaves_the_rest_to_the_queue():

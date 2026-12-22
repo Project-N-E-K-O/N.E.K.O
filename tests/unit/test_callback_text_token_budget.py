@@ -74,6 +74,14 @@ def _manager(session, *, lang: str = "en"):
     return manager
 
 
+def _wakes(manager) -> bool:
+    """Whether a retry timer that fires now looks at the queue."""
+    fired = []
+    manager._fire_task = lambda task: (fired.append(task), task.close())
+    proactive.ProactiveDeliveryCoordinator.for_manager(manager).callbacks.wake_from_timer()
+    return bool(fired)
+
+
 @pytest.mark.parametrize("speech_only", [False, True])
 async def test_every_notice_of_a_long_batch_is_told_once(speech_only):
     session = _Session()
@@ -405,8 +413,9 @@ async def test_closing_the_session_does_not_reopen_one_for_the_rest(closed):
     if closed == "during the first part":
         manager._schedule_proactive_retry.assert_not_called()
     else:
+        assert _wakes(manager) is True
         close()
-        manager._schedule_proactive_retry.return_value.cancel.assert_called_once_with()
+    assert _wakes(manager) is False
     assert manager.pending_agent_callbacks == cues[3:]
 
     session.during = None
@@ -415,8 +424,12 @@ async def test_closing_the_session_does_not_reopen_one_for_the_rest(closed):
     assert _told(session, cues) == [[0, 1, 2], [3]]
 
 
-async def test_a_timer_from_the_end_of_playback_goes_with_the_session():
-    """She falls silent, the wake-up for the rest is on its way, and the user closes the chat."""
+@pytest.mark.parametrize("newer", [None, "proactive", "passive"])
+async def test_a_timer_that_outlives_the_session_opens_none_for_the_rest(newer):
+    """She falls silent, the wake-up for the rest is on its way, and the user closes the chat.
+
+    An ordinary notice waiting for the same wake-up still gets it. A passive one never opens a session.
+    """
     session = _Session()
     manager = _manager(session)
     manager.proactive_manager.drain_pending.return_value = []
@@ -429,11 +442,14 @@ async def test_a_timer_from_the_end_of_playback_goes_with_the_session():
     assert await manager.trigger_agent_callbacks() is True
     manager.on_voice_playback_signal(playing=True)
     manager.on_voice_playback_signal(playing=False)
+    if newer:
+        cues.append(_cue("newer", 50, delivery_mode=newer))
+        _queue(manager, cues[4:])
 
     manager.session = None
     manager._reset_proactive_gate()
     await asyncio.sleep(0.1)
-    assert fired == []
+    assert bool(fired) is (newer == "proactive")
     assert manager.pending_agent_callbacks == cues[3:]
 
 
@@ -520,19 +536,27 @@ async def test_a_batch_held_back_for_a_withdrawn_notice_is_woken_again(part):
     ]
 
 
-@pytest.mark.parametrize("other", ["proactive", "passive"])
-async def test_closing_the_session_keeps_the_retry_of_an_ordinary_notice(other):
-    """Only the rest of a batch waits for the next session. A passive cue never opens one."""
-    manager = _manager(_Session())
+@pytest.mark.parametrize("wait", ["audio", "gap", "turn taken"])
+async def test_an_ordinary_notice_that_waits_with_the_rest_outlives_the_session(wait):
+    session = _Session()
+    manager = _manager(session)
     manager.proactive_manager.drain_pending.return_value = []
+    del manager._schedule_proactive_retry
     cues = [_cue(str(i)) for i in range(4)]
     _queue(manager, cues)
     assert await manager.trigger_agent_callbacks() is True
-    manager._schedule_proactive_retry = MagicMock()
-    _queue(manager, [_cue("newer", 50, delivery_mode=other)])
-    manager.on_voice_playback_signal(playing=False)
-    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+    _queue(manager, [_cue("newer", 50)])
+    if wait == "audio":
+        manager._is_tts_generating = lambda: True
+    elif wait == "gap":
+        manager.proactive_manager.gap_remaining_s = 1.0
+    else:
+        session._is_responding = True
+    assert await manager.trigger_agent_callbacks() is False
+    timer = proactive.ProactiveDeliveryCoordinator.for_manager(manager).callbacks._tail_timer
 
     manager.session = None
     manager._reset_proactive_gate()
-    assert manager._schedule_proactive_retry.return_value.cancel.called is (other == "passive")
+    assert not timer.cancelled()
+    assert _wakes(manager) is True
+    timer.cancel()
