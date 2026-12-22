@@ -127,16 +127,23 @@ def test_a_directory_with_spaces_is_gone_to_by_its_short_name(tmp_path: Path) ->
     assert found.version == "fake-agent 1.4.2"
 
 
-def _program(directory: Path, name: str, says: str) -> None:
-    """A program that says its version, for the platform the tests run on.
+def _startable_in(directory: Path) -> None:
+    """Skip a test that has cmd.exe start a program in ``directory``, where it cannot.
 
     A ``.cmd`` that npm did not write is started through cmd.exe, which takes
     no path with spaces (``command_for``, as it is to be); a user's temporary
-    directory may have them, and no short name to go by (they can be
-    switched off). A test that starts one there is skipped: it cannot be.
+    directory may have them, and no short name to go by (they can be switched off).
     """
     if os.name == "nt" and " " in str(directory):
         pytest.skip("the temporary directory has spaces and no short name: cmd.exe cannot start a program there")
+
+
+def _program(directory: Path, name: str, says: str) -> None:
+    """A program that says its version, for the platform the tests run on.
+
+    A test that starts one where it cannot be started is skipped (``_startable_in``).
+    """
+    _startable_in(directory)
     directory.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
         (directory / f"{name}.cmd").write_text(f"@echo {says}\r\n", encoding="ascii")
@@ -185,14 +192,18 @@ def test_a_cmd_npm_wrote_is_started_as_the_script_it_runs_with_node(tmp_path: Pa
     )
     assert command_for(str(shim)) == (str(tmp_path / "node.exe"), str(script))
     # One it cannot read is started through cmd.exe, which takes no path with spaces as passed here.
-    other = tmp_path / "plain.cmd"
-    other.write_text("@echo hi\r\n", encoding="ascii")
-    assert command_for(str(other))[-1] == str(other) and command_for(str(other))[1:4] == ("/d", "/s", "/c")
     spaced = tmp_path / "with space"
     spaced.mkdir()
     (spaced / "plain.cmd").write_text("@echo hi\r\n", encoding="ascii")
     with pytest.raises(AcpUnavailable, match="cmd.exe"):
         command_for(str(spaced / "plain.cmd"))
+
+
+def test_a_cmd_npm_did_not_write_is_started_through_cmd_exe(tmp_path: Path) -> None:
+    _startable_in(tmp_path)
+    other = tmp_path / "plain.cmd"
+    other.write_text("@echo hi\r\n", encoding="ascii")
+    assert command_for(str(other))[-1] == str(other) and command_for(str(other))[1:4] == ("/d", "/s", "/c")
 
 
 def test_a_registered_kind_is_installed_where_it_is_found_and_installs_nothing(tmp_path: Path) -> None:
