@@ -464,21 +464,22 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     # (one of two characters is itself a pair, found in any longer name).
     kana = {word for word in own if re.fullmatch("[ぁ-ゖ][ぁ-ゖー]+", word)}
     having = [{name for name in kana if _has_kana_name(name, candidate.text())} for candidate in candidates]
+    barred: set[int] = set()
     for name in kana:
         # The "to" before one may be its first character ("Sato Tomomi", not "Sato and Momi").
         # A session has the name too where it has all of that, the family name included. With a
-        # "Momi" and any "Tomomi" there it does not tell which is meant: no other session has it
-        # then. That only takes evidence away, so it never leads to a session by itself.
+        # "Momi" and any "Tomomi" there it does not tell which is meant: no other session is asked
+        # then. The scores stay as they are: a lower one would put another session further ahead.
         whole = re.findall(rf"[^\Wぁ-ゖ]+と{re.escape(name)}", description)
         if not whole:
             continue
         texts = [candidate.text() for candidate in candidates]
         unsure = any(name in found for found in having) and any(_has_kana_name("と" + name, text) for text in texts)
-        for text, found in zip(texts, having, strict=True):
+        for index, text in enumerate(texts):
             if any(_has_kana_name(item, text) for item in whole):
-                found.add(name)
+                having[index].add(name)
             elif unsure:
-                found.discard(name)
+                barred.add(index)
     documents = [(tokens - kana) | found for tokens, found in zip(documents, having, strict=True)]
     words |= own
     # A character's name is in what is known of all her sessions: "YUI's chat with Bob" is
@@ -499,7 +500,7 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
         slots.setdefault(prefix, []).append(token)
     total = sum(max(weights[token] for token in group) for group in slots.values())
     ranked: list[Ranked] = []
-    for candidate, tokens in zip(candidates, documents, strict=True):
+    for index, (candidate, tokens) in enumerate(zip(candidates, documents, strict=True)):
         shared = [token for token in weights if token in tokens]
         got = sum(
             max((weights[token] for token in group if token in tokens), default=0.0) for group in slots.values()
@@ -511,7 +512,7 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
                 score=score,
                 hits=len(shared),
                 meets=meets(required, tokens),
-                named=(not own or bool(own & tokens)) and (own & kana) <= tokens,
+                named=index not in barred and (not own or bool(own & tokens)) and (own & kana) <= tokens,
                 shares=bool(own & tokens),
             )
         )

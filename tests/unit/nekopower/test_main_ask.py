@@ -1317,6 +1317,22 @@ def test_a_name_and_the_particle_after_it_are_no_shorter_name():
     assert _settled("さくらが言ってたDM", "dm", ("さくら", "Alex")) == "さくら"
 
 
+def test_two_readings_of_a_name_put_nobody_ahead():
+    """A session that may be meant loses no score for it: that alone would settle on the other one."""
+    from types import SimpleNamespace
+
+    shared = "alpha bravo charlie delta echo foxtrot golf hotel india juliet"
+
+    def private(chat: str, character: str) -> Any:
+        card = SimpleNamespace(
+            name="", title="", duty="", summary=shared, project="", lanlan_name=character, last_active_at=1.0
+        )
+        return main_ask.Candidate(session=card, kind="dm", platform="telegram", chat=chat, lately=())
+
+    pool = [private("佐藤", "もみ"), private("田中ともみ", "Lan")]
+    assert main_ask.settle(main_ask.rank(f"佐藤ともみのDM {shared}", pool)) is None
+
+
 async def test_names_in_hiragana_that_begin_alike_are_told_apart(host, monkeypatch):
     from types import SimpleNamespace
 
