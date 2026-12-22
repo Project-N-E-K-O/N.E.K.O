@@ -1410,12 +1410,13 @@ class Live2DManager {
 
             const body = JSON.stringify(preferences);
             const layout = layoutWrite || this._beginLive2DLayoutWrite(modelPath);
-            const post = async signal => {
+            const post = async (signal, keepalive = false) => {
                 const response = await fetch('/api/config/preferences', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body,
-                    signal
+                    signal,
+                    keepalive
                 });
                 // 偏好接口落盘后才返回 200，失败返回 4xx/5xx。尽早让其他窗口淘汰旧位置。
                 if (response.status === 200 && !response.redirected &&
@@ -1434,8 +1435,29 @@ class Live2DManager {
 
             // 同一模型的位置按顺序提交，防止较早的拖动写在手动保存之后。
             const writes = this._live2DPositionWrites ??= new Map();
+            if (!writes.size) {
+                // 离开页面时停止出队，只发送每个模型最后一笔尚未发出的布局。
+                this._onPositionPageHide = event => {
+                    if (event.persisted) return; // 往返缓存恢复后继续处理原队列。
+                    for (const queue of writes.values()) {
+                        if (queue.leaving) continue;
+                        queue.leaving = true;
+                        queue.flush?.();
+                    }
+                };
+                window.addEventListener('pagehide', this._onPositionPageHide, true);
+            }
+            const queue = writes.get(modelPath) || { tail: Promise.resolve() };
+            let exitWrite;
+            queue.flush = () => {
+                if (!window.isViewerMode && !layout.superseded()) {
+                    exitWrite = post(undefined, true).then(readResult).catch(() => false);
+                }
+            };
             let manualResponse;
             const send = async () => {
+                if (queue.leaving) return exitWrite ?? false;
+                if (queue.tail === write) queue.flush = null;
                 if (window.isViewerMode || layout.superseded()) return false;
                 // 手动保存只让队列等待响应头，最多 5 秒。按钮仍等待原请求的实际结果。
                 if (!autoSave) {
@@ -1458,14 +1480,23 @@ class Live2DManager {
                     clearTimeout(timeoutId);
                 }
             };
-            const previous = writes.get(modelPath) || Promise.resolve();
-            const write = previous.then(send, send);
-            writes.set(modelPath, write);
+            const write = queue.tail.then(send, async () => {
+                // Chromium 取消在途请求时可在 pagehide 的两个监听器之间执行微任务。
+                // 等当前事件分发结束，避免普通 POST 抢在退出保存之前发出旧位置。
+                await new Promise(resolve => setTimeout(resolve, 0));
+                return send();
+            });
+            queue.tail = write;
+            writes.set(modelPath, queue);
             let result;
             try {
                 result = await write;
             } finally {
-                if (writes.get(modelPath) === write) writes.delete(modelPath);
+                if (queue.tail === write) writes.delete(modelPath);
+                if (!writes.size) {
+                    window.removeEventListener?.('pagehide', this._onPositionPageHide, true);
+                    this._onPositionPageHide = null;
+                }
             }
             return manualResponse ? await readResult(await manualResponse) : result;
         } catch (error) {

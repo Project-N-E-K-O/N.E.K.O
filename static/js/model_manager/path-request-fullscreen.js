@@ -274,7 +274,6 @@ const RequestHelper = {
                 ...options,
                 signal: controller.signal
             });
-            clearTimeout(id);
 
             // 检查 HTTP 状态码
             if (!response.ok) {
@@ -308,9 +307,11 @@ const RequestHelper = {
             const data = await response.json();
             return data;
         } catch (error) {
-            clearTimeout(id);
             if (error.name === 'AbortError') throw new Error("请求超时，请检查后端服务");
             throw error;
+        } finally {
+            // 收到响应头后，读取 JSON 响应体仍可能超时。
+            clearTimeout(id);
         }
     }
 };

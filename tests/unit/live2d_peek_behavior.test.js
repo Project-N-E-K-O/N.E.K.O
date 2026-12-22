@@ -1228,10 +1228,12 @@ function createPositionSaveHarness(fetch, timers, clock) {
 
 test('preference writes for a model finish in order even if the first request fails', async () => {
     const positions = [];
-    let rejectFirst;
+    let rejectFirst, sentSecond;
+    const second = new Promise(resolve => { sentSecond = resolve; });
     const { manager } = createPositionSaveHarness(async (_, request) => {
         positions.push(JSON.parse(request.body).position.x);
         if (positions.length === 1) return new Promise((_, reject) => { rejectFirst = reject; });
+        sentSecond();
         return { json: async () => ({ success: true }) };
     });
     await manager._savePositionAfterInteraction();
@@ -1240,7 +1242,7 @@ test('preference writes for a model finish in order even if the first request fa
     manager.currentModel.x = 1500;
     assert.deepEqual(positions, [1556]);
     rejectFirst(new Error('first request failed'));
-    await new Promise(resolve => setImmediate(resolve));
+    await second;
     assert.deepEqual(positions, [1556, 1544]);
 });
 
@@ -1257,6 +1259,7 @@ for (const phase of ['request', 'response body']) {
             return phase === 'request' ? hang() : { json: hang };
         }, {
             setTimeout(callback, ms) {
+                if (ms === 0) return setTimeout(callback, ms);
                 const timer = { callback, ms };
                 timers.add(timer);
                 return timer;
@@ -1401,17 +1404,29 @@ test('a stalled manual request releases the queue without aborting its own confi
     assert.equal(await manual, true);
 });
 
+function installModelSaveHandler(context) {
+    const source = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-controller.js'), 'utf8');
+    const bridge = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-bridge.js'), 'utf8');
+    const resolveRole = bridge.indexOf('async function resolveModelManagerCharacterName(');
+    const snapshot = bridge.indexOf('function _getSelectedIdleAnimationsGlobal(');
+    const check = bridge.indexOf('function isModelManagerSaveContextCurrent(');
+    const getRole = source.indexOf('async function getCharacterName(');
+    const binding = source.indexOf('async function saveModelToCharacter(');
+    const handler = source.indexOf('let savingInProgress = false;');
+    context.userModelSelectionGeneration = context.modelDisplaySwitchGeneration = 0;
+    vm.runInNewContext(bridge.slice(resolveRole, bridge.indexOf('\n}', resolveRole) + 2)
+        + '\n' + bridge.slice(snapshot, bridge.indexOf('\n}', check) + 2)
+        + '\n' + source.slice(getRole, source.indexOf('\n    }', getRole) + 6)
+        + '\n' + source.slice(binding, source.indexOf('\n    }', binding) + 6)
+        + '\n' + source.slice(handler, source.indexOf('\n    });', handler) + 8), context);
+}
+
 for (const switchAt of ['position', 'character', 'other window changes role', 'never',
-    'role changed before click', 'named URL', 'lookup failed', 'empty role', 'VRM during PUT', 'MMD during PUT']) {
+    'role changed before click', 'named URL', 'lookup failed', 'empty role', 'stalled role body',
+    'settings during PUT', 'VRM during PUT', 'MMD during PUT']) {
     test(`manual Live2D save binds only its original preview (switch at ${switchAt})`, async () => {
-        const source = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-controller.js'), 'utf8');
-        const bridge = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-bridge.js'), 'utf8');
-        const resolveRole = bridge.indexOf('async function resolveModelManagerCharacterName(');
-        const getRole = source.indexOf('async function getCharacterName(');
-        const binding = source.indexOf('async function saveModelToCharacter(');
-        const handler = source.indexOf('let savingInProgress = false;');
         const writes = [];
-        const missingRole = switchAt === 'lookup failed' || switchAt === 'empty role';
+        const missingRole = ['lookup failed', 'empty role', 'stalled role body'].includes(switchAt);
         const changedDuringPut = switchAt.endsWith('during PUT');
         const cached = missingRole || ['role changed before click', 'named URL'].includes(switchAt);
         let role = cached ? 'another' : 'original';
@@ -1427,9 +1442,10 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             context.live2dModelLoadGeneration++;
             context.window.live2dManager._lastLoadedModelPath = preview('B');
         };
+        const motion = { value: 'idle' };
         const context = {
             console: testConsole, URLSearchParams,
-            document: { getElementById: id => id.endsWith('-light-slider') ? { value: '1' } : null },
+            document: { getElementById: id => id === 'motion-select' ? motion : id.endsWith('-light-slider') ? { value: '1' } : null },
             window: {
                 location: { search: switchAt === 'named URL' ? '?lanlan_name=original' : '' },
                 _modelManagerCharacterName: cached ? 'original' : '',
@@ -1448,10 +1464,7 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             currentModelType: 'live2d', currentLive3dSubType: '', currentModelFiles: {},
             currentModelInfo: { name: 'A', path: preview('A') }, live2dModel: createModel(),
             live2dModelLoadGeneration: 1, live2dPreviewStillCurrent: gen => context.live2dModelLoadGeneration === gen,
-            live2DPreferencePath: info => info.path, captureSettingsSnapshot: () => ({}),
-            captureModelManagerSaveContext: state => state,
-            isModelManagerSaveContextCurrent: state => state.modelType === context.currentModelType
-                && state.modelInfo === context.currentModelInfo,
+            live2DPreferencePath: info => info.path,
             rememberModelManagerCharacterNameFallback(name) { remembered = name; },
             async restorePendingParameterEditorSaveState() { restoredFor = remembered; return true; },
             RequestHelper: { async fetchJson(url, init) {
@@ -1461,7 +1474,9 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
                     return { success: switchAt !== 'lookup failed', lanlan_name: switchAt === 'empty role' ? '' : role };
                 }
                 writes.push([url, JSON.parse(init.body).live2d]);
-                if (changedDuringPut) {
+                if (switchAt === 'settings during PUT') {
+                    motion.value = 'wave';
+                } else if (changedDuringPut) {
                     context.currentModelType = 'live3d';
                     context.currentLive3dSubType = switchAt.startsWith('MMD') ? 'mmd' : 'vrm';
                 }
@@ -1473,11 +1488,30 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             clearPendingParameterEditorSaveState() { cleared = true; },
             async offerCardFaceAfterModelSave() { offered = true; }
         };
-        vm.runInNewContext(bridge.slice(resolveRole, bridge.indexOf('\n}', resolveRole) + 2)
-            + '\n' + source.slice(getRole, source.indexOf('\n    }', getRole) + 6)
-            + '\n' + source.slice(binding, source.indexOf('\n    }', binding) + 6)
-            + '\n' + source.slice(handler, source.indexOf('\n    });', handler) + 8), context);
-        await save();
+        let deadline;
+        if (switchAt === 'stalled role body') {
+            const helper = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/path-request-fullscreen.js'), 'utf8');
+            Object.assign(context, {
+                AbortController,
+                setTimeout(fn, ms) { deadline = { fn, ms }; return deadline; },
+                clearTimeout() { deadline = null; },
+                async fetch(url, { signal }) {
+                    lookups++;
+                    return { ok: true, headers: { get: () => 'application/json' }, json: () =>
+                        new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))) };
+                }
+            });
+            vm.runInNewContext(helper.slice(helper.indexOf('const RequestHelper ='), helper.indexOf('// 全屏控制函数')), context);
+        }
+        installModelSaveHandler(context);
+        const saving = save();
+        if (switchAt === 'stalled role body') {
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(positions, [preview('A')]);
+            assert.equal(deadline?.ms, 10000);
+            deadline.fn();
+        }
+        await saving;
         const saved = !missingRole && !['position', 'character'].includes(switchAt);
         const target = switchAt === 'role changed before click' ? 'another' : 'original';
         assert.deepEqual(writes, saved ? [[`/api/characters/catgirl/l2d/${target}`, preview('A')]] : []);
@@ -1497,8 +1531,55 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
         }
         assert.equal(cleared, saved && !changedDuringPut);
         assert.equal(offered, saved && !changedDuringPut);
+        assert.equal(Boolean(context.window._savedModelSnapshot), saved && !changedDuringPut);
         assert.equal(context.savePositionBtn.disabled, undefined);
     });
+}
+
+for (const kind of ['vrm', 'mmd']) {
+    const stages = ['never', 'role', 'PUT', 'reselect', 'programmatic'];
+    if (kind === 'mmd') stages.push('settings load');
+    for (const stage of stages) {
+        test(`manual ${kind} save only reads settings for its own preview (switch at ${stage})`, async () => {
+            const model = kind === 'vrm' ? '/user_vrm/a.vrm' : '/user_mmd/a.pmx';
+            const writes = [];
+            let save;
+            const change = () => {
+                if (stage !== 'programmatic') context.userModelSelectionGeneration++;
+                if (stage !== 'reselect') context.currentLive3dSubType = kind === 'vrm' ? 'mmd' : 'vrm';
+            };
+            const context = {
+                console: testConsole, URLSearchParams,
+                document: { getElementById: id => id.endsWith('-light-slider') ? { value: '1' } : null },
+                window: { location: { search: '' }, _modelManagerParameterEditedSinceSave: true },
+                savePositionBtn: { addEventListener(_, fn) { save = fn; } },
+                currentModelType: 'live3d', currentLive3dSubType: kind, live2dModelLoadGeneration: 0,
+                currentModelInfo: { path: model, type: kind },
+                vrmModelSelect: { value: model, options: [] }, vrmAnimationSelect: null, mmdAnimationSelect: null,
+                getSelectedIdleAnimations: () => [], localStorage: { getItem: () => null },
+                collectMmdSettings: () => ({ lighting: { ambient: 1 } }),
+                _mmdSettingsLoadPromise: stage === 'settings load' ? { then(resolve) { change(); resolve(); } } : null,
+                RequestHelper: { async fetchJson(url) {
+                    if (url === '/api/config/page_config') {
+                        if (stage === 'role') change();
+                        return { success: true, lanlan_name: 'original' };
+                    }
+                    writes.push(url);
+                    if (writes.length === 1 && ['PUT', 'programmatic', 'reselect'].includes(stage)) change();
+                    return { success: true };
+                } },
+                createModelSaveResult: (status, message) => ({ status, message }),
+                t: key => key, showStatus() {}, showModelManagerToast() {}, notifyModelManagerCardSaved() {},
+                clearPendingParameterEditorSaveState() {}, async offerCardFaceAfterModelSave() {}
+            };
+            installModelSaveHandler(context);
+            await save();
+            const expected = stage === 'role' ? [] : ['/api/characters/catgirl/l2d/original'];
+            if (stage === 'never') expected.push('/api/characters/catgirl/original/' + (kind === 'vrm' ? 'lighting' : 'mmd_settings'));
+            assert.deepEqual(writes, expected);
+            assert.equal(Boolean(context.window._savedModelSnapshot), stage === 'never');
+        });
+    }
 }
 
 test('parameter drafts submit immediately across editors even when an earlier response is delayed', async () => {
@@ -1573,6 +1654,54 @@ function createLayoutWindows({ editorSuccess = true, delayEditor = false, clock 
         modelPath, { x: 800, y: 400 }, { x: 1, y: 1 }, {}, null, null, 'replace'
     );
     return { ...home, editor, saveEditor, writes, finishHome: () => resumeHome(), finishEditor: () => resumeEditor() };
+}
+
+for (const scenario of ['drag', 'reset', 'cancelled request', 'superseded', 'viewer', 'cached']) {
+    test(`pagehide sends only the last unsent layout when leaving the page: ${scenario}`, async () => {
+        const requests = [];
+        const events = new EventTarget();
+        let release, cancel, resumeQueue;
+        const { manager, coreWindow } = createPositionSaveHarness(async (_, request) => {
+            requests.push([JSON.parse(request.body).position.x, Boolean(request.keepalive)]);
+            if (requests.length === 1) await new Promise((resolve, reject) => { release = resolve; cancel = reject; });
+            return { json: async () => ({ success: true }) };
+        }, {
+            setTimeout(callback, ms) {
+                if (ms === 0) resumeQueue = callback;
+                else return setTimeout(callback, ms);
+            },
+            clearTimeout
+        });
+        coreWindow.addEventListener = events.addEventListener.bind(events);
+        coreWindow.removeEventListener = events.removeEventListener.bind(events);
+        await manager._savePositionAfterInteraction();
+        manager.currentModel.x = 900;
+        await manager._savePositionAfterInteraction();
+        const reset = manager.resetModelPosition();
+        if (scenario === 'drag') {
+            manager.currentModel.x = 720;
+            await manager._savePositionAfterInteraction();
+        }
+        if (scenario === 'superseded') await manager._beginLive2DLayoutWrite(manager._lastLoadedModelPath).confirm();
+        coreWindow.isViewerMode = scenario === 'viewer';
+        const hide = () => events.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: scenario === 'cached' }));
+        if (scenario === 'cancelled request') {
+            cancel(new TypeError('Failed to fetch'));
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(requests, [[1556, false]]);
+        }
+        hide();
+        const expected = [[1556, false]];
+        if (['drag', 'reset', 'cancelled request'].includes(scenario)) expected.push([scenario === 'drag' ? 720 : 500, true]);
+        assert.deepEqual(requests, expected);
+        resumeQueue?.();
+        release();
+        await reset;
+        await new Promise(resolve => setImmediate(resolve));
+        hide();
+        if (scenario === 'cached') expected.push([900, false], [500, false]);
+        assert.deepEqual(requests, expected);
+    });
 }
 
 for (const scenario of ['success', 'failure', 'other model', 'older editor']) {
