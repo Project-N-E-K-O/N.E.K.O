@@ -113,7 +113,7 @@ class Bridge:
             return
         self._write(answer)
 
-    def serve(self, lines: Any) -> None:
+    def relay_lines(self, lines: Any) -> None:
         threads: list[threading.Thread] = []
         for raw in lines:
             if not raw.strip():
@@ -132,7 +132,7 @@ def main() -> int:
     if not url or not token:
         sys.stderr.write(f"{URL_VARIABLE} and {TOKEN_VARIABLE} are to be set\n")
         return 2
-    Bridge(url, token, sys.stdout.buffer).serve(sys.stdin.buffer)
+    Bridge(url, token, sys.stdout.buffer).relay_lines(sys.stdin.buffer)
     return 0
 
 
