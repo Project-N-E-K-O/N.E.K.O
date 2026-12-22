@@ -1172,6 +1172,10 @@ def _settled(description: str, kind: str, names: tuple[str, ...]) -> str | None:
         ("さくら さんのDM", "dm", ("佐藤さん", "Alex"), None),
         ("お花様のDM", "dm", ("花子", "お花"), "お花"),
         ("さくらのDM", "dm", ("さくらちゃん", "Alex"), "さくらちゃん"),
+        ("さくらのDM", "dm", ("さくらこ", "さくらちゃんこ"), None),
+        ("さくらのDM", "dm", ("さくらさんぽ", "Alex"), None),
+        ("さくらのDM", "dm", ("さくらさんの部屋", "Alex"), "さくらさんの部屋"),
+        ("さくらのDM", "dm", ("さくらちゃんとあそぶ会", "Alex"), "さくらちゃんとあそぶ会"),
         # "with Sakura", or someone called "Sakurato": she is shown the list.
         ("さくらとのDM", "dm", ("さくら", "Alex"), None),
     ],
@@ -1361,6 +1365,33 @@ async def test_an_answer_cut_off_midway_is_not_handed_on_and_stays_counted(host,
     assert await _counted(host) == [(group.id, "delivered")]
 
 
+@pytest.mark.parametrize(
+    ("returned", "status"),
+    [
+        ({"error": "session closed", "cancelled": True, "model_attempted": False}, "void"),
+        ({"error": None, "cancelled": True, "model_attempted": False}, "void"),
+        ({"error": "stopped: free agent daily quota exceeded", "cancelled": False, "model_attempted": False}, "void"),
+        ({"error": "session closed", "cancelled": True, "model_attempted": True}, "delivered"),
+        ({"error": "session closed", "cancelled": True, "model_attempted": None}, "delivered"),
+        ({"error": "ephemeral side-question timed out", "cancelled": True}, "delivered"),
+    ],
+)
+async def test_only_a_question_said_to_have_called_no_model_is_given_back(host, monkeypatch, returned, status):
+    _stand_in(host, monkeypatch)
+
+    async def stopped(session_id: str, question: str, **kwargs: Any) -> dict[str, Any]:
+        return {"answer": "", "text": "", **returned}
+
+    monkeypatch.setattr(host.task_agents, "side_ask", stopped)
+    session = await _task(host, name="job")
+
+    answer = await host.ask_task_agent(session.id, "?", lang="zh")
+
+    assert answer.status == (main_ask.TIMED_OUT if "timed out" in (returned["error"] or "") else main_ask.FAILED)
+    assert answer.model_calls == (0 if status == "void" else 1)
+    assert await _counted(host) == [(session.id, status)]
+
+
 async def test_another_characters_main_conversation_is_refused_as_such(host, monkeypatch):
     copy = _stand_in(host, monkeypatch)
     _b1, mine, _c1 = await host.ledger.bind_channel_session("Lan", "main", "main", title="main:main")
@@ -1376,3 +1407,58 @@ async def test_another_characters_main_conversation_is_refused_as_such(host, mon
     assert not other.session_id
     assert theirs.id not in other.text and (theirs.name or theirs.id) not in other.text
     assert copy.calls == []
+
+
+@pytest.mark.parametrize("reached_the_model", [False, True])
+async def test_a_live_session_stopped_before_its_model_is_called_costs_nothing(monkeypatch, tmp_path, reached_the_model):
+    """The whole way through a real runtime session at work: only what called no model is given back."""
+    from nekopower.runtime.session import TaskAgentSession
+    from tests.unit.nekopower.fakes import ScriptedLLM, finish, say
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, scripted_runtime
+    from tests.unit.nekopower.plugin_server_fake import FakePluginServer
+
+    gate, started, asked = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        started.set()
+        await gate.wait()
+
+    async def hold_the_answer() -> None:
+        asked.set()
+        await asyncio.Event().wait()
+
+    llm = ScriptedLLM([[hold, say("hello"), finish()], [hold_the_answer, say("late"), finish()]])
+    host = make_host(
+        tmp_path / "live",
+        FakePluginServer.install(monkeypatch),
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        comm, _ = await host.ledger.create(
+            lanlan_name="Lan", title="ctx", dispatch_text="hello world", source="dispatch", route="task_agent"
+        )
+        await host.task_agents.submit(comm)
+        await asyncio.wait_for(started.wait(), 10.0)
+        session_id = (await host.ledger.get(comm.id)).session_id
+        if not reached_the_model:
+
+            async def wait_for_the_notes(_self: Any, _messages: Any) -> Any:
+                await hold_the_answer()
+
+            monkeypatch.setattr(TaskAgentSession, "_project_withdrawn_space_notes", wait_for_the_notes)
+
+        asking = asyncio.create_task(host.ask_task_agent(session_id, "?", lang="zh"))
+        await asyncio.wait_for(asked.wait(), 10.0)
+        live = host.task_agents._sessions[comm.id]
+        (ask_id,) = host.task_agents._ephemeral_waiters
+        await host.task_agents._runtime_of(live).cancel_ephemeral(live.session_id, ask_id)
+        answer = await asyncio.wait_for(asking, 10.0)
+
+        assert answer.status == main_ask.FAILED
+        assert answer.model_calls == int(reached_the_model)
+        assert await _counted(host) == [(session_id, "delivered" if reached_the_model else "void")]
+    finally:
+        gate.set()
+        await host.shutdown()

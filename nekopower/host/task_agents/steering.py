@@ -1055,6 +1055,8 @@ class SteeringMixin:
                 "cancelled": bool(event.get("cancelled")),
                 "error": event.get("error"),
                 "truncated": bool(event.get("truncated")),
+                # None where the runtime does not say, and absent on a timeout below.
+                "model_attempted": event.get("model_attempted"),
             }
         except asyncio.TimeoutError:
             self._ephemeral_waiters.pop(ask_id, None)

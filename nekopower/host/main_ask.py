@@ -287,12 +287,16 @@ def _has_kana_name(name: str, text: str) -> bool:
 
     Within a longer run it may be another name: "Haru" is in "Haruto" and
     "Riko" in "Noriko", and the character too many looks like a particle
-    there. What begins with the object particle is the end of a sentence and
-    no name.
+    there. A form of address ends the name only where the run ends with it or
+    a particle follows; in "Sakurachanko" it is part of a longer one. What
+    begins with the object particle is the end of a sentence and no name.
     """
-    from config.prompts.prompts_task_tools import ASK_ROUTE_KANA_TITLES
+    from config.prompts.prompts_task_tools import ASK_ROUTE_KANA_ENDINGS, ASK_ROUTE_KANA_PARTICLES, ASK_ROUTE_KANA_TITLES
 
-    pattern = rf"(?<![ぁ-ゖ]){re.escape(name)}(?:{'|'.join(ASK_ROUTE_KANA_TITLES)}|(?![ぁ-ゖー]))"
+    titles = "|".join(ASK_ROUTE_KANA_TITLES)
+    particles = "|".join(ASK_ROUTE_KANA_ENDINGS + ASK_ROUTE_KANA_PARTICLES)
+    end = "(?![ぁ-ゖー])"
+    pattern = rf"(?<![ぁ-ゖ]){re.escape(name)}(?:{end}|(?:{titles})(?:{end}|{particles}))"
     return name[0] != "を" and re.search(pattern, text) is not None
 
 
@@ -786,10 +790,15 @@ class MainAsk:
         cancelled = bool((result or {}).get("cancelled"))
         if cancelled and "timed out" in error:
             return MainAskAnswer(TIMED_OUT, words["timeout"].format(name=name), "timeout", session.id, 1)
+        if (error or cancelled) and (result or {}).get("model_attempted") is False:
+            # Stopped before the model was called (its session closed, a quota ran out). Only said
+            # so outright: where it is not known, the count stays.
+            await self._ledger.void_main_ask(counted, "not_called")
+            return MainAskAnswer(FAILED, words["failed"].format(name=name), "model_not_called", session.id)
         if error or cancelled:
             # Cut off midway (a model error, a budget or quota that stopped it): what came before is
             # not what that session would say, and is not handed on as if it were. The model was
-            # called, so it stays counted. One that only ran to the output cap is no such case
+            # called, or may have been, so it stays counted. One that only ran to the output cap is no such case
             # (``truncated``, no error): it is handed on, said to be cut.
             reason = "partial_answer" if answer else "side_ask_error"
             return MainAskAnswer(FAILED, words["failed"].format(name=name), reason, session.id, 1)
