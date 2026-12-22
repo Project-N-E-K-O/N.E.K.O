@@ -2321,7 +2321,7 @@
         "modelSavedPositionFailed": "模型設置保存成功，位置保存失敗!",
         "positionSaveFailedSuffix": "位置保存失敗",
         "saveFailedGeneral": "保存失敗!",
-        "uploadSuccess": "成功: {{message}}",
+        "modelUploaded": "模型 {{name}} 上傳成功",
         "uploadFailed": "失敗: {{error}}",
         "uploadError": "上傳失敗: {{error}}",
         "uploadingMotion": "正在上傳動作文件...",
@@ -2352,7 +2352,6 @@
         "vrmModelLoaded": "VRM 模型 {{model}} 加載成功",
         "vrmModelLoadFailed": "加載 VRM 模型失敗: {{error}}。您仍可以保存模型設置。",
         "uploadingVRMModel": "正在上傳 VRM 模型...",
-        "uploadVRMSuccess": "成功: {{message}}",
         "uploadVRMFailed": "失敗: {{error}}",
         "uploadVRMError": "上傳失敗: {{error}}",
         "waitingVRMLoader": "正在初始化 VRM 管理器...",
@@ -6094,6 +6093,50 @@
         }
     },
     "modelManager": {
+        "initErrorStatus": "初始化錯誤: {{error}}",
+        "asyncErrorStatus": "非同步錯誤: {{error}}",
+        "initFailedStatus": "初始化失敗: {{error}}",
+        "live2dManagerMissing": "Live2D 管理器沒有載入成功，請重新整理頁面後再試",
+        "sceneIncomplete": "3D 場景沒有準備好，請重新整理頁面後再試",
+        "requestFailed": "網路請求失敗 (HTTP {{status}})",
+        "requestTimedOut": "請求逾時，請檢查後端服務",
+        "fileError": {
+            "no_file": "沒有選擇檔案",
+            "invalid_name": "「{{name}}」不能用作檔案名稱或模型名稱",
+            "invalid_path": "檔案路徑無效",
+            "invalid_upload_path": "上傳的檔案路徑無效: {{file}}",
+            "wrong_format": "檔案必須是 {{formats}} 格式",
+            "already_exists": "{{name}} 已存在，請先刪除或重新命名",
+            "unreachable_name_taken": "{{name}} 與使用者 VRM 資料夾中無法存取的項目 {{entry}} 同名（可能是指向無權限位置或資料夾外的連結），請在該資料夾中手動刪除這個項目後再上傳",
+            "too_large": "檔案過大，最大允許 {{max_mb}}MB",
+            "package_too_large": "模型包過大，最大允許 {{max_mb}}MB",
+            "folder_unavailable": "無法建立或開啟存放模型的資料夾",
+            "save_failed": "儲存檔案失敗: {{detail}}",
+            "invalid_json": "檔案內容不是有效的 JSON",
+            "model_missing": "模型不存在",
+            "config_missing": "沒有找到 {{formats}} 檔案",
+            "multiple_models": "上傳的檔案裡有多個 {{formats}} 檔案，請只保留一個",
+            "needs_folder": "模型檔案必須放在模型自己的資料夾裡",
+            "invalid_zip": "ZIP 檔案無效或已損壞",
+            "zip_too_many_files": "ZIP 裡有 {{files}} 個檔案，超過上限 {{max_files}}",
+            "zip_too_large": "ZIP 解壓縮後有 {{size_mb}}MB，超過上限 {{max_mb}}MB",
+            "no_model_in_zip": "ZIP 裡沒有找到 .pmx 或 .pmd 模型檔案",
+            "reserved_name": "「{{name}}」是保留名稱，不能用作模型資料夾",
+            "builtin_protected": "只能刪除自己匯入的模型，內建模型不能刪除",
+            "folder_has_model": "這個資料夾裡有模型檔案，不能整個刪除。請在清單裡選取具體的模型再刪除",
+            "protected_folder": "模型 {{name}} 在受 Windows 安全原則保護的資料夾裡，無法自動刪除。請在檔案總管中手動刪除: {{folder}}",
+            "delete_failed": "刪除失敗，資料夾還在: {{folder}}",
+            "pngtuber_wrong_type": "model.json 裡的 model_type 必須是 pngtuber",
+            "pngtuber_idle_missing": "PNGTuber 模型缺少待機圖（idle_image）",
+            "pngtuber_image_path_invalid": "{{field}} 的路徑無效: {{file}}",
+            "pngtuber_image_format": "{{field}} 的圖片格式不支援: {{file}}",
+            "pngtuber_image_missing": "{{field}} 引用的檔案不存在: {{file}}",
+            "pngtuber_multiple_saves": "有多個 PNGTuber Plus .save 檔案，不知道該匯入哪一個。請只保留一個，或把要匯入的放在根目錄並命名為 {{expected}}。找到的檔案: {{files}}",
+            "pngtuber_remix_failed": "辨識到 PNGTubeRemix 模型，但轉換失敗: {{detail}}",
+            "pngtuber_veadotube_unsupported": "辨識到 veadotube 模型，但暫不支援這個版本的格式",
+            "pngtuber_images_only": "只找到圖片，沒有 model.json 或 PNGTuber 專案檔。請改用兩張圖匯入，或補上待機和說話的設定",
+            "pngtuber_project_missing": "資料夾根目錄裡沒有 model.json，也沒有 .save、.pngRemix、.veadomini 或 .veado 專案檔"
+        },
         "vrmLoadingDependencies": "[VRM] 開始加載依賴模塊",
         "broadcastChannelInitialized": "[CrossPageComm] model_manager BroadcastChannel 已初始化",
         "broadcastChannelUnavailable": "[CrossPageComm] BroadcastChannel 不可用，將使用 localStorage 後備方案",
@@ -7510,6 +7553,7 @@
         "unlocked": "成就解鎖: {{description}}"
     },
     "cardExport": {
+        "defaultCardFaceUploadTimeout": "預設卡面上傳逾時，請稍後再試",
         "title": "卡面製作",
         "loadingModel": "正在載入模型，載入完成後才能儲存或關閉",
         "selectCharacter": "選擇角色",
@@ -8844,6 +8888,10 @@
         }
     },
     "visit": {
+        "catWorld": {
+            "questionBlock": "共享問號塊",
+            "yarnBall": "共享毛線球"
+        },
         "catScene": {
             "title": "貓貓串門",
             "active": "正在串門",
@@ -9680,6 +9728,18 @@
             },
             "petAway": "她現在不在桌面上，這些設定要等她回來才能改",
             "petAwaySome": "她現在不在桌面上，其餘的設定要等她回來才能改"
+        }
+    },
+    "forgeDrop": {
+        "ticketLabel": "{{rarity}} 鍛造券，{{reason}}，持有 {{count}} 張",
+        "reason": {
+            "careerFirst": "生涯第一張鍛造券",
+            "emotion_combo": "喵現在超開心～",
+            "5rounds": "陪喵聊了好一會兒",
+            "idle": "喵一直在等你回來",
+            "minigame": "陪喵玩了小遊戲",
+            "like_daily": "每日按讚獎勵",
+            "other": "一個小小的奇遇"
         }
     }
 }

@@ -40,6 +40,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from .mmd_router import _file_check
+from .model_file_errors import model_file_error
 from .shared_state import get_config_manager
 from .system_router._shared import _validate_local_mutation_request
 from .workshop_router import get_subscribed_workshop_items
@@ -117,12 +118,12 @@ async def _handle_vrm_file_upload(
     """Common streaming logic for handling file uploads, nya~"""
     try:
         if not file:
-            return JSONResponse(status_code=400, content={"success": False, "error": "没有上传文件"})
+            return model_file_error("no_file", "没有上传文件")
         
         # Check the file extension.
         filename = file.filename
         if not filename or not filename.lower().endswith(allowed_extension):
-            return JSONResponse(status_code=400, content={"success": False, "error": f"文件必须是{allowed_extension}格式"})
+            return model_file_error("wrong_format", f"文件必须是{allowed_extension}格式", formats=allowed_extension)
         
         # Use only the basename, avoiding uploaded subdirectories.
         filename = Path(filename).name
@@ -130,34 +131,27 @@ async def _handle_vrm_file_upload(
         if allowed_extension == '.vrm':
             model_name = filename[:-len(allowed_extension)]
             if not _is_valid_vrm_model_name(model_name):
-                return JSONResponse(status_code=400, content={
-                    "success": False,
-                    "error": f"无效的模型名称: {model_name!r}"
-                })
+                return model_file_error("invalid_name", f"无效的模型名称: {model_name!r}", name=model_name)
             config_mgr = get_config_manager()
             builtin_dir = config_mgr.project_root / 'static' / 'vrm'
             if _vrm_model_stem_exists(model_name, (builtin_dir, target_dir)):
                 unreachable = _uncheckable_vrm_link_taking_name(model_name, (builtin_dir, target_dir), target_dir)
                 if unreachable is not None:
                     # The model list skips this entry, so it is not in the delete dialog either.
-                    return JSONResponse(status_code=400, content={
-                        "success": False,
-                        "error": f"{file_type_name} {filename} 与用户 VRM 文件夹中无法访问的条目 {unreachable.name} 同名"
-                                 f"（可能是指向无权限位置或文件夹外的链接），请在该文件夹中手动删除这个条目后再上传"
-                    })
-                return JSONResponse(status_code=400, content={
-                    "success": False,
-                    "error": f"{file_type_name} {filename} 已存在，请先删除或重命名现有模型"
-                })
+                    return model_file_error(
+                        "unreachable_name_taken",
+                        f"{file_type_name} {filename} 与用户 VRM 文件夹中无法访问的条目 {unreachable.name} 同名"
+                        f"（可能是指向无权限位置或文件夹外的链接），请在该文件夹中手动删除这个条目后再上传",
+                        name=filename,
+                        entry=unreachable.name,
+                    )
+                return model_file_error("already_exists", f"{file_type_name} {filename} 已存在，请先删除或重命名现有模型", name=filename)
         
         # Use safe path helpers to prevent path traversal.
         target_file_path, path_error = safe_vrm_path(target_dir, filename, subdir)
         if target_file_path is None:
             logger.warning(f"路径穿越尝试被阻止: {filename!r} - {path_error}")
-            return JSONResponse(status_code=400, content={
-                "success": False,
-                "error": path_error
-            })
+            return model_file_error("invalid_path", path_error)
         if allowed_extension == '.vrm':
             from services.model_workshop.runtime import reject_managed_upload
             try:
@@ -196,10 +190,7 @@ async def _handle_vrm_file_upload(
             error_msg = f"{file_type_name} {filename} 已存在"
             if not subdir:  # Add this notice only for the main model.
                 error_msg += "，请先删除或重命名现有模型"
-            return JSONResponse(status_code=400, content={
-                "success": False,
-                "error": error_msg
-            })
+            return model_file_error("already_exists", error_msg, name=filename)
         except ValueError as ve:
             if str(ve) == "FILE_TOO_LARGE":
                 try:
@@ -207,10 +198,11 @@ async def _handle_vrm_file_upload(
                 except Exception:
                     pass
                 logger.warning(f"文件过大: {filename} ({total_size / (1024*1024):.2f}MB > {MAX_FILE_SIZE / (1024*1024)}MB)")
-                return JSONResponse(status_code=400, content={
-                    "success": False,
-                    "error": f"文件过大，最大允许 {MAX_FILE_SIZE // (1024*1024)}MB"
-                })
+                return model_file_error(
+                    "too_large",
+                    f"文件过大，最大允许 {MAX_FILE_SIZE // (1024*1024)}MB",
+                    max_mb=MAX_FILE_SIZE // (1024 * 1024),
+                )
             if opened_holder:
                 try:
                     await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
@@ -224,10 +216,7 @@ async def _handle_vrm_file_upload(
                     await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
                 except Exception:
                     pass
-            return JSONResponse(status_code=500, content={
-                "success": False,
-                "error": f"保存文件失败: {str(e)}"
-            })
+            return model_file_error("save_failed", f"保存文件失败: {str(e)}", status_code=500, detail=str(e))
         except BaseException:
             if opened_holder:
                 try:
@@ -294,7 +283,7 @@ async def upload_vrm_model(file: UploadFile = File(...)):
     # Get VRM directory under user Documents.
     config_mgr = get_config_manager()
     if not config_mgr.ensure_vrm_directory():
-        return JSONResponse(status_code=500, content={"success": False, "error": "VRM目录创建失败"})
+        return model_file_error("folder_unavailable", "VRM目录创建失败", status_code=500)
     user_vrm_dir = config_mgr.vrm_dir
     
     return await _handle_vrm_file_upload(file, user_vrm_dir, '.vrm', 'VRM模型')
@@ -306,7 +295,7 @@ async def upload_vrm_animation(file: UploadFile = File(...)):
     # Get VRM directory under user Documents (ensure_vrm_directory also creates animation).
     config_mgr = get_config_manager()
     if not config_mgr.ensure_vrm_directory():
-        return JSONResponse(status_code=500, content={"success": False, "error": "VRM目录创建失败"})
+        return model_file_error("folder_unavailable", "VRM目录创建失败", status_code=500)
     user_vrm_dir = config_mgr.vrm_dir
     
     return await _handle_vrm_file_upload(file, user_vrm_dir, '.vrma', '动作文件', 'animation')
@@ -650,11 +639,11 @@ async def delete_vrm_model(request: Request):
         body = await request.json()
         url = body.get('url', '')
         if not url or not isinstance(url, str):
-            return JSONResponse(status_code=400, content={"success": False, "error": "缺少 url 参数"})
+            return model_file_error("invalid_path", "缺少 url 参数")
 
         # Allow deletion only under /user_vrm/.
         if not url.startswith(VRM_USER_PATH + '/'):
-            return JSONResponse(status_code=400, content={"success": False, "error": "只能删除用户导入的 VRM 模型"})
+            return model_file_error("builtin_protected", "只能删除用户导入的 VRM 模型")
 
         rel = url[len(VRM_USER_PATH) + 1:]  # Strip '/user_vrm/'.
         config_mgr = get_config_manager()
@@ -663,13 +652,13 @@ async def delete_vrm_model(request: Request):
         try:
             filename = unquote(rel, errors='strict')
         except UnicodeDecodeError:
-            return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型路径"})
+            return model_file_error("invalid_path", "无效的模型路径")
         if not _is_vrm_basename(filename):
-            return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型路径"})
+            return model_file_error("invalid_path", "无效的模型路径")
         entry = vrm_dir / filename
         target = entry.resolve()
         if not target.is_relative_to(vrm_dir.resolve()):
-            return JSONResponse(status_code=400, content={"success": False, "error": "路径越界"})
+            return model_file_error("invalid_path", "路径越界")
         found = _file_check(target)
         missing = not found
         if entry.is_symlink() and (found or _is_unverifiable_vrm_link(entry)):
@@ -677,11 +666,11 @@ async def delete_vrm_model(request: Request):
             target = entry
             missing = False
         if missing and entry.is_symlink():
-            return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
+            return model_file_error("model_missing", "模型文件不存在", status_code=404)
         if await _delete_managed_vrm(config_mgr, target, missing=missing):
             return {"success": True, "deleted": True}
         if missing:
-            return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
+            return model_file_error("model_missing", "模型文件不存在", status_code=404)
         target.unlink()
         await _cleanup_vrm_model_configs(target.stem)
         logger.info(f"已删除 VRM 模型: {target.name}")

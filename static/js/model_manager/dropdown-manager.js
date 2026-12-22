@@ -11,29 +11,34 @@ const _markGlobalStatusErrorDot = () => {
     dot.classList.remove('nk-status-dot--ok', 'nk-status-dot--warn', 'nk-status-dot--primary');
     dot.classList.add('nk-status-dot--error');
 };
+const _showGlobalStatusError = (key, fallback, error) => {
+    const statusSpan = document.getElementById('status-text');
+    if (statusSpan) {
+        // 这里可能比后面的脚本先执行到，翻译和写字的函数不一定已经加载
+        const text = typeof modelManagerText === 'function' ? modelManagerText(key, fallback, { error }) : fallback;
+        if (typeof window.writeModelManagerStatusText === 'function') {
+            window.writeModelManagerStatusText(statusSpan, text);
+        } else {
+            statusSpan.removeAttribute('data-i18n');
+            statusSpan.textContent = text;
+            statusSpan.title = text;
+        }
+    }
+    _markGlobalStatusErrorDot();
+};
 window.addEventListener('error', (event) => {
     // 忽略浏览器扩展/Electron IPC 的已知无害错误
     const msg = event.message || '';
     if (msg.includes('message channel closed') || msg.includes('Extension context invalidated')) return;
     console.error('[model_manager] 全局错误:', event.error || msg);
-    const statusSpan = document.getElementById('status-text');
-    if (statusSpan) {
-        statusSpan.textContent = `初始化错误: ${msg}`;
-        statusSpan.title = statusSpan.textContent;
-    }
-    _markGlobalStatusErrorDot();
+    _showGlobalStatusError('modelManager.initErrorStatus', `初始化错误: ${msg}`, msg);
 });
 window.addEventListener('unhandledrejection', (event) => {
     const reason = event.reason?.message || String(event.reason || '');
     // 忽略浏览器扩展/Electron IPC 的已知无害错误
     if (reason.includes('message channel closed') || reason.includes('Extension context invalidated')) return;
     console.error('[model_manager] 未处理的 Promise 拒绝:', event.reason);
-    const statusSpan = document.getElementById('status-text');
-    if (statusSpan) {
-        statusSpan.textContent = `异步错误: ${reason}`;
-        statusSpan.title = statusSpan.textContent;
-    }
-    _markGlobalStatusErrorDot();
+    _showGlobalStatusError('modelManager.asyncErrorStatus', `异步错误: ${reason}`, reason);
 });
 
 // ===== 选项条统一管理器 =====
@@ -121,14 +126,14 @@ class DropdownManager {
 
     getDefaultLabel() {
         if (this.config.defaultTextKey && window.t && typeof window.t === 'function') {
-            return window.t(this.config.defaultTextKey);
+            return window.t(this.config.defaultTextKey, this.config.defaultText);
         }
         return this.config.defaultText;
     }
 
     getIconAltText() {
         if (this.config.iconAltKey && window.t && typeof window.t === 'function') {
-            return window.t(this.config.iconAltKey);
+            return window.t(this.config.iconAltKey, this.config.iconAlt);
         }
         return this.config.iconAlt;
     }

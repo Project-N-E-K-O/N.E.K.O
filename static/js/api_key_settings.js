@@ -388,10 +388,10 @@ function updateMimoTokenPlanControls() {
         assistInput.readOnly = active;
         if (active) {
             assistInput.placeholder = window.t
-                ? window.t('api.mimoApiKeyLockedByTokenPlan')
+                ? window.t('api.mimoApiKeyLockedByTokenPlan', 'MiMo Token Plan is enabled; this key is not used')
                 : 'MiMo Token Plan is enabled; this key is not used';
         } else if (assistInput.dataset.disabledByFreeAssist !== 'true') {
-            assistInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder') : '留空使用管理簿对应 Key';
+            assistInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder', '留空使用管理簿对应 Key') : '留空使用管理簿对应 Key';
         }
     }
 
@@ -568,7 +568,7 @@ function showAliyunUsApiWarningModal() {
     if (!modal) {
         showStatus(
             window.t
-                ? window.t('api.aliyunUsApiWarning.message')
+                ? window.t('api.aliyunUsApiWarning.message', '当前使用了阿里的美国API，不支持TTS与实时语音，建议更换阿里的新加坡API')
                 : '当前使用了阿里的美国API，不支持TTS与实时语音，建议更换阿里的新加坡API',
             'error'
         );
@@ -1015,7 +1015,7 @@ function renderKeyBook(registry, providers) {
         const input = document.createElement('input');
         input.type = 'text';
         input.id = `keyBookInput_${providerKey}`;
-        input.placeholder = window.t ? window.t('api.keyBookKeyPlaceholder') : 'Enter API Key';
+        input.placeholder = window.t ? window.t('api.keyBookKeyPlaceholder', 'Enter API Key') : 'Enter API Key';
         input.dataset.providerKey = providerKey;
         attachMaskBehavior(input);
         row.appendChild(input);
@@ -1045,10 +1045,10 @@ function createDoubaoVoiceManagementSettings() {
     fieldset.className = 'doubao-voice-management-settings';
     fieldset.style.cssText = 'margin: 8px 0 18px; padding: 12px; border: 1px solid var(--nk-line); border-radius: 10px;';
     const legend = document.createElement('legend');
-    legend.textContent = window.t ? window.t('voice.remote.managementTitle') : 'Doubao voice management';
+    legend.textContent = window.t ? window.t('voice.remote.managementTitle', 'Doubao voice management') : 'Doubao voice management';
     fieldset.appendChild(legend);
     const hint = document.createElement('p');
-    hint.textContent = window.t ? window.t('voice.remote.managementHint') : 'List queries require management credentials, plus ProjectName (new API) or AppId (legacy API). Manual import uses existing synthesis settings.';
+    hint.textContent = window.t ? window.t('voice.remote.managementHint', 'List queries require management credentials, plus ProjectName (new API) or AppId (legacy API). Manual import uses existing synthesis settings.') : 'List queries require management credentials, plus ProjectName (new API) or AppId (legacy API). Manual import uses existing synthesis settings.';
     fieldset.appendChild(hint);
     for (const [field, labelKey, secret] of DOUBAO_VOICE_MANAGEMENT_FIELDS) {
         const row = document.createElement('div');
@@ -1891,7 +1891,7 @@ function populateModelProviderDropdowns() {
         // custom
         const optCustom = document.createElement('option');
         optCustom.value = 'custom';
-        optCustom.textContent = window.t ? window.t('api.customModelProviderCustom') : '自定义';
+        optCustom.textContent = window.t ? window.t('api.customModelProviderCustom', '自定义') : '自定义';
         optCustom.setAttribute('data-i18n', 'api.customModelProviderCustom');
         sel.appendChild(optCustom);
 
@@ -1973,7 +1973,7 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
         if (!input) return;
         setMaskedInput(input, value || '');
         input.setAttribute('readonly', 'readonly');
-        input.placeholder = window.t ? window.t('api.keyAutoFilledFromKeyBook') : 'Key从API管理簿自动填充';
+        input.placeholder = window.t ? window.t('api.keyAutoFilledFromKeyBook', 'Key从API管理簿自动填充') : 'Key从API管理簿自动填充';
         ensureKeyBookLink(input, providerKey);
     };
 
@@ -2164,7 +2164,7 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
         setKeyReadonly(keyInput, bookKey, provider);
         if (pInfo.auth_type === 'oauth' && keyInput) {
             setMaskedInput(keyInput, '');
-            keyInput.placeholder = window.t ? window.t('api.chatgpt.managed') : 'Managed by ChatGPT sign-in';
+            keyInput.placeholder = window.t ? window.t('api.chatgpt.managed', 'Managed by ChatGPT sign-in') : 'Managed by ChatGPT sign-in';
             removeKeyBookLink(keyInput);
         }
     }
@@ -2329,7 +2329,7 @@ function ensureKeyBookLink(input, providerKey = '') {
         link.href = 'javascript:void(0)';
         link.className = 'key-book-shortcut';
         link.setAttribute('data-i18n', 'api.goToKeyBook');
-        link.textContent = window.t ? window.t('api.goToKeyBook') : '前往管理簿';
+        link.textContent = window.t ? window.t('api.goToKeyBook', '前往管理簿') : '前往管理簿';
         link.style.cssText = 'font-size: 0.85em; color: var(--nk-primary-ink); cursor: pointer; white-space: nowrap;';
         link.addEventListener('click', (e) => {
             e.preventDefault();
@@ -3255,16 +3255,16 @@ async function loadCurrentApiKey() {
                 : {};
             // 设置API Key显示
             if (data.enableCustomApi) {
-                showCurrentApiKey(window.t ? window.t('api.currentUsingCustomApi') : '当前使用：按功能单独指定模型', '', true);
+                showCurrentApiKey(window.t ? window.t('api.currentUsingCustomApi', '当前使用：按功能单独指定模型') : '当前使用：按功能单独指定模型', '', true);
             } else if (data.api_key) {
                 // 免费判定只看 core：assist=free 配付费 core 时 coreApiKey 是真实付费 Key。
                 if (data.api_key === 'free-access' || data.coreApi === 'free') {
-                    showCurrentApiKey(window.t ? window.t('api.currentUsingFreeVersion') : '当前使用：免费版（无需API Key）', 'free-access', true);
+                    showCurrentApiKey(window.t ? window.t('api.currentUsingFreeVersion', '当前使用：免费版（无需API Key）') : '当前使用：免费版（无需API Key）', 'free-access', true);
                 } else {
                     showCurrentApiKey(window.t ? window.t('api.currentApiKey', { key: maskApiKey(data.api_key) }) : `当前API Key: ${maskApiKey(data.api_key)}`, data.api_key, true);
                 }
             } else {
-                showCurrentApiKey(window.t ? window.t('api.currentNoApiKey') : '当前暂未设置API Key', '', false);
+                showCurrentApiKey(window.t ? window.t('api.currentNoApiKey', '当前暂未设置API Key') : '当前暂未设置API Key', '', false);
             }
 
             // 辅助函数：设置输入框的值和占位符
@@ -3282,7 +3282,7 @@ async function loadCurrentApiKey() {
             if (apiKeyInput) {
                 if (data.api_key === 'free-access' || data.coreApi === 'free') {
                     // 免费版本：显示用户友好的文本
-                    apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+                    apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
                 } else if (data.api_key) {
                     // 有API Key时设置
                     setMaskedInput(apiKeyInput, data.api_key, data.api_key_display);
@@ -3573,11 +3573,11 @@ async function loadCurrentApiKey() {
             }
 
         } else {
-            showCurrentApiKey(window.t ? window.t('api.getCurrentApiKeyFailed') : '获取当前API Key失败', '', false);
+            showCurrentApiKey(window.t ? window.t('api.getCurrentApiKeyFailed', '获取当前API Key失败') : '获取当前API Key失败', '', false);
         }
     } catch (error) {
         console.error('loadCurrentApiKey error:', error);
-        showCurrentApiKey(window.t ? window.t('api.errorGettingCurrentApiKey') : '获取当前API Key时出错', '', false);
+        showCurrentApiKey(window.t ? window.t('api.errorGettingCurrentApiKey', '获取当前API Key时出错') : '获取当前API Key时出错', '', false);
     } finally {
         _isLoadingSavedConfig = false;
         // 缓存仅覆盖保存成功后的这一次重载。页面刷新或后续普通加载仍绝不回显密钥。
@@ -3696,7 +3696,7 @@ async function fetchGptSovitsVoices(silent = false) {
     const currentValue = hiddenInput ? hiddenInput.value : '';
 
     // 显示加载状态
-    grid.innerHTML = '<div class="gsv-voices-loading">' + _escHtml(window.t ? window.t('api.loadingConfig') : '正在加载...') + '</div>';
+    grid.innerHTML = '<div class="gsv-voices-loading">' + _escHtml(window.t ? window.t('api.loadingConfig', '正在加载...') : '正在加载...') + '</div>';
 
     try {
         const resp = await fetch('/api/config/gptsovits/list_voices', {
@@ -3710,7 +3710,7 @@ async function fetchGptSovitsVoices(silent = false) {
             grid.innerHTML = '';
 
             if (result.voices.length === 0) {
-                grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsNoVoices') : '-- 无可用配置 --') + '</div>';
+                grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsNoVoices', '-- 无可用配置 --') : '-- 无可用配置 --') + '</div>';
             } else {
                 let hasSelectedCard = false;
                 result.voices.forEach(v => {
@@ -3776,15 +3776,15 @@ async function fetchGptSovitsVoices(silent = false) {
             }
         } else {
             const _errMsg = (result.code && window.t) ? window.t('errors.' + result.code, result.details || {}) : result.error;
-            grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败')) + '</div>';
+            grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败')) + '</div>';
             if (!silent) {
-                showStatus(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败'), 'error');
+                showStatus(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败'), 'error');
             }
         }
     } catch (e) {
-        grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败') + '</div>';
+        grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败') + '</div>';
         if (!silent) {
-            showStatus(window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败: ' + e.message, 'error');
+            showStatus(window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败: ' + e.message, 'error');
         }
     }
 }
@@ -3835,7 +3835,7 @@ function updateAssistApiKeyInputAvailability() {
     assistApiKeyInput.required = false;
 
     if (isFreeAssistApi) {
-        const freeText = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+        const freeText = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
         assistApiKeyInput.placeholder = freeText;
         assistApiKeyInput.dataset.realKey = '';
         delete assistApiKeyInput.dataset.maskedSecret;
@@ -3845,7 +3845,7 @@ function updateAssistApiKeyInputAvailability() {
         return;
     }
 
-    assistApiKeyInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder') : '留空使用管理簿对应 Key';
+    assistApiKeyInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder', '留空使用管理簿对应 Key') : '留空使用管理簿对应 Key';
     if (isFreeVersionText(getRealKey(assistApiKeyInput))) {
         setMaskedInput(assistApiKeyInput, '');
     }
@@ -3894,11 +3894,11 @@ function toggleCustomApi(skipAutoFill) {
     const freeVersionHint = document.getElementById('freeVersionHint');
     if (freeVersionHint) {
         if (isCustomEnabled) {
-            freeVersionHint.textContent = window.t ? window.t('api.customApiEnabledHint') : '（已开启按功能单独指定模型）';
+            freeVersionHint.textContent = window.t ? window.t('api.customApiEnabledHint', '（已开启按功能单独指定模型）') : '（已开启按功能单独指定模型）';
             freeVersionHint.style.color = 'var(--nk-warn)';
             freeVersionHint.style.display = 'inline';
         } else if (isFreeVersion) {
-            freeVersionHint.textContent = window.t ? window.t('api.freeVersionHint') : '（免费版无需填写）';
+            freeVersionHint.textContent = window.t ? window.t('api.freeVersionHint', '（免费版无需填写）') : '（免费版无需填写）';
             freeVersionHint.style.color = 'var(--nk-ok)';
             freeVersionHint.style.display = 'inline';
         } else {
@@ -4065,7 +4065,7 @@ function confirmClearCustomApi() {
     // 隐藏的旧看图配置没有输入框，清空时随这次保存一起清掉。
     _clearLegacyVisionOnSave = true;
     updateLegacyVisionNotice();
-    showStatus(window.t ? window.t('api.clearCustomApiSuccess') : '单独指定的模型已清空，请点击「保存设置」保存更改', 'success');
+    showStatus(window.t ? window.t('api.clearCustomApiSuccess', '单独指定的模型已清空，请点击「保存设置」保存更改') : '单独指定的模型已清空，请点击「保存设置」保存更改', 'success');
 }
 
 // 打开插件面板的 Plugin API 页：与 HUD「管理面板」同一套应用内窗口逻辑。
@@ -4225,7 +4225,7 @@ async function save_button_down(e) {
     if (!workspacePayload) {
         updateBailianWorkspaceControls();
         goToSaveBlocker('bailianWorkspaceIdInput');
-        showStatus(window.t ? window.t('api.bailianWorkspaceIdInvalid') : '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID', 'error');
+        showStatus(window.t ? window.t('api.bailianWorkspaceIdInvalid', '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID') : '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID', 'error');
         return;
     }
 
@@ -4262,7 +4262,7 @@ async function save_button_down(e) {
     // 绕过了下方的空 Key 校验时）会把空 coreApi 写盘，后端解析时会把空值兜底成别的
     // 服务商，导致免费版被悄悄切走、key 失效。一律中止保存并提示稍候重试，绝不写空 provider。
     if (!coreApi) {
-        showStatus(window.t ? window.t('api.configNotReady') : '配置尚未加载完成，请稍候重试', 'error');
+        showStatus(window.t ? window.t('api.configNotReady', '配置尚未加载完成，请稍候重试') : '配置尚未加载完成，请稍候重试', 'error');
         return;
     }
 
@@ -4385,7 +4385,7 @@ async function save_button_down(e) {
         const url = gptsovitsConfigForSave.url || '';
         if (!/^https?:\/\//.test(url)) {
             goToSaveBlocker('gptsovitsApiUrl', 'tts');
-            showStatus(window.t ? window.t('api.gptsovitsApiUrlRequired') : '请填写正确的 http/https API URL', 'error');
+            showStatus(window.t ? window.t('api.gptsovitsApiUrlRequired', '请填写正确的 http/https API URL') : '请填写正确的 http/https API URL', 'error');
             return;
         }
     }
@@ -4407,7 +4407,7 @@ async function save_button_down(e) {
     // 免费版和启用自定义API时不需要API Key检查
     if (!enableCustomApi && coreApi !== 'free' && !apiKeyForSave) {
         goToSaveBlocker('apiKeyInput');
-        showStatus(window.t ? window.t('api.pleaseEnterApiKeyError') : '请输入API Key', 'error');
+        showStatus(window.t ? window.t('api.pleaseEnterApiKeyError', '请输入API Key') : '请输入API Key', 'error');
         return;
     }
 
@@ -4742,7 +4742,7 @@ async function saveApiKey(params) {
 
     // 确保apiKey是有效的字符串
     if (!enableCustomApi && coreApi !== 'free' && (!apiKey || typeof apiKey !== 'string')) {
-        showStatus(window.t ? window.t('api.apiKeyInvalid') : 'API Key无效', 'error');
+        showStatus(window.t ? window.t('api.apiKeyInvalid', 'API Key无效') : 'API Key无效', 'error');
         return;
     }
 
@@ -4767,7 +4767,7 @@ async function saveApiKey(params) {
                 if (result.sessions_ended && result.sessions_ended > 0) {
                     statusMessage = window.t ? window.t('api.saveSuccessWithReset', { count: result.sessions_ended }) : `API Key保存成功！已重置 ${result.sessions_ended} 个活跃对话，对话页面将自动刷新。`;
                 } else {
-                    statusMessage = window.t ? window.t('api.saveSuccessReload') : 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。';
+                    statusMessage = window.t ? window.t('api.saveSuccessReload', 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。') : 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。';
                 }
                 showStatus(statusMessage, 'success');
                 // The subscriptions panel marks which features a subscription took; a
@@ -4799,11 +4799,11 @@ async function saveApiKey(params) {
                     });
                 }
             } else {
-                const errorMsg = result.error || (window.t ? window.t('common.unknownError') : '未知错误');
+                const errorMsg = result.error || (window.t ? window.t('common.unknownError', '未知错误') : '未知错误');
                 showStatus(window.t ? window.t('api.saveFailed', { error: errorMsg }) : '保存失败: ' + errorMsg, 'error');
             }
         } else {
-            showStatus(window.t ? window.t('api.saveNetworkError') : '保存失败，请检查网络连接', 'error');
+            showStatus(window.t ? window.t('api.saveNetworkError', '保存失败，请检查网络连接') : '保存失败，请检查网络连接', 'error');
         }
 
         // 无论成功还是失败，都重新加载当前API Key
@@ -4841,7 +4841,7 @@ async function confirmApiKeyChange() {
         pendingApiKey = null;
         await saveApiKey(apiKeyToSave);
     } else {
-        showStatus(window.t ? window.t('api.apiKeyInvalidRetry') : 'API Key无效，请重新输入', 'error');
+        showStatus(window.t ? window.t('api.apiKeyInvalidRetry', 'API Key无效，请重新输入') : 'API Key无效，请重新输入', 'error');
         closeWarningModal();
         pendingApiKey = null;
     }
@@ -4853,7 +4853,7 @@ function isFreeVersionText(value) {
     const v = value.trim();
     if (!v) return false;
     if (v === 'free-access') return true;
-    const translated = (window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key');
+    const translated = (window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key');
     if (v === translated) return true;
     return false;
 }
@@ -4878,16 +4878,16 @@ function updateAssistApiRecommendation() {
     const freeOption = assistApiSelect.querySelector('option[value="free"]');
     if (freeOption) {
         freeOption.disabled = false;
-        freeOption.textContent = window.t ? window.t('api.freeVersion') : '免费版';
+        freeOption.textContent = window.t ? window.t('api.freeVersion', '免费版') : '免费版';
     }
 
     if (selectedCoreApi === 'free') {
         // core=free 仅锁核心 API Key，辅助 Key 输入是否可用由辅助服务商自身决定。
         if (apiKeyInput) {
             apiKeyInput.disabled = true;
-            apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+            apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
             apiKeyInput.required = false;
-            apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+            apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
         }
         if (freeVersionHint) {
             freeVersionHint.style.display = 'inline';
@@ -4909,7 +4909,7 @@ function updateAssistApiRecommendation() {
     } else {
         if (apiKeyInput) {
             apiKeyInput.disabled = false;
-            apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey') : '请输入您的API Key';
+            apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey', '请输入您的API Key') : '请输入您的API Key';
             apiKeyInput.required = true;
             if (isFreeVersionText(getRealKey(apiKeyInput))) {
                 setMaskedInput(apiKeyInput, '');
@@ -6803,7 +6803,7 @@ async function initializePage() {
         const providersLoaded = await loadApiProviders();
 
         if (!providersLoaded) {
-            throw new Error(window.t ? window.t('api.loadProvidersFailed') : '加载API服务商选项失败');
+            throw new Error(window.t ? window.t('api.loadProvidersFailed', '加载API服务商选项失败') : '加载API服务商选项失败');
         }
 
         await loadCurrentApiKey();
@@ -6822,13 +6822,13 @@ async function initializePage() {
 
             if (selectedCoreApi === 'free') {
                 apiKeyInput.disabled = true;
-                apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+                apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
                 apiKeyInput.required = false;
-                apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+                apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
                 freeVersionHint.style.display = 'inline';
             } else {
                 apiKeyInput.disabled = false;
-                apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey') : '请输入您的API Key';
+                apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey', '请输入您的API Key') : '请输入您的API Key';
                 apiKeyInput.required = true;
                 if (isFreeVersionText(getRealKey(apiKeyInput))) {
                     setMaskedInput(apiKeyInput, '');
@@ -6970,7 +6970,7 @@ async function initializePage() {
     } catch (error) {
         console.error('页面初始化失败:', error);
 
-        showStatus(window.t ? window.t('api.loadConfigFailed') : '加载配置失败，请刷新页面重试', 'error');
+        showStatus(window.t ? window.t('api.loadConfigFailed', '加载配置失败，请刷新页面重试') : '加载配置失败，请刷新页面重试', 'error');
 
         const loadingOverlay = document.getElementById('loading-overlay');
 

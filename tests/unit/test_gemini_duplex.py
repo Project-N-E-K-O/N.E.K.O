@@ -1984,3 +1984,18 @@ async def test_duplex_duplicate_checks_own_asr_choice_without_restarting(
     assert manager.session is session and manager.is_active
     assert manager._asr_route_mode == "native"
     manager._start_independent_asr_if_enabled.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_blank_caption_still_closes_a_duplex_utterance(monkeypatch):
+    """A tool call waits for the utterance, so a blank one may not leave it open."""
+    client, _ = setup(monkeypatch, Socket())
+    await client.connect(client.instructions)
+    dialogue = client.ws.dialogue
+    try:
+        dialogue.transcript({"delta": " ", "start_ms": 0, "end_ms": 100}, user=True)
+        assert not dialogue.input_ready.is_set()
+        await dialogue.commit_input()
+        assert dialogue.input_ready.is_set() and not dialogue.recent.text()
+    finally:
+        await client.close()
