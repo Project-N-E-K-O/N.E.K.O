@@ -516,10 +516,23 @@ def test_inject_cache_control_fallback_parts_and_unmarkable_content() -> None:
     assert out[0] == {"role": "user", "content": "a"}
     assert out[1]["content"] == [{"type": "text", "text": "b", "cache_control": eph}]
 
-    # Parts list: only the last text part is marked.
-    parts = [{"type": "text", "text": "p1"}, image, {"type": "text", "text": "p2"}]
+    # Parts list: only the last text part is marked, and input parts stay unmutated.
+    parts = [
+        {"type": "text", "text": "p1"},
+        {"type": "image_url", "image_url": {"url": "x"}},
+        {"type": "text", "text": "p2"},
+    ]
     out = _inject_cache_control([{"role": "system", "content": parts}])
-    assert out[0]["content"] == [*parts[:2], {"type": "text", "text": "p2", "cache_control": eph}]
+    assert out[0]["content"] == [
+        {"type": "text", "text": "p1"},
+        {"type": "image_url", "image_url": {"url": "x"}},
+        {"type": "text", "text": "p2", "cache_control": eph},
+    ]
+    assert parts == [
+        {"type": "text", "text": "p1"},
+        {"type": "image_url", "image_url": {"url": "x"}},
+        {"type": "text", "text": "p2"},
+    ]
 
     # Nothing markable: return the input unchanged.
     for msgs in (
