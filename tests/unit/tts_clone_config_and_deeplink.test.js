@@ -958,3 +958,24 @@ test('text redrawn on localechange stays readable when the locale pack failed to
     vm.runInContext(sliceBetween(read('js', 'api_key_settings', 'provider-dropdowns.js'), 'function getProviderDropdownPlaceholder(', 'function closeProviderSelectDropdown('), context);
     assert.equal(context.getProviderDropdownPlaceholder(null), '请选择服务商');
 });
+
+test('voice_clone.js leaves the chosen file name alone on localechange so the trimmed marker survives', () => {
+    const listeners = {};
+    const audioFile = { files: [] };
+    const calls = [];
+    const context = vm.createContext({
+        window: { addEventListener(type, fn) { listeners[type] = fn; } },
+        document: { getElementById: id => (id === 'audioFile' ? audioFile : null) },
+        updateFileDisplay: () => calls.push('display'),
+        updateFileButtonText() {},
+        updateRegisterButtonText() {},
+        syncVoiceCloneSelectDropdowns: () => calls.push('selects'),
+    });
+    const block = sliceBetween(VOICE_CLONE_JS.replace(/\r\n/g, '\n'), "window.addEventListener('localechange', () => {", '\n});');
+    vm.runInContext(`${block}\n});`, context);
+    listeners.localechange();
+    assert.deepEqual(calls.splice(0), ['display', 'selects']);
+    audioFile.files = [{ name: 'trimmed.wav' }];
+    listeners.localechange();
+    assert.deepEqual(calls, ['selects']);
+});

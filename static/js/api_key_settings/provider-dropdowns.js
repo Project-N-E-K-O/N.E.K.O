@@ -97,6 +97,8 @@
             const menuScroll = menu ? menu.querySelector('.api-provider-dropdown-menu-scroll') : null;
             if (!wrapper || !menu || !menuScroll) return;
 
+            // 菜单开着时切语言也会重建，焦点放回原来那一行
+            const focusedIndex = Array.from(menuScroll.children || []).indexOf(document.activeElement);
             menuScroll.innerHTML = '';
 
             const options = Array.from(select.options);
@@ -138,6 +140,7 @@
 
                 menuScroll.appendChild(item);
             });
+            if (focusedIndex >= 0) menuScroll.children[focusedIndex]?.focus({ preventScroll: true });
         }
 
         function syncProviderSelectDropdowns(targetSelect = null, { rebuild = false } = {}) {

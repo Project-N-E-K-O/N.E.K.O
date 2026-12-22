@@ -1435,7 +1435,8 @@ function updateRegisterButtonText() {
 // 语言包到位或切换语言后重画脚本写进去的文字。
 // 本脚本执行时 window.i18n 还没有（i18n 要等语言包加载完才挂上去），所以只能听 localechange
 window.addEventListener('localechange', () => {
-    updateFileDisplay();
+    // 选了文件时显示的是文件名，不用译；重写会抹掉裁剪后加上的「[已裁剪]」标记
+    if (!document.getElementById('audioFile')?.files?.length) updateFileDisplay();
     updateFileButtonText();
     updateRegisterButtonText();
     syncVoiceCloneSelectDropdowns(null, { rebuild: true });
