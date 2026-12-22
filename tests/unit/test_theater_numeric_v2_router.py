@@ -9531,6 +9531,19 @@ def test_carried_retraction_still_orders_by_a_readable_revision(tmp_path):
     assert store._carried_retractions({**receipt, "archive_through_revision": "?", "revision": -1}) == []
     # Nothing names the version any more: the obligation is dropped instead of guessed.
     assert store._carried_retractions({**receipt, "archive_through_revision": "?", "revision": "?"}) == []
+    # An inherited entry is filtered by the same rule: a negative version it already carries would
+    # be re-sent by every drain and refused by the endpoint without ever being delivered.
+    inherited = store._carried_retractions({
+        **receipt,
+        "pending_retractions": [
+            {"archive_request_id": "inherited_negative", "archive_attempt": 1, "archive_through_revision": -1},
+            {"archive_request_id": "inherited_valid", "archive_attempt": 1, "archive_through_revision": 2},
+        ],
+    })
+    assert [item["archive_request_id"] for item in inherited] == [
+        "inherited_valid",
+        receipt["archive_request_id"],
+    ]
 
 
 def test_story_forget_drains_queued_retractions(tmp_path, monkeypatch):

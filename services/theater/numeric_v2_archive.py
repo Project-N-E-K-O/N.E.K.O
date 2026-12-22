@@ -713,10 +713,14 @@ class NumericV2ArchiveStore:
 
         if previous is None or previous.get("status") in {"written", "skipped"}:
             return []
-        carried = {
-            entry["archive_request_id"]: entry
-            for entry in self.pending_retractions(previous)
-        }
+        carried: dict[str, dict[str, Any]] = {}
+        for entry in self.pending_retractions(previous):
+            # An inherited obligation follows the same validity rule as this receipt's own fields:
+            # the retract endpoint refuses a negative version, so carrying it would persist a
+            # request every drain retries and fails without ever delivering it.
+            if entry["archive_through_revision"] < 0:
+                continue
+            carried[entry["archive_request_id"]] = entry
         request_id = str(previous.get("archive_request_id") or "").strip()
         raw_attempt = previous.get("archive_attempt")
         attempt = (
