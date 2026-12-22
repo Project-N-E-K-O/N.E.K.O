@@ -137,9 +137,11 @@ def files_of(update: Mapping[str, Any], kind: str = "") -> list[dict[str, Any]]:
             status = "modified"
         added = deleted = None
         patch = None
-        before = (old_text or "").splitlines(keepends=True)
-        after = new_text.splitlines(keepends=True)
-        if len(old_text or "") + len(new_text) <= _DIFF_MAX_CHARS and len(before) + len(after) <= _DIFF_MAX_LINES:
+        # The characters first: a text too large is not split into lines at all.
+        small = len(old_text or "") + len(new_text) <= _DIFF_MAX_CHARS
+        before = (old_text or "").splitlines(keepends=True) if small else []
+        after = new_text.splitlines(keepends=True) if small else []
+        if small and len(before) + len(after) <= _DIFF_MAX_LINES:
             lines = list(difflib.unified_diff(before, after, fromfile=f"a/{item['path']}", tofile=f"b/{item['path']}"))
             # The first two lines name the files; a line of the text may start with "+++" or "---" all the same.
             body = [line for line in lines[2:] if not line.startswith("@@")]

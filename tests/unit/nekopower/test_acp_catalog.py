@@ -330,3 +330,18 @@ async def test_a_commission_stopped_in_a_runtime_that_counts_no_tokens_is_told_s
         assert text == brain.WORK_LIMIT_STOPPED_TEXT["en"] and notice["parts"][0]["key"] == "agent.hudNotice.workLimitStopped"
     finally:
         await host.shutdown()
+
+
+def test_a_change_of_too_many_characters_is_not_split_into_lines(monkeypatch) -> None:
+    from nekopower.acp import updates
+
+    monkeypatch.setattr(updates, "_DIFF_MAX_CHARS", 10)
+    split: list[str] = []
+
+    class Watched(str):
+        def splitlines(self, keepends: bool = False) -> list[str]:  # type: ignore[override]
+            split.append(str(self))
+            return super().splitlines(keepends)
+
+    (changed,) = updates.files_of({"content": [{"type": "diff", "path": "a.txt", "oldText": Watched("a\n" * 20), "newText": Watched("b\n")}]})
+    assert changed["patch"] is None and split == []
