@@ -6,6 +6,7 @@ declare const __VITE_PROXY_TARGET_HOSTNAME__: string
 declare module 'virtual:neko-ui-core.css'
 declare module 'virtual:neko-ui-blackgold.css'
 declare module 'virtual:neko-ui-paw.css'
+declare module 'virtual:neko-ui-agency.css'
 declare module 'virtual:neko-ui-icon-motion.css'
 declare module 'virtual:neko-floatbar.js'
 
