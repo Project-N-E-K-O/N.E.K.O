@@ -2486,7 +2486,11 @@ class MessagingMixin:
         async with self.families.placing:
             commission = await self._file_in_session(session_id, text, still_wanted)
         try:
-            handed = await self.submit(commission, still_wanted=still_wanted, room_to_work=room_to_work)
+            # Asked again when it is started, from the queue as well: what is no longer wanted by then
+            # (NekoPower switched off meanwhile) is not begun.
+            handed = await self.submit(
+                commission, still_wanted=still_wanted, queued_still_wanted=still_wanted, room_to_work=room_to_work
+            )
         except (Exception, asyncio.CancelledError):
             # Not left waiting for its turn with nothing to start it (the session would be busy for good):
             # put down as failed, and what failed is told as before. Out of the queue first, with

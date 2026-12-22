@@ -893,3 +893,25 @@ async def test_no_work_is_taken_in_the_agency_while_nekopower_is_switched_off(ho
         await host.commission_in_session(sid, "sort the list by weight")
     # Nothing was filed.
     assert await host.ledger.select(session_id=sid) == []
+
+
+
+async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[held, say("done"), finish()], [say("begun"), finish()]]))
+    busy = (await host.open_session("Lan", "Kitchen"))["session_id"]
+    mine = (await host.open_session("Lan", "Moving"))["session_id"]
+    first = await host.commission_in_session(busy, "one")
+    await wait_status(host, first, "working")
+    # One place, and it is taken: what is said to the other session waits for it.
+    monkeypatch.setattr(host.task_agents, "_max_concurrent", 1)
+    waiting = await host.commission_in_session(mine, "sort the list by weight")
+    assert (await host.ledger.get(waiting)).status == "queued"
+    host._enabled_switch = lambda: False
+    gate.set()
+    ended = await wait_status(host, waiting, "cancelled", "done", "failed")
+    assert ended.status == "cancelled" and ended.started_at is None

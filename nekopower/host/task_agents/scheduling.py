@@ -304,7 +304,8 @@ class SchedulingMixin:
         # would then belong to nobody.
         if on_handoff is not None:
             on_handoff()
-        if commission.source in ("ask", "cron") and still_wanted is not None:
+        # (And what the user said in the agency: NekoPower may be switched off as it is started.)
+        if commission.source in ("ask", "cron", "console") and still_wanted is not None:
             return await asyncio.shield(
                 self._spawn(
                     self._launch(
