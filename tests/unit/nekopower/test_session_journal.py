@@ -879,3 +879,17 @@ async def test_one_who_connects_after_another_does_not_move_where_that_one_is_to
         told.append(one.queue.get_nowait())
     # The row written while the second connected is told to the first, or the first is told it missed something.
     assert any(note.event == "gap" or (note.row is not None and note.row >= written) for note in told)
+
+
+async def test_no_work_is_taken_in_the_agency_while_nekopower_is_switched_off(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    host._enabled_switch = lambda: False
+    with pytest.raises(ValueError, match="switched_off"):
+        await host.commission_in_session(sid, "sort the list by weight")
+    host._enabled_switch = lambda: True
+    host._task_agents_enabled = lambda: False
+    with pytest.raises(ValueError, match="switched_off"):
+        await host.commission_in_session(sid, "sort the list by weight")
+    # Nothing was filed.
+    assert await host.ledger.select(session_id=sid) == []

@@ -445,3 +445,49 @@ async def test_a_whole_left_in_part_that_could_not_be_removed_is_none_either(tmp
         assert await texts.read(session, CID, 5, "output", 0) is None
     finally:
         texts.close()
+
+
+async def test_a_whole_written_at_once_is_never_there_in_part_under_its_name(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    try:
+        session = tmp_path / "s1"
+        real_open = open
+
+        def half(path: Any, mode: str = "r", **kwargs: Any) -> Any:
+            out = real_open(path, mode, **kwargs)
+
+            class Half:
+                def __enter__(self) -> Any:
+                    return self
+
+                def __exit__(self, *_exc: Any) -> bool:
+                    out.close()
+                    return False
+
+                def write(self, text: str) -> None:
+                    # The disk fills up half way.
+                    out.write(text[: len(text) // 2])
+                    out.flush()
+                    raise OSError("no room left")
+
+            return Half()
+
+        def refused(self: Path, *args: Any, **kwargs: Any) -> None:
+            raise OSError("read only now")
+
+        # Written in part, and then nothing can be removed or marked any more (the disk went read only).
+        monkeypatch.setattr(fulltext, "open", half, raising=False)
+        monkeypatch.setattr(Path, "unlink", refused)
+        monkeypatch.setattr(Path, "touch", refused)
+        texts.put(session, CID, 6, "result", "a long result that is cut in two")
+        await texts.written_out()
+        monkeypatch.undo()
+        assert await texts.read(session, CID, 6, "result", 0) is None
+        assert not (session / fulltext.JOURNAL_DIR_NAME / fulltext.name_of(CID, 6, "result")).exists()
+    finally:
+        texts.close()

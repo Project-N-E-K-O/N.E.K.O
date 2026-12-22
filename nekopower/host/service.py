@@ -1062,6 +1062,14 @@ class NekoPowerHost:
         if hub is not None:
             await hub.close()
 
+    def _agency_takes_work(self) -> bool:
+        """Whether work said in the agency is taken: not shut down, and NekoPower and its task agents switched on."""
+        if self._shut_down:
+            return False
+        if self._enabled_switch is not None and not self._enabled_switch():
+            return False
+        return self._task_agents_enabled is None or bool(self._task_agents_enabled())
+
     async def _close_journal_texts(self) -> None:
         # After the task agents: what their last events keep whole is handed over before this.
         self.task_agents.journal_texts.close()
@@ -1084,11 +1092,15 @@ class NekoPowerHost:
         ``ValueError`` with a code: ``session_busy`` while a commission is
         under way in it (the user says more to that one instead),
         ``not_taking_work`` for one that takes none (put away, or no more),
-        and ``no_room`` where a disk it is to work on is too full (it is on
-        record as failed, and she is not told: the user is, by this).
-        No model is asked: its title is the beginning of what was said.
+        ``switched_off`` while NekoPower or its task agents are switched off
+        (nothing is filed), and ``no_room`` where a disk it is to work on is
+        too full (it is on record as failed, and she is not told: the user
+        is, by this). No model is asked: its title is the beginning of what
+        was said.
         """
         self._first_use()
+        if not self._agency_takes_work():
+            raise ValueError("switched_off")
         short_of_room = False
 
         async def room_to_work(commission: Any) -> bool:
@@ -1098,7 +1110,7 @@ class NekoPowerHost:
             return room
 
         commission_id = await self.task_agents.commission_in_session(
-            session_id, text, still_wanted=lambda: not self._shut_down, room_to_work=room_to_work
+            session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work
         )
         if short_of_room:
             raise ValueError("no_room")

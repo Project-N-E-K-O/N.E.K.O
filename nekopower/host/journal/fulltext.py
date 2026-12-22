@@ -177,8 +177,23 @@ class FullTexts:
                     # What came before it is not there (not written, or cleaned away): no whole from here on.
                     return
                 target.parent.mkdir(parents=True, exist_ok=True)
-                with open(target, "a" if append else "w", encoding="utf-8", errors="surrogatepass", newline="") as out:
-                    out.write(text)
+                if append:
+                    with open(target, "a", encoding="utf-8", errors="surrogatepass", newline="") as out:
+                        out.write(text)
+                    return
+                # A whole written at once is written beside it and put in its place once it is whole:
+                # under its own name it is never there in part.
+                part = target.with_name(target.name + ".part")
+                try:
+                    with open(part, "w", encoding="utf-8", errors="surrogatepass", newline="") as out:
+                        out.write(text)
+                    os.replace(part, target)
+                except OSError:
+                    try:
+                        part.unlink(missing_ok=True)
+                    except OSError:
+                        pass  # Left beside it: never read under the name of the whole.
+                    raise
             except OSError:
                 logger.warning("the whole of a journal row could not be kept; its preview stays", exc_info=True)
                 # Not left in part: none is kept of it, and nothing is added to it from here on.
