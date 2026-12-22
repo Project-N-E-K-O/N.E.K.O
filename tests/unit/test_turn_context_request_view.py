@@ -389,9 +389,11 @@ async def test_cache_downgrade_rechecks_the_resident_blocks_sent_on_this_request
 
 @pytest.mark.parametrize("change", [
     "unchanged", "expired", "replaced", "reset", "role", "session", "turn", "no_room",
+    "closing_replaced", "closing_expired", "closing_unchanged",
 ])
 async def test_duplex_card_cache_downgrade_rechecks_the_actual_payload(monkeypatch, change):
     """Exercise ChatOpenAI's cached-payload resend with only the SDK transport replaced."""
+    import asyncio
     from types import SimpleNamespace
 
     from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
@@ -417,10 +419,28 @@ async def test_duplex_card_cache_downgrade_rechecks_the_actual_payload(monkeypat
             delta=SimpleNamespace(content="ok"), finish_reason="stop",
         )], usage=None)
 
+    class RejectedStream:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            error = RuntimeError("unknown field cache_control")
+            error.status_code = 422
+            raise error
+
+        async def aclose(self):
+            await asyncio.sleep(0)
+            if change == "closing_replaced":
+                cards["old"] = {"role": old["role"], "status": "completed", "summary": "NEW-CARD"}
+            elif change == "closing_expired":
+                old[CALLBACK_EXPIRES_AT_KEY] = 1.0
+
     async def create(**params):
         wire = json.dumps(params["messages"])
         attempts.append(wire)
         if "cache_control" in wire:
+            if change.startswith("closing_"):
+                return RejectedStream()
             if change == "expired":
                 old[CALLBACK_EXPIRES_AT_KEY] = 1.0
             elif change == "replaced":
@@ -445,10 +465,10 @@ async def test_duplex_card_cache_downgrade_rechecks_the_actual_payload(monkeypat
         first, retry = attempts
         assert "cache_control" in first and "cache_control" not in retry
         assert ("OLD-CARD" in first) == (change != "no_room")
-        assert ("OLD-CARD" in retry) == (change == "unchanged")
-        assert ("KEPT-CARD" in retry) == (change in ("unchanged", "expired", "replaced"))
+        assert ("OLD-CARD" in retry) == (change in ("unchanged", "closing_unchanged"))
+        assert ("KEPT-CARD" in retry) == (change in ("unchanged", "expired", "replaced") or change.startswith("closing_"))
         assert "NEW-CARD" not in retry and "OLD-CARD" not in _saved(client)
-        if change == "replaced":
+        if change in ("replaced", "closing_replaced"):
             assert cards["old"]["summary"] == "NEW-CARD"
     finally:
         llm.close()
