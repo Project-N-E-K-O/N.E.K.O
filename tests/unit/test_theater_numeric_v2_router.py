@@ -11571,6 +11571,49 @@ def test_restart_keeps_a_confirmed_staged_copy_whose_version_cannot_be_ordered(t
         assert store.load(own["receipt_id"]) is None
 
 
+def test_active_session_survives_a_receipt_with_an_unorderable_revision(tmp_path, monkeypatch):
+    """The takeover keeps a damaged receipt pointed, so reads must not raise on its version."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    scope = {"story_id": "numeric_v2_contract", "session_id": "unorderable_receipt_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        receipt = store.load(ended["end_receipt_id"])
+        receipt["revision"] = "?"
+        receipt["archive_through_revision"] = "?"
+        receipt["status"] = "written"
+        store._write(store._receipt_path(receipt["receipt_id"]), receipt)
+        store._write(store._staged_archive_path(receipt["receipt_id"]), {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": scope["story_id"],
+            "session_id": scope["session_id"],
+            "character_id": str(receipt["character_id"]),
+            "revision": 999,
+            "opening": {"performed_at": str(receipt.get("opening_performed_at") or "")},
+            "turns": [],
+        })
+
+        active = client.get("/api/theater-numeric/session/active", params={"story_id": scope["story_id"]})
+
+        assert active.status_code == 200, active.text
+        payload = active.json()
+        assert payload["end_receipt_revision"] == 0
+        assert payload["archive_status"] == "written"
+
+
 def test_takeover_refuses_a_staged_revision_beyond_the_session(tmp_path):
     """A copy claiming a version the Session never reached must not be published by the takeover."""
 

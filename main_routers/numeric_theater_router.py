@@ -984,6 +984,23 @@ async def _reload_archive_receipt(
         return receipt
 
 
+def _end_receipt_revision(end_receipt: Mapping[str, Any], stored: Any) -> int:
+    """The receipt's version for response payloads, fallback to the Session when unreadable.
+
+    A corrupted receipt can keep its version as ``"?"``; the takeover guard returns it instead of
+    deleting the only cold copy, so read endpoints still have to answer. The Session's own revision
+    is the value that receipt was written for.
+    """
+
+    revision = end_receipt.get("revision")
+    if isinstance(revision, int) and not isinstance(revision, bool):
+        return revision
+    session_revision = getattr(getattr(stored, "session", None), "revision", None)
+    if isinstance(session_revision, int) and not isinstance(session_revision, bool):
+        return session_revision
+    return 0
+
+
 async def _numeric_payload(
     runtime: NumericV2Runtime,
     stored: Any,
@@ -1006,7 +1023,7 @@ async def _numeric_payload(
         }
         if end_receipt:
             payload["end_receipt_id"] = str(end_receipt.get("receipt_id") or "")
-            payload["end_receipt_revision"] = int(end_receipt.get("revision") or 0)
+            payload["end_receipt_revision"] = _end_receipt_revision(end_receipt, stored)
             payload["archive_status"] = str(end_receipt.get("status") or "pending")
             payload["archive_request_id"] = str(end_receipt.get("archive_request_id") or "")
             payload["archive_public_pending"] = bool(archive_public_pending)
@@ -1035,7 +1052,7 @@ async def _numeric_payload(
     }
     if end_receipt:
         payload["end_receipt_id"] = str(end_receipt.get("receipt_id") or "")
-        payload["end_receipt_revision"] = int(end_receipt.get("revision") or 0)
+        payload["end_receipt_revision"] = _end_receipt_revision(end_receipt, stored)
         payload["archive_status"] = str(end_receipt.get("status") or "pending")
         payload["archive_request_id"] = str(end_receipt.get("archive_request_id") or "")
         payload["archive_public_pending"] = bool(archive_public_pending)
