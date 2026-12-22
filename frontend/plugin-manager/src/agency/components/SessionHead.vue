@@ -1,0 +1,55 @@
+<template>
+  <header class="head" data-testid="session-head">
+    <template v-if="row">
+      <template v-if="row.project"><span class="head__crumb">{{ row.project }}</span><NekoIcon :icon="iconChevRight" class="head__sep" /></template>
+      <h1 class="head__title">{{ row.name }}</h1>
+      <span class="head__kind" :style="{ color: kind.tag ? kindColor(row.runtime) : undefined }">{{ kind.short ?? t('kind.house') }}</span>
+      <span class="head__state"><span>{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
+    </template>
+    <span class="head__tools">
+      <ActionMenu v-if="row" :items="menu" :label="t('shell.more')" testid="session-more" @select="emit('menu', $event)" />
+      <span v-if="row" class="head__gap" />
+      <WindowButtons />
+    </span>
+  </header>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { iconChevRight, iconPanel } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import ActionMenu from '@/components/console/ActionMenu.vue'
+import WindowButtons from './WindowButtons.vue'
+import { spanWords } from '../format'
+import type { SessionRow } from '../journal/types'
+import { kindColor, kindOf } from '../kinds'
+import { isStuck, statusOf } from '../sessions/status'
+import { useNow } from '../useNow'
+import { useWords } from '../words'
+
+/** The line above the conversation: whose it is, how it is doing; the window's own buttons at its end. */
+const props = defineProps<{ row: SessionRow | null }>()
+const emit = defineEmits<{ menu: [what: string] }>()
+const words = useWords()
+const { t } = words
+const now = useNow()
+const kind = computed(() => kindOf(props.row?.runtime ?? 'builtin'))
+const status = computed(() => (props.row ? statusOf(props.row) : 'idle'))
+const since = computed(() => {
+  const at = props.row?.commission?.started_at
+  return status.value === 'working' && at ? spanWords(now.value - at, words) : ''
+})
+const menu = computed(() => [{ id: 'console', label: t('shell.inConsole'), icon: iconPanel }])
+</script>
+
+<style scoped>
+.head { display: flex; align-items: center; gap: 12px; min-width: 0; height: 56px; padding: 0 12px 0 28px; -webkit-app-region: drag; user-select: none; }
+.head__crumb { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); }
+.head__sep { width: 14px; height: 14px; color: var(--nk-ink-3); }
+.head__title { flex: 0 1 auto; min-width: 4em; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font: var(--nk-fw-title-strong) var(--nk-fs-xl)/1.4 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .12em); }
+.head__kind { flex: none; margin-inline-start: 2px; color: var(--nk-ink-2); font: 400 12px/1 var(--nk-font-mono); letter-spacing: 0; }
+.head__state { display: inline-flex; flex: 0 1000 auto; align-items: baseline; gap: 8px; min-width: 0; margin-inline-start: 8px; overflow: hidden; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: calc(var(--nk-ls) * .06em); }
+.head__state .nk-num { font-size: 13px; }
+.head__tools { display: flex; flex: none; align-items: center; gap: 6px; margin-inline-start: auto; -webkit-app-region: no-drag; }
+.head__gap { width: 1px; height: 16px; margin: 0 6px; background: var(--nk-line); }
+</style>

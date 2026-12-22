@@ -1,0 +1,399 @@
+// @vitest-environment happy-dom
+/** What the window holds when answers, what is pushed and what the user does come in any order. */
+import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import fixture from './fixtures/sessions.json'
+import { askEphemeralCommission, tellCommission } from '@/api/console'
+import { getChanges, getJournal, getKinds, getOutline, getSessions, openStream, startCommission } from './journal/client'
+import type { StreamHandlers } from './journal/client'
+import type { BriefEntry, SessionList, SessionRow } from './journal/types'
+import { useAgencyStore } from './store'
+
+vi.mock('./journal/client', () => ({
+  getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(), getChanges: vi.fn(),
+  markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
+}))
+vi.mock('@/api/console', () => ({
+  consoleErrorCode: (reason: { response?: { data?: { detail?: { code?: string } } } }) => reason.response?.data?.detail?.code ?? null,
+  tellCommission: vi.fn(async () => ({})), redirectCommission: vi.fn(async () => ({})), askEphemeralCommission: vi.fn(async () => ({})) }))
+
+const row = (id: string, more: Partial<SessionRow> = {}): SessionRow => ({ ...(fixture.sessions[0] as unknown as SessionRow), id, state: 'idle', ask: null, cursor: 5, read_cursor: 5, rev: more.cursor ?? 5, ...more })
+/** A list as new as its newest row, unless the test says otherwise. */
+const list = (...sessions: SessionRow[]): SessionList => ({ sessions, next: null, cursor: Math.max(0, ...sessions.map((each) => each.rev)) })
+/** An answer that comes when it is told to. */
+function later<T>() {
+  let give!: (value: T) => void
+  let fail!: (reason: unknown) => void
+  const answer = new Promise<T>((done, no) => { give = done; fail = no })
+  return { answer, give, fail }
+}
+const brief = (cursor: number, text: string): BriefEntry => ({ type: 'brief', id: `b${cursor}`, cursor, rev: cursor, at: cursor, turn: 't1', commission: 'c1', from: 'user', human: true, text })
+const settle = async () => { for (let at = 0; at < 10; at += 1) await Promise.resolve(); await nextTick() }
+
+let pushed: StreamHandlers
+/** The number of the last event that was pushed. */
+let heard = ''
+let store: ReturnType<typeof useAgencyStore>
+beforeEach(() => {
+  vi.useFakeTimers()
+  sessionStorage.clear()
+  heard = ''
+  setActivePinia(createPinia())
+  vi.mocked(openStream).mockImplementation((_session, handlers) => { pushed = handlers; return { close: vi.fn(), last: () => heard } })
+  vi.mocked(getSessions).mockResolvedValue(list(row('a'), row('b')))
+  vi.mocked(getOutline).mockResolvedValue({ turns: [], between: [] })
+  vi.mocked(getJournal).mockResolvedValue({ entries: [brief(1, '早先的')], before: null })
+  vi.mocked(getChanges).mockResolvedValue({ entries: [], next: null })
+  store = useAgencyStore()
+})
+afterEach(() => { store.stop(); vi.useRealTimers(); vi.clearAllMocks() })
+
+describe('the list', () => {
+  it('goes by how new each row is, whatever comes first: a question, a new one, one that was put away', async () => {
+    await store.start()
+    const slow = later<SessionList>()
+    vi.mocked(getSessions).mockReturnValueOnce(slow.answer)
+    pushed.gap({})
+    pushed.sessions({ sessions: [row('a', { state: 'waiting_user', cursor: 9 }), row('c', { cursor: 10 }), row('b', { archived: true, rev: 11 })] })
+    slow.give(list(row('a', { state: 'working', cursor: 7 }), row('b')))
+    await settle()
+    expect(store.sessions.map((each) => [each.id, each.state])).toEqual([['a', 'waiting_user'], ['c', 'idle']])
+    // Newer than all that, a list says how it is.
+    vi.mocked(getSessions).mockResolvedValue({ ...list(row('a', { state: 'idle', cursor: 12 })), cursor: 20 })
+    await store.loadSessions()
+    expect(store.sessions.map((each) => [each.id, each.state])).toEqual([['a', 'idle']])
+  })
+
+  it('lets an answer that was overtaken by a later one go', async () => {
+    const slow = later<SessionList>()
+    vi.mocked(getSessions).mockReturnValueOnce(slow.answer).mockResolvedValueOnce(list(row('a', { doing: 'new', cursor: 9 })))
+    const first = store.loadSessions()
+    await store.loadSessions()
+    slow.give(list(row('a', { doing: 'old', cursor: 8 })))
+    await first
+    expect(store.rowOf('a')!.doing).toBe('new')
+  })
+
+  it('brings nobody back who was put away or is gone since: a list from before that is let go, and asked for anew', async () => {
+    await store.start()
+    const slow = later<SessionList>()
+    vi.mocked(getSessions).mockReturnValueOnce(slow.answer).mockResolvedValueOnce({ ...list(row('a')), cursor: 9 })
+    const first = store.loadSessions()
+    pushed.sessions({ sessions: [row('b', { archived: true, rev: 9 })] })
+    await store.loadSessions()
+    slow.give(list(row('a'), row('b')))
+    await first
+    expect(store.sessions.map((each) => each.id)).toEqual(['a'])
+
+    const late = later<SessionList>()
+    vi.mocked(getSessions).mockReturnValueOnce(late.answer).mockResolvedValue({ ...list(row('c')), cursor: 12 })
+    pushed.gap({})
+    heard = '12'
+    pushed.sessions({ sessions: [], gone: ['a'] })
+    late.give({ ...list(row('a'), row('c')), cursor: 11 })
+    await settle()
+    expect(store.rowOf('a')).toBeNull()
+    // What else was new in it is not lost.
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.sessions.map((each) => each.id)).toEqual(['c'])
+  })
+
+  it('takes nobody for gone who may have moved from one page to another while they were read', async () => {
+    await store.start()
+    // `b` became active between the two pages: it stands on the first by now, which was read already.
+    const pages = (last: number) => vi.mocked(getSessions).mockImplementation(async ({ before } = {}) => (before === undefined
+      ? { sessions: [row('a')], next: 50, cursor: 20 }
+      : { sessions: [row('c')], next: null, cursor: last }))
+    pages(21)
+    pushed.open()
+    pushed.gap({})
+    await settle()
+    expect(store.sessions.map((each) => each.id).sort()).toEqual(['a', 'b', 'c'])
+    // Whether it is gone the next reading tells, which comes by itself.
+    pages(20)
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.sessions.map((each) => each.id).sort()).toEqual(['a', 'c'])
+    // Also where the list alone was asked for.
+    pushed.sessions({ sessions: [row('d', { cursor: 19 })] })
+    pages(21)
+    await store.loadSessions()
+    expect(store.rowOf('d')).not.toBeNull()
+    pages(20)
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.rowOf('d')).toBeNull()
+    // Nobody is missing: however much goes on meanwhile, once is enough.
+    pages(21)
+    pushed.gap({})
+    await settle()
+    vi.mocked(getSessions).mockClear()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getSessions).not.toHaveBeenCalled()
+  })
+
+  it('reads those put away to the last page', async () => {
+    vi.mocked(getSessions).mockImplementation(async ({ archived, before = 90 } = {}) => {
+      expect(archived).toBe(true)
+      return { sessions: [row(`old-${before}`)], next: before > 10 ? before - 10 : null, cursor: 1 }
+    })
+    await store.loadArchived()
+    expect(store.archived.map((each) => each.id)).toEqual(['old-90', 'old-80', 'old-70', 'old-60', 'old-50', 'old-40', 'old-30', 'old-20', 'old-10'])
+  })
+
+  it('says that those put away could not be read, and goes on saying it when the others are there', async () => {
+    await store.start()
+    vi.mocked(getSessions).mockRejectedValueOnce(new Error('busy'))
+    await store.loadArchived()
+    await store.loadSessions()
+    expect(store.failure).toBeNull()
+    expect(store.shelfFailure).not.toBeNull()
+    await store.loadArchived()
+    expect(store.shelfFailure).toBeNull()
+  })
+
+  it('has the connection go on from where the list ends, and reads the conversation after it', async () => {
+    const order: string[] = []
+    vi.mocked(getSessions).mockImplementation(async () => { order.push('list'); return { ...list(row('a')), cursor: 41 } })
+    vi.mocked(getJournal).mockImplementation(async () => { order.push('journal'); return { entries: [], before: null } })
+    store.show('a')
+    await store.start()
+    expect(vi.mocked(openStream).mock.calls).toEqual([['a', expect.anything(), '41']])
+    expect(order).toEqual(['list', 'journal'])
+  })
+
+  it('is asked for again when it could not be read at first, though the connection stands', async () => {
+    vi.mocked(getSessions).mockRejectedValueOnce(new Error('starting'))
+    vi.mocked(getKinds).mockRejectedValueOnce(new Error('starting'))
+    await store.start()
+    pushed.open()
+    expect(store.failure).not.toBeNull()
+    vi.mocked(getKinds).mockClear().mockResolvedValue({ default: 'builtin', runtimes: [{ name: 'dsh', capabilities: { redirect: false } }] } as never)
+    expect(store.abilitiesOf('dsh')).toBeNull()
+    expect(store.abilitiesOf('builtin')).toMatchObject({ redirect: true })
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.abilitiesOf('dsh')).toEqual({ redirect: false })
+    expect(store.failure).toBeNull()
+    expect(store.sessions).toHaveLength(2)
+    expect(getKinds).toHaveBeenCalledTimes(1)
+    // Once is enough.
+    vi.mocked(getSessions).mockClear()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getSessions).not.toHaveBeenCalled()
+  })
+
+  it('stays marked as new until its end was seen, and never goes back in what was read', async () => {
+    vi.mocked(getSessions).mockResolvedValue(list(row('a', { unread: true, cursor: 20, read_cursor: 5 })))
+    await store.start()
+    store.seen('a', 12)
+    expect(store.rowOf('a')).toMatchObject({ unread: true, read_cursor: 12 })
+    store.seen('a', 8)
+    expect(store.rowOf('a')).toMatchObject({ unread: true, read_cursor: 12 })
+    // The host has not heard of it yet.
+    pushed.sessions({ sessions: [row('a', { unread: true, cursor: 20, read_cursor: 5, doing: 'again' })] })
+    expect(store.rowOf('a')).toMatchObject({ doing: 'again', unread: true, read_cursor: 12 })
+    store.seen('a', 20)
+    expect(store.rowOf('a')).toMatchObject({ unread: false, read_cursor: 20 })
+    pushed.sessions({ sessions: [row('a', { unread: true, cursor: 20, read_cursor: 12 })] })
+    expect(store.rowOf('a')).toMatchObject({ unread: false, read_cursor: 20 })
+  })
+
+  it('goes on trying when an answer that was asked for earlier comes after one that failed', async () => {
+    await store.start()
+    store.show('a')
+    await settle()
+    const slow = later<SessionList>()
+    vi.mocked(getSessions).mockReturnValueOnce(slow.answer)
+    pushed.gap({})
+    vi.mocked(getChanges).mockRejectedValueOnce(new Error('busy'))
+    pushed.gap({})
+    await settle()
+    slow.give(list(row('a'), row('b')))
+    await settle()
+    vi.mocked(getChanges).mockClear()
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(getChanges).toHaveBeenCalledTimes(1)
+    // Read, once is enough.
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getChanges).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks what changed after something was missed, or the connection was lost for longer than a moment', async () => {
+    store.show('a')
+    await store.start()
+    pushed.open()
+    pushed.gap({})
+    await settle()
+    expect(getChanges).toHaveBeenCalledTimes(1)
+    pushed.lost()
+    await vi.advanceTimersByTimeAsync(1_000)
+    // Back before long, what came meanwhile is sent again.
+    pushed.open()
+    await settle()
+    expect(getChanges).toHaveBeenCalledTimes(1)
+    pushed.lost()
+    await vi.advanceTimersByTimeAsync(3_000)
+    vi.mocked(getChanges).mockClear()
+    pushed.open()
+    await settle()
+    expect(getChanges).toHaveBeenCalledTimes(1)
+    expect(getJournal).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks again for a conversation that could not be read when it was opened, as long as it is shown', async () => {
+    await store.start()
+    pushed.open()
+    vi.mocked(getJournal).mockRejectedValueOnce(new Error('busy'))
+    store.show('a')
+    await settle()
+    expect(store.journal!.failed.value).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(store.journal!.failed.value).toBeNull()
+    expect(store.journal!.ready.value).toBe(true)
+    // Left before that was known, there is nothing to ask for.
+    const slow = later<never>()
+    vi.mocked(getJournal).mockReturnValueOnce(slow.answer)
+    store.show('b')
+    store.show('a')
+    await settle()
+    vi.mocked(getSessions).mockClear()
+    slow.fail(new Error('busy'))
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(getSessions).not.toHaveBeenCalled()
+  })
+
+  it('asks again when what was missed could not be read', async () => {
+    await store.start()
+    store.show('a')
+    await settle()
+    vi.mocked(getChanges).mockRejectedValueOnce(new Error('busy'))
+    pushed.gap({})
+    await settle()
+    vi.mocked(getChanges).mockClear()
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(getChanges).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('what the user said', () => {
+  const shown = () => store.sent.map((each) => each.text)
+  beforeEach(async () => {
+    await store.start()
+    store.show('a')
+    await settle()
+  })
+  it('is there once, also where nothing is pushed and the journal is asked for instead', async () => {
+    vi.mocked(getChanges).mockResolvedValue({ entries: [brief(8, '排一下')], next: null })
+    // `live` is false until the connection stands: what was said is asked for at once.
+    await store.say('a', '排一下', 'start')
+    await settle()
+    expect(startCommission).toHaveBeenCalledWith('a', '排一下')
+    expect(shown()).toEqual([])
+  })
+  it('is not taken for something said earlier in the same words, nor two for one', async () => {
+    pushed.open()
+    await store.say('a', '早先的', 'start')
+    await store.say('a', '早先的', 'start')
+    expect(shown()).toEqual(['早先的', '早先的'])
+    pushed.item({ session: 'a', entry: brief(8, '早先的') })
+    expect(shown()).toEqual(['早先的'])
+    pushed.item({ session: 'a', entry: { ...brief(8, '早先的'), rev: 10, human: false } })
+    expect(shown()).toEqual(['早先的'])
+    pushed.item({ session: 'a', entry: brief(9, '早先的') })
+    expect(shown()).toEqual([])
+  })
+  it('is found when the conversation is opened again, also more than a page further up', async () => {
+    pushed.open()
+    await store.say('a', '排一下', 'start')
+    await store.say('a', '再称一下', 'start')
+    store.show('b')
+    await settle()
+    expect(shown()).toHaveLength(2)
+    vi.mocked(getJournal).mockResolvedValue({ entries: [brief(30, '再称一下')], before: 30 })
+    store.show('a')
+    await settle()
+    expect(shown()).toEqual([])
+  })
+  it('is not taken for what was said before, also while the journal is still on its way', async () => {
+    pushed.open()
+    const slow = later<{ entries: BriefEntry[]; before: null }>()
+    vi.mocked(getJournal).mockReturnValueOnce(slow.answer)
+    store.show('b')
+    const refused = later<{ commission_id: string }>()
+    vi.mocked(startCommission).mockReturnValueOnce(refused.answer)
+    const saying = store.say('b', '早先的', 'start')
+    slow.give({ entries: [brief(1, '早先的')], before: null })
+    await settle()
+    expect(shown()).toEqual(['早先的'])
+    refused.give({ commission_id: 'c' })
+    await saying
+  })
+  it('that could not be sent goes back to the input, behind what is there', async () => {
+    vi.mocked(tellCommission).mockRejectedValueOnce({ response: { status: 409 } })
+    await store.say('a', '别碰书', 'tell')
+    store.drafts.a = '写了一半'
+    store.takeBack(store.sent[0]!.id)
+    expect(tellCommission).toHaveBeenCalledTimes(1)
+    expect(store.drafts.a).toBe('写了一半\n别碰书')
+    expect(store.sent).toEqual([])
+  })
+  it('asked beside the work twice in the same words, each answer goes to its own question', async () => {
+    const first = later<never>()
+    vi.mocked(askEphemeralCommission).mockReturnValueOnce(first.answer as never).mockResolvedValueOnce({ success: true, answer: '还剩 12 箱' } as never)
+    const lost = store.say('a', '还剩几箱', 'aside')
+    store.aside = null
+    await store.say('a', '还剩几箱', 'aside')
+    first.give(Promise.reject(new Error('late')) as never)
+    await lost
+    expect(store.aside).toMatchObject({ state: 'answered', answer: '还剩 12 箱' })
+  })
+  it('asked beside the work, no answer is not shown as an empty one', async () => {
+    const late = { success: true, ask_id: 'x', answer: '', text: '', cancelled: true, error: 'ephemeral side-question timed out' }
+    for (const answer of [late, { success: true, answer: '  ' }, { success: true, answer: '写了一半', error: 'gone' }, { success: false, answer: '不行' }]) {
+      vi.mocked(askEphemeralCommission).mockResolvedValueOnce(answer as never)
+      await store.say('a', '还剩几箱', 'aside')
+      expect(store.aside).toMatchObject({ state: 'failed' })
+    }
+    vi.mocked(askEphemeralCommission).mockResolvedValueOnce({ success: true, text: ' 还剩 12 箱\n', error: null } as never)
+    await store.say('a', '还剩几箱', 'aside')
+    expect(store.aside).toMatchObject({ state: 'answered', answer: '还剩 12 箱' })
+  })
+  it('is said not to have arrived where the host wrote it down and could not pass it on', async () => {
+    pushed.open()
+    for (const [cursor, text, failure, states] of [
+      [20, '再称一下', { response: { status: 409, data: { detail: { code: 'not_taken' } } } }, ['failed']],
+      // Of a reply that got lost nothing is known, and there it is.
+      [30, '再排一下', new Error('Network Error'), []],
+    ] as const) {
+      const reply = later<never>()
+      vi.mocked(tellCommission).mockReturnValueOnce(reply.answer)
+      const saying = store.say('a', text, 'tell')
+      // No question was on the screen: what waits for one is not answered by it.
+      expect(tellCommission).toHaveBeenLastCalledWith(expect.any(String), text, { question_id: null })
+      pushed.item({ session: 'a', entry: brief(cursor, text) })
+      await settle()
+      expect(shown()).toEqual([])
+      reply.fail(failure)
+      await saying
+      expect(store.sent.map((each) => each.state)).toEqual(states)
+      for (const each of store.sent) store.takeBack(each.id)
+    }
+    expect(store.drafts.a).toBe('再称一下')
+  })
+  it('stays where it could not be sent', async () => {
+    pushed.open()
+    vi.mocked(startCommission).mockRejectedValueOnce({ response: { status: 409 } })
+    await store.say('a', '排一下', 'start')
+    vi.mocked(getChanges).mockResolvedValue({ entries: [brief(30, '别的')], next: null })
+    pushed.gap({})
+    await settle()
+    expect(store.sent.map((each) => each.state)).toEqual(['failed'])
+  })
+})
+
+it('keeps what was typed and not sent when the window is loaded anew', async () => {
+  store.drafts.a = '写了一半'
+  store.drafts.b = ''
+  await nextTick()
+  setActivePinia(createPinia())
+  expect({ ...useAgencyStore().drafts }).toEqual({ a: '写了一半' })
+})

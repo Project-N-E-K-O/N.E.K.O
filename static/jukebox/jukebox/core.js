@@ -207,6 +207,7 @@ Object.assign(window.Jukebox, {
 
     Jukebox.State.tooltipTimeout = setTimeout(() => {
       const tooltipText = typeof text === 'function' ? text() : text;
+      if (!tooltipText) return;
       if (!Jukebox.State.tooltipElement) {
         const tooltip = document.createElement('div');
         tooltip.className = 'jukebox-tooltip';
@@ -261,7 +262,7 @@ Object.assign(window.Jukebox, {
       if (titleText && !element.dataset.tooltip) {
         element.dataset.tooltip = titleText;
       }
-      Jukebox.setupTooltipOnce(element, () => element.dataset.tooltip || element.textContent.trim());
+      Jukebox.setupTooltipOnce(element, () => element.dataset.tooltip ?? element.textContent.trim());   // 写成空的：字已经写在上面，不用再弹一遍
     });
   },
 
@@ -272,7 +273,11 @@ Object.assign(window.Jukebox, {
     if (!target) return;
     const provider = Jukebox.State.tooltipTextProvider;
     const tooltipText = typeof provider === 'function' ? provider() : provider;
-    Jukebox.State.tooltipElement.textContent = tooltipText || '';
+    if (!tooltipText) {
+      Jukebox.hideTooltip();
+      return;
+    }
+    Jukebox.State.tooltipElement.textContent = tooltipText;
     Jukebox.positionTooltip(target, Jukebox.State.tooltipElement);
   },
 

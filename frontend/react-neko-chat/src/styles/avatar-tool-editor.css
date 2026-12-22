@@ -135,13 +135,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   box-sizing: border-box;
 }
 
-/* 两边加起来都放不下时，字在按钮里折行，不伸出胶囊 */
-:root .avatar-tool-create-pane-tabs.nk-seg > button {
-  height: auto;
-  min-height: 30px;
-  padding-block: 4px;
-  line-height: 1.2;
-  white-space: normal;
+.avatar-tool-create-pane-tabs > button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -150,7 +144,18 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   cursor: pointer;
 }
 
-.avatar-tool-create-pane-tabs > button > span {
+/* 页签的字只占一行，最宽 11 个半字：两边一起顶到这么宽也不伸出胶囊。再长出省略号，指针移上来滚动着看全。
+   字的盒子和字一样高，只横着裁 */
+.avatar-tool-create-pane-tab-label {
+  min-width: 0;
+  max-width: 11.5em;
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar-tool-create-pane-tabs > button > .avatar-tool-create-pane-tab-count {
   display: grid;
   min-width: 18px;
   height: 18px;
@@ -166,7 +171,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   text-indent: 0;
 }
 
-.avatar-tool-create-pane-tabs > button[aria-selected="true"] > span {
+.avatar-tool-create-pane-tabs > button[aria-selected="true"] > .avatar-tool-create-pane-tab-count {
   background: color-mix(in srgb, var(--nk-on-lit) 22%, transparent);
   color: var(--nk-on-lit);
 }
@@ -271,6 +276,11 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   flex-wrap: wrap;
 }
 
+/* 连线那张卡只有一颗「删除连接」：一直在右上角，标题再长也不挤走它 */
+.avatar-tool-interaction-inspector-heading > .avatar-tool-interaction-danger-action {
+  flex: none;
+}
+
 .avatar-tool-interaction-inspector-heading > div:first-child {
   display: grid;
   flex: 1 1 auto;
@@ -290,14 +300,24 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   letter-spacing: var(--nk-type-note-track);
 }
 
-/* 连线标题「从哪 → 到哪」：两头都得看得见，放不下就折行；不拆词，两行匀着分，断点就落在箭头旁边，不会把后一个名字劈开 */
+/* 连线标题「从哪 → 到哪」：一行放不下就折成两行，只在箭头前断。每一段各占一行，自己还放不下时出省略号，
+   指针移到那一段上滚动着看全 */
 .avatar-tool-interaction-inspector-heading > div:first-child > strong {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: .3em;
+  min-width: 0;
   color: var(--nk-ink);
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
-  overflow-wrap: anywhere;
-  text-wrap: balance;
-  word-break: keep-all;
+}
+
+.avatar-tool-interaction-inspector-heading > div:first-child > strong > span {
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .avatar-tool-interaction-name-input,

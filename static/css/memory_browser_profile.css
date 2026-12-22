@@ -1286,7 +1286,8 @@ body.memory-browser-page #memory-panel-profile {
 }
 
 /* 六个维度：一维一行，线的长短就是分数。行与行之间不画线，靠对齐：
-   六行共用一套列，名字那一列跟着最长的名字走，线的起点始终在一条竖线上 */
+   六行共用一套列，名字那一列跟着最长的名字走，线的起点始终在一条竖线上。
+   名字只占一行，把线挤到只剩 40px 还放不下才省略，鼠标移上去滚动着看全（样式库的悬停滚动） */
 .profile-dims {
     display: grid;
     grid-template-columns: minmax(5.6em, auto) minmax(40px, 1fr) 2.2em 12px;
@@ -1306,9 +1307,13 @@ body.memory-browser-page #memory-panel-profile {
 }
 
 .profile-dim-name {
+    min-width: 0;
     color: var(--nk-ink);
     font: var(--nk-type-hint);
     letter-spacing: var(--nk-type-hint-track);
+    white-space: nowrap;
+    overflow-x: clip;
+    text-overflow: ellipsis;
 }
 
 .profile-dim-bar {
@@ -1431,7 +1436,9 @@ body.memory-browser-page #memory-panel-profile {
 }
 
 :is(:lang(en), :lang(ru), :lang(es), :lang(pt)) .profile-flow-cells dt {
-    white-space: normal;
+    min-width: 0;
+    overflow-x: clip;
+    text-overflow: ellipsis;
 }
 
 /* 最下面一行：去完整诊断。带小箭头的字，不是按钮：这一屏的主按钮在舞台上。
