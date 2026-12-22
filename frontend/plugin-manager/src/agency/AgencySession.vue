@@ -16,7 +16,7 @@
             <button type="button" class="nk-winbtn aside__x" :aria-label="t('composer.letGo')" @click="store.aside = null"><NekoIcon :icon="iconX" :size="14" /></button>
           </div>
           <div ref="shell" class="session__shell">
-            <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" :answer="answer" />
+            <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" :stopping="hold.stopping" :answer="answer" @stop="stop" />
             <p v-else-if="elsewhere" class="session__elsewhere" role="status" data-testid="ask-elsewhere">{{ elsewhere }}</p>
             <div v-else-if="row.archived" class="session__elsewhere" data-testid="archived-note">
               <span>{{ t('composer.archived') }}</span>
@@ -155,7 +155,8 @@ async function answer(what: GivenAnswer, andStop: boolean) {
   }
   if (!store.live) void store.loadSessions()
 }
-watch(question, (now, before) => {
+watch([question, commission], ([now, by], [before, was]) => {
+  if (now === before) return
   const glide = shell.value && glideOf(shell.value)
   if (now && !before) quiet.value = Date.now() - typedAt.value < TYPED_LATELY_MS ? DEAF_MS : 0
   // Gone without an answer from here: from another window, from the small window on the main page, or by her.
@@ -163,10 +164,13 @@ watch(question, (now, before) => {
     const settled = store.settled.get(session)
     const same = settled?.question_id === before.id ? settled : null
     const choice = same?.choice ?? ''
+    // Put down as stopped, or something else in hand by now: it may have gone with the work, and only the host can say that it was answered.
+    const went = by !== was || row.value?.commission?.status === 'cancelled'
     elsewhere.value = same?.state === 'withdrawn' ? t('ask.withdrawn')
-      : choice && has(`ask.choices.${choice}`) ? t('ask.elsewhereWith', { choice: t(`ask.choices.${choice}`) }) : t('ask.elsewhere')
+      : choice && has(`ask.choices.${choice}`) ? t('ask.elsewhereWith', { choice: t(`ask.choices.${choice}`) })
+        : same || !went ? t('ask.elsewhere') : ''
     if (clearing) clearTimeout(clearing)
-    clearing = setTimeout(() => {
+    clearing = elsewhere.value === '' ? null : setTimeout(() => {
       const from = shell.value && glideOf(shell.value)
       elsewhere.value = ''
       void grow(from)
@@ -201,11 +205,17 @@ async function stop() {
   if (!stoppable.value || held.stopping) return
   letGo()
   Object.assign(held, { stopping: true, unstopped: '' })
+  // The question it waits on goes with it, whichever comes first, the push or the reply: it was not answered elsewhere.
+  const left = question.value?.id ?? ''
+  if (left) answering.value = left
   try {
     await stopCommission(held.commission)
+    // Late, when the next question was answered as well: that one is not to come back.
+    if (left && answering.value === left) given.value = left
     if (!store.live) await store.loadSessions()
   } catch (failure) {
     held.unstopped = describe(failure)
+    if (left && answering.value === left) answering.value = ''
   } finally {
     held.stopping = false
   }

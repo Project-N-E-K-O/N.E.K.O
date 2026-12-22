@@ -1835,8 +1835,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     window.stageModelManagerPNGTuberPlacement = stageModelManagerPNGTuberPlacement;
 
-    async function saveModelToCharacter(modelName, itemId = null, vrmAnimation = null) {
+    async function saveModelToCharacter(modelName, itemId, { characterName, positionPath, isCurrentPreview }) {
+        const savingModelType = currentModelType;
         let effectiveLive3dSubType = currentLive3dSubType || '';
+        let reloadTarget;
 
         function decodeMaybeUrlComponent(value) {
             if (typeof value !== 'string') return value;
@@ -1867,7 +1869,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         try {
             // 1. 获取角色名并验证
-            const characterName = await getCharacterName();
+            characterName ??= await getCharacterName();
+            // 位置保存和角色名查询期间可能切换预览，不能把新预览写入旧保存请求。
+            if (!isCurrentPreview()) {
+                return createModelSaveResult('fail', t('live2d.saveFailedGeneral', '保存失败!'), { reason: 'preview_changed' });
+            }
             if (!characterName || characterName.trim() === '') {
                 const errorMsg = t('live2d.cannotSaveNoCharacter', '无法保存：未指定角色名称');
                 showStatus(errorMsg, 3000);
@@ -1926,7 +1932,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 2. 构建模型数据，使用专用接口保存
             const modelData = {
-                model_type: currentModelType,
+                model_type: savingModelType,
             };
 
             if (currentModelType === 'pngtuber') {
@@ -2068,6 +2074,18 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             
             // 3. 使用【专用模型接口】保存模型设置（包含光照和待机动作）
+            // 以提交时的预览为准，返回后控件可能已经切换或移除。
+            const ambient = document.getElementById('ambient-light-slider');
+            const main = document.getElementById('main-light-slider');
+            const saveLighting = savingModelType === 'live3d' && effectiveLive3dSubType === 'vrm' && Boolean(ambient && main);
+            const saveMmdSettings = savingModelType === 'live3d' && effectiveLive3dSubType === 'mmd';
+            // 模型与光照分别提交。各自发送时记录对应控件，不用回执到达时的值覆盖。
+            const submittedSettings = savingModelType === 'live3d' ? captureSettingsSnapshot() : null;
+            // 回执丢失后只核对本次提交的模型，不能再读取可能已经切换的预览。
+            reloadTarget = {
+                characterName, modelType: savingModelType, subType: effectiveLive3dSubType,
+                path: positionPath || modelData.vrm || modelData.mmd || modelData.pngtuber?.idle_image
+            };
             console.log('[Live2D Save] Sending request to server...');
             const modelResult = await RequestHelper.fetchJson(
                 `/api/characters/catgirl/l2d/${encodeURIComponent(characterName)}`,
@@ -2086,12 +2104,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             let lightingResult = null;
-            const ambient = document.getElementById('ambient-light-slider');
-            const main = document.getElementById('main-light-slider');
+            let settingsSkipped = (saveLighting || saveMmdSettings) && !isCurrentPreview();
 
             // 4. 如果是 VRM/Live3D 模式且当前子类型为 VRM，单独保存光照设置
-            const isVrmSubTypeForSave = currentModelType === 'live3d' && effectiveLive3dSubType !== 'mmd';
-            if ((currentModelType === 'live3d') && isVrmSubTypeForSave && ambient && main) {
+            // PUT 返回时预览可能已切换，不能让旧请求保存新预览的设置。
+            if (saveLighting && !settingsSkipped) {
                 const fillSlider = document.getElementById('fill-light-slider');
                 const rimSlider = document.getElementById('rim-light-slider');
                 const topSlider = document.getElementById('top-light-slider');
@@ -2121,6 +2138,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
 
                 try {
+                    Object.assign(submittedSettings, captureVrmLightingSnapshot());
                     lightingResult = await RequestHelper.fetchJson(
                         `/api/characters/catgirl/${encodeURIComponent(characterName)}/lighting`,
                         {
@@ -2133,64 +2151,75 @@ document.addEventListener('DOMContentLoaded', async () => {
                     );
                 } catch (e) {
                     console.warn('保存光照设置失败:', e);
-                    lightingResult = { success: false, error: e.message };
+                    lightingResult = { success: false, error: e.message, unconfirmed: e.writeUnconfirmed };
                 }
             }
 
             // 5. 如果是 MMD 模式，保存MMD专属设置
             let mmdSettingsResult = null;
-            if (currentModelType === 'live3d' && effectiveLive3dSubType === 'mmd') {
+            if (saveMmdSettings && !settingsSkipped) {
                 try {
                     if (_mmdSettingsLoadPromise) {
                         await _mmdSettingsLoadPromise;
+                        settingsSkipped = !isCurrentPreview();
                     }
-                    const collected = collectMmdSettings();
-                    const existing = JSON.parse(localStorage.getItem('mmdSettings') || '{}');
-                    if (collected.lighting) existing.lighting = collected.lighting;
-                    if (collected.rendering) {
-                        existing.rendering = Object.assign(existing.rendering || {}, collected.rendering);
-                    }
-                    mmdSettingsResult = await RequestHelper.fetchJson(
-                        `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`,
-                        {
-                            method: 'PUT',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify(existing)
+                    if (!settingsSkipped) {
+                        const collected = collectMmdSettings();
+                        const existing = JSON.parse(localStorage.getItem('mmdSettings') || '{}');
+                        if (collected.lighting) existing.lighting = collected.lighting;
+                        if (collected.rendering) {
+                            existing.rendering = Object.assign(existing.rendering || {}, collected.rendering);
                         }
-                    );
+                        Object.assign(submittedSettings, captureMmdLightingSnapshot());
+                        mmdSettingsResult = await RequestHelper.fetchJson(
+                            `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`,
+                            {
+                                method: 'PUT',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(existing)
+                            }
+                        );
+                    }
                 } catch (e) {
                     console.warn('保存MMD设置失败:', e);
-                    mmdSettingsResult = { success: false, error: e.message };
+                    mmdSettingsResult = { success: false, error: e.message, unconfirmed: e.writeUnconfirmed };
                 }
             }
 
-            let modelDisplayName = (currentModelType === 'live3d')
+            const modelDisplayName = (savingModelType === 'live3d')
                 ? modelName.split(/[\\/]/).pop().replace(/\.(vrm|pmx|pmd)$/i, '') 
                 : modelName;
             let saveMessage;
-            const lightingFailed = (currentModelType === 'live3d') && isVrmSubTypeForSave && ambient && main && (!lightingResult || !lightingResult.success);
-            const mmdSettingsFailed = mmdSettingsResult && !mmdSettingsResult.success;
+            // 预览切换后跳过的附加设置也未保存，模型绑定成功只能算部分成功。
+            const settingsUnconfirmed = Boolean(lightingResult?.unconfirmed || mmdSettingsResult?.unconfirmed);
+            const lightingFailed = saveLighting && !settingsSkipped && !settingsUnconfirmed && !lightingResult?.success;
+            const mmdSettingsFailed = saveMmdSettings && !settingsSkipped && !settingsUnconfirmed && !mmdSettingsResult?.success;
+            const partial = settingsSkipped || settingsUnconfirmed || lightingFailed || mmdSettingsFailed;
 
-            if (lightingFailed && mmdSettingsFailed) {
-                saveMessage = t('live2d.modelSavedLightingFailed', `已保存模型设置，光照和MMD设置保存失败`, { name: modelDisplayName });
+            if (settingsSkipped) {
+                saveMessage = t('live2d.modelSavedSettingsSkipped', '模型已保存。预览已切换，附加设置未保存。');
+            } else if (settingsUnconfirmed) {
+                saveMessage = t('live2d.modelSavedSettingsUnconfirmed', '模型已保存。附加设置的保存结果未确认，请核对后再试。');
             } else if (mmdSettingsFailed) {
                 saveMessage = t('live2d.modelSavedMmdSettingsFailed', `已保存模型设置，MMD设置保存失败`, { name: modelDisplayName });
             } else if (lightingFailed) {
                 saveMessage = t('live2d.modelSavedLightingFailed', `已保存模型设置，光照设置保存失败`, { name: modelDisplayName });
-            } else if ((currentModelType === 'live3d') && isVrmSubTypeForSave && ambient && main) {
+            } else if (saveLighting) {
                 saveMessage = t('live2d.modelSettingsSavedWithLighting', `已保存模型和光照设置`, { name: modelDisplayName });
-            } else if (currentModelType === 'live3d') {
-                saveMessage = t('live2d.modelSettingsSaved', `已保存模型设置`, { name: modelDisplayName });
             } else {
                 saveMessage = t('live2d.modelSettingsSaved', `已保存模型设置`, { name: modelDisplayName });
             }
-            showStatus(saveMessage, mmdSettingsFailed || lightingFailed ? 3000 : 2000);
+            showStatus(saveMessage, partial ? 3000 : 2000);
             return createModelSaveResult(
-                mmdSettingsFailed || lightingFailed ? 'partial' : 'ok',
+                partial ? 'partial' : 'ok',
                 saveMessage,
                 {
+                    characterName,
                     lightingFailed,
                     mmdSettingsFailed,
+                    settingsSkipped,
+                    settingsUnconfirmed,
+                    submittedSettings,
                     modelSaved: true,
                     lightingError: lightingResult && lightingResult.error,
                     mmdSettingsError: mmdSettingsResult && mmdSettingsResult.error,
@@ -2199,6 +2228,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             );
 
         } catch (error) {
+            if (error?.writeUnconfirmed) {
+                const message = t('live2d.modelSaveUnconfirmed', '无法确认模型绑定结果，请核对后再试。');
+                return createModelSaveResult('unconfirmed', message, { error, reloadTarget });
+            }
             console.error('保存模型设置失败:', error);
             const errorMessage = t('live2d.saveFailed', `保存失败: ${error.message}`, { error: error.message });
             showStatus(errorMessage, 3000);
@@ -6594,6 +6627,40 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     let savingInProgress = false;
+    let pendingModelReload = null;
+
+    function recordModelManagerSave(characterName, positionPath) {
+        window._modelManagerHasSaved = true;
+        if (characterName?.trim()) {
+            window._modelManagerReloadCharacterName = characterName;
+            pendingModelReload = null;
+        } else if (positionPath) {
+            // 正常退出时核对本次保存的路径，直接关窗或核对失败时仍通知上次确认的角色。
+            pendingModelReload = { modelType: 'live2d', path: positionPath };
+        }
+    }
+
+    async function resolvePendingModelReload() {
+        const target = pendingModelReload;
+        if (!target?.path) return;
+        const { characterName, modelType, subType, path } = target;
+        const query = characterName ? `?lanlan_name=${encodeURIComponent(characterName)}` : '';
+        try {
+            const config = await RequestHelper.fetchJson('/api/config/page_config' + query);
+            if (pendingModelReload !== target || !config?.success || !config.lanlan_name?.trim()
+                || (characterName && config.lanlan_name !== characterName) || config.model_type !== modelType
+                || (modelType === 'live3d' && config.live3d_sub_type !== subType)) return;
+            // page_config 对本地 VRM 路径做 URL 编码，MMD 保留文件名原文。
+            const encodedVrm = modelType === 'live3d' && subType === 'vrm'
+                && /^\/(?:user_vrm|static\/vrm|workshop)\//.test(path);
+            if ((encodedVrm ? decodeURIComponent(config.model_path) : config.model_path) !== path) return;
+            // 只确认主页需要刷新。当前绑定匹配无法证明这次 PUT 成功，不能清除未保存状态。
+            window._modelManagerReloadCharacterName = config.lanlan_name;
+            pendingModelReload = null;
+        } catch {
+            // 断线时保留核对目标，正常退出可重试读取。
+        }
+    }
 
     savePositionBtn.addEventListener('click', async () => {
         if (savingInProgress) return;
@@ -6602,16 +6669,68 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
+        const settingsAtClick = captureSettingsSnapshot();
+        const beforeSaveSnapshot = window._savedModelSnapshot ? { ...window._savedModelSnapshot } : settingsAtClick;
+        let previewInfo = currentModelInfo;
+        const previewType = currentModelType;
+        const previewSubType = currentLive3dSubType;
+        const selectionGeneration = userModelSelectionGeneration;
+        const displayGeneration = modelDisplaySwitchGeneration;
+        const loadGeneration = live2dModelLoadGeneration;
+        const isCurrentPreview = () => currentModelType === previewType && currentModelInfo === previewInfo
+            && currentLive3dSubType === previewSubType && userModelSelectionGeneration === selectionGeneration
+            && modelDisplaySwitchGeneration === displayGeneration
+            && (previewType !== 'live2d' || live2dPreviewStillCurrent(loadGeneration));
+
         savingInProgress = true;
         const wasSaveButtonDisabled = savePositionBtn.disabled;
         savePositionBtn.disabled = true;
-        const beforeSaveSnapshot = window._savedModelSnapshot
-            ? { ...window._savedModelSnapshot }
-            : captureSettingsSnapshot();
-        const parameterEditedSinceSave = window._modelManagerParameterEditedSinceSave === true
-            || await restorePendingParameterEditorSaveState(savePositionBtn, { currentModelInfo });
-
         try {
+            let positionSuccess = false;
+            const saveTarget = { isCurrentPreview };
+            if (previewType === 'live2d') {
+                if (!previewInfo || !live2dModel) {
+                    const message = !previewInfo ? t('live2d.pleaseSelectModel', '请先选择模型')
+                        : t('live2d.pleaseLoadModel', '请先加载模型');
+                    showStatus(message, 2000);
+                    showModelManagerToast(message, 2600, 'warning');
+                    return;
+                }
+                // 点击时就查询绑定目标，按模型路径保存的位置无需等待角色接口。
+                const path = live2DPreferencePath(previewInfo);
+                const position = { x: live2dModel.x, y: live2dModel.y };
+                const scale = { x: live2dModel.scale.x, y: live2dModel.scale.y };
+                const characterLookup = getCharacterName();
+                positionSuccess = await window.live2dManager.saveUserPreferences(path, position, scale);
+                if (positionSuccess) recordModelManagerSave(null, path);
+                saveTarget.positionPath = path;
+                const characterName = await characterLookup;
+                if (positionSuccess && characterName?.trim()) recordModelManagerSave(characterName);
+                // 缺少角色时保留空目标，不能用旧缓存绑定或通知。
+                if (isCurrentPreview() && characterName?.trim()) {
+                    if (window._modelManagerCharacterName && window._modelManagerCharacterName !== characterName) {
+                        window._modelManagerParameterEditedSinceSave = false;
+                        window._modelManagerParameterSaveNoticeShown = false;
+                    }
+                    window._modelManagerCharacterName = characterName;
+                    rememberModelManagerCharacterNameFallback(characterName);
+                }
+                saveTarget.characterName = characterName;
+            }
+            const hasCharacterTarget = previewType !== 'live2d' || Boolean(saveTarget.characterName?.trim());
+            const parameterEditedSinceSave = isCurrentPreview() && hasCharacterTarget
+                && (window._modelManagerParameterEditedSinceSave === true
+                    || await restorePendingParameterEditorSaveState(savePositionBtn, { currentModelInfo }));
+            if (!isCurrentPreview()) {
+                if (previewType === 'live2d') {
+                    const message = positionSuccess
+                        ? t('live2d.positionSavedModelFailed', '位置保存成功，模型设置保存失败!')
+                        : t('live2d.saveFailedGeneral', '保存失败!');
+                    showStatus(message, 2000);
+                    showModelManagerToast(message, 3200, positionSuccess ? 'warning' : 'error');
+                }
+                return;
+            }
             // Live3D模式下，即使模型未加载，只要有选择的模型就可以保存
             if (currentModelType === 'live3d') {
                 const selectedModelPath = vrmModelSelect ? vrmModelSelect.value : null;
@@ -6630,22 +6749,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                         path: selectedModelPath,
                         type: subType || 'vrm'
                     };
+                    previewInfo = currentModelInfo;
                 }
-            } else {
-                // Live2D模式下需要currentModelInfo
-                if (!currentModelInfo) {
-                    const message = t('live2d.pleaseSelectModel', '请先选择模型');
-                    showStatus(message, 2000);
-                    showModelManagerToast(message, 2600, 'warning');
-                    return;
-                }
+            } else if (!currentModelInfo) {
+                const message = t('live2d.pleaseSelectModel', '请先选择模型');
+                showStatus(message, 2000);
+                showModelManagerToast(message, 2600, 'warning');
+                return;
             }
 
             const saveContext = captureModelManagerSaveContext({
                 modelType: currentModelType,
                 live3dSubType: currentLive3dSubType,
                 modelInfo: currentModelInfo,
-                settingsSnapshot: captureSettingsSnapshot()
+                settingsSnapshot: settingsAtClick
             });
             const savingModelType = saveContext.modelType;
             const savingLive3dSubType = saveContext.live3dSubType;
@@ -6654,37 +6771,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             showStatus(savingMessage);
             showModelManagerToast(savingMessage, 0, 'loading');
 
-            let positionSuccess = false;
-            let modelSaveResult = createModelSaveResult(
-                'fail',
-                t('live2d.saveFailedGeneral', '保存失败!'),
-                { reason: 'not_started' }
-            );
-
-            // 根据模型类型保存不同的设置
-            if (savingModelType === 'live3d' || savingModelType === 'pngtuber') {
-                // Live3D/PNGTuber 模式：保存模型设置
-                // 优先使用 path（含完整相对路径），name 仅为文件名
-                modelSaveResult = await saveModelToCharacter(currentModelInfo.path || currentModelInfo.name, null, null);
-            } else {
-                // Live2D 模式：保存位置、缩放和模型设置
-                if (!live2dModel) {
-                    const message = t('live2d.pleaseLoadModel', '请先加载模型');
-                    showStatus(message, 2000);
-                    showModelManagerToast(message, 2600, 'warning');
-                    return;
-                }
-
-                // 保存位置和缩放
-                positionSuccess = await window.live2dManager.saveUserPreferences(
-                    live2DPreferencePath(currentModelInfo),
-                    { x: live2dModel.x, y: live2dModel.y },
-                    { x: live2dModel.scale.x, y: live2dModel.scale.y }
-                );
-
-                // 保存模型设置到角色，同时传入item_id
-                modelSaveResult = await saveModelToCharacter(currentModelInfo.name, currentModelInfo.item_id);
-            }
+            const modelSaveResult = savingModelType === 'live2d'
+                ? await saveModelToCharacter(previewInfo.name, previewInfo.item_id, saveTarget)
+                : await saveModelToCharacter(previewInfo.path || previewInfo.name, null, saveTarget);
             const savedFallbackModelAsExplicitBinding = window._modelManagerLoadedFallbackModel === true;
 
             const modelStatus = modelSaveResult && modelSaveResult.status ? modelSaveResult.status : 'fail';
@@ -6698,17 +6787,37 @@ document.addEventListener('DOMContentLoaded', async () => {
             const modelPartialAndPositionFailedMessage = `${partialMessage}；${positionSaveFailedSuffix}`;
             const modelSavedAtLeastPartially = modelStatus === 'ok' || modelStatus === 'partial';
 
-            if (positionSuccess || modelSavedAtLeastPartially) {
-                window._modelManagerHasSaved = true;
-                notifyModelManagerCardSaved(saveContext.characterName);
+            if (modelSavedAtLeastPartially) recordModelManagerSave(modelSaveResult.details.characterName);
+            if (hasCharacterTarget && (positionSuccess || modelSavedAtLeastPartially)) {
+                notifyModelManagerCardSaved(window._modelManagerReloadCharacterName);
             }
 
+            if (modelStatus === 'unconfirmed') {
+                let message = modelMessage;
+                if (savingModelType === 'live2d') {
+                    message = positionSuccess
+                        ? t('live2d.positionSavedModelUnconfirmed', '位置已保存。模型绑定结果未确认，请核对后再试。')
+                        : `${modelMessage} ${positionSaveFailedSuffix}`;
+                }
+                showStatus(message, 4000);
+                showModelManagerToast(message, 4000, 'warning');
+                const target = modelSaveResult.details.reloadTarget;
+                if (target && target.characterName !== window._modelManagerReloadCharacterName && isModelManagerPopupWindow()) {
+                    pendingModelReload = target;
+                    void resolvePendingModelReload();
+                }
+                return;
+            }
+
+            if (modelStatus === 'ok' && modelSaveResult.details?.submittedSettings) {
+                saveContext.settingsSnapshot = modelSaveResult.details.submittedSettings;
+            }
             const saveContextStillCurrent = isModelManagerSaveContextCurrent(saveContext, {
                 modelType: currentModelType,
                 live3dSubType: currentLive3dSubType,
                 modelInfo: currentModelInfo,
                 settingsSnapshot: captureSettingsSnapshot()
-            });
+            }) && isCurrentPreview();
             if (savingModelType === 'pngtuber') {
                 // PNGTuber stores its lightweight model config and transform together.
                 // Keep the user-facing success text aligned with Live2D's save button.
@@ -6734,9 +6843,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const message = modelMessage || t('live2d.settingsSaved', '模型设置保存成功!');
                     showStatus(message, 2000);
                     showModelManagerToast(message, 2600, 'success');
-                    if (saveContextStillCurrent) {
-                        window.hasUnsavedChanges = false;
-                        window._savedModelSnapshot = captureSettingsSnapshot();
+                    if (isCurrentPreview()) {
+                        window._savedModelSnapshot = { ...saveContext.settingsSnapshot };
+                        window.hasUnsavedChanges = !saveContextStillCurrent;
                     }
                 } else if (modelStatus === 'partial') {
                     showStatus(partialMessage, 3000);
@@ -6951,25 +7060,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
-        // 如果是弹出窗口：只有在本页确实保存过设置时才刷新主界面模型
-        // 否则不触发重载，避免“退出即复位/回默认模型”
-        if (isModelManagerPopupWindow() && window._modelManagerHasSaved) {
-            // 发送前确保 lanlan_name 已解析并缓存，避免主界面按角色过滤时因空值丢弃消息
-            if (!window._modelManagerCharacterName || window._modelManagerCharacterName.trim() === '') {
-                try {
-                    const resolvedCharacterName = await getCharacterName();
-                    if (resolvedCharacterName && resolvedCharacterName.trim() !== '') {
-                        window._modelManagerCharacterName = resolvedCharacterName;
-                    }
-                } catch (e) {
-                    console.warn('[模型管理] 获取 lanlan_name 失败，跳过缓存:', e);
-                }
-            }
-
-            if (window._modelManagerCharacterName && window._modelManagerCharacterName.trim() !== '') {
-                sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName || '' });
-            } else {
-                console.warn('[模型管理] lanlan_name 为空，跳过 reload_model 通知以避免主界面过滤失败');
+        if (isModelManagerPopupWindow()) {
+            if (pendingModelReload) await resolvePendingModelReload();
+            if (window._modelManagerReloadCharacterName?.trim()) {
+                sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerReloadCharacterName });
             }
         }
     }
@@ -6983,7 +7077,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return false;
             }
             await prepareModelManagerExit();
-            if (isModelManagerPopupWindow() && window._modelManagerHasSaved) {
+            if (isModelManagerPopupWindow() && window._modelManagerReloadCharacterName) {
                 await new Promise(resolve => setTimeout(resolve, 100));
             }
             return true;
@@ -8109,6 +8203,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         let successCount = 0;
         let failCount = 0;
+        let unconfirmedCount = 0;
         let skippedBoundCount = 0;
         let lastErrorMessage = '';
         let deletedLive2D = false;
@@ -8137,25 +8232,21 @@ document.addEventListener('DOMContentLoaded', async () => {
                         `/api/live2d/model/${encodeURIComponent(key)}`,
                         { method: 'DELETE' }
                     );
-                    deletedLive2D = true;
                 } else if (type === 'vrm') {
                     result = await RequestHelper.fetchJson(
                         '/api/model/vrm/model',
                         { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: key }) }
                     );
-                    deletedLive3D = true;
                 } else if (type === 'mmd') {
                     result = await RequestHelper.fetchJson(
                         '/api/model/mmd/model',
                         { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: key }) }
                     );
-                    deletedLive3D = true;
                 } else if (type === 'pngtuber') {
                     result = await RequestHelper.fetchJson(
                         '/api/model/pngtuber/model',
                         { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: key }) }
                     );
-                    deletedPNGTuber = true;
                 }
                 if (result && result.success) {
                     successCount++;
@@ -8165,10 +8256,18 @@ document.addEventListener('DOMContentLoaded', async () => {
                     failCount++;
                 }
             } catch (error) {
-                console.error(`Error deleting model ${modelId}:`, error);
-                lastErrorMessage = error && error.message ? String(error.message) : String(error);
-                failCount++;
+                if (!error?.writeUnconfirmed) {
+                    console.error(`Error deleting model ${modelId}:`, error);
+                    lastErrorMessage = error && error.message ? String(error.message) : String(error);
+                    failCount++;
+                    continue;
+                }
+                unconfirmedCount++;
             }
+            // 删除可能已经执行。只重读受影响的列表，不重发 DELETE。
+            if (type === 'live2d') deletedLive2D = true;
+            if (type === 'vrm' || type === 'mmd') deletedLive3D = true;
+            if (type === 'pngtuber') deletedPNGTuber = true;
         }
 
         await loadUserModels(generation);
@@ -8278,9 +8377,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 列表刷新，用户「选了 3 个只删了 2 个」时需要一个持久的说明。文案只计算
         // 一次，全拦下分支复用同一段；结果弹窗必带跳过数量后，循环后的 2 秒状态条
         // 属于重复反馈，已移除。
-        const skippedMessage = skippedBoundCount > 0
-            ? t('live2d.deleteSkippedBound', '跳过 {{count}} 个正在使用的模型', { count: skippedBoundCount })
-            : '';
+        const skippedMessage = [
+            skippedBoundCount > 0 && t('live2d.deleteSkippedBound', '跳过 {{count}} 个正在使用的模型', { count: skippedBoundCount }),
+            unconfirmedCount > 0 && t('live2d.deleteUnconfirmed', '有 {{count}} 项删除结果未确认，请先核对列表。', { count: unconfirmedCount })
+        ].filter(Boolean).join(' ');
         const skippedPart = skippedMessage ? `，${skippedMessage}` : '';
         if (successCount > 0) {
             const successMessage = t('live2d.deleteSuccess', '成功删除 {{count}} 个模型', { count: successCount }) + (failCount > 0 ? `，${t('live2d.deleteFailed', '失败 {{count}} 个', { count: failCount })}` : '') + skippedPart;
