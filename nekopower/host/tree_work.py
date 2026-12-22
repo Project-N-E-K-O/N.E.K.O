@@ -4078,13 +4078,17 @@ class TreeWork:
                             wake = False
                 if not terminal and reason == row.reason and not wake:
                     continue
-                async with self._tree_in_hand(row.id, (TREE_WAITING_FOR_PR,)) as current:
-                    if current.pr_url != row.pr_url or current.updated_at != row.updated_at:
-                        continue
-                    if terminal:
+                if terminal:
+                    async with self._tree_in_hand(row.id, (TREE_WAITING_FOR_PR,)) as current:
+                        if current.pr_url != row.pr_url or current.updated_at != row.updated_at:
+                            continue
                         await self._finish_reviewed_pr(current, merged=status["state"] == "merged")
-                    elif reason != current.reason:
-                        await self._ledger.update_tree(row.id, reason=reason)
+                elif reason != row.reason:
+                    # Not taken in hand for this: what the user asks for at that moment would be
+                    # refused as busy over a note about the pull request. The ledger does one thing
+                    # after another, so a decision that starts from here on reads the row as this leaves it.
+                    if row.id in self._trees_in_hand or not await self._ledger.record_pr_reason(row, reason):
+                        continue
                 if wake and guard is not None:
                     await self.repair_pr(row.id, guard=guard, automatic_head=head)
             except (LookupError, ValueError):
