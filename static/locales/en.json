@@ -5943,6 +5943,7 @@
             "lowDiskProject": "Only {{free}} is left on the disk {{disk}}, so the projects on it take no new tasks and run no scheduled ones for now. They go on once {{needed}} is free on that disk.",
             "modelWindowReminder": "The model \"{{model}}\" takes less context than the {{was}} tokens it was counted with, so NekoPower now counts with {{window}} tokens for it by itself. You will need to set this model's context length yourself later; there is no screen for changing that number yet.",
             "usageLimitStopped": "This task reached the usage limit set for one task ({{used}} tokens used) and the user did not allow more, so it was stopped. The familiar did not hand a result over in the few steps it was left for that; how far it got is in its earlier reports and in the files it left.",
+            "workLimitStopped": "This task reached the limit of time or of messages set for one task and the user did not allow more, so it was stopped. The familiar did not hand a result over in the one turn it was left for that; how far it got is in its earlier reports and in the files it left.",
             "taskFailed": {
                 "start": "The familiar could not start on it.",
                 "run": "The familiar stopped on an error partway through.",

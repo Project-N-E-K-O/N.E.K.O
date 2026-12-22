@@ -54,7 +54,7 @@ import asyncio
 import contextvars
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -154,11 +154,29 @@ def _result(text: str, *, error: bool = False) -> dict[str, Any]:
 
 
 class HostTools:
-    """Builds and carries out the host's tools for the sessions of a dsh driver."""
+    """Builds and carries out the host's tools for the sessions of a dsh driver, or of any ACP agent.
 
-    def __init__(self, host: HostBridge) -> None:
+    ``offered``: only these of the host's tools are offered (every one, for
+    dsh). ``call_seconds``: how long a call may take (``DSH_HOST_TOOL_SECONDS``
+    for dsh). ``on_late``: where it is given, a call that takes longer is not
+    given up: it is answered that it goes on (``ACP_TOOL_STILL_RUNNING``), and
+    once it is done its result goes there, with the session and the tool's
+    name. Without it such a call is given up, as for dsh.
+    """
+
+    def __init__(
+        self,
+        host: HostBridge,
+        *,
+        offered: Collection[str] | None = None,
+        call_seconds: Callable[[], float] | None = None,
+        on_late: Callable[[str, str, str], None] | None = None,
+    ) -> None:
         self._host = host
         self._offers: dict[str, _Offer] = {}
+        self._offered = frozenset(offered) if offered is not None else None
+        self._call_seconds = call_seconds
+        self._on_late = on_late
 
     def open(
         self,
@@ -209,7 +227,10 @@ class HostTools:
         built = [*build_host_tools(context, schemas, disabled=hidden), *web]
         tools = {tool.name: tool for tool in built}
 
-        offer.tools = {name: tool for name, tool in sorted(tools.items()) if name not in hidden}
+        offer.tools = {
+            name: tool for name, tool in sorted(tools.items())
+            if name not in hidden and (self._offered is None or name in self._offered)
+        }
         self._offers[session_id] = offer
         return list(offer.tools)
 
@@ -364,11 +385,18 @@ class HostTools:
         if offer is not None:
             offer.running[work] = token
         work.add_done_callback(lambda done: offer.running.pop(done, None) if offer is not None else None)
+        seconds = self._call_seconds() if self._call_seconds is not None else DSH_HOST_TOOL_SECONDS
         try:
             # Shielded: when the wait is given up below, the work is told to
             # stop through its token and then cancelled, in that order.
-            outcome = await asyncio.wait_for(asyncio.shield(work), DSH_HOST_TOOL_SECONDS)
+            outcome = await asyncio.wait_for(asyncio.shield(work), seconds)
         except asyncio.TimeoutError:
+            if self._on_late is not None:
+                from config.prompts.prompts_nekopower_acp import ACP_TOOL_STILL_RUNNING
+
+                # It goes on; what comes of it is sent once it is done.
+                work.add_done_callback(lambda done: self._deliver_late(session_id, name, offer, done))
+                return _result(ACP_TOOL_STILL_RUNNING)
             token.cancelled = True
             work.cancel()
             await asyncio.gather(work, return_exceptions=True)
@@ -390,3 +418,19 @@ class HostTools:
             return _result(f"{name} failed: {type(exc).__name__}: {exc}", error=True)
         text = "".join(str(getattr(part, "text", "") or "") for part in outcome.content)
         return _result(text or "(empty result)")
+
+    def _deliver_late(self, session_id: str, name: str, offer: _Offer | None, done: asyncio.Future[Any]) -> None:
+        """Hand the result of a call that outlasted its answer to ``on_late``, while its session is still the one that made it."""
+        if self._on_late is None or done.cancelled() or (offer is not None and self._offers.get(session_id) is not offer):
+            return
+        error = done.exception()
+        if isinstance(error, ToolError):
+            text = f"Error: {error}"
+        elif error is not None:
+            text = f"Error: {name} failed: {type(error).__name__}: {error}"
+        else:
+            text = "".join(str(getattr(part, "text", "") or "") for part in done.result().content) or "(empty result)"
+        try:
+            self._on_late(session_id, name, text)
+        except Exception:  # noqa: BLE001 - a result that cannot be sent is not to break the listener
+            logger.exception("sending the late result of %s failed", name)

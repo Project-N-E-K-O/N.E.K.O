@@ -1,0 +1,206 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""A kind of the catalog as a runtime the host registers (``nekopower.runtime_drivers``).
+
+Importing it imports neither the driver nor anything that starts a process:
+what a kind can do is known from its record alone, for a session on record
+that ran in it, whether it is installed or not.
+
+What a kind can do (``capabilities_of``): it keeps what was said in its
+sessions itself; its tools are its own; it takes nothing in the middle of a
+turn, answers no side question and sums its conversations up itself; it
+uses its own model on its own account, and reports at most how full its
+context is. What it asks about before it acts is what was seen on a real
+computer, and until then taken to be writes and commands only.
+
+This build installs none of them (design ``02``, section 9.4): ``install``
+and ``uninstall`` are refused with the reason, and the page shows the
+maker's own instructions instead.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from nekopower.acp.catalog import KINDS, Kind
+from nekopower.acp.errors import AcpUnavailable
+from nekopower.runtime_drivers import EventSink, RuntimeCapabilities, StopRuntime
+
+# Where a session directory notes which session of the agent is its own; ``driver.NOTE_FILE``, read without importing it.
+NOTE_FILE = "acp-session.json"
+NOT_INSTALLED_BY_THIS_BUILD = "installing it is left to the user in this build: see its maker's instructions"
+
+
+def _has_note(directory: Path) -> bool:
+    try:
+        return (directory / NOTE_FILE).is_file()
+    except OSError:
+        return False
+
+
+def capabilities_of(kind: Kind) -> RuntimeCapabilities:
+    """Return what a kind can do, from its record alone."""
+    return RuntimeCapabilities(
+        owns_transcript=True,
+        has_transcript=_has_note,
+        # What the host tells a session goes into its first message, as with dsh.
+        preset_in_message=True,
+        counts_requests=False,
+        per_session_model=False,
+        native_tools=True,
+        redirect=False,
+        ephemeral_ask=False,
+        steer_mid_turn=False,
+        host_compacts=False,
+        images=kind.images,
+        resume=kind.resume,
+        usage=kind.usage,
+        asks_before=kind.shown_asks_before,
+        model_route="own",
+    )
+
+
+def shipped_capabilities() -> dict[str, Callable[[], RuntimeCapabilities]]:
+    """What every kind of the catalog can do, by its name, looked up when asked for."""
+    return {name: (lambda kind=kind: capabilities_of(kind)) for name, kind in KINDS.items()}
+
+
+class AcpKindDriver:
+    """One kind of the catalog, registered beside the built-in runtime.
+
+    ``search`` and ``environment`` are for an installation of one's own (a
+    directory to look in, variables its process is given, such as the
+    directory of its settings); by default it is looked for where the user
+    installed it, and started with the host's environment.
+    """
+
+    def __init__(
+        self,
+        kind: Kind,
+        *,
+        search: Sequence[str] | None = None,
+        environment: Mapping[str, str] | None = None,
+        factory: Callable[[EventSink, Any, "AcpKindDriver"], Any] | None = None,
+    ) -> None:
+        from nekopower.acp.catalog import Finder
+
+        self.kind = kind
+        self.name = kind.id
+        self.capabilities = capabilities_of(kind)
+        self._environment = environment
+        self._finder = Finder(kind, search=search, environment=environment)
+        self._factory = factory
+
+    # -- what the host asks of a registered runtime ------------------------
+
+    def create(self, on_event: EventSink, host: Any) -> Any:
+        if self._factory is not None:
+            return self._factory(on_event, host, self)
+        from nekopower.acp.driver import AcpRuntime
+
+        return AcpRuntime(
+            on_event, host, name=self.kind.display, kind=self.kind, launch=self.launch, environment=self._environment,
+        )
+
+    def launch(self) -> Any:
+        """Return how to start the kind's program; raises ``AcpUnavailable`` when it is not there or not fit. Blocking."""
+        from nekopower.acp.driver import AcpLaunch
+
+        found, reason = self._finder.look(again=True)
+        if found is None:
+            raise AcpUnavailable(reason or f"{self.kind.display} is not installed")
+        return AcpLaunch(
+            argv=(*found.command, *self.kind.args, *self.kind.cautious.args),
+            env={**found.env, **self.kind.cautious.env},
+            version=found.version,
+        )
+
+    def installed(self) -> bool:
+        return self._finder.look()[0] is not None
+
+    def unsupported_reason(self, model: Any) -> str | None:
+        # It uses the model it was set up with, whatever the task agent model is.
+        del model
+        return None
+
+    def retry_seconds(self) -> float:
+        from config.nekopower_settings import ACP_RETRY_SECONDS
+
+        return ACP_RETRY_SECONDS
+
+    def is_unavailable(self, error: Exception) -> bool:
+        return isinstance(error, AcpUnavailable)
+
+    def approve_plugin(self, command: str, directory: str) -> None:
+        # It has no plugins the host adds.
+        del command, directory
+
+    def supports_device_schemas(self, runtime: Any, model: Any) -> bool:
+        del runtime, model
+        return False
+
+    def opened(self, runtime: Any, session_id: str) -> bool:
+        return session_id in runtime.session_ids
+
+    def resumed(self, runtime: Any, session_id: str) -> bool:
+        return runtime.resumed(session_id)
+
+    async def prepare(self, runtime: Any, model: Any) -> None:
+        await runtime.prepare(model)
+
+    # -- what the console asks of it ---------------------------------------
+
+    def forget_session(self, session_dir: Path) -> bool:
+        # What the agent keeps of a session is in its own data, which the host does not touch.
+        return _has_note(Path(session_dir))
+
+    async def status(self) -> dict[str, Any]:
+        """What a page shows of the kind: whether and where it is installed, and what is known of it."""
+        import asyncio
+
+        found, reason = await asyncio.to_thread(self._finder.look, again=True)
+        kind = self.kind
+        return {
+            "installed": found is not None,
+            "reason": reason,
+            "path": found.path if found is not None else None,
+            "version": found.version if found is not None else None,
+            "min_version": kind.min_version or None,
+            "install_help": kind.install_help,
+            "asks_before": kind.shown_asks_before,
+            # Seen on a real computer: which, with what, when. Empty: not yet.
+            "verified": [
+                {"platform": item.platform, "version": item.version, "date": item.date} for item in kind.verified
+            ],
+            "known_issues": list(kind.known_issues),
+            "installable": False,
+        }
+
+    async def install(self, stop: StopRuntime, on_progress: Any = None) -> None:
+        del stop, on_progress
+        raise AcpUnavailable(NOT_INSTALLED_BY_THIS_BUILD)
+
+    async def uninstall(self, stop: StopRuntime, *, purge: bool = False) -> None:
+        del stop, purge
+        raise AcpUnavailable(NOT_INSTALLED_BY_THIS_BUILD)
+
+
+def catalog_drivers() -> tuple[AcpKindDriver, ...]:
+    """Return a driver for every kind of the catalog, in its order; none is looked for or started."""
+    from nekopower.acp.catalog import CATALOG
+
+    return tuple(AcpKindDriver(kind) for kind in CATALOG)

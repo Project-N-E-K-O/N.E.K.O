@@ -228,13 +228,20 @@ _SHIPPED_CAPABILITIES: dict[str, Callable[[], RuntimeCapabilities]] = {
 }
 
 
+def _catalog_capabilities() -> dict[str, Callable[[], RuntimeCapabilities]]:
+    """What the kinds of the catalog of agents driven over ACP can do, by name (``nekopower/acp/catalog.py``)."""
+    from nekopower.acp.provider import shipped_capabilities
+
+    return shipped_capabilities()
+
+
 def recorded_capabilities(name: str | None) -> RuntimeCapabilities:
     """Look up what the runtime of a session on record can do, without constructing a host or opening files.
 
     No name is the built-in runtime's, which has every session that was not
     opened anywhere yet. One nobody knows gets nothing (``UNKNOWN_CAPABILITIES``).
     """
-    shipped = _SHIPPED_CAPABILITIES.get(name or RUNTIME_BUILTIN)
+    shipped = _SHIPPED_CAPABILITIES.get(name or RUNTIME_BUILTIN) or _catalog_capabilities().get(name or "")
     return shipped() if shipped is not None else UNKNOWN_CAPABILITIES
 
 
@@ -262,8 +269,14 @@ def dsh_driver(
 def shipped_drivers(
     dsh: Any = None, dsh_factory: InstalledRuntimeFactory | None = None, *, dsh_root: Any = None,
 ) -> tuple[ManagedRuntimeDriver, ...]:
-    """Return the optional runtimes this build knows, in the order they are listed; none is started or looked for."""
-    return (dsh_driver(dsh, dsh_factory, root=dsh_root),)
+    """Return the optional runtimes this build knows, in the order they are listed; none is started or looked for.
+
+    dsh, then every kind of the catalog of agents driven over ACP
+    (``nekopower/acp/catalog.py``), each of which is used where the user installed it.
+    """
+    from nekopower.acp.provider import catalog_drivers
+
+    return (dsh_driver(dsh, dsh_factory, root=dsh_root), *catalog_drivers())
 
 
 def default_dsh_runtime_factory(on_event: EventSink, host: Any, installation: Any) -> Any:
