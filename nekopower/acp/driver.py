@@ -570,18 +570,23 @@ class AcpRuntime:
         del process, held
 
     def _mark_given(self, session: AcpSession, given: _Given, *, human: bool, opening: bool) -> None:
-        """Note what a text is to a session as it is queued. A new commission begins with an opening."""
-        if self._limits_work() and (opening or session.meter is None):
-            # A commission begins with its opening; one gone on with in a session
-            # that has no count of it (taken up anew, its note unreadable) begins
-            # a count here, rather than none.
-            from nekopower.acp.limits import WorkMeter
+        """Note what a text is to a session as it is queued. A new commission begins with an opening.
 
-            if session.clock is not None:
-                session.clock.cancel()
-                session.clock = None
-            session.meter = WorkMeter.from_settings()
-            session.winding_up = False
+        Its count begins once the host said it may be worked on (``_standing``), not here.
+        """
+        del session, given, human, opening
+
+    def _fresh_count(self, session: AcpSession, *, at_limit: bool = False) -> None:
+        """Begin a commission's count anew (``limits.py``); ``at_limit``: with nothing left of it."""
+        from nekopower.acp.limits import WorkMeter
+
+        if session.clock is not None:
+            session.clock.cancel()
+            session.clock = None
+        meter = session.meter = WorkMeter.from_settings()
+        if at_limit:
+            meter.seconds, meter.messages = meter.seconds_allowed, meter.messages_allowed
+        session.winding_up = False
 
     def _run_starting(self, session: AcpSession) -> None:
         del session
@@ -1157,6 +1162,8 @@ class AcpRuntime:
         meter.rest(loop.time())
         process = session.process
         cut = session.in_turn and process is not None and process.connection.alive
+        # The turn it stops: one stopped meanwhile (``abort``) does not go on, though its run is over by the answer.
+        asked_in = session.turn
         if cut:
             session.cut = True
             for task in list(session.asks):
@@ -1188,7 +1195,7 @@ class AcpRuntime:
                 logger.warning("asking whether a %s commission may go on failed", self._name, exc_info=True)
                 reply = {}
             reply = reply if isinstance(reply, Mapping) else {}
-            if session.aborting or session.closing is not None:
+            if session.aborting or session.closing is not None or (cut and session.stopped_upto >= asked_in):
                 # Stopped, or closed, while the user was asked: nothing more is sent.
                 return False
             notice = reply.get("notice")
@@ -1201,7 +1208,7 @@ class AcpRuntime:
                 return False
             meter.allow_more(measure, loop.time())
             if cut:
-                self._queue_own(session, ACP_WORK_GO_ON)
+                self._queue_own(session, ACP_WORK_GO_ON, origin=asked_in)
             return True
         finally:
             # Only now: what was queued above is there when the run looks.
@@ -1238,15 +1245,19 @@ class AcpRuntime:
 
         What goes in is let in by where it comes from. What the driver says of
         itself goes on from a turn, and was not queued where that turn was
-        stopped (``_queue_own``). A commission's opening, which the host sends
-        again when it takes a commission up in a session begun anew, is let in
-        on the host's word: whether the user refused it more is the host's to
-        say (it keeps that), and a commission that was is not given a fresh
-        allowance by being opened again. The rest is counted against the
-        limits (``limits.py``).
+        stopped (``_queue_own``). Before the first turn of a session (one
+        taken up included) and before a commission's opening, the host is
+        asked whether the commission may be worked on (``_standing``): whether
+        the user refused it more is the host's to say (it keeps that), and a
+        commission that was is not given a fresh allowance by being opened
+        again, nor goes on with what a session kept of its count. The rest is
+        counted against the limits (``limits.py``).
         """
-        if self._limits_work() and any(isinstance(text, _Given) and text.opening for text in session.queue):
-            if not await self._opening_allowed(session):
+        if self._limits_work():
+            opening = any(isinstance(text, _Given) and text.opening for text in session.queue)
+            # (No count: none was begun, or the host could not say whether one may be.)
+            unknown = session.turn == 0 or session.meter is None
+            if (opening or unknown) and not await self._standing(session, opening=opening):
                 return False
         meter = session.meter
         if meter is None:
@@ -1268,28 +1279,37 @@ class AcpRuntime:
         meter.messages += 1
         return True
 
-    async def _opening_allowed(self, session: AcpSession) -> bool:
-        """Ask the host whether a commission that is opened may be worked on; only its plain yes lets it.
+    async def _standing(self, session: AcpSession, *, opening: bool) -> bool:
+        """Ask the host whether the commission may be worked on; only its plain yes lets it.
 
-        One the user allowed no more is stopped (``stop``), or, with a turn
-        left to hand over in, told so in the turn it is opened in
-        (``notice``). Where the host could not say (it failed, or said
-        nothing), it is not sent either: what the user said may be on
-        record where it could not be read, and the opening would give a
-        fresh allowance.
+        Allowed, an opening begins its count anew, as does a session with
+        none of it. One the user allowed no more is stopped (``stop``), or,
+        with a turn left to hand over in, told so in the turn that goes now
+        (``notice``), with nothing more of its count. Where the host could not
+        say (it failed, or said nothing), nothing is sent: what the user said
+        may be on record where it could not be read. Its count is then let
+        go of, so that it is asked again before anything else is sent.
         """
         try:
-            reply = await self._host.call(session.id, "budget", {"work": {"opening": True}})
+            reply = await self._host.call(session.id, "budget", {"work": {"standing": True}})
         except Exception:  # noqa: BLE001 - not known to be allowed: not sent
             logger.warning("asking about a %s commission's standing failed; it is not sent", self._name, exc_info=True)
             reply = None
         if isinstance(reply, Mapping) and reply.get("stop") is not True:
             if reply.get("allow") is True:
+                if opening or session.meter is None:
+                    self._fresh_count(session)
                 return True
             notice = reply.get("notice")
             if isinstance(notice, str) and notice:
+                if opening or session.meter is None:
+                    self._fresh_count(session, at_limit=True)
                 self._wind_up(session, notice)
                 return True
+        if session.clock is not None:
+            session.clock.cancel()
+            session.clock = None
+        session.meter = None
         await self.abort(session.id)
         return False
 
@@ -1558,6 +1578,8 @@ class AcpRuntime:
             given.images = tuple(images)
         self._mark_given(session, given, human=human, opening=opening)
         session.queue.append(given)
+        # A run that waits for late results goes on with it at once (``_await_late``).
+        self._wake(session)
         if session.run is None:
             session.aborting = False
             session.run = asyncio.ensure_future(self._run(session))
@@ -1578,21 +1600,25 @@ class AcpRuntime:
         the turn being let in now (the word to go on, or to hand over).
         """
         if origin is not None and origin <= session.stopped_upto:
-            self._not_sent(session, what)
+            if what:
+                self._not_sent(session, what)
+            else:
+                logger.info("%s session %s was stopped: the driver's word to go on is not sent", self._name, session.id)
             return
         session.queue.append(_Own(text, session.turn if origin is None else origin, last, what))
+        self._wake(session)
         if session.run is None:
             session.aborting = False
             session.run = asyncio.ensure_future(self._run(session))
 
     async def _await_late(self, session: AcpSession) -> None:
-        """Wait for one of the calls of the host's tools the agent was told go on, or for the session to be stopped or closed.
+        """Wait for one of the calls of the host's tools the agent was told go on, for more to be queued, or for the session to be stopped or closed.
 
         Its result comes in queued (``_on_late_result``): the run goes on
         with it. Not counted as work: the agent is not at it.
         """
         late = self._tools.late(session.id)
-        if not late or session.aborting or session.closing is not None:
+        if not late or session.queue or session.aborting or session.closing is not None:
             return
         session.waking = asyncio.get_running_loop().create_future()
         try:

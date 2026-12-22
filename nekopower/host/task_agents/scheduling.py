@@ -1257,6 +1257,9 @@ class SchedulingMixin:
             session.fallback_free = (
                 is_free_key(model.fallback_model.api_key) if model.fallback_model is not None else False
             )
+            # As the model has them: a runtime on the user's own account sets them aside, and
+            # the built-in one that takes over from it has them again.
+            model_keys = (session.free, session.fallback_free)
             session.fallback_model = (
                 model.fallback_model.model if model.fallback_model is not None else None
             )
@@ -1522,6 +1525,7 @@ class SchedulingMixin:
                 driver = None
                 runtime_name, runtime = self._runtimes.fallback()
                 session.runtime, session.runtime_name = runtime, runtime_name
+                session.free, session.fallback_free = model_keys
                 await self._ledger.update(commission.id, runtime=runtime_name)
                 await self._ledger.update_session(session.session_id, runtime=runtime_name)
                 if gateway_spec is not None and spec.gateway is None:

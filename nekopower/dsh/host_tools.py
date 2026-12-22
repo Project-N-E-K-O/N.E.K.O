@@ -392,6 +392,8 @@ class HostTools:
                 raise ToolError("the session that made this call was closed")
             return await tool.execute(call_id or name, arguments, token, None)
 
+        # The turn it was made in, taken now: by the time it is late, another may be under way.
+        origin = self._stamp(session_id) if self._stamp is not None and self._on_late is not None else None
         work = asyncio.ensure_future(carried_out())
         if offer is not None:
             offer.running[work] = token
@@ -406,7 +408,6 @@ class HostTools:
                 from config.prompts.prompts_nekopower_acp import ACP_TOOL_STILL_RUNNING
 
                 # It goes on; what comes of it is sent once it is done.
-                origin = self._stamp(session_id) if self._stamp is not None else None
                 # Handed on before it is let go of: whoever waits for it (``late``) finds the result sent.
                 work.add_done_callback(lambda done: self._deliver_late(session_id, name, offer, done, origin))
                 if offer is not None:

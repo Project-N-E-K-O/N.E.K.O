@@ -523,7 +523,7 @@ def _budget(replies: list[dict[str, Any] | None]):
 
     async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         del session_id
-        if payload["work"].get("opening"):
+        if payload["work"].get("standing"):
             # A commission opened: nothing was refused of it.
             return {"allow": True}
         asked.append(payload["work"])
@@ -605,7 +605,7 @@ async def test_at_the_time_limit_the_turn_is_stopped_before_the_user_is_asked_an
     replies = [None, {"notice": "[From the host] Hand over now."}]
 
     async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        if payload["work"].get("opening"):
+        if payload["work"].get("standing"):
             return {"allow": True}
         await asyncio.sleep(0.3)
         cancels_when_asked.append(len(driver.record("session/cancel")))
@@ -668,7 +668,7 @@ async def test_without_a_plain_allowance_no_more_is_given(tmp_path: Path, agent,
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
 
     async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        if payload["work"].get("opening"):
+        if payload["work"].get("standing"):
             return {"allow": True}
         # What a host answers for a commission it no longer has: nothing.
         return {}
@@ -776,7 +776,7 @@ async def test_a_commission_the_user_allowed_no_more_is_not_opened_again_with_a_
     driver = agent(HostCallbacks(budget=budget))
     await driver.started(make_spec(tmp_path))
     ended = await driver.run("s1", "the commission, opened again", opening=True)
-    assert asked == [{"opening": True}] and driver.record("session/prompt") == []
+    assert asked == [{"standing": True}] and driver.record("session/prompt") == []
     assert ended["reason"] == "aborted"
 
 
@@ -829,7 +829,7 @@ async def test_an_agent_that_answers_the_stop_at_a_limit_with_an_error_goes_on_o
     replies = [None, {"notice": "[From the host] Hand over now."}]
 
     async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        if payload["work"].get("opening"):
+        if payload["work"].get("standing"):
             return {"allow": True}
         await asyncio.sleep(0.3)
         return replies.pop(0) or {"allow": True}
@@ -862,6 +862,9 @@ async def test_an_opening_the_host_could_not_rule_on_is_not_sent(tmp_path: Path,
     driver = agent(HostCallbacks(budget=budget))
     await driver.started(make_spec(tmp_path))
     ended = await driver.run("s1", "the commission, opened again", opening=True)
+    assert driver.record("session/prompt") == [] and ended["reason"] == "aborted"
+    # Nor anything sent after it: it was given no fresh count by the opening it could not send.
+    ended = await driver.run("s1", "and go on")
     assert driver.record("session/prompt") == [] and ended["reason"] == "aborted"
 
 
@@ -896,4 +899,134 @@ async def test_a_call_that_runs_a_command_is_asked_about_by_the_host_whatever_ki
     # One of the host's own tools, by its name: nobody is asked; the host rules on it where it carries it out.
     asked.clear()
     assert await ruled(CallFacts(title="mcp__host__report", name="mcp__host__report", raw_input={"status": "ready"})) == []
+
+
+async def test_a_commission_taken_up_without_its_opening_is_let_go_on_only_on_the_hosts_word(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    standing: list[dict[str, Any]] = [{"allow": True}, {"stop": True}]
+    asked: list[dict[str, Any]] = []
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        asked.append(payload["work"])
+        return standing.pop(0)
+
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    await driver.runtime.shutdown()
+    # Taken up in another process, with what it took: the user refused it more meanwhile, which the host keeps.
+    assert (await driver.started(spec))["resumed"] is True
+    ended = await driver.run("s1", "two")
+    assert asked == [{"standing": True}, {"standing": True}]
+    assert [row["text"] for row in driver.record("session/prompt")] == ["one"] and ended["reason"] == "aborted"
+
+
+async def test_a_late_result_goes_with_the_turn_its_call_was_made_in(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 1.0)
+    let_go = asyncio.Event()
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await let_go.wait()
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    await driver.runtime.prompt("s1", f"!host-async note_lesson {json.dumps(lesson)}\n!sleep 30")
+    await asyncio.sleep(0.3)
+    # Stopped while the call waits, and another turn begun before it is told to go on.
+    await driver.runtime.abort("s1")
+    await driver.events.wait_ended("s1", 10)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "!sleep 3")
+    await asyncio.sleep(1.5)
+    let_go.set()
+    await driver.events.wait_ended("s1", 20, start=position)
+    # What came of the stopped turn's call does not go into the next one.
+    assert [row["text"] for row in driver.record("session/prompt")[1:]] == ["!sleep 3"]
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+
+
+async def test_a_turn_stopped_while_the_user_is_asked_for_more_is_not_gone_on_with_when_allowed(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    asked, answered = asyncio.Event(), asyncio.Event()
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        asked.set()
+        await answered.wait()
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    noted = asyncio.Event()
+    note = driver.runtime._note_briefed
+
+    async def slow_note(session: Any) -> None:
+        # What it took is written slowly: its run ends only after the stop.
+        await noted.wait()
+        await note(session)
+
+    await driver.started(make_spec(tmp_path))
+    driver.runtime._note_briefed = slow_note
+    await driver.runtime.prompt("s1", "!sleep 30", opening=True)
+    await asyncio.wait_for(asked.wait(), 20)
+    await driver.runtime.abort("s1")
+    noted.set()
+    assert (await driver.events.wait_ended("s1", 10))["reason"] == "aborted"
+    # The user allows more only now: the turn that was stopped is not gone on with.
+    answered.set()
+    await asyncio.sleep(1.0)
+    assert [row["text"] for row in driver.record("session/prompt")] == ["!sleep 30"]
+    assert len(driver.events.of("ended")) == 1
+
+
+async def test_what_is_said_while_a_late_result_is_waited_for_is_sent_at_once(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+    let_go = asyncio.Event()
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await let_go.wait()
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}")
+    await asyncio.sleep(1.0)
+    # Its turn is over and the result still to come: what the user says now does not wait for it.
+    await driver.runtime.steer("s1", "and the footer too")
+    for _ in range(100):
+        if len(driver.record("session/prompt")) == 2:
+            break
+        await asyncio.sleep(0.05)
+    assert [row["text"] for row in driver.record("session/prompt")][1:] == ["and the footer too"]
+    let_go.set()
+    ended = await driver.events.wait_ended("s1", 20)
+    assert ended["reason"] == "completed" and "note_lesson" in driver.record("session/prompt")[-1]["text"]
+
+
+async def test_after_the_host_could_not_say_nothing_is_sent_without_asking_it_again(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    answers: list[Any] = [{"allow": True}, RuntimeError("the ledger could not be read"), RuntimeError("nor now")]
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    # Another commission opened in the session: the host cannot say whether it may be worked on.
+    assert (await driver.run("s1", "two", opening=True))["reason"] == "aborted"
+    # What comes next is not let in on the count of the commission before: the host is asked again.
+    assert (await driver.run("s1", "three"))["reason"] == "aborted"
+    assert [row["text"] for row in driver.record("session/prompt")] == ["one"] and answers == []
 

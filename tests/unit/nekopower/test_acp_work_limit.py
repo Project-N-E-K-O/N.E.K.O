@@ -66,7 +66,7 @@ async def test_reaching_a_limit_of_work_asks_the_user_and_an_allowance_lets_it_g
     assert await host.answer(commission_id, "yes", choice="once")
     assert await asyncio.wait_for(asking, 20) == {"allow": True}
     # Opened again (in a session begun anew, say): nothing was refused of it.
-    assert await host.task_agents._cb_budget(session_id, {"work": {"opening": True}}) == {"allow": True}
+    assert await host.task_agents._cb_budget(session_id, {"work": {"standing": True}}) == {"allow": True}
     release.set()
     await wait_status(host, commission_id, "done")
     await let_go(host)
@@ -84,7 +84,7 @@ async def test_refused_it_hands_over_in_one_turn_and_is_stuck_after_that(hosts, 
     # On record for this commission alone: the work it is part of is not refused more tokens by it.
     assert kept.usage_refused == 0 and kept.wind_up_left == 0
     # Opened again in a session begun anew: what the user said holds, and it is stuck, not given more.
-    assert await host.task_agents._cb_budget(session_id, {"work": {"opening": True}}) == {"stop": True}
+    assert await host.task_agents._cb_budget(session_id, {"work": {"standing": True}}) == {"stop": True}
     blocked = await wait_status(host, commission_id, "blocked")
     assert blocked.status_reason == _WORK_REASON and "time or of messages" in blocked.result_summary
     release.set()

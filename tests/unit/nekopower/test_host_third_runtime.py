@@ -468,3 +468,48 @@ async def test_work_in_a_runtime_on_the_users_own_account_is_not_counted_against
         for made in hosts:
             await made.shutdown()
 
+
+async def test_the_built_in_runtime_that_takes_over_from_one_on_the_users_own_account_counts_the_free_quota(tmp_path, monkeypatch):
+    import dataclasses
+
+    from nekopower import runtime_drivers
+    from nekopower.host.task_agents import scheduling
+    from nekopower.runtime.core import InProcessRuntime
+    from tests.unit.nekopower import test_host_dsh_wiring
+
+    async def free_model() -> dict[str, Any]:
+        return {"model": "fake-model", "api_key": "free-access", "base_url": "http://127.0.0.1:9/v1"}
+
+    monkeypatch.setattr(test_host_dsh_wiring, "model_with_an_address", free_model)
+    monkeypatch.setattr(scheduling, "_START_REFUSAL_WAIT_SECONDS", 0.05)
+    shipped = runtime_drivers.shipped_drivers
+    llm = ScriptedLLM([_report("ready", "done")])
+    third = Third(lambda spec: llm)
+    third.capabilities = dataclasses.replace(Third.capabilities, model_route="own")
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), third))
+    counted: list[str] = []
+
+    async def meter(key: str) -> bool:
+        counted.append(key)
+        return True
+
+    hosts: list[Any] = []
+    host = _host(hosts, tmp_path, lambda spec: llm, Installation(), default=RUNTIME_BUILTIN, task_agent_meter=meter)
+    started = InProcessRuntime.start
+
+    async def says_nothing(runtime: Any, spec: Any) -> None:
+        if runtime is not host.task_agents.runtime_instance("third"):
+            await started(runtime, spec)
+
+    monkeypatch.setattr(InProcessRuntime, "start", says_nothing)
+    try:
+        # Not asked for by name: the third opens no session, and the built-in runtime takes the work over.
+        await host.set_default_runtime("third")
+        done = await wait_status(host, await _dispatch(host, "back up the notes"), "done", "failed", "blocked")
+        assert done.runtime == RUNTIME_BUILTIN
+        # It works with the free key, and is counted against the free daily quota as ever.
+        assert counted
+    finally:
+        for made in hosts:
+            await made.shutdown()
+

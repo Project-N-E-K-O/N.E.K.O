@@ -39,6 +39,7 @@ with ``!`` is a step, carried out in order::
                              announced, asked about where ``ask`` (default true), then
                              carried out; ``after_end`` is shown in an update after its end
     !host <tool> <json>      a call of a tool of the MCP server named "host"
+    !host-async <tool> <json>  the same, not waited for (as by an agent whose turn is stopped meanwhile)
     !plan <json entries>     a plan
     !mode <id>               it changed its mode by itself
     !usage <used> <size>     how full its context is
@@ -309,6 +310,18 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
             record("host-call", session=session_id, tool=tool, failed=failed, text=body, transport=service.transport if service else None)
             update(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "failed" if failed else "completed",
                                 "content": [{"type": "content", "content": {"type": "text", "text": body}}]})
+        elif verb == "host-async":
+            tool, _, raw = rest.partition(" ")
+            arguments = json.loads(raw or "{}")
+            service = session["services"].get("host")
+
+            def call_in_background(tool: str = tool, arguments: dict[str, Any] = arguments, service: Any = service) -> None:
+                answer = service.rpc("tools/call", {"name": tool, "arguments": arguments}) if service is not None else {}
+                result = answer.get("result") or {}
+                body = "\n".join(part.get("text", "") for part in result.get("content") or [] if part.get("type") == "text")
+                record("host-call", session=session_id, tool=tool, failed=bool(result.get("isError")), text=body)
+
+            threading.Thread(target=call_in_background, daemon=True).start()
         elif verb == "plan":
             update(session_id, {"sessionUpdate": "plan", "entries": json.loads(rest)})
         elif verb == "mode":

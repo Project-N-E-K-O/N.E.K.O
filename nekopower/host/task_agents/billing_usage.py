@@ -1873,9 +1873,10 @@ class BillingUsageMixin:
         this when either reaches the limit, as the tokens of a commission
         are asked about (``_cb_budget``). ``work`` is ``{"measure": "time"
         or "messages", "used": seconds or messages, "more": as many again}``,
-        or ``{"opening": True}`` before the message that opens a commission is
-        sent: one the user allowed no more is stopped there, and not given a
-        fresh allowance by being opened again in a session begun anew.
+        or ``{"standing": True}`` before a commission's opening is sent and
+        before the first turn of a session it is gone on with: one the user
+        allowed no more is stopped there, and not given a fresh allowance by
+        being opened again or taken up in a session begun anew.
 
         The user is asked once, the same way. Allowed: the answer is ``{"allow": True}``,
         and the runtime allows as much again. Refused, or with nobody to
@@ -1898,8 +1899,8 @@ class BillingUsageMixin:
         if session.wind_up_left is not None:
             # More was refused: as for each request asked about, so for an opening sent again.
             return await self._wind_up_step(session, work=True)
-        if work.get("opening") is True:
-            # A commission opened (again, in a session begun anew): nothing was refused of it.
+        if work.get("standing") is True:
+            # Opened, or gone on with in a session begun anew: nothing was refused of it.
             return {"allow": True}
         measure = work.get("measure")
         if measure not in ("time", "messages"):
