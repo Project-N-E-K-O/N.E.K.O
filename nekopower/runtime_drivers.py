@@ -97,6 +97,8 @@ class RuntimeCapabilities:
     host_compacts: bool = True
     # A prompt may bring pictures.
     images: bool = True
+    # Its sessions are handed the host's gateway (plugins, MCP services, the devices) and told of it.
+    gateway: bool = True
     # A session can be gone on with once the process that had it is gone.
     resume: bool = True
     usage: UsageReport = "full"
@@ -137,6 +139,7 @@ UNKNOWN_CAPABILITIES = RuntimeCapabilities(
     steer_mid_turn=False,
     host_compacts=False,
     images=False,
+    gateway=False,
     resume=False,
     usage="none",
     asks_before="none",

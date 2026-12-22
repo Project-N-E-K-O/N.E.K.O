@@ -36,6 +36,8 @@ from .types import (
     _COPY_CHAIN_MAX,
     _LAST_REQUESTS_KEPT,
     _USAGE_REASON,
+    _WORK_REASON,
+    _work_text,
     _until_tomorrow,
     _Session,
     _UsageCut,
@@ -1945,7 +1947,7 @@ class BillingUsageMixin:
             await self._end(
                 commission_id,
                 "blocked",
-                reason=_USAGE_REASON,
+                reason=_WORK_REASON if work else _USAGE_REASON,
                 text=text,
                 shown=shown,
                 ui_notice=ui_notice,
@@ -2019,12 +2021,3 @@ class BillingUsageMixin:
         standing = await self._ledger.usage_standing(commission_id)
         kept = await self._ledger.get_session(commission.session_id)
         return await self.usage_view(commission, standing, kept)
-
-
-def _work_text(measure: str, amount: float) -> str:
-    """Return how much work was done or is allowed, as the question shows it: hours to one decimal, or messages."""
-    if measure == "time":
-        hours = max(0.0, amount) / 3600
-        text = f"{hours:.1f}"
-        return text[:-2] if text.endswith(".0") else text
-    return str(max(0, int(amount)))

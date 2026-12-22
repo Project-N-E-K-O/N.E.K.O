@@ -147,7 +147,7 @@ async def test_the_runtime_page_reads_dsh_and_its_plugins_and_sets_the_preferenc
     for preference, default in (("dsh", "dsh"), ("auto", "builtin"), ("dsh", "dsh"), ("builtin", "builtin")):
         changed = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": preference})
         assert changed.json()["dsh"]["preference"] == default == await host.default_runtime()
-    for preference in ("codex", "", " ", None):
+    for preference in ("no-such-runtime", "", " ", None):
         refused = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": preference})
         assert refused.status_code == 400 and refused.json()["detail"]["code"] == "bad_preference"
     assert await host.default_runtime() == "builtin"
@@ -158,7 +158,9 @@ async def test_every_runtime_is_listed_with_what_it_can_do_and_the_default_is_se
     assert (await client.get("/console/runtimes")).status_code == 403
     seen = (await client.get("/console/runtimes", headers=HEADERS)).json()
     assert seen["success"] is True and seen["default"] == "builtin"
-    builtin, dsh = seen["runtimes"]
+    # The built-in runtime, dsh, then the kinds of the catalog (``nekopower/acp/catalog.py``).
+    builtin, dsh, *kinds = seen["runtimes"]
+    assert [item["name"] for item in kinds] == ["codex", "claude-code", "opencode"]
     assert (builtin["name"], builtin["installed"], builtin["default"]) == ("builtin", True, True)
     assert (dsh["name"], dsh["installed"], dsh["default"], dsh["sessions"], dsh["last_error"]) == ("dsh", False, False, 0, None)
     # What a page goes by instead of the name: flags and codes, and none of the host's hooks.
@@ -169,8 +171,8 @@ async def test_every_runtime_is_listed_with_what_it_can_do_and_the_default_is_se
 
     # One that is not installed may be set; new work goes to the built-in one until it is.
     changed = (await client.post("/console/runtimes/default", headers=HEADERS, json={"runtime": "dsh"})).json()
-    assert changed["default"] == "dsh" and [item["default"] for item in changed["runtimes"]] == [False, True]
-    for runtime in ("codex", "", "auto", None):
+    assert changed["default"] == "dsh" and [item["default"] for item in changed["runtimes"]] == [False, True, False, False, False]
+    for runtime in ("no-such-runtime", "", "auto", None):
         refused = await client.post("/console/runtimes/default", headers=HEADERS, json={"runtime": runtime})
         assert refused.status_code == 400 and refused.json()["detail"]["code"] == "bad_preference"
     assert await host.default_runtime() == "dsh"
@@ -178,7 +180,7 @@ async def test_every_runtime_is_listed_with_what_it_can_do_and_the_default_is_se
 
 async def test_a_runtime_is_installed_and_removed_by_its_name(console):
     client, host, _ = console
-    for name in ("builtin", "codex"):
+    for name in ("builtin", "no-such-runtime"):
         for path in ("", "/install", "/uninstall"):
             ask = client.get if not path else client.post
             assert (await ask(f"/console/runtimes/{name}{path}", headers=HEADERS)).status_code == 404

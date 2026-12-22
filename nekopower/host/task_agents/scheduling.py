@@ -1309,7 +1309,8 @@ class SchedulingMixin:
             extra_carried = [*carried, *notes]
             session.carried = [*carried, *session.carried, *notes]
             gateway_spec = None
-            if self._gateway is not None:
+            # (Not for a runtime its sessions cannot be handed the gateway in: nor are they told of it.)
+            if self._gateway is not None and self._runtimes.capabilities(runtime_name).gateway:
                 from config.nekopower_settings import FIRST_TURN_DEVICE_TOOLS
 
                 groups: tuple[str, ...] = ()

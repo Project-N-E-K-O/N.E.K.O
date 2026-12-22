@@ -1,0 +1,196 @@
+"""The catalog of kinds (``nekopower/acp/catalog.py``), finding one installed, and its registration (``provider.py``)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from nekopower.acp import catalog
+from nekopower.acp.catalog import CATALOG, KINDS, Detect, Kind, Requires, command_for, find, new_enough, version_of
+from nekopower.acp.errors import AcpUnavailable
+from nekopower.acp.handshake import HandshakeRefused, negotiate
+from nekopower.acp.provider import AcpKindDriver, capabilities_of
+from nekopower.runtime_drivers import RUNTIME_DSH, UNKNOWN_CAPABILITIES, recorded_capabilities, shipped_drivers
+
+
+def test_the_first_batch_is_in_the_catalog_as_the_owner_settled() -> None:
+    assert [kind.id for kind in CATALOG] == ["codex", "claude-code", "opencode"]
+    for kind in CATALOG:
+        # Nothing was seen on a real computer yet: taken to ask before writes and commands only.
+        assert kind.shown_asks_before in ("every_tool", "writes_and_commands", "none")
+        assert kind.install_help.startswith("https://")
+        assert "--auto" not in kind.args and "--yolo" not in kind.args
+    # Claude Code runs as the user signed in to it: the adapter is pointed at their own program.
+    assert KINDS["claude-code"].requires is not None and KINDS["claude-code"].requires.variable == "CLAUDE_CODE_EXECUTABLE"
+    assert KINDS["codex"].cautious.modes == ("read-only",) and KINDS["claude-code"].cautious.modes == ("default",)
+
+
+def test_what_a_kind_can_do_is_known_from_its_record_and_registered_under_its_name() -> None:
+    for kind in CATALOG:
+        capabilities = recorded_capabilities(kind.id)
+        assert capabilities.to_json() == capabilities_of(kind).to_json()
+        assert capabilities.owns_transcript and capabilities.native_tools and capabilities.preset_in_message
+        assert not (capabilities.redirect or capabilities.ephemeral_ask or capabilities.steer_mid_turn or capabilities.host_compacts)
+        assert capabilities.model_route == "own" and capabilities.usage != "full"
+        assert capabilities.native_actions is None
+        # Handed no gateway in this build, and so not told of one either.
+        assert capabilities.gateway is False
+    assert recorded_capabilities("no-such-runtime") is UNKNOWN_CAPABILITIES
+
+
+def test_a_session_kept_by_a_kind_is_known_by_its_note(tmp_path: Path) -> None:
+    has = recorded_capabilities("codex").has_transcript
+    assert has is not None and not has(tmp_path)
+    (tmp_path / "acp-session.json").write_text("{}", encoding="utf-8")
+    assert has(tmp_path)
+
+
+def test_every_kind_is_registered_after_dsh_and_none_is_looked_for() -> None:
+    drivers = shipped_drivers()
+    assert [driver.name for driver in drivers] == [RUNTIME_DSH, "codex", "claude-code", "opencode"]
+
+
+@pytest.mark.parametrize(
+    ("text", "version"),
+    [("codex-acp 0.12.3", (0, 12, 3)), ("2.1.330 (Claude Code)", (2, 1, 330)), ("v1.2", (1, 2, 0)), ("none", None)],
+)
+def test_a_version_is_read_from_what_a_program_says(text: str, version: tuple[int, ...] | None) -> None:
+    assert version_of(text) == version
+
+
+def test_a_version_is_compared_and_one_that_cannot_be_read_is_not_held_against_it() -> None:
+    assert new_enough("2.1.330", "2.1.327") and not new_enough("2.1.300", "2.1.327")
+    assert new_enough("", "2.1.327") and new_enough("2.1.0", "")
+
+
+def test_the_handshake_reads_what_is_declared_and_takes_away_what_the_catalog_withholds() -> None:
+    answer = {
+        "protocolVersion": 1,
+        "agentCapabilities": {
+            "loadSession": True, "mcpCapabilities": {"http": True}, "promptCapabilities": {"image": True},
+            "sessionCapabilities": {"resume": {}, "close": {}},
+        },
+        "agentInfo": {"name": "x", "version": "1.0"},
+        "authMethods": [{"id": "login", "name": "Sign in"}],
+    }
+    got = negotiate(answer)
+    assert (got.resume, got.load, got.close, got.http, got.images, got.list) == (True, True, True, True, True, False)
+    assert got.auth_methods == ("login",)
+    less = negotiate(answer, withheld=("resume", "http"))
+    assert (less.resume, less.http, less.load) == (False, False, True) and less.takes_up
+    with pytest.raises(HandshakeRefused):
+        negotiate({**answer, "protocolVersion": 2})
+    bare = negotiate({"protocolVersion": 1})
+    assert not (bare.resume or bare.load or bare.close or bare.http or bare.images)
+
+
+def _program(directory: Path, name: str, says: str) -> None:
+    """A program that says its version, for the platform the tests run on."""
+    directory.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        (directory / f"{name}.cmd").write_text(f"@echo {says}\r\n", encoding="ascii")
+    else:
+        path = directory / name
+        path.write_text(f"#!/bin/sh\necho '{says}'\n", encoding="ascii")
+        path.chmod(0o755)
+
+
+def test_a_kind_is_found_where_it_is_installed_with_its_version(tmp_path: Path) -> None:
+    _program(tmp_path / "bin", "fake-agent", "fake-agent 1.4.2")
+    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",)), min_version="1.4.0")
+    found = find(kind, search=[str(tmp_path / "bin")])
+    assert found.version == "fake-agent 1.4.2" and Path(found.path).stem == "fake-agent"
+    with pytest.raises(AcpUnavailable, match="too old"):
+        find(Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",)), min_version="2.0"), search=[str(tmp_path / "bin")])
+    with pytest.raises(AcpUnavailable, match="not installed"):
+        find(Kind(id="fake", display="Fake", detect=Detect(names=("nowhere-agent",))), search=[str(tmp_path / "bin")])
+
+
+def test_a_program_it_drives_is_required_and_handed_to_it(tmp_path: Path) -> None:
+    _program(tmp_path / "bin", "fake-adapter", "adapter 0.1.0")
+    _program(tmp_path / "bin", "fake-cli", "9.0.1 (Fake CLI)")
+    required = Requires(detect=Detect(names=("fake-cli",)), min_version="9.0.0", variable="FAKE_CLI")
+    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-adapter",)), requires=required)
+    found = find(kind, search=[str(tmp_path / "bin")])
+    assert Path(found.env["FAKE_CLI"]).stem == "fake-cli"
+    old = Kind(id="fake", display="Fake", detect=Detect(names=("fake-adapter",)),
+               requires=Requires(detect=Detect(names=("fake-cli",)), min_version="10.0"))
+    with pytest.raises(AcpUnavailable, match="too old"):
+        find(old, search=[str(tmp_path / "bin")])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="npm writes .cmd files on Windows only")
+def test_a_cmd_npm_wrote_is_started_as_the_script_it_runs_with_node(tmp_path: Path) -> None:
+    script = tmp_path / "node_modules" / "@fake" / "cli" / "bin" / "fake.js"
+    script.parent.mkdir(parents=True)
+    script.write_text("", encoding="ascii")
+    (tmp_path / "node.exe").write_bytes(b"")
+    shim = tmp_path / "fake.cmd"
+    shim.write_text(
+        '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n'
+        'IF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n)\r\n'
+        'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@fake\\cli\\bin\\fake.js" %*\r\n',
+        encoding="ascii",
+    )
+    assert command_for(str(shim)) == (str(tmp_path / "node.exe"), str(script))
+    # One it cannot read is started through cmd.exe, which takes no path with spaces as passed here.
+    other = tmp_path / "plain.cmd"
+    other.write_text("@echo hi\r\n", encoding="ascii")
+    assert command_for(str(other))[-1] == str(other) and command_for(str(other))[1:4] == ("/d", "/s", "/c")
+    spaced = tmp_path / "with space"
+    spaced.mkdir()
+    (spaced / "plain.cmd").write_text("@echo hi\r\n", encoding="ascii")
+    with pytest.raises(AcpUnavailable, match="cmd.exe"):
+        command_for(str(spaced / "plain.cmd"))
+
+
+def test_a_registered_kind_is_installed_where_it_is_found_and_installs_nothing(tmp_path: Path) -> None:
+    _program(tmp_path / "bin", "fake-agent", "fake-agent 1.0.0")
+    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",)), args=("acp",), install_help="https://example.com")
+    driver = AcpKindDriver(kind, search=[str(tmp_path / "bin")])
+    assert driver.installed() and driver.capabilities.model_route == "own"
+    launch = driver.launch()
+    assert launch.argv[-1] == "acp" and launch.version == "fake-agent 1.0.0"
+    status = asyncio.run(driver.status())
+    assert status["installed"] is True and status["verified"] == [] and status["installable"] is False
+    with pytest.raises(AcpUnavailable):
+        asyncio.run(driver.install(lambda *args, **kwargs: None))
+    with pytest.raises(AcpUnavailable):
+        asyncio.run(driver.uninstall(lambda *args, **kwargs: None))
+    assert driver.is_unavailable(AcpUnavailable("x")) and driver.unsupported_reason(object()) is None
+    missing = AcpKindDriver(Kind(id="gone", display="Gone", detect=Detect(names=("nowhere-agent",))), search=[str(tmp_path)])
+    assert not missing.installed()
+    assert "not installed" in asyncio.run(missing.status())["reason"]
+
+
+def test_what_was_found_is_kept_a_while_and_looked_for_again_when_asked(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+    real = catalog.find
+
+    def counting(kind, **kwargs):
+        calls.append(kind.id)
+        return real(kind, **kwargs)
+
+    monkeypatch.setattr(catalog, "find", counting)
+    finder = catalog.Finder(Kind(id="gone", display="Gone", detect=Detect(names=("nowhere-agent",))), search=[str(tmp_path)])
+    finder.look()
+    finder.look()
+    assert calls == ["gone"]
+    finder.look(again=True)
+    assert calls == ["gone", "gone"]
+
+
+def test_the_bridge_needs_its_address_and_token(tmp_path: Path) -> None:
+    import subprocess
+
+    from nekopower.acp import bridge
+
+    command = bridge.bridge_command()
+    assert command is not None and command[0] == sys.executable
+    env = {key: value for key, value in os.environ.items() if not key.startswith("NEKO_ACP_BRIDGE")}
+    done = subprocess.run([*command], input=b"", capture_output=True, env=env, timeout=30, check=False)
+    assert done.returncode == 2 and b"NEKO_ACP_BRIDGE_URL" in done.stderr

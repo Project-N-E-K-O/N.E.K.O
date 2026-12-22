@@ -67,6 +67,8 @@ def capabilities_of(kind: Kind) -> RuntimeCapabilities:
         steer_mid_turn=False,
         host_compacts=False,
         images=kind.images,
+        # Not in this build: a call of the gateway may wait for the user longer than an agent waits for a tool.
+        gateway=False,
         resume=kind.resume,
         usage=kind.usage,
         asks_before=kind.shown_asks_before,

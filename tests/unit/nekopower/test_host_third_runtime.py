@@ -128,8 +128,9 @@ async def test_a_third_runtime_takes_work_by_every_way_there_is(with_a_third):
     llm = ScriptedLLM([_report("failed", "one"), _report("ready", "two"), _report("ready", "three")])
     host, _third = with_a_third(llm)
     listed = (await host.runtimes())["runtimes"]
-    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, "third"]
-    assert listed[2]["installed"] is True and listed[2]["capabilities"]["steer_mid_turn"] is False
+    # After dsh and the kinds of the catalog.
+    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, "codex", "claude-code", "opencode", "third"]
+    assert listed[-1]["installed"] is True and listed[-1]["capabilities"]["steer_mid_turn"] is False
 
     # Asked for by name, and gone on with where it began.
     made = await host.open_session("Lan", "Shop site", runtime="third")
