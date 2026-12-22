@@ -459,20 +459,17 @@ async def test_a_whole_written_at_once_is_never_there_in_part_under_its_name(tmp
         real_open = open
 
         def half(path: Any, mode: str = "r", **kwargs: Any) -> Any:
-            out = real_open(path, mode, **kwargs)
-
             class Half:
                 def __enter__(self) -> Any:
                     return self
 
                 def __exit__(self, *_exc: Any) -> bool:
-                    out.close()
                     return False
 
                 def write(self, text: str) -> None:
                     # The disk fills up half way.
-                    out.write(text[: len(text) // 2])
-                    out.flush()
+                    with real_open(path, mode, **kwargs) as out:
+                        out.write(text[: len(text) // 2])
                     raise OSError("no room left")
 
             return Half()
