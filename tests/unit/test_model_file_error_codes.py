@@ -112,6 +112,7 @@ def _zip(**entries):
         ("/api/model/mmd/upload_zip", "a.zip", b"broken", "invalid_zip", None, "ZIP"),
         ("/api/model/mmd/upload_zip", "a.zip", _zip(readme__txt="x"), "no_model_in_zip", None, "ZIP 中未找到"),
         ("/api/model/vrm/upload", "a.txt", b"x", "wrong_format", {"formats": ".vrm"}, "文件必须是.vrm格式"),
+        ("/api/model/vrm/upload", "a?.vrm", b"x", "invalid_name", {"name": "a?"}, "无效的模型名称"),
     ],
 )
 def test_single_file_uploads_send_code_and_keep_the_original_text(client, url, name, data, code, params, original):
@@ -135,6 +136,11 @@ def test_folder_uploads_send_codes(client):
     assert body["error_code"] == "model_file_pngtuber_images_only"
     assert body["error"].startswith("检测到图片") and "source_format" in body
 
+    outside = client.post("/api/model/pngtuber/upload_model", files=[("files", ("cat/../idle.png", b"x"))])
+    assert outside.status_code == 400
+    assert outside.json()["error_code"] == "model_file_invalid_upload_path"
+    assert outside.json()["error_params"] == {"file": "cat/../idle.png"}
+
     package = json.dumps({"model_type": "pngtuber", "pngtuber": {"idle_image": "gone.png"}}).encode()
     missing = client.post("/api/model/pngtuber/upload_model", files=[("files", ("cat/model.json", package))])
     assert missing.status_code == 400
@@ -149,6 +155,15 @@ def test_deleting_an_absent_or_builtin_model_sends_codes(client):
     assert (builtin.status_code, builtin.json()["error_code"]) == (400, "model_file_builtin_protected")
     vrm = client.request("DELETE", "/api/model/vrm/model", json={"url": "/user_vrm/gone.vrm"})
     assert (vrm.status_code, vrm.json()["error_code"]) == (404, "model_file_model_missing")
+
+
+def test_deleting_a_folder_that_gained_a_model_points_at_the_model(client, tmp_path):
+    folder = tmp_path / "mmd" / "cat"
+    folder.mkdir()
+    (folder / "cat.pmx").write_bytes(b"x")
+    response = client.request("DELETE", "/api/model/mmd/model", json={"url": "/user_mmd/cat"})
+    assert (response.status_code, response.json()["error_code"]) == (400, "model_file_folder_has_model")
+    assert (folder / "cat.pmx").exists()
 
 
 def test_importer_error_names_the_files_it_found(tmp_path):

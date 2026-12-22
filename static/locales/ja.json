@@ -6102,8 +6102,9 @@
         "requestTimedOut": "リクエストがタイムアウトしました。バックエンドサービスを確認してください",
         "fileError": {
             "no_file": "ファイルが選択されていません",
-            "invalid_name": "ファイル名またはモデル名が無効です",
+            "invalid_name": "「{{name}}」はファイル名またはモデル名として使えません",
             "invalid_path": "ファイルのパスが無効です",
+            "invalid_upload_path": "アップロードしたファイルのパスが無効です: {{file}}",
             "wrong_format": "ファイルは {{formats}} 形式にしてください",
             "already_exists": "{{name}} は既に存在します。先に削除するか名前を変更してください",
             "unreachable_name_taken": "{{name}} は、VRM フォルダー内の開けない項目 {{entry}} と同じ名前です（権限のない場所やフォルダー外へのリンクの可能性があります）。フォルダーでその項目を削除してから、もう一度アップロードしてください",
@@ -6122,6 +6123,7 @@
             "no_model_in_zip": "ZIP 内に .pmx または .pmd のモデルが見つかりません",
             "reserved_name": "「{{name}}」は予約された名前のため、モデルのフォルダー名には使えません",
             "builtin_protected": "削除できるのは自分で取り込んだモデルだけです。内蔵モデルは削除できません",
+            "folder_has_model": "このフォルダーにはモデルファイルが入っているため、まとめて削除できません。一覧からモデルを選んで削除してください",
             "protected_folder": "{{name}} は Windows のセキュリティで保護されたフォルダーにあるため、自動では削除できません。エクスプローラーで削除してください: {{folder}}",
             "delete_failed": "削除できませんでした。フォルダーが残っています: {{folder}}",
             "pngtuber_wrong_type": "model.json の model_type は pngtuber にしてください",

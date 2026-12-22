@@ -287,7 +287,7 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
     for file in files:
         rel = _safe_relative_path(file.filename or "")
         if rel is None:
-            return model_file_error("invalid_path", f"上传路径无效: {file.filename}")
+            return model_file_error("invalid_upload_path", f"上传路径无效: {file.filename}", file=file.filename or "")
         upload_paths.append(rel)
         by_path[rel] = file
 
@@ -338,7 +338,7 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
             try:
                 target_file.relative_to(resolved_temp)
             except ValueError:
-                raise ModelFileError("invalid_path", f"上传路径越界: {file.filename}")
+                raise ModelFileError("invalid_upload_path", f"上传路径越界: {file.filename}", file=file.filename or "")
             await to_thread_through_cancellation(target_file.parent.mkdir, parents=True, exist_ok=True)
             file_size = 0
             out = None

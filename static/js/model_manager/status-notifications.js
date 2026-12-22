@@ -22,6 +22,13 @@
         }
     }
 
+    // 重译只换正文；悬停提示在这里跟上（派发 localechange 时正文已经换好）。脚本加载时就
+    // 注册：页面初始化中途失败时，写在状态栏里的失败原因也要跟着换。
+    root.addEventListener?.('localechange', () => {
+        const textSpan = root.document?.getElementById('status-text');
+        if (textSpan?.title) textSpan.title = textSpan.textContent;
+    });
+
     function createModelManagerStatusNotifications({
         window = root, document = window.document, t, getCurrentModelInfo,
     }) {
@@ -44,12 +51,6 @@
             }
             return { dot, textSpan: currentSpan };
         };
-
-        // 重译只换正文；悬停提示在这里跟上（派发 localechange 时正文已经换好）
-        window.addEventListener?.('localechange', () => {
-            const { textSpan } = ensureStatusDom();
-            if (textSpan?.title) textSpan.title = textSpan.textContent;
-        });
 
         let statusResetTimer = null;
 

@@ -6102,8 +6102,9 @@
         "requestTimedOut": "A solicitação demorou demais. Verifique o serviço de backend",
         "fileError": {
             "no_file": "Nenhum arquivo foi selecionado",
-            "invalid_name": "O nome do arquivo ou do modelo não é válido",
+            "invalid_name": "\"{{name}}\" não é um nome válido de arquivo ou modelo",
             "invalid_path": "O caminho do arquivo não é válido",
+            "invalid_upload_path": "O caminho de um arquivo enviado não é válido: {{file}}",
             "wrong_format": "O arquivo deve estar no formato {{formats}}",
             "already_exists": "{{name}} já existe. Exclua ou renomeie primeiro",
             "unreachable_name_taken": "{{name}} tem o mesmo nome que {{entry}}, um item da sua pasta VRM que não pode ser aberto (pode ser um link para um local sem permissão ou fora da pasta). Exclua esse item da pasta e envie o arquivo de novo",
@@ -6122,6 +6123,7 @@
             "no_model_in_zip": "Nenhum modelo .pmx ou .pmd foi encontrado no ZIP",
             "reserved_name": "\"{{name}}\" é um nome reservado e não pode ser usado na pasta de um modelo",
             "builtin_protected": "Só é possível excluir modelos importados por você. Os integrados não podem ser excluídos",
+            "folder_has_model": "Esta pasta contém arquivos de modelo e não pode ser excluída inteira. Selecione o modelo na lista para excluí-lo",
             "protected_folder": "{{name}} está em uma pasta protegida pela segurança do Windows e não pode ser excluído automaticamente. Exclua pelo Explorador de Arquivos: {{folder}}",
             "delete_failed": "Não foi possível excluir. A pasta ainda está lá: {{folder}}",
             "pngtuber_wrong_type": "O campo model_type do model.json deve ser pngtuber",

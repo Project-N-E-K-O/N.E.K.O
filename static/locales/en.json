@@ -6102,8 +6102,9 @@
         "requestTimedOut": "The request timed out. Check that the backend service is running",
         "fileError": {
             "no_file": "No file was selected",
-            "invalid_name": "The file or model name is not valid",
+            "invalid_name": "\"{{name}}\" is not a valid file or model name",
             "invalid_path": "The file path is not valid",
+            "invalid_upload_path": "The path of an uploaded file is not valid: {{file}}",
             "wrong_format": "The file must be in {{formats}} format",
             "already_exists": "{{name}} already exists. Delete or rename it first",
             "unreachable_name_taken": "{{name}} has the same name as {{entry}}, an entry in your VRM folder that cannot be opened (it may be a link to a protected location or outside the folder). Delete that entry from the folder, then upload again",
@@ -6122,6 +6123,7 @@
             "no_model_in_zip": "No .pmx or .pmd model was found in the ZIP",
             "reserved_name": "\"{{name}}\" is a reserved name and cannot be used for a model folder",
             "builtin_protected": "Only models you imported can be deleted. Built-in models cannot",
+            "folder_has_model": "This folder contains model files, so it cannot be deleted as a whole. Select the model itself in the list to delete it",
             "protected_folder": "{{name}} is in a folder protected by Windows security and cannot be deleted automatically. Delete it in File Explorer: {{folder}}",
             "delete_failed": "The model could not be deleted. The folder is still there: {{folder}}",
             "pngtuber_wrong_type": "model_type in model.json must be pngtuber",

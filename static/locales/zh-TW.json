@@ -6102,8 +6102,9 @@
         "requestTimedOut": "請求逾時，請檢查後端服務",
         "fileError": {
             "no_file": "沒有選擇檔案",
-            "invalid_name": "檔案名稱或模型名稱無效",
+            "invalid_name": "「{{name}}」不能用作檔案名稱或模型名稱",
             "invalid_path": "檔案路徑無效",
+            "invalid_upload_path": "上傳的檔案路徑無效: {{file}}",
             "wrong_format": "檔案必須是 {{formats}} 格式",
             "already_exists": "{{name}} 已存在，請先刪除或重新命名",
             "unreachable_name_taken": "{{name}} 與使用者 VRM 資料夾中無法存取的項目 {{entry}} 同名（可能是指向無權限位置或資料夾外的連結），請在該資料夾中手動刪除這個項目後再上傳",
@@ -6122,6 +6123,7 @@
             "no_model_in_zip": "ZIP 裡沒有找到 .pmx 或 .pmd 模型檔案",
             "reserved_name": "「{{name}}」是保留名稱，不能用作模型資料夾",
             "builtin_protected": "只能刪除自己匯入的模型，內建模型不能刪除",
+            "folder_has_model": "這個資料夾裡有模型檔案，不能整個刪除。請在清單裡選取具體的模型再刪除",
             "protected_folder": "模型 {{name}} 在受 Windows 安全原則保護的資料夾裡，無法自動刪除。請在檔案總管中手動刪除: {{folder}}",
             "delete_failed": "刪除失敗，資料夾還在: {{folder}}",
             "pngtuber_wrong_type": "model.json 裡的 model_type 必須是 pngtuber",

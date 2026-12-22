@@ -1338,7 +1338,7 @@ async def delete_mmd_model(request: Request):
                 has_model = any(_iter_model_files(candidate))
                 if has_model:
                     # Valid models present: delete by model URL, never directory path.
-                    return model_file_error("invalid_path", "该目录包含模型文件，请通过模型 URL 删除")
+                    return model_file_error("folder_has_model", "该目录包含模型文件，请通过模型 URL 删除")
                 # Incomplete directory without model files: permit deletion.
                 managed = await _delete_managed_mmd(config_mgr, candidate, candidate.name)
                 if managed is not None:

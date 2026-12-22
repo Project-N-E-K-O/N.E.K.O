@@ -195,11 +195,15 @@ function loadSubmodulesInVm() {
             }
         },
     });
+    const loadListeners = {};
+    win.addEventListener = (type, handler) => { loadListeners[type] = handler; };
     for (const mod of SUBMODULES) {
         const filePath = path.join(MODEL_MANAGER_DIR, mod.file);
         const code = fs.readFileSync(filePath, 'utf8');
         vm.runInContext(code, context, { filename: mod.file });
     }
+    delete win.addEventListener;
+    win.loadListeners = loadListeners;
     return win;
 }
 
@@ -545,8 +549,6 @@ function loadPageBridgeText(win, extra = {}) {
 
 test('status bar text follows a language change and never returns to the initial template text', () => {
     const win = loadSubmodulesInVm();
-    let onLocaleChange;
-    win.addEventListener = (type, handler) => { if (type === 'localechange') onLocaleChange = handler; };
     win.setTimeout = setTimeout;
     win.clearTimeout = clearTimeout;
     win.t = localeTranslator('ru');
@@ -555,6 +557,7 @@ test('status bar text follows a language change and never returns to the initial
     const status = createFakeElement('div');
     status.appendChild(createFakeElement('span', { classes: ['nk-status-dot'] }));
     const doc = createFakeDocument({ status, 'status-text': text });
+    win.document = doc;
     const bridge = loadPageBridgeText(win, { document: doc });
     const controls = win.createModelManagerStatusNotifications({
         window: win, document: doc, t: bridge.modelManagerText, getCurrentModelInfo: () => null,
@@ -562,7 +565,7 @@ test('status bar text follows a language change and never returns to the initial
     const switchTo = (language) => {
         win.t = localeTranslator(language);
         retranslate(text, win.t);
-        onLocaleChange();
+        win.loadListeners.localechange();
     };
 
     controls.showStatus(bridge.modelManagerText('live2d.modelUploaded', '', { name: 'Tama' }), 0);
@@ -625,6 +628,13 @@ test('a fatal startup error is shown even when the status and translation script
     const localized = run(win);
     assert.equal(localized.textContent, win.t('modelManager.initFailedStatus', { error: 'boom' }));
     assert.equal(localized.getAttribute('data-i18n'), 'modelManager.initFailedStatus');
+
+    // Startup stopped before the page created its status controls; the tooltip still has to follow.
+    win.t = localeTranslator('es');
+    win.document = createFakeDocument({ 'status-text': localized });
+    retranslate(localized, win.t);
+    win.loadListeners.localechange();
+    assert.equal(localized.title, win.t('modelManager.initFailedStatus', { error: 'boom' }));
 });
 
 test('model file errors are shown from their code, and as sent when the code is unknown', () => {

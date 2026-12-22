@@ -6102,8 +6102,9 @@
         "requestTimedOut": "La solicitud tardó demasiado. Comprueba el servicio backend",
         "fileError": {
             "no_file": "No se seleccionó ningún archivo",
-            "invalid_name": "El nombre del archivo o del modelo no es válido",
+            "invalid_name": "«{{name}}» no es un nombre válido de archivo o modelo",
             "invalid_path": "La ruta del archivo no es válida",
+            "invalid_upload_path": "La ruta de un archivo subido no es válida: {{file}}",
             "wrong_format": "El archivo debe tener el formato {{formats}}",
             "already_exists": "{{name}} ya existe. Elimínalo o cámbiale el nombre primero",
             "unreachable_name_taken": "{{name}} tiene el mismo nombre que {{entry}}, un elemento de tu carpeta VRM que no se puede abrir (puede ser un enlace a un lugar sin permiso o fuera de la carpeta). Elimínalo de la carpeta y vuelve a subir el archivo",
@@ -6122,6 +6123,7 @@
             "no_model_in_zip": "No se encontró ningún modelo .pmx o .pmd en el ZIP",
             "reserved_name": "«{{name}}» es un nombre reservado y no se puede usar para la carpeta de un modelo",
             "builtin_protected": "Solo puedes eliminar los modelos que importaste. Los integrados no se pueden eliminar",
+            "folder_has_model": "Esta carpeta contiene archivos de modelo y no se puede eliminar entera. Selecciona el modelo en la lista para eliminarlo",
             "protected_folder": "{{name}} está en una carpeta protegida por la seguridad de Windows y no se puede eliminar automáticamente. Elimínalo en el Explorador de archivos: {{folder}}",
             "delete_failed": "No se pudo eliminar. La carpeta sigue ahí: {{folder}}",
             "pngtuber_wrong_type": "El campo model_type de model.json debe ser pngtuber",

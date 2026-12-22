@@ -1683,7 +1683,7 @@ def get_model_files_by_id(model_id: str, entry: str | None = None):
         # Reject invalid model_id directly.
         if not _is_valid_live2d_model_name(model_id) or model_id.lower() == 'undefined':
             logger.warning("接收到无效的model_id请求，返回失败")
-            return model_file_error_body("invalid_name", "无效的模型ID")
+            return model_file_error_body("model_missing", "无效的模型ID")
         
         # Try model lookup by model_id.
         model_dir = None
@@ -1915,7 +1915,7 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
                 return model_file_error("needs_folder", "模型文件必须位于模型子目录中")
             model_name = model_root_dir.name
             if not _is_valid_live2d_model_name(model_name):
-                return model_file_error("invalid_name", "非法模型名称")
+                return model_file_error("invalid_name", "非法模型名称", name=model_name)
             
             # Get user-documents live2d directory.
             config_mgr = get_config_manager()
@@ -2110,7 +2110,7 @@ async def upload_file_to_model(
         if not _is_valid_live2d_model_name(model_name):
             if file:
                 await file.close()
-            return model_file_error("invalid_name", "非法模型名称")
+            return model_file_error("invalid_name", "非法模型名称", name=model_name)
 
         if not file:
             return model_file_error("no_file", "没有上传文件")
@@ -2174,7 +2174,7 @@ async def upload_file_to_model(
             or "\x00" in safe_filename
             or (_is_windows() and any(ch in safe_filename for ch in '<>:"|?*'))
         ):
-            return model_file_error("invalid_name", "非法文件名")
+            return model_file_error("invalid_name", "非法文件名", name=safe_filename)
 
         target_file_path = target_dir / safe_filename
         resolved_target_file = target_file_path.resolve()
@@ -2258,7 +2258,7 @@ def delete_model(model_name: str):
     """
     try:
         if not _is_valid_live2d_model_name(model_name):
-            return model_file_error("invalid_name", "非法模型名称")
+            return model_file_error("invalid_name", "非法模型名称", name=model_name)
 
         from services.model_workshop import runtime as model_workshop
         config_mgr = get_config_manager()

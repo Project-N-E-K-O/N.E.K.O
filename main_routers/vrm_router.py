@@ -131,7 +131,7 @@ async def _handle_vrm_file_upload(
         if allowed_extension == '.vrm':
             model_name = filename[:-len(allowed_extension)]
             if not _is_valid_vrm_model_name(model_name):
-                return model_file_error("invalid_name", f"无效的模型名称: {model_name!r}")
+                return model_file_error("invalid_name", f"无效的模型名称: {model_name!r}", name=model_name)
             config_mgr = get_config_manager()
             builtin_dir = config_mgr.project_root / 'static' / 'vrm'
             if _vrm_model_stem_exists(model_name, (builtin_dir, target_dir)):
