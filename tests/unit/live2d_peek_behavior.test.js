@@ -556,6 +556,7 @@ function startPowerSavePeekDrag({ offsetX = 1467, offsetY = 113, originX = 1, cu
     const { window, Live2DManager, bodyClasses, rafQueue } = createHarness({
         controls: { 'live2d-canvas': { style: {} } }, physicalCropState: crop, currentDisplay, timers
     });
+    window.__NEKO_DESKTOP_RUNTIME__.canReadGlobalCursorScreenPoint = true;
     window.__nekoNiriPetPhysicalCrop.getEventCoordinates = event => ({
         active: true,
         local: { x: event.clientX, y: event.clientY },
@@ -636,6 +637,25 @@ test('a delayed peek move never overwrites a fast genuine move to the left at re
     assert.deepEqual(settlements, [[116, 342, 137, 363]]);
     assert.deepEqual([model.x, model.y], [116, 342]);
 });
+
+for (const capability of [false, undefined]) {
+    test(`peek drag ignores an exposed cursor API without host support (${capability})`, async () => {
+        const { window, model, send, settlements } = startPowerSavePeekDrag({ offsetX: 0, offsetY: 280 });
+        window.__NEKO_DESKTOP_RUNTIME__.canReadGlobalCursorScreenPoint = capability;
+        let reads = 0;
+        window.electronScreen = { getCursorPoint: async () => {
+            reads++;
+            return { screenX: 142, screenY: 348 };
+        } };
+        send('pointermove', 141, 347);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual([model.x, model.y], [121, 607]);
+        send('pointerup', 142, 348);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(settlements, [[122, 608, 143, 629]]);
+        assert.equal(reads, 0);
+    });
+}
 
 test('peek release falls back to the last valid position when the cursor bridge fails', async () => {
     const { window, send, settlements } = startPowerSavePeekDrag({ offsetX: 0, offsetY: 280 });
@@ -1030,15 +1050,20 @@ test('a cancelled follow-up drag cannot lose the settled zoom or save the cancel
     const manager = drag.window.live2dManager;
     const saves = [];
     manager._checkAndPerformSnap = async () => false;
-    manager._savePositionAfterInteraction = async () => saves.push([drag.model.x, drag.model.scale.x]);
+    manager.saveUserPreferences = async (_, position, scale) => {
+        saves.push([position.x, scale.x]);
+        return true;
+    };
     drag.wheel(-100);
     await drag.reply();
     await drag.settle();
+    assert.deepEqual(saves, [[1587, 1.08]]);
     drag.down({ data: { global: { x: 1607, y: 457 }, originalEvent: { screenX: 1608, screenY: 458 } } });
     drag.send('pointermove', 1300, 550);
     assert.notEqual(drag.model.x, 1587);
     drag.send('pointercancel', 1300, 550);
     await drag.runSnap();
+    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(saves, [[1587, 1.08]]);
 });
 
@@ -1080,6 +1105,126 @@ for (const phase of ['measure', 'save']) {
         assert.deepEqual(saves, [[1587, 437, 1.08]]);
     });
 }
+
+function cancelMovedDrag(drag, x) {
+    drag.down({ data: { global: { x: 1607, y: 457 }, originalEvent: { screenX: 1608, screenY: 458 } } });
+    drag.send('pointermove', x, 550);
+    drag.send('pointercancel', x, 550);
+}
+
+for (const scenario of ['ordinary zoom', 'peek handoff', 'newer zoom']) {
+    test(`a pending ${scenario} survives consecutive cancellations during display lookup`, async () => {
+        const drag = startPeekReleaseWithWheel(140);
+        const manager = drag.window.live2dManager;
+        const saves = [];
+        let finishMeasure;
+        manager._checkAndPerformSnap = async () => false;
+        if (scenario !== 'ordinary zoom') {
+            manager._checkAndPerformSnap = () => new Promise(resolve => { finishMeasure = resolve; });
+            drag.wheel(-100);
+        }
+        await drag.reply();
+        await drag.settle();
+        if (scenario !== 'peek handoff') drag.wheel(-100);
+        const expectedScale = scenario === 'newer zoom' ? 1.08 * 1.08 : 1.08;
+        assert.equal(drag.model.scale.x, expectedScale);
+        const display = await drag.window.electronScreen.getCurrentDisplay();
+        let finishLookup;
+        const lookup = new Promise(resolve => { finishLookup = resolve; });
+        drag.window.electronScreen.getCurrentDisplay = () => lookup;
+        manager.saveUserPreferences = async (_, position, scale) => {
+            saves.push([position.x, position.y, scale.x, scale.y]);
+            return true;
+        };
+        cancelMovedDrag(drag, 1300);
+        cancelMovedDrag(drag, 1400);
+        finishMeasure?.(false);
+        finishLookup(display);
+        await new Promise(resolve => setImmediate(resolve));
+        await drag.runSnap();
+        assert.deepEqual(saves, [[1587, 437, expectedScale, expectedScale]]);
+    });
+}
+
+for (const takeover of ['cancelled pinch', 'curtain-blocked drag']) {
+    test(`a ${takeover} preserves both position and scale of the earlier wheel zoom`, async () => {
+        const drag = startPeekReleaseWithWheel(140);
+        const manager = drag.window.live2dManager;
+        const saves = [];
+        let finishMeasure;
+        manager._checkAndPerformSnap = () => new Promise(resolve => { finishMeasure = resolve; });
+        manager.saveUserPreferences = async (_, position, scale) => {
+            saves.push([position.x, scale.x]);
+            return true;
+        };
+        drag.wheel(-100);
+        await drag.reply();
+        await drag.settle();
+        if (takeover === 'cancelled pinch') {
+            const center = { clientX: 1607, clientY: 457 };
+            const points = [{ clientX: 1597, clientY: 457 }, { clientX: 1617, clientY: 457 }];
+            drag.window.NekoModelTouchGestures = { install: (_, handlers) => handlers, midpoint: () => center };
+            manager.setupTouchZoom(drag.model);
+            manager._touchGestures.begin(points);
+            manager._touchGestures.move(points, { center, ratio: 1.25 });
+            assert.equal(drag.model.scale.x, 1.08 * 1.25);
+            manager._touchGestures.end(null, { cancelled: true, pinched: true, moved: true });
+        } else {
+            drag.down({ data: { global: { x: 1607, y: 457 }, originalEvent: { screenX: 1608, screenY: 458 } } });
+            drag.bodyClasses.add('neko-gal-curtain-on');
+            drag.send('pointermove', 1300, 550);
+            drag.send('pointerup', 1300, 550);
+        }
+        finishMeasure(false);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(saves, [[1587, 1.08]]);
+    });
+}
+
+test('a late display lookup cannot enqueue a stale preference after a newer one', async () => {
+    const { window, Live2DManager } = createHarness();
+    const manager = new Live2DManager();
+    manager.currentModel = createModel({ x: 1556 });
+    manager._lastLoadedModelPath = 'peek.model3.json';
+    const positions = [];
+    const lookups = [];
+    window.electronScreen = { getCurrentDisplay: () => new Promise(resolve => lookups.push(resolve)) };
+    manager.saveUserPreferences = async (_, position) => {
+        positions.push(position.x);
+        return true;
+    };
+    const first = manager._savePositionAfterInteraction();
+    manager.currentModel.x = 1544;
+    const second = manager._savePositionAfterInteraction();
+    lookups[1](null);
+    await second;
+    lookups[0](null);
+    await first;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(positions, [1544]);
+});
+
+test('preference writes for a model finish in order even if the first request fails', async () => {
+    const { Live2DManager } = createHarness();
+    const manager = new Live2DManager();
+    manager.currentModel = createModel({ x: 1556 });
+    manager._lastLoadedModelPath = 'peek.model3.json';
+    const positions = [];
+    let rejectFirst;
+    manager.saveUserPreferences = async (_, position) => {
+        positions.push(position.x);
+        if (positions.length === 1) return new Promise((_, reject) => { rejectFirst = reject; });
+        return true;
+    };
+    await manager._savePositionAfterInteraction();
+    manager.currentModel.x = 1544;
+    await manager._savePositionAfterInteraction();
+    manager.currentModel.x = 1500;
+    assert.deepEqual(positions, [1556]);
+    rejectFirst(new Error('first request failed'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(positions, [1556, 1544]);
+});
 
 test('peek drag coalesces cursor reads and ignores an outstanding sample after cancellation', async () => {
     const { window, model, send, settlements } = startPowerSavePeekDrag();
@@ -3227,6 +3372,15 @@ for (const phase of ['prepare', 'commit']) {
         assert.match(clears[0], /^viewport-changed:/);
     });
 }
+
+test('peek layout follows prepare and release before the pointer crop commits', () => {
+    const { window, getLive2DPeekViewport } = createHarness({ innerWidth: 260, innerHeight: 480 });
+    const crop = { enabled: true, virtualBounds: { width: 1706, height: 1066 } };
+    window.__nekoNiriPetPhysicalCrop = { getLayoutState: () => crop, getState: () => null };
+    assert.equal(getLive2DPeekViewport().width, 1706);
+    window.__nekoNiriPetPhysicalCrop = { getLayoutState: () => null, getState: () => crop };
+    assert.equal(getLive2DPeekViewport().width, 260);
+});
 
 test('Niri edge peek viewport stays virtual while the physical crop renderer changes size', () => {
     const physicalCropState = {
