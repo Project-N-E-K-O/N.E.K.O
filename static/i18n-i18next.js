@@ -1368,7 +1368,9 @@
             }
 
             // 如果翻译文本包含 HTML 标签（如 <br>、<img> 等），使用 innerHTML，否则使用 textContent
-            if (text.includes('<br>') || text.includes('<BR>') || text.includes('<br/>') || text.includes('<img>') || text.includes('<IMG>') || text.includes('<img ')) {
+            // data-i18n-plain：参数里带外来文字（文件名、报错原文）的元素，一律按纯文本写
+            if (!element.hasAttribute('data-i18n-plain')
+                && (text.includes('<br>') || text.includes('<BR>') || text.includes('<br/>') || text.includes('<img>') || text.includes('<IMG>') || text.includes('<img '))) {
                 // 安全过滤：仅允许 <br> 和 <img> 标签，且 <img> 仅允许安全属性
                 const tempDiv = document.createElement('div');
                 tempDiv.innerHTML = text;

@@ -48,7 +48,11 @@
       rarityColor: function () { return '#9aa6bd'; },
       rarityGlow: function () { return 'rgba(154,166,189,.5)'; },
       ticketPath: function () { return '/static/assets/forge-tickets/forge-ticket-n.png?v=20260717-hd'; },
-      ticketLabel: function (rarity) { return rarity; },
+      // 券卡只有图，词表没加载时读屏也要念全：什么券、为什么得到、持有几张
+      ticketLabel: function (rarity, payload, count) {
+        var why = payload && payload.is_career_first ? '生涯第一张锻造券' : '一个小小的奇遇';
+        return rarity + ' 锻造券，' + why + '，持有 ' + count + ' 张';
+      },
       SOUND_PATHS: {},
     };
   }

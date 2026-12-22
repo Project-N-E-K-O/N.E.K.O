@@ -9166,10 +9166,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
     const _statusEl = document.getElementById('status');
     if (_statusEl) _statusEl.dataset.tone = 'error';
-    window.writeModelManagerStatusText?.(
-      document.getElementById('status-text'),
-      modelManagerText('modelManager.initFailedStatus', `初始化失败: ${_fatalError.message}`, { error: _fatalError.message })
-    );
+    const _s = document.getElementById('status-text');
+    if (_s) {
+      // 出错的原因可能就是翻译或写状态栏的脚本没加载，所以先直接写一遍，能翻译再换成译文
+      const _failedText = `初始化失败: ${_fatalError.message}`;
+      _s.removeAttribute('data-i18n');
+      _s.removeAttribute('data-i18n-params');
+      _s.textContent = _failedText;
+      _s.title = _failedText;
+      if (window.modelManagerText && window.writeModelManagerStatusText) {
+        window.writeModelManagerStatusText(
+          _s, window.modelManagerText('modelManager.initFailedStatus', _failedText, { error: _fatalError.message })
+        );
+      }
+    }
   }
 });
 

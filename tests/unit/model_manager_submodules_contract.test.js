@@ -576,12 +576,55 @@ test('status bar text follows a language change and never returns to the initial
     switchTo('pt');
     assert.equal(text.textContent, localeTranslator('pt')('modelManager.requestTimedOut'));
 
+    // The save flow keeps its result while it translates other text, then shows it.
+    const saved = bridge.modelManagerText('live2d.modelSettingsSaved', '', { name: 'Tama' });
+    bridge.modelManagerText('live2d.partialSaveWarning', '');
+    bridge.modelManagerText('live2d.positionSaveFailedSuffix', '');
+    controls.showStatus(saved, 0);
+    switchTo('ko');
+    assert.equal(text.textContent, localeTranslator('ko')('live2d.modelSettingsSaved', { name: 'Tama' }));
+    assert.notEqual(text.textContent, saved);
+    assert.equal(text.title, text.textContent);
+
+    // Parameters can hold file names and raw errors, so the retranslation must not read them as HTML.
+    controls.showStatus(bridge.modelManagerText('live2d.modelUploaded', '', { name: '<img src=x>' }), 0);
+    assert.notEqual(text.getAttribute('data-i18n-plain'), null);
+
     // Text assembled by the caller has no key: it stays as written.
     controls.showStatus('Tama.pmx', 0);
     switchTo('ja');
     assert.equal(text.textContent, 'Tama.pmx');
     assert.equal(text.title, 'Tama.pmx');
     assert.equal(text.getAttribute('data-i18n-params'), null);
+});
+
+test('a fatal startup error is shown even when the status and translation scripts did not load', () => {
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'page-controller.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('  } catch (_fatalError) {');
+    const end = source.indexOf('\n  }\n});', start);
+    assert.ok(start > 0 && end > start);
+    const run = (win) => {
+        const text = createFakeElement('span', { textContent: 'initializing' });
+        text.setAttribute('data-i18n', 'live2d.initializing');
+        const status = createFakeElement('div');
+        const doc = createFakeDocument({ status, 'status-text': text });
+        const context = vm.createContext({ window: win, document: doc, console: { error() {} } });
+        vm.runInContext(`try { throw new Error('boom'); \n${source.slice(start, end)}\n}`, context);
+        assert.equal(status.dataset.tone, 'error');
+        assert.equal(text.title, text.textContent);
+        return text;
+    };
+
+    const bare = run({});
+    assert.match(bare.textContent, /boom/);
+    assert.equal(bare.getAttribute('data-i18n'), null);
+
+    const win = loadSubmodulesInVm();
+    win.t = localeTranslator('ru');
+    win.modelManagerText = loadPageBridgeText(win).modelManagerText;
+    const localized = run(win);
+    assert.equal(localized.textContent, win.t('modelManager.initFailedStatus', { error: 'boom' }));
+    assert.equal(localized.getAttribute('data-i18n'), 'modelManager.initFailedStatus');
 });
 
 test('model file errors are shown from their code, and as sent when the code is unknown', () => {

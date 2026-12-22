@@ -415,8 +415,12 @@ function modelManagerText(key, fallback, params = {}) {
     } catch (e) {
         console.error(`[i18n] Translation failed for key "${key}":`, e);
     }
-    // 状态栏写字时用它找回键，见 writeModelManagerStatusText
-    window._nekoModelManagerLastTranslation = { text, key, params };
+    // 状态栏写字时按文字找回键，见 writeModelManagerStatusText。译文常常先存进变量或
+    // 错误对象，中间又翻译了别的，才轮到它显示，所以不能只记最近一次。
+    const sources = window._nekoModelManagerTranslations || (window._nekoModelManagerTranslations = new Map());
+    sources.delete(text);
+    sources.set(text, { key, params });
+    if (sources.size > 500) sources.delete(sources.keys().next().value);
     return text;
 }
 
@@ -424,6 +428,7 @@ function modelManagerText(key, fallback, params = {}) {
 function setModelManagerLocalizedText(element, key, fallback, params) {
     element.textContent = modelManagerText(key, fallback, params);
     element.setAttribute('data-i18n', key);
+    element.setAttribute('data-i18n-plain', '');
     if (params) element.setAttribute('data-i18n-params', JSON.stringify(params));
     else element.removeAttribute('data-i18n-params');
 }
