@@ -29,10 +29,12 @@ class VoiceCallbackAttempt:
         "_delivery", "_host", "_session", "_language", "_callbacks", "_extras",
         "_committed", "_rejected", "_acknowledged", "_retired", "_media_done",
         "_media_unsafe", "_native_owners", "_generation", "_retry_scheduled",
-        "_coordinator", "_action", "_deferred",
+        "_coordinator", "_action", "_deferred", "_resuming_tail",
     )
 
-    def __init__(self, delivery: "CallbackDelivery", session: Any, callbacks: list) -> None:
+    def __init__(
+        self, delivery: "CallbackDelivery", session: Any, callbacks: list, *, resuming_tail: bool = False,
+    ) -> None:
         from . import proactive as bridge
 
         self._delivery = delivery
@@ -54,6 +56,7 @@ class VoiceCallbackAttempt:
         self._coordinator = bridge.ProactiveDeliveryCoordinator.for_manager(host)
         self._action = None
         self._deferred: list = []
+        self._resuming_tail = resuming_tail
 
     def _finish_action(self, outcome: str) -> None:
         # A provider can both reject asynchronously and fail the send.
@@ -167,8 +170,9 @@ class VoiceCallbackAttempt:
                 existing_cb_ids.add(cb_id)
             else:
                 existing_cb_obj_ids.add(id(cb))
-        if self._deferred:
-            # The rest of the batch never left the queue and is younger.
+        if self._deferred or self._resuming_tail:
+            # The rest of the batch never left the queue and is younger, and so
+            # is whatever arrived after the batch.
             host.pending_agent_callbacks[:0] = restored
         else:
             host.pending_agent_callbacks.extend(restored)

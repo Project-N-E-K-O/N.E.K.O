@@ -384,3 +384,32 @@ async def test_a_new_chat_during_the_first_part_keeps_the_card_of_the_rest():
     assert manager.pending_agent_callbacks == cues[3:]
     assert not cues[3].get("_task_outcome_committed")
     assert cues[3]["_task_outcome_generation"] == proactive.ProactiveMixin._get_task_outcome_generation(manager)
+
+
+@pytest.mark.parametrize("closed", ["after the first part", "during the first part"])
+async def test_closing_the_session_does_not_reopen_one_for_the_rest(closed):
+    """The rest stays queued, and the next session looks at the queue when it starts."""
+    session = _Session()
+    manager = _manager(session)
+    manager.proactive_manager.drain_pending.return_value = []
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+
+    def close():
+        manager.session = None
+        manager._reset_proactive_gate()
+
+    if closed == "during the first part":
+        session.during = close
+    assert await manager.trigger_agent_callbacks() is True
+    if closed == "during the first part":
+        manager._schedule_proactive_retry.assert_not_called()
+    else:
+        close()
+        manager._schedule_proactive_retry.return_value.cancel.assert_called_once_with()
+    assert manager.pending_agent_callbacks == cues[3:]
+
+    session.during = None
+    manager.session = session
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]

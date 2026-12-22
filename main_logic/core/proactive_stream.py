@@ -720,7 +720,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             return False
         return True
 
-    def _schedule_proactive_retry(self, delay: float) -> None:
+    def _schedule_proactive_retry(self, delay: float) -> asyncio.TimerHandle | None:
         """Schedule a delayed ``trigger_agent_callbacks`` so a cb left in
         pending_agent_callbacks (e.g. the voice media-stream deferral path) is
         retried even when nothing else would drive it — the manager has already
@@ -731,12 +731,13 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
 
         host = self._host
         try:
-            bridge.asyncio.get_running_loop().call_later(
+            return bridge.asyncio.get_running_loop().call_later(
                 max(0.0, float(delay)),
                 lambda: host._fire_task(host.trigger_agent_callbacks()),
             )
         except RuntimeError:
             host._fire_task(host.trigger_agent_callbacks())
+            return None
 
     def _can_release_proactive(self) -> bool:
         """Manager-release gate, mirroring the defer conditions in
@@ -804,7 +805,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         host._voice_playback_active = False
         host._voice_playback_started_ts = 0.0
         # A timer left over here would open a session just for the leftovers.
-        self.callbacks.forget_voice_tail()
+        self.callbacks.forget_tails()
         # end_session may run against a partially constructed manager (e.g.
         # teardown after an early start_session failure), so read the manager
         # defensively like the other teardown helpers on this path.

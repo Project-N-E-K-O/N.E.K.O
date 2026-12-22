@@ -33,8 +33,8 @@ class CallbackDelivery:
     """Share the manager's live queues across voice, text and passive delivery."""
 
     __slots__ = (
-        "_host", "_takeover_wait", "_text_claimed", "_tail_since", "_turn_taken",
-        "_voice_tail", "_voice_tail_timer",
+        "_host", "_takeover_wait", "_text_claimed", "_tail_since", "_tail_timer", "_turn_taken",
+        "_voice_tail", "_voice_tail_busy_ts", "_voice_tail_timer",
     )
 
     def __init__(self, host: Any) -> None:
@@ -43,11 +43,14 @@ class CallbackDelivery:
         self._text_claimed = False
         # Since when the rest of a batch split over several text turns is queued.
         self._tail_since: float | None = None
+        self._tail_timer: asyncio.TimerHandle | None = None
         # The current text turn stopped because someone else took it over.
         self._turn_taken = False
         # (when the part before it was sent, delivery ids) of the rest of a
         # voice batch. Those cues never left the queue.
         self._voice_tail: tuple[float, frozenset] | None = None
+        # When the reply to that part was last seen unfinished.
+        self._voice_tail_busy_ts = 0.0
         self._voice_tail_timer: asyncio.TimerHandle | None = None
 
     def submit_proactive_callback(
@@ -408,19 +411,34 @@ class CallbackDelivery:
             # A wake-up left over from an earlier part can come at any time.
             gap = host.proactive_manager.gap_remaining_s
             if gap > 0:
-                host._schedule_proactive_retry(gap)
+                self._arm_tail(gap)
                 return False
         return await self._claim_text_callbacks(proactive_cbs)
 
     def _retry_tail(self) -> None:
-        host = self._host
-        host._schedule_proactive_retry(max(0.5, host.proactive_manager.min_gap_s))
+        self._arm_tail(max(0.5, self._host.proactive_manager.min_gap_s))
+
+    def _arm_tail(self, delay: float) -> None:
+        self._cancel_tail_timer()
+        self._tail_timer = self._host._schedule_proactive_retry(delay)
+
+    def _cancel_tail_timer(self) -> None:
+        timer, self._tail_timer = self._tail_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def forget_tails(self) -> None:
+        """Leave the rest of a split batch to the next session, which looks at the queue."""
+        self._tail_since = None
+        self._cancel_tail_timer()
+        self.forget_voice_tail()
 
     def defer_voice_tail(self, callbacks: list, sent_at: float) -> None:
         """Hold the cues a voice inject had no room for until she has said it."""
         self.forget_voice_tail()
         if callbacks:
             self._voice_tail = (sent_at, frozenset(self._delivery_ids(callbacks)))
+            self._voice_tail_busy_ts = sent_at
             # response.done and voice_play_end look at the queue as well, but
             # neither is certain to arrive.
             self._wake_voice_tail()
@@ -467,7 +485,7 @@ class CallbackDelivery:
         # that whenever a separate TTS voices the reply.
         if (
             getattr(host, "_voice_playback_started_ts", 0.0) <= sent_at
-            and bridge.time.monotonic() - sent_at < _VOICE_TAIL_AUDIO_WAIT_S
+            and bridge.time.monotonic() - self._voice_tail_busy_ts < _VOICE_TAIL_AUDIO_WAIT_S
         ):
             self._wake_voice_tail()
             return True
@@ -610,6 +628,9 @@ class CallbackDelivery:
                     host._voice_playback_active,
                     len(proactive_cbs),
                 )
+                if self._voice_tail is not None:
+                    # The wait for its audio starts once the reply is complete.
+                    self._voice_tail_busy_ts = bridge.time.monotonic()
                 if recent_activity_remaining > 0.0:
                     # Recent PCM can arrive without ever producing
                     # response.done / voice_play_end (noise, partial ASR,
@@ -625,9 +646,12 @@ class CallbackDelivery:
             if self._voice_tail_must_wait():
                 return False
             # From here this attempt decides what is left over.
+            resuming_tail = self._voice_tail is not None
             self.forget_voice_tail()
 
-            return await VoiceCallbackAttempt(self, voice_sess, proactive_cbs).deliver()
+            return await VoiceCallbackAttempt(
+                self, voice_sess, proactive_cbs, resuming_tail=resuming_tail,
+            ).deliver()
 
     async def _claim_text_callbacks(self, callbacks_snapshot: list) -> bool:
         """Claim the text turn, leaving passive and newly arrived cues in place."""
@@ -733,6 +757,8 @@ class CallbackDelivery:
                 )
             else:
                 _wake_tail = bool(_overflow)
+            # Closed meanwhile: do not open a session just for the leftovers.
+            _wake_tail = _wake_tail and host.session is not None
             if _wake_tail:
                 self._tail_since = bridge.time.monotonic()
             await host.state.fire(bridge.SessionEvent.PROACTIVE_DONE)
@@ -743,7 +769,7 @@ class CallbackDelivery:
                 # the ninth cue of a nine-image batch would sit until some
                 # unrelated event happened along. Armed AFTER PROACTIVE_DONE so
                 # the retry is not denied by our own still-held claim (Codex P2).
-                host._schedule_proactive_retry(host.proactive_manager.min_gap_s)
+                self._arm_tail(host.proactive_manager.min_gap_s)
         if delivered:
             for cb in callbacks_snapshot:
                 bridge.resolve_callback_delivery_ack(cb, True)

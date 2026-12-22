@@ -167,6 +167,25 @@ async def test_the_rest_still_comes_when_the_first_part_is_never_heard(clock):
     assert _told(session, cues) == [[0, 1, 2], [3]]
 
 
+async def test_the_wait_for_audio_starts_when_a_slow_reply_is_complete(clock):
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+
+    session._is_responding = True
+    clock.value += callback_delivery._VOICE_TAIL_AUDIO_WAIT_S * 2
+    assert await manager.trigger_agent_callbacks() is False
+    session._is_responding = False
+    clock.value += callback_delivery._VOICE_TAIL_AUDIO_WAIT_S - 0.1
+    assert await manager.trigger_agent_callbacks() is False
+    assert _told(session, cues) == [[0, 1, 2]]
+    clock.value += 0.2
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
 async def test_the_rest_comes_by_itself_without_another_event(monkeypatch):
     monkeypatch.setattr(callback_delivery, "_VOICE_TAIL_AUDIO_WAIT_S", 0.0)
     session = _make_voice_sess()
@@ -211,6 +230,31 @@ async def test_a_rejected_part_goes_back_before_the_rest_and_waits_for_no_audio(
     manager._schedule_proactive_retry.assert_called_once_with(2.0)
     assert await manager.trigger_agent_callbacks() is True
     assert _told(session, cues) == [[0, 1, 2], [0, 1, 2]]
+
+
+async def test_a_rejected_last_part_goes_back_before_a_newer_notice(clock):
+    """Nothing is split off any more by then, so the part itself has to be remembered."""
+    session = _make_voice_sess()
+    reject = []
+
+    async def inject(text, *, on_rejected=None, **_kwargs):
+        session.injected.append(text)
+        reject.append(on_rejected)
+
+    session.inject_text_and_request_response = inject
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    await asyncio.sleep(0.01)
+    _speak(manager, clock)
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+
+    newer = _cue("newer", 50)
+    _queue(manager, [newer])
+    reject[1]("response_already_active")
+    assert manager.pending_agent_callbacks == [cues[3], newer]
 
 
 async def test_the_rest_is_woken_when_the_first_part_is_withdrawn_meanwhile(clock):
