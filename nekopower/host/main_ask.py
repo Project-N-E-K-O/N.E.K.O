@@ -460,8 +460,12 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     # A name in hiragana is no content token: it is looked for as a whole, never by its pairs
     # (one of two characters is itself a pair, found in any longer name).
     kana = {word for word in own if re.fullmatch("[ぁ-ゖ][ぁ-ゖー]+", word)}
+    # The "to" before one may be its first character ("Sato Tomomi", not "Sato and Momi"): it is
+    # there too where a session has all of that, the character before the "to" included.
+    spelled = {name: {name, *re.findall(rf"[^\Wぁ-ゖ]と{re.escape(name)}", description)} for name in kana}
     documents = [
-        (tokens - kana) | {name for name in kana if _has_kana_name(name, candidate.text())}
+        (tokens - kana)
+        | {name for name in kana if any(_has_kana_name(item, candidate.text()) for item in spelled[name])}
         for candidate, tokens in zip(candidates, documents, strict=True)
     ]
     words |= own

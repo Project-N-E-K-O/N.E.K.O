@@ -416,8 +416,12 @@ ASK_TOOL_SESSION_KINDS = {
 }
 
 # Where "group" and "dm" may begin: an underscore is no word boundary (refactor_dm_handler),
-# unless a platform's name is before it (qq_dm).
-_CUE_START = r'(?:(?<![a-z0-9_])|(?<=qq_)|(?<=wechat_)|(?<=weixin_)|(?<=telegram_)|(?<=tg_)|(?<=discord_))'
+# unless a platform's name, a word of its own, is before it (qq_dm).
+_CUE_START = (
+    r'(?:(?<![a-z0-9_])|'
+    + '|'.join(rf'(?<=(?<![a-z0-9]){name}_)' for name in ('qq', 'wechat', 'weixin', 'telegram', 'tg', 'discord'))
+    + ')'
+)
 # Words that, in the description of the session to ask, say what kind of
 # session is meant (matched anywhere in it, ignoring case; regular
 # expressions). Not prompts: what the router reads, in every language a user

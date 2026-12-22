@@ -1187,6 +1187,14 @@ def _settled(description: str, kind: str, names: tuple[str, ...]) -> str | None:
         ("Telegramでさくらと話したDM", "dm", ("さくら", "話し方教室"), None),
         ("かなで 旅行のDM", "dm", ("かな", "かなで"), "かなで"),
         ("LanとさくらのDM", "dm", ("はな", "さくら"), "さくら"),
+        # "To" may be the first character of the name.
+        ("佐藤ともみのDM", "dm", ("佐藤ともみ", "Alex"), "佐藤ともみ"),
+        ("佐藤ともみさんのDM", "dm", ("佐藤ともみ", "佐藤はな"), "佐藤ともみ"),
+        ("佐藤ともみのDM", "dm", ("佐藤ともみじ", "Alex"), None),
+        ("佐藤ともみのDM", "dm", ("佐藤はな", "Alex"), None),
+        ("LanともみのDM", "dm", ("ともみ", "Alex"), None),
+        ("LanともみのDM", "dm", ("ともみ", "もみ"), "もみ"),
+        ("田中とさくらのグループ", "group", ("田中とさくら", "Alex"), "田中とさくら"),
         ("旅行というグループ", "group", ("旅行", "Alex"), "旅行"),
         ("田中とのDM", "dm", ("田中", "Alex"), "田中"),
         ("さくらのグループ", "group", ("さくらの会", "Alex"), "さくらの会"),
@@ -1239,7 +1247,7 @@ def test_a_name_within_a_longer_one_is_not_that_name(wanted, other, title):
     assert _settled(description, "dm", (other, wanted)) == wanted
 
 
-@pytest.mark.parametrize("title", ["refactor_dm_handler", "user_groups migration"])
+@pytest.mark.parametrize("title", ["refactor_dm_handler", "user_groups migration", "nottelegram_dm Bob", "abctg_group sync"])
 def test_a_kind_inside_an_identifier_is_not_named(title):
     assert _settled(title, "task", (title, "翻訳")) == title
 
