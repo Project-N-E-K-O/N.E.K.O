@@ -1246,7 +1246,7 @@ def test_app_auto_goodbye_visual_tiers_progress_without_retriggering_goodbye():
 
 
 def test_auto_goodbye_phase5_regression_boundaries():
-    """Keep negative cross-file guards and cat-playground return-ball drag bridge guards from the retired phase5 boundary suite; other positive assertions live in test_avatar_ui_buttons_split.py and test_react_chat_idle_dock_static.py."""
+    """Keep cross-file negative, cat-playground drag bridge, return-click, and auto-goodbye gating guards from the retired phase5 boundary suite."""
     from tests.static_app_parts import read_path_or_parts
 
     root = PROJECT_ROOT
@@ -1279,6 +1279,15 @@ def test_auto_goodbye_phase5_regression_boundaries():
     assert "__nekoIdleCat1PlaygroundDropState" in bridge_block
     assert "btn.__nekoIdleCat1PlaygroundPendingEntry" in bridge_block
     assert "if (rt.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()) return;" in app_ui
+
+    # Clicking the cat must announce the return on both paths, or it never turns back.
+    assert "new CustomEvent(`${match[1]}-return-click`" in app_ui
+    assert "new CustomEvent(`${prefix}-return-click`" in avatar_ui
+
+    # Queued tasks and the tutorial takeover class block auto-goodbye; the silent state keeps its pending flag.
+    assert "status === 'queued'" in auto_goodbye
+    assert "body.classList.contains('yui-taking-over')" in auto_goodbye
+    assert "pending: !!pending" in auto_goodbye
 
     # Auto-goodbye only syncs silence without running departure side effects.
     for forbidden in (
