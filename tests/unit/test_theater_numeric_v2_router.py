@@ -12341,3 +12341,124 @@ def test_repair_does_not_adopt_a_staged_version_past_the_session_revision(tmp_pa
     assert repaired == []
     assert unrepairable == [receipt_id]
     assert store.load(receipt_id)["revision"] == "?"
+
+
+def test_pending_public_archive_ignores_a_staged_body_from_another_performance(tmp_path):
+    """The coverage query must use the receipt's owner, not the staged body's own identity."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = "theater_end_" + hashlib.sha1(b"foreign-staged-body").hexdigest()
+    store._write(store._receipt_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": "reused_session",
+        "story_id": "story_own",
+        "character_id": "char_own",
+        "catgirl_name": "小禾",
+        "revision": 0,
+        "archive_through_revision": 0,
+        "status": "written",
+        "opening_performed_at": "",
+    })
+    receipt = store.load(receipt_id)
+    # The staged copy and the visible cold copy belong to a different performance that reused the
+    # Session id; this receipt's own version was never published.
+    store._write(store._staged_archive_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_foreign",
+        "session_id": "reused_session",
+        "character_id": "char_foreign",
+        "catgirl_name": "小禾",
+        "revision": 0,
+        "confirmed_revision": 0,
+        "opening": {},
+        "turns": [],
+    })
+    store._write(store._public_archive_path("reused_session"), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_foreign",
+        "session_id": "reused_session",
+        "character_id": "char_foreign",
+        "catgirl_name": "小禾",
+        "revision": 0,
+        "confirmed_revision": 0,
+        "opening": {},
+        "turns": [],
+    })
+
+    assert store.has_pending_public_archive(receipt) is True
+
+
+def test_restart_cleanup_keeps_the_receipt_that_bounds_a_backfilled_archive(tmp_path):
+    """Deleting it would credit the whole legacy backfill on the next recovery."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = "theater_end_" + hashlib.sha1(b"backfill-bound").hexdigest()
+    store._write(store._receipt_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": "backfilled_session",
+        "story_id": "story_backfill",
+        "character_id": "char_backfill",
+        "catgirl_name": "小禾",
+        "revision": 1,
+        "archive_through_revision": 1,
+        "status": "written",
+        "opening_performed_at": "",
+    })
+    store._write(store._public_archive_path("backfilled_session"), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_backfill",
+        "session_id": "backfilled_session",
+        "character_id": "char_backfill",
+        "catgirl_name": "小禾",
+        "revision": 2,
+        "opening": {},
+        "turns": [],
+    })
+
+    removed = store.delete_session_receipts("backfilled_session")
+
+    assert removed == 0
+    assert store.load(receipt_id) is not None
+
+
+def test_orphaned_confirmations_with_the_same_receipt_id_both_survive(tmp_path):
+    """A reused Session id maps to the same receipt name; the second save must not overwrite the first."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = "theater_end_" + hashlib.sha1(b"reused-orphan").hexdigest()
+    path = store._receipt_path(receipt_id)
+    store._write(path, {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": "reused_orphan_session",
+        "revision": 1,
+        "status": "written",
+        "marker": "first",
+    })
+    assert store._orphan_confirmation_receipt(path) is True
+    store._write(path, {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": "reused_orphan_session",
+        "revision": 2,
+        "status": "written",
+        "marker": "second",
+    })
+    assert store._orphan_confirmation_receipt(path) is True
+
+    names = sorted(
+        entry.name
+        for entry in store.root.iterdir()
+        if entry.name.startswith("orphaned-") and entry.name.endswith(f"{receipt_id}.json")
+    )
+    assert len(names) == 2
+    markers = {store._read(store.root / name)["marker"] for name in names}
+    assert markers == {"first", "second"}
+
+    # A frozen forget must still take both set-aside copies with the receipt.
+    store.delete_forget_files({"archive_files": [], "receipt_files": [f"{receipt_id}.json"]})
+    assert not [
+        entry for entry in store.root.iterdir() if entry.name.startswith("orphaned-")
+    ]

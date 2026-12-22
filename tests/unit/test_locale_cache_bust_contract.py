@@ -80,6 +80,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-06-09-basketball-2",
         "2026-06-12-1",
         "2026-06-13-pr1719-merge",
+        "2026-06-14-guide1_7-upstream-main-merge",
         "2026-06-16-pr1852-gsv-tutorial",
         "2026-06-17-guide-split-main-merge",
         "2026-06-18-drawing-guess-polish",

@@ -238,11 +238,32 @@ class NumericV2ArchiveStore:
             error.path = str(quarantine_root)
             raise error from exc
 
+    def _orphaned_receipt_names(self) -> list[str]:
+        """List set-aside confirmations strictly so a frozen forget can retry their deletion."""
+
+        if not self.root.is_dir():
+            return []
+        try:
+            with os.scandir(self.root) as entries:
+                names = [
+                    entry.name
+                    for entry in entries
+                    if entry.is_file()
+                    and entry.name.startswith(_ORPHANED_RECEIPT_PREFIX)
+                    and entry.name.endswith(".json")
+                ]
+        except OSError as exc:
+            error = NumericV2ArchiveError("numeric_end_receipt_read_failed")
+            error.path = str(self.root)
+            raise error from exc
+        return sorted(names)
+
     def delete_forget_files(self, pending: Mapping[str, Any]) -> None:
         """Retry the original deletion list, including pointers orphaned by an interruption."""
 
         targets = []
         quarantined_names: list[str] | None = None
+        orphaned_names: list[str] | None = None
         for key, root in (
             ("archive_files", self.public_archive_root),
             ("receipt_files", self.root),
@@ -261,6 +282,16 @@ class NumericV2ArchiveStore:
                     # next startup may quarantine the damaged set-aside copy under a generated name
                     # that still ends with this file name. Both copies belong to the frozen intent.
                     targets.append(root / f"{_ORPHANED_RECEIPT_PREFIX}{name}")
+                    if orphaned_names is None:
+                        # Listed once and strictly, like the quarantined copies: an unlistable
+                        # directory must abort the retry instead of leaving a set-aside
+                        # confirmation that ends with this name.
+                        orphaned_names = self._orphaned_receipt_names()
+                    targets.extend(
+                        root / candidate
+                        for candidate in orphaned_names
+                        if candidate.endswith(name)
+                    )
                     if quarantined_names is None:
                         # Listed once and strictly: an unlistable directory must abort the retry
                         # instead of completing it with the quarantined copy left behind.
@@ -1764,6 +1795,13 @@ class NumericV2ArchiveStore:
             return True
         if staged is None:
             return True
+        if str(staged.get("session_id") or "") != str(receipt.get("session_id") or "") or not (
+            self._receipt_matches_staged(receipt, staged)
+        ):
+            # Querying the visible archive with the staged body's own story, character and opening
+            # can find a copy of another performance that reused this id and report this receipt as
+            # published, while the only copy of its version is still the staged file.
+            return True
         staged_opening = staged.get("opening")
         staged_opening_performed_at = (
             str(staged_opening.get("performed_at") or "") if isinstance(staged_opening, Mapping) else ""
@@ -1785,7 +1823,12 @@ class NumericV2ArchiveStore:
         # these turns, so it covers nothing here; the staged copy is still the only cold copy.
         return not covered
 
-    def _bounds_a_backfilled_archive(self, receipt: Mapping[str, Any]) -> bool:
+    def _bounds_a_backfilled_archive(
+        self,
+        receipt: Mapping[str, Any],
+        *,
+        include_equal: bool = True,
+    ) -> bool:
         """Whether this written receipt is the only record of how far memory was confirmed.
 
         A pre-upgrade reopen backfills the cold archive from the whole Session, so its revision can
@@ -1794,6 +1837,10 @@ class NumericV2ArchiveStore:
         deleting it lets the next recovery credit turns the player never saved — or, at the same
         revision, rebuild the saved turns as unsaved ones. Unreadable archives keep the receipt for
         the same reason a failed scan must not read as "nothing to keep".
+
+        ``include_equal=False`` is for callers that only need the receipt while the archive reaches
+        *beyond* the confirmed version: at the same revision the archive itself is the bound, so the
+        receipt adds nothing and may be deleted.
         """
 
         session_id = str(receipt.get("session_id") or "")
@@ -1823,7 +1870,9 @@ class NumericV2ArchiveStore:
             return False
         # Equal revisions still count: a legacy copy proves the receipt's own version was published,
         # and this receipt is then the only record that memory confirmed exactly that version.
-        return archive_revision >= through_revision
+        if include_equal:
+            return archive_revision >= through_revision
+        return archive_revision > through_revision
 
     def _holds_unverifiable_confirmation(self, receipt: Mapping[str, Any]) -> bool:
         """Whether this written receipt is the last record of a save nothing else can prove.
@@ -1852,6 +1901,14 @@ class NumericV2ArchiveStore:
         """
 
         target = path.with_name(f"{_ORPHANED_RECEIPT_PREFIX}{path.name}")
+        if target.exists():
+            # The receipt id omits the opening clock, so another performance that reused this
+            # Session id maps to the same file name; a fixed target would let its confirmation
+            # overwrite the first one. ``quarantined_file_name`` keeps the original basename as the
+            # suffix (scoped deletes still attribute it) and prefixes a timestamp and nonce.
+            target = path.with_name(
+                quarantined_file_name(_ORPHANED_RECEIPT_PREFIX.rstrip("-"), path.name)
+            )
         try:
             # Antivirus and sync tools hold the file for a moment on Windows; the same retry the
             # atomic writes use covers those transient failures.
@@ -3072,6 +3129,16 @@ class NumericV2ArchiveStore:
                 # be ordered or verified (review 5011672215).
                 logger.warning(
                     "Numeric v2 重新开始保留版本无法排序的待发布暂存冷档: %s",
+                    str(receipt.get("receipt_id") or ""),
+                )
+                continue
+            if self._bounds_a_backfilled_archive(receipt, include_equal=False):
+                # The visible archive reaches further than memory confirmed (a pre-upgrade
+                # backfill). Deleting this receipt would erase the only record of the confirmed
+                # boundary, and the next recovery would credit the whole archive; cleanup_receipts
+                # keeps the same shape for the same reason.
+                logger.warning(
+                    "Numeric v2 重新开始保留确认边界的回执: %s",
                     str(receipt.get("receipt_id") or ""),
                 )
                 continue
