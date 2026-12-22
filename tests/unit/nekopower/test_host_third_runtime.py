@@ -401,3 +401,32 @@ async def test_a_runtime_its_sessions_cannot_be_handed_the_gateway_in_is_neither
     finally:
         for made in hosts:
             await made.shutdown()
+
+
+async def test_the_built_in_runtime_that_takes_over_from_one_without_the_gateway_is_handed_it(tmp_path, monkeypatch):
+    import dataclasses
+
+    from config.prompts import prompts_nekopower_brain as brain
+    from nekopower.dsh.provider import DshDriver
+
+    # dsh as a runtime its sessions cannot be handed the gateway in, which refuses the session.
+    monkeypatch.setattr(DshDriver, "capabilities", dataclasses.replace(DshDriver.capabilities, gateway=False))
+    specs: list[Any] = []
+    llm = ScriptedLLM([_report("ready", "sorted")])
+
+    def pick(spec: Any) -> Any:
+        specs.append(spec)
+        return llm
+
+    hosts: list[Any] = []
+    host = _host(hosts, tmp_path, pick, Installation())
+    try:
+        host.fake.behaviour["refuses"] = "refused"
+        done = await wait_status(host, await _dispatch(host, "sort the photos"), "done", "failed")
+        assert (done.status, done.runtime) == ("done", RUNTIME_BUILTIN)
+        (spec,) = specs
+        # Opened anew for the built-in runtime: handed the gateway, and told of it.
+        assert spec.gateway is not None and brain.TASK_AGENT_BRIEF_GATEWAY_NOTE in spec.instructions
+    finally:
+        for made in hosts:
+            await made.shutdown()

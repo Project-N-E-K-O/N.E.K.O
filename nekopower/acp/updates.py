@@ -54,8 +54,10 @@ TOOL_KINDS = {
 }
 # The most text one tool result is told with, in characters: a bound on memory and on the event's size, not on a model's input.
 _TOOL_TEXT_MAX_CHARS = 20_000
-# A change of a file larger than this, in characters, is told without its lines: comparing them takes too long.
-_DIFF_MAX_CHARS = 2_000_000
+# A change of a file larger than this, in characters or lines, is told without its lines: comparing
+# them takes too long for the loop it is done on (difflib slows down quickly with many like lines).
+_DIFF_MAX_CHARS = 400_000
+_DIFF_MAX_LINES = 4_000
 _PLAN_STATUSES = frozenset({"pending", "in_progress", "completed"})
 
 
@@ -113,8 +115,12 @@ def locations_of(update: Mapping[str, Any]) -> list[dict[str, Any]] | None:
     return told
 
 
-def files_of(update: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Return the files a call changed, from the ``diff`` blocks it shows, as ``tool_end`` tells them."""
+def files_of(update: Mapping[str, Any], kind: str = "") -> list[dict[str, Any]]:
+    """Return the files a call changed, from the ``diff`` blocks it shows, as ``tool_end`` tells them.
+
+    A diff says nothing of a file being removed: one that is emptied looks
+    the same. So a file is told as deleted only by a call of kind ``delete``.
+    """
     files: list[dict[str, Any]] = []
     content = update.get("content")
     for item in content if isinstance(content, list) else []:
@@ -123,20 +129,22 @@ def files_of(update: Mapping[str, Any]) -> list[dict[str, Any]]:
         old, new = item.get("oldText"), item.get("newText")
         old_text = old if isinstance(old, str) else None
         new_text = new if isinstance(new, str) else ""
-        if old_text is None:
-            status = "added"
-        elif new_text == "" and old_text != "":
+        if kind == "delete":
             status = "deleted"
+        elif old_text is None:
+            status = "added"
         else:
             status = "modified"
         added = deleted = None
         patch = None
-        if len(old_text or "") + len(new_text) <= _DIFF_MAX_CHARS:
-            before = (old_text or "").splitlines(keepends=True)
-            after = new_text.splitlines(keepends=True)
+        before = (old_text or "").splitlines(keepends=True)
+        after = new_text.splitlines(keepends=True)
+        if len(old_text or "") + len(new_text) <= _DIFF_MAX_CHARS and len(before) + len(after) <= _DIFF_MAX_LINES:
             lines = list(difflib.unified_diff(before, after, fromfile=f"a/{item['path']}", tofile=f"b/{item['path']}"))
-            added = sum(1 for line in lines if line.startswith("+") and not line.startswith("+++"))
-            deleted = sum(1 for line in lines if line.startswith("-") and not line.startswith("---"))
+            # The first two lines name the files; a line of the text may start with "+++" or "---" all the same.
+            body = [line for line in lines[2:] if not line.startswith("@@")]
+            added = sum(1 for line in body if line.startswith("+"))
+            deleted = sum(1 for line in body if line.startswith("-"))
             patch = "".join(line if line.endswith("\n") else line + "\n" for line in lines)
         files.append({"path": item["path"], "status": status, "added": added, "deleted": deleted, "patch": patch})
     return files

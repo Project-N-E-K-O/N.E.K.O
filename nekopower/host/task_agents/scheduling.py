@@ -1309,8 +1309,7 @@ class SchedulingMixin:
             extra_carried = [*carried, *notes]
             session.carried = [*carried, *session.carried, *notes]
             gateway_spec = None
-            # (Not for a runtime its sessions cannot be handed the gateway in: nor are they told of it.)
-            if self._gateway is not None and self._runtimes.capabilities(runtime_name).gateway:
+            if self._gateway is not None:
                 from config.nekopower_settings import FIRST_TURN_DEVICE_TOOLS
 
                 groups: tuple[str, ...] = ()
@@ -1429,10 +1428,16 @@ class SchedulingMixin:
             # Only whose it is on record must not be written over: ``note_project`` below.)
             # A blocked or failed commission must be working again before its
             # opening brief can reserve a call against the new run.
-            spec = await self._spec(
-                commission, kept, model, workdir=workdir, session_dir=session_path, gateway=gateway_spec,
-                template=template, head_of=now_as,
-            )
+            async def spec_for(name: str) -> Any:
+                # A runtime its sessions cannot be handed the gateway in is not handed it,
+                # nor told of it: the built-in one that takes over from such a runtime is.
+                return await self._spec(
+                    commission, kept, model, workdir=workdir, session_dir=session_path,
+                    gateway=gateway_spec if self._runtimes.capabilities(name).gateway else None,
+                    template=template, head_of=now_as,
+                )
+
+            spec = await spec_for(runtime_name)
             session.changes_files = not _CHANGING_TOOLS <= set(spec.disabled_tools)
             if session.changes_files and kept.kind == "child" and kept.parent_id and tree is None:
                 # One a leader started was looked at when it asked for it
@@ -1514,6 +1519,8 @@ class SchedulingMixin:
                 session.runtime, session.runtime_name = runtime, runtime_name
                 await self._ledger.update(commission.id, runtime=runtime_name)
                 await self._ledger.update_session(session.session_id, runtime=runtime_name)
+                if gateway_spec is not None and spec.gateway is None:
+                    spec = await spec_for(runtime_name)
                 if not await open_if_authorized(runtime, spec):
                     return False
             if driver is not None and begun_in == runtime_name and not (

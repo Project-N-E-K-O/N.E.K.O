@@ -172,8 +172,18 @@ class AcpKindDriver:
     # -- what the console asks of it ---------------------------------------
 
     def forget_session(self, session_dir: Path) -> bool:
-        # What the agent keeps of a session is in its own data, which the host does not touch.
-        return _has_note(Path(session_dir))
+        """Remove the host's note of which session of the agent a session directory is; returns whether there was one.
+
+        What the agent keeps of the session is in its own data, which the host
+        does not touch; without the note that session is never taken up again.
+        """
+        try:
+            (Path(session_dir) / NOTE_FILE).unlink()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return False
+        return True
 
     async def status(self) -> dict[str, Any]:
         """What a page shows of the kind: whether and where it is installed, and what is known of it."""

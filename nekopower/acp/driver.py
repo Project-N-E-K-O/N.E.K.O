@@ -369,8 +369,11 @@ class AcpRuntime:
         """Work out what a process is started with; raises ``Unavailable`` when it cannot be."""
         if self._launch is None:
             raise self.Unavailable(f"{self._name} has nothing to be started with")
+        from nekopower.runtime.tools.procs import env_for_task_agent_subprocess
+
         launch = await asyncio.to_thread(self._launch)
-        base = dict(self._environment if self._environment is not None else os.environ)
+        # As the commands of a task agent get it: without the host's internal secrets.
+        base = env_for_task_agent_subprocess(self._environment if self._environment is not None else os.environ)
         for name in launch.unset:
             base.pop(name, None)
         base.update(launch.env)
@@ -482,9 +485,24 @@ class AcpRuntime:
         cautious = self._kind.cautious if self._kind is not None else None
         if cautious is None or not cautious.modes:
             return
+        process = session.process
+        assert process is not None
         modes = answer.get("modes") if isinstance(answer, Mapping) else None
         if not isinstance(modes, Mapping):
-            # It says nothing of modes: what it was started with holds (``Cautious.args``).
+            # It says nothing of its modes (on taking a session up, say): it is set to the first
+            # all the same, and one that cannot be set to it is not used.
+            try:
+                await process.connection.request(
+                    "session/set_mode", {"sessionId": session.agent_id, "modeId": cautious.modes[0]},
+                    timeout=self._timeouts().request,
+                )
+            except AcpClosed:
+                raise
+            except AcpError as exc:
+                raise self.Unavailable(
+                    f"{self._name} could not be put in the mode it is to be started in ({cautious.modes[0]}): {exc.detail}"
+                ) from exc
+            session.mode = cautious.modes[0]
             return
         available = {
             str(mode.get("id")) for mode in modes.get("availableModes") or [] if isinstance(mode, Mapping)
@@ -497,8 +515,6 @@ class AcpRuntime:
         session.mode = wanted
         if modes.get("currentModeId") == wanted:
             return
-        process = session.process
-        assert process is not None
         await process.connection.request(
             "session/set_mode", {"sessionId": session.agent_id, "modeId": wanted}, timeout=self._timeouts().request
         )
@@ -908,6 +924,9 @@ class AcpRuntime:
         status = update.get("status")
         text = updates.tool_text(update)
         if status in ("completed", "failed"):
+            # What it showed and gave back over all its updates, the last that said so of each.
+            whole = {"content": facts.content or [], "rawOutput": facts.raw_output}
+            text = updates.tool_text(whole)
             session.prompt_calls.discard(call_id)
             session.calls.pop(call_id, None)
             session.tool_calls.pop(call_id, None)
@@ -923,10 +942,10 @@ class AcpRuntime:
             ended.pop("seq", None)
             ended.pop("session_id", None)
             extra: dict[str, Any] = {}
-            files = updates.files_of(update)
+            files = updates.files_of(whole, facts.kind)
             if files:
                 extra["files"] = files
-            exit_code = updates.exit_code_of(update.get("rawOutput"))
+            exit_code = updates.exit_code_of(facts.raw_output)
             if exit_code is not None:
                 extra["exit_code"] = exit_code
             if denied:
@@ -1080,6 +1099,10 @@ class AcpRuntime:
             for task in list(session.asks):
                 task.cancel()
             process.connection.notify("session/cancel", {"sessionId": session.agent_id})
+            # Asked once the turn has stopped: a while at most, an agent may be slow to.
+            deadline = loop.time() + self._timeouts().close
+            while session.in_turn and loop.time() < deadline:
+                await asyncio.sleep(0.05)
         try:
             try:
                 reply = await self._host.call(session.id, "budget", {
@@ -1089,16 +1112,20 @@ class AcpRuntime:
                         "more": meter.step(measure),
                     },
                 })
-            except Exception:  # noqa: BLE001 - nobody to ask: the commission goes on, as with no limit set
+            except Exception:  # noqa: BLE001 - more is allowed by an answer only
                 logger.warning("asking whether a %s commission may go on failed", self._name, exc_info=True)
                 reply = {}
             reply = reply if isinstance(reply, Mapping) else {}
-            if reply.get("stop") is True:
-                await self.abort(session.id)
+            if session.aborting or session.closing is not None:
+                # Stopped, or closed, while the user was asked: nothing more is sent.
                 return False
             notice = reply.get("notice")
             if isinstance(notice, str) and notice:
                 self._wind_up(session, notice)
+                return False
+            if reply.get("allow") is not True:
+                # Stopped by the host, or no answer to be had (the commission is gone, the call failed).
+                await self.abort(session.id)
                 return False
             meter.allow_more(measure, loop.time())
             if cut:
@@ -1134,13 +1161,20 @@ class AcpRuntime:
         meter = session.meter
         if meter is None:
             return True
-        over = meter.over(asyncio.get_running_loop().time(), sending=True)
-        if over is not None and not await self._limit_reached(session, over):
-            # Refused: what is queued now is the turn it hands over in, if it has one.
-            if not session.winding_up or session.closing is not None or session.aborting:
-                return False
-            if meter.over(asyncio.get_running_loop().time(), sending=True) is not None:
-                return False
+        # Both limits: more allowed of one may leave the other reached. Each is asked about once.
+        asked: set[str] = set()
+        while True:
+            over = meter.over(asyncio.get_running_loop().time(), sending=True)
+            if over is None or over in asked:
+                break
+            asked.add(over)
+            if not await self._limit_reached(session, over):
+                # Refused: what is queued now is the turn it hands over in, if it has one.
+                if not session.winding_up or session.closing is not None or session.aborting:
+                    return False
+                break
+        if meter.over(asyncio.get_running_loop().time(), sending=True) is not None:
+            return False
         meter.messages += 1
         return True
 

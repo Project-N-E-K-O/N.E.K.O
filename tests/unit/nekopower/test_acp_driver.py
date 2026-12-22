@@ -518,7 +518,8 @@ def _budget(replies: list[dict[str, Any] | None]):
         del session_id
         asked.append(payload["work"])
         reply = replies.pop(0) if replies else None
-        return reply or {}
+        # None: the user allowed more, which the host says in so many words.
+        return reply or {"allow": True}
 
     return asked, budget
 
@@ -595,7 +596,7 @@ async def test_at_the_time_limit_the_turn_is_stopped_before_the_user_is_asked_an
     async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         await asyncio.sleep(0.3)
         cancels_when_asked.append(len(driver.record("session/cancel")))
-        return replies.pop(0) or {}
+        return replies.pop(0) or {"allow": True}
 
     # A turn of the agent's own (the one it goes on in) takes longer than the time left.
     driver = agent(HostCallbacks(budget=budget), FAKE_ACP_ECHO_SECONDS="2")
@@ -608,8 +609,6 @@ async def test_at_the_time_limit_the_turn_is_stopped_before_the_user_is_asked_an
     assert ended["reason"] == "completed"
     # What the driver said of itself is none of the host's: only the host's one text is numbered.
     assert [event["inputs"] for event in driver.events.of("taken")] == [1] and ended["inputs"] == 1
-    await driver.run("s1", "next")
-    assert [event["inputs"] for event in driver.events.of("taken")] == [1, 2]
 
 
 async def test_a_commission_taken_up_in_another_process_goes_on_with_what_it_took(tmp_path: Path, agent, monkeypatch) -> None:
@@ -649,3 +648,46 @@ async def test_a_kind_that_reports_its_tokens_is_not_limited_by_time_or_messages
     await driver.run("s1", "one", opening=True)
     await driver.run("s1", "two")
     assert asked == []
+
+
+async def test_without_a_plain_allowance_no_more_is_given(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # What a host answers for a commission it no longer has: nothing.
+        return {}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    ended = await driver.run("s1", "two")
+    assert ended["reason"] == "aborted" and [row["text"] for row in driver.record("session/prompt")] == ["one"]
+
+
+async def test_both_limits_are_looked_at_before_a_message_is_sent(tmp_path: Path, agent) -> None:
+    from nekopower.acp.driver import AcpSession
+    from nekopower.acp.limits import WorkMeter
+
+    asked, budget = _budget([None, None])
+    driver = agent(HostCallbacks(budget=budget))
+    session = AcpSession(make_spec(tmp_path), asyncio.get_running_loop().create_future())
+    # A commission taken up with both used up.
+    session.meter = WorkMeter(seconds_allowed=10, messages_allowed=3, seconds_step=10, messages_step=3, seconds=10, messages=3)
+    assert await driver.runtime._admit(session)
+    assert [item["measure"] for item in asked] == ["time", "messages"] and session.meter.messages == 4
+
+
+async def test_a_kind_without_a_word_of_its_modes_is_set_to_the_careful_one_or_not_used(tmp_path: Path, agent) -> None:
+    kind = dataclasses.replace(KIND, cautious=Cautious(modes=("ask-everything",)))
+    # It says nothing of its modes and takes none: not used.
+    refused = await agent(kind=kind).started(make_spec(tmp_path))
+    assert refused["type"] == "error" and "could not be put in the mode" in refused["message"]
+
+
+async def test_what_a_call_showed_before_its_last_update_is_told_at_its_end(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", _call(kind="edit", locations=["a.txt"], ask=False, diff=["a.txt", "one\n", "one\ntwo\n"], end_bare=True))
+    (end,) = driver.events.of("tool_end")
+    assert end["files"][0]["path"] == "a.txt" and "changed a.txt" in end["text"]

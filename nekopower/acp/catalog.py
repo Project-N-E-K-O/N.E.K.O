@@ -126,7 +126,7 @@ class Kind:
     min_version: str = ""
     # Its maker's instructions for installing it, shown where it is not found.
     install_help: str = ""
-    # The Node it needs, where it runs on Node (``"22"``); empty where it does not.
+    # The Node it needs, where it runs on Node, as a whole version (``"22.0.0"``); empty where it does not.
     needs_node: str = ""
     requires: Requires | None = None
     cautious: Cautious = field(default_factory=Cautious)
@@ -166,7 +166,7 @@ CATALOG: tuple[Kind, ...] = (
         # The ACP adapter, which starts the Codex it brings along.
         detect=Detect(names=("codex-acp",), places=("%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin")),
         install_help="https://github.com/agentclientprotocol/codex-acp",
-        needs_node="18",
+        needs_node="18.0.0",
         # Its mode that asks before it edits or runs anything.
         cautious=Cautious(modes=("read-only",)),
         # Its documents say it reports how full its context is, and its account's quota; the host
@@ -184,7 +184,8 @@ CATALOG: tuple[Kind, ...] = (
         display="Claude Code",
         detect=Detect(names=("claude-agent-acp",), places=("%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin")),
         install_help="https://github.com/agentclientprotocol/claude-agent-acp",
-        needs_node="18",
+        # Its package asks for Node 22 or newer.
+        needs_node="22.0.0",
         # The adapter drives the user's own Claude Code, signed in by the user in it.
         requires=Requires(
             detect=Detect(names=("claude",), places=("~/.local/bin", "%USERPROFILE%\\.local\\bin", "%APPDATA%\\npm")),
@@ -337,7 +338,10 @@ def find(
     ``search``: the directories to look in instead of the search path and
     the usual places (for an installation of one's own).
     """
-    environment = environment if environment is not None else os.environ
+    from nekopower.runtime.tools.procs import env_for_task_agent_subprocess
+
+    # What it is asked its version with: without the host's internal secrets, as when it is started.
+    environment = env_for_task_agent_subprocess(environment if environment is not None else os.environ)
     path = _which(kind.detect, search, environment)
     if path is None:
         raise AcpUnavailable(f"{kind.display} is not installed (looked for {', '.join(kind.detect.names)})")

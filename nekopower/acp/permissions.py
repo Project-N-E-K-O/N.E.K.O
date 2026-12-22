@@ -30,7 +30,9 @@ the command in ``rawInput`` for one that runs a command, into the five
 categories of the host. A read or write without a location counts as one
 outside the working directory: better asked once too often. A ``think`` or
 ``switch_mode`` is let pass. Anything else, a ``fetch`` and a call of no
-known kind included, is ``other``, and asked about.
+known kind included, is ``other``, and asked about each time, whatever the
+settings allow for ``other`` without asking: it is given a reason of its
+own (``high_risk_reason``), as a command that deletes is.
 
 The name of the tool (``name`` where the agent gives one, else ``title``) is
 kept for display and the record only, and decides nothing.
@@ -52,6 +54,9 @@ CANCELLED: dict[str, Any] = {"outcome": {"outcome": "cancelled"}}
 # The kinds of a tool call that are let pass without asking.
 _UNASKED_KINDS = frozenset({"think", "switch_mode"})
 _READ_KINDS = frozenset({"read", "search"})
+# Why a call of these kinds is asked about each time; shown with the question.
+_FETCH_REASON = "it fetches something from the network"
+_UNKNOWN_REASON = "the agent did not say what kind of action this is"
 _WRITE_KINDS = frozenset({"edit", "delete", "move"})
 
 
@@ -85,6 +90,9 @@ class CallFacts:
     kind: str = ""
     locations: list[str] = field(default_factory=list)
     raw_input: Any = None
+    # What it shows of itself, as the last update that said so gave it, and what it gave back.
+    content: list[Any] | None = None
+    raw_output: Any = None
 
     def merge(self, call: Any) -> None:
         """Take in what a ``tool_call``, ``tool_call_update`` or a permission request's ``toolCall`` says."""
@@ -98,14 +106,17 @@ class CallFacts:
             self.kind = call["kind"]
         locations = call.get("locations")
         if isinstance(locations, list):
-            paths = [
+            # Given, even empty, it is what holds now: an empty list says no place is known.
+            self.locations = [
                 str(item["path"]) for item in locations
                 if isinstance(item, Mapping) and isinstance(item.get("path"), str) and item["path"].strip()
             ]
-            if paths:
-                self.locations = paths
         if call.get("rawInput") is not None:
             self.raw_input = call["rawInput"]
+        if isinstance(call.get("content"), list):
+            self.content = list(call["content"])
+        if call.get("rawOutput") is not None:
+            self.raw_output = call["rawOutput"]
 
     @property
     def shown_name(self) -> str:
@@ -191,11 +202,14 @@ def requests_of(facts: CallFacts, workdir: str) -> list[dict[str, Any]]:
     arguments = facts.raw_input if isinstance(facts.raw_input, Mapping) else (
         {"input": facts.raw_input} if facts.raw_input is not None else {}
     )
+    # What it does is not one of the kinds the host knows how far to trust: asked each time.
+    reason = _FETCH_REASON if kind == "fetch" else _UNKNOWN_REASON
     return [{
         "tool": facts.shown_name,
         "category": "other",
         "arguments": dict(arguments),
         "workdir": workdir,
         "default": "ask",
+        "high_risk_reason": reason,
         **shown,
     }]

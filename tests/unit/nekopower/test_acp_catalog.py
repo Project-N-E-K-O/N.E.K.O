@@ -245,3 +245,88 @@ async def test_with_the_switch_the_kinds_are_listed_by_the_names_a_page_shows(tm
         assert (await host.set_default_runtime("codex"))["default"] == "codex"
     finally:
         await host.shutdown()
+
+
+def test_an_empty_list_of_places_is_no_place_known_and_asked_about_as_outside(tmp_path: Path) -> None:
+    from nekopower.acp.permissions import CallFacts, requests_of
+
+    facts = CallFacts()
+    facts.merge({"kind": "edit", "locations": [{"path": "a.txt"}]})
+    facts.merge({"locations": []})
+    (request,) = requests_of(facts, str(tmp_path))
+    assert (request["category"], request["default"]) == ("outside_write", "ask")
+    # Not given at all, what was said stands.
+    facts.merge({"kind": "edit", "locations": [{"path": "a.txt"}]})
+    facts.merge({"title": "still editing"})
+    assert requests_of(facts, str(tmp_path))[0]["category"] == "workdir_files"
+
+
+@pytest.mark.parametrize("kind", ["fetch", "other", ""])
+def test_a_fetch_or_a_call_of_no_known_kind_is_asked_about_each_time(tmp_path: Path, kind: str) -> None:
+    from nekopower.acp.permissions import CallFacts, requests_of
+
+    facts = CallFacts()
+    facts.merge({"kind": kind, "title": "x"} if kind else {"title": "x"})
+    (request,) = requests_of(facts, str(tmp_path))
+    # Whatever the settings allow for "other" without asking: a reason of its own makes the host ask.
+    assert request["category"] == "other" and request["high_risk_reason"]
+
+
+def test_a_file_is_told_as_deleted_by_the_kind_of_the_call_only() -> None:
+    from nekopower.acp.updates import files_of
+
+    emptied = {"content": [{"type": "diff", "path": "a.txt", "oldText": "one\n", "newText": ""}]}
+    assert files_of(emptied, "edit")[0]["status"] == "modified"
+    assert files_of(emptied, "delete")[0]["status"] == "deleted"
+    added = {"content": [{"type": "diff", "path": "b.txt", "oldText": None, "newText": "x\n"}]}
+    assert files_of(added, "edit")[0]["status"] == "added"
+
+
+def test_lines_of_the_text_that_look_like_a_diffs_head_are_counted() -> None:
+    from nekopower.acp.updates import files_of
+
+    (changed,) = files_of({"content": [{"type": "diff", "path": "a.txt", "oldText": "--gone\nkeep\n", "newText": "keep\n++new\n"}]})
+    assert (changed["added"], changed["deleted"]) == (1, 1)
+
+
+def test_a_change_too_large_to_compare_is_told_without_its_lines() -> None:
+    from nekopower.acp.updates import files_of
+
+    big = "".join(f"line {index % 100}\n" for index in range(5_000))
+    (changed,) = files_of({"content": [{"type": "diff", "path": "a.txt", "oldText": big, "newText": big[7:]}]})
+    assert changed["status"] == "modified" and changed["patch"] is None and changed["added"] is None
+
+
+def test_forgetting_a_session_removes_the_hosts_note_of_it(tmp_path: Path) -> None:
+    driver = AcpKindDriver(KINDS["codex"], search=[str(tmp_path)])
+    assert driver.forget_session(tmp_path) is False
+    (tmp_path / "acp-session.json").write_text("{}", encoding="utf-8")
+    assert driver.forget_session(tmp_path) is True and not (tmp_path / "acp-session.json").exists()
+
+
+async def test_an_agent_is_given_the_hosts_environment_without_its_internal_secrets(tmp_path: Path) -> None:
+    from nekopower.acp.driver import AcpLaunch, AcpRuntime
+
+    runtime = AcpRuntime(
+        lambda event: None, None, name="Fake", launch=lambda: AcpLaunch(argv=("x",), env={"MINE": "1"}),
+        environment={"PATH": os.environ.get("PATH", ""), "NEKO_INSTANCE_ACCESS_KEY": "secret", "HOME_THING": "kept"},
+    )
+    try:
+        plan = await runtime._plan_launch("shared")
+        assert "NEKO_INSTANCE_ACCESS_KEY" not in plan.env and plan.env["HOME_THING"] == "kept" and plan.env["MINE"] == "1"
+    finally:
+        await runtime.shutdown()
+
+
+async def test_a_commission_stopped_in_a_runtime_that_counts_no_tokens_is_told_so(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from config.prompts import prompts_nekopower_brain as brain
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    host = make_host(tmp_path, decision_llm=FakeDecisionLLM(), plugins_enabled=lambda: False)
+    try:
+        text, shown, notice = await host.task_agents._usage_stopped_notice(SimpleNamespace(runtime="codex", lang="en"))
+        assert text == brain.WORK_LIMIT_STOPPED_TEXT["en"] and notice["parts"][0]["key"] == "agent.hudNotice.workLimitStopped"
+    finally:
+        await host.shutdown()

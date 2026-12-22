@@ -64,7 +64,7 @@ async def test_reaching_a_limit_of_work_asks_the_user_and_an_allowance_lets_it_g
     question = waiting.question()
     assert question["category"] == "work_time_limit" and question["detail"] == {"used": "4", "more": "4"}
     assert await host.answer(commission_id, "yes", choice="once")
-    assert await asyncio.wait_for(asking, 20) is None
+    assert await asyncio.wait_for(asking, 20) == {"allow": True}
     release.set()
     await wait_status(host, commission_id, "done")
     await let_go(host)

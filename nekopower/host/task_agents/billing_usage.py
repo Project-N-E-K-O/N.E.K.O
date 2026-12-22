@@ -1347,16 +1347,21 @@ class BillingUsageMixin:
         except Exception:  # noqa: BLE001 - in-memory state still tracks remaining steps for this process
             logger.warning("persisting remaining usage wind-up for %s failed", commission_id, exc_info=True)
 
-    async def _usage_stopped_notice(self, commission: Commission, *, work: bool = False) -> tuple[str, str, dict[str, Any]]:
+    async def _usage_stopped_notice(self, commission: Commission, *, work: bool | None = None) -> tuple[str, str, dict[str, Any]]:
         """Return ``(llm_text, shown_en, ui_notice)`` for a commission stopped at its usage limit.
 
         ``work``: at the limit of how long it works or how many messages it is
-        sent (``_cb_budget_work``), which says nothing of tokens.
+        sent (``_cb_budget_work``), which says nothing of tokens. Not given, it
+        is told by what the commission's runtime reports: one that counts no
+        tokens is limited that way.
         """
         from config.prompts.prompts_nekopower_brain import USAGE_LIMIT_STOPPED_FALLBACK_EN, USAGE_LIMIT_STOPPED_TEXT
         from nekopower.host.reports import tokens_text
         from nekopower.host.task_brain import _texts
 
+        if work is None:
+            # Stopped by the limit of a runtime that counts no tokens: one of how long, or how many messages.
+            work = self._runtimes.capabilities(commission.runtime).usage != "full"
         if work:
             from config.prompts.prompts_nekopower_brain import WORK_LIMIT_STOPPED_FALLBACK_EN, WORK_LIMIT_STOPPED_TEXT
 
@@ -1895,7 +1900,8 @@ class BillingUsageMixin:
                 if not refused:
                     decision = await self._permissions.ask_each_time(commission_id, category, detail=detail)
                     if decision.allow:
-                        return None
+                        # Said in so many words: the runtime allows more on this answer only.
+                        return {"allow": True}
                     refused = True
                     self._refused_more.add(commission_id)
         if not self._is_live_session(commission_id, session):

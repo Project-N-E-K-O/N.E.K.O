@@ -33,7 +33,7 @@ with ``!`` is a step, carried out in order::
     !call <json>             a tool call: ``{"kind", "title", "name",
                              "locations": [paths], "rawInput", "ask": bool,
                              "rawOutput", "diff": [path, old, new],
-                             "progress": [texts]}``; announced, asked about
+                             "progress": [texts], "end_bare": bool}``; announced, asked about
                              where ``ask`` (default true), then carried out
     !host <tool> <json>      a call of a tool of the MCP server named "host"
     !plan <json entries>     a plan
@@ -280,6 +280,10 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                     done["rawOutput"] = spec["rawOutput"]
             else:
                 done.update(status="failed", content=[{"type": "content", "content": {"type": "text", "text": f"not allowed ({outcome})"}}])
+            if spec.get("end_bare"):
+                # What it shows comes in an update of its own; the last one says only that it is over.
+                update(session_id, {key: value for key, value in done.items() if key != "status"} | {"status": "in_progress"})
+                done = {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": done["status"]}
             update(session_id, done)
         elif verb == "host":
             tool, _, raw = rest.partition(" ")
