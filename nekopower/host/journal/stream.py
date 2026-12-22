@@ -293,6 +293,10 @@ class Hub:
 
     async def _catch_up(self) -> None:
         while True:
+            if not self._listeners:
+                # The last one went meanwhile: what is left is worked out by nobody.
+                self._behind = True
+                return
             since = self._last
             rows = await self._ledger.run(lambda conn: _rows_after(conn, since))
             if not rows:

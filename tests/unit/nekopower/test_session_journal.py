@@ -556,3 +556,24 @@ async def test_a_messenger_session_is_pushed_no_more_than_it_is_listed(hosts, tm
     await host.ledger.update_session(made.id, status="closed")
     assert made.id not in {row["id"] for row in (await host.sessions_listing())["sessions"]}
     assert await listing.rows(host, [made.id]) == {}
+
+
+async def test_a_session_whose_record_is_cleared_and_what_a_thread_writes_is_told_as_any(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    told: list[int] = []
+    unsubscribe = host.ledger.subscribe_rows(lambda: told.append(1))
+    try:
+        await host.ledger.mark_session_cleared(sid)
+        await asyncio.sleep(0)
+        assert told
+        changed = await host.ledger.run(
+            lambda conn: [row[0] for row in conn.execute("SELECT payload FROM events WHERE commission_id = ? AND type = 'session_changed'", (f"session:{sid}",))]
+        )
+        assert any("status" in payload for payload in changed)
+        told.clear()
+        # Written on the ledger's thread without the loop waiting on it (``run_sync``): told all the same.
+        await asyncio.to_thread(lambda: host.ledger.run_sync(lambda conn: host.ledger._session_changed(conn, sid, "name")))
+        await wait_until(lambda: bool(told), what="the rows written being told")
+    finally:
+        unsubscribe()

@@ -197,7 +197,10 @@ class _Builder:
         self.reply: dict[str, Any] | None = None
         self.thoughts: dict[int, dict[str, Any]] = {}
         self.calls: dict[str, dict[str, Any]] = {}
-        self.output: dict[str, list[str]] = {}
+        # Of each call still running, the end of its output (no more than a preview), and those
+        # of which a piece was left out of the whole.
+        self.output: dict[str, str] = {}
+        self.broken: set[str] = set()
         self.open_ask: dict[str, Any] | None = None
         # A question the commission stopped waiting on, whose answer is written after that (a report's).
         self.answering: dict[str, Any] | None = None
@@ -521,16 +524,17 @@ class _Builder:
         if call is None or call["state"] != "running":
             return
         text = str(payload.get("text") or "")
-        parts = self.output.setdefault(call["call_id"], [])
-        parts.append(text)
-        shown = tail("".join(parts), PREVIEW_UNITS)
+        shown = tail(self.output.get(call["call_id"], "") + text, PREVIEW_UNITS)
+        self.output[call["call_id"]] = shown
+        if payload.get("kept") is False:
+            self.broken.add(call["call_id"])
         start = payload.get("offset")
         size = (start if isinstance(start, int) and start >= 0 else 0) + units(text)
         call["result"] = shown
         seq = int(call["id"].rsplit(":", 1)[1])
         # Said to be whole only where it may be: output that could be longer than one whole may be
         # (three bytes a unit at most) stops being added to its file at that length.
-        kept_whole = size * 3 <= _OUTPUT_KEPT_MAX
+        kept_whole = size * 3 <= _OUTPUT_KEPT_MAX and call["call_id"] not in self.broken
         call["result_full"] = _full(self.facts.id, seq, "output", size) if size > units(shown) and kept_whole else None
         _bump(call, row.rowid)
 

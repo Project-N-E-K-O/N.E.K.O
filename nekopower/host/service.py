@@ -1083,7 +1083,9 @@ class NekoPowerHost:
         No model is asked: its title is the beginning of what was said.
         """
         self._first_use()
-        return await self.task_agents.commission_in_session(session_id, text, still_wanted=lambda: not self._shut_down)
+        return await self.task_agents.commission_in_session(
+            session_id, text, still_wanted=lambda: not self._shut_down, room_to_work=self.brain.room_to_work
+        )
 
     async def team_tasks(self, session_id: str, known_revision: str | None = None) -> dict[str, Any] | None:
         """Return the task list the leader ``session_id`` shares with its team; see ``board.read_team_tasks``.

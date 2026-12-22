@@ -59,6 +59,19 @@ def name_of(commission_id: str, seq: int, field: str) -> str:
     return f"{_SAFE.sub('_', str(commission_id))}-{int(seq)}-{_SAFE.sub('_', field)}.txt"
 
 
+def _held_in(session_dir: str) -> int:
+    """How many bytes a session's ``journal/`` holds. Blocking."""
+    total = 0
+    try:
+        with os.scandir(Path(session_dir) / JOURNAL_DIR_NAME) as found:
+            for item in found:
+                if item.is_file(follow_symlinks=False):
+                    total += item.stat(follow_symlinks=False).st_size
+    except OSError:
+        return 0
+    return total
+
+
 class FullTexts:
     """Writes and reads what is kept whole, for every session, on a thread of its own."""
 
@@ -67,15 +80,19 @@ class FullTexts:
         # How much is kept in each session's directory: counted here as it is written, from
         # what the directory held when it was first written to in this process.
         self._used: dict[str, int] = {}
-        self._counting: set[str] = set()
 
     def _pool(self) -> ThreadPoolExecutor:
         if self._executor is None:
             self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nekopower-journal")
         return self._executor
 
-    def keeps(self, session_dir: Path | str | None, text: str) -> bool:
-        """Return whether the whole of ``text`` would be kept in ``session_dir``, and count it there if so."""
+    async def keeps(self, session_dir: Path | str | None, text: str) -> bool:
+        """Return whether the whole of ``text`` would be kept in ``session_dir``, and count it there if so.
+
+        What the directory holds is counted (on the writing thread, after what
+        was handed to it before) before anything is taken for it; once it is
+        full it is counted anew the next time, as it may have been cleaned meanwhile.
+        """
         from config.nekopower_settings import JOURNAL_FULL_TEXT_MAX_BYTES, JOURNAL_SESSION_MAX_BYTES
 
         if not session_dir:
@@ -85,43 +102,13 @@ class FullTexts:
             return False
         key = str(session_dir)
         if key not in self._used:
-            self._used[key] = 0
-            self._count_soon(key)
+            counted = await asyncio.get_running_loop().run_in_executor(self._pool(), _held_in, key)
+            self._used.setdefault(key, counted)
         if self._used[key] + size > JOURNAL_SESSION_MAX_BYTES:
+            self._used.pop(key, None)
             return False
         self._used[key] += size
         return True
-
-    def _count_soon(self, key: str) -> None:
-        """Add what the directory already holds to the count of it, on the writing thread."""
-        if key in self._counting:
-            return
-        self._counting.add(key)
-
-        def count() -> int:
-            total = 0
-            try:
-                with os.scandir(Path(key) / JOURNAL_DIR_NAME) as found:
-                    for item in found:
-                        if item.is_file(follow_symlinks=False):
-                            total += item.stat(follow_symlinks=False).st_size
-            except OSError:
-                return 0
-            return total
-
-        def counted(future: Any) -> None:
-            self._counting.discard(key)
-            try:
-                self._used[key] = self._used.get(key, 0) + int(future.result())
-            except Exception:  # noqa: BLE001 - counted as empty
-                pass
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self._counting.discard(key)
-            return
-        loop.run_in_executor(self._pool(), count).add_done_callback(counted)
 
     def put(self, session_dir: Path | str, commission_id: str, seq: int, field: str, text: str, *, append: bool = False) -> None:
         """Write the whole of ``field`` of a row, or add to it (``append``), on the writing thread; never waited for."""
@@ -163,7 +150,8 @@ class FullTexts:
             try:
                 if target.is_symlink() or not target.is_file():
                     return None
-                return target.read_text(encoding="utf-8", errors="replace")
+                with open(target, encoding="utf-8", errors="replace", newline="") as kept:
+                    return kept.read()
             except OSError:
                 return None
 

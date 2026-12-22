@@ -1941,18 +1941,20 @@ class SchemaLifecycleMixin:
         them, in the order of their ``rowid``. Not told what the rows are, nor
         for each: one call may stand for many.
         """
-        self._rows_listeners.append(listener)
+        held = (listener, asyncio.get_running_loop())
+        self._rows_listeners.append(held)
 
         def unsubscribe() -> None:
             try:
-                self._rows_listeners.remove(listener)
+                self._rows_listeners.remove(held)
             except ValueError:
                 pass
 
         return unsubscribe
 
-    def _tell_rows_written(self, loop: asyncio.AbstractEventLoop) -> None:
-        for listener in list(self._rows_listeners):
+    def _tell_rows_written(self) -> None:
+        """Tell each listener, on the loop it subscribed on, that rows are on record. From whichever thread wrote them."""
+        for listener, loop in list(self._rows_listeners):
             try:
                 loop.call_soon_threadsafe(listener)
             except RuntimeError:
@@ -2471,7 +2473,7 @@ class SchemaLifecycleMixin:
                 raise
             if self._wrote_events:
                 self._wrote_events = False
-                self._tell_rows_written(loop)
+                self._tell_rows_written()
             if written is not None:
                 written(result)
             return result
@@ -2493,13 +2495,18 @@ class SchemaLifecycleMixin:
             if conn is None:
                 raise RuntimeError("the ledger is closed")
             conn.execute("BEGIN IMMEDIATE")
+            self._wrote_events = False
             try:
                 result = work(conn)
                 conn.execute("COMMIT")
             except BaseException:
+                self._wrote_events = False
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
+            if self._wrote_events:
+                self._wrote_events = False
+                self._tell_rows_written()
             return result
 
         return executor.submit(call).result()

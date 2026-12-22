@@ -31,6 +31,7 @@ Read from the ledger and the files of ``journal/``; no model is asked.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
@@ -146,6 +147,16 @@ def _children(conn: sqlite3.Connection, parent_ids: list[str]) -> dict[str, Chil
     return found
 
 
+def _statuses(conn: sqlite3.Connection, commission_ids: list[str]) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for start in range(0, len(commission_ids), 400):
+        some = commission_ids[start : start + 400]
+        marks = ", ".join("?" for _ in some)
+        for row in conn.execute(f"SELECT id, status FROM commissions WHERE id IN ({marks})", some):
+            found[str(row["id"])] = str(row["status"] or "")
+    return found
+
+
 def _between(conn: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
     """The entries of a session itself: what was summed up while no commission was under way."""
     entries = []
@@ -202,7 +213,14 @@ class Journal:
         stale = [mark for mark in marks if mark.facts.id not in made]
         if stale:
             ids = [mark.facts.id for mark in stale]
-            rows, children = await self._ledger.run(lambda conn: (_rows(conn, ids), _children(conn, ids)))
+            rows, children, standing = await self._ledger.run(
+                lambda conn: (_rows(conn, ids), _children(conn, ids), _statuses(conn, ids))
+            )
+            # How each stands as of the rows read with it, not as of a moment before.
+            stale = [
+                _Mark(dataclasses.replace(mark.facts, status=standing.get(mark.facts.id, mark.facts.status)), mark.created, mark.own, mark.children)
+                for mark in stale
+            ]
 
             def made_anew() -> list[Normalized]:
                 # Of what is handed to it alone (``normalize`` touches nothing else): off the event
@@ -354,10 +372,11 @@ class Journal:
         cursor = max([entry["rev"] for entry in between] + [0])
         unread = last_failed = False
         latest: dict[str, Any] | None = None
-        said = ""
+        said, said_at = "", 0
         for mark in marks:
             newest = max(mark.key)
-            if newest <= cursor and newest <= read_cursor and latest is not None and said:
+            # Nothing of one no newer than all of this can change the answer (a reply is as new as its rows).
+            if newest <= cursor and newest <= read_cursor and latest is not None and newest <= said_at:
                 break
             made = (await self._ensure([mark]))[mark.facts.id]
             cursor = max(cursor, made.rev)
@@ -366,9 +385,9 @@ class Journal:
                     unread = True
                 if latest is None or (turn["ended_at"] or 0, turn["rev"]) > (latest["ended_at"] or 0, latest["rev"]):
                     latest = turn
-            if not said:
-                reply = next((entry for entry in reversed(made.entries) if entry["type"] == "reply" and entry["text"].strip()), None)
-                if reply is not None:
-                    said = " ".join(reply["text"].split())[:120]
+            reply = next((entry for entry in reversed(made.entries) if entry["type"] == "reply" and entry["text"].strip()), None)
+            if reply is not None and reply["rev"] > said_at:
+                # The last thing it said, by its row: not by which commission changed last.
+                said, said_at = " ".join(reply["text"].split())[:120], reply["rev"]
         last_failed = latest is not None and latest["end"] in ("failed", "blocked") and latest["rev"] > read_cursor
         return {"cursor": cursor, "read_cursor": read_cursor, "unread": unread, "last_failed": last_failed, "said": said}

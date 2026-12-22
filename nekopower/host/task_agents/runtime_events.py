@@ -94,23 +94,29 @@ class RuntimeEventsMixin:
         for call_id, parts in session.updates.items():
             text = "".join(parts)
             # Of long output the end is what shows where the tool stands.
-            kept = text[-TASK_AGENT_EVENT_TEXT_MAX_CHARS:]
+            shown = text[-TASK_AGENT_EVENT_TEXT_MAX_CHARS:]
             # Where what is kept stands in all the call put out so far (for the journal).
             before = session.output_sizes.get(call_id, 0)
             whole = units(text)
             session.output_sizes[call_id] = before + whole
+            session.output_pending.pop(call_id, None)
+            # Whether this piece goes into the whole as well: said in the row, which the journal
+            # goes by (one piece left out, and the whole is not whole any more).
+            kept = session.call_seqs.get(call_id) is not None and await self._may_keep(session, text)
             rows.append(
                 (
                     "tool_update",
                     {
                         "tool_call_id": call_id,
                         "tool_name": session.update_names.get(call_id, ""),
-                        "text": kept,
-                        "offset": before + whole - units(kept),
+                        "text": shown,
+                        "offset": before + whole - units(shown),
+                        "kept": kept,
                     },
                 )
             )
-            outputs.append((call_id, text))
+            if kept:
+                outputs.append((call_id, text))
         session.updates.clear()
         session.update_names.clear()
         if ending:
@@ -118,9 +124,9 @@ class RuntimeEventsMixin:
         if rows:
             await self._ledger.append_events(session.commission_id, rows)
         for call_id, text in outputs:
-            seq = session.call_seqs.get(call_id)
-            if seq is not None:
-                await self._keep_whole(session, seq, "output", text, append=True)
+            directory = await self._journal_dir(session)
+            if directory is not None:
+                self.journal_texts.put(directory, session.commission_id, session.call_seqs[call_id], "output", text, append=True)
 
     # -- the journal of the session (``nekopower.host.journal``) ------------
     #
@@ -169,7 +175,7 @@ class RuntimeEventsMixin:
 
     async def _may_keep(self, session: _Session, text: str) -> bool:
         directory = await self._journal_dir(session)
-        return directory is not None and self.journal_texts.keeps(directory, text)
+        return directory is not None and await self.journal_texts.keeps(directory, text)
 
     async def _keep_whole(self, session: _Session, seq: int, field: str, text: str, *, append: bool = False) -> bool:
         """Keep the whole of a text of the row ``seq`` (``FullTexts``), not waited for; whether it is kept."""
@@ -595,14 +601,15 @@ class RuntimeEventsMixin:
                 session.reply_id = None
             if session.thought_seq is None:
                 session.thought_seq = await self._journal_row(session, "thinking", {})
-                session.thought = []
+                session.thought, session.thought_size = [], 0
             if session.thought_seq is not None and delta:
                 from nekopower.host.journal.text import units
 
                 self._journal_delta(
-                    session, f"{session.commission_id}:{session.thought_seq}", "thinking", units("".join(session.thought)), delta
+                    session, f"{session.commission_id}:{session.thought_seq}", "thinking", session.thought_size, delta
                 )
                 session.thought.append(delta)
+                session.thought_size += units(delta)
             return
         if kind == "text":
             from nekopower.host.journal.text import units
@@ -626,10 +633,11 @@ class RuntimeEventsMixin:
             if seq is not None and piece:
                 from nekopower.host.journal.text import units
 
-                buffered = units("".join(session.updates.get(call_id, ())))
+                buffered = session.output_pending.get(call_id, 0)
                 self._journal_delta(
                     session, f"{session.commission_id}:{seq}", "tool", session.output_sizes.get(call_id, 0) + buffered, piece
                 )
+                session.output_pending[call_id] = buffered + units(piece)
             session.updates.setdefault(call_id, []).append(piece)
             session.update_names[call_id] = str(event.get("tool_name") or "")
             return
@@ -648,6 +656,7 @@ class RuntimeEventsMixin:
                     self.journal_texts.put(await self._journal_dir(session), session.commission_id, of, field_name, text)
             if kind == "tool_end":
                 session.output_sizes.pop(call_id, None)
+                session.output_pending.pop(call_id, None)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - what the event means is acted on all the same, see below

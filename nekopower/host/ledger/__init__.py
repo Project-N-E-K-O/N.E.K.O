@@ -307,7 +307,7 @@ class Ledger(SchemaLifecycleMixin, CommissionsMixin, SessionsMixin, EventsMixin)
         self._note_listeners: list[Callable[[], None]] = []
         # Told that rows of ``events`` were written (``subscribe_rows``), and whether the
         # transaction under way on the ledger's thread wrote one.
-        self._rows_listeners: list[Callable[[], None]] = []
+        self._rows_listeners: list[tuple[Callable[[], None], asyncio.AbstractEventLoop]] = []
         self._wrote_events = False
         # Counts the times wake requests were put on record as handed over
         # (``fired_order``): what was handed over earlier and what later is

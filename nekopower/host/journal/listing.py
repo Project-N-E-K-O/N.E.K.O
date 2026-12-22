@@ -226,8 +226,13 @@ def _board_cards(board: dict[str, Any]) -> list[tuple[dict[str, Any], str | None
 def _shelved_cards(listed: dict[str, Any]) -> list[tuple[dict[str, Any], str | None]]:
     from nekopower.host.paths import DEFAULT_PROJECT
 
+    from nekopower.host.ledger import SESSION_KIND_DIALOGUE
+
     cards = []
     for item in listed.get("familiars") or ():
+        if item.get("kind") == SESSION_KIND_DIALOGUE:
+            # A messenger's: never listed (paged by the library as it pages; this page is shorter).
+            continue
         project = item.get("project")
         cards.append(
             (
@@ -305,11 +310,16 @@ async def _cards_by_id(host: Any, session_ids: list[str]) -> tuple[list[Any], li
     from nekopower.host.paths import DEFAULT_PROJECT
 
     found = await host.ledger.get_sessions(session_ids)
-    # The same sessions the list has: of task agents, and none of a dialogue (a messenger's, never listed).
+    agents = await host.ledger.agents_of(session_ids)
+    # The same sessions the lists have: of task agents, none of a dialogue (a messenger's, never listed),
+    # and only the one its task agent works in (one it was recalled out of is in no list any more).
     sessions = [
         session
         for session in found.values()
-        if session.kind in AGENT_KINDS and session.kind != SESSION_KIND_DIALOGUE and session.status != "cleared"
+        if session.kind in AGENT_KINDS
+        and session.kind != SESSION_KIND_DIALOGUE
+        and (agent := agents.get(session.id)) is not None
+        and agent.session_id == session.id
     ]
     if not sessions:
         return [], []

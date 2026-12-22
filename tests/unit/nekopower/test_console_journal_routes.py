@@ -219,7 +219,7 @@ async def test_the_plugin_server_passes_the_stream_on_a_piece_as_it_comes_with_w
         return httpx.Response(200, headers={"content-type": "text/event-stream; charset=utf-8"}, stream=upstream)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
-    monkeypatch.setattr(console_proxy, "_http", lambda: client)
+    monkeypatch.setattr(console_proxy, "_stream_http", lambda: client)
     monkeypatch.setattr(console_proxy, "csrf_token", lambda: "t")
     response = await console_proxy.stream_console(_request({"Last-Event-ID": "42"}))
     assert response.media_type == "text/event-stream" and response.headers["cache-control"] == "no-cache"
@@ -245,7 +245,7 @@ async def test_the_plugin_server_closes_a_stream_that_says_nothing_for_too_long(
     client = httpx.AsyncClient(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=upstream))
     )
-    monkeypatch.setattr(console_proxy, "_http", lambda: client)
+    monkeypatch.setattr(console_proxy, "_stream_http", lambda: client)
     monkeypatch.setattr(console_proxy, "csrf_token", lambda: "t")
     monkeypatch.setattr(console_proxy, "_STREAM_SILENCE_SECONDS", 0.05)
     response = await console_proxy.stream_console(_request({}, b""))
@@ -266,7 +266,7 @@ async def test_the_plugin_server_passes_on_no_answer_that_is_not_an_event_stream
         ]
     )
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: next(replies)))
-    monkeypatch.setattr(console_proxy, "_http", lambda: client)
+    monkeypatch.setattr(console_proxy, "_stream_http", lambda: client)
     monkeypatch.setattr(console_proxy, "csrf_token", lambda: "t")
     with pytest.raises(HTTPException) as refused:
         await console_proxy.stream_console(_request({"Last-Event-ID": "not a number"}))
@@ -299,3 +299,21 @@ async def test_a_stop_that_could_not_close_what_worked_fails_as_before_and_says_
         gate.set()
     assert stopped.status_code == 500
     assert stopped.json()["detail"] == {"code": "stop_unclosed", "status": "cancelled"}
+
+
+async def test_the_plugin_server_waits_for_the_first_line_no_longer_than_for_any(monkeypatch):
+    from plugin.server.routes import console_proxy
+
+    async def never(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(10)
+        return httpx.Response(200)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(never))
+    monkeypatch.setattr(console_proxy, "_stream_http", lambda: client)
+    monkeypatch.setattr(console_proxy, "csrf_token", lambda: "t")
+    monkeypatch.setattr(console_proxy, "_STREAM_SILENCE_SECONDS", 0.05)
+    with pytest.raises(HTTPException) as refused:
+        await asyncio.wait_for(console_proxy.stream_console(_request({})), 2.0)
+    assert refused.value.status_code == 502
+    # Its connections are its own: none the other console requests wait for.
+    assert console_proxy._stream_http is not console_proxy._http

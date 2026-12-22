@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from nekopower.host.ledger import (
@@ -2409,7 +2409,12 @@ class MessagingMixin:
         return PermissionDecision(True).to_json()
 
     async def commission_in_session(
-        self, session_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None
+        self,
+        session_id: str,
+        text: str,
+        *,
+        still_wanted: Callable[[], bool] | None = None,
+        room_to_work: Callable[[Any], Awaitable[bool]] | None = None,
     ) -> str:
         """File what the user said to one session in the agency as a commission of it, and hand it over. Returns its id.
 
@@ -2426,7 +2431,21 @@ class MessagingMixin:
         under way in it, ``not_taking_work`` for one that takes no work.
         ``still_wanted`` is asked before it is filed and again before it
         is started (``submit``): False leaves it unfiled, or stops it.
+        ``room_to_work`` is the disk gate every work that comes in passes
+        (``submit``), as her own does.
+
+        Whether it takes work, and whether it is at something, are looked at
+        under the lock a commission is placed under and a task agent is
+        dismissed under (``Families.placing``): not dismissed between the
+        look and the filing.
         """
+        async with self.families.placing:
+            commission = await self._file_in_session(session_id, text, still_wanted)
+        await self.submit(commission, still_wanted=still_wanted, room_to_work=room_to_work)
+        return commission.id
+
+    async def _file_in_session(self, session_id: str, text: str, still_wanted: Callable[[], bool] | None) -> Commission:
+        """``commission_in_session`` up to the filing, under the placing lock."""
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS, DISPATCH_TEXT_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
@@ -2465,5 +2484,4 @@ class MessagingMixin:
         )
         if not filed:
             raise ValueError("session_busy")
-        await self.submit(commission, still_wanted=still_wanted)
-        return commission.id
+        return commission

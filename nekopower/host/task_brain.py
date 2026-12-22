@@ -553,6 +553,10 @@ class TaskBrain:
         """Return the full disk that keeps any new work from beginning; the user is not told of it."""
         return await self._disk_gate.shortage() if self._disk_gate is not None else None
 
+    async def room_to_work(self, commission: Commission) -> bool:
+        """``_room_to_work``, for work that comes in other than through her (the agency)."""
+        return await self._room_to_work(commission)
+
     async def _room_to_work(self, commission: Commission) -> bool:
         """Whether the disks a commission is to work on have room, once it is known where that is.
 

@@ -1808,7 +1808,11 @@ def build_console_router(
         return body
 
     async def stop_and_say(host: Any, commission_id: str) -> dict[str, Any]:
-        """Stop a commission's work; say how it stands, and whether it was stopped and all that worked on it closed.
+        """Stop a commission's work; say how it stands, and whether it was stopped and what worked on it told to close.
+
+        ``stopped`` true: it is down as stopped, and closing what worked on it
+        raised nothing. A runtime in a process of its own is told to close,
+        not waited for: that it is gone is not what this says.
 
         Raises ``LookupError`` for one not on record. Where closing what
         worked on it fails, it is down as stopped all the same (written

@@ -2213,6 +2213,17 @@ class StorageManager:
                     transcript_whole = transcript_whole and ostats.whole
                     ext_outputs_bytes = ostats.bytes
                     ext_has_outputs = True
+                # The whole of the long texts of its journal: of its record, as where it has not moved.
+                ext_journal = ext_dir / JOURNAL_DIR_NAME
+                if (
+                    _classify_path_safety(ext_journal, ext_ta_root) == "ok"
+                    and ext_journal.is_dir()
+                    and not _is_reparse_link(ext_journal)
+                ):
+                    jstats = measure_dir(ext_journal, item_deadline())
+                    transcript_whole = transcript_whole and jstats.whole
+                    ext_record_bytes += jstats.bytes
+                    ext_has_record = True
                 ext_combined = ext_record_bytes + ext_outputs_bytes
                 if ext_has_record or ext_has_outputs:
                     ext_active = sid in active_sessions

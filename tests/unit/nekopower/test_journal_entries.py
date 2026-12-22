@@ -304,3 +304,43 @@ def test_what_is_kept_of_output_as_it_runs_is_as_long_as_one_whole_may_be():
     from nekopower.host.journal.entries import _OUTPUT_KEPT_MAX
 
     assert _OUTPUT_KEPT_MAX == JOURNAL_FULL_TEXT_MAX_BYTES
+
+
+def test_output_a_piece_of_which_was_left_out_of_the_whole_is_not_said_to_be_whole():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "x" * 4000, "offset": 0, "kept": False}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "y" * 4000, "offset": 4000, "kept": True}),
+    )
+    tool = _by_type(normalize(_facts(), rows), "tool")[0]
+    assert tool["result_full"] is None and tool["result"] == "x" * 0 + tool["result"][-4000:] and tool["result"].endswith("y")
+
+
+def test_a_whole_is_read_back_as_it_was_written_and_a_full_directory_is_counted_before_anything_is_taken(tmp_path, monkeypatch):
+    import asyncio
+
+    from config import nekopower_settings
+    from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME, FullTexts
+
+    async def go() -> None:
+        texts = FullTexts()
+        try:
+            session = tmp_path / "s1"
+            assert await texts.keeps(session, "one\r\ntwo\r\n")
+            texts.put(session, CID, 3, "result", "one\r\ntwo\r\n")
+            read = await texts.read(session, CID, 3, "result", 0)
+            assert read == {"text": "one\r\ntwo\r\n", "next": None, "size": 10}
+            # A directory that holds all it may when first written to in this process: nothing more is taken.
+            full = tmp_path / "s2"
+            (full / JOURNAL_DIR_NAME).mkdir(parents=True)
+            (full / JOURNAL_DIR_NAME / "old.txt").write_bytes(b"x" * 100)
+            monkeypatch.setattr(nekopower_settings, "JOURNAL_SESSION_MAX_BYTES", 120)
+            assert not await texts.keeps(full, "y" * 50)
+            # Cleaned meanwhile: counted anew, and taken.
+            (full / JOURNAL_DIR_NAME / "old.txt").unlink()
+            assert await texts.keeps(full, "y" * 50)
+        finally:
+            texts.close()
+
+    asyncio.run(go())

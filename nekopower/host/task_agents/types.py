@@ -365,8 +365,11 @@ class _Session:
     reply_size: int = 0
     thought_seq: int | None = None
     thought: list[str] = field(default_factory=list)
+    thought_size: int = 0
     call_seqs: dict[str, int] = field(default_factory=dict)
     output_sizes: dict[str, int] = field(default_factory=dict)
+    # Of each call, how much output waits in ``updates`` to be written.
+    output_pending: dict[str, int] = field(default_factory=dict)
     # Locally allocated audit references for native todo/goal events of this run.
     control_calls: dict[str, tuple[call_audit.Call, str]] = field(default_factory=dict)
     # Input number -> pending audit and (for a stand-alone steer) its original envelope.

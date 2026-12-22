@@ -68,11 +68,14 @@ def _http() -> httpx.AsyncClient:
 
 
 async def close_console_proxy() -> None:
-    """Close the connection pool to the agent process; called when this server shuts down."""
-    global _client
+    """Close the connection pools to the agent process; called when this server shuts down."""
+    global _client, _stream_client
     client, _client = _client, None
     if client is not None and not client.is_closed:
         await client.aclose()
+    streams, _stream_client = _stream_client, None
+    if streams is not None and not streams.is_closed:
+        await streams.aclose()
 
 
 def _remote() -> bool:
@@ -494,6 +497,23 @@ def _last_event_id(raw: str | None) -> str | None:
     return said if said and said.isascii() and said.isdigit() and len(said) <= 19 else None
 
 
+_stream_client: httpx.AsyncClient | None = None
+
+
+def _stream_http() -> httpx.AsyncClient:
+    """Connections for the stream alone: one held open for long takes none another console request waits for."""
+    global _stream_client
+    if _stream_client is None or _stream_client.is_closed:
+        from utils.internal_http_client import internal_service_event_hooks
+
+        _stream_client = httpx.AsyncClient(
+            timeout=_STREAM_TIMEOUT,
+            trust_env=False,
+            event_hooks=internal_service_event_hooks(),
+        )
+    return _stream_client
+
+
 @router.get("/stream", dependencies=[Depends(require_plugin_token_bootstrap_access)])
 async def stream_console(request: Request) -> Response:
     """Pass on what the agent process pushes of the journals and the sessions, a piece as it comes.
@@ -507,7 +527,7 @@ async def stream_console(request: Request) -> Response:
     connection to the agent process is closed; that one gone, so is this.
     A read: passed on with the backend away from the user too.
     """
-    client = _http()
+    client = _stream_http()
     headers = {TOKEN_HEADER: csrf_token(), "Accept": _EVENT_STREAM}
     last = _last_event_id(request.headers.get("last-event-id"))
     if last is not None:
@@ -520,14 +540,15 @@ async def stream_console(request: Request) -> Response:
         timeout=_STREAM_TIMEOUT,
     )
     try:
-        answer = await client.send(asked, stream=True)
-    except httpx.HTTPError as exc:
+        # Its first line is waited for no longer than any line after it.
+        answer = await asyncio.wait_for(client.send(asked, stream=True), _STREAM_SILENCE_SECONDS)
+    except (httpx.HTTPError, asyncio.TimeoutError) as exc:
         logger.warning("the agent process did not answer the console stream (exc_type=%s)", type(exc).__name__)
         raise HTTPException(502, {"code": "agent_unreachable"}) from None
     if answer.status_code >= 400:
         try:
-            raw = await answer.aread()
-        except httpx.HTTPError:
+            raw = await asyncio.wait_for(answer.aread(), _STREAM_SILENCE_SECONDS)
+        except (httpx.HTTPError, asyncio.TimeoutError):
             raise HTTPException(502, {"code": "agent_unreachable"}) from None
         finally:
             await answer.aclose()

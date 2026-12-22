@@ -1636,6 +1636,7 @@ class SessionsMixin:
             srow = conn.execute("SELECT space_tainted FROM sessions WHERE id = ?", (session_id,)).fetchone()
             was_tainted = bool(srow is not None and srow["space_tainted"])
             conn.execute("UPDATE sessions SET status = 'cleared', space_tainted = 0 WHERE id = ?", (session_id,))
+            self._session_changed(conn, session_id, "status")
             rows = conn.execute(
                 "SELECT id FROM commissions WHERE session_id = ? ORDER BY created_at, rowid", (session_id,)
             ).fetchall()
