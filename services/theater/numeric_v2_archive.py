@@ -236,9 +236,13 @@ class NumericV2ArchiveStore:
                     raise NumericV2ArchiveError("numeric_forget_transaction_invalid")
                 targets.append(root / name)
                 if key == "receipt_files":
-                    # A restart may have set this receipt aside between the two attempts; the frozen
-                    # list still names the active file, so the set-aside copy is erased with it.
+                    # A restart may have set this receipt aside between the two attempts, and the
+                    # next startup may quarantine the damaged set-aside copy under a generated name
+                    # that still ends with this file name. Both copies belong to the frozen intent.
                     targets.append(root / f"{_ORPHANED_RECEIPT_PREFIX}{name}")
+                    quarantine_root = self.public_archive_quarantine_root
+                    if quarantine_root.is_dir():
+                        targets.extend(sorted(quarantine_root.glob(f"*{name}")))
         # Intents written before session-quarantine purging carry no such list.
         session_names = pending.get("quarantined_session_files", [])
         if not isinstance(session_names, list):
@@ -2242,7 +2246,10 @@ class NumericV2ArchiveStore:
             for archive in self.list_public_archives(**scope)
         }
         for path in self.receipt_paths_for_scope(**scope):
-            if not path.name.startswith(("theater_end_", _ORPHANED_RECEIPT_PREFIX)):
+            if not path.name.startswith("theater_end_"):
+                # Set-aside confirmations keep their Session id, but that id may already belong to
+                # another performance that reused it: it must not attribute quarantined files. Their
+                # own readable payload still attributes what this scope owns.
                 continue
             try:
                 receipt = self._read(path)
@@ -2302,7 +2309,8 @@ class NumericV2ArchiveStore:
         ``sha256(session_id)`` basename or its ``session_id`` names an in-scope
         session, or when every scope dimension (story, character) it still
         records matches. A file recording a different story or character is
-        never returned. A file whose owner cannot be determined for this scope
+        never returned, even when its Session id or basename matches: Session
+        ids are reused across performances. A file whose owner cannot be determined for this scope
         (unparseable, or missing the scoped fields) is returned only with
         ``include_unattributable``: the app never reads it, yet it may hold a
         private transcript, so an explicit character delete or story forget
@@ -2364,10 +2372,6 @@ class NumericV2ArchiveStore:
         ``identity`` carries ``session_id``, ``story_id``, ``character_id`` and
         ``catgirl_name`` when the file was parseable enough to record them.
         """
-        if name_matches_session or (
-            cls._payload_text(identity, "session_id") in known_session_ids
-        ):
-            return True
         attributions: list[bool | None] = []
         if story_id:
             stored_story_id = cls._payload_text(identity, "story_id")
@@ -2382,8 +2386,19 @@ class NumericV2ArchiveStore:
             # An empty scope attributes nothing by its fields.
             attributions.append(None)
         if False in attributions:
+            # A file that still records another story or character is never in scope, even when its
+            # Session id or stored basename matches: Session ids are reused across performances, and
+            # a set-aside confirmation no longer proves who owns the id now.
             return False
-        return None not in attributions or include_unattributable
+        if True in attributions:
+            return True
+        if name_matches_session or (
+            cls._payload_text(identity, "session_id") in known_session_ids
+        ):
+            # The payload does not contradict the scope but records none of its dimensions: the id is
+            # the only attribution left, so it decides (or the file counts as unattributable).
+            return True
+        return include_unattributable
 
     @classmethod
     def _quarantined_session_identity(cls, payload: Mapping[str, Any] | None) -> dict[str, str] | None:

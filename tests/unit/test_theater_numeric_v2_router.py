@@ -11694,6 +11694,70 @@ def test_set_aside_confirmation_does_not_claim_its_sessions_pointer_or_staged_co
     assert store._session_path(session.session_id) not in paths
 
 
+def test_a_quarantined_archive_of_another_story_survives_an_explicit_forget(tmp_path):
+    """A reused Session id alone must not put another performance's quarantined body in this scope."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "quarantine_owner")
+    quarantine_root = store.public_archive_quarantine_root
+    quarantine_root.mkdir(parents=True, exist_ok=True)
+    reused_id = session.session_id
+    foreign = quarantine_root / quarantined_file_name(
+        "invalid", f"{store._session_key(reused_id)}.json",
+    )
+    store._write(foreign, {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_other_performance",
+        "session_id": reused_id,
+        "character_id": "character_other_performance",
+        "revision": 2,
+        "turns": [],
+    })
+    owned = quarantine_root / quarantined_file_name(
+        "invalid", f"{store._session_key('session_owned_by_scope')}.json",
+    )
+    store._write(owned, {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": session.story_package_id,
+        "session_id": "session_owned_by_scope",
+        "character_id": "character_orphan_quarantine_owner",
+        "revision": 2,
+        "turns": [],
+    })
+
+    paths = store.quarantined_public_archive_paths(
+        story_id=session.story_package_id,
+        character_id="character_orphan_quarantine_owner",
+        legacy_catgirl_name="小葵",
+        include_unattributable=True,
+    )
+
+    assert owned in paths
+    assert foreign not in paths
+
+
+def test_forgetting_a_story_erases_the_quarantined_copy_of_a_set_aside_confirmation(tmp_path):
+    """Startup quarantine renames a damaged set-aside copy, and the frozen forget must still erase it."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "forget_quarantine")
+    pending = store.prepare_forget(
+        story_id=session.story_package_id,
+        character_id="character_orphan_forget_quarantine",
+        legacy_catgirl_name="小葵",
+    )
+    store.delete_session_receipts(session.session_id, session=session)
+    orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
+    assert orphan.is_file()
+    orphan.write_text("{damaged", encoding="utf-8")
+    store.cleanup_receipts(set())
+    quarantined = sorted(store.public_archive_quarantine_root.glob(f"*{receipt['receipt_id']}.json"))
+    assert quarantined
+
+    store.delete_forget_files(pending)
+
+    assert sorted(store.public_archive_quarantine_root.glob(f"*{receipt['receipt_id']}.json")) == []
+    assert not orphan.exists()
+
+
 def test_renaming_a_character_refreshes_its_set_aside_confirmations(tmp_path):
     """The set-aside record outlives the rename, so a later delete must match its new name."""
 
@@ -11710,17 +11774,18 @@ def test_renaming_a_character_refreshes_its_set_aside_confirmations(tmp_path):
     assert store._read(orphan)["catgirl_name"] == "新名字"
 
 
-def test_set_aside_confirmation_supplies_its_session_id_to_the_scope(tmp_path):
-    """Quarantined archives are attributed by Session id, which only the set-aside record still names."""
+def test_set_aside_confirmation_does_not_attribute_quarantined_archives(tmp_path):
+    """Its Session id may already belong to another performance, so the set-aside record must not claim it."""
 
     store, session, receipt = _unverifiable_confirmation(tmp_path, "scope_ids")
     store.delete_session_receipts(session.session_id, session=session)
+    assert (store.root / f"orphaned-{receipt['receipt_id']}.json").is_file()
 
     assert store._scope_session_ids(
         story_id=session.story_package_id,
         character_id="character_orphan_scope_ids",
         legacy_catgirl_name="小葵",
-    ) == {session.session_id}
+    ) == set()
 
 
 def test_repair_does_not_adopt_a_staged_version_past_the_session_revision(tmp_path):
