@@ -682,6 +682,36 @@ async def test_a_commission_moved_to_another_session_is_new_there_whole_and_its_
     assert left > left_rev
 
 
+async def test_what_passes_to_a_member_on_a_merge_is_new_there_read_and_pushed(hosts, tmp_path):
+    from nekopower.host.journal import stream
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    stays = await host.ledger.create_session(name="Shop/worker", lanlan_name="Lan", kind="line", project="Shop")
+    gone = await host.ledger.create_session(name="Shop/worker 2", lanlan_name="Lan", kind="line", project="Shop")
+    waiting, _ = await host.ledger.create(
+        lanlan_name="Lan", title="fix the header", dispatch_text="fix the header", source="dispatch",
+        route="task_agent", project="Shop", session_id=gone.id, status="queued",
+    )
+    # Something said to it while it waits: it is in the journal of the member it waits in.
+    await host.ledger.append_event(waiting.id, "told", {"text": "the blue one, please"})
+    assert [entry["commission"] for entry in (await host.journal.page(gone.id, before=None, limit=50))["entries"]] == [waiting.id]
+    # A page of the one that stays has read all there was.
+    seen = await host.ledger.run(lambda conn: conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0])
+    hub = await host.journal_hub()
+    listener = await hub.connect([stays.id], seen)
+
+    _now, _was, passed = await host.ledger.merge_agents(gone.id, stays.id)
+
+    assert passed == (waiting.id,)
+    changed = await host.journal.changes(stays.id, since=seen, limit=100)
+    assert {entry["commission"] for entry in changed["entries"]} == {waiting.id}
+    await asyncio.sleep(stream.GATHER_SECONDS * 3)
+    told = []
+    while not listener.queue.empty():
+        told.append(listener.queue.get_nowait())
+    assert any(note.event == "item" and note.data["entry"]["commission"] == waiting.id for note in told)
+
+
 async def test_the_list_of_those_put_away_goes_on_past_a_page_of_messengers(hosts, tmp_path, monkeypatch):
     from config import nekopower_settings
     from nekopower.host.ledger import SESSION_KIND_DIALOGUE

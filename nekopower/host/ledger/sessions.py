@@ -2264,6 +2264,8 @@ class SessionsMixin:
             for commission_id in passed:
                 self._set_session(conn, commission_id, stays.id)
                 self._event(conn, commission_id, "merged", {"from": gone.id, "to": stays.id, "name": gone.name, "by": by})
+                # For the journals: what is on record of it is news to a page of the one it is in now.
+                self._moved_to_session(conn, commission_id, gone.id, stays.id)
             had = _ledger_facade.growth.level_of(_ledger_facade.growth.read_done(conn, mine.id))
             # (The levels it reached were its own: the one that stays is counted anew, below.)
             conn.execute("DELETE FROM agent_events WHERE agent_id = ? AND type = 'level_up'", (theirs.id,))
