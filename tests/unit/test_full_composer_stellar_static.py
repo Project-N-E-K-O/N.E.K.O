@@ -230,3 +230,11 @@ def test_reply_options_drop_the_ellipsis_while_swiped_on_touch() -> None:
     # Longhands only: a CSS minifier may fold the timeline into the shorthand, which Chromium then rejects.
     assert "animation-name: composer-option-swipe-reveal" in rule and "animation-timeline: scroll(self inline)" in rule
     assert "animation:" not in rule
+
+
+def test_tool_tray_names_get_a_third_line_on_touch() -> None:
+    """Hover scrolling never runs on touch, so the tray keeps the roomier wrapping there."""
+    styles = _strip_comments(read_chat_styles())
+    touch = re.findall(r"@media \(hover: none\) \{\s*\.compact-tool-tray-label \{([^}]*)\}\s*\}", styles)
+    assert len(touch) == 1
+    assert "-webkit-line-clamp: 3" in touch[0] and "overflow-wrap: anywhere" in touch[0]
