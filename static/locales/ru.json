@@ -5468,7 +5468,7 @@
         "templateCompatibilityWarning": "Часть данных шаблона не совпадает с текущей версией — рабочие настройки сохранены.",
         "templatePendingPreview": "Предпросмотр ожидает",
         "renameTemplate": "Переименовать шаблон",
-        "templateNoRuntime": "Предпросмотр недоступен",
+        "templateNoRuntime": "Превью недоступно",
         "templateLibrary": "Сохранённые шаблоны",
         "removeTemplateConfirm": "Удалить «{{name}}»?",
         "confirmCancel": "Отмена",
