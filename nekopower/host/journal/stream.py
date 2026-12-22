@@ -156,6 +156,8 @@ class Hub:
         self._behind = False
         self._woken = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        # Work of its own on its way, held until done (a task nobody holds may be collected meanwhile).
+        self._pending: set[asyncio.Future[None]] = set()
         self._unsubscribe: Callable[[], None] | None = None
 
     # -- the life of it ----------------------------------------------------
@@ -285,7 +287,9 @@ class Hub:
             )
             self._tell(Note("gap", {}), keep=False)
 
-        asyncio.ensure_future(skip())
+        skipping = asyncio.ensure_future(skip())
+        self._pending.add(skipping)
+        skipping.add_done_callback(self._pending.discard)
 
     async def _catch_up(self) -> None:
         while True:

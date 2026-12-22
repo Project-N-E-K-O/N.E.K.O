@@ -14,8 +14,8 @@
 
 """The routes of the agency over a real host (``app/agent_server/api_console.py``), and the plugin server passing the stream on.
 
-docs/design/nekopower-agency/03-session-journal-and-stream.md 13, "转发" and "派活";
-and what the agency sends beside what it always did (``question_id`` with a sentence,
+docs/design/nekopower-agency/03-session-journal-and-stream.md section 13, the stream passed on and
+work handed in the agency; and what the agency sends beside what it always did (``question_id`` with a sentence,
 ``then_stop`` with an answer, ``run`` with a stop): without it, as it always was.
 """
 

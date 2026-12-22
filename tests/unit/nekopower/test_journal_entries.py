@@ -14,9 +14,9 @@
 
 """What rows of the ledger come to as entries of a journal (``nekopower.host.journal.entries``), without a host.
 
-docs/design/nekopower-agency/03-session-journal-and-stream.md 13, "归一" and
-"配对和边界"; and the lengths a page counts (``journal.text``) and the kinds of
-calls (``journal.kinds``).
+docs/design/nekopower-agency/03-session-journal-and-stream.md section 13, rows made
+into entries, and calls paired and bounded; and the lengths a page counts
+(``journal.text``) and the kinds of calls (``journal.kinds``).
 """
 
 from __future__ import annotations
