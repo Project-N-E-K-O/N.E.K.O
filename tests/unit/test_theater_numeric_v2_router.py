@@ -13755,6 +13755,75 @@ def test_cleanup_keeps_a_blocked_story_pointer_whose_receipt_no_longer_parses(tm
     assert pointer_path.read_bytes() == pointer_before
 
 
+def test_cleanup_keeps_a_blocked_story_pointer_whose_receipt_is_not_an_object(tmp_path):
+    """A receipt that reads as valid JSON but no object is as unusable as one that fails to parse."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_blocked_pointer_non_object_receipt",
+        session_id="blocked_pointer_non_object_receipt",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_blocked_pointer_non_object",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    receipt_path = store._receipt_path(receipt_id)
+    staged_path = store._staged_archive_path(receipt_id)
+    pointer_path = store._session_path(session.session_id)
+    pointer_before = pointer_path.read_bytes()
+    receipt_path.write_text("[]", encoding="utf-8")
+
+    result = store.cleanup_receipts(set(), skip_story_ids={session.story_package_id})
+
+    # Neither the pointer, the receipt, nor the body names the blocked story any more, but the whole
+    # recovery state still belongs to it: dropping the watermark while keeping the body breaks it.
+    assert result["receipts_removed"] == 0
+    assert result["pointers_removed"] == 0
+    assert pointer_path.is_file()
+    assert pointer_path.read_bytes() == pointer_before
+    assert receipt_path.is_file()
+    assert staged_path.is_file()
+
+
+def test_cleanup_drops_a_pointer_whose_receipt_id_is_malformed_while_stories_are_blocked(tmp_path):
+    """A malformed receipt id must not abort startup cleanup just because a story is blocked."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_blocked_malformed_pointer",
+        session_id="blocked_malformed_pointer",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_blocked_malformed_pointer",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    store.create_or_get(session)
+    pointer_path = store._session_path(session.session_id)
+    pointer_path.write_text(
+        '{"receipt_id": "bad", "archived_through_revision": 1}',
+        encoding="utf-8",
+    )
+
+    result = store.cleanup_receipts(set(), skip_story_ids={session.story_package_id})
+
+    # The id cannot name a staged copy, so the ownership check has nothing to read: the pointer is a
+    # broken record and has to be dropped, exactly as it was before blocked stories were protected.
+    assert result["pointers_removed"] == 1
+    assert not pointer_path.exists()
+
+
 def test_cleanup_keeps_a_staged_body_that_is_not_an_object_for_a_blocked_story(tmp_path):
     """A staged body that is valid JSON but not an object may still belong to a blocked story."""
 

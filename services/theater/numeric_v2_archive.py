@@ -3390,18 +3390,26 @@ class NumericV2ArchiveStore:
                     raise
                 receipt = None
                 receipt_unreadable = True
+            else:
+                # A receipt that exists but does not read as an object names no story either: it needs the
+                # same ownership check as one that fails to parse. A genuinely missing receipt does not.
+                receipt_unreadable = (
+                    receipt is None and bool(receipt_id) and self._receipt_path(receipt_id).is_file()
+                )
             session_id = str((receipt or {}).get("session_id") or "")
             if blocked(receipt):
                 # Leave a recovery-blocked story exactly as it is.
                 kept_receipt_ids.add(receipt_id)
                 continue
-            if receipt_unreadable and blocked_stories:
+            if receipt_unreadable and blocked_stories and _RECEIPT_ID_RE.fullmatch(receipt_id):
                 # A receipt that no longer parses cannot say whose story it belongs to, and the pointer is
                 # the only record of the watermark that story was confirmed through. The receipt loop
                 # below keeps such a receipt beside its staged body, so keep the pointer with them:
                 # removing it here would strip a blocked story of its confirmation watermark while
                 # leaving the pair it belongs to untouched. A body that cannot be read proves nothing
-                # either, so it keeps the pointer as well.
+                # either, so it keeps the pointer as well. Only a canonical receipt id can name a staged
+                # file: a pointer carrying anything else keeps the plain cleanup path below, which drops
+                # it as the broken record it is instead of failing startup on the path check.
                 staged_path = self._staged_archive_path(receipt_id)
                 if staged_path.is_file():
                     try:
