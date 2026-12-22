@@ -350,11 +350,16 @@ class DuplexConnection:
                     or self._reply_expired(pending.reply_epoch) or not self._registered(pending.name)
                     or not self.client._tool_task_owner_is_current(pending.owner)):
                 return
-            # A direct game input can retire the result without replacing
-            # this voice turn. Only replay the original, still-valid receipt.
-            if pending.delivery_check is not None and pending.delivery_check() is not None:
-                return
-            await self.socket.send(json.loads(pending.payload))
+            # The provider requested this exact call again. Never replay a
+            # stale body. Only an attempted action still bound to this role
+            # and tool may substitute its no-retry status for the result.
+            replacement = pending.delivery_check() if pending.delivery_check is not None else None
+            receipt = json.loads(pending.payload)
+            if replacement is not None:
+                if not replacement.silent_receipt:
+                    return
+                receipt["is_error"], receipt["result"] = _tool_receipt(replacement, withhold=True)
+            await self.socket.send(receipt)
             if self.current() and not self.dialogue.muted and self.client._tool_task_owner_is_current(pending.owner):
                 self.client._note_live_result_sent()
 

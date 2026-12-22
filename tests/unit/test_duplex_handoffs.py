@@ -380,12 +380,16 @@ def _confirmation_host(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("plugin", [False, True], ids=["query", "plugin"])
-@pytest.mark.parametrize("changed", [False, True], ids=["current", "direct_input"])
-async def test_reconnect_rechecks_role_before_replaying_frozen_receipt(monkeypatch, plugin, changed):
+@pytest.mark.parametrize(("kind", "change"), [
+    ("query", "current"), ("query", "direct_input"),
+    ("plugin", "current"), ("plugin", "direct_input"),
+    ("plugin", "session"), ("plugin", "reload"), ("plugin", "unregistered"),
+])
+async def test_reconnect_rechecks_role_before_replaying_frozen_receipt(monkeypatch, kind, change):
     from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
 
     host = _confirmation_host(monkeypatch)
+    plugin = kind == "plugin"
     if not plugin:
         monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
     host.input_mode = "audio"
@@ -435,9 +439,15 @@ async def test_reconnect_rechecks_role_before_replaying_frozen_receipt(monkeypat
         writable = conn._writable
 
         async def wait_for_socket():
-            # A direct input supersedes the role result without starting a new voice turn.
-            if changed:
+            # Even a no-retry receipt belongs only to the original session and tool.
+            if change != "current":
                 runtime.interrupt(host, source="direct")
+            if change == "session":
+                host.session = object()
+            elif change == "reload":
+                host._reload_generation = getattr(host, "_reload_generation", 0) + 1
+            elif change == "unregistered":
+                host.tool_registry.unregister(item.name)
             return await writable()
 
         monkeypatch.setattr(conn, "_writable", wait_for_socket)
@@ -445,7 +455,12 @@ async def test_reconnect_rechecks_role_before_replaying_frozen_receipt(monkeypat
         await asyncio.wait_for(asyncio.gather(*client._tool_tasks), 2)
         conn._function_call(repeated)
         assert not client._tool_tasks and not conn._unsent
-        assert second.sent == ([] if changed else [original])
+        if plugin and change == "direct_input":
+            assert second.sent == [{
+                **original, "is_error": True, "result": {"error": "plugin_outcome_unknown", "retry": False},
+            }]
+        else:
+            assert second.sent == ([original] if change == "current" else [])
         api.create.assert_awaited_once()
         handler.assert_awaited_once_with(args)
     finally:
