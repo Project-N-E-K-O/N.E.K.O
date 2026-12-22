@@ -177,6 +177,9 @@
     }
     var pendingEndSelection = null;
     var pendingUnknownSessionSelection = null;
+    // 名册重试成功后的列表重载会推进角色世代：结束时请求若已在途，其响应与 theater:external-end
+    // 都会被当成过期丢掉，本体也就收不到结束通知。忙碌期间先记下，解除后再按确认绑定重载。
+    var pendingCastRetryStoriesReload = null;
     function selectPendingEnd(receipt) {
         if (state.pendingEnd !== receipt) return;
         selectStory(String(receipt.story_id)).catch(function () {
@@ -192,6 +195,15 @@
         });
         syncArchiveActionAvailability();
         renderActions();
+        if (!busy && pendingCastRetryStoriesReload) {
+            var pendingCastRetryReload = pendingCastRetryStoriesReload;
+            pendingCastRetryStoriesReload = null;
+            // 先于下面两条待处理的进度读取重载：重载会推进角色世代，后发的读取才能落在新世代上。
+            reloadStoriesForCharacter(pendingCastRetryReload.manualSelectionEpoch, true).catch(function () {
+                setStatus('theater.failed', '出错了');
+                setFeedback('theater.storyListFailed', '剧本列表加载失败，请重新加载。', true);
+            });
+        }
         if (!busy && pendingEndSelection) {
             var receipt = pendingEndSelection;
             pendingEndSelection = null;
@@ -526,7 +538,13 @@
         // 视图就没人接手：绑定未变、列表未按确认绑定提交，开演/选角入口会一直停用。没有在途列表接手时由这次重试重载。
         var reloadForInvalidatedView = !state.characterId && !hasStoriesRequestInFlightForCurrentEpoch();
         if (outcome.bindingChanged || reloadForInvalidatedView || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed) {
-            await reloadStoriesForCharacter(retryManualSelectionEpoch);
+            if (state.busy) {
+                // 结束请求可能已在途：此刻重载会把结束响应与 theater:external-end 一起丢掉。记为待办，
+                // 等忙碌解除后再按确认绑定重载；名册重试失败时仍保留原会话。
+                pendingCastRetryStoriesReload = { manualSelectionEpoch: retryManualSelectionEpoch };
+                return;
+            }
+            await reloadStoriesForCharacter(retryManualSelectionEpoch, true);
             return;
         }
         // 设置重读成功但绑定未变时，冲突后仍未知的会话状态需要重新读取当前剧本进度才能解锁。
@@ -3023,8 +3041,18 @@
         return characterEpoch;
     }
     // 页面绑定的角色变化后（切换猫娘或改选登台角色），让所有已经发出的同 story_id 请求失效，再按新角色重新读取列表、进度与档案。
-    async function reloadStoriesForCharacter(manualSelectionEpochAtStart) {
+    async function reloadStoriesForCharacter(manualSelectionEpochAtStart, guardDetailCommit) {
         var switchCharacterEpoch = invalidateCharacterView();
+        // 需要时按列表重试的同款提交保护：重载期间停用开演/续演/结束与确认后的提交点，
+        // 免得新发起的请求落在重载推进之后的世代里被丢弃。
+        var ownGuard = guardDetailCommit === true ? {} : null;
+        if (ownGuard) {
+            storiesRetryOwner = ownGuard;
+            storiesRetryInFlight = true;
+            storiesRetryCharacterEpoch = switchCharacterEpoch;
+            storiesRetryListEpoch = null;
+            renderActions();
+        }
         var selectedStoryId = state.storyId;
         var reloadManualSelectionEpoch = manualSelectionEpochAtStart === undefined
             ? manualSelectionEpoch
@@ -3036,6 +3064,13 @@
             if (switchCharacterEpoch !== characterEpoch) return;
             setStatus('theater.failed', '出错了');
             setFeedback('theater.storyListFailed', '剧本列表加载失败，请重新加载。', true);
+        } finally {
+            if (ownGuard && storiesRetryOwner === ownGuard) {
+                storiesRetryOwner = null;
+                storiesRetryInFlight = false;
+                storiesRetryListEpoch = null;
+                renderActions();
+            }
         }
     }
     async function retryStoryListLoad() {

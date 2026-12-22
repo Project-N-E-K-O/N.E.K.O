@@ -1791,6 +1791,13 @@ class NumericV2ArchiveStore:
             # unorderable too, so neither the identity check nor this cap would bound either case;
             # committing would overwrite a valid copy or persist a bogus confirmation watermark.
             return "unverifiable"
+        if self._unorderable_confirmed_revision(receipt):
+            # The commit refuses to publish anything under a watermark it cannot order, so this copy
+            # can never be published: reporting it as publishable would make every restart ask again
+            # and answer "still pending" forever. Quarantine keeps the bytes for a manual repair,
+            # exactly like a damaged body. Pre-upgrade receipts record neither field and stay
+            # publishable.
+            return "unverifiable"
         return "publishable" if self._receipt_matches_staged(receipt, staged) else "unverifiable"
 
     def quarantine_unverifiable_staged_archive(self, receipt: Mapping[str, Any]) -> bool:

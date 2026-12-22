@@ -904,3 +904,26 @@ def test_actor_retry_keeps_the_real_actor_call_budget():
     asyncio.run(run())
     budget = str(len(calls))
     assert budget == "4"
+
+
+def test_cast_retry_list_reload_defers_while_busy_and_guards_detail_commits():
+    script = _source("static/js/theater_selector.js")
+    retry = script[
+        script.index("async function retryLoadCastOptions("):script.index("function castSaveOutcomeMatches(")
+    ]
+    # 名册重试成功后的重载会推进角色世代：结束时请求在途时必须先记为待办、等忙碌解除后再重载，
+    # 否则结束响应与 theater:external-end 通知都会被丢弃。
+    assert "if (state.busy) {" in retry
+    assert "pendingCastRetryStoriesReload = { manualSelectionEpoch: retryManualSelectionEpoch };" in retry
+    assert "await reloadStoriesForCharacter(retryManualSelectionEpoch, true);" in retry
+    busy = script[script.index("function setBusy(busy, options) {"):script.index("function selectedStory() {")]
+    assert "if (!busy && pendingCastRetryStoriesReload) {" in busy
+    assert "pendingCastRetryStoriesReload = null;" in busy
+    reload = script[
+        script.index("async function reloadStoriesForCharacter("):script.index("async function retryStoryListLoad(")
+    ]
+    # 重载期间复用列表重试的提交保护，并让保护跟着重载推进后的世代。
+    assert "storiesRetryOwner = ownGuard;" in reload
+    assert "storiesRetryInFlight = true;" in reload
+    assert "storiesRetryCharacterEpoch = switchCharacterEpoch;" in reload
+    assert "storiesRetryInFlight = false;" in reload

@@ -11214,7 +11214,7 @@ def test_restart_backfills_a_confirmation_whose_staged_copy_was_quarantined(tmp_
 
 
 def test_staged_verdict_refuses_a_copy_past_the_session_revision(tmp_path):
-    """An unorderable receipt cannot bound the copy, so the Session revision must."""
+    """An unorderable receipt cannot authorize any copy, so no caller may call it publishable."""
 
     store = NumericV2ArchiveStore(tmp_path / "theater")
     receipt_id = _write_unordered_receipt(
@@ -11227,8 +11227,9 @@ def test_staged_verdict_refuses_a_copy_past_the_session_revision(tmp_path):
     )
     receipt = store.load(receipt_id)
 
-    # Identity alone accepts it: the commit would persist 999 as the confirmation watermark.
-    assert store.staged_archive_verdict(receipt) == "publishable"
+    # The commit refuses to publish under a watermark it cannot order, so reporting the copy as
+    # publishable here would only send every restart into the same unanswered retry.
+    assert store.staged_archive_verdict(receipt) == "unverifiable"
     assert store.staged_archive_verdict(receipt, session_revision=3) == "unverifiable"
 
 

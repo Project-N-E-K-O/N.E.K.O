@@ -672,3 +672,43 @@ async def test_character_delete_erases_her_queued_memory_retractions(tmp_path):
 
     assert not intent_path.exists()
     assert store._retract_intent_path("other_request").is_file()
+
+
+def test_publish_verdict_matches_the_commit_guard_for_an_unorderable_confirmation(tmp_path):
+    store = numeric_v2_archive.NumericV2ArchiveStore(tmp_path)
+    receipt_id = "theater_end_" + "b" * 40
+    receipt = {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": "session-unorderable",
+        "story_id": "story",
+        "character_id": "character",
+        "catgirl_name": "Lan",
+        "revision": "?",
+        "archive_through_revision": "?",
+        "status": "written",
+        "opening_performed_at": "2026-12-23T00:00:00",
+    }
+    staged = {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story",
+        "session_id": "session-unorderable",
+        "character_id": "character",
+        "catgirl_name": "Lan",
+        "opening": {"performed_at": "2026-12-23T00:00:00"},
+        "turns": [],
+    }
+    store._write(store._staged_archive_path(receipt_id), staged)
+    # The committer refuses to publish anything under a watermark it cannot order, so a restart
+    # that read this copy as publishable would answer "still pending" on every retry, forever.
+    assert store._unorderable_confirmed_revision(receipt) is True
+    assert store.staged_archive_verdict(receipt) == "unverifiable"
+
+    legacy = {
+        key: value for key, value in receipt.items()
+        if key not in {"revision", "archive_through_revision"}
+    }
+    legacy["receipt_id"] = "theater_end_" + "c" * 40
+    store._write(store._staged_archive_path(legacy["receipt_id"]), staged)
+    # A pre-upgrade receipt records no watermark at all and must keep publishing.
+    assert store.staged_archive_verdict(legacy) == "publishable"
