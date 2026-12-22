@@ -30,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -1862,6 +1863,111 @@ async def test_pr_worktree_shutdown_leaves_reservation_with_pending_cleanup(
     finally:
         finish_cleanup.set()
         await asyncio.gather(watch, return_exceptions=True)
+        await host.shutdown()
+
+
+async def test_pr_auto_repair_can_be_switched_off_while_github_is_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = make_host(tmp_path, decision_llm=FakeDecisionLLM())
+    workdir = tmp_path / "review-worktree"
+    workdir.mkdir()
+    pr_url, head = "https://github.com/acme/demo/pull/27", "b" * 40
+    asked, answer = asyncio.Event(), asyncio.Event()
+    told: list[str] = []
+
+    async def status(_url: str) -> dict[str, Any]:
+        return {
+            "url": pr_url, "number": 27, "state": "open", "checks": "checksFailed", "auto_repair_checks_failed": True,
+            "head": {
+                "repository": "github.com/acme/demo", "branch": "nekopower/review-worktree",
+                "base_branch": "main", "commit": head,
+            },
+        }
+
+    async def feedback(_url: str, _head: str, *, trusted_only: bool = False) -> tuple[str, ...]:
+        # What a repair asks GitHub last before it takes the worktree up again.
+        asked.set()
+        await answer.wait()
+        return ()
+
+    async def delivered(_handle: Any, _url: str, _head: str) -> bool:
+        return True
+
+    async def tell(commission_id: str, *_args: Any, **_kwargs: Any) -> bool:
+        told.append(commission_id)
+        return True
+
+    async def opened(_row: Any, *, reopen: bool = False) -> object:
+        return object()
+
+    @contextlib.asynccontextmanager
+    async def github_asked_by(repair: Any) -> AsyncIterator[None]:
+        """Hold ``repair`` at its last question to GitHub for the block, then let it go to its end."""
+        asked.clear()
+        answer.clear()
+        pending = asyncio.create_task(repair)
+        waiting = asyncio.create_task(asked.wait())
+        try:
+            await asyncio.wait({pending, waiting}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+            assert asked.is_set(), pending
+            yield
+        finally:
+            waiting.cancel()
+            answer.set()
+            await asyncio.wait_for(pending, timeout=10)
+
+    def poll() -> Any:
+        return host.task_agents.refresh_pr_worktrees(guard=host._pr_repair_guard())
+
+    try:
+        commission, _ = await host.ledger.create(
+            lanlan_name="Lan", title="Fix CI", dispatch_text="Fix CI", user_text="Fix CI",
+            source="task_agent", route="task_agent", workdir=str(workdir),
+        )
+        for reached in ("working", "blocked"):
+            assert (await host.ledger.transition(commission.id, reached)).applied
+        tree = await host.ledger.add_tree(
+            id="review-worktree", project_dir=str(tmp_path), path=str(workdir), workdir=str(workdir),
+            commission_id=commission.id, state="pr_open", reason="pr_checks_failed",
+            pr_repository="github.com/acme/demo", pr_url=pr_url, pr_base_branch="main", pr_auto_repair=1,
+        )
+        manager = host.task_agents.worktrees
+        monkeypatch.setattr(manager, "pull_request_status", status)
+        monkeypatch.setattr(manager, "pull_request_review_feedback", feedback)
+        monkeypatch.setattr(manager, "is_delivered_pr_head", delivered)
+        monkeypatch.setattr(host.task_agents, "_handle_of", opened)
+        monkeypatch.setattr(host.task_agents, "tell", tell)
+
+        async with github_asked_by(poll()):
+            await host.set_worktree_pr_auto_repair(tree.id, False)
+            # A repair the user asks for still waits for the one being looked into.
+            with pytest.raises(ValueError, match="busy"):
+                await host.repair_worktree_pr(tree.id)
+        off = await host.ledger.get_tree(tree.id)
+        assert (off.state, off.pr_auto_repair, off.pr_last_auto_repair_head) == ("pr_open", 0, "")
+        assert (await host.ledger.get(commission.id)).status == "blocked"
+        assert not told
+
+        # Switched on again, the same head is repaired: the one called off did not use it up.
+        await host.set_worktree_pr_auto_repair(tree.id, True)
+        async with github_asked_by(poll()):
+            pass
+        assert told == [commission.id]
+        assert (await host.ledger.get_tree(tree.id)).state == "active"
+        # Too late to call that one off: it is at work, and the switch says so.
+        with pytest.raises(ValueError, match="at_work"):
+            await host.set_worktree_pr_auto_repair(tree.id, False)
+
+        # What the user asks for goes on whatever the switch is put to meanwhile.
+        await host.ledger.update_tree(tree.id, state="pr_open")
+        async with github_asked_by(host.repair_worktree_pr(tree.id)):
+            await host.set_worktree_pr_auto_repair(tree.id, False)
+        assert told == [commission.id] * 2
+        repaired = await host.ledger.get_tree(tree.id)
+        assert (repaired.state, repaired.pr_auto_repair) == ("active", 0)
+    finally:
+        answer.set()
         await host.shutdown()
 
 

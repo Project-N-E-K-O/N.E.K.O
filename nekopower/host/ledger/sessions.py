@@ -928,14 +928,17 @@ class SessionsMixin:
 
         return await self.run(read)
 
-    async def update_tree(self, tree_id: str, *, was: Iterable[str] | None = None, **values: Any) -> Tree | None:
+    async def update_tree(
+        self, tree_id: str, *, was: Iterable[str] | None = None, still: dict[str, Any] | None = None, **values: Any,
+    ) -> Tree | None:
         """Write columns of a git worktree's row and return it; None when it is not on record.
 
         With ``was``, only one that stands in one of those states is
-        written (looked at and written in one transaction): None when it
+        written, and with ``still``, only one whose columns hold those
+        values (looked at and written in one transaction): None when it
         stands otherwise by now.
         """
-        unknown = set(values) - _TREE_UPDATABLE
+        unknown = (set(values) | set(still or ())) - _TREE_UPDATABLE
         if unknown:
             raise ValueError(f"worktree fields that cannot be updated: {sorted(unknown)}")
         if "state" in values and values["state"] not in TREE_STATES:
@@ -945,6 +948,8 @@ class SessionsMixin:
         def work(conn: sqlite3.Connection) -> Tree | None:
             current = _tree(conn.execute("SELECT * FROM worktrees WHERE id = ?", (tree_id,)).fetchone())
             if current is None or (expected is not None and current.state not in expected):
+                return None
+            if still and any(getattr(current, name) != value for name, value in still.items()):
                 return None
             changes = dict(values)
             if "conflicts" in changes:
