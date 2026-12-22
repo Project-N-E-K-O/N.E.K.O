@@ -129,6 +129,7 @@ class DuplexConnection:
         self.gap_bytes = 0
         self.dialogue = LiveDialogue(
             client, self.current, output_caption=lambda *_: None, on_reply_end=self._retire_reply,
+            blank_ends_input=True,
         )
         self.dialogue.timeline.shared_media_clock = False
         self.streams = {}
