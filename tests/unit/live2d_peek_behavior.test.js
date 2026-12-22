@@ -1317,12 +1317,15 @@ test('reset invalidates a delayed display lookup for the pre-reset position', as
     assert.deepEqual(positions, [500]);
 });
 
-test('manual saves bypass a stalled automatic save and supersede older queued positions', async () => {
+test('a manual save lands after pending and queued automatic writes for the same model', async () => {
     const writes = [];
+    const persisted = new Map();
     let finishFirst;
     const { manager } = createPositionSaveHarness(async (_, request) => {
-        writes.push(JSON.parse(request.body));
+        const body = JSON.parse(request.body);
+        writes.push(body);
         if (writes.length === 1) await new Promise(resolve => { finishFirst = resolve; });
+        persisted.set(body.model_path, body.position.x);
         return { json: async () => ({ success: true }) };
     });
     await manager._savePositionAfterInteraction();
@@ -1338,9 +1341,35 @@ test('manual saves bypass a stalled automatic save and supersede older queued po
     assert.equal(await other, true);
     assert.equal(await manual, true);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(sentBeforeResume, [1556, 700, 123]);
-    assert.deepEqual(writes.map(w => w.position.x), sentBeforeResume);
-    assert.equal(writes[2].model_path, 'other.model3.json');
+    assert.equal(persisted.get(manager._lastLoadedModelPath), 700);
+    assert.equal(persisted.get('other.model3.json'), 123);
+    assert.deepEqual(sentBeforeResume, [1556, 123]);
+    assert.deepEqual(writes.map(w => w.position.x), [1556, 123, 900, 700]);
+});
+
+test('a later drag waits for manual persistence but not a delayed confirmation body', async () => {
+    const positions = [];
+    let finishWrite, finishBody;
+    const { manager } = createPositionSaveHarness(async (_, request) => {
+        const x = JSON.parse(request.body).position.x;
+        if (x === 700) await new Promise(resolve => { finishWrite = resolve; });
+        positions.push(x);
+        return { json: async () => {
+            if (x === 700) await new Promise(resolve => { finishBody = resolve; });
+            return { success: true };
+        } };
+    });
+    const manual = manager.saveUserPreferences(manager._lastLoadedModelPath, { x: 700, y: 480 }, manager.currentModel.scale);
+    await manager._savePositionAfterInteraction();
+    await new Promise(resolve => setImmediate(resolve));
+    const beforeWrite = positions.slice();
+    finishWrite();
+    await new Promise(resolve => setImmediate(resolve));
+    const beforeBody = positions.slice();
+    finishBody();
+    assert.equal(await manual, true);
+    assert.deepEqual(beforeWrite, []);
+    assert.deepEqual(beforeBody, [700, 1556]);
 });
 
 for (const switchAt of ['position', 'character', 'never']) {

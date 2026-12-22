@@ -1397,29 +1397,31 @@ class Live2DManager {
 
             const body = JSON.stringify(preferences);
             const layout = layoutWrite || this._beginLive2DLayoutWrite(modelPath);
-            const post = async (signal) => {
-                const response = await fetch('/api/config/preferences', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body,
-                    signal
-                });
+            const post = signal => fetch('/api/config/preferences', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body,
+                signal
+            });
+            const confirm = async response => {
                 const result = await response.json();
                 if (result.success) layout.confirm();
                 return result.success;
             };
-            // 手动保存和参数编辑器要直接等待服务端确认，后续角色保存、参数重载依赖真实结果。
-            if (!autoSave || preferences.parameters) return await post();
+            // 参数编辑器直接提交，等待确认后再通知主页重载。
+            if (preferences.parameters) return await confirm(await post());
 
-            // 交互和复位的自动保存按模型路径排队。
+            // 同一模型的位置按顺序提交，防止较早的拖动写在手动保存之后。
             const writes = this._live2DPositionWrites ??= new Map();
             const send = async () => {
                 if (window.isViewerMode || layout.superseded()) return false;
+                // 偏好接口写入结束才返回响应头。手动保存可在队列外等待响应体。
+                if (!autoSave) return post();
                 // 从实际发送开始计时，超时也覆盖响应体读取，避免阻塞后续复位或保存。
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), 5000);
                 try {
-                    return await post(controller.signal);
+                    return await confirm(await post(controller.signal));
                 } finally {
                     clearTimeout(timeoutId);
                 }
@@ -1427,11 +1429,14 @@ class Live2DManager {
             const previous = writes.get(modelPath) || Promise.resolve();
             const write = previous.then(send, send);
             writes.set(modelPath, write);
+            let result;
             try {
-                return await write;
+                result = await write;
             } finally {
                 if (writes.get(modelPath) === write) writes.delete(modelPath);
             }
+            if (autoSave || result === false) return result;
+            return await confirm(result);
         } catch (error) {
             console.error("保存偏好失败:", error);
             return false;
