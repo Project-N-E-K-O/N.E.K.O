@@ -1905,6 +1905,24 @@ class NumericV2ArchiveStore:
         except NumericV2ArchiveError:
             return False
 
+    def _visible_archive_proves_the_confirmation(self, receipt: Mapping[str, Any]) -> bool:
+        """Whether the visible copy already holds the version this receipt confirmed.
+
+        A Session that still exists resumes from its own confirmation. A copy that stops before
+        that version -- or a legacy copy at the same version carrying no ``confirmed_revision`` --
+        leaves this receipt as the only record of the save, and setting it aside would drop that
+        confirmation out of the recovery scans: the next reopen would then claim an older version
+        and ask again for the opening and turns memory already holds.
+        """
+
+        session_id = str(receipt.get("session_id") or "")
+        if not session_id or not self._public_archive_path(session_id).is_file():
+            return False
+        through_revision = self.orderable_confirmation_revision(receipt)
+        if through_revision is None:
+            return False
+        return self._receipt_covered_by_its_own_archive(receipt, through_revision)
+
     def _bounds_a_backfilled_archive(
         self,
         receipt: Mapping[str, Any],
@@ -3452,11 +3470,12 @@ class NumericV2ArchiveStore:
                 receipt is not None
                 and receipt.get("status") == "written"
                 and receipt_session_id in normalized_active
-                and not self._public_archive_path(receipt_session_id).is_file()
+                and not self._visible_archive_proves_the_confirmation(receipt)
             ):
                 # Retain compatibility receipts whose upgrade backfill is incomplete, and written
-                # receipts whose staged cold archive is not published yet: the staged copy is the
-                # only remaining full performance, so keep it (and the receipt) for the retry.
+                # receipts of a live Session whose visible copy does not reach the version they
+                # confirmed: either way the receipt is the only record of the save, and the resume
+                # path needs it to pick the version memory already holds.
                 kept_receipt_ids.add(receipt_path.stem)
                 continue
             if self._holds_unverifiable_confirmation(receipt or {}):

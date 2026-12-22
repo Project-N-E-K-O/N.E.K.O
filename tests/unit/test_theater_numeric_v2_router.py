@@ -10973,6 +10973,54 @@ def test_confirmation_checks_order_a_negative_range_by_its_revision(tmp_path):
     assert store._holds_unverifiable_confirmation(store.load(receipt_id)) is True
 
 
+def test_cleanup_keeps_the_confirmation_of_a_live_session_its_copy_does_not_cover(tmp_path):
+    """A pointer-less confirmation of a live Session stays scannable until the copy proves it."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    session_id = "cleanup_negative_range_confirmation"
+    story_id = "story_cleanup_negative_confirmation"
+    character_id = "char_cleanup_negative_confirmation"
+    receipt_id = _damaged_range_receipt(
+        store,
+        session_id=session_id,
+        story_id=story_id,
+        character_id=character_id,
+        name="cleanup-negative-range-confirmation",
+        revision=1,
+        staged_revision=1,
+        through=-1,
+    )
+    store._staged_archive_path(receipt_id).unlink()
+    # A pre-upgrade copy of this performance that stops at revision 0 and carries no confirmation.
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": character_id,
+        "catgirl_name": "小禾",
+        "revision": 0,
+        "opening": {"performed_at": ""},
+        "turns": [],
+    })
+    session = SimpleNamespace(
+        session_id=session_id,
+        story_package_id=story_id,
+        opening_performed_at="",
+        revision=2,
+        catgirl_binding={"character_id": character_id, "catgirl_name": "小禾"},
+    )
+
+    store.cleanup_receipts({session_id})
+
+    # The Session still exists, so its confirmation stays in the recovery scans: setting it aside
+    # would let the next reopen claim revision 0 and ask again for the turn memory already holds.
+    assert store.load(receipt_id) is not None
+    assert list(store.root.glob("orphaned-*")) == []
+    assert store.newest_written_receipt_for_session(
+        session_id, character_id=character_id, session=session,
+    ) is not None
+
+
 def test_restart_backfills_a_confirmation_whose_staged_copy_was_quarantined(tmp_path, monkeypatch):
     """Setting a copy aside must not let the stale pointer flag skip the backfill of its revision."""
 
