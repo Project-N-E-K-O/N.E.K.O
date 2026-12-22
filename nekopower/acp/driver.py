@@ -173,14 +173,26 @@ class _Given(str):
 
 
 class _Own(str):
-    """A text the driver sends of itself, and the turn it goes on from (``AcpSession.turn``); not numbered."""
+    """A text the driver sends of itself, and the turn it goes on from (``AcpSession.turn``); not numbered.
+
+    ``last``: it is the turn's last word, whatever was queued after it (the word to hand over).
+    """
 
     origin: int
+    last: bool
 
-    def __new__(cls, text: str, origin: int) -> "_Own":
+    def __new__(cls, text: str, origin: int, last: bool = False) -> "_Own":
         made = super().__new__(cls, text)
         made.origin = origin
+        made.last = last
         return made
+
+
+def _in_order(texts: list[str]) -> list[str]:
+    """Return what a turn is sent, in the order it was queued, but for what is to be its last word."""
+    return [text for text in texts if not getattr(text, "last", False)] + [
+        text for text in texts if getattr(text, "last", False)
+    ]
 
 
 def _numbers_of(texts: list[str]) -> list[int]:
@@ -1138,6 +1150,8 @@ class AcpRuntime:
                     # It does not stop when told to: its process is ended, and its sessions with it
                     # (taken up later, where it can be). Nobody is asked about work it would go on with.
                     logger.warning("%s did not stop its turn when told to; its process is ended", self._name)
+                    # What it took is kept first: a session taken up later goes on from that, not from before.
+                    await self._note_briefed(session)
                     await asyncio.to_thread(process.connection.kill)
                     return False
             try:
@@ -1187,8 +1201,9 @@ class AcpRuntime:
             now = asyncio.get_running_loop().time()
             meter.allow_more("time", now, float(ACP_WORK_WIND_UP_SECONDS))
             meter.allow_more("messages", now, 1)
-        # What is queued goes with it (a late result, what the user said): the notice is last, as the turn's last word.
-        self._queue_own(session, notice)
+        # What is queued goes with it (a late result, what the user said, also what comes before it is sent):
+        # the notice is the turn's last word.
+        self._queue_own(session, notice, last=True)
         process = session.process
         if session.in_turn and process is not None and process.connection.alive:
             session.cut = True
@@ -1512,7 +1527,9 @@ class AcpRuntime:
             session.aborting = False
             session.run = asyncio.ensure_future(self._run(session))
 
-    def _queue_own(self, session: AcpSession, text: str, *, origin: int | None = None, what: str = "") -> None:
+    def _queue_own(
+        self, session: AcpSession, text: str, *, origin: int | None = None, what: str = "", last: bool = False,
+    ) -> None:
         """Queue a text the driver sends of itself (a late result, the word to go on or to hand over).
 
         Not numbered: the host numbers what it sends, and counts the agent's
@@ -1532,7 +1549,7 @@ class AcpRuntime:
                 "params": {"tool": what}, "detail": f"{what} finished after the session was stopped; its result was not sent",
             })
             return
-        session.queue.append(_Own(text, session.turn if origin is None else origin))
+        session.queue.append(_Own(text, session.turn if origin is None else origin, last))
         if session.run is None:
             session.aborting = False
             session.run = asyncio.ensure_future(self._run(session))
@@ -1565,7 +1582,7 @@ class AcpRuntime:
                     break
                 if not session.queue or session.aborting or session.closing is not None:
                     break
-                texts, session.queue = session.queue, []
+                texts, session.queue = _in_order(session.queue), []
                 sent = _numbers_of(texts)
                 session.taken = max([session.taken, *sent])
                 self._before_turn(session, texts)

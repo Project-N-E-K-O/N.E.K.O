@@ -719,9 +719,13 @@ async def test_an_agent_that_does_not_stop_when_told_is_ended_and_nobody_is_aske
     asked, budget = _budget([])
     driver = agent(HostCallbacks(budget=budget), FAKE_ACP_IGNORE_CANCEL="1")
     await driver.started(make_spec(tmp_path))
+    spec_dir = driver.runtime._sessions["s1"].spec.session_dir
     ended = await driver.run("s1", "!sleep 30", timeout=20, opening=True)
     assert driver.record("ignored-cancel") and asked == []
     assert ended["reason"] == "error" and driver.runtime.process_ids == []
+    # What it took is kept, for the session taken up later to go on from.
+    note = json.loads(Path(spec_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    assert note["work"]["seconds"] >= 0.3
 
 
 async def test_a_session_that_was_stopped_is_not_set_going_again_by_a_late_result(tmp_path: Path, agent, monkeypatch) -> None:
@@ -763,3 +767,10 @@ async def test_a_commission_the_user_allowed_no_more_is_not_opened_again_with_a_
     ended = await driver.run("s1", "the commission, opened again", opening=True)
     assert asked == [{"opening": True}] and driver.record("session/prompt") == []
     assert ended["reason"] == "aborted"
+
+
+def test_the_word_to_hand_over_is_the_last_of_its_turn_whatever_was_queued_after_it() -> None:
+    from nekopower.acp.driver import _in_order, _Own
+
+    queued = ["what the user said", _Own("[From the host] Hand over now.", 3, last=True), _Own("a late result", 3)]
+    assert _in_order(queued) == ["what the user said", "a late result", "[From the host] Hand over now."]
