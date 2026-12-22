@@ -238,3 +238,13 @@ def test_tool_tray_names_get_a_third_line_on_touch() -> None:
     touch = re.findall(r"@media \(hover: none\) \{\s*\.compact-tool-tray-label \{([^}]*)\}\s*\}", styles)
     assert len(touch) == 1
     assert "-webkit-line-clamp: 3" in touch[0] and "overflow-wrap: anywhere" in touch[0]
+
+
+def test_popover_labels_wrap_on_touch() -> None:
+    """A tap on a popover cell already uses the tool, so touch has to show the whole name at rest."""
+    styles = _strip_comments(read_chat_styles())
+    touch = "".join(re.findall(r"@media \(hover: none\) \{(.*?)\n\}", styles, re.S))
+    for label in (r"\.compact-tool-pop-cells \.compact-tool-pop-cell-label", r"\.compact-plugin-pop-status"):
+        rule = re.search(label + r" \{([^}]*)\}", touch)
+        assert rule, label
+        assert "white-space: normal" in rule.group(1) and "overflow-wrap: anywhere" in rule.group(1)

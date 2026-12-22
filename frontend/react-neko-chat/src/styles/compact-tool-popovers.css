@@ -105,6 +105,23 @@
   gap: 2px;
 }
 
+/* 触屏没有悬停，滚不起来，点一下又直接用了：名字放不下就折行显示全；一格折了行，图标仍和旁边的对齐。
+   行距收紧、上下各补 .1em：只有一行时和原来一样高 */
+@media (hover: none) {
+  .compact-tool-pop-cells .compact-tool-pop-cell {
+    justify-content: flex-start;
+  }
+
+  .compact-tool-pop-cells .compact-tool-pop-cell-label {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    padding-block: .1em;
+    line-height: 1.3;
+    text-align: center;
+    white-space: normal;
+  }
+}
+
 @media (max-width: 356px) {
   .compact-tool-pop-cells {
     grid-template-columns: repeat(2, minmax(64px, 1fr));
@@ -643,6 +660,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 触屏滚不起来：折行显示全 */
+@media (hover: none) {
+  .compact-plugin-pop-status {
+    overflow: visible;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
 }
 
 /* 说明是一句话，放不下就折行：没有别的地方能看全 */
