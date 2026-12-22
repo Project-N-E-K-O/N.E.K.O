@@ -74,7 +74,7 @@ class VoiceCallbackAttempt:
         if self._retry_scheduled or host._get_task_outcome_generation() != self._generation:
             return
         batch = self._callbacks + self._deferred
-        if host.session is None and has_split_tail(batch):
+        if host.session is None and self._delivery.only_split_tail(batch):
             return  # Closed meanwhile: do not open a session just for the leftovers.
         self._retry_scheduled = True
         self._delivery.schedule_retry(batch, host.proactive_manager.min_gap_s)

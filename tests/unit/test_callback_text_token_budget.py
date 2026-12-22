@@ -481,3 +481,58 @@ async def test_the_last_part_keeps_its_place_however_often_it_fails():
     for _ in range(3):
         assert await manager.trigger_agent_callbacks() is False
         assert manager.pending_agent_callbacks == [cues[3], *newer]
+
+
+@pytest.mark.parametrize("part", ["first", "last"])
+async def test_a_batch_held_back_for_a_withdrawn_notice_is_woken_again(part):
+    """No provider was asked, so nothing else would look at the queue."""
+    class _Checks(_Session):
+        async def prompt_ephemeral(self, instruction, *, _before_request=None, **kwargs):
+            if self.during is not None:
+                self.during()
+            if not _before_request():
+                return False
+            return await super().prompt_ephemeral(instruction, **kwargs)
+
+    session = _Checks()
+    manager = _manager(session)
+    cues = [_cue(str(i), speech_only=True) for i in range(5)]
+    _queue(manager, cues)
+    if part == "last":
+        assert await manager.trigger_agent_callbacks() is True
+        manager._schedule_proactive_retry.reset_mock()
+    withdrawn = cues[0 if part == "first" else 3]
+
+    def withdraw():
+        session.during = None
+        withdrawn[DELIVERY_RETRACTED_KEY] = True
+
+    session.during = withdraw
+    assert await manager.trigger_agent_callbacks() is False
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+    kept = [cue for cue in cues[0 if part == "first" else 3:] if cue is not withdrawn]
+    assert manager.pending_agent_callbacks == kept
+
+    while manager.pending_agent_callbacks:
+        assert await manager.trigger_agent_callbacks() is True
+    assert sorted(i for told in _told(session, cues) for i in told) == [
+        i for i, cue in enumerate(cues) if cue is not withdrawn
+    ]
+
+
+@pytest.mark.parametrize("other", ["proactive", "passive"])
+async def test_closing_the_session_keeps_the_retry_of_an_ordinary_notice(other):
+    """Only the rest of a batch waits for the next session. A passive cue never opens one."""
+    manager = _manager(_Session())
+    manager.proactive_manager.drain_pending.return_value = []
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    manager._schedule_proactive_retry = MagicMock()
+    _queue(manager, [_cue("newer", 50, delivery_mode=other)])
+    manager.on_voice_playback_signal(playing=False)
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+
+    manager.session = None
+    manager._reset_proactive_gate()
+    assert manager._schedule_proactive_retry.return_value.cancel.called is (other == "passive")

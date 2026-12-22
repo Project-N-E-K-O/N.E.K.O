@@ -420,3 +420,47 @@ async def test_a_duplex_session_keeps_the_whole_batch_for_one_that_can_say_it(cl
     assert await manager.trigger_agent_callbacks() is True
     assert _told(capable, cues) == [[0, 1, 2]]
     _tail(manager).forget_voice_tail()
+
+
+@pytest.mark.parametrize("ends", ["done", "never"])
+@pytest.mark.parametrize("heard", [False, True])
+async def test_the_rest_waits_while_tts_still_owes_audio(clock, heard, ends):
+    """The first chunk can take longer than the usual wait, and playback can pause between chunks."""
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    generating = True
+    manager._is_tts_generating = lambda: generating
+    if heard:
+        _speak(manager, clock)
+
+    assert await manager.trigger_agent_callbacks() is False
+    clock.value += callback_delivery._VOICE_TAIL_AUDIO_WAIT_S * 2
+    assert await manager.trigger_agent_callbacks() is False
+    assert _told(session, cues) == [[0, 1, 2]]
+    if ends == "done":
+        generating = False
+    else:
+        # A worker that broke never reports the end. The rest must not wait for good.
+        clock.value += manager._VOICE_PLAYBACK_STALE_S
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+async def test_a_failed_first_part_is_retried_after_the_session_closed(clock):
+    """Its notices are ordinary ones, and those are retried as before."""
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+
+    async def fail(*_args, **_kwargs):
+        manager.session = None
+        raise RuntimeError("send failed")
+
+    session.inject_text_and_request_response = fail
+    assert await manager.trigger_agent_callbacks() is False
+    assert manager.pending_agent_callbacks == cues
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)

@@ -33,7 +33,7 @@ class CallbackDelivery:
     """Share the manager's live queues across voice, text and passive delivery."""
 
     __slots__ = (
-        "_host", "_takeover_wait", "_text_claimed", "_tail_since", "_tail_timer", "_turn_taken",
+        "_host", "_takeover_wait", "_text_claimed", "_tail_since", "_tail_timer", "_not_asked",
         "_voice_tail", "_voice_tail_idle_since", "_voice_tail_timer",
     )
 
@@ -45,7 +45,7 @@ class CallbackDelivery:
         self._tail_since: float | None = None
         self._tail_timer: asyncio.TimerHandle | None = None
         # The current text turn stopped because someone else took it over.
-        self._turn_taken = False
+        self._not_asked = False
         # (when the part before it was sent, delivery ids) of the rest of a
         # voice batch. Those cues never left the queue.
         self._voice_tail: tuple[float, frozenset] | None = None
@@ -358,15 +358,20 @@ class CallbackDelivery:
         self.schedule_retry(callbacks, max(0.5, host.proactive_manager.min_gap_s))
         return True
 
-    def _active_proactive_callbacks(self) -> list:
+    def _active_proactive_callbacks(self, callbacks: list | None = None) -> list:
         from . import proactive as bridge
 
         # Passive cues are reserved for a natural turn, including after a retry.
         return [
-            cb for cb in self._host.pending_agent_callbacks
+            cb for cb in (self._host.pending_agent_callbacks if callbacks is None else callbacks)
             if cb.get("delivery_mode") != "passive"
             and not cb.get(bridge.DELIVERY_RETRACTED_KEY)
         ]
+
+    def only_split_tail(self, callbacks: list) -> bool:
+        """Whether nothing but the rest of a split batch is left to say here."""
+        active = self._active_proactive_callbacks(callbacks)
+        return bool(active) and all(has_split_tail([cb]) for cb in active)
 
     async def trigger_agent_callbacks(self) -> bool:
         """Only text uses the state machine claim. Voice serializes with nudges."""
@@ -427,8 +432,8 @@ class CallbackDelivery:
 
     def schedule_retry(self, callbacks: list, delay: float) -> None:
         """Look at the queue again later, unless the session is closed before that
-        and these cues include the rest of a split batch."""
-        if has_split_tail(callbacks):
+        and only the rest of a split batch is waiting."""
+        if self.only_split_tail(callbacks):
             self._arm_tail(delay)
         else:
             self._host._schedule_proactive_retry(delay)
@@ -494,13 +499,15 @@ class CallbackDelivery:
         now = bridge.time.monotonic()
         if self._voice_tail_idle_since is None:
             self._voice_tail_idle_since = now
+        idle = now - self._voice_tail_idle_since
         # The caller has checked that nothing plays now. Without a start since
         # the inject, its audio is still on the way: response.done comes before
-        # that whenever a separate TTS voices the reply.
+        # that whenever a separate TTS voices the reply. While that TTS says it
+        # owes audio, wait as long as a text turn does.
         if (
             getattr(host, "_voice_playback_started_ts", 0.0) <= sent_at
-            and now - self._voice_tail_idle_since < _VOICE_TAIL_AUDIO_WAIT_S
-        ):
+            and idle < _VOICE_TAIL_AUDIO_WAIT_S
+        ) or (host._is_tts_generating() and idle < host._VOICE_PLAYBACK_STALE_S):
             self._wake_voice_tail()
             return True
         gap = host.proactive_manager.gap_remaining_s
@@ -721,7 +728,7 @@ class CallbackDelivery:
         host._proactive_turn_overflow = []
         resuming_tail = has_split_tail(callbacks_snapshot)
         self._tail_since = None
-        self._turn_taken = False
+        self._not_asked = False
         try:
             auto_start = not isinstance(host.session, bridge.OmniOfflineClient)
             if auto_start:
@@ -764,10 +771,11 @@ class CallbackDelivery:
             # waits for the next event. The tail waits with it: a retry here
             # would ask a failing provider again every few seconds. Losing the
             # turn is no failure, and the user's turn may end without a reply
-            # that would look at the queue.
+            # that would look at the queue. Neither is a prompt held back here
+            # because one of its cues was withdrawn: nobody was asked.
             if _restored:
                 _wake_tail = (bool(_overflow) or resuming_tail) and (
-                    self._turn_taken or host.state.is_proactive_preempted()
+                    self._not_asked or host.state.is_proactive_preempted()
                 )
             else:
                 _wake_tail = bool(_overflow)
@@ -824,7 +832,7 @@ class CallbackDelivery:
         host.pending_agent_callbacks.extend(callbacks_snapshot)
         callbacks_snapshot.clear()
         host.proactive_manager.release_inflight_noop()
-        self._turn_taken = True
+        self._not_asked = True
         return True
 
     def _render_text_batch(self, callbacks: list, *, truncate: bool = True) -> tuple[Any, str]:
@@ -1081,6 +1089,11 @@ class CallbackDelivery:
             return not deferred
 
         def _before_request() -> bool:
+            admitted = _still_current()
+            self._not_asked = not admitted
+            return admitted
+
+        def _still_current() -> bool:
             nonlocal deferred
             if not _can_speak():
                 return False
