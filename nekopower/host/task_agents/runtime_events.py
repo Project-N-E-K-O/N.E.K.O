@@ -200,14 +200,16 @@ class RuntimeEventsMixin:
         from nekopower.host.journal.text import tail, units
 
         wholes: list[tuple[str, str]] = []
+        # Kept whole wherever its preview is cut: by what a page counts, or by what a row keeps.
         if kind == "tool_start":
             args = event.get("args")
             text = args if isinstance(args, str) else json.dumps(args or {}, ensure_ascii=False, default=str)
-            if len(text) > TASK_AGENT_EVENT_TEXT_MAX_CHARS and await self._may_keep(session, text):
+            cut = len(text) > TASK_AGENT_EVENT_TEXT_MAX_CHARS or units(text) > PREVIEW_UNITS
+            if cut and await self._may_keep(session, text):
                 wholes.append(("args", text))
         elif kind == "tool_end":
             text = str(event.get("text") or "")
-            if len(text) > TASK_AGENT_EVENT_TEXT_MAX_CHARS:
+            if len(text) > TASK_AGENT_EVENT_TEXT_MAX_CHARS or units(text) > PREVIEW_UNITS:
                 if kinds.tool_kind(str(event.get("tool_name") or ""), event.get("tool_kind")) == "shell":
                     # Of a command, what shows how it went is how its output ends.
                     payload["_tail"] = tail(text, PREVIEW_UNITS)
@@ -229,6 +231,13 @@ class RuntimeEventsMixin:
                 compact["capability_target"] = cap_target[:256]
         for key, value in event.items():
             if key in ("type", "session_id", "_taint_tracked"):
+                continue
+            if key == "steps" and isinstance(value, list):
+                # A runtime's plan, step by step: each step cut, the list kept a list.
+                compact[key] = [
+                    {**item, "text": item["text"][:1000]} if isinstance(item, dict) and isinstance(item.get("text"), str) else item
+                    for item in value[:200]
+                ]
                 continue
             if key == "files" and isinstance(value, list):
                 # What a call changed, file by file: each difference cut, the list kept a list.

@@ -130,7 +130,13 @@ class FullTexts:
         target = Path(session_dir) / JOURNAL_DIR_NAME / name_of(commission_id, seq, field)
 
         def write() -> None:
+            from config.nekopower_settings import JOURNAL_FULL_TEXT_MAX_BYTES
+
             try:
+                if append and target.is_file():
+                    # Added to piece by piece (the output of a call as it runs): no longer than one whole may be.
+                    if target.stat().st_size + len(text.encode("utf-8", "surrogatepass")) > JOURNAL_FULL_TEXT_MAX_BYTES:
+                        return
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with open(target, "a" if append else "w", encoding="utf-8", errors="surrogatepass", newline="") as out:
                     out.write(text)

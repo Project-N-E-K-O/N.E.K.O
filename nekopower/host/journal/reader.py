@@ -189,8 +189,17 @@ class Journal:
         return marks, await self._ensure(marks), between
 
     async def _ensure(self, marks: list[_Mark]) -> dict[str, Normalized]:
-        """What each of these commissions comes to: as kept, or read and made anew where something newer is on record."""
-        stale = [mark for mark in marks if self._kept(mark) is None]
+        """What each of these commissions comes to: as kept, or read and made anew where something newer is on record.
+
+        What is kept bounds what is kept, never what is answered: what was kept is
+        taken before anything made now takes its place.
+        """
+        made: dict[str, Normalized] = {}
+        for mark in marks:
+            held = self._kept(mark)
+            if held is not None:
+                made[mark.facts.id] = held
+        stale = [mark for mark in marks if mark.facts.id not in made]
         if stale:
             ids = [mark.facts.id for mark in stale]
             rows, children = await self._ledger.run(lambda conn: (_rows(conn, ids), _children(conn, ids)))
@@ -201,11 +210,8 @@ class Journal:
                 return [normalize(mark.facts, rows.get(mark.facts.id, []), children) for mark in stale]
 
             for mark, made_one in zip(stale, await asyncio.to_thread(made_anew)):
+                made[mark.facts.id] = made_one
                 self._keep(mark, made_one)
-        made: dict[str, Normalized] = {}
-        for mark in marks:
-            held = self._made.get(mark.facts.id)
-            made[mark.facts.id] = held[1] if held is not None else normalize(mark.facts, [], {})
         return made
 
     def _kept(self, mark: _Mark) -> Normalized | None:

@@ -32,6 +32,7 @@ from nekopower.host.ledger import (
     MessageLimits,
     Session,
     SessionRow,
+    UNDER_WAY_STATUSES,
     WakeRequest,
 )
 from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
@@ -2439,8 +2440,15 @@ class MessagingMixin:
         opened = await self._ledger.opened_last(target.id)
         last = (await self._ledger.get(opened) if opened else None) or await self._ledger.last_commission(target.id)
         words = " ".join(text.split())
-        commission = await self._ledger.create_if_wanted(
-            wanted=still_wanted or (lambda: True),
+        if still_wanted is not None and not still_wanted():
+            raise ValueError("not_taking_work")
+
+        def at_something(active: list[Any]) -> Any:
+            # Looked at again where it is filed, in that transaction: of two said at once, one is filed.
+            return next((item for item in active if item.session_id == target.id and item.status in UNDER_WAY_STATUSES), None)
+
+        commission, filed = await self._ledger.create(
+            unless=at_something,
             lanlan_name=target.lanlan_name,
             title=truncate_to_tokens(words, COMMISSION_TITLE_MAX_TOKENS),
             dispatch_text=truncate_to_tokens(text, DISPATCH_TEXT_MAX_TOKENS),
@@ -2455,7 +2463,7 @@ class MessagingMixin:
             lang=last.lang if last is not None else None,
             delivery="silent",
         )
-        if commission is None:
-            raise ValueError("not_taking_work")
+        if not filed:
+            raise ValueError("session_busy")
         await self.submit(commission, still_wanted=still_wanted)
         return commission.id

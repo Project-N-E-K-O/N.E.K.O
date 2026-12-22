@@ -50,6 +50,7 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
         holes = ", ".join("?" for _ in some)
         for row in conn.execute(
             "SELECT s.id, s.parent_id, s.forked_from, s.read_cursor, "
+            "COALESCE(NULLIF(s.runtime, ''), NULLIF(s.wanted_runtime, '')) AS runtime, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN events e ON e.commission_id = c.id "
             " WHERE c.session_id = s.id) AS own, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = ? || s.id) AS itself, "
@@ -62,6 +63,7 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
             [SESSION_ROWS_PREFIX, *some],
         ):
             found[str(row["id"])] = {
+                "runtime": row["runtime"],
                 "parent_id": row["parent_id"],
                 "forked_from": row["forked_from"],
                 "rev": max(int(row["own"] or 0), int(row["itself"] or 0), int(row["started"] or 0)),
@@ -100,7 +102,7 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "id": card["id"],
         "rev": marks.get("rev", 0),
         "name": card.get("name") or "",
-        "runtime": card.get("runtime") or "builtin",
+        "runtime": card.get("runtime") or marks.get("runtime") or "builtin",
         "preset": card.get("preset") or "",
         "avatar": card.get("avatar") or card.get("preset") or "general",
         "label": card.get("label") or "",
@@ -128,11 +130,21 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
     }
 
 
-async def _rows_of(host: Any, cards: list[tuple[dict[str, Any], str | None]], *, archived: bool) -> list[dict[str, Any]]:
+async def _rows_of(
+    host: Any, cards: list[tuple[dict[str, Any], str | None]], *, archived: bool, read_at: int
+) -> list[dict[str, Any]]:
+    """The rows of these cards. ``read_at``: the last row of ``events`` before the cards were read.
+
+    A row says it is no newer than that (``rev``), whatever was written while it
+    was put together: what changed meanwhile comes newer, and is not covered by
+    what was read before it.
+    """
     ids = [card["id"] for card, _project in cards]
     if not ids:
         return []
     marks = await host.ledger.run(lambda conn: _marks(conn, ids))
+    for found in marks.values():
+        found["rev"] = min(found["rev"], read_at)
     standing = await host.journal.standing(ids)
     rows = []
     for card, project in cards:
@@ -248,7 +260,7 @@ async def listing(host: Any, *, archived: bool, before: int | None = None) -> di
     if not archived:
         cards = _board_cards(await host.board(None, None, None))
         cards.extend(await _idle_cards(host, {card["id"] for card, _project in cards}))
-        return {"sessions": await _rows_of(host, cards, archived=False), "next": None, "cursor": cursor}
+        return {"sessions": await _rows_of(host, cards, archived=False, read_at=cursor), "next": None, "cursor": cursor}
     first = await host.library(limit=LIBRARY_PAGE_MAX_ROWS, offset=0)
     total = int(first.get("total") or 0)
     offset = max(0, total - int(before)) if before is not None else 0
@@ -256,31 +268,61 @@ async def listing(host: Any, *, archived: bool, before: int | None = None) -> di
     cards = _shelved_cards(listed)
     left = total - offset - len(cards)
     return {
-        "sessions": await _rows_of(host, cards, archived=True),
+        "sessions": await _rows_of(host, cards, archived=True, read_at=cursor),
         "next": left if left > 0 and len(cards) > 0 else None,
         "cursor": cursor,
     }
 
 
 async def rows(host: Any, session_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
-    """Return the rows of the sessions named, by id: of the board, or put away. One shown in neither is left out."""
-    from config.nekopower_settings import LIBRARY_PAGE_MAX_ROWS
+    """Return the rows of the sessions named, by id: of the board, or else by each on record (at rest, or put away).
 
+    One shown nowhere (no task agent's, or cleared) is left out.
+    """
     wanted = set(session_ids)
     if not wanted:
         return {}
+    read_at = await host.ledger.run(
+        lambda conn: int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
+    )
     shown = _board_cards(await host.board(None, None, None))
     cards = [(card, project) for card, project in shown if card["id"] in wanted]
-    if wanted - {card["id"] for card, _project in cards}:
-        cards.extend(
-            (card, project)
-            for card, project in await _idle_cards(host, {card["id"] for card, _project in shown})
-            if card["id"] in wanted
-        )
-    found = {row["id"]: row for row in await _rows_of(host, cards, archived=False)}
-    rest = wanted - set(found)
+    found = {row["id"]: row for row in await _rows_of(host, cards, archived=False, read_at=read_at)}
+    rest = sorted(wanted - set(found))
     if rest:
-        listed = await host.library(limit=LIBRARY_PAGE_MAX_ROWS, offset=0)
-        shelved = [(card, project) for card, project in _shelved_cards(listed) if card["id"] in rest]
-        found.update({row["id"]: row for row in await _rows_of(host, shelved, archived=True)})
+        at_rest, put_away = await _cards_by_id(host, rest)
+        found.update({row["id"]: row for row in await _rows_of(host, at_rest, archived=False, read_at=read_at)})
+        found.update({row["id"]: row for row in await _rows_of(host, put_away, archived=True, read_at=read_at)})
     return found
+
+
+async def _cards_by_id(host: Any, session_ids: list[str]) -> tuple[list[Any], list[Any]]:
+    """Cards of sessions off the board, by id: those at rest, and those put away (shelved). Of task agents only."""
+    import asyncio
+
+    from nekopower.host.board import card_of
+    from nekopower.host.ledger import AGENT_KINDS
+    from nekopower.host.paths import DEFAULT_PROJECT
+
+    found = await host.ledger.get_sessions(session_ids)
+    sessions = [session for session in found.values() if session.kind in AGENT_KINDS and session.status != "cleared"]
+    if not sessions:
+        return [], []
+    store = host.task_agents.templates
+    wanted = {session.project if session.project != DEFAULT_PROJECT else None for session in sessions}
+
+    def listings() -> dict[str | None, dict[str, Any]]:
+        return {name: {item.name: item for item in store.listing(name)} for name in wanted}
+
+    try:
+        templates = await asyncio.to_thread(listings)
+    except Exception:  # noqa: BLE001 - shown without what their templates say
+        templates = {}
+    at_rest: list[Any] = []
+    put_away: list[Any] = []
+    for session in sessions:
+        scope = session.project if session.project != DEFAULT_PROJECT else None
+        shelved = await host.ledger.shelved(session)
+        card = card_of(session, None, (), templates.get(scope, {}).get(session.preset), session.model_name or None, shelved=shelved)
+        (put_away if shelved else at_rest).append((card, scope))
+    return at_rest, put_away

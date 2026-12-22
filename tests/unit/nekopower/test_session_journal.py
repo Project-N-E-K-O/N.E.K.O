@@ -478,3 +478,70 @@ async def test_a_session_of_one_commission_off_the_board_and_not_yet_put_away_is
     await host.ledger.run(lambda conn: conn.execute("UPDATE sessions SET last_active_at = ? WHERE id = ?", (eight_days_ago, sid)))
     assert sid not in {item["id"] for item in (await host.sessions_listing())["sessions"]}
     assert sid in {item["id"] for item in (await host.sessions_listing(archived=True))["sessions"]}
+
+
+async def test_what_is_kept_bounds_what_is_kept_and_never_what_is_answered(hosts, tmp_path, monkeypatch):
+    from nekopower.host.journal import reader
+
+    monkeypatch.setattr(reader, "_KEPT", 1)
+    llm = ScriptedLLM([[say("one"), finish()], [say("two"), finish()]])
+    host = _builtin(hosts, tmp_path, llm)
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    await _over(host, await host.commission_in_session(sid, "first"))
+    await _over(host, await host.commission_in_session(sid, "second"))
+    outline = await host.journal.outline(sid)
+    assert [turn["brief"] for turn in outline["turns"]] == ["first", "second"]
+    entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
+    replies = [entry["text"] for entry in entries if entry["type"] == "reply"]
+    assert replies == ["one", "two"]
+
+
+async def test_of_two_things_handed_to_an_idle_session_at_once_one_is_taken(hosts, tmp_path):
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[held, say("ok"), finish()]]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    try:
+        told = await asyncio.gather(
+            host.commission_in_session(sid, "one"), host.commission_in_session(sid, "two"), return_exceptions=True
+        )
+    finally:
+        gate.set()
+    taken = [item for item in told if isinstance(item, str)]
+    refused = [item for item in told if isinstance(item, ValueError)]
+    assert len(taken) == 1 and [str(item) for item in refused] == ["session_busy"]
+    assert len(await host.ledger.select(session_id=sid)) == 1
+
+
+async def test_a_session_put_away_says_its_kind_and_is_pushed_by_its_id(hosts, tmp_path):
+    from nekopower.host.journal import listing
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Shop site", runtime="dsh"))["session_id"]
+    await host.ledger.dismiss_agent(sid)
+    put_away = await host.sessions_listing(archived=True)
+    row = next(item for item in put_away["sessions"] if item["id"] == sid)
+    assert row["archived"] is True and row["runtime"] == "dsh"
+    assert row["rev"] <= put_away["cursor"]
+    pushed = await listing.rows(host, [sid])
+    assert pushed[sid]["archived"] is True and pushed[sid]["runtime"] == "dsh" and pushed[sid]["name"] == row["name"]
+
+
+async def test_a_long_text_of_wide_characters_is_kept_whole_where_its_preview_is_cut(hosts, tmp_path):
+    content = "🐱" * 2500  # 2500 characters, 5000 of what a page counts
+    llm = ScriptedLLM([[call("write", {"file_path": "cats.txt", "content": content}), finish("tool_calls")], _report("ready", "w")])
+    host = _builtin(hosts, tmp_path, llm)
+    done = await _over(host, await _dispatch(host, "write cats"))
+    tool = next(entry for entry in (await host.journal.page(done.session_id, before=None, limit=50))["entries"] if entry["type"] == "tool")
+    assert tool["args_full"] is not None and tool["args_full"]["size"] > 5000
+
+
+def test_a_long_plan_stays_a_plan_in_its_row():
+    from nekopower.host.task_agents.runtime_events import RuntimeEventsMixin
+
+    steps = [{"text": f"step {at} " + "x" * 80, "status": "pending"} for at in range(100)]
+    row = RuntimeEventsMixin._compact({"type": "plan", "session_id": "s", "steps": steps})
+    assert isinstance(row["steps"], list) and len(row["steps"]) == 100 and row["steps"][0]["status"] == "pending"
