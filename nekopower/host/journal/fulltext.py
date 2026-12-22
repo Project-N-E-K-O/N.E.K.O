@@ -76,6 +76,11 @@ def _nothing() -> None:
     """Done in turn on the writing thread, after what was handed to it before."""
 
 
+def _broken_mark(target: Path) -> Path:
+    """Where it is said that a whole could not be written, and could not be removed either: none is kept of it."""
+    return target.with_name(target.name + ".broken")
+
+
 class FullTexts:
     """Writes and reads what is kept whole, for every session, on a thread of its own."""
 
@@ -161,6 +166,9 @@ class FullTexts:
             from config.nekopower_settings import JOURNAL_FULL_TEXT_MAX_BYTES
 
             try:
+                if _broken_mark(target).exists():
+                    # Not written whole once, and not removed: nothing is added to it.
+                    return
                 if append and target.is_file():
                     # Added to piece by piece (the output of a call as it runs): no longer than one whole may be.
                     if target.stat().st_size + len(text.encode("utf-8", "surrogatepass")) > JOURNAL_FULL_TEXT_MAX_BYTES:
@@ -177,7 +185,11 @@ class FullTexts:
                 try:
                     target.unlink(missing_ok=True)
                 except OSError:
-                    pass
+                    # Where it cannot be removed, it is said beside it that it is not whole.
+                    try:
+                        _broken_mark(target).touch()
+                    except OSError:
+                        logger.warning("a journal whole left in part could not be marked so", exc_info=True)
 
         try:
             self._pool().submit(write)
@@ -197,7 +209,7 @@ class FullTexts:
 
         def read() -> str | None:
             try:
-                if target.is_symlink() or not target.is_file():
+                if target.is_symlink() or not target.is_file() or _broken_mark(target).exists():
                     return None
                 with open(target, encoding="utf-8", errors="replace", newline="") as kept:
                     return kept.read()

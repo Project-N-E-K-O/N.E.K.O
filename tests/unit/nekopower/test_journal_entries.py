@@ -411,3 +411,37 @@ async def test_a_whole_that_could_not_be_written_is_none_and_nothing_is_added_to
         assert (await texts.read(session, CID, 4, "output", 0))["text"] == "first second"
     finally:
         texts.close()
+
+
+async def test_a_whole_left_in_part_that_could_not_be_removed_is_none_either(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    try:
+        session = tmp_path / "s1"
+        texts.put(session, CID, 5, "output", "first ", append=True, opens=True)
+        assert (await texts.read(session, CID, 5, "output", 0))["text"] == "first "
+        real_open, real_unlink = open, Path.unlink
+
+        def refused_open(*args: Any, **kwargs: Any) -> Any:
+            raise OSError("the disk said no")
+
+        def refused_unlink(self: Path, *args: Any, **kwargs: Any) -> None:
+            raise OSError("held open elsewhere")
+
+        # A piece that cannot be added, and what is there cannot be removed.
+        monkeypatch.setattr(fulltext, "open", refused_open, raising=False)
+        monkeypatch.setattr(Path, "unlink", refused_unlink)
+        texts.put(session, CID, 5, "output", "second", append=True, opens=False)
+        await texts.written_out()
+        monkeypatch.setattr(fulltext, "open", real_open, raising=False)
+        monkeypatch.setattr(Path, "unlink", real_unlink)
+        # The first piece alone is no whole: not read as one, and nothing more is added to it.
+        assert await texts.read(session, CID, 5, "output", 0) is None
+        texts.put(session, CID, 5, "output", "third", append=True, opens=False)
+        assert await texts.read(session, CID, 5, "output", 0) is None
+    finally:
+        texts.close()
