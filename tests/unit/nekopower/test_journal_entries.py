@@ -340,6 +340,10 @@ def test_a_whole_is_read_back_as_it_was_written_and_a_full_directory_is_counted_
             # Cleaned meanwhile: counted anew, and taken.
             (full / JOURNAL_DIR_NAME / "old.txt").unlink()
             assert await texts.keeps(full, "y" * 50)
+            # Full by the count and cleaned with nothing refused in between: taken the first time asked.
+            assert await texts.keeps(full, "z" * 70)  # 50 + 70 = 120: full
+            (full / JOURNAL_DIR_NAME).mkdir(parents=True, exist_ok=True)
+            assert await texts.keeps(full, "w" * 30)
         finally:
             texts.close()
 

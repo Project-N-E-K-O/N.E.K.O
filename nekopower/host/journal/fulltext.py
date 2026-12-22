@@ -90,8 +90,8 @@ class FullTexts:
         """Return whether the whole of ``text`` would be kept in ``session_dir``, and count it there if so.
 
         What the directory holds is counted (on the writing thread, after what
-        was handed to it before) before anything is taken for it; once it is
-        full it is counted anew the next time, as it may have been cleaned meanwhile.
+        was handed to it before) before anything is taken for it, and counted
+        anew whenever it looks full, as it may have been cleaned meanwhile.
         """
         from config.nekopower_settings import JOURNAL_FULL_TEXT_MAX_BYTES, JOURNAL_SESSION_MAX_BYTES
 
@@ -101,11 +101,10 @@ class FullTexts:
         if size > JOURNAL_FULL_TEXT_MAX_BYTES:
             return False
         key = str(session_dir)
-        if key not in self._used:
-            counted = await asyncio.get_running_loop().run_in_executor(self._pool(), _held_in, key)
-            self._used.setdefault(key, counted)
+        if key not in self._used or self._used[key] + size > JOURNAL_SESSION_MAX_BYTES:
+            # Not known yet, or full by the count: counted (anew), as it may have been cleaned meanwhile.
+            self._used[key] = await asyncio.get_running_loop().run_in_executor(self._pool(), _held_in, key)
         if self._used[key] + size > JOURNAL_SESSION_MAX_BYTES:
-            self._used.pop(key, None)
             return False
         self._used[key] += size
         return True
