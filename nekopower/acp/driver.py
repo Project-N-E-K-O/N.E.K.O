@@ -1099,11 +1099,18 @@ class AcpRuntime:
             for task in list(session.asks):
                 task.cancel()
             process.connection.notify("session/cancel", {"sessionId": session.agent_id})
-            # Asked once the turn has stopped: a while at most, an agent may be slow to.
-            deadline = loop.time() + self._timeouts().close
-            while session.in_turn and loop.time() < deadline:
-                await asyncio.sleep(0.05)
         try:
+            if cut:
+                # Asked once the turn has stopped: a while at most, an agent may be slow to.
+                deadline = loop.time() + self._timeouts().close
+                while session.in_turn and loop.time() < deadline:
+                    await asyncio.sleep(0.05)
+                if session.in_turn and process.connection.alive:
+                    # It does not stop when told to: its process is ended, and its sessions with it
+                    # (taken up later, where it can be). Nobody is asked about work it would go on with.
+                    logger.warning("%s did not stop its turn when told to; its process is ended", self._name)
+                    await asyncio.to_thread(process.connection.kill)
+                    return False
             try:
                 reply = await self._host.call(session.id, "budget", {
                     "work": {

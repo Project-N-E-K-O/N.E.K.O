@@ -705,3 +705,15 @@ async def test_what_is_queued_goes_into_the_turn_it_hands_over_in(tmp_path: Path
     driver.runtime._wind_up(session, "[From the host] Hand over now.")
     assert session.queue == ["[From the host] The result of your earlier call of web_search ...", "[From the host] Hand over now."]
     session.run.cancel()
+
+
+async def test_an_agent_that_does_not_stop_when_told_is_ended_and_nobody_is_asked(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.3)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 0.5)
+    asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_IGNORE_CANCEL="1")
+    await driver.started(make_spec(tmp_path))
+    ended = await driver.run("s1", "!sleep 30", timeout=20, opening=True)
+    assert driver.record("ignored-cancel") and asked == []
+    assert ended["reason"] == "error" and driver.runtime.process_ids == []
