@@ -13627,3 +13627,55 @@ def test_cleanup_preserves_the_staged_body_of_an_unparseable_receipt(tmp_path):
     assert [path for path in quarantined if receipt_id in path.name], quarantined
     kept = [path for path in quarantined if receipt_id in path.name][0]
     assert "turns" in kept.read_text(encoding="utf-8")
+
+
+def test_cleanup_keeps_an_unparseable_receipt_and_its_body_until_quarantine_succeeds(tmp_path):
+    """A failed quarantine must keep the staged body and the receipt that still names it."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_damaged_receipt_quarantine_retry",
+        session_id="damaged_receipt_quarantine_retry",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_damaged_quarantine_retry",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    receipt_path = store._receipt_path(receipt_id)
+    staged_path = store._staged_archive_path(receipt_id)
+    assert staged_path.is_file()
+    store._receipt_path(receipt_id).write_text("{damaged", encoding="utf-8")
+    # A regular file where the quarantine directory belongs makes its creation fail while deleting the
+    # source still succeeds: nothing but the retry pairing keeps the only complete body of the save.
+    blocker = store.public_archive_quarantine_root
+    blocker.parent.mkdir(parents=True, exist_ok=True)
+    blocker.write_text("blocked", encoding="utf-8")
+
+    kept = store.cleanup_receipts(set())
+
+    assert kept["receipts_removed"] == 0
+    assert receipt_path.is_file()
+    assert staged_path.is_file()
+    assert "turns" in staged_path.read_text(encoding="utf-8")
+
+    blocker.unlink()
+    retried = store.cleanup_receipts(set())
+
+    assert retried["receipts_removed"] == 1
+    assert not receipt_path.exists()
+    assert not staged_path.exists()
+    quarantined = [
+        path
+        for path in store.public_archive_quarantine_root.glob("unverifiable-*staged-theater_end_*.json")
+        if receipt_id in path.name
+    ]
+    assert quarantined, sorted(store.public_archive_quarantine_root.iterdir())
+    assert "turns" in quarantined[0].read_text(encoding="utf-8")

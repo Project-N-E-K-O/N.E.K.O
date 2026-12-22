@@ -3505,6 +3505,23 @@ class NumericV2ArchiveStore:
                     )
                 kept_receipt_ids.add(receipt_path.stem)
                 continue
+            if receipt_path.stem in damaged_receipt_ids and _RECEIPT_ID_RE.fullmatch(receipt_path.stem):
+                # A receipt that no longer parses cannot prove its staged copy may go, and it is the only
+                # record of which staged file has to be set aside: deleting it below would leave the next
+                # startup unable to rediscover the damaged id, so that run would delete the body as an
+                # unowned leftover. Move the body aside first; keep both when that is not possible yet.
+                staged_copy_existed = self._staged_archive_path(receipt_path.stem).is_file()
+                if not self.quarantine_unverifiable_staged_archive({"receipt_id": receipt_path.stem}):
+                    logger.warning(
+                        "Numeric v2 启动清理无法隔离解析失败回执的暂存正文，保留回执与暂存正文: %s",
+                        receipt_path.stem,
+                    )
+                    continue
+                if staged_copy_existed:
+                    logger.warning(
+                        "Numeric v2 启动清理保全了解析失败回执的暂存正文: %s",
+                        receipt_path.stem,
+                    )
             # Queued before the receipt (and, below, its staged copy) is removed.
             self.queue_retractions(receipt, skip_request_ids=carried_request_ids)
             try:
@@ -3524,15 +3541,9 @@ class NumericV2ArchiveStore:
                     continue
                 if blocked(staged):
                     continue
-            if receipt_id in damaged_receipt_ids and self.quarantine_unverifiable_staged_archive(
-                {"receipt_id": receipt_id}
-            ):
-                # The receipt cannot be audited, but this copy may still be the only complete body of a
-                # confirmed save: quarantine keeps the bytes and releases the Session id it claimed.
-                logger.warning(
-                    "Numeric v2 启动清理保全了解析失败回执的暂存正文: %s",
-                    receipt_id,
-                )
+            if receipt_id in damaged_receipt_ids:
+                # The receipt loop above either moved this copy aside or kept it beside the receipt whose
+                # quarantine failed: an unreadable receipt must never be the reason its staged body goes.
                 continue
             try:
                 staged_path.unlink()
