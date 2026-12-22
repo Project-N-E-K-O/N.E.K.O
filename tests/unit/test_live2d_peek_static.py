@@ -272,7 +272,7 @@ def test_live2d_widget_mode_edge_peek_normal_snap_caps_renderer_at_web_viewport(
     snap_source = interaction_source.split("Live2DManager.prototype._checkSnapRequired = async function", 1)[1]
     snap_source = snap_source.split("Live2DManager.prototype._applySnapAnimation", 1)[0]
 
-    assert "const bounds = getLive2DModelGeometryBounds(this, model);" in snap_source
+    assert "const bounds = getLive2DModelGeometryBounds(this, model, options.releaseGeometry);" in snap_source
     assert "const renderer = this.pixi_app && this.pixi_app.renderer;" in snap_source
     assert "const rendererScreen = renderer && renderer.screen;" in snap_source
     assert "let screenRight = Number.isFinite(rendererW) && rendererW > 0 ? rendererW : window.innerWidth;" in snap_source
@@ -304,7 +304,7 @@ def test_live2d_widget_mode_edge_peek_does_not_persist_peek_position():
     edge_terminal_source = terminal_source.split(
         "if (edgeContact && settleLive2DBaseAtEdgeContact(model, edgeContact))", 1
     )[1].split(
-        "const snapped = await this._checkAndPerformSnap(model, { isCurrentSettlement });",
+        "const snapped = await this._checkAndPerformSnap(model, { isCurrentSettlement, releaseGeometry: options.releaseGeometry });",
         1,
     )[0]
     assert (
