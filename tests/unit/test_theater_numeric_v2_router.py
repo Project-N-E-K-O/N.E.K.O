@@ -10921,6 +10921,58 @@ def test_has_pending_public_archive_ignores_a_foreign_performances_newer_copy(tm
     assert store.has_pending_public_archive(receipt) is True
 
 
+def test_confirmation_checks_order_a_negative_range_by_its_revision(tmp_path):
+    """A damaged range at -1 must not read as a version the visible copy already covers."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    session_id = "negative_range_confirmation"
+    story_id = "story_negative_confirmation"
+    character_id = "char_negative_confirmation"
+    receipt_id = _damaged_range_receipt(
+        store,
+        session_id=session_id,
+        story_id=story_id,
+        character_id=character_id,
+        name="negative-range-confirmation",
+        revision=2,
+        staged_revision=2,
+        through=-1,
+    )
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": character_id,
+        "catgirl_name": "小禾",
+        "revision": 0,
+        "confirmed_revision": 0,
+        "opening": {"performed_at": ""},
+        "turns": [],
+    })
+
+    # Asked with -1 the visible copy looks covered and the staged revision-2 copy would be deleted
+    # as redundant; ordering by the revision beside the damaged range keeps it pending.
+    assert store.has_valid_public_archive(session_id=session_id, story_id=story_id, revision=-1) is True
+    assert store.has_pending_public_archive(store.load(receipt_id)) is True
+    # A legacy copy carries no confirmation at all; stopping at revision 0 it still cannot bound
+    # the revision this receipt confirmed.
+    store._write(store._public_archive_path(session_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": character_id,
+        "catgirl_name": "小禾",
+        "revision": 0,
+        "opening": {"performed_at": ""},
+        "turns": [],
+    })
+    assert store._bounds_a_backfilled_archive(store.load(receipt_id)) is False
+
+    store._staged_archive_path(receipt_id).unlink()
+    # Without the staged copy the receipt is the only record that revision 2 reached memory.
+    assert store._holds_unverifiable_confirmation(store.load(receipt_id)) is True
+
+
 def test_restart_backfills_a_confirmation_whose_staged_copy_was_quarantined(tmp_path, monkeypatch):
     """Setting a copy aside must not let the stale pointer flag skip the backfill of its revision."""
 

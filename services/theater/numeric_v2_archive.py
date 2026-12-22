@@ -1832,7 +1832,9 @@ class NumericV2ArchiveStore:
         receipt_id = str(receipt.get("receipt_id") or "")
         if not receipt_id or not self.has_staged_public_archive(receipt_id):
             return False
-        through_revision = self._confirmation_revision(receipt)
+        # The same non-negative order publication uses: a damaged range reads as the revision it
+        # sits beside, and a negative number proves nothing about what the visible copy covers.
+        through_revision = self.orderable_confirmation_revision(receipt)
         if through_revision is None:
             # An unreadable version number cannot prove the visible archive covers it.
             return True
@@ -1945,7 +1947,7 @@ class NumericV2ArchiveStore:
         archive_revision = payload.get("revision")
         if not isinstance(archive_revision, int) or isinstance(archive_revision, bool):
             return False
-        through_revision = self._confirmation_revision(receipt)
+        through_revision = self.orderable_confirmation_revision(receipt)
         if through_revision is None:
             return False
         # Equal revisions still count: a legacy copy proves the receipt's own version was published,
@@ -1972,7 +1974,7 @@ class NumericV2ArchiveStore:
             return False
         if self.has_staged_public_archive(receipt_id):
             return False
-        through_revision = self._confirmation_revision(receipt)
+        through_revision = self.orderable_confirmation_revision(receipt)
         if through_revision is None:
             # A confirmation whose range cannot be read is unprovable as well.
             return True
