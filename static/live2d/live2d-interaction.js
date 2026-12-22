@@ -4480,6 +4480,7 @@ Live2DManager.prototype.cleanupEventListeners = function () {
 
     // 清理待保存的位置和缩放后吸附检测定时器
     this._live2DPositionLookups?.clear();
+    this._live2DPendingReset = null;
     this._live2DPendingWheelSave = null;
     this._live2DReleaseGeometry = null;
     this._syncPositionPageHide?.();

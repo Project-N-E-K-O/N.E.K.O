@@ -1559,11 +1559,12 @@ function installModelSaveHandler(context) {
 }
 
 for (const switchAt of ['position', 'character', 'restore', 'failed position', 'other window changes role', 'never',
-    'role changed before click', 'named URL', 'lookup failed', 'empty role', 'stalled role body',
+    'role changed before click', 'named URL', 'lookup failed', 'empty role', 'stalled role body', 'stalled error body',
     'settings during PUT', 'VRM during PUT', 'MMD during PUT']) {
     test(`manual Live2D save binds only its original preview (switch at ${switchAt})`, async () => {
         const writes = [];
-        const missingRole = ['lookup failed', 'empty role', 'stalled role body'].includes(switchAt);
+        const stalledBody = switchAt === 'stalled role body' || switchAt === 'stalled error body';
+        const missingRole = stalledBody || ['lookup failed', 'empty role'].includes(switchAt);
         const changedDuringPut = switchAt.endsWith('during PUT');
         const cached = missingRole || ['role changed before click', 'named URL'].includes(switchAt);
         const switched = ['position', 'character', 'restore', 'failed position'].includes(switchAt);
@@ -1632,7 +1633,7 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
             async offerCardFaceAfterModelSave() { offered = true; }
         };
         let deadline, timeoutKey;
-        if (switchAt === 'stalled role body') {
+        if (stalledBody) {
             const helper = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/path-request-fullscreen.js'), 'utf8');
             Object.assign(context, {
                 AbortController,
@@ -1641,7 +1642,8 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
                 clearTimeout() { deadline = null; },
                 async fetch(url, { signal }) {
                     lookups++;
-                    return { ok: true, headers: { get: () => 'application/json' }, json: () =>
+                    const ok = switchAt === 'stalled role body';
+                    return { ok, status: ok ? 200 : 500, headers: { get: () => 'application/json' }, json: () =>
                         new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))) };
                 }
             });
@@ -1649,7 +1651,7 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
         }
         installModelSaveHandler(context);
         const saving = save();
-        if (switchAt === 'stalled role body') {
+        if (stalledBody) {
             await new Promise(resolve => setImmediate(resolve));
             assert.deepEqual(positions, [preview('A')]);
             assert.equal(context.window._modelManagerHasSaved, true);
@@ -1657,7 +1659,7 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
             deadline.fn();
         }
         await saving;
-        if (switchAt === 'stalled role body') {
+        if (stalledBody) {
             assert.equal(timeoutKey, 'modelManager.requestTimedOut');
             assert.equal(deadline, null);
         }
@@ -2148,6 +2150,51 @@ for (const takeover of ['none', 'drag', 'wheel', 'model']) {
     });
 }
 
+for (const scenario of ['exit', 'queued', 'cached', 'drag', 'wheel', 'model', 'path', 'viewer', 'newer save']) {
+    test(`pagehide while a reset waits for the host to move the window: ${scenario}`, async () => {
+        const events = new EventTarget();
+        const writes = [];
+        let finishMove, finishWrite;
+        const { manager, coreWindow } = createPositionSaveHarness(async (_, request) => {
+            const { position, scale, viewport, display } = JSON.parse(request.body);
+            writes.push([position.x, position.y, scale.x, viewport.width, display?.screenX, Boolean(request.keepalive)]);
+            if (position.x === 1556) await new Promise(resolve => { finishWrite = resolve; });
+            return { json: async () => ({ success: true }) };
+        });
+        coreWindow.addEventListener = events.addEventListener.bind(events);
+        coreWindow.removeEventListener = events.removeEventListener.bind(events);
+        const expected = [];
+        if (scenario === 'queued') {
+            await manager._savePositionAfterInteraction();
+            manager.currentModel.x = 700;
+            await manager._savePositionAfterInteraction();
+            expected.push([1556, 120, 1, 1000, undefined, false]);
+        }
+        manager._pendingDisplaySwitch = true;
+        manager._live2DDisplaySwitchIdlePromise = new Promise(resolve => { finishMove = resolve; });
+        manager._getSettledLive2DDisplay = () => manager._pendingDisplaySwitch ? null : { screenX: 1000, screenY: 0 };
+        const reset = manager.resetModelPosition();
+        assert.deepEqual(writes, expected);
+        if (scenario === 'drag') manager._live2DDragGeneration = 2;
+        if (scenario === 'wheel') manager._live2DWheelZoomGeneration = 2;
+        if (scenario === 'model') manager.currentModel = createModel();
+        if (scenario === 'path') manager._lastLoadedModelPath = 'other.model3.json';
+        if (scenario === 'viewer') coreWindow.isViewerMode = true;
+        if (scenario === 'newer save') await manager._beginLive2DLayoutWrite(manager._lastLoadedModelPath).confirm();
+        events.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: scenario === 'cached' }));
+        const scale = 600 / 7000;
+        if (scenario === 'exit' || scenario === 'queued') expected.push([500, 400, scale, 1000, undefined, true]);
+        assert.deepEqual(writes, expected);
+        finishWrite?.();
+        manager._pendingDisplaySwitch = false;
+        finishMove();
+        await reset;
+        await new Promise(resolve => setImmediate(resolve));
+        if (scenario === 'cached') expected.push([500, 400, scale, 1000, 1000, false]);
+        assert.deepEqual(writes, expected);
+    });
+}
+
 for (const scenario of ['exit', 'failed lookup', 'reset']) {
     test(`a cross-display layout keeps its confirmed display origin during a pending lookup: ${scenario}`, async () => {
         const first = { id: 'a', bounds: { x: 0, y: 0, width: 1000, height: 800 } };
@@ -2386,6 +2433,7 @@ test('reset retires a wheel snapshot before a cancelled drag can flush it', asyn
         positions.push(position.x);
         return true;
     };
+    manager._applyLive2DPositionReset = core.Live2DManager.prototype._applyLive2DPositionReset;
     await core.Live2DManager.prototype.resetModelPosition.call(manager);
     cancelMovedDrag(drag, 1300);
     await drag.runSnap();
@@ -2405,6 +2453,7 @@ test('reset at unchanged scale invalidates a delayed peek release before placeme
     let finish;
     window.electronScreen = { getCursorPoint: () => new Promise(resolve => { finish = resolve; }) };
     send('pointerup', 130, 350);
+    manager._applyLive2DPositionReset = core.Live2DManager.prototype._applyLive2DPositionReset;
     await core.Live2DManager.prototype.resetModelPosition.call(manager);
     assert.equal(model.scale.x, 0.5);
     finish({ screenX: 1598, screenY: 464 });

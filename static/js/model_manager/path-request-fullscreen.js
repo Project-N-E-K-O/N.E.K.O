@@ -303,6 +303,7 @@ const RequestHelper = {
                         }
                     }
                 } catch (parseError) {
+                    if (parseError?.name === 'AbortError') throw parseError;
                     // 如果无法解析 JSON，使用默认错误消息
                     console.warn('无法解析错误响应:', parseError);
                 }

@@ -1365,7 +1365,8 @@ class Live2DManager {
     }
 
     _syncPositionPageHide() {
-        if (!this._live2DPendingWheelSave && !this._live2DPositionLookups?.size && !this._live2DPositionWrites?.size) {
+        if (!this._live2DPendingReset && !this._live2DPendingWheelSave &&
+            !this._live2DPositionLookups?.size && !this._live2DPositionWrites?.size) {
             if (this._onPositionPageHide) {
                 window.removeEventListener?.('pagehide', this._onPositionPageHide, true);
                 this._onPositionPageHide = null;
@@ -1378,11 +1379,20 @@ class Live2DManager {
             const pending = new Set(this._live2DPositionLookups);
             const wheel = this._live2DPendingWheelSave;
             if (wheel?.layoutWrite && !wheel.saving) pending.add(wheel);
+            const reset = this._live2DPendingReset;
+            this._live2DPendingReset = null;
+            if (reset?.layoutWrite && !window.isViewerMode) pending.add(reset);
             if (pending.size) {
                 // 退出时无需再等显示器 IPC，沿用采集落点时已确认的屏幕信息。
                 this._live2DPositionLookups?.clear();
                 for (const snapshot of [...pending].sort((a, b) => b.layoutWrite.id - a.layoutWrite.id)) {
-                    if (!snapshot.isCurrent() || !isValidModelPreferences(snapshot.scale, snapshot.position)) continue;
+                    if (!snapshot.isCurrent()) continue;
+                    if (snapshot === reset) {
+                        // 来不及等换屏回执。按当前视口复位，未确认的显示器不写入偏好。
+                        void this._applyLive2DPositionReset(reset.layoutWrite);
+                        break;
+                    }
+                    if (!isValidModelPreferences(snapshot.scale, snapshot.position)) continue;
                     void this.saveUserPreferences(snapshot.modelPath, snapshot.position, snapshot.scale,
                         null, snapshot.display, this.pixi_app?.renderer?.screen, undefined,
                         { layoutWrite: snapshot.layoutWrite, autoSave: true });
@@ -5690,18 +5700,30 @@ class Live2DManager {
             return;
         }
 
+        if (!this._live2DDisplaySwitchIdlePromise) return this._applyLive2DPositionReset();
+
+        // 换屏回执会平移模型。先按点击顺序登记复位，等窗口落稳或页面退出后再计算落点。
+        const model = this.currentModel;
+        const modelPath = this._lastLoadedModelPath;
+        const dragGeneration = this._live2DDragGeneration;
+        const wheelGeneration = this._live2DWheelZoomGeneration;
+        const reset = {
+            layoutWrite: modelPath ? this._beginLive2DLayoutWrite(modelPath) : null,
+            isCurrent: () => this.currentModel === model && !model.destroyed && this.pixi_app &&
+                this._lastLoadedModelPath === modelPath && this._live2DDragGeneration === dragGeneration &&
+                this._live2DWheelZoomGeneration === wheelGeneration
+        };
+        this._live2DPendingReset = reset;
+        this._syncPositionPageHide();
+        await this._live2DDisplaySwitchIdlePromise;
+        if (this._live2DPendingReset !== reset) return;
+        this._live2DPendingReset = null;
+        this._syncPositionPageHide();
+        if (reset.isCurrent()) return this._applyLive2DPositionReset(reset.layoutWrite);
+    }
+
+    async _applyLive2DPositionReset(layoutWrite) {
         try {
-            // 换屏回执会按窗口原点差平移模型，等它完成后再用目标窗口计算复位位置。
-            // 等待期间的下一次拖动、缩放或模型切换优先于这次复位。
-            if (this._live2DDisplaySwitchIdlePromise) {
-                const model = this.currentModel;
-                const dragGeneration = this._live2DDragGeneration;
-                const wheelGeneration = this._live2DWheelZoomGeneration;
-                await this._live2DDisplaySwitchIdlePromise;
-                if (this.currentModel !== model || model.destroyed || !this.pixi_app ||
-                    this._live2DDragGeneration !== dragGeneration ||
-                    this._live2DWheelZoomGeneration !== wheelGeneration) return;
-            }
             let resetViewport = null;
             if (isMobileWidth()) {
                 this.currentModel.anchor.set(0.5, 0.1);
@@ -5750,7 +5772,7 @@ class Live2DManager {
                     this._lastLoadedModelPath,
                     { x: this.currentModel.x, y: this.currentModel.y },
                     { x: this.currentModel.scale.x, y: this.currentModel.scale.y },
-                    null, this._getSettledLive2DDisplay?.(), viewport, undefined, { autoSave: true }
+                    null, this._getSettledLive2DDisplay?.(), viewport, undefined, { layoutWrite, autoSave: true }
                 );
                 if (saveSuccess) {
                     console.log('模型位置已保存');
