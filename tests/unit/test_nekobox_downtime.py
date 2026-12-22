@@ -10,7 +10,7 @@ import datetime as dt
 import json
 import time
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.fake_clock import patch_module_clock

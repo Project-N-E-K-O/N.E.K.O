@@ -10,10 +10,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.chat_styles import read_chat_styles
+
 ROOT = Path(__file__).resolve().parents[2]
-STYLES_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "styles.css"
 FULL_SURFACE_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "FullChatSurface.tsx"
-AUDIO_COMPOSER_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "AudioMessageComposer.tsx"
+AUDIO_COMPOSER_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "composer" / "AudioMessageComposer.tsx"
 ICONS_PATH = ROOT / "static" / "avatar" / "avatar-ui-icons.js"
 CHAT_TEMPLATE_PATH = ROOT / "templates" / "chat.html"
 
@@ -36,7 +37,7 @@ FULL_TOOL_BUTTONS = (
 
 
 def _full_block() -> str:
-    source = STYLES_PATH.read_text(encoding="utf-8")
+    source = read_chat_styles()
     assert source.count(BLOCK_START) == 1
     assert source.count(BLOCK_END) == 1
     block = source.split(BLOCK_START, 1)[1].split(BLOCK_END, 1)[0]
@@ -49,12 +50,12 @@ def _strip_comments(css: str) -> str:
 
 
 def _rules(css: str) -> list[tuple[str, str]]:
-    """Return (selector, body) pairs, descending into @media blocks."""
+    """Return (selector, body) pairs, descending into @media and @supports blocks."""
     css = _strip_comments(css)
     rules: list[tuple[str, str]] = []
-    for media_body in re.findall(r"@media[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", css):
+    for media_body in re.findall(r"@(?:media|supports)[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", css):
         rules.extend(_rules(media_body))
-    css = re.sub(r"@media[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", css)
+    css = re.sub(r"@(?:media|supports)[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", css)
     for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
         rules.append((" ".join(selector.split()), body))
     return rules
@@ -135,7 +136,8 @@ def test_full_composer_tool_buttons_use_line_icons_and_own_classes() -> None:
     live_composer = tool_nodes + bottom_bar
     for suffix, icon in FULL_TOOL_BUTTONS:
         assert f"composer-tool-btn--{suffix}" in live_composer, suffix
-        assert f'<NekoIcon name="{icon}" className="composer-tool-icon" />' in live_composer, icon
+        # Entry icons; the ones that toggle add nk-icon--mono while their button is on.
+        assert re.search(rf'<NekoIcon name="{re.escape(icon)}" entry className=(?:"composer-tool-icon"|{{`composer-tool-icon\$\{{)', live_composer), icon
     assert '<NekoIcon name="more" className="composer-tool-icon" />' in bottom_bar
     for retired_png in (
         "/static/icons/import_image_icon.png",
@@ -164,15 +166,24 @@ def test_full_send_button_draws_the_paw_from_the_style_library_mask() -> None:
     assert paw_rule and "var(--nk-paw-mask)" in paw_rule.group(1)
 
 
-def test_full_mic_uses_the_shared_line_icon_only_inside_the_full_scope() -> None:
+def test_mic_uses_the_shared_icon_entry_in_full_and_line_only_in_compact() -> None:
     audio_source = AUDIO_COMPOSER_PATH.read_text(encoding="utf-8")
-    assert '<NekoIcon name="mic" className="audio-message-mic-icon" />' in audio_source
-    styles = _strip_comments(STYLES_PATH.read_text(encoding="utf-8"))
-    # Hidden by default so surfaces that have not been restyled keep their glyph.
-    assert re.search(r"(?m)^\.audio-message-mic-icon \{\s*display: none;\s*\}", styles)
+    assert '<NekoIcon name="mic" entry={entryMic} className="audio-message-mic-icon" />' in audio_source
+    # Only the full surface asks for the entry (papercut) mic; compact passes nothing.
+    app_source = (ROOT / "frontend" / "react-neko-chat" / "src" / "App.tsx").read_text(encoding="utf-8")
+    assert "entryMic={props.chatSurfaceMode === 'full'}" in app_source
+    assert "entryMic={dispatch.isFull}" in app_source
+    # The old CSS-drawn microphone is gone; the shared icon is the only one.
+    assert "audio-message-mic-glyph" not in audio_source
+    styles = _strip_comments(read_chat_styles())
+    assert "audio-message-mic-glyph" not in styles
+    assert re.search(r"(?m)^\.audio-message-mic-icon \{\s*display: block;", styles)
+    # Full form: 22px entry icon (papercut by day, line by night).
     css = _strip_comments(_full_block())
-    assert re.search(r"\.audio-message-mic-glyph \{\s*display: none;\s*\}", css)
-    assert re.search(r"\.audio-message-mic-icon \{\s*display: block;", css)
+    assert re.search(r"\.audio-message-mic-icon \{\s*width: 22px;\s*height: 22px;", css)
+    # Compact form: 20px small icon, line only in both themes (no entry, so no hidden papercut layer).
+    assert re.search(r"\.compact-chat-surface-frame \.audio-message-mic-icon \{\s*width: 20px;\s*height: 20px;", styles)
+    assert "--nk-icon-cut: 0" not in styles
 
 
 def test_new_line_icons_live_in_the_shared_icon_set() -> None:

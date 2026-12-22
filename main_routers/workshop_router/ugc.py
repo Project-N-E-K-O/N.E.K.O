@@ -409,7 +409,7 @@ async def _fetch_persona_via_steam_web(owner_id: int) -> str | None:
     cacheable = False
     try:
         import re as _re
-        import httpx as _httpx
+        import httpx2 as _httpx
         async with _httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
             resp = await client.get(
                 f"https://steamcommunity.com/profiles/{owner_id}/",

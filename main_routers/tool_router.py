@@ -88,7 +88,8 @@ import asyncio
 import ipaddress
 from urllib.parse import urlparse
 
-import httpx
+import httpx2 as httpx
+from cachetools import TTLCache
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
@@ -240,6 +241,7 @@ class ToolRegisterRequest(BaseModel):
     # A caller that sends its own can target it in /unregister even when it
     # never got this request's answer (e.g. it timed out).
     registration_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    live_confirmation: bool = False
     permissions: Optional[List[str]] = None
     risk_tier: Optional[Literal["high", "medium", "low", "safe"]] = None
 
@@ -514,6 +516,26 @@ async def _remote_dispatch(call: ToolCall, metadata: Dict[str, Any]) -> ToolResu
     }
     if call.host_reply is not None:
         payload["host_reply"] = call.host_reply
+    confirmed = "live_confirmation" in call.provider_meta
+    if confirmed:
+        binding = (metadata.get("host_instance_id"), metadata.get("registration_id"))
+        role = call.provider_meta.get("live_role")
+        route = urlparse(callback_url)
+        expected = f"/api/llm-tools/callback/{source.removeprefix('plugin:')}/{call.name}"
+        if (not metadata.get("live_confirmation") or not all(binding)
+                or call.provider_meta["live_confirmation"] != binding
+                or not isinstance(role, str) or not role or metadata.get("role") not in (None, role)
+                or not _current_live_registration(call.name, role, metadata)
+                or route.path != expected or route.params or route.query or route.fragment):
+            return ToolResult(call.call_id, call.name, {"error": "registration changed"}, is_error=True)
+        # A legacy callback would silently ignore the identity fields. Its
+        # route does not match this path. Never retry on the ordinary URL.
+        callback_url += "/confirmed"
+        payload.update(host_instance_id=binding[0], registration_id=binding[1], live_role=role)
+    elif _is_plugin_source(source) and metadata.get("host_instance_id") and metadata.get("registration_id"):
+        # Select the registered timeout without exposing a role name or
+        # routing an ordinary call through the Live confirmation endpoint.
+        payload["registration_id"] = metadata["registration_id"]
     try:
         client = _get_http_client()
         resp = await client.post(callback_url, json=payload, timeout=timeout)
@@ -548,6 +570,10 @@ async def _remote_dispatch(call: ToolCall, metadata: Dict[str, Any]) -> ToolResu
         body = {"output": resp.text}
     if not isinstance(body, dict):
         body = {"output": body}
+    if confirmed and (
+        body.pop("host_instance_id", None), body.pop("registration_id", None), body.pop("live_role", None)
+    ) != (*binding, role):
+        return ToolResult(call.call_id, call.name, {"error": "unconfirmed tool result"}, is_error=True)
     if not looks_like_tool_envelope(body):
         # Ordinary business dictionary. Former body.get("output", body) passed unchanged;
         # tool_result_from_envelope would dismantle search-tool
@@ -686,8 +712,8 @@ def _resolve_target_managers(role: Optional[str]) -> List[Any]:
 #   Dead-plugin eviction → remove registrations matching the failed callback or host.
 #   Character slot delete/rename → ``forget_role``: manager/registry gone together.
 # Process-local: main_server restart clears ledger, still requiring plugin reregistration.
-# Known edge: all-target wire-sync failures still record (registries already written), but plugins receive
-# ok=false and do not track; tools survive rebuilds until source clear succeeds.
+# A failed session sync can still leave a definition in the registry. Report
+# stored IDs so the host can reconcile a refresh or withdraw a failed first write.
 @dataclass
 class _LedgerEntry:
     tool: ToolDefinition
@@ -696,9 +722,24 @@ class _LedgerEntry:
 
 
 _remote_tool_ledger: Dict[Tuple[Optional[str], str], _LedgerEntry] = {}
+# A targeted withdrawal can beat a cancelled POST to this process. Remember
+# the operation, not a role's current definition. Five minutes covers the
+# local registration request (10 s) and cleanup (2 s), with bounded storage.
+_withdrawn_registrations = TTLCache(maxsize=4096, ttl=300)
 
 
-def _ledger_record(tool: ToolDefinition, role: Optional[str]) -> None:
+def _current_live_registration(name: str, role: str, metadata: dict) -> bool:
+    """Confirm against the definition this role would receive on rebuild."""
+    entry = _remote_tool_ledger.get((role, name)) or _remote_tool_ledger.get((None, name))
+    if entry is None or role in entry.excluded_roles:
+        return False
+    return all(entry.tool.metadata.get(key) == metadata.get(key)
+               for key in ("source", "host_instance_id", "registration_id", "live_confirmation"))
+
+
+def _ledger_record(
+    tool: ToolDefinition, role: Optional[str], *, excluded: set[str] | None = None,
+) -> None:
     """Record an accepted registration, applying the registries' overwrite rules.
 
     A registry holds one definition per name, so a global registration
@@ -706,16 +747,26 @@ def _ledger_record(tool: ToolDefinition, role: Optional[str]) -> None:
     are gone), and a scoped registration replaces the global copy in that
     one role's registry.
     """
+    excluded = excluded or set()
     if role is None:
-        for key in [k for k in _remote_tool_ledger if k[0] is not None and k[1] == tool.name]:
-            del _remote_tool_ledger[key]
+        # A partial replacement must not erase a refused role's *previous*
+        # registration on rebuild. Split its former global copy out first.
+        previous = _remote_tool_ledger.get((None, tool.name))
+        if previous is not None:
+            for name in excluded - previous.excluded_roles:
+                _remote_tool_ledger.setdefault(
+                    (name, tool.name), _LedgerEntry(tool=previous.tool, role=name),
+                )
+        for key in list(_remote_tool_ledger):
+            if key[0] is not None and key[0] not in excluded and key[1] == tool.name:
+                del _remote_tool_ledger[key]
     else:
         shadowed_global = _remote_tool_ledger.get((None, tool.name))
         if shadowed_global is not None:
             shadowed_global.excluded_roles.add(role)
     key = (role, tool.name)
     _remote_tool_ledger.pop(key, None)
-    _remote_tool_ledger[key] = _LedgerEntry(tool=tool, role=role)
+    _remote_tool_ledger[key] = _LedgerEntry(tool=tool, role=role, excluded_roles=excluded)
 
 
 def _ledger_withdraw_refused(
@@ -824,6 +875,14 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
             "host_process_started_at": req.host_process_started_at,
         }
     registration_id = req.registration_id or uuid.uuid4().hex
+    if host_metadata and req.registration_id and any(
+        (req.host_instance_id, req.source, req.name, scope, registration_id) in _withdrawn_registrations
+        for scope in (None, req.role)
+    ):
+        return {
+            "ok": False, "registered": req.name, "registration_id": registration_id,
+            "affected_roles": [], "failed_roles": [], "error": "registration already withdrawn",
+        }
     tool = ToolDefinition(
         name=req.name,
         description=req.description,
@@ -836,6 +895,7 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
             "role": req.role,
             "registration_id": registration_id,
             **host_metadata,
+            **({"live_confirmation": True} if req.live_confirmation and host_metadata and req.registration_id else {}),
             **({"reply_tail": True} if req.reply_tail else {}),
             **({"permissions": list(req.permissions)} if req.permissions is not None else {}),
             **({"risk_tier": req.risk_tier} if req.risk_tier is not None else {}),
@@ -865,13 +925,26 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
             "affected_roles": [], "failed_roles": conflicts,
         }
 
-    # Record ledger before registering targets: registry.register takes effect before wire sync, even if
-    # sync fails. Managers rebuilt mid-loop are outside targets and rely on
-    # ledger replay. With no managers, no registry changed, so record nothing.
+    # Decide the recipients before the first await and before touching either
+    # registry. The local built-in tool path never enters this endpoint.
+    refused_live = {
+        mgr.lanlan_name for mgr in targets
+        if getattr(getattr(mgr, "session", None), "_is_openai_live", False) is True
+        and not (
+            getattr(mgr.session, "supports_live_plugin_proposals", False) is True
+            and _is_plugin_source(req.source) and not req.reply_tail
+        )
+    }
+    if refused_live:
+        targets = [mgr for mgr in targets if mgr.lanlan_name not in refused_live]
+    failed: List[Dict[str, str]] = [
+        {"role": name, "error": "GPT-Live cannot call plugin tools. Register again after switching sessions."}
+        for name in sorted(refused_live)
+    ]
+    # Reserve accepted registrations for managers rebuilt during wire sync.
     if targets:
-        _ledger_record(tool, req.role)
+        _ledger_record(tool, req.role, excluded=refused_live)
     affected: List[str] = []
-    failed: List[Dict[str, str]] = []
     ownership_refused: List[str] = []
     attempted = 0
     for mgr in targets:
@@ -918,7 +991,12 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
         except Exception as e:
             err_text = f"{type(e).__name__}: {e}"
             logger.warning("register_tool to %s failed: %s", role_name, err_text)
-            failed.append({"role": role_name, "error": err_text})
+            failure = {"role": role_name, "error": err_text}
+            # register_tool_and_sync writes first. A later provider error
+            # does not undo that write or the role's replay record.
+            if host_metadata and mgr.tool_registry.get(req.name) is tool:
+                failure["registration_id"] = registration_id
+            failed.append(failure)
     # Every target this request actually tried refused: no registry holds the tool, so the record goes.
     # Targets skipped above (record retired / replaced, role excluded) do not count as accepting.
     if ownership_refused and len(ownership_refused) == attempted:
@@ -947,6 +1025,11 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
 @router.post("/unregister", dependencies=_PLUGIN_SERVER_ONLY)
 async def unregister_tool(req: ToolUnregisterRequest) -> Dict[str, Any]:
     targets = _resolve_target_managers(req.role)
+    # Record cancellation before any await, even if no target has stored the
+    # registration yet. A fresh ID, another host or a sibling role is independent.
+    if req.expected_host_instance_id and req.expected_registration_id and _is_plugin_source(req.expected_source or ""):
+        key = (req.expected_host_instance_id, req.expected_source, req.name, req.role, req.expected_registration_id)
+        _withdrawn_registrations[key] = True
 
     def matches_owner(tool: ToolDefinition) -> bool:
         return (

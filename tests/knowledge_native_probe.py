@@ -26,7 +26,7 @@ from tests import process_isolation
 process_isolation.isolate_test_process()
 assert process_isolation.PRODUCT_MODULES_BEFORE_ISOLATION == ()
 
-import httpx  # noqa: E402
+import httpx2 as httpx  # noqa: E402
 import psutil  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 

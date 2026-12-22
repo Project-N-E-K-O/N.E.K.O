@@ -22,6 +22,7 @@ Method-only mixin: every instance attribute is assigned in
 import asyncio
 import time
 from typing import Optional
+from config.ws_events import WsEventType
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.session_state import SessionEvent, CognitionMode, TurnOwner
 from ._shared import logger, _purge_closed_tool_calls
@@ -262,7 +263,7 @@ class FocusMixin:
         if not force and active == getattr(self, "_focus_indicator_active", False):
             return
         self._focus_indicator_active = active
-        msg = {"type": "focus_state", "active": active}
+        msg = WsEventType.FOCUS_STATE.frame(active=active)
         try:
             ws = self.websocket
             if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:
@@ -303,8 +304,10 @@ class FocusMixin:
                     charge = 0.0
             at = snap.get("focus_charge_at") or 0.0
         at_ms = int(at * 1000) if at and at > 0 else int(time.time() * 1000)
-        msg = {"type": "focus_charge", "charge": round(max(0.0, float(charge)), 4),
-               "at_ms": at_ms}
+        msg = WsEventType.FOCUS_CHARGE.frame(
+            charge=round(max(0.0, float(charge)), 4),
+            at_ms=at_ms,
+        )
         try:
             ws = self.websocket
             if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:
@@ -321,7 +324,7 @@ class FocusMixin:
         chat history can show a thinking-dots bubble while a Focus turn runs
         thinking-on but hasn't emitted any visible content yet. Pushed True right
         before such a turn streams, cleared (False) the moment the first visible
-        chunk lands (send_lanlan_response) or the turn ends. Idempotent on the
+        chunk lands (send_character_response) or the turn ends. Idempotent on the
         cached state so per-chunk callers can clear blindly without spamming —
         except ``force=True`` (a new-window re-sync) re-pushes even when
         unchanged, mirroring _push_focus_indicator so a window opened mid-thinking
@@ -344,7 +347,7 @@ class FocusMixin:
                 active = current
             elif not force and active == current:
                 return
-            msg = {"type": "focus_thinking", "active": active}
+            msg = WsEventType.FOCUS_THINKING.frame(active=active)
             try:
                 ws = self.websocket
                 if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:
@@ -367,7 +370,7 @@ class FocusMixin:
         from the Focus inline decision. A Focus turn pre-pulses the bubble before
         streaming (still works, idempotent); a non-Focus turn whose provider
         reasons internally pulses here on its first reasoning chunk. The bubble
-        is cleared on the first visible token (send_lanlan_response), when the
+        is cleared on the first visible token (send_character_response), when the
         text turn ends (the unconditional finally in the text path), or — for a
         proactive/greeting/avatar turn that reasons but commits no visible text —
         by the active=False clear from prompt_ephemeral's finally. Best-effort —

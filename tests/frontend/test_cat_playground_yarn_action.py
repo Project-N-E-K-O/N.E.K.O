@@ -3,6 +3,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 from .test_avatar_ui_buttons_split import playground_lifecycle_page
 from .test_cat_playground_basic_interactions import _cat_point, _enter, _settle, basic_interaction_page
 
@@ -63,7 +65,7 @@ def _assert_ball_returned(page: Page):
 
 def test_dragging_playing_cat_charges_only_the_actual_interruption(yarn_action_page: Page):
     page = yarn_action_page
-    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-cat-mind.js"))
+    add_migrated_domain_bundle(page, "app-cat-mind")
     page.evaluate("""() => {
         window.dispatchEvent(new CustomEvent('neko:cat-local-active-change', {
             detail: {active: true, source: 'manual-goodbye', timestamp: Date.now()}

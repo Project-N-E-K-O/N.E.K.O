@@ -6,7 +6,7 @@ import asyncio
 import ipaddress
 import threading
 
-import httpx
+import httpx2 as httpx
 from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 

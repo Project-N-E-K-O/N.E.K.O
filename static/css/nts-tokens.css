@@ -8,7 +8,7 @@
      that consumes the chrome components gets the tokens - including pages
      that do not load dark-mode.css (theater / theater_settings /
      feedback_devices / cookies_guide / cookies_login) and the export /
-     image-preview window injected by static/app/app-chat-export.js.
+     image-preview window injected by frontend/app-shell/src/chat/app-chat-export.ts.
    - Palette-owned variables from the built-in Theme Studio (#4071)
      (--nts-accent, --nts-topbar-bg, --nts-topbar-text, --nts-shadow, ...)
      are deliberately NOT defined here: the loader injects #nts-dynamic

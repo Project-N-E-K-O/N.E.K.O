@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from config import get_character_nickname
+from config import get_character_gender, get_character_nickname
 from utils.tokenize import truncate_to_tokens
 
 
@@ -22,6 +22,10 @@ THEATER_BEHAVIOR_PERSONA_FIELDS = frozenset({
     "行为特征", "行为特点", "爱好", "不喜欢", "雷点",
 })
 THEATER_PERSONA_FIELDS = THEATER_STYLE_PERSONA_FIELDS | THEATER_BEHAVIOR_PERSONA_FIELDS
+# The actor's rule is to use the gender set on the card. It is projected as one line
+# under this label, whatever the card calls the field, and never taken from memory:
+# a remembered one may be older than the card.
+THEATER_GENDER_FIELD = "性别"
 
 
 def theater_persona_field(line: str) -> tuple[str, str]:
@@ -81,7 +85,7 @@ def truncate_prompt_value(value: Any, *, max_tokens: int, max_items: int = 8) ->
 
 def _load_character_profile(
     config_manager: Any | None,
-    lanlan_name: str,
+    character_name: str,
 ) -> str:
     """Read the bound card first, then compatible persona-memory supplements.
 
@@ -90,9 +94,9 @@ def _load_character_profile(
     other traits. This is read-only and never creates or synchronizes persona data.
     """  # noqa: DOCSTRING_CJK
     root = getattr(config_manager, "app_docs_dir", None) if config_manager is not None else None
-    if not lanlan_name:
+    if not character_name:
         return ""
-    name = str(lanlan_name).strip()
+    name = str(character_name).strip()
     try:
         characters = config_manager.load_characters()
     except Exception:
@@ -108,6 +112,10 @@ def _load_character_profile(
     card_fields: set[str] = set()
     card = catgirls[name]
     if isinstance(card, dict):
+        # On one line: a line of its own inside the value would read as another card field.
+        gender = " ".join(get_character_gender(card).split())
+        if gender:
+            lines.append(f"{THEATER_GENDER_FIELD}: {gender}")
         for field, value in card.items():
             if field not in THEATER_PERSONA_FIELDS:
                 continue

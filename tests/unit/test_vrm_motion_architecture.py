@@ -1,3 +1,4 @@
+import json
 import shutil
 from pathlib import Path
 
@@ -27,7 +28,7 @@ def test_vrm_motion_frontend_contract(test_name: str):
     test_path = PROJECT_ROOT / "tests" / "frontend" / test_name
     result = run_node_script(
         node_path,
-        test_path.read_text(encoding="utf-8"),
+        f"require({json.dumps(str(test_path))});",
         cwd=PROJECT_ROOT,
         capture_output=True,
         check=False,

@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -17,7 +18,7 @@ const WEB_PR_2B_FILES = Object.freeze([
   'static/avatar/avatar-drop-intake.js',
   'static/tutorial/yui-guide/director/chat-performance.js',
   'static/tutorial/yui-guide/director/director-core.js',
-  'static/app/app-proactive.js',
+  'frontend/app-shell/src/features/app-proactive.ts',
 ]);
 
 // Templates/chat.html retains the deferred WEB-PR-4 standalone inline script
@@ -36,15 +37,15 @@ const FORBIDDEN_LEGACY_GET_BY_ID_RE = /getElementById\s*\(\s*['"`](chat-containe
 
 const GET_SIDEBAR_BY_ID_RE = /getElementById\s*\(\s*['"`]sidebar['"`]\s*\)/;
 
-// Explicit shrinking allowlist for getElementById('sidebar') in static/:
+// Explicit shrinking allowlist for getElementById('sidebar') in static/ and frontend/app-shell/src/:
 // - model_manager pages legitimately render <aside id="sidebar" class="mm-sidebar">
-// - model-display.js & wrapup-final-guards.js retain pre-existing defensive hide-only
+// - model-display.ts & wrapup-final-guards.ts retain pre-existing defensive hide-only
 //   guards outside WEB-PR-2b's 9-file scope.
 const ALLOWED_SIDEBAR_GET_BY_ID_FILES = new Set([
   'static/js/model_manager/page-controller.js',
   'static/mmd/mmd-init.js',
-  'static/app/app-ui/model-display.js',
-  'static/app/app-ui/wrapup-final-guards.js',
+  'frontend/app-shell/src/ui/model-display.ts',
+  'frontend/app-shell/src/ui/wrapup-final-guards.ts',
 ]);
 
 const FORBIDDEN_WEB_PR_2B_PATTERNS = Object.freeze([
@@ -70,7 +71,7 @@ const FORBIDDEN_WEB_PR_2B_PATTERNS = Object.freeze([
 
 function walkStaticProductionScripts(dirRel = 'static') {
   const results = [];
-  const skipTopSegments = new Set(['libs', 'locales', 'react', 'vendor']);
+  const skipTopSegments = new Set(['dist', 'libs', 'locales', 'react', 'vendor']);
 
   function visit(currentRel) {
     const absDir = path.join(REPO_ROOT, currentRel);
@@ -95,6 +96,31 @@ function walkStaticProductionScripts(dirRel = 'static') {
     }
   }
 
+  visit(dirRel);
+  return results.sort();
+}
+
+function walkAppShellProductionSources(dirRel = 'frontend/app-shell/src') {
+  const results = [];
+  function visit(currentRel) {
+    const absDir = path.join(REPO_ROOT, currentRel);
+    if (!fs.existsSync(absDir)) return;
+    const entries = fs.readdirSync(absDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const childRel = path.posix.join(currentRel, entry.name);
+      if (entry.isDirectory()) {
+        visit(childRel);
+        continue;
+      }
+      if (!/\.(?:ts|tsx|js|mjs|cjs)$/.test(entry.name)) {
+        continue;
+      }
+      if (/\.test\.(?:ts|tsx|js|mjs|cjs)$/.test(entry.name)) {
+        continue;
+      }
+      results.push(childRel);
+    }
+  }
   visit(dirRel);
   return results.sort();
 }
@@ -241,11 +267,13 @@ test('guard self-test: forbidden legacy DOM regexes catch violations and allow m
 test('static anti-regression guard: zero legacy chat-container getElementById across static/ and templates/index.html (+ chat.html pre-WEB-PR-4)', () => {
   const staticScripts = walkStaticProductionScripts('static');
   assert.ok(staticScripts.length >= 100, `Discovery guard must scan >= 100 static JS files, got ${staticScripts.length}`);
+  const appShellSources = walkAppShellProductionSources('frontend/app-shell/src');
+  assert.ok(appShellSources.length > 0, 'Discovery guard must scan frontend/app-shell/src TS sources');
 
   const violations = [];
   const sidebarHits = [];
 
-  for (const rel of staticScripts) {
+  for (const rel of [...staticScripts, ...appShellSources]) {
     const src = readRepoFile(rel);
     const legacyMatch = src.match(FORBIDDEN_LEGACY_GET_BY_ID_RE);
     if (legacyMatch) {
@@ -866,7 +894,7 @@ test('runtime: yui-guide director ensureChatVisible and target resolvers use Rea
   const queriedIds = [];
   const overlayEl = { id: 'react-chat-window-overlay', hidden: true };
   let ensureBundleCalls = 0;
-  let openWindowCalls = 0;
+  const openWindowCalls = [];
 
   const ns = {
     extendDirector(obj) { Object.assign(perfMethods, obj); },
@@ -883,7 +911,7 @@ test('runtime: yui-guide director ensureChatVisible and target resolvers use Rea
       __YuiGuideDirector: ns,
       reactChatWindowHost: {
         ensureBundleLoaded: async () => { ensureBundleCalls += 1; },
-        openWindow: () => { openWindowCalls += 1; },
+        openWindow: (opts) => { openWindowCalls.push(opts); },
       },
     },
     document: {
@@ -918,7 +946,7 @@ test('runtime: yui-guide director ensureChatVisible and target resolvers use Rea
   const visibleTarget = await perfMethods.ensureChatVisible.call(fakeDirector);
   assert.equal(visibleTarget, fakeReactInput);
   assert.equal(ensureBundleCalls, 1);
-  assert.equal(openWindowCalls, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(openWindowCalls)), [{ source: 'tutorial' }]);
   assert.equal(overlayEl.hidden, false);
   assert.deepEqual(
     queriedIds,
@@ -973,7 +1001,7 @@ test('runtime: yui-guide director ensureChatVisible and target resolvers use Rea
 });
 
 test('runtime: app-proactive.js _showMemeBubbles uses React host only and never writes to legacy #chatContainer', () => {
-  const src = readRepoFile('static/app/app-proactive.js');
+  const src = flatDomainScript('static/app/app-proactive.js');
   const appendedReactMessages = [];
   const warnings = [];
   const legacyChatContainer = {
@@ -1016,7 +1044,7 @@ test('runtime: app-proactive.js _showMemeBubbles uses React host only and never 
     appState: state,
     appConst: {},
     lanlan_config: { lanlan_name: 'Lan' },
-    realisticGeminiCurrentTurnId: 'turn-42',
+    assistantReplyCurrentTurnId: 'turn-42',
     reactChatWindowHost: null,
     document: doc,
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },

@@ -38,6 +38,7 @@ from main_routers.game_router import session_pool as gr_session_pool
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 GAME_ROUTER_DIR = REPO_ROOT / "main_routers" / "game_router"
+GAME_SERVICES_DIR = REPO_ROOT / "services" / "game"
 
 # Sources that yield a FULL locale. Any of these in the expression makes it
 # compliant -- `full or short` is a deliberate degrade (an entry built before the
@@ -103,7 +104,7 @@ def _short_only_lookups(root: pathlib.Path) -> list[str]:
     """Locale arguments handed to a minigame accessor from a short-only source."""
     accessors = _minigame_accessor_names()
     offenders: list[str] = []
-    for path in sorted(root.glob("*.py")):
+    for path in sorted(root.rglob("*.py")):
         src = path.read_text(encoding="utf-8")
         tree = ast.parse(src)
         for fn in ast.walk(tree):
@@ -144,7 +145,7 @@ def test_no_minigame_prompt_lookup_is_fed_by_a_short_only_source():
     parameter and passed straight on is invisible here -- those paths are pinned
     by ``test_short_locale_producers_are_gone_from_the_prompt_paths`` instead.
     """
-    offenders = _short_only_lookups(GAME_ROUTER_DIR)
+    offenders = _short_only_lookups(GAME_ROUTER_DIR) + _short_only_lookups(GAME_SERVICES_DIR)
     assert offenders == [], (
         "these hand a minigame prompt accessor a SHORT-only locale, so every zh-TW "
         "row behind them stays unreachable: " + "; ".join(offenders)
@@ -183,9 +184,13 @@ def test_short_locale_producers_are_gone_from_the_prompt_paths():
     excluded on purpose: it is where the SHORT field is legitimately produced.
     """
     callers = [
-        path.name
-        for path in sorted(GAME_ROUTER_DIR.glob("*.py"))
-        if path.name != "char_info.py"
+        path.relative_to(REPO_ROOT).as_posix()
+        for scan_dir, allowed_producer in (
+            (GAME_ROUTER_DIR, "char_info.py"),
+            (GAME_SERVICES_DIR, "character_info.py"),
+        )
+        for path in sorted(scan_dir.rglob("*.py"))
+        if path.name != allowed_producer
         and "_resolve_game_prompt_language(" in path.read_text(encoding="utf-8")
     ]
     assert callers == [], (
@@ -193,6 +198,7 @@ def test_short_locale_producers_are_gone_from_the_prompt_paths():
     )
 
     runtime_files = [GAME_ROUTER_DIR / "runtime.py", *sorted(GAME_ROUTER_DIR.glob("_runtime_*.py"))]
+    runtime_files.extend(sorted((GAME_SERVICES_DIR / "runtime").glob("*.py")))
     runtime_src = "\n".join(path.read_text(encoding="utf-8") for path in runtime_files)
     assert 'entry.get("user_language")' not in runtime_src, (
         "game_router runtime reads the entry's SHORT locale directly; use _entry_prompt_locale"
@@ -264,11 +270,8 @@ def test_entry_prompt_locale_reaches_the_traditional_template():
     """Returning 'zh-TW' is not the point -- selecting the Traditional row is.
 
     Asserted through ``get_game_context_organizer_system_prompt`` rather than
-    ``get_game_chat_event_user_prompt``: the latter is one of the paired
-    above/below input watermarks, which are deliberately the SAME Chinese string
-    in all eight locales (they mark a data-block boundary for the model, they are
-    not copy), so it can never tell the two scripts apart. See the note above
-    ``PREGAME_CONTEXT_INPUT_WATERMARK`` in prompts_minigame_common.
+    ``get_game_chat_event_user_prompt``: the latter is the same
+    in all eight locales, so it can never tell the two scripts apart.
     """
     entry = {"user_language": "zh", "user_language_full": "zh-TW"}
     locale = gr_session_pool._entry_prompt_locale(entry)
@@ -276,7 +279,7 @@ def test_entry_prompt_locale_reaches_the_traditional_template():
     assert traditional == get_game_context_organizer_system_prompt("zh-TW")
     assert traditional != get_game_context_organizer_system_prompt("zh")
 
-    # The watermark table remains identical across locales; this is intentional, not a missing translation.
+    # Identical across locales on purpose, not a missing translation.
     assert get_game_chat_event_user_prompt("zh-TW") == get_game_chat_event_user_prompt("zh")
 
 

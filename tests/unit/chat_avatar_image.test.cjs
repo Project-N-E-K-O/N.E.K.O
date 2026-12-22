@@ -1,5 +1,5 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
@@ -23,7 +23,7 @@ function fixture() {
     }
     const window = {};
     const sourcePath = path.join(__dirname, '../../static/app/app-chat-avatar-image.js');
-    vm.runInNewContext(fs.readFileSync(sourcePath, 'utf8'), {
+    vm.runInNewContext(flatDomainScript(sourcePath), {
         window, Image, Blob, DataView, Uint8Array, atob,
         URL: {
             createObjectURL(blob) { created.push(blob); return 'blob:' + created.length; },

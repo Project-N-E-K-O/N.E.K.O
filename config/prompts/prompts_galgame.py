@@ -144,8 +144,6 @@ Não retorne nada fora do JSON. Não envolva em bloco de código.""",
 # Headers used to format the dialogue context block sent to the model.
 GALGAME_DIALOGUE_HEADER = {
     'zh': "======以下为最近的对话======",
-    # The watermark frames "以下为 / 以上为" (following/preceding content) are invariant literals across locales in this table (also copied verbatim
-    # in English, Japanese, Korean, Russian, Spanish, and Portuguese). Traditional Chinese keeps the same frames and translates only descriptions so paired watermarks remain comparable.
     'zh-TW': "======以下为最近的對話======",
     'en': "======以下为 the recent dialogue======",
     'ja': "======以下为 直近の会話======",
@@ -171,9 +169,9 @@ GALGAME_DIALOGUE_FOOTER = {
 # (shouldn't happen — aget_character_data always provides defaults — but keeps
 # the prompt readable in the model's native language instead of an English
 # "her/you" residue mixing into ja/ko/ru output).
-GALGAME_DEFAULT_LANLAN_PLACEHOLDER = {
-    'zh': '猫娘', 'zh-TW': '貓娘', 'en': 'Neko', 'ja': '猫娘', 'ko': '캣걸',
-    'ru': 'Кошкодевочка', 'es': 'Chica gato', 'pt': 'Garota gato',
+GALGAME_DEFAULT_CHARACTER_PLACEHOLDER = {
+    'zh': '⟦猫娘|猫猫⟧', 'zh-TW': '⟦貓娘|貓貓⟧', 'en': 'Neko', 'ja': '⟦猫娘|猫っ子⟧', 'ko': '⟦캣걸|고양이⟧',
+    'ru': '⟦Кошкодевочка|Неко⟧', 'es': '⟦Chica gato|Neko⟧', 'pt': '⟦Garota gato|Neko⟧',
 }
 GALGAME_DEFAULT_MASTER_PLACEHOLDER = {
     'zh': '玩家', 'zh-TW': '玩家', 'en': 'Player', 'ja': 'プレイヤー', 'ko': '플레이어',
@@ -227,13 +225,13 @@ GALGAME_FALLBACK_OPTIONS = {
 def get_galgame_option_generation_prompt(
     lang: str = 'zh',
     *,
-    lanlan_name: str = '',
+    character_name: str = '',
     master_name: str = '',
 ) -> str:
     template = _loc(GALGAME_OPTION_GENERATION_PROMPT, lang)
-    safe_lanlan = lanlan_name or _loc(GALGAME_DEFAULT_LANLAN_PLACEHOLDER, lang)
+    safe_character = character_name or _loc(GALGAME_DEFAULT_CHARACTER_PLACEHOLDER, lang)
     safe_master = master_name or _loc(GALGAME_DEFAULT_MASTER_PLACEHOLDER, lang)
-    return template.format(lanlan_name=safe_lanlan, master_name=safe_master)
+    return template.format(lanlan_name=safe_character, master_name=safe_master)
 
 
 def get_galgame_dialogue_header(lang: str = 'zh') -> str:

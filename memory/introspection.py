@@ -572,7 +572,7 @@ def classify_model_failure(exc: BaseException) -> str:
     status = getattr(exc, 'status_code', None)
     if isinstance(status, int):
         return FAILURE_TRANSIENT if status == 429 or status >= 500 else FAILURE_FINAL
-    import httpx
+    import httpx2 as httpx
 
     from utils.llm_client.retry import chat_retry_error_types
 

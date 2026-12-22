@@ -9,6 +9,7 @@ from __future__ import annotations
 import inspect
 import sys
 import types
+import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Mapping, TypeVar, Union, cast, get_args, get_origin, get_type_hints
 
@@ -692,6 +693,23 @@ def custom_event(
 _Narrowing = list[str] | tuple[str, ...] | None
 
 
+def _warn_unexecuted_hook(*, timing: str, target: str, narrowed: tuple[str, ...] | None) -> None:
+    if narrowed is None:
+        message = (
+            f"@hook(timing={timing!r}, target={target!r}) is not executed by the current runtime; "
+            "it only records hook metadata, and omitting permissions= widens every matching entry "
+            "to all permissions declared in plugin.toml (see permissions/narrowing.py)."
+        )
+    else:
+        message = (
+            f"@hook(timing={timing!r}, target={target!r}) is not executed by the current runtime; "
+            "it only records hook metadata. Its permissions= are still joined into matching entries "
+            "during permission narrowing (see permissions/narrowing.py), and omitting permissions= "
+            "would widen matching entries to all declared permissions."
+        )
+    warnings.warn(message, UserWarning, stacklevel=3)
+
+
 def hook(
     *,
     target: str = "*",
@@ -702,16 +720,19 @@ def hook(
 ) -> Callable[[F], F]:
     """Mark an entry hook.
 
-    ``permissions`` narrows the hook like a component; it is joined into
-    every entry ``target`` matches. Left out, the hook needs every declared
-    permission, so the entries it targets inherit everything as well: one
-    such hook on ``target="*"`` cancels the narrowing of every entry.
+    Note: The current plugin runtime does not execute entry hooks; this
+    decorator only attaches hook metadata and emits a ``UserWarning``.
+    ``permissions`` still participates in narrowing like a component and is
+    joined into every entry ``target`` matches. Left out, the hook needs every
+    declared permission, so the entries it targets inherit everything as well:
+    one such hook on ``target="*"`` cancels the narrowing of every entry.
     """
     if timing not in {"before", "after", "around", "replace"}:
         raise ValueError("timing must be one of: before, after, around, replace")
     narrowed = normalize_narrowing(permissions, where="@hook")
 
     def _decorator(fn: F) -> F:
+        _warn_unexecuted_hook(timing=timing, target=target, narrowed=narrowed)
         return _attach_hook_meta(
             fn,
             HookDecoratorMeta(
@@ -760,18 +781,22 @@ def quick_action(
     icon: str | None = None,
     priority: int = 0,
 ) -> Callable[[F], F]:
-    """Mark an entry as a quick action, prioritized in the command palette.
+    """Mark an entry as a quick action of the chat toolbar.
+
+    When the user pins the plugin to the toolbar, its quick actions are listed
+    there. Only entries without a required parameter are shown.
 
     Place below @plugin_entry (executed first); @plugin_entry reads the configuration.
 
     Usage::
 
         @plugin_entry(id="get_weather", name="获取天气")
-        @quick_action(icon="🌤️", priority=10)
+        @quick_action(icon="search", priority=10)
         async def get_weather(self, ...): ...
 
     Args:
-        icon: Icon displayed in the palette (emoji), overriding the default ⚡.
+        icon: Name of one of the toolbar's icons; anything else, an emoji
+            included, shows the default one.
         priority: Sort weight (higher comes first), default 0.
     """
     cfg = QuickActionConfig(icon=icon, priority=priority)

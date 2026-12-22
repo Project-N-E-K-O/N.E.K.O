@@ -57,7 +57,7 @@ Visit `http://localhost:48911` to configure API keys and start using.
 
 This repository stores machine-readable engineering rules and domain guides under [`.agent/`](.agent/) (there is **no** root `CLAUDE.md` — do not assume an editor or agent loads these automatically):
 
-1. **Mandatory rules**: read [`.agent/rules/neko-guide.md`](.agent/rules/neko-guide.md) first for repository-wide invariants (uv usage, 8-locale sync, frontend/backend i18n boundary, prompt watermarks, no `temperature`, LLM budgets, non-blocking async, trailing-slash API paths, PR report gate).
+1. **Mandatory rules**: read [`.agent/rules/neko-guide.md`](.agent/rules/neko-guide.md) first for repository-wide invariants (uv usage, 8-locale sync, frontend/backend i18n boundary, no `temperature`, LLM budgets, non-blocking async, trailing-slash API paths, PR report gate).
 2. **Domain skills**: before editing a specific subsystem, check the matching folder under [`.agent/skills/`](.agent/skills/) and read its `SKILL.md` plus `references/` (for example: `i18n-pitfalls` for locales and frontend/backend copy boundaries, `llm-providers-and-prompts` for `config/prompts/`, `testing-pitfalls` before running/writing tests, `pr-workflow` before opening or updating PRs).
 3. **Full AI workflow guide**: see [`docs/contributing/ai-assisted-dev.md`](docs/contributing/ai-assisted-dev.md) (中文: [`docs/zh-CN/contributing/ai-assisted-dev.md`](docs/zh-CN/contributing/ai-assisted-dev.md), 日本語: [`docs/ja/contributing/ai-assisted-dev.md`](docs/ja/contributing/ai-assisted-dev.md)).
 
@@ -152,7 +152,7 @@ main_server 和 agent_server 分开启动时，两个进程要拿到同一个工
 
 本仓库将可供机器读取的工程规范与领域踩坑文档统一放在 [`.agent/`](.agent/) 目录下（仓库根目录**没有** `CLAUDE.md`，也不要假设编辑器或 Agent 会自动加载）：
 
-1. **必读总则**：先读 [`.agent/rules/neko-guide.md`](.agent/rules/neko-guide.md)，了解全仓硬性规范（`uv run`、八语言同步、前后端多语言归属边界、系统提示词水印、禁设 `temperature`、LLM 预算与超时、异步零阻塞、API 路径无末尾斜杠、PR 必填报告）。
+1. **必读总则**：先读 [`.agent/rules/neko-guide.md`](.agent/rules/neko-guide.md)，了解全仓硬性规范（`uv run`、八语言同步、前后端多语言归属边界、禁设 `temperature`、LLM 预算与超时、异步零阻塞、API 路径无末尾斜杠、PR 必填报告）。
 2. **按领域查 Skill**：改动具体模块前，先在 [`.agent/skills/`](.agent/skills/) 找到对应目录，完整阅读其 `SKILL.md` 及 `references/`（例如：动 i18n 或多语言表读 `i18n-pitfalls`，动 `config/prompts/` 读 `llm-providers-and-prompts`，跑或写测试读 `testing-pitfalls`，开 PR 或处理评审读 `pr-workflow`）。
 3. **完整 AI 辅助开发说明**：见 [`docs/zh-CN/contributing/ai-assisted-dev.md`](docs/zh-CN/contributing/ai-assisted-dev.md)（English: [`docs/contributing/ai-assisted-dev.md`](docs/contributing/ai-assisted-dev.md)，日本語: [`docs/ja/contributing/ai-assisted-dev.md`](docs/ja/contributing/ai-assisted-dev.md)）。
 

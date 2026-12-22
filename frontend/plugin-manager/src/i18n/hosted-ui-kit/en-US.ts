@@ -1,0 +1,62 @@
+/**
+ * Default texts of the components a plugin panel is built from (`DataTable`, `ActionForm`, ...;
+ * components/plugin/hosted/ui-kit/runtime.js). A panel's author can replace most of them with a
+ * prop. Not in a language pack: they come with the panel renderer (components/plugin/hosted/
+ * uiKitWords.ts). `{field}` is the name of a field as the plugin declared it.
+ */
+const messages = {
+  loading: 'Loading...',
+  loadFailed: 'Failed to load',
+  done: 'Done',
+  error: 'Error',
+  unknownError: 'Unknown error',
+  confirmTitle: 'Confirm',
+  confirm: 'Confirm',
+  cancel: 'Cancel',
+  submit: 'Submit',
+  refresh: 'Refresh',
+  open: 'Open',
+  download: 'Download',
+  dialog: 'Dialog',
+  yes: 'Yes',
+  no: 'No',
+  noData: 'No data',
+  noItems: 'No items',
+  noImage: 'No image',
+  noAudio: 'No audio',
+  noVideo: 'No video',
+  noArtifacts: 'No results yet',
+  uploadImage: 'Upload image',
+  uploadAudio: 'Upload audio',
+  uploadVideo: 'Upload video',
+  uploadedImage: 'Uploaded image',
+  imagePreview: 'Preview',
+  imageNumber: 'Image {number}',
+  fileTooLarge: 'File is too large ({size} MB)',
+  fileReadFailed: 'Could not read the file',
+  clipboardFailed: 'Could not copy to the clipboard',
+  requestFailed: 'The request failed',
+  requestTimedOut: 'The request timed out',
+  requestCancelled: 'The request was cancelled',
+  confirmTimedOut: 'The confirmation timed out, so the action was not run.',
+  documentTimedOut: 'Reading the document took too long',
+  renderFailed: 'Could not show this part',
+  componentFailed: 'Could not show the component {name}',
+  cellFailed: 'Could not show this cell',
+  itemFailed: 'Could not show this item',
+  invalid: 'Invalid value',
+  fieldRequired: '{field} is required',
+  fieldEnum: 'Choose one of the options for {field}',
+  fieldInteger: '{field} must be a whole number',
+  fieldNumber: '{field} must be a number',
+  fieldBoolean: '{field} must be yes or no',
+  fieldArray: '{field} must be a list',
+  fieldObject: '{field} must be a JSON object',
+  fixFormErrors: 'Please fix the form errors first',
+  actionCompleted: 'Action completed',
+  actionUnavailable: 'Action unavailable',
+  actionMissing: 'The plugin does not provide this action.',
+}
+
+export type HostedUiKitMessages = typeof messages
+export default messages

@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 // static/app/app-terminal-control.js: the controller's pre-handover check
 // (unsaved child windows are asked about one by one, and a window that is busy
@@ -6,14 +7,16 @@
 // static/app/app-websocket.js: what a read-only page does at the end of a
 // turn, and the language it sends when it gains control.
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-const SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-terminal-control.js'), 'utf8');
+const SOURCE = foundationScript('app-terminal-control');
 const MEMORY_DIALOG_ID = 'memory-unsaved-switch-dialog';
 
 function memoryWindow() {
@@ -380,7 +383,7 @@ test('losing control cancels a microphone that is still starting', () => {
 
 // ---- app-websocket.js: read-only turn end, promotion handshake -------------
 
-const WS_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-websocket.js'), 'utf8');
+const WS_SOURCE = readWebSocketSource();
 
 // The source from startMarker up to endMarker (included when keepEnd).
 function wsFunction(startMarker, endMarker, name, globals, keepEnd = false) {
@@ -400,8 +403,26 @@ function readonlyTurnEnd(turn) {
     translateAndShowSubtitle: async (text) => { calls.subtitles.push(text); },
     analyzeEmotion: async (text) => { calls.emotions.push(text); },
     processMusicCommands: (text) => { calls.music.push(text); },
-    _geminiTurnFullText: 'full text',
+    _assistantTurnFullText: 'full text',
     ...turn,
+  };
+  win.AssistantTurnPipeline = {
+    getSnapshot: () => ({
+      fullText: win._assistantTurnFullText || '',
+      isStructured: !!win._turnIsStructured,
+      spokenSplit: !!win._assistantTurnSpokenSplit,
+      spokenText: typeof win.getAssistantTurnSpokenText === 'function'
+        ? win.getAssistantTurnSpokenText()
+        : (win._assistantTurnSpokenText || ''),
+    }),
+    getActiveBubble: () => win.currentAssistantMessage || null,
+    getTurnBubbles: () => win.currentTurnAssistantBubbles || [],
+    clearSpokenState: () => {
+      win._assistantTurnSpokenText = '';
+      win._assistantTurnSpokenSplit = false;
+    },
+    clearActiveBubble: () => { win.currentAssistantMessage = null; },
+    setTurnBubbles: (b) => { win.currentTurnAssistantBubbles = Array.isArray(b) ? b : []; },
   };
   const finalizeAssistantTurn = wsFunction(
     '    function finalizeAssistantTurn(assistantTurnId, options) {',
@@ -417,8 +438,8 @@ function readonlyTurnEnd(turn) {
 test('a read-only page keeps the spoken subtitle of a structured turn', () => {
   const calls = readonlyTurnEnd({
     _turnIsStructured: true,
-    _geminiTurnSpokenSplit: true,
-    getGeminiTurnSpokenText: () => 'the spoken summary',
+    _assistantTurnSpokenSplit: true,
+    getAssistantTurnSpokenText: () => 'the spoken summary',
   });
   assert.equal(calls.structured, 0);
   // Its subtitle is finished as on the controller; no emotion or music request.
@@ -433,7 +454,7 @@ test('a read-only page finishes the subtitle of a plain reply without asking for
 
 test('a read-only page may still ask for subtitle translations, and nothing else is written', async () => {
   // Translation only computes; every other same-origin write stays blocked.
-  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const LOCK_SOURCE = foundationScript('app-readonly-lock');
   const fetched = [];
   const context = {
     window: {
@@ -461,8 +482,8 @@ test('a read-only page closes a structured turn without spoken text as its place
   assert.equal(readonlyTurnEnd({ _turnIsStructured: true }).structured, 1);
   assert.equal(readonlyTurnEnd({
     _turnIsStructured: true,
-    _geminiTurnSpokenSplit: true,
-    getGeminiTurnSpokenText: () => '  ',
+    _assistantTurnSpokenSplit: true,
+    getAssistantTurnSpokenText: () => '  ',
   }).structured, 1);
 });
 
@@ -486,7 +507,7 @@ function promotionHandshake(pendingClear) {
       window: win,
       S,
       WebSocket: { OPEN: 1 },
-      getWebSocketLanlanName: () => 'Lan',
+      getWebSocketCharacterName: () => 'Lan',
       getConversationLanguageForCurrentCharacter: () => 'en',
       _syncRenderLanguageToBackend: (lng) => sent.push({ render_language: lng }),
       _syncClearedLanguageToBackend: (lng, name) => {
@@ -632,7 +653,7 @@ test('the locked card is an island of the desktop chat window and not shown in i
       continue;
     }
     assert.equal(card.hidden, false, label);
-    assert.equal(card.className, 'neko-terminal-queue-card', label);
+    assert.ok(card.className.split(' ').includes('neko-terminal-queue-card'), label);
     assert.equal(card.getAttribute('data-compact-geometry-owner'), 'surface', label);
     assert.equal(card.getAttribute('data-compact-geometry-item'), 'terminalControlCard', label);
     assert.ok(refreshes.includes('neko:compact-interaction-geometry-refresh'), label);
@@ -643,7 +664,7 @@ test('the locked card is an island of the desktop chat window and not shown in i
 // A read-only page with the page lock in front of the control module, as
 // loaded on the home page. `multiWindow` true: the desktop pet window.
 function lockedPage(multiWindow) {
-  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const LOCK_SOURCE = foundationScript('app-readonly-lock');
   const { byId, doc } = cardDocument();
   doc.documentElement = { classList: { add() {}, remove() {} } };
   const listeners = [];
@@ -939,7 +960,7 @@ test('a read-only page can still close a startup notice that covers it', () => {
   // The changelog / notice / survey overlays cover the whole page; in the
   // desktop pet window there is no card to take control first, so a click
   // inside them passes the lock (their writes to the server stay blocked).
-  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const LOCK_SOURCE = foundationScript('app-readonly-lock');
   const { doc } = cardDocument();
   doc.documentElement = { classList: { add() {}, remove() {} } };
   const listeners = [];
@@ -1046,7 +1067,7 @@ function screenModule(readonly, { electron = false } = {}) {
   };
   window.window = window;
   vm.createContext(window);
-  vm.runInContext(fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-screen.js'), 'utf8'), window);
+  vm.runInContext(flatDomainScript('static/app/app-screen.js'), window);
   // Electron: a source picked earlier, opened with getUserMedia (no
   // enumeration). Set after loading: the module resets it on load.
   if (electron) S.selectedScreenSourceId = 'screen:1';
@@ -1298,10 +1319,12 @@ function cropModule(readonly = false) {
     innerWidth: 1000,
     innerHeight: 800,
     nekoTerminalControl: { isReadonly: () => readonly },
+    // The page already has the icon registry, so nothing is fetched for the overlay.
+    NekoIcons: { create: () => fakeNode(), hydrate() {} },
   };
   const context = { window, document: doc, navigator: {}, Promise, setTimeout, clearTimeout, console };
   vm.createContext(context);
-  const source = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-crop.js'), 'utf8');
+  const source = flatDomainScript('static/app/app-crop.js');
   vm.runInContext(source, context, { filename: 'app-crop.js' });
   return window.appCrop;
 }
@@ -1339,7 +1362,7 @@ test('losing control cancels a screenshot being cropped', () => {
 });
 
 function lockedDialogPage() {
-  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const LOCK_SOURCE = foundationScript('app-readonly-lock');
   const { doc } = cardDocument();
   doc.documentElement = { classList: { add() {}, remove() {} } };
   const overlay = () => {
@@ -1611,7 +1634,7 @@ test('a browser leave dialog that blocks this page for long still ends in a hand
 // ---- Capture while read-only -------------------------------------------------
 
 function lockModule() {
-  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const LOCK_SOURCE = foundationScript('app-readonly-lock');
   const proto = {
     getUserMedia: async () => 'mic-stream',
     getDisplayMedia: async () => 'screen-stream',
@@ -1770,7 +1793,7 @@ test('the card is shown in the top layer, and goes back on top when shown again'
 // ---- Proactive chat leader across a handover (static/app/app-proactive.js) ----
 
 function proactivePages() {
-  const PROACTIVE_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-proactive.js'), 'utf8');
+  const PROACTIVE_SOURCE = flatDomainScript('static/app/app-proactive.js');
   const clock = { now: 1000000 };
   const channels = [];
   const queue = [];

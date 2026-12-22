@@ -38,6 +38,7 @@ from config import (
     HABITUAL_PHRASE_REFRESH_INTERVAL_SECONDS,
     HABITUAL_PHRASE_SOURCE_REPLY_LIMIT,
 )
+from config.prompts._gender import prompt_character
 from memory.habitual_phrases import (
     TimedReply,
     areview_candidates,
@@ -57,10 +58,11 @@ from utils.language_utils import (
 from utils.natural_expression_candidates import CandidateMinerError, normalize_language
 
 from . import gates, review, runtime
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger, validate_character_name_param
 from .gates import _INITIAL_DELAY_HABITUAL_PHRASES
 from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .locale_state import get_character_prompt_locale
+from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 from .runtime import app
 
 HABITUAL_PHRASE_POLL_INTERVAL = 600  # Seconds between idle checks; a due character is rare.
@@ -109,7 +111,7 @@ async def _arefresh_habitual_phrases_one(
 ) -> bool:
     """Recompute one character's list when it is due (or ``force``). Returns whether it was written."""
     try:
-        name = validate_lanlan_name(raw_name)
+        name = validate_character_name_param(raw_name)
     except Exception:
         return False
     if name != raw_name:
@@ -121,7 +123,8 @@ async def _arefresh_habitual_phrases_one(
     # Claimed before the first await, so two callers cannot both get past.
     _refreshing.add(name)
     try:
-        return await _arefresh_claimed(name, now=now, force=force)
+        with prompt_character(name):
+            return await _arefresh_claimed(name, now=now, force=force)
     finally:
         _refreshing.discard(name)
 
@@ -252,7 +255,7 @@ async def recompute_habitual_phrases(lanlan_name: str):
     runs twice at once for one character.
     """
     try:
-        name = validate_lanlan_name(lanlan_name)
+        name = validate_character_name_param(lanlan_name)
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid lanlan_name") from exc
     if name in _refreshing:
@@ -296,16 +299,38 @@ async def _arefresh_habitual_phrases_once() -> None:
             logger.warning(f"[HabitualPhrases] {raw_name}: 重算失败，跳过: {type(e).__name__}")
 
 
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+def _log_habitual_phrase_round_error(
+    _name: str,
+    exc: Exception,
+    _consecutive_failures: int,
+    _next_delay: float,
+) -> None:
+    logger.warning(f"[HabitualPhrases] 本轮失败，下一轮再试: {type(exc).__name__}: {exc}")
+
+
 async def _periodic_habitual_phrase_loop():
     """Fire-and-forget: first check _INITIAL_DELAY_HABITUAL_PHRASES seconds after startup.
 
     Then every HABITUAL_PHRASE_POLL_INTERVAL seconds. A round body that raises
     is logged and the loop sleeps on to the next one.
     """
-    await asyncio.sleep(_INITIAL_DELAY_HABITUAL_PHRASES)
-    while True:
-        try:
-            await _arefresh_habitual_phrases_once()
-        except Exception as e:
-            logger.warning(f"[HabitualPhrases] 本轮失败，下一轮再试: {type(e).__name__}: {e}")
-        await asyncio.sleep(HABITUAL_PHRASE_POLL_INTERVAL)
+    await default_loop_scheduler.run_loop("habitual_phrases")
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="habitual_phrases",
+        tick=lambda: _arefresh_habitual_phrases_once(),
+        initial_delay=lambda: _INITIAL_DELAY_HABITUAL_PHRASES,
+        interval=lambda: HABITUAL_PHRASE_POLL_INTERVAL,
+        sleep_fn=_sleep,
+        on_error=_log_habitual_phrase_round_error,
+        log_tag="HabitualPhrases",
+        loop_factory=lambda: _periodic_habitual_phrase_loop(),
+    ),
+    replace=True,
+)

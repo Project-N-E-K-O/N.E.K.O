@@ -89,7 +89,7 @@ def test_repeat_suppressed_break_reminder_consumes_pending_source(
 
     service._consume_repeat_suppressed_break_reminder(
         mgr,
-        lanlan_name="Neko",
+        character_name="Neko",
         channel=channel,
     )
 
@@ -132,7 +132,7 @@ async def test_break_reminder_router_adapter_preserves_tuple_contract(
     )
 
     result = await break_reminder_adapter._deliver_break_reminder_via_llm(
-        lanlan_name="Neko",
+        character_name="Neko",
         mgr=object(),
         system_prompt="prompt",
         channel="work_break",
@@ -177,7 +177,7 @@ async def test_break_reminder_respects_round_ownership(monkeypatch, retired) -> 
     round_id = "retired-round" if retired else "current-round"
 
     result = await break_reminders._deliver_break_reminder_via_llm(
-        lanlan_name="Neko",
+        character_name="Neko",
         mgr=mgr,
         config_manager=config_manager,
         system_prompt="prompt",
@@ -256,7 +256,7 @@ async def test_break_reminder_stops_when_round_retires_during_generation(
     )
 
     result = await break_reminders._deliver_break_reminder_via_llm(
-        lanlan_name="Neko",
+        character_name="Neko",
         mgr=mgr,
         config_manager=config_manager,
         system_prompt="prompt",
@@ -352,7 +352,7 @@ async def test_recent_user_query_skips_proactive_search(monkeypatch) -> None:
 
     result = await music_recommendation._fetch_music_with_fallback(
         "童年",
-        lanlan_name=scope,
+        character_name=scope,
     )
 
     assert result is None
@@ -372,7 +372,7 @@ async def test_successful_proactive_query_is_remembered(monkeypatch) -> None:
 
     result = await music_recommendation._fetch_music_with_fallback(
         "童年",
-        lanlan_name=scope,
+        character_name=scope,
     )
 
     assert result is not None
@@ -415,7 +415,7 @@ async def test_music_failsafe_only_applies_to_strict_song_request(
         music_content=None,
         meme_content=None,
         proactive_lang="zh",
-        lanlan_name="YUI-fuzzy-data-flow",
+        character_name="YUI-fuzzy-data-flow",
     )
     strict_context = music_recommendation._build_music_dynamic_context(
         selected_music_link={"title": "Track"},
@@ -452,8 +452,12 @@ async def test_controlled_music_request_preserves_failure_reason() -> None:
 def test_music_playback_keeps_core_entrypoints_thin() -> None:
     core_dir = Path(__file__).parents[2] / "main_logic" / "core"
     streaming_source = (core_dir / "streaming.py").read_text(encoding="utf-8")
-    turn_source = (core_dir / "turn.py").read_text(encoding="utf-8")
-    tool_source = (core_dir / "tool_calling.py").read_text(encoding="utf-8")
+    turn_source = "\n".join(
+        (core_dir / name).read_text(encoding="utf-8") for name in ("turn.py", "reply_turn.py")
+    )
+    tool_source = "\n".join(
+        (core_dir / name).read_text(encoding="utf-8") for name in ("tool_calling.py", "tool_dispatch.py")
+    )
 
     assert "music_request" not in streaming_source
     assert "music_request" not in turn_source
@@ -696,7 +700,7 @@ def test_music_selection_trims_skipped_tracks_before_delivery_fallback() -> None
         lang="en",
         source_hash=lambda url, _title: url,
         should_skip_source=lambda key: key in skipped_urls,
-        lanlan_name="YUI",
+        character_name="YUI",
     )
 
     assert selection.link["title"] == "calm hiphop"
@@ -901,9 +905,9 @@ async def test_service_missing_manager_returns_domain_result() -> None:
     result = await service.handle_proactive_chat(
         contracts.ProactiveChatCommand(lanlan_name="Missing"),
         config_manager=SimpleNamespace(),
-        session_manager=SimpleNamespace(get=lambda lanlan_name: None),
+        session_manager=SimpleNamespace(get=lambda character_name: None),
         character_data=_CHARACTER_DATA,
-        game_route_active_for=lambda lanlan_name: False,
+        game_route_active_for=lambda character_name: False,
         break_config_manager_provider=lambda: SimpleNamespace(),
         run_mini_game_invite_short_circuit=AsyncMock(),
         push_mini_game_invite_options=AsyncMock(),
@@ -1022,9 +1026,9 @@ async def test_voice_fast_path_passes_request_locale_without_mutating_manager(
             render_language=render_language,
         ),
         config_manager=SimpleNamespace(),
-        session_manager=SimpleNamespace(get=lambda _lanlan_name: manager),
+        session_manager=SimpleNamespace(get=lambda _character_name: manager),
         character_data=_CHARACTER_DATA,
-        game_route_active_for=lambda _lanlan_name: False,
+        game_route_active_for=lambda _character_name: False,
         break_config_manager_provider=lambda: SimpleNamespace(),
         run_mini_game_invite_short_circuit=AsyncMock(),
         push_mini_game_invite_options=AsyncMock(),
@@ -1101,9 +1105,9 @@ async def test_voice_fast_path_switch_off_during_entry_awaits_ends_the_nudge_vis
             enabled_modes_provided=True,
         ),
         config_manager=SimpleNamespace(),
-        session_manager=SimpleNamespace(get=lambda _lanlan_name: manager),
+        session_manager=SimpleNamespace(get=lambda _character_name: manager),
         character_data=_CHARACTER_DATA,
-        game_route_active_for=lambda _lanlan_name: False,
+        game_route_active_for=lambda _character_name: False,
         break_config_manager_provider=lambda: SimpleNamespace(),
         run_mini_game_invite_short_circuit=AsyncMock(),
         push_mini_game_invite_options=AsyncMock(),
@@ -1247,7 +1251,7 @@ async def test_screen_and_window_sources_follow_live_vision_consent(monkeypatch,
     monkeypatch.setattr(preferences, "aload_global_conversation_settings", load_settings)
     collected_modes = []
 
-    async def fake_collect(*, command, enabled_modes, lanlan_name, log, community_locale=None):
+    async def fake_collect(*, command, enabled_modes, character_name, log, community_locale=None):
         collected_modes.append(list(enabled_modes))
         if case == "revoked-during":
             consent["enabled"] = False
@@ -1259,7 +1263,7 @@ async def test_screen_and_window_sources_follow_live_vision_consent(monkeypatch,
     modes, sources, withheld = await service._collect_sources_under_vision_consent(
         command=contracts.ProactiveChatCommand(lanlan_name="Yui"),
         enabled_modes=requested,
-        lanlan_name="Yui",
+        character_name="Yui",
         vision_consent_check=lambda: consent["enabled"],
     )
     assert withheld is (case not in ("granted", "no-vision-modes"))
@@ -1321,7 +1325,7 @@ async def test_withhold_revoked_vision_sources_keeps_other_sources(monkeypatch, 
     sources = {"vision": {}, "window": {}, "news": {}}
 
     withheld = await service._withhold_revoked_vision_sources(
-        sources, lambda: not declined, lanlan_name="Yui", stage="test",
+        sources, lambda: not declined, character_name="Yui", stage="test",
     )
 
     assert withheld is declined
@@ -1344,7 +1348,7 @@ async def test_withhold_revoked_vision_sources_keeps_other_sources(monkeypatch, 
 async def test_community_source_uses_round_locale_through_http(
     monkeypatch, auth_status, request_locale, render_locale, manager_locale, explicit, expected,
 ):
-    import httpx
+    import httpx2 as httpx
     from utils.web_scraper import trending_content
 
     # Coverage can preload the compatibility facade before the collector is
@@ -1376,7 +1380,7 @@ async def test_community_source_uses_round_locale_through_http(
         ))
         monkeypatch.setattr(trending_content.httpx, "AsyncClient", lambda **kwargs: isolated)
         modes, sources, withheld = await service._collect_sources_under_vision_consent(
-            command=command, enabled_modes=["community"], lanlan_name="Yui",
+            command=command, enabled_modes=["community"], character_name="Yui",
             vision_consent_check=AsyncMock(return_value=True), mgr=manager,
         )
     await isolated.aclose()
@@ -2085,7 +2089,7 @@ async def test_run_phase2_generation_swaps_degraded_prompt_when_privacy_enables_
             conversation_api_key="sk-test",
             conversation_provider_type=None,
         ),
-        lanlan_name="Yui",
+        character_name="Yui",
         proactive_lang="en",
         master_name="Master",
         system_prompt="prompt WITH activity_scores",
@@ -2172,7 +2176,7 @@ async def test_run_phase2_generation_rechecks_live_consent_after_privacy_check(
             conversation_api_key="sk-test",
             conversation_provider_type=None,
         ),
-        lanlan_name="Yui",
+        character_name="Yui",
         proactive_lang="en",
         master_name="Master",
         system_prompt="prompt WITH screen context",

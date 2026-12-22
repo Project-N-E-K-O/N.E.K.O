@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_widget_mode_model_load_cancellation_contract_is_removed() -> None:
     paths = [
-        ROOT / "static" / "app" / "app-widget-mode.js",
+        ROOT / "frontend/app-shell/src/foundation/app-widget-mode.ts",
         ROOT / "static" / "live2d" / "live2d-model.js",
         ROOT / "static" / "vrm" / "vrm-manager.js",
         ROOT / "static" / "mmd" / "mmd-manager.js",

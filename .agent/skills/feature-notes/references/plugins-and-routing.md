@@ -1,6 +1,6 @@
 # 插件写路由守卫、依赖同步、入口元数据、FastAPI 路由树
 
-插件开发本身的规范见 `.agent/skills/neko-plugin/`。这里只记宿主这侧容易被反复质疑的既定规则。
+插件开发本身的规范见 `docs/plugins/`（精简版在 `.agent/skills/neko-plugin/`）。这里只记宿主这侧容易被反复质疑的既定规则。
 
 ## 1. 插件服务器写路由的守卫档位
 
@@ -12,7 +12,7 @@
 
 ## 2. `neko-plugin` 依赖同步（`plugin/neko_plugin_cli/core/vendor_sync.py`）
 
-- 同步实现在 `core/vendor_sync.py`，CLI 的 `commands/deps_cmd.py` 只是薄适配层；插件制作工作台的「依赖」页（`plugin/server/application/plugin_project_python_packages.py`）调用同一份实现，打包版也能同步，uv 和 Python 由公共层 `plugin/server/infrastructure/plugin_tool_runtime.py` 按需准备（`prepare_tool_runtime()` 准备、`read_tool_runtime_status()` 只读状态），其他打包版插件工具也接同一层。
+- 同步实现在 `core/vendor_sync.py`，CLI 的 `commands/deps_cmd.py` 只是薄适配层；插件工坊的「依赖」页（`plugin/server/application/plugin_project_python_packages.py`）调用同一份实现，打包版也能同步，uv 和 Python 由公共层 `plugin/server/infrastructure/plugin_tool_runtime.py` 按需准备（`prepare_tool_runtime()` 准备、`read_tool_runtime_status()` 只读状态），其他打包版插件工具也接同一层。
 - 识别链接 / junction 的 `is_link` 在 `core/fs_links.py`，`vendor_sync`、`validate_cmd`、`templates/agent_kit.py` 共用这一份。
 
 - **本项目强制用 uv。** 往 `vendor/` 装依赖一律是 `uv pip install --python <目标解释器> --target <目录>`。这是 uv 自己的安装器，不是 pip，目标解释器里不需要有 pip，读的是 uv 的配置。
@@ -29,7 +29,7 @@
 
 打包元数据（`plugin.meta.json`）的 schema 规则、`/plugins` 接口里「已注册 handler 优先、静态预览补剩下的」这条，归在插件宿主那份文档里（`.agent/skills/plugin-host-pitfalls/`）。这里只补它没有的两条：
 
-- 配置文件里的 `[[entries]]` 表只在服务端生效，**插件子进程看不到**：子进程里的入口元数据来自 `collect_entries()` 和成员扫描（`plugin/core/host.py`），只有装饰器写的那份。想让配置里的入口契约在子进程里生效，得把生效后的契约随配置发进子进程，不能让子进程自己读 `plugin.toml`（那样拿不到用户的运行时覆盖）。
+- 配置文件里的 `[[plugin.entries]]` 表只在服务端生效，**插件子进程看不到它的内容**：子进程里的入口元数据来自 `collect_entries()` 和成员扫描（`plugin/core/child_runner.py`），只有装饰器写的那份。唯一的例外是入口 id：宿主在启动时把这张表里的 id 随 `manifest_entry_ids` 发给子进程一次，用来判断哪些没有装饰器的方法可以被调用（`plugin/core/entry_executor.py`）；改了这张表要重启插件才生效。想让配置里的入口契约在子进程里生效，得把生效后的契约随配置发进子进程，不能让子进程自己读 `plugin.toml`（那样拿不到用户的运行时覆盖）。
 - 配置声明的入口字段统一经 `plugin/core/registry.py` 的 `_normalized_entry_declaration` 规范化，`scan_static_metadata` 和入口预览共用这一个函数。不要在别处再写一套类型转换。
 
 ## 4. FastAPI 路由树
@@ -43,6 +43,6 @@
 
 ## 6. 公共知识库的边界
 
-- 知识库是 Memory Server 下的独立子系统（`knowledge/` 包，路由在 `app/memory_server/knowledge_routes.py`）。Main 这侧只有 HTTP 薄层：`main_logic/public_knowledge.py`、`main_routers/public_knowledge_router.py`；插件侧经 `plugin/server/routes/knowledge_bridge.py`。
-- `scripts/check_module_layering.py` 禁止 `main_logic/`、`main_routers/`、`app/main_server/` import `knowledge`。需要知识库的数据就走 HTTP，不要为了省一次调用去 import。
+- 知识库是 Memory Server 下的独立子系统（`services/knowledge/` 包，路由在 `app/memory_server/knowledge_routes.py`）。Main 这侧只有 HTTP 薄层：`main_logic/public_knowledge.py`、`main_routers/public_knowledge_router.py`；插件侧经 `plugin/server/routes/knowledge_bridge.py`。
+- `scripts/check_module_layering.py` 禁止 `main_logic/`、`main_routers/`、`app/main_server/` import `services.knowledge`。需要知识库的数据就走 HTTP，不要为了省一次调用去 import。
 - 架构说明见 `docs/architecture/knowledge-architecture.md`。

@@ -215,7 +215,7 @@ def build_console_router(
     router = APIRouter(prefix="/console", dependencies=[Depends(authorized)])
     # The download that was started from here, and why the last one failed
     # when the installation itself does not say (dsh was in use).
-    install: dict[str, Any] = {"task": None, "error": None}
+    installs: dict[str, dict[str, Any]] = {}
 
     # -- the switches, and the browser the tools use -----------------------
     #
@@ -259,8 +259,105 @@ def build_console_router(
 
     # -- the runtime ------------------------------------------------------
 
+    def install_of(name: str) -> dict[str, Any]:
+        """The installing of a runtime: the task at it, and why the last one came to nothing."""
+        return installs.setdefault(name, {"task": None, "error": None})
+
+    async def start_install(host: Any, name: str) -> None:
+        """Start downloading and installing a runtime, unless that is under way. Its status says how far it is."""
+        install = install_of(name)
+        running = install["task"]
+        if running is not None and not running.done():
+            return
+        install["error"] = None
+
+        async def work() -> None:
+            try:
+                await host.install_runtime(name)
+            except Exception as exc:  # noqa: BLE001 - shown to the user by the next status
+                install["error"] = str(exc)
+                logger.warning("installing %s failed (exc_type=%s)", name, type(exc).__name__)
+
+        install["task"] = asyncio.create_task(work())
+
+    async def uninstall(host: Any, name: str, *, purge: bool) -> None:
+        """Remove a runtime; refused while it is downloaded, and where it says itself why it is not removed.
+
+        The codes of dsh are those its page has words for; any other
+        runtime is refused with its name and what it said.
+        """
+        install = install_of(name)
+        running = install["task"]
+        if running is not None and not running.done():
+            raise _refuse(409, "dsh_downloading" if name == "dsh" else "runtime_installing", runtime=name)
+        try:
+            await host.uninstall_runtime(name, purge=purge)
+        except Exception as exc:  # noqa: BLE001 - a runtime's own error, imported nowhere here
+            if isinstance(exc, LookupError) or not host.runtime_refused(name, exc):
+                raise
+            code = (_error_code(str(exc)) or "dsh_install") if name == "dsh" else "runtime_refused"
+            raise _refuse(409, code, runtime=name, message=str(exc)) from None
+        install["error"] = None
+
+    def with_install(item: dict[str, Any]) -> dict[str, Any]:
+        """A runtime as the host lists it, with whether it is being installed and why the last try came to nothing."""
+        install = install_of(item["name"])
+        running = install["task"]
+        installing = running is not None and not running.done()
+        return {**item, "installing": installing, "install_error": None if installing else install["error"]}
+
+    async def runtimes_view(host: Any) -> dict[str, Any]:
+        listed = await host.runtimes()
+        return {"success": True, **listed, "runtimes": [with_install(item) for item in listed["runtimes"]]}
+
+    @router.get("/runtimes")
+    async def list_runtimes() -> dict[str, Any]:
+        """Return every runtime a task agent may run in, what each can do, and the one new work goes to."""
+        return await runtimes_view(await get_host())
+
+    @router.post("/runtimes/default")
+    async def set_default_runtime(payload: dict[str, Any]) -> dict[str, Any]:
+        """Set the runtime new work goes to when nothing says otherwise: ``runtime`` is its name."""
+        host = await get_host()
+        try:
+            await host.set_default_runtime(str((payload or {}).get("runtime")))
+        except ValueError:
+            raise _refuse(400, "bad_preference") from None
+        return await runtimes_view(host)
+
+    async def optional_runtime(host: Any, name: str) -> dict[str, Any]:
+        """An optional runtime with what its installation says of itself; 404 for any other name."""
+        try:
+            return with_install(await host.runtime_status(name))
+        except LookupError:
+            raise _refuse(404, "no_runtime") from None
+
+    @router.get("/runtimes/{name}")
+    async def get_one_runtime(name: str) -> dict[str, Any]:
+        """Return an optional runtime, with what its installation says of itself."""
+        return {"success": True, "runtime": await optional_runtime(await get_host(), name)}
+
+    @router.post("/runtimes/{name}/install")
+    async def install_runtime(name: str) -> dict[str, Any]:
+        """Start downloading and installing an optional runtime; ``GET /console/runtimes`` says whether it is at it."""
+        host = await get_host()
+        await optional_runtime(host, name)
+        await start_install(host, name)
+        return await runtimes_view(host)
+
+    @router.post("/runtimes/{name}/uninstall")
+    async def uninstall_runtime(name: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Remove an optional runtime; with ``purge`` also what it kept."""
+        host = await get_host()
+        await optional_runtime(host, name)
+        await uninstall(host, name, purge=(payload or {}).get("purge") is True)
+        return await runtimes_view(host)
+
+    # What follows is about dsh alone: its page, and its plugins.
+
     async def runtime_view(host: Any) -> dict[str, Any]:
         status = await host.dsh_status()
+        install = install_of("dsh")
         running = install["task"]
         if running is not None and not running.done():
             # From the press of the button on, not only once the first bytes arrive.
@@ -269,6 +366,8 @@ def build_console_router(
         return {
             "success": True,
             "dsh": {**status, "last_error": error, "last_error_code": _error_code(error)},
+            # Every runtime new work can go to, for the choice on the same page.
+            **{key: value for key, value in (await runtimes_view(host)).items() if key in ("default", "runtimes")},
             # ``plugins``, and what else there is to show of them (``nekopower.dsh.plugins.DshPlugins.overview``).
             **await host.dsh_plugins(),
         }
@@ -280,7 +379,7 @@ def build_console_router(
 
     @router.post("/runtime/preference")
     async def set_runtime_preference(payload: dict[str, Any]) -> dict[str, Any]:
-        """Set which runtime new commissions run in: ``auto`` (dsh when installed) or ``builtin``."""
+        """Set the runtime new commissions go to, by name. ``auto``, which an earlier build had, is ``builtin``."""
         host = await get_host()
         try:
             await host.set_dsh_preference(str((payload or {}).get("preference")))
@@ -292,34 +391,14 @@ def build_console_router(
     async def install_dsh() -> dict[str, Any]:
         """Start downloading and installing dsh; ``GET /console/runtime`` says how far it is."""
         host = await get_host()
-        running = install["task"]
-        if running is None or running.done():
-            install["error"] = None
-
-            async def work() -> None:
-                try:
-                    await host.install_dsh()
-                except Exception as exc:  # noqa: BLE001 - shown to the user by the next status
-                    install["error"] = str(exc)
-                    logger.warning("installing dsh failed (exc_type=%s)", type(exc).__name__)
-
-            install["task"] = asyncio.create_task(work())
+        await start_install(host, "dsh")
         return await runtime_view(host)
 
     @router.post("/runtime/dsh/uninstall")
     async def uninstall_dsh(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Remove dsh; with ``purge`` also what it kept (its sessions, the plugins the user added)."""
         host = await get_host()
-        running = install["task"]
-        if running is not None and not running.done():
-            raise _refuse(409, "dsh_downloading")
-        try:
-            await host.uninstall_dsh(purge=(payload or {}).get("purge") is True)
-        except Exception as exc:  # noqa: BLE001 - DshUnavailable, imported nowhere here
-            if type(exc).__name__ != "DshUnavailable":
-                raise
-            raise _refuse(409, _error_code(str(exc)) or "dsh_install") from None
-        install["error"] = None
+        await uninstall(host, "dsh", purge=(payload or {}).get("purge") is True)
         return await runtime_view(host)
 
     # A change of dsh's plugins takes as long as fetching them does: each
@@ -1077,28 +1156,38 @@ def build_console_router(
 
     @router.post("/familiars")
     async def make_familiar(payload: dict[str, Any]) -> dict[str, Any]:
-        """Make a task agent for something lasting: a new project and its own session. Nothing is started."""
+        """Make a task agent for something lasting: a new project and its own session. Nothing is started.
+
+        ``runtime`` is the one it is to run in and nowhere else (``GET /console/runtimes``);
+        without it, it runs where new work goes.
+        """
         payload = payload or {}
         fields = {
             name: text_of(payload, name) or ""
-            for name in ("name", "preset", "title", "duty", "description", "rules")
+            for name in ("name", "preset", "title", "duty", "description", "rules", "runtime")
         }
         workdir = payload.get("workdir")
         if workdir is not None and not isinstance(workdir, str):
             raise _refuse(400, "bad_text", field="workdir")
-        lanlan_name = payload.get("lanlan_name")
-        if not isinstance(lanlan_name, str) or not lanlan_name.strip():
-            lanlan_name = await character() if character is not None else None
+        character_name = payload.get("lanlan_name")
+        if not isinstance(character_name, str) or not character_name.strip():
+            character_name = await character() if character is not None else None
         host = await get_host()
         try:
             # With no preset named, one that does the work: a boss only hands work on to the others.
             made = await host.open_session(
-                lanlan_name or "", fields["name"], preset=fields["preset"] or "general", title=fields["title"],
+                character_name or "", fields["name"], preset=fields["preset"] or "general", title=fields["title"],
                 duty=fields["duty"], description=fields["description"], workdir=workdir or None, rules=fields["rules"],
+                runtime=fields["runtime"].strip(),
             )
         except ValueError as exc:
+            from nekopower.host.runtimes import RUNTIME_REFUSALS
+
             code = str(exc)
-            known = ("no_character", "bad_name", "name_taken", "bad_preset", "not_absolute", "not_a_directory", "host_directory")
+            known = (
+                "no_character", "bad_name", "name_taken", "bad_preset", "not_absolute", "not_a_directory", "host_directory",
+                *RUNTIME_REFUSALS,
+            )
             raise _refuse(400, code if code in known else "bad_name") from None
         return {"success": True, **made}
 
@@ -1301,6 +1390,23 @@ def build_console_router(
         host = await get_host()
         if not await host.tell(commission_id, text):
             # It is over, or not one a task agent works on: nothing took the sentence.
+            raise _refuse(409, "not_taken")
+        return {"success": True}
+
+    @router.post("/commissions/{commission_id}/use-builtin")
+    async def give_commission_to_builtin(commission_id: str) -> dict[str, Any]:
+        """Have the built-in runtime take a commission that could not start in the one it was asked to run in.
+
+        For one whose detail has ``stuck_on_runtime``. It starts anew with
+        what it was given, and its session stays with the built-in runtime.
+        """
+        host = await get_host()
+        try:
+            taken = await host.give_to_builtin(commission_id)
+        except LookupError:
+            raise _refuse(404, "no_commission") from None
+        if not taken:
+            # Not stuck on that, or taken up meanwhile.
             raise _refuse(409, "not_taken")
         return {"success": True}
 
@@ -1580,9 +1686,9 @@ def build_console_router(
 
     async def whose(payload: dict[str, Any]) -> str:
         """Return the character a task agent is for: the one the page names, else the one the user is with now."""
-        lanlan_name = payload.get("lanlan_name")
-        if isinstance(lanlan_name, str) and lanlan_name.strip():
-            return lanlan_name
+        character_name = payload.get("lanlan_name")
+        if isinstance(character_name, str) and character_name.strip():
+            return character_name
         return (await character() if character is not None else None) or ""
 
     @router.post("/familiars/member")
@@ -1959,8 +2065,8 @@ def build_console_router(
         """Return a page of what was said in a task agent's session, the last entries first asked for.
 
         ``before`` is the place a page before gave; ``at`` asks for the one
-        entry that begins there, whole. A session dsh holds, or one nothing
-        was said in, answers ``readable`` false with the reason.
+        entry that begins there, whole. A session another runtime holds, or
+        one with no record, answers ``readable`` false with the reason.
         """
         place = whole_number(before, "bad_place")
         rows = whole_number(limit, "bad_limit", least=1)
@@ -1981,8 +2087,8 @@ def build_console_router(
     async def search_transcript(session_id: str, q: str | None = None) -> dict[str, Any]:
         """Return where the words ``q`` occur in what was said in a task agent's session, the latest first.
 
-        Each hit is opened whole with ``transcript?at=``. A session dsh
-        holds, or one nothing was said in, answers ``readable`` false.
+        Each hit is opened whole with ``transcript?at=``. If there is no local
+        record the reason matches the transcript page.
         """
         if not isinstance(q, str) or not q.split() or len(q) > _QUERY_LIMIT:
             raise _refuse(400, "bad_query")
@@ -2342,9 +2448,9 @@ def build_console_router(
         project_raw = body.get("project")
         project = scope(project_raw)[0] if project_raw is not None else None
         session_id = text_of(body, "session_id")
-        lanlan_name = body.get("lanlan_name")
-        if not isinstance(lanlan_name, str) or not lanlan_name.strip():
-            lanlan_name = (await character() if character is not None else None) or ""
+        character_name = body.get("lanlan_name")
+        if not isinstance(character_name, str) or not character_name.strip():
+            character_name = (await character() if character is not None else None) or ""
         expires_at = parse_finite_float(body.get("expires_at"), "expires_at")
         jitter_seconds = parse_finite_float(body.get("jitter_seconds"), "jitter_seconds")
 
@@ -2354,7 +2460,7 @@ def build_console_router(
                 name=name,
                 schedule=schedule,
                 prompt=prompt,
-                lanlan_name=lanlan_name,
+                lanlan_name=character_name,
                 recurring=recurring,
                 project=project,
                 session_id=session_id or None,

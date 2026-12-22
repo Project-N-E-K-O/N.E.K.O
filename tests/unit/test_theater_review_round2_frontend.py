@@ -21,12 +21,14 @@ real chat-window host modules) inside node ``vm`` contexts and pin:
   relay playback boundaries back.
 """
 
+import json
 from pathlib import Path
 import shutil
 
 import pytest
 
 from tests.node_harness import run_node_stdin
+from tests.static_app_parts import resolve_migrated_part_path
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,7 +118,8 @@ function createContext(options = {}) {
   window.window = window;
   vm.createContext(window);
   for (const path of ['static/js/theater_transport.js', 'static/app/app-theater-runtime.js']) {
-    vm.runInContext(fs.readFileSync(path, 'utf8'), window, { filename: path });
+    vm.runInContext(path === 'static/app/app-theater-runtime.js'
+      ? require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript(path) : fs.readFileSync(path, 'utf8'), window, { filename: path });
   }
   function emit(name, detail) { (listeners[name] || []).slice().forEach(fn => fn({ type: name, detail })); }
   function fireDueTimeouts() {
@@ -527,25 +530,30 @@ function extract(source, startMarker, endMarker) {
 }
 function createHost() {
   const persisted = [];
-  const window = { location: { pathname: '/' } };
+  const localStorage = { setItem: (key, value) => persisted.push([key, value]), getItem: () => null };
+  const window = { location: { pathname: '/' }, localStorage, addEventListener() {} };
   window.window = window;
   const context = vm.createContext({
     window, console: { log() {}, info() {}, debug() {}, warn() {}, error() {} },
     setTimeout: () => 1, clearTimeout() {},
     AbortController: class { constructor() { this.signal = {}; } abort() {} },
     fetch: () => new Promise(() => {}),
-    document: { querySelector: () => null, addEventListener() {} },
-    localStorage: { setItem: (key, value) => persisted.push([key, value]), getItem: () => null },
+    document: { querySelector: () => null, addEventListener() {}, documentElement: { setAttribute() {} } },
+    localStorage,
     shouldPersistChatSurfaceModePreference: () => true,
     CHAT_SURFACE_MODE_STORAGE_KEY: 'neko.reactChatWindow.chatSurfaceMode',
   });
-  vm.runInContext(fs.readFileSync('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', 'utf8'),
-    context, { filename: 'message-bundle-actions-and-prompts.js' });
-  const I = window.__appReactChatWindowParts;
+  const { chatHostContext, runMigratedPartInContext } = require('./static/app-part-test-utils.cjs');
+  runMigratedPartInContext(
+    'static/app/app-react-chat-window/bootstrap-state-and-geometry.js',
+    context,
+  ).initBootstrapStateAndGeometry();
+  runMigratedPartInContext(
+    'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js',
+    context,
+  ).initMessageBundleActionsAndPrompts();
+  const I = chatHostContext(context);
   context.I = I;
-  // 真实的偏好写入函数（bootstrap），在同一上下文中运行。
-  const bootstrap = fs.readFileSync('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', 'utf8');
-  vm.runInContext(extract(bootstrap, 'I.persistChatSurfaceModePreference = function', '\n    I.readGalgameModePreference'), context);
   I.state = { chatSurfaceMode: 'full', compactChatState: 'default', viewProps: {}, messages: [],
     galgameOptions: [], galgameOptionsLoading: false, _galgameRequestSeq: 0, composerHidden: false,
     goodbyeComposerHidden: false, composerAttachments: [], homeTutorialInteractionLocked: false, homeTutorialInputLocked: false };
@@ -605,8 +613,30 @@ def test_theater_runtime_round2_contracts(_name, scenario):
     _run(RUNTIME_HARNESS + "\nasync function run() {\n" + scenario + "\n}\n")
 
 
+def _require_node_ts_transpile() -> None:
+    """Skip migrated-TS host scenarios only when neither esbuild nor Node stripTypeScriptTypes exists."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    utils_path = json.dumps(str(ROOT / "static" / "app-part-test-utils.cjs"))
+    probe = (
+        f"const {{ resolveEsbuild }} = require({utils_path});\n"
+        "let hasEsbuild = false;\n"
+        "try { hasEsbuild = Boolean(resolveEsbuild()); } catch (_) {}\n"
+        "const hasStrip = typeof require('node:module').stripTypeScriptTypes === 'function';\n"
+        "process.exit(hasEsbuild || hasStrip ? 0 : 2);\n"
+    )
+    result = run_node_stdin(node, probe, cwd=str(ROOT), capture_output=True, check=False, timeout=20)
+    if result.returncode == 2:
+        pytest.skip(
+            "TypeScript transpilation requires either esbuild or Node.js >=22.13.0 (module.stripTypeScriptTypes)"
+        )
+    assert result.returncode == 0, f"Node TS capability probe failed:\n{result.stdout}\n{result.stderr}"
+
+
 @pytest.mark.parametrize("_name,scenario", HOST_SCENARIOS, ids=[case[0] for case in HOST_SCENARIOS])
 def test_chat_host_round2_contracts(_name, scenario):
+    _require_node_ts_transpile()
     _run(HOST_HARNESS + "\nasync function run() {\n" + scenario + "\n}\n")
 
 
@@ -617,12 +647,12 @@ def _function_body(source: str, marker: str, length: int = 1400) -> str:
 
 def test_ordinary_text_drop_and_avatar_entries_share_the_theater_guard():
     """Every ordinary entry point consults the local-or-peer theater check before sending."""
-    source = (ROOT / "static/app/app-buttons.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(ROOT / "static/app/app-buttons.js").read_text(encoding="utf-8")
     helper = _function_body(source, "function isOrdinaryChatBlockedByTheater()", 400)
     assert "theaterRuntime.blocksOrdinaryChat()" in helper
     assert "theater.chatUnavailable" in source
 
-    text = source[source.index("async function sendTextPayload(rawText, options)"):source.index("mod.sendTextPayload = sendTextPayload;")]
+    text = source[source.index("async function sendTextPayload("):source.index("mod.sendTextPayload = sendTextPayload;")]
     assert text.index("isOrdinaryChatBlockedByTheater()") < text.index("return sendTextPayloadInternal(")
 
     drop_start = source.index("mod.sendAvatarDropPayload = async function sendAvatarDropPayload(payload)")

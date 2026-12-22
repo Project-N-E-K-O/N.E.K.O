@@ -5,7 +5,7 @@ import { fireEvent } from '@testing-library/dom'
 import fc from 'fast-check'
 import { buildUiKitBundle } from '../uiKitBundle'
 
-const runtimeSource = buildUiKitBundle().runtime
+const runtimeSource = buildUiKitBundle('en-US').runtime
 
 declare global {
   interface Window {
@@ -1132,6 +1132,43 @@ describe('hosted ui runtime', () => {
       expect(settled).not.toHaveBeenCalled()
 
       await vi.advanceTimersByTimeAsync(50000)
+      await expect(promise).rejects.toThrow('Hosted surface request timed out')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits for an entry without its own timeout as long as the entry may run', async () => {
+    vi.useFakeTimers()
+    try {
+      const requests: any[] = []
+      Object.defineProperty(window, 'parent', {
+        value: {
+          postMessage(message: any) {
+            if (message.type === 'neko-hosted-surface-request') requests.push(message)
+          },
+        },
+        configurable: true,
+      })
+
+      const promise = ui.api.call('render_report', {})
+      const settled = vi.fn()
+      promise.then(settled, settled)
+      const refresh = ui.api.refresh()
+      const refreshed = vi.fn()
+      refresh.then(refreshed, refreshed)
+      expect(requests.map((request) => [request.method, request.timeoutMs])).toEqual([
+        ['call', 315000],
+        ['refresh', 30000],
+      ])
+
+      // The entry ends at 300 s; only then may the panel give up on it.
+      await vi.advanceTimersByTimeAsync(300000)
+      await flushMicrotasks()
+      expect(refreshed).toHaveBeenCalled()
+      expect(settled).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(15000)
       await expect(promise).rejects.toThrow('Hosted surface request timed out')
     } finally {
       vi.useRealTimers()

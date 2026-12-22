@@ -11,10 +11,10 @@
 import { computed, inject } from 'vue'
 import type { ComputedRef, InjectionKey, Ref } from 'vue'
 import type { LocationQuery, RouteMeta, RouteRecordNameGeneric } from 'vue-router'
+import { iconBookEntry, iconCatEntry, iconFlask, iconGearEntry, iconPuzzleEntry, type NekoIconDef } from 'virtual:neko-icons'
 import { SETTINGS_ADVANCED_PATH, SETTINGS_PATH } from '@/components/settings/cards'
 
 export type SectionId = 'familiars' | 'plugins' | 'knowledge' | 'settings' | 'developer'
-export type NavIconName = 'cat' | 'puzzle' | 'book' | 'gear' | 'flask'
 
 export interface ConsoleTab {
   id: string
@@ -27,7 +27,8 @@ export interface ConsoleSection {
   id: SectionId
   /** Key of the entry's name. */
   label: string
-  icon: NavIconName
+  /** Its icon from the registry (static/avatar/avatar-ui-icons.js): the four sections an entry icon (iconXEntry), the developer center's 16px one a small one. */
+  icon: NekoIconDef
   /** Where the entry leads: its first tab. */
   to: string
   /** One tab is the entry's only page: no row of tabs is shown for it. */
@@ -50,7 +51,7 @@ const runtimeTab = (id: string) => `/familiars/runtime?tab=${id}`
 
 export const SECTIONS: readonly ConsoleSection[] = [
   {
-    id: 'familiars', label: 'nav.familiars', icon: 'cat', to: '/',
+    id: 'familiars', label: 'nav.familiars', icon: iconCatEntry, to: '/',
     tabs: [
       { id: 'now', label: 'console.now', to: '/' },
       { id: 'commissions', label: 'power.nav.commissions', to: '/familiars/commissions' },
@@ -59,7 +60,7 @@ export const SECTIONS: readonly ConsoleSection[] = [
     ],
   },
   {
-    id: 'plugins', label: 'nav.pluginsSection', icon: 'puzzle', to: '/plugins', guideId: 'sidebar-plugins',
+    id: 'plugins', label: 'nav.pluginsSection', icon: iconPuzzleEntry, to: '/plugins', guideId: 'sidebar-plugins',
     tabs: [
       { id: 'installed', label: 'console.installed', to: '/plugins' },
       { id: 'market', label: 'console.marketTab', to: '/market' },
@@ -68,18 +69,18 @@ export const SECTIONS: readonly ConsoleSection[] = [
     ],
   },
   {
-    id: 'knowledge', label: 'nav.knowledge', icon: 'book', to: '/knowledge',
+    id: 'knowledge', label: 'nav.knowledge', icon: iconBookEntry, to: '/knowledge',
     tabs: KNOWLEDGE_TABS.map(({ id, label }, index) => ({ id, label, to: index ? `/knowledge?tab=${id}` : '/knowledge' })),
   },
   {
-    id: 'settings', label: 'nav.settings', icon: 'gear', to: SETTINGS_PATH,
+    id: 'settings', label: 'nav.settings', icon: iconGearEntry, to: SETTINGS_PATH,
     tabs: [
       { id: 'common', label: 'console.settingsCommon', to: SETTINGS_PATH },
       { id: 'advanced', label: 'console.settingsAdvanced', to: SETTINGS_ADVANCED_PATH },
     ],
   },
   {
-    id: 'developer', label: 'nav.developer', icon: 'flask', to: '/dev',
+    id: 'developer', label: 'nav.developer', icon: iconFlask, to: '/dev',
     tabs: [{ id: 'developer', label: 'nav.developer', to: '/dev' }],
   },
 ]

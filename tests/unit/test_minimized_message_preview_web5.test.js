@@ -16,19 +16,21 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
+const {
+  domainSourcePaths,
+  initChatHostInContext,
+} = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 
 const PARTS_DIR = path.join(ROOT, 'static/app/app-react-chat-window');
 const read = (relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8').replace(/\r\n/g, '\n');
 const CHAT_HTML = read('templates/chat.html');
-const SURFACE_SCRIPTS = [...CHAT_HTML.matchAll(/<script src="\/(static\/app\/app-react-chat-window\/[^"?]+)/g)]
-  .map((match) => match[1]);
-const GAME_ROUTE_SYNC_SCRIPT = 'static/app/game-route-sync.js';
 const OVERLAY_HTML = (() => {
   const { document } = new JSDOM(CHAT_HTML).window;
   return document.getElementById('react-chat-window-overlay').outerHTML;
@@ -202,7 +204,8 @@ async function createWeb5Harness(t, options = {}) {
 
   const dom = new JSDOM(
     `<!doctype html><head><style>
-      .neko-minimized-message-frame { padding: 12px 0; border: 1px solid; --message-max-block-size: 280px; }
+      .neko-minimized-message-frame { --message-max-block-size: 280px; }
+      .neko-minimized-card { padding: 12px 0; border: 1px solid; }
       .neko-minimized-message-frame button { margin: 0; }
     </style></head><body class="${web ? '' : 'electron-chat-window neko-electron-runtime'}">${OVERLAY_HTML}</body>`,
     { url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only', pretendToBeVisual: true },
@@ -565,9 +568,9 @@ async function createWeb5Harness(t, options = {}) {
     page.gestures.push(event.detail);
   });
 
-  page.parts = w.__appReactChatWindowParts = {};
-  if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
-  for (const file of SURFACE_SCRIPTS) w.eval(read(file));
+  if (!web) w.eval(foundationScript('game-route-sync'));
+  const vmContext = dom.getInternalVMContext();
+  page.parts = initChatHostInContext(vmContext);
   await flush();
 
   // Spy on createNekoMinimizedMessageView's setOpen(true) to count double-flash regressions.
@@ -1156,16 +1159,15 @@ function stripNamedFunctionBlock(source, fnName) {
 
 test('static guard (Appendix #8): zero window/targetWindow screenX/screenY/screenLeft/screenTop/outerWidth/outerHeight reads outside legacy-desktop-shim.js readLegacyStandaloneWindowBounds', () => {
   const propPattern = /\b(?:window|targetWindow|self|globalThis)\.(screenX|screenY|screenLeft|screenTop|outerWidth|outerHeight)\b/g;
-  const files = fs.readdirSync(PARTS_DIR)
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => `static/app/app-react-chat-window/${name}`);
+  const files = domainSourcePaths(PARTS_DIR, { repoRoot: ROOT })
+    .map((absPath) => path.relative(ROOT, absPath).split(path.sep).join('/'));
   files.push('templates/chat.html');
 
   const violations = [];
   for (const relPath of files) {
     const raw = read(relPath);
     const cleaned = stripJsComments(raw);
-    if (relPath === 'static/app/app-react-chat-window/legacy-desktop-shim.js') {
+    if (relPath === 'frontend/app-shell/src/chat-host/legacy-desktop-shim.ts') {
       // Remove ONLY the brace-balanced `readLegacyStandaloneWindowBounds` helper body;
       // the rest of createLegacyDesktopShim (including watchers) must still be scanned.
       const outsideHelper = stripNamedFunctionBlock(cleaned, 'readLegacyStandaloneWindowBounds');
@@ -1188,9 +1190,8 @@ test('static guard (Appendix #8): zero window/targetWindow screenX/screenY/scree
 });
 
 test('static guard (V3-6 + WEB-PR-5 + C4): zero hostKind==="pet", zero legacy preview polling/wait symbols, explicit openWindow({ source: "user" })', () => {
-  const files = fs.readdirSync(PARTS_DIR)
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => `static/app/app-react-chat-window/${name}`);
+  const files = domainSourcePaths(PARTS_DIR, { repoRoot: ROOT })
+    .map((absPath) => path.relative(ROOT, absPath).split(path.sep).join('/'));
 
   const petHardcodes = [];
   for (const relPath of files) {
@@ -1201,7 +1202,7 @@ test('static guard (V3-6 + WEB-PR-5 + C4): zero hostKind==="pet", zero legacy pr
   }
   assert.deepEqual(petHardcodes, [], `forbidden hostKind === "pet" hardcode in: ${petHardcodes.join(', ')}`);
 
-  const previewSource = stripJsComments(read('static/app/app-react-chat-window/minimized-message-preview.js'));
+  const previewSource = stripJsComments(read('frontend/app-shell/src/chat-host/minimized-message-preview.ts'));
   for (const banned of [
     'watchSameWindowHidden',
     'SAME_WINDOW_HIDDEN_CHECK_MS',
@@ -2115,7 +2116,7 @@ test('PR #4945 review R6: visibilitychange retries deferred shrink, rejected pre
   await busyPage.hoverBall();
   assert.equal(busyPage.isOpen(), false, 'busy preview-room must not open preview');
   assert.deepEqual(busyPage.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed', 'preview-room']);
-  assert.equal(busyPage.state.bounds.height, 411);
+  assert.equal(busyPage.state.bounds.height, 571);
 
   // Next visible non-drag snapshot still triggers deferred preview-closed shrink!
   busyPage.pushSnapshot({

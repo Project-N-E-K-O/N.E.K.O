@@ -225,6 +225,10 @@ const messages: RuntimeSchedulerMessages = {
         title: '{plugin_id} usa execução dinâmica',
         desc: 'Detectado {first_detail} em {first_file}:{first_line}; importações estáticas liberam o pool',
       },
+      DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS: {
+        title: '{plugin_id} inicia processos filhos com asyncio',
+        desc: 'Detectado {first_detail} em {first_file}:{first_line}; no Windows isso não funciona em um processo compartilhado. subprocess.run dentro de asyncio.to_thread funciona nos dois',
+      },
       DEV_BLOCKED_FROM_SHARED_SERVICE: {
         title: '{plugin_id} declara um serviço local gerenciado',
         desc: '[plugin.service] sempre roda em processo dedicado por arquitetura',

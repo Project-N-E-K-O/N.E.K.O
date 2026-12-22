@@ -27,6 +27,9 @@ from main_routers.characters_router import voice_preview
 from utils.config_manager import get_config_manager
 from utils.tts import provider_registry
 
+# Saving the settings calls the memory server and the agent server; see the fixture.
+pytestmark = pytest.mark.usefixtures("no_sibling_services")
+
 
 def _write_core_config(cm, data: dict) -> None:
     cm.config_dir.mkdir(parents=True, exist_ok=True)

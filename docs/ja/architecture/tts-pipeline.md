@@ -95,7 +95,7 @@ HTTP sentence 系 worker（Gemini、MiniMax、CogTTS/GLM、Doubao、MiMo、Qwen 
 
 新しいユーザー活動が現在の発話を preempt したとき、session/turn path が中断を開始します。汎用 provider `on_interrupt` callback に依存しません。
 
-`_clear_tts_pipeline()` は response audio を drain し、live worker に `__interrupt__` を送り、text normalizer/stripper を reset し、短時間 mute を待ってから late audio と pending text を再度クリアします。
+`_clear_tts_pipeline()` は待機中の音声を取り除き、稼働中のワーカーに `__interrupt__` を送信して正規化状態をリセットします。同じ世代の `__interrupt_ack__` を期限まで待ち、所有権を再確認してから遅れて届いた音声と保留中のテキストを破棄します。
 
 Frontend には中断された `speech_id` を含む user activity も届き、正しい utterance の playback を停止できます。Mirror-speech が native-audio session でも external worker を保持し得るため、interruption gate は `use_tts` ではなく worker liveness です。
 
@@ -105,7 +105,7 @@ Worker は response queue に入れる前に provider output を 48,000 Hz、mon
 
 ブラウザは `audio_chunk` JSON header の次に raw binary audio を受けます。`speech_id` は header にあり PCM 内にはありません。
 
-別系統の microphone input queue は最大300件で、満杯時に最古を捨てます。これは session input streaming 用で、TTS request/response queue とは別です。
+マイク入力キューは TTS のリクエストキュー、レスポンスキューから独立しています。マイク入力キューは音声 2 秒分、かつ 256 フレームまで保持します。満杯になるとイベントループに一度制御を返し、経路を再確認します。有効なフレームを再試行しても追加できない場合はキューを空にして、そのターンを中止します。
 
 ## エラー復旧
 
@@ -132,7 +132,9 @@ Clone endpoint は DashScope 専用ではありません。CosyVoice 国内/国�
 
 | 関心事 | File |
 |---|---|
-| 経路選択、queue、中断、配信 | `main_logic/core/tts_runtime.py` |
+| 経路選択、テキストの正規化と音声フレーム | `main_logic/core/tts_runtime.py` |
+| ワーカーの起動制御、キューの引き継ぎ、中断と配信 | `main_logic/core/tts_pipeline.py` |
+| リソースの解放と所有権の記録 | `main_logic/core/tts_lifecycle.py`, `main_logic/core/tts_records.py` |
 | Provider dispatch/registration | `main_logic/tts_client/__init__.py` |
 | Provider worker | `main_logic/tts_client/workers/` |
 | 事前接続の予備 socket、HTTP keep-alive pool | `main_logic/tts_client/_preconnect.py`、`main_logic/tts_client/_http_pool.py` |

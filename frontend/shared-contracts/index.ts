@@ -3,10 +3,32 @@
  * (`frontend/app-shell`, `frontend/react-neko-chat`, etc.).
  *
  * Keep this module strictly type-only (zero runtime code, zero side effects)
- * so any package can import it via tsconfig `paths` without altering bundle output.
+ * so consumers can import workspace types without pulling in runtime modules.
  */
 
-export type ChatSurfaceMode = 'full' | 'compact' | 'minimized';
+export type {
+  ChatSurfaceMode,
+  ChatLaunchSource,
+  ChatSurfaceBounds,
+  ChatSurfaceCapabilities,
+  ChatRendererCommand,
+  ChatRendererCommandKind,
+  ChatSurfaceCommand,
+  ChatSurfaceCommandKind,
+  ChatSurfaceCommandResult,
+  ChatSurfaceGeometry,
+  ChatSurfaceHostKind,
+  ChatSurfaceLeaseOwner,
+  ChatSurfaceOwnerLease,
+  ChatSurfaceProtocolApi,
+  ChatSurfaceProtocolStatus,
+  ChatSurfaceSnapshot,
+  ChatSurfaceSnapshotIngestResult,
+  ChatSurfaceSuppressionReason,
+  CompactChatState,
+  MinimizedImplementation,
+  RestorableChatSurfaceMode,
+} from './chat-surface-protocol';
 
 export type AvatarKind = 'live2d' | 'vrm' | 'mmd' | 'pngtuber';
 
@@ -18,6 +40,7 @@ export type AvatarKind = 'live2d' | 'vrm' | 'mmd' | 'pngtuber';
 export type AppShellDomainName =
   | 'interpage'
   | 'ui'
+  | 'websocket'
   | 'chat-host-core'
   | 'chat-host-surface'
   | 'chat-host'

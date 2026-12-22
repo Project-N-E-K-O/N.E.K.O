@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.chat_styles import read_chat_styles
 from tests.node_harness import run_node_script
 
 
@@ -14,7 +15,6 @@ PREFERENCES_PATH = PROJECT_ROOT / "static" / "theme-manager.js"
 POPUP_PATH = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-popup.js"
 DARK_MODE_CSS_PATH = PROJECT_ROOT / "static" / "css" / "dark-mode.css"
 AVATAR_MENU_CSS_PATH = PROJECT_ROOT / "static" / "css" / "neko-avatar-menu.css"
-CHAT_STYLES_PATH = PROJECT_ROOT / "frontend" / "react-neko-chat" / "src" / "styles.css"
 INDEX_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "index.html"
 CHAT_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "chat.html"
 LOCALES_PATH = PROJECT_ROOT / "static" / "locales"
@@ -163,7 +163,7 @@ def test_ui_opacity_has_all_surface_adapters_and_no_model_popup_controls() -> No
         assert "/static/theme-manager.js" in template_source
         assert "/static/ui-opacity-preferences.js" not in template_source
 
-    chat_styles = CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    chat_styles = read_chat_styles()
     dark_mode_css = DARK_MODE_CSS_PATH.read_text(encoding="utf-8")
     chat_template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
 

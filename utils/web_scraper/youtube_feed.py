@@ -29,7 +29,7 @@ import json
 import time
 from typing import Any, Iterator
 
-import httpx
+import httpx2 as httpx
 
 from utils.cookies_login import credential_manager
 from utils.external_http_client import get_external_http_client

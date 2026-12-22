@@ -31,6 +31,15 @@ Providers live in the Memory Server and are reached over HTTP:
 What comes back becomes at most two user-role messages for the offline
 client (``omni_offline_client.TurnContext``): a resident knowledge block and
 an ephemeral turn block. Neither is ever saved anywhere.
+
+While NekoPower is on, a turn also carries the task note (``with_task_note``):
+a fixed reminder that a request is only acted on by a tool call made in the
+same turn. It is there until she makes such a call, and again after a task had
+to be filed for her: once the conversation shows her doing it she goes on, and
+the note would only have her act on small talk too (2026-12-20, five chat
+models). No provider makes it: it is added when the turn is handed to the
+session, so it neither waits for a lookup nor takes any of its budget. Turns
+she starts herself (a report, a plugin's message, a greeting) never get it.
 """
 
 from __future__ import annotations
@@ -41,6 +50,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Optional
 
 from config.prompts.prompts_sys import _loc, normalize_sys_prompt_locale
+from config.prompts.prompts_task_tools import DISPATCH_TOOL_NAME
 from config.prompts.prompts_turn_context import (
     TURN_CONTEXT_CORPUS_BEGIN,
     TURN_CONTEXT_CORPUS_END,
@@ -51,6 +61,7 @@ from config.prompts.prompts_turn_context import (
     TURN_CONTEXT_MEMORY_BEGIN,
     TURN_CONTEXT_MEMORY_END,
     TURN_CONTEXT_MEMORY_NOTE,
+    TURN_CONTEXT_TASK_NOTE,
     TURN_CONTEXT_TURN_BEGIN,
     TURN_CONTEXT_TURN_CLOSING,
     TURN_CONTEXT_TURN_END,
@@ -61,7 +72,8 @@ from config.turn_context_settings import (
     TURN_CONTEXT_MIN_REMAINING_SECONDS,
     TURN_CONTEXT_QUERY_MAX_CHARS,
 )
-from main_logic.omni_offline_client import TurnContext
+from main_logic.omni_offline_client import OmniOfflineClient, TurnContext
+from main_logic.proactive_delivery import DELIVERY_RETRACTED_KEY
 from utils.llm_client import HumanMessage
 from utils.logger_config import get_module_logger
 from utils.prompt_fence import fence_safe
@@ -136,7 +148,7 @@ async def _fetch_knowledge(
 
 async def _fetch_memory(
     port: int,
-    lanlan_name: str,
+    character_name: str,
     text: str,
     language: str,
     session_started_at: float | None,
@@ -151,7 +163,7 @@ async def _fetch_memory(
     if not bool((settings or {}).get(MEMORY_SETTING_KEY, True)):
         return None
     return await _post_json(
-        f"http://127.0.0.1:{port}/internal/memory/{lanlan_name}/turn_context",
+        f"http://127.0.0.1:{port}/internal/memory/{character_name}/turn_context",
         {
             "text": text,
             "budget_ms": max(_remaining_ms(deadline), _MIN_PROVIDER_BUDGET_MS),
@@ -166,7 +178,7 @@ async def _fetch_memory(
 def start_turn_context(
     *,
     port: int,
-    lanlan_name: str,
+    character_name: str,
     text: str,
     language: Optional[str],
     exclude_card_ids: Iterable[str] = (),
@@ -200,7 +212,7 @@ def start_turn_context(
         )
     job.tasks["memory"] = asyncio.create_task(
         _fetch_memory(
-            port, lanlan_name, query, language or job.language,
+            port, character_name, query, language or job.language,
             session_started_at, job.deadline, settings_loader,
             exclude_memory_ids=list(exclude_memory_ids),
         )
@@ -326,6 +338,56 @@ def _render_turn_context(results: dict[str, dict | None], language: str) -> Turn
         ephemeral=ephemeral,
         memory_ids=tuple(memory_ids),
     )
+
+
+def with_task_note(manager, turn_context, session, user_text, *, speech_id=None):
+    """``turn_context`` for a turn of the user's in a ``session`` that carries
+    the task tools; unchanged when it does not.
+
+    The turn is named, so that a task the post-turn check files for her can be
+    put back into it (``record_filed_task``), and gets the task note unless
+    her last task went out by a call of her own. ``speech_id`` is the id her
+    reply speaks under (default: the current one).
+    """
+    if not isinstance(session, OmniOfflineClient) or not str(user_text or "").strip():
+        return turn_context
+    tool = manager.tool_registry.get(DISPATCH_TOOL_NAME) if session.offers_tool(DISPATCH_TOOL_NAME) else None
+    if tool is None or tool.metadata.get("source") != "builtin":
+        # No task tools, or a plugin holds the name: not what the note is about.
+        return turn_context
+    from main_logic.self_settings.turn_check import get_live_conversation_id
+    from main_logic.toolkit.turn_check import user_turn_serial_is_noted, user_turn_serial_of
+    from utils.turn_check import user_turn_key
+
+    speech_id = speech_id or getattr(manager, "current_speech_id", None)
+    serial = user_turn_serial_of(manager, speech_id) if user_turn_serial_is_noted(manager, speech_id) else None
+    return replace(
+        turn_context if turn_context is not None else TurnContext(),
+        task_note=None if session.last_task_was_her_call(DISPATCH_TOOL_NAME) else _loc(
+            TURN_CONTEXT_TASK_NOTE, normalize_sys_prompt_locale(getattr(manager, "user_language", None)),
+        ),
+        turn_key=user_turn_key(get_live_conversation_id(manager), serial, user_text),
+    )
+
+
+def notice_is_on_record(session, callback) -> bool:
+    """Whether ``callback`` tells of a filed task that ``session`` shows in the
+    reply she agreed in already."""
+    key = callback.get("filed_task_key") if isinstance(callback, dict) else None
+    return bool(key) and isinstance(session, OmniOfflineClient) and session.shows_filed_task(key)
+
+
+def retract_notices_on_record(session, callbacks) -> bool:
+    """Retract the queued notices ``session`` has no need of; whether there was one.
+
+    Only for the session a text turn is being handed to, at that very moment: a
+    turn that takes the queue just leaves them there, as the session may still
+    be replaced before it is sent, and the new one shows no record.
+    """
+    on_record = [callback for callback in callbacks or () if notice_is_on_record(session, callback)]
+    for callback in on_record:
+        callback[DELIVERY_RETRACTED_KEY] = True
+    return bool(on_record)
 
 
 def describe(results: dict[str, dict | None], context: TurnContext | None) -> str:

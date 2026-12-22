@@ -49,9 +49,6 @@ _TUTORIAL_RUNTIME_ASSET_PATHS = tuple(sorted(
     for pattern in ("**/*.js", "**/*.json")
     for path in (_PROJECT_ROOT / "static/tutorial").glob(pattern)
 ))
-_AVATAR_UI_BUTTON_ASSET_PATHS = tuple(sorted(
-    (_PROJECT_ROOT / "static/avatar/avatar-ui-buttons").glob("*.js")
-))
 _CHARACTER_CARD_MANAGER_JS_PATHS = tuple(sorted(
     (_PROJECT_ROOT / "static/js/character_card_manager").glob("*.js")
 ))
@@ -95,7 +92,7 @@ def _template_static_asset_version_paths() -> tuple[Path, ...]:
     return tuple(sorted(paths))
 
 
-# App shell IIFE outputs are built into a gitignored directory. Register their
+# App shell outputs are built into a gitignored directory. Register their
 # absolute paths explicitly rather than relying on template scans (which skip
 # files that do not yet exist at import time) so rebuilding refreshes versions.
 _APP_SHELL_ASSET_VERSION_PATHS = (
@@ -103,6 +100,17 @@ _APP_SHELL_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-minimized-preview.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-guide-core.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-chat-sync.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-drawing-guess.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-visit-persona.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-terminal-boot.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-prompt-shared.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-agent-hud.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-crop-overlay.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-screen-inspection.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-settings-window.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-storage-location.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/init.js",
 )
 _TEMPLATE_STATIC_ASSET_VERSION_PATHS = _template_static_asset_version_paths()
@@ -139,6 +147,7 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/tutorial/core/universal-manager.js",
     _PROJECT_ROOT / "static/avatar/avatar-performance-stage.js",
     _PROJECT_ROOT / "static/avatar/avatar-runtime-host.js",
+    _PROJECT_ROOT / "static/avatar/avatar-3d-ui-anchor.js",
     _PROJECT_ROOT / "static/live2d/live2d-interaction.js",
     _PROJECT_ROOT / "static/live2d/live2d-init.js",
     _PROJECT_ROOT / "static/live2d/live2d-ui-buttons.js",
@@ -148,27 +157,14 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/pngtuber-core.js",
     _PROJECT_ROOT / "static/social-embed.js",
     _PROJECT_ROOT / "static/i18n-i18next.js",
-    _PROJECT_ROOT / "static/app/session-control-store.js",
-    _PROJECT_ROOT / "static/app/game-route-sync.js",
-    _PROJECT_ROOT / "static/app/app-auto-goodbye.js",
-    _PROJECT_ROOT / "static/app/app-widget-mode.js",
-    _PROJECT_ROOT / "static/app/app-widget-interaction.js",
-    _PROJECT_ROOT / "static/app/app-cat-mind.js",
-    _PROJECT_ROOT / "static/app/app-cat-mind-debug.js",
-    *_PROJECT_ROOT.glob("static/app/app-ui/*.js"),
     _PROJECT_ROOT / "static/common_ui.js",
     _PROJECT_ROOT / "static/common-ui-hud.js",
-    _PROJECT_ROOT / "static/app/cross-window-bus.js",
-    _PROJECT_ROOT / "static/app/cross-window-chat-mirror.js",
     _PROJECT_ROOT / "static/jukebox/music_ui.js",
     _PROJECT_ROOT / "static/css/music_ui.css",
     _PROJECT_ROOT / "static/assets/music/music-cover-placeholder.png",
     _PROJECT_ROOT / "static/game/games/soccer/soccer-demo.css",
     _PROJECT_ROOT / "static/game/games/soccer/soccer-neko-adapter.js",
     _PROJECT_ROOT / "static/game/games/soccer/soccer-demo.js",
-    *_PROJECT_ROOT.glob("static/app/app-react-chat-window/*.js"),
-    _PROJECT_ROOT / "static/app/app-chat-export.js",
-    *_AVATAR_UI_BUTTON_ASSET_PATHS,
     _PROJECT_ROOT / "static/subtitle/subtitle.js",
     _PROJECT_ROOT / "static/assets/neko-idle/cat1-question-mark.png",
     _PROJECT_ROOT / "static/assets/neko-idle/cat_model_change.gif",
@@ -205,7 +201,6 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/css/theater_selector.css",
     _PROJECT_ROOT / "static/js/theater_selector.js",
     _PROJECT_ROOT / "static/js/theater_market.js",
-    _PROJECT_ROOT / "static/app/app-theater-runtime.js",
     _PROJECT_ROOT / "static/vrm/motion/player.js",
     *_TUTORIAL_RUNTIME_ASSET_PATHS,
     *_THEATER_CURTAIN_ASSET_PATHS,
@@ -220,11 +215,6 @@ _REACT_CHAT_ASSET_VERSION_PATHS = (
     *_APP_SHELL_ASSET_VERSION_PATHS,
     _PROJECT_ROOT / "static/css/minimized-chat-message.css",
     _PROJECT_ROOT / "static/css/chat-yarn-ball.css",
-    *_PROJECT_ROOT.glob("static/app/app-react-chat-window/*.js"),
-    _PROJECT_ROOT / "static/app/app-chat-adapter.js",
-    _PROJECT_ROOT / "static/app/app-reply-tail.js",
-    _PROJECT_ROOT / "static/app/app-buttons.js",
-    _PROJECT_ROOT / "static/app/app-theater-runtime.js",
     _PROJECT_ROOT / "static/assets/neko-idle/thought-items/cat1-chat-angry.gif",
     *sorted(_PROJECT_ROOT.glob("static/assets/avatar-tools/**/*.png")),
     *sorted(_PROJECT_ROOT.glob("static/sounds/avatar-tools/**/*.mp3")),
@@ -387,9 +377,12 @@ async def watch_together(request: Request):
 @router.get("/badminton_demo", response_class=HTMLResponse)
 async def badminton_demo(request: Request):
     """Badminton challenge mini-game."""
+    from main_logic.role_runtime import settings
+
     templates = get_templates()
     return templates.TemplateResponse(request, "templates/badminton_demo.html", {
         "request": request,
+        "role_runtime_enabled": settings.enabled(),
         **_static_assets_ctx(),
     })
 
@@ -465,7 +458,7 @@ async def api_key_settings(request: Request):
 
 
 # Marker header the desktop shell checks before loading the settings page
-# (lanlan_frd src/main/settings-web-bridge.js, SETTINGS_WEB_PAGE_HEADER/MARKER).
+# (lanlan_frd src/main/settings/settings-web-bridge.js, SETTINGS_WEB_PAGE_HEADER/MARKER).
 SETTINGS_WINDOW_PAGE_HEADER = "X-Neko-Page"
 SETTINGS_WINDOW_PAGE_MARKER = "settings-window"
 

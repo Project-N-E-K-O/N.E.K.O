@@ -71,29 +71,6 @@ class DropdownManager {
         return option;
     }
 
-    static getVisualWidth(str) {
-        let width = 0;
-        for (const char of str) {
-            width += char.charCodeAt(0) > 127 ? 2 : 1;
-        }
-        return width;
-    }
-
-    static truncateText(text, maxVisualWidth) {
-        if (!text || DropdownManager.getVisualWidth(text) <= maxVisualWidth) {
-            return text;
-        }
-        let truncated = '';
-        let currentWidth = 0;
-        for (const char of text) {
-            const charWidth = char.charCodeAt(0) > 127 ? 2 : 1;
-            if (currentWidth + charWidth > maxVisualWidth - 3) break;
-            truncated += char;
-            currentWidth += charWidth;
-        }
-        return truncated + '...';
-    }
-
     constructor(config) {
         this.config = {
             buttonId: config.buttonId,
@@ -101,7 +78,7 @@ class DropdownManager {
             dropdownId: config.dropdownId,
             textSpanId: config.textSpanId,
             iconClass: config.iconClass,
-            iconSrc: config.iconSrc,
+            iconName: config.iconName,   // 登记表 static/avatar/avatar-ui-icons.js 里的名字
             defaultText: config.defaultText || '选择',
             defaultTextKey: config.defaultTextKey || null,  // i18n key for dynamic translation
             iconAlt: config.iconAlt || config.defaultText,
@@ -162,12 +139,10 @@ class DropdownManager {
 
         if (!this.textSpan || !icon) {
             const defaultText = this.getDefaultLabel();
-            const iconAlt = this.getIconAltText();
-
-            const iconElement = document.createElement('img');
-            iconElement.src = this.config.iconSrc;
-            iconElement.alt = iconAlt;
-            iconElement.className = this.config.iconClass;
+            const icons = typeof window !== 'undefined' ? window.NekoIcons : null;
+            const iconElement = icons && this.config.iconName
+                ? icons.create(this.config.iconName, { className: `nk-icon--sm mm-lead-icon ${this.config.iconClass}` })
+                : null;
 
             const textElement = document.createElement('span');
             textElement.className = 'round-stroke-text';
@@ -175,7 +150,8 @@ class DropdownManager {
             textElement.textContent = defaultText;
             textElement.setAttribute('data-text', defaultText);
 
-            this.button.replaceChildren(iconElement, textElement);
+            if (iconElement) this.button.replaceChildren(iconElement, textElement);
+            else this.button.replaceChildren(textElement);
             this.textSpan = textElement;
         }
     }
@@ -213,13 +189,12 @@ class DropdownManager {
             }
         }
 
-        const maxVisualWidth = this.config.maxVisualWidth || 13;
-        const displayText = DropdownManager.truncateText(text, maxVisualWidth);
         const hasFullTextLabel = !!(fullText && fullText !== defaultText);
         const accessibleLabel = hasFullTextLabel ? fullText : this.getIconAltText();
 
-        this.textSpan.textContent = displayText;
-        this.textSpan.setAttribute('data-text', displayText);
+        // 放整句，放不下时由 .round-stroke-text 按按钮的实际宽度省略；按字数截会把俄文、韩文这些窄字多截掉一半
+        this.textSpan.textContent = text;
+        this.textSpan.setAttribute('data-text', text);
 
         if (this.button) {
             this.button.title = accessibleLabel;
@@ -409,8 +384,11 @@ class DropdownManager {
         this.button?.parentElement?.classList.add('is-open');
         this.button?.setAttribute('aria-expanded', 'true');
         // 侧栏会裁切、会滚：菜单画到最上层，按按钮上下剩的高度封顶
+        // 宽度跟着选项走，最窄和按钮一样
+        this.dropdown.style.minWidth = `${this.button?.getBoundingClientRect().width || 0}px`;
         this._stopFloat = window.NekoUI?.floatMenu?.(this.dropdown, this.button, {
             maxHeight: 228,
+            width: 'own',
             onLost: () => this.hideDropdown()
         }) || null;
 
@@ -453,6 +431,7 @@ class DropdownManager {
         this._stopFloat = null;
         if (this.dropdown) {
             this.dropdown.style.display = 'none';
+            this.dropdown.style.minWidth = '';
             this.dropdown.classList.remove('has-scrollbar');
         }
         this.button?.parentElement?.classList.remove('is-open');

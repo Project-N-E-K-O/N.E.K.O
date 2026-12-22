@@ -100,7 +100,7 @@ def _make_mgr(websocket=None, sync_queue=None) -> LLMSessionManager:
 @pytest.mark.unit
 async def test_passthrough_writes_to_websocket_with_passthrough_metadata():
     """Connected websocket + non-empty text → send_json invoked once with
-    type=gemini_response, metadata.passthrough=True, source preserved."""
+    type=assistant_response, metadata.passthrough=True, source preserved."""
     ws = _FakeWebsocket(connected=True)
     mgr = _make_mgr(websocket=ws)
 
@@ -116,7 +116,7 @@ async def test_passthrough_writes_to_websocket_with_passthrough_metadata():
 
     assert ws.send_json.await_count == 1
     payload = ws.send_json.await_args.args[0]
-    assert payload["type"] == "gemini_response"
+    assert payload["type"] == "assistant_response"
     assert payload["text"] == "hello world"
     assert payload["isNewMessage"] is True
     assert payload["turn_id"] == "turn-1"
@@ -184,7 +184,7 @@ async def test_passthrough_skips_sync_message_queue():
 
     This is what distinguishes passthrough from
     ``mirror_assistant_output`` — the latter calls
-    ``send_lanlan_response`` which writes to ``sync_message_queue``,
+    ``send_character_response`` which writes to ``sync_message_queue``,
     causing cross_server to add an ``AIMessage`` to chat history.
     Passthrough must keep the LLM blind.
     """
@@ -679,6 +679,54 @@ def _hud_send_count(fake_mgr) -> int:
 
 
 @pytest.mark.unit
+async def test_direct_and_proactive_hud_frames_keep_distinct_optional_fields(monkeypatch):
+    from app import main_server
+    from config import USER_NOTIFICATION_ERROR_MAX_CHARS
+    from config.ws_events import WsEventType
+
+    manager = _hud_fake_mgr()
+    manager.lanlan_name = "Test"
+    manager.master_name = "Reader"
+    _patch_main_server(monkeypatch, manager)
+
+    built = []
+    frame = WsEventType.frame
+
+    def record(event, **fields):
+        payload = frame(event, **fields)
+        if event is WsEventType.AGENT_NOTIFICATION:
+            built.append(payload)
+        return payload
+
+    monkeypatch.setattr(WsEventType, "frame", record)
+    await main_server._handle_agent_event({
+        "event_type": "agent_notification", "lanlan_name": "Test",
+    })
+    await main_server._handle_agent_event({
+        "event_type": "agent_notification", "lanlan_name": "Test",
+        "text": "  direct  ", "source": "plugin", "status": "failed", "task_id": 42,
+        "ui_notice": {"fallback": "Hi {MASTER_NAME}"},
+        "error_message": "x" * (USER_NOTIFICATION_ERROR_MAX_CHARS + 1),
+    })
+    await main_server._handle_agent_event(_hud_event(["hud"], text="  Hi {LANLAN_NAME}  "))
+
+    sent = [call.args[0] for call in manager.websocket.send_json.await_args_list]
+    assert sent == built == [
+        {"type": "agent_notification", "text": "", "source": "brain", "status": "error"},
+        {
+            "type": "agent_notification", "text": "  direct  ", "source": "plugin", "status": "failed",
+            "task_id": "42", "ui_notice": {"fallback": "Hi Reader"},
+            "error_message": "x" * USER_NOTIFICATION_ERROR_MAX_CHARS,
+        },
+        {
+            "type": "agent_notification", "text": "Hi Test", "source": "brain", "status": "completed",
+            "task_id": "task-vis", "hud_notice": {"kind": "plugin", "id": "foo", "name": "foo"},
+        },
+    ]
+    assert all(type(payload["type"]) is str for payload in sent)
+
+
+@pytest.mark.unit
 async def test_visibility_chat_blind_chat_fires_hud_does_not(monkeypatch):
     """visibility=["chat"] + blind → chat passthrough fires, HUD does NOT.
 
@@ -775,11 +823,62 @@ async def test_visibility_absent_field_legacy_fires_hud(monkeypatch):
     assert _hud_send_count(fake_mgr) == 1
 
 
+def _sent_hud_notices(fake_mgr) -> list:
+    return [
+        c.args[0].get("hud_notice")
+        for c in fake_mgr.websocket.send_json.await_args_list
+        if c.args and isinstance(c.args[0], dict) and c.args[0].get("type") == "agent_notification"
+    ]
+
+
+_FROM_FOO = {"kind": "plugin", "id": "foo", "name": "Foo Plugin"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        # The HUD is the only place it can be seen.
+        ({}, [_FROM_FOO]),
+        ({"ai_behavior": "read", "delivery_mode": "passive"}, [_FROM_FOO]),
+        ({"source_label": ""}, [{**_FROM_FOO, "name": "foo"}]),
+        # In the chat as well, or about to be spoken about: the status line only.
+        ({"visibility": ["chat", "hud"]}, [None]),
+        ({"ai_behavior": "respond", "delivery_mode": "proactive"}, [None]),
+        # Never asked for the HUD: an event from before the visibility axis.
+        ({"visibility": None}, [None]),
+        # A task result has its own row in the task HUD.
+        ({"event_type": "task_result"}, [None]),
+        # Written with the old delivery="silent" / reply=False: the status line only, as before.
+        ({"legacy_silent": True}, [None]),
+        ({"legacy_silent": "yes"}, [_FROM_FOO]),
+        ({"visibility": ["chat"]}, []),
+        # What NekoPower says of itself, by topic.
+        (
+            {"source_kind": "system", "source_name": "", "channel": "nekopower", "ai_behavior": None,
+             "metadata": {"nekopower_kind": "receipt", "nekopower_reason": "low_disk"}},
+            [{"kind": "system", "id": "low_disk", "name": ""}],
+        ),
+    ],
+)
+async def test_hud_notice_marks_only_what_is_seen_nowhere_else(monkeypatch, changes, expected):
+    """The task HUD pops up for a text only when the user cannot get it any other way."""
+    from app import main_server
+
+    fake_mgr = _hud_fake_mgr()
+    _patch_main_server(monkeypatch, fake_mgr)
+    event = {**_hud_event(["hud"]), "source_label": "Foo Plugin", **changes}
+
+    await main_server._handle_agent_event(event)
+
+    assert _sent_hud_notices(fake_mgr) == expected
+
+
 # ──────────────────────────────────────────────────────────────────────
 # NO turn-end after a plugin chat render (was codex P2 — PR #1128)
 # ──────────────────────────────────────────────────────────────────────
 #
-# History: ``passthrough_to_chat_bubble`` sends a ``gemini_response``
+# History: ``passthrough_to_chat_bubble`` sends an ``assistant_response``
 # frame, which on the frontend opens an assistant turn lifecycle via
 # ``ensureAssistantTurnStarted``. Without a matching ``turn end`` /
 # ``turn end agent_callback`` system event, the assistant bubble stayed
@@ -799,7 +898,7 @@ async def test_chat_blind_render_emits_no_turn_end(monkeypatch):
     """visibility=["chat"] + blind → render_chat_blocks fires and
     handle_proactive_complete is NOT called. The chat_blocks frame opens no
     assistant turn, so there is none to close; the codex P2 regression this
-    used to guard (gemini_response bubble left "in-progress") can no longer
+    used to guard (assistant_response bubble left "in-progress") can no longer
     happen on this path.
     """
     from app import main_server
@@ -902,7 +1001,7 @@ async def test_chat_blind_passthrough_noop_skips_turn_end(monkeypatch):
     (see ``test_passthrough_send_failure_is_logged_not_raised`` and
     ``test_passthrough_handles_disconnected_websocket_gracefully`` above).
     In every such case the helper returns ``False`` — no
-    ``gemini_response`` was actually sent — so the frontend never opened
+    ``assistant_response`` was actually sent — so the frontend never opened
     an assistant turn lifecycle, and we must NOT emit a stray turn-end.
 
     The previous version of this test mocked the helper to raise, which

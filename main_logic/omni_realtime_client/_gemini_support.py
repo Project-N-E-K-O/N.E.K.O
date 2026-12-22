@@ -178,6 +178,12 @@ def _emit_gemini_import_diagnostic(import_error) -> None:
 
 
 class _GeminiMixin:
+    @property
+    def _gemini_live_one_model(self) -> bool:
+        """Only an explicit Live 1 model selects the new Bidi behavior."""
+        model = getattr(self, "model", None)
+        return isinstance(model, str) and model.lower().removeprefix("models/") == "gemini-live-1"
+
     def _tools_for_gemini_live(self) -> List[Any]:
         """Gemini Live SDK ``tools`` config — list of ``types.Tool``.
         Returns ``[]`` if no tools so caller can decide to keep the
@@ -199,7 +205,10 @@ class _GeminiMixin:
 
         try:
             # Create the Gemini client.
-            self._gemini_client = genai.Client(api_key=self.api_key, http_options={"api_version": "v1alpha"})
+            minimal = self._gemini_live_one_model
+            self._gemini_client = genai.Client(
+                api_key=self.api_key, http_options={"api_version": "v1beta" if minimal else "v1alpha"},
+            )
 
             # Configure the session. Gemini Live accepts multiple Tool instances simultaneously,
             # one for google_search and another for custom function_declarations.
@@ -233,6 +242,9 @@ class _GeminiMixin:
                     )
                 ),
             }
+            if minimal:
+                # Bidi minimal preserves one turn_complete per interaction.
+                config["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
             if gemini_tools:
                 config["tools"] = gemini_tools
 
@@ -350,6 +362,8 @@ class _GeminiMixin:
         - OpenAI / Qwen / GLM / Step / Free: ``input_audio_buffer.commit``
           followed by ``response.create``.
         """
+        if getattr(self, "_is_openai_live", False) is True:
+            return
         if self.turn_detection_mode != TurnDetectionMode.MANUAL:
             return
         if self._fatal_error_occurred:
@@ -569,6 +583,9 @@ class _GeminiMixin:
             function_responses.append(types.FunctionResponse(**kw))
         try:
             await session.send_tool_response(function_responses=function_responses)
+            if (getattr(self, "supports_activation_standby", False) is True
+                    and session is self._gemini_session):
+                self._note_live_result_sent()
         except Exception as e:
             logger.error("Gemini send_tool_response failed: %s", e)
 
@@ -582,7 +599,7 @@ class _GeminiMixin:
         the first place. It runs as a task this client owns and every caller
         awaits it through ``shield``, which matters because a caller here can
         genuinely be cancelled: besides ``close()``, the Gemini proactive
-        quarantine in ``_responses.py`` calls this from a fired task.
+        quarantine in ``_responses_gemini_quarantine.py`` calls this from a fired task.
         """
         if (
             not self._gemini_context_manager
@@ -1159,6 +1176,9 @@ class _GeminiMixin:
                             # turn, so keep their ownership snapshot aligned.
                             self._current_turn_host_id = self._read_host_turn_id()
                     else:
+                        # A late fragment reopens _is_responding for dispatch,
+                        # but a second turn_complete is not guaranteed.
+                        self._gemini_continuation = (self._connection_generation, self._turn_epoch)
                         observation = getattr(self, "_realtime_conversation_observation", None)
                         if proactive_token is not None and (
                             observation is None or observation.get("_proactive_token") != proactive_token

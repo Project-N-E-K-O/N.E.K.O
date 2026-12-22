@@ -67,7 +67,7 @@ def _original_history() -> list:
 
 async def _save_through_route(tmp_path, monkeypatch, build_chat, **request_fields):
     from main_routers import memory_router
-    import httpx
+    import httpx2 as httpx
     import utils.config_manager as config_manager_module
 
     recent_path = tmp_path / "Role" / "recent.json"

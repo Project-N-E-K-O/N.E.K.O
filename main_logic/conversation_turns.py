@@ -62,12 +62,12 @@ class ConversationTurnDispatcher:
 
     def __init__(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         language: str | None = None,
         privacy_check: Callable[[], bool] = _privacy_mode_active,
     ) -> None:
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self._language = normalize_turn_language(language)
         self._privacy_check = privacy_check
         self._sinks: list[ConversationTurnSink] = []
@@ -164,12 +164,12 @@ class TopicHookTurnSink:
 
 
 def create_default_turn_dispatcher(
-    lanlan_name: str,
+    character_name: str,
     activity_tracker,
     *,
     language: str | None = None,
 ) -> ConversationTurnDispatcher:
-    dispatcher = ConversationTurnDispatcher(lanlan_name, language=language)
+    dispatcher = ConversationTurnDispatcher(character_name, language=language)
     dispatcher.add_sink(ActivityTrackerTurnSink(activity_tracker))
     dispatcher.add_sink(
         TopicHookTurnSink(

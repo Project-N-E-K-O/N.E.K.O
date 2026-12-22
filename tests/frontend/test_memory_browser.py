@@ -11,6 +11,12 @@ from playwright.sync_api import BrowserContext, Page, expect
 from utils.file_utils import atomic_write_json
 
 
+def _memory_browser_source(project_root: Path) -> str:
+    scripts = project_root / "static/js"
+    paths = [scripts / "memory_browser.js", *sorted((scripts / "memory_browser").glob("*.js"))]
+    return "\n".join(path.read_text(encoding="utf-8") for path in paths)
+
+
 def test_recent_sync_notification_refreshes_saved_view_and_preserves_dirty_draft(mock_page, running_server, seed_memory_file):
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f'{running_server}/memory_browser?tab=recent')
@@ -2062,9 +2068,17 @@ def test_visit_report_stays_quiet_until_its_row_is_reached_and_keeps_what_was_wr
     expect(form.locator("input[type='checkbox']")).to_be_checked()
     expect(form.locator("textarea")).to_have_attribute("maxlength", "500")
 
-    form.locator(".nk-select").click()
+    # A scroll outside the menu dismisses it. Finish the form entrance and
+    # deliver the scroll event before the click opens the reason list.
+    _settle_animations(form)
+    trigger = form.locator(".nk-select")
+    trigger.evaluate("""async button => {
+        button.scrollIntoView({ block: 'center', behavior: 'instant' });
+        await new Promise(resolve => requestAnimationFrame(resolve));
+    }""")
+    trigger.click()
     options = mock_page.locator(".nk-select__menu:not([inert]) .nk-select__option")
-    assert [option.inner_text() for option in options.all()] == ["骚扰", "色情或性骚扰", "侵犯隐私", "垃圾信息或广告", "其他"]
+    expect(options).to_have_text(["骚扰", "色情或性骚扰", "侵犯隐私", "垃圾信息或广告", "其他"], use_inner_text=True)
     options.nth(3).click()
     form.locator("textarea").fill("一直在贴群二维码")
     form.locator(".nk-check").click()
@@ -2751,19 +2765,19 @@ def test_memory_browser_tutorial_frames_current_surfaces_and_restores_panels(
             timeout=5000,
         )
 
-    expect(title).to_have_text("🐱 角色记忆库")
+    expect(title).to_have_text("角色记忆库")
     expect(role_panel).to_be_visible()
     # The role list is a popup at every width: the tutorial opens it and frames the popup itself.
     _settle_animations(role_panel)
     assert_highlight_matches("#memory-role-panel")
 
     mock_page.locator(".driver-next").click()
-    expect(title).to_have_text("📝 浏览与校对记忆")
+    expect(title).to_have_text("浏览与校对记忆")
     expect(role_panel).to_be_visible()
     assert_highlight_matches(".editor")
 
     mock_page.locator(".driver-next").click()
-    expect(title).to_have_text("🧰 功能区")
+    expect(title).to_have_text("功能区")
     expect(role_panel).to_be_visible()
     assert_highlight_matches(".memory-global-actions")
 
@@ -5909,7 +5923,7 @@ def test_memory_browser_import_shows_what_was_picked_and_asks_in_the_shared_dial
 def test_memory_browser_responsive_motion_static_performance_contract() -> None:
     project_root = Path(__file__).parents[2]
     css = (project_root / "static/css/memory_browser.css").read_text(encoding="utf-8")
-    js = (project_root / "static/js/memory_browser.js").read_text(encoding="utf-8")
+    js = _memory_browser_source(project_root)
     template = (project_root / "templates/memory_browser.html").read_text(encoding="utf-8")
 
     # The role list is a popup under the name at every width. The fixed left column, its collapse
@@ -6060,7 +6074,7 @@ def test_memory_browser_responsive_motion_static_performance_contract() -> None:
 
 def test_memory_browser_post_merge_cleanup_static_contract() -> None:
     project_root = Path(__file__).parents[2]
-    js = (project_root / "static/js/memory_browser.js").read_text(encoding="utf-8")
+    js = _memory_browser_source(project_root)
     template = (project_root / "templates/memory_browser.html").read_text(encoding="utf-8")
 
     export_trigger = re.search(
@@ -7773,7 +7787,7 @@ def test_memory_browser_task4_static_visual_contract() -> None:
     project_root = Path(__file__).parents[2]
     css = (project_root / "static/css/memory_browser.css").read_text(encoding="utf-8")
     dark_css = (project_root / "static/css/dark-mode.css").read_text(encoding="utf-8")
-    js = (project_root / "static/js/memory_browser.js").read_text(encoding="utf-8")
+    js = _memory_browser_source(project_root)
     template = (project_root / "templates/memory_browser.html").read_text(encoding="utf-8")
 
     assert "transition: all" not in css
@@ -7846,6 +7860,9 @@ def test_memory_browser_task4_static_visual_contract() -> None:
     assert len(sheets) == 7
     scripts = [*sorted((project_root / "static/js").glob("memory_browser*.js")), project_root / "static/js/memory_habitual_phrases.js"]
     assert len(scripts) == 6
+    modules = sorted((project_root / "static/js/memory_browser").glob("*.js"))
+    assert modules
+    scripts.extend(modules)
     markup = project_root / "templates/memory_browser.html"
     for path in (*sheets, *scripts, markup):
         text = re.sub(r"/\*.*?\*/|<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S)
@@ -10764,7 +10781,7 @@ def test_memory_browser_export_icon_stands_still_with_reduced_motion(
         name = trigger.evaluate(
             """button => {
                 button.dataset.exportState = 'pending';
-                return getComputedStyle(button, '::before').animationName;
+                return getComputedStyle(button.querySelector('[data-export-icon="pending"]')).animationName;
             }"""
         )
         assert (name != "none") is turning, (motion, name)
@@ -16354,6 +16371,8 @@ def test_history_search_lists_hits_beside_their_context_and_returns_to_the_page(
     server = _serve_history(mock_page, {"测试猫娘": rows})
     _open_history(mock_page, running_server)
     scroller = mock_page.locator("#memory-history-items")
+    # The handwriting font can change row heights and Chromium's scroll anchor.
+    mock_page.evaluate("document.fonts.ready")
     mock_page.evaluate("document.getElementById('memory-history-items').scrollTop = 900")
     mock_page.wait_for_timeout(100)
     reading = _current_day(mock_page).get_attribute("data-day")

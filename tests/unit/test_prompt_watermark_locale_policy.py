@@ -14,20 +14,20 @@
 
 """The `======...======` frames come in two kinds, and zh-TW must follow suit.
 
-A frame is a **watermark** when every locale spells it with the same Chinese
-string: it is a literal boundary marker the model is meant to see identically in
-every language, not prose. Translating it into Traditional for the zh-TW row
-alone silently breaks that "one marker, all locales" property.
+A frame is **shared** when every other locale spells it the same; the zh-TW row
+then has to match them.
 
 A frame is **prose** when ja/ko/ru carry their own translation of it. There the
 zh-TW row must be Traditional like everything else in that row, otherwise a
 Traditional user reads Simplified text inside an otherwise-Traditional prompt.
 
-Both directions were violated while backfilling issue #2500 -- two watermarks
+Both directions were violated while backfilling issue #2500 -- two shared frames
 were translated and six prose frames were left Simplified -- and both are
 mechanically checkable, which is what this module does. The classification is
 per marker SLOT, not per dict: ACTIVITY_GUESS_PROMPTS alone carries one
-watermark pair and two prose pairs.
+shared pair and two prose pairs.
+
+See ``.agent/skills/llm-providers-and-prompts/references/prompt-conventions.md``.
 """
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ def _localized_tables():
 
 
 def test_zh_tw_copies_every_cross_locale_watermark_verbatim():
-    """A frame every other locale spells identically is a marker, not prose.
+    """A frame every other locale spells identically is shared, not prose.
 
     Only fires when the zh-TW row broke ranks **on its own** -- that is, when it
     differs from zh. Where zh and zh-TW agree but both differ from the other six
@@ -128,9 +128,9 @@ def test_zh_tw_copies_every_cross_locale_watermark_verbatim():
             continue
         if zh is not None and mine == zh:
             continue
-        offenders.append(f"{path}:{line} slot#{index}: zh-TW={mine!r} != watermark={spellings[0]!r}")
+        offenders.append(f"{path}:{line} slot#{index}: zh-TW={mine!r} != shared={spellings[0]!r}")
     assert not offenders, (
-        "zh-TW translated a cross-locale watermark; copy it byte for byte:\n"
+        "zh-TW differs from a frame every other locale shares; copy it byte for byte:\n"
         + "\n".join(offenders)
     )
 
@@ -140,7 +140,7 @@ def test_zh_tw_does_not_leave_prose_frames_in_simplified():
     offenders = []
     for path, line, index, zh, mine, spellings in _localized_tables():
         if len(set(spellings)) == 1:
-            continue  # watermark — the sibling test owns this slot
+            continue  # shared frame: the sibling test owns this slot
         if zh is None or mine != zh:
             continue
         # Only meaningful when the two scripts would actually differ: a frame

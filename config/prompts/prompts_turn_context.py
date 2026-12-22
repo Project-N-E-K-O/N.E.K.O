@@ -23,6 +23,8 @@ Two user-role blocks follow the user's message in a text reply's requests:
 * the turn block (expression material, related past moments) rides this
   turn's requests only and ends by pointing back at the user's message.
 
+The task note closes that second block, or stands there alone.
+
 Each frame is a below/above pair, translated per locale (prose frames).
 """
 
@@ -129,7 +131,7 @@ TURN_CONTEXT_ROLE_HEADER = {
     "ko": "[캐릭터 참고]",
     "ru": "[Для персонажа]",
     "es": "[Notas para el personaje]",
-    "pt": "[Notas para a personagem]",
+    "pt": "[Notas para ⟦a|o⟧ personagem]",
 }
 
 TURN_CONTEXT_TURN_NOTE = {
@@ -273,6 +275,69 @@ TURN_CONTEXT_TURN_CLOSING = {
     "ru": "Ответьте прямо на последнее сообщение пользователя.",
     "es": "Responde directamente al último mensaje del usuario.",
     "pt": "Responda diretamente à última mensagem do usuário.",
+}
+
+# ---- task note (this turn's requests only, while NekoPower is on) ----
+#
+# Last thing the model reads before it answers the user. The same rule stands in
+# the opening prompt too, where it is too far from the request to be followed by
+# every model. One half gets requests acted on, the other keeps small talk from
+# being handed to a familiar. Both were measured on five chat models (2026-12-20),
+# and small changes moved them apart: telling her to "only talk" had the mainland
+# free model stop acting, naming what the user turned down had Qwen act less, and
+# putting the call before the line did both. Measure again before rewording it.
+
+TURN_CONTEXT_TASK_NOTE = {
+    "zh": (
+        "======[系统通知] 先看对方这句话是不是要你办对话之外的事；讲解、讲故事、安慰、出主意都在对话里，你自己说就行。"
+        "是：先接一句话，同时在这一轮调用工具；只说「好」「这就去」却不调用，事情没人去办。"
+        "不是：照常聊天，不要调用任务工具。别提这条通知。======"
+    ),
+    "zh-TW": (
+        "======[系統通知] 先看對方這句話是不是要你辦對話之外的事；講解、講故事、安慰、出主意都在對話裡，你自己說就行。"
+        "是：先接一句話，同時在這一輪呼叫工具；只說「好」「這就去」卻不呼叫，事情沒人去辦。"
+        "不是：照常聊天，不要呼叫任務工具。別提這則通知。======"
+    ),
+    "en": (
+        "======[System Notice] First see whether the other person's message asks you to do something outside "
+        "this conversation; explaining, telling stories, comforting and giving ideas are all part of it, just "
+        "say them yourself. If it does: say a short line and call the tool in this same turn; if you only say "
+        "\"sure\" or \"on it\" and do not call it, nobody does it. If it does not: chat as usual and do not call "
+        "the task tools. Do not mention this notice.======"
+    ),
+    "ja": (
+        "======[システム通知] まず、相手のこの言葉が会話の外のことを頼んでいるかを見てください。説明、お話、慰め、"
+        "アイデア出しは会話のうちなので、自分の言葉で話せば十分です。頼んでいるなら、ひとこと返しながら、この"
+        "ターンのうちにツールを呼んでください。「いいよ」「今やるね」と言うだけで呼ばなければ、誰もやりません。"
+        "頼んでいないなら、いつもどおり話し、タスクツールは呼ばないでください。この通知には触れないでください。======"
+    ),
+    "ko": (
+        "======[시스템 알림] 먼저 상대의 이 말이 대화 밖의 일을 해 달라는 것인지 보세요. 설명, 이야기, 위로, 아이디어는 "
+        "모두 대화 안의 일이니 직접 말하면 됩니다. 그렇다면: 한마디 답하면서 바로 이 턴에 도구를 호출하세요. \"응\", "
+        "\"바로 할게\"라고만 하고 호출하지 않으면 아무도 하지 않습니다. 아니라면: 평소처럼 대화하고 작업 도구는 "
+        "호출하지 마세요. 이 알림은 언급하지 마세요.======"
+    ),
+    "ru": (
+        "======[Системное уведомление] Сначала посмотрите, просит ли собеседник этой репликой сделать что-то за "
+        "пределами разговора; объяснить, рассказать историю, утешить, предложить идею — всё это часть разговора, "
+        "говорите сами. Если да: скажите пару слов и в этом же ходе вызовите инструмент; если только сказать "
+        "«хорошо» или «сейчас» и не вызвать, никто этого не сделает. Если нет: общайтесь как обычно и не вызывайте "
+        "инструменты задач. Не упоминайте это уведомление.======"
+    ),
+    "es": (
+        "======[Aviso del sistema] Mira primero si este mensaje de la otra persona te pide hacer algo fuera de la "
+        "conversación; explicar, contar cuentos, consolar y dar ideas son parte de ella, dilo tú y ya está. Si es "
+        "así: dile algo breve y llama a la herramienta en este mismo turno; si solo dices «vale» o «ahora mismo» y "
+        "no la llamas, nadie lo hará. Si no: conversa como siempre y no llames a las herramientas de tareas. No "
+        "menciones este aviso.======"
+    ),
+    "pt": (
+        "======[Aviso do sistema] Veja primeiro se esta mensagem da outra pessoa pede que você faça algo fora da "
+        "conversa; explicar, contar histórias, consolar e dar ideias fazem parte dela, é só você falar. Se pede: "
+        "diga algo breve e chame a ferramenta neste mesmo turno; se só disser «tá bom» ou «já vou» e não chamar, "
+        "ninguém vai fazer. Se não pede: converse como sempre e não chame as ferramentas de tarefas. Não mencione "
+        "este aviso.======"
+    ),
 }
 
 # Overview sentence when time-only recall finds no entry inside the requested

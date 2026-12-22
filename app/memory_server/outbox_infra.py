@@ -37,7 +37,7 @@ from fastapi import HTTPException
 from memory.outbox import OP_PERSIST_PROMPT_LOCALE, OP_POST_TURN_SIGNALS, OP_REPAIR_CACHE_INDEX
 
 from . import runtime
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger, validate_character_name_param
 
 
 # ── Outbox handler registry + replay (P1.c) ────────────────────────
@@ -439,7 +439,7 @@ def _invalidate_resumed_outbox_replays(name: str) -> None:
 
 def _schedule_resumed_outbox_replay(name: str) -> None:
     try:
-        name = validate_lanlan_name(name)
+        name = validate_character_name_param(name)
     except HTTPException:
         return
 

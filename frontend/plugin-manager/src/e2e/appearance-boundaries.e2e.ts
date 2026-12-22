@@ -41,6 +41,17 @@ const menuItem = (page: Page, action: string) =>
 /** Closes an open menu the way a pointer does: a click on the entry's name. */
 const clickAway = (page: Page) => page.locator('.console-page:not([aria-hidden="true"]) .console-head__title').click()
 
+/**
+ * The Installed tab is whole: its cards, and the head's filter, search and "more". The head's buttons are a
+ * component loaded on its own (consoleHeadActions.ts), so the cards can be there before them: wait for both
+ * before reading the head in one go (page.evaluate does not wait).
+ */
+async function expectInstalledReady(page: Page) {
+  await expect(page.locator('.plugin-tile')).toHaveCount(8)
+  await expect(page.locator('.installed-head__search .el-input__wrapper')).toBeVisible()
+  await expect(headMore(page)).toBeVisible()
+}
+
 appearanceTest('keeps the head filter and its more menu in view in a narrow window and keeps typing in the search', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 320, height: 900 })
@@ -413,7 +424,7 @@ appearanceTest('the installed head keeps its buttons in one row and fits narrow 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 1600, height: 1000 })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await expect(page.locator('.plugin-tile')).toHaveCount(8)
+  await expectInstalledReady(page)
 
   const head = page.locator('.console-page:not([aria-hidden="true"]) .console-head')
   const actions = head.locator('.console-head__actions')
@@ -572,7 +583,7 @@ appearanceTest('dark surfaces and accent controls remain legible and restore the
   )
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await expect(page.locator('.plugin-tile')).toHaveCount(8)
+  await expectInstalledReady(page)
   const palette = () => page.evaluate(() => {
     const readSurface = (el: Element, pseudo?: string) => {
       const style = getComputedStyle(el, pseudo || null)
@@ -715,7 +726,7 @@ appearanceTest(
     await page.route('**/api/model-config/**', route => route.fulfill({ json: { bindings: [] } }))
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-    await expect(page.locator('.plugin-tile')).toHaveCount(8)
+    await expectInstalledReady(page)
 
     const auditThemePage = (theme: 'light' | 'dark') =>
       page.evaluate((mode) => {
@@ -1228,7 +1239,7 @@ for (const locale of ['ru', 'ja'] as const) {
         for (const width of [720, 1280]) {
           await page.setViewportSize({ width, height: 900 })
           await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-          await expect(page.locator('.plugin-tile')).toHaveCount(8)
+          await expectInstalledReady(page)
           expect(
             await page.evaluate(() => ({
               docOverflow: document.documentElement.scrollWidth - window.innerWidth,
@@ -1355,7 +1366,7 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await page.setViewportSize({ width: 1280, height: 900 })
       await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-      await expect(page.locator('.plugin-tile')).toHaveCount(8)
+      await expectInstalledReady(page)
 
       // Top titlebar: concise brand without N.E.K.O. prefix, zero truncation, and all 5 top-right buttons
       // conform to the repo-wide ghost `.nk-winbtn` spec (30x30 circles, transparent/borderless at rest, 6px gap).

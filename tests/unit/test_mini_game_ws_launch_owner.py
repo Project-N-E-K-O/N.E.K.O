@@ -10,9 +10,9 @@ from tests.node_harness import run_node_script
 ROOT = Path(__file__).resolve().parents[2]
 
 SCRIPT = r"""
-const fs = require('fs');
+const path = require('path');
 const vm = require('vm');
-const source = fs.readFileSync('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', 'utf8');
+const { chatHostContext, runMigratedPartInContext } = require(path.join(process.cwd(), 'static/app-part-test-utils.cjs'));
 const results = {};
 for (const [name, pathname, multiWindow] of [
   ['browser', '/', undefined],
@@ -26,8 +26,8 @@ for (const [name, pathname, multiWindow] of [
   window.window = window;
   const context = vm.createContext({window, console, setTimeout, clearTimeout,
     document: {querySelector: () => null, addEventListener() {}}});
-  vm.runInContext(source, context);
-  const parts = window.__appReactChatWindowParts;
+  runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', context).initMessageBundleActionsAndPrompts();
+  const parts = chatHostContext(context);
   parts.state = {choicePrompt: null, _launchedMiniGameSessionIds: {}};
   parts.renderWindow = () => {};
   parts.handleMiniGameInviteResolved({

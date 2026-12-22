@@ -1,10 +1,14 @@
 import asyncio
 import inspect
+import json
 import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from tests.fake_clock import patch_module_clock
+from tests.process_isolation import child_process_env
 
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))
@@ -1861,6 +1865,69 @@ async def test_fetch_tieba_content_keeps_posts_when_hot_reply_fetch_fails(monkey
     assert "detail blocked" in "; ".join(result["warnings"])
 
 
+_AIOTIEBA_IMPORT_PROBE = """
+import asyncio
+import json
+import logging
+import sys
+
+from utils.web_scraper import trending_content
+
+
+def logging_state():
+    return {
+        "warning": logging.getLevelName(logging.WARNING),
+        "critical": logging.getLevelName(logging.CRITICAL),
+        "name_to_level": logging.getLevelNamesMapping(),
+        "raise_exceptions": logging.raiseExceptions,
+    }
+
+
+class FakeClient:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return None
+
+    async def get_posts(self, tid, **kwargs):
+        return []
+
+
+assert "aiotieba" not in sys.modules
+before = logging_state()
+if sys.argv[1] == "client_class":
+    trending_content._get_aiotieba_client_class()
+else:
+    trending_content._create_aiotieba_client = FakeClient
+    errors = []
+    asyncio.run(trending_content._enrich_tieba_posts_with_hot_replies([{"tid": "1"}], errors))
+    assert errors == [], errors
+assert "aiotieba.logging" in sys.modules
+print(json.dumps({"before": before, "after": logging_state()}))
+"""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", ["client_class", "hot_replies"])
+def test_importing_aiotieba_leaves_process_logging_state_alone(route, tmp_path):
+    # aiotieba changes logging only on its first import, which another test in
+    # this process may already have triggered: only a fresh interpreter shows it.
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", _AIOTIEBA_IMPORT_PROBE, route],
+        cwd=Path(__file__).resolve().parents[2],
+        env=child_process_env(tmp_path),
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = json.loads(result.stdout.strip().splitlines()[-1])
+    assert (state["after"]["warning"], state["after"]["critical"]) == ("WARNING", "CRITICAL")
+    assert state["after"] == state["before"]
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_fetch_tieba_content_reports_all_source_failure(monkeypatch):
@@ -1899,7 +1966,7 @@ async def test_fetch_weibo_trending_isolates_auth_cookies_from_shared_client_and
     monkeypatch,
 ):
     """B19-001: Weibo auth Set-Cookie must not leak into shared fallback or subsequent unauth calls."""
-    import httpx
+    import httpx2 as httpx
 
     seen_requests: list[tuple[str, str | None]] = []
 

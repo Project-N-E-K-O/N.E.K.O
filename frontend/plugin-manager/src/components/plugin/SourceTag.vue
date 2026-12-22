@@ -26,7 +26,7 @@
       class="source-tag source-tag--update"
       :title="updateLabel"
     >
-      <el-icon class="source-tag__icon"><Top /></el-icon>
+      <el-icon class="source-tag__icon"><UpdateIcon /></el-icon>
       <span class="source-tag__label">{{ updateLabel }}</span>
     </el-tag>
   </span>
@@ -35,8 +35,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Box, User, Upload, ShoppingCart, Tools, Top } from '@element-plus/icons-vue'
+import { iconBox, iconCart, iconFlask, iconImport, iconUpdate, iconUser } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import type { PluginInstallSourceChannel } from '@/types/api'
+const BoxIcon = nekoElIcon(iconBox)
+const CartIcon = nekoElIcon(iconCart)
+const FlaskIcon = nekoElIcon(iconFlask)
+const ImportIcon = nekoElIcon(iconImport)
+const UpdateIcon = nekoElIcon(iconUpdate)
+const UserIcon = nekoElIcon(iconUser)
 
 interface Props {
   source?: PluginInstallSourceChannel
@@ -84,12 +91,12 @@ const tagType = computed(() => {
 
 const icon = computed(() => {
   switch (displaySource.value) {
-    case 'builtin': return Box
-    case 'manual': return User
-    case 'imported': return Upload
-    case 'project': return Tools
-    case 'market': return ShoppingCart
-    default: return Box
+    case 'builtin': return BoxIcon
+    case 'manual': return UserIcon
+    case 'imported': return ImportIcon
+    case 'project': return FlaskIcon
+    case 'market': return CartIcon
+    default: return BoxIcon
   }
 })
 </script>

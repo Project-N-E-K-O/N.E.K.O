@@ -10,7 +10,7 @@ import {
 import {
   type AvatarToolId,
   type AvatarToolItem,
-} from '../avatarTools';
+} from './selection';
 import type { AvatarInteractionPayload, AvatarToolStatePayload } from '../message-schema';
 import {
   createAvatarToolEffectExecution,

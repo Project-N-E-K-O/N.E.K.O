@@ -6,19 +6,19 @@
          on any version strings. -->
     <div class="source-detail-bar__cells">
       <div class="source-cell">
-        <el-icon class="source-cell__icon" :size="13"><Clock /></el-icon>
+        <el-icon class="source-cell__icon" :size="13"><ClockIcon /></el-icon>
         <span class="source-cell__value">{{ installedAtDisplay }}</span>
         <span class="source-cell__label">{{ t('plugins.installSource.labels.installedAt') }}</span>
       </div>
 
       <template v-if="isImported && importedDetail">
         <div class="source-cell">
-          <el-icon class="source-cell__icon" :size="13"><Document /></el-icon>
+          <el-icon class="source-cell__icon" :size="13"><FileIcon /></el-icon>
           <span class="source-cell__value source-cell__value--mono">{{ importedDetail.package_filename }}</span>
           <span class="source-cell__label">{{ t('plugins.installSource.labels.packageFilename') }}</span>
         </div>
         <div class="source-cell" :title="importedDetail.package_sha256">
-          <el-icon class="source-cell__icon" :size="13"><Key /></el-icon>
+          <el-icon class="source-cell__icon" :size="13"><KeyIcon /></el-icon>
           <span class="source-cell__value source-cell__value--mono">{{ sha256Short }}</span>
           <span class="source-cell__label">SHA-256</span>
         </div>
@@ -26,7 +26,7 @@
 
       <template v-if="isMarket && marketDetail">
         <div class="source-cell">
-          <el-icon class="source-cell__icon" :size="13"><ShoppingCart /></el-icon>
+          <el-icon class="source-cell__icon" :size="13"><CartIcon /></el-icon>
           <span class="source-cell__value source-cell__value--mono">{{ marketDetail.plugin_market_id }}</span>
           <span class="source-cell__label">{{ t('plugins.installSource.labels.marketId') }}</span>
         </div>
@@ -37,7 +37,7 @@
         </div>
         <!-- v2: Market 渠道 (stable / beta)；空时不显示 -->
         <div v-if="marketChannelDisplay" class="source-cell">
-          <el-icon class="source-cell__icon" :size="13"><Connection /></el-icon>
+          <el-icon class="source-cell__icon" :size="13"><LinkIcon /></el-icon>
           <span class="source-cell__value">{{ marketChannelDisplay }}</span>
           <span class="source-cell__label">{{ t('plugins.installSource.labels.channel') }}</span>
         </div>
@@ -47,12 +47,12 @@
           class="source-cell"
           :title="marketDetail.package_sha256"
         >
-          <el-icon class="source-cell__icon" :size="13"><Key /></el-icon>
+          <el-icon class="source-cell__icon" :size="13"><KeyIcon /></el-icon>
           <span class="source-cell__value source-cell__value--mono">{{ marketSha256Short }}</span>
           <span class="source-cell__label">SHA-256</span>
         </div>
         <div v-if="marketDetail.previous_version" class="source-cell">
-          <el-icon class="source-cell__icon" :size="13"><Back /></el-icon>
+          <el-icon class="source-cell__icon" :size="13"><UndoIcon /></el-icon>
           <span class="source-cell__value">{{ marketDetail.previous_version }}</span>
           <span class="source-cell__label">{{ t('plugins.installSource.labels.previousVersion') }}</span>
         </div>
@@ -60,7 +60,7 @@
           v-if="latestVersion && latestVersion !== marketDetail.version"
           class="source-cell source-cell--alert"
         >
-          <el-icon class="source-cell__icon" :size="13"><Top /></el-icon>
+          <el-icon class="source-cell__icon" :size="13"><UpdateIcon /></el-icon>
           <span class="source-cell__value">{{ latestVersion }}</span>
           <span class="source-cell__label">{{ t('plugins.installSource.labels.latestAvailable') }}</span>
         </div>
@@ -72,21 +72,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import {
-  Clock,
-  Document,
-  Key,
-  ShoppingCart,
-  Collection,
-  Back,
-  Top,
-  Connection,
-} from '@element-plus/icons-vue'
+import { Collection } from '@element-plus/icons-vue'
+import { iconCart, iconClock, iconFile, iconKey, iconLink, iconUndo, iconUpdate } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import type {
   PluginInstallSource,
   PluginInstallSourceDetailImported,
   PluginInstallSourceDetailMarket,
 } from '@/types/api'
+const CartIcon = nekoElIcon(iconCart)
+const ClockIcon = nekoElIcon(iconClock)
+const FileIcon = nekoElIcon(iconFile)
+const KeyIcon = nekoElIcon(iconKey)
+const LinkIcon = nekoElIcon(iconLink)
+const UndoIcon = nekoElIcon(iconUndo)
+const UpdateIcon = nekoElIcon(iconUpdate)
 
 interface Props {
   installSource?: PluginInstallSource

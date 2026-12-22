@@ -353,7 +353,7 @@ function loadHarness() {
         Number(maxValue) || GUESS_TIMEOUT_RETRY_BASE_DELAY_MS
       );
     },
-    installRoundCommandSpies: function (handler, events) {
+    installRoundCommandSpies: function (handler, events, useVoiceQueue) {
       executeRoundCommand = function (command, payload, timeoutMs) {
         events.commands.push({ command: command, payload: payload, timeoutMs: timeoutMs });
         return Promise.resolve().then(function () {
@@ -363,7 +363,11 @@ function loadHarness() {
       addMessage = function (key, fallback, params) {
         events.messages.push({ key: key, fallback: fallback, params: params });
       };
-      addNekoMessage = function (text) { events.nekoMessages.push(text); };
+      if (useVoiceQueue) {
+        pulseModelMood = function () {};
+      } else {
+        addNekoMessage = function (text) { events.nekoMessages.push(text); };
+      }
       addEventMessage = function () {};
       addAiGuessOutcomeMessage = function () {};
       stopThinkingEventMessage = function () {};
@@ -2608,6 +2612,41 @@ async function testAiTimeoutSettlementStaysLockedDuringNetworkBackoff() {
     'the retried timeout settlement did not release its input lock');
 }
 
+async function testVoiceQueueKeepsTheOriginOfEachGuess() {
+  const harness = loadHarness();
+  const api = harness.api;
+  const events = { commands: [], messages: [], phases: [], summaries: [] };
+  const first = deferred();
+  const spoken = [];
+  api.installCanvasForCapture(harness.sandbox.document.createElement('canvas'));
+  api.installRoundCommandSpies(() => ({ ok: true, message: 'Guess' }), events, true);
+  Object.assign(api.state, {
+    routeActive: true, roundFlowToken: 6, activeRoundToken: 6,
+    sessionId: 'match', lanlanName: 'Lan', phase: 'user_drawing', hasDrawn: true,
+    sdkClient: {
+      capabilities: new Set(['speech-output']),
+      speech: {
+        speak(request) {
+          spoken.push(request.event.isUserReply);
+          return spoken.length === 1 ? first.promise : Promise.resolve({ ok: true, data: { ok: true } });
+        },
+      },
+    },
+  });
+
+  api.submitDrawing(true);
+  await waitFor(() => !api.state.aiGuessInFlight, 'manual guess did not finish');
+  api.triggerRandomAiGuess();
+  await waitFor(() => !api.state.aiGuessInFlight, 'automatic guess did not finish');
+  await api.submitGameChat('a hint');
+  api.triggerSupplementGuess(true);
+  await waitFor(() => !api.state.aiGuessInFlight, 'supplemental guess did not finish');
+  assertEqual(spoken.length, 1, 'a queued guess bypassed an in-flight voice');
+  first.resolve({ ok: true, data: { ok: true } });
+  await waitFor(() => spoken.length === 4, 'speech queue did not drain');
+  assertDeepEqual(spoken, [true, false, true, true], 'automatic and direct replies lost their origin');
+}
+
 async function testRepeatedNekoRepliesAreRenderedAndSpoken() {
   const harness = loadHarness();
   const events = [];
@@ -3053,6 +3092,7 @@ async function main() {
   await testGenericWordPickingTimeoutResponseRetriesWithoutBlankReveal();
   await testAiTimeoutSettlementLocksAllRoundInputAcrossPhaseAdvance();
   await testAiTimeoutSettlementStaysLockedDuringNetworkBackoff();
+  await testVoiceQueueKeepsTheOriginOfEachGuess();
   await testRepeatedNekoRepliesAreRenderedAndSpoken();
   await testDrawingPlanReviewUsesSdkAndAppliesOneReturnedPlan();
   await testDrawingPlanReviewUnavailableKeepsOriginalDrawing();

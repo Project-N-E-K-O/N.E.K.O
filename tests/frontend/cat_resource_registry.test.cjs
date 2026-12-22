@@ -1,3 +1,4 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -5,10 +6,13 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
-const REGISTRY_PATH = path.join(
-  PROJECT_ROOT,
-  'static/avatar/avatar-ui-buttons/cat-resource-registry.js',
-);
+const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+const {
+  readAvatarPartSource,
+  extractFunctionSource,
+} = require('./_avatar_base_vm_helper.cjs');
+const REGISTRY_LEGACY_PATH = 'static/avatar/avatar-ui-buttons/cat-resource-registry.js';
+const readRegistrySource = () => readAvatarPartSource('cat-resource-registry.js', { repoRoot: PROJECT_ROOT });
 const APPEARANCE_DIR = path.join(
   PROJECT_ROOT,
   'static/assets/cat-resources/appearance/dev_neko',
@@ -61,16 +65,20 @@ const VISUAL_ACTION_ASSETS = Object.freeze([
   { actionId: 'cat3_back1_2', slot: 'action.cat3.back1_2', file: 'cat-idle-cat3-back1-2.webp', durationMs: 5390, bounds: [256, 256, 28, 22, 243, 250], metadata: {} },
 ]);
 
-function loadRegistry(source = fs.readFileSync(REGISTRY_PATH, 'utf8'), overrides = {}, group = 'dev_neko') {
+function loadRegistry(source = readRegistrySource(), overrides = {}, group = 'dev_neko') {
   const window = { __nekoCatResourceGroup: group };
-  vm.runInNewContext(source, { window, ...overrides }, {
-    filename: REGISTRY_PATH,
+  const ctx = { window, ...overrides };
+  vm.runInNewContext(source, ctx, {
+    filename: REGISTRY_LEGACY_PATH,
   });
+  if (!window.NekoCatResourceRegistry && typeof ctx.createNekoCatResourceRegistry === 'function') {
+    window.NekoCatResourceRegistry = ctx.createNekoCatResourceRegistry(window);
+  }
   return window.NekoCatResourceRegistry;
 }
 
 test('happy is the default for every tier and missing variants keep the selected asset', () => {
-  const source = fs.readFileSync(REGISTRY_PATH, 'utf8');
+  const source = readRegistrySource();
   const registry = loadRegistry(source);
   assert.equal(registry.defaultCatState, 'happy');
   assert.deepEqual(Object.keys(registry.stateAppearances), ['happy', 'angry', 'sad']);
@@ -161,7 +169,7 @@ function textFilesUnder(directory) {
 // Slot ids the registry source declares for one group block, so extra registry
 // slots that the manifest does not describe are caught too.
 function registrySlotIds(blockStart, blockEnd, groupId) {
-  const source = fs.readFileSync(REGISTRY_PATH, 'utf8');
+  const source = readMigratedPartSource(REGISTRY_LEGACY_PATH, { repoRoot: PROJECT_ROOT });
   const start = source.indexOf(blockStart);
   const end = source.indexOf(blockEnd, start);
   assert.ok(start >= 0 && end > start, `registry block ${blockStart}`);
@@ -285,12 +293,16 @@ test('every animation in the action directory is registered exactly once', () =>
 });
 
 test('preload resource group takes precedence over stale session storage', () => {
-  const source = fs.readFileSync(REGISTRY_PATH, 'utf8');
+  const source = readRegistrySource();
   const window = {
     __nekoCatResourceGroup: 'yui_neko',
     sessionStorage: { getItem: () => 'dev_neko' },
   };
-  vm.runInNewContext(source, { window }, { filename: REGISTRY_PATH });
+  const ctx = { window };
+  vm.runInNewContext(source, ctx, { filename: REGISTRY_LEGACY_PATH });
+  if (!window.NekoCatResourceRegistry && typeof ctx.createNekoCatResourceRegistry === 'function') {
+    window.NekoCatResourceRegistry = ctx.createNekoCatResourceRegistry(window);
+  }
   assert.equal(window.NekoCatResourceRegistry.selectedAppearanceGroupId, 'yui_neko');
   assert.equal(window.NekoCatResourceRegistry.selectedVoiceGroupId, 'yui_neko');
 });
@@ -355,39 +367,25 @@ test('every animated WebP appearance has its exact one-cycle duration registered
 });
 
 test('compact mirror messages carry wide-art metadata from the active registry', () => {
-  const coreSource = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/core.js'),
-    'utf8',
+  const coreSource = readAvatarPartSource('core.js', { repoRoot: PROJECT_ROOT });
+  const dragSource = readAvatarPartSource('idle-drag-and-subactions.js', { repoRoot: PROJECT_ROOT });
+  const mirrorSource = readMigratedPartSource(
+    'static/app/app-react-chat-window/bootstrap-state-and-geometry.js',
+    { repoRoot: PROJECT_ROOT },
   );
-  const dragSource = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js'),
-    'utf8',
-  );
-  const mirrorSource = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/app/app-react-chat-window/bootstrap-state-and-geometry.js'),
-    'utf8',
-  );
-  assert.match(coreSource, /function _isNekoCatAppearanceWideArtUrl\(slot, assetUrl\)/);
+  assert.match(coreSource, /function _isNekoCatAppearanceWideArtUrl\(\s*slot\s*,\s*assetUrl\s*\)/);
   assert.match(dragSource, /const assetUrl = options\.assetUrl \|\| currentArtUrl \|\| _getNekoIdleReturnAssetUrl\(_NEKO_IDLE_TIER_CAT1\)/);
-  assert.match(dragSource, /const artLayout = requestedArtLayout === 'wide-centered' \|\| requestedArtLayout === 'tall-bottom'/);
+  assert.match(dragSource, /const artLayout = requestedArtLayout === ['"]wide-centered['"] \|\| requestedArtLayout === ['"]tall-bottom['"]/);
   assert.match(dragSource, /artLayout,/);
-  assert.match(dragSource, /wideArt:\s*artLayout === 'wide-centered' \|\|/);
-  assert.match(mirrorSource, /detail && detail\.wideArt === true/);
+  assert.match(dragSource, /wideArt:\s*artLayout === ['"]wide-centered['"] \|\|/);
+  assert.match(mirrorSource, /(?:detail && )?detail\.wideArt === true/);
   assert.match(mirrorSource, /data-neko-cat1-art-layout/);
 });
 
 function createCompactMirrorProducer(registry, idleUrl) {
-  const coreSource = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/core.js'),
-    'utf8',
-  );
-  const helperStart = coreSource.indexOf('function _isNekoCatAppearanceWideArtUrl(');
-  const helperEnd = coreSource.indexOf('\nconst _NEKO_IDLE_CAT1_RAPID_DRAG_ASSET_URL', helperStart);
-  assert.ok(helperStart >= 0 && helperEnd > helperStart, 'missing wide-art producer helper');
-  const source = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js'),
-    'utf8',
-  );
+  const coreSource = readAvatarPartSource('core.js', { repoRoot: PROJECT_ROOT });
+  const wideArtHelperSource = extractFunctionSource(coreSource, '_isNekoCatAppearanceWideArtUrl');
+  const source = readAvatarPartSource('idle-drag-and-subactions.js', { repoRoot: PROJECT_ROOT });
   const start = source.indexOf('function _getNekoIdleScreenRectFromCompactSurfaceRect(');
   const end = source.indexOf('function _deactivateNekoIdleCat1CompactMirrors(', start);
   assert.ok(start >= 0 && end > start, 'missing compact mirror producer');
@@ -401,6 +399,7 @@ function createCompactMirrorProducer(registry, idleUrl) {
   };
   const context = vm.createContext({
     _NEKO_CAT_RESOURCE_REGISTRY: registry,
+    getCatResourceRegistry: () => registry,
     _NEKO_IDLE_TIER_CAT1: 'cat1',
     _NEKO_IDLE_CAT1_COMPACT_TOP_EDGE_OVERLAP_PX: 28,
     _NEKO_IDLE_CAT1_COMPACT_TOP_EDGE_SIDE_PADDING_PX: 12,
@@ -408,7 +407,7 @@ function createCompactMirrorProducer(registry, idleUrl) {
     _normalizeNekoIdleScreenRect: (rect) => rect,
     _getNekoDesktopVirtualViewportOrigin: () => ({ x: 0, y: 0 }),
     _getNekoDesktopVirtualElementRect: () => ({ width: 80, height: 80 }),
-    _getNekoIdleCurrentLanlanName: () => '',
+    _getNekoIdleCurrentCharacterName: () => '',
     clearTimeout: () => {},
     setTimeout: () => 1,
     CustomEvent: function CustomEvent(type, init) {
@@ -420,7 +419,7 @@ function createCompactMirrorProducer(registry, idleUrl) {
     window,
   });
   vm.runInContext(
-    `${coreSource.slice(helperStart, helperEnd)}\n${source.slice(start, end)}\nthis.producer = _setNekoIdleCat1CompactMirrorActive;`,
+    `${wideArtHelperSource}\n${source.slice(start, end)}\nthis.producer = _setNekoIdleCat1CompactMirrorActive;`,
     context,
   );
   const producer = context.producer;
@@ -552,16 +551,16 @@ test('capability reads do not consume the random selection pool', () => {
 });
 
 function registryWithEmptySlot(slot, group = 'dev_neko') {
-  const source = fs.readFileSync(REGISTRY_PATH, 'utf8');
-  const marker = 'const actionDependencies = {';
-  assert.ok(source.includes(marker));
+  const source = readRegistrySource();
+  const markerMatch = source.match(/const actionDependencies\s*=\s*\{/);
+  assert.ok(markerMatch, 'missing actionDependencies block');
   // Clear only the requested group before the registry derives pose fallbacks.
-  const updated = source.replace(marker, `
+  const updated = source.replace(markerMatch[0], `
     const target = [appearanceGroups, voiceGroups]
       .map(groups => groups[window.__nekoCatResourceGroup])
       .find(slots => Object.hasOwn(slots, ${JSON.stringify(slot)}));
     target[${JSON.stringify(slot)}] = [];
-    ${marker}`);
+    ${markerMatch[0]}`);
   return loadRegistry(updated, {}, group);
 }
 
@@ -624,8 +623,7 @@ test('unknown slots return an explicit unavailable result without throwing', () 
 test('missing optional hover art preserves the cat and does not pause or cancel movement', () => {
   const registry = registryWithEmptySlot('click.cat1');
   assert.equal(registry.getActionCapabilities('cat1_social_ping').available, true);
-  const source = fs.readFileSync(path.join(PROJECT_ROOT,
-    'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js'), 'utf8');
+  const source = readAvatarPartSource('idle-journey-and-presentation.js', { repoRoot: PROJECT_ROOT });
   const start = source.indexOf('function _playNekoIdleHoverArt(');
   const end = source.indexOf('function _finishNekoIdleHoverArtAfterPlayback(', start);
   const profile = { walkingSubstate: 'walking', assets: { interactive: () => '' } };
@@ -660,10 +658,13 @@ test('missing optional hover art preserves the cat and does not pause or cancel 
 });
 
 test('return transition restarts canonical cat animations and preserves their version', () => {
-  const source = fs.readFileSync(path.join(PROJECT_ROOT,
-    'static/app/app-ui/return-transitions.js'), 'utf8');
+  const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+  const source = readMigratedPartSource('static/app/app-ui/return-transitions.js', {
+    repoRoot: PROJECT_ROOT,
+    transpile: true,
+  });
   const start = source.indexOf('function buildNekoModelCatRevealPlaybackUrl(');
-  const end = source.indexOf('I.restartNekoModelCatRevealArt =', start);
+  const end = source.indexOf('rt.restartNekoModelCatRevealArt =', start);
   assert.ok(start >= 0 && end > start);
   const context = vm.createContext({ URL, window: { location: { href: 'http://localhost/' } } });
   vm.runInContext(source.slice(start, end), context);
@@ -680,10 +681,13 @@ test('return transition restarts canonical cat animations and preserves their ve
 });
 
 test('return transition reuses a few reveal URLs and never one another return art shows', () => {
-  const source = fs.readFileSync(path.join(PROJECT_ROOT,
-    'static/app/app-ui/return-transitions.js'), 'utf8');
+  const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+  const source = readMigratedPartSource('static/app/app-ui/return-transitions.js', {
+    repoRoot: PROJECT_ROOT,
+    transpile: true,
+  });
   const start = source.indexOf('function buildNekoModelCatRevealPlaybackUrl(');
-  const end = source.indexOf('I.restartNekoModelCatRevealArt =', start);
+  const end = source.indexOf('rt.restartNekoModelCatRevealArt =', start);
   const arts = [];
   const makeArt = (src) => {
     const art = { attrs: { src }, getAttribute(name) { return this.attrs[name] ?? null; } };
@@ -725,10 +729,9 @@ test('return transition reuses a few reveal URLs and never one another return ar
 });
 
 test('return button art retries a failed load of the same source, then gives up', () => {
-  const source = fs.readFileSync(path.join(PROJECT_ROOT,
-    'static/avatar/avatar-ui-buttons/methods-return.js'), 'utf8');
+  const source = readAvatarPartSource('methods-return.js', { repoRoot: PROJECT_ROOT });
   const start = source.indexOf('const _NEKO_IDLE_RETURN_ART_RETRY_DELAYS_MS');
-  const end = source.indexOf('Object.assign(AvatarButtonMixin.methods', start);
+  const end = source.indexOf('function initMethodsReturn(', start);
   assert.ok(start >= 0 && end > start);
   let timers = [];
   let nextTimerId = 0;
@@ -840,17 +843,53 @@ test('return button art retries a failed load of the same source, then gives up'
 
 test('registry loads before core in every Avatar and chat template', () => {
   for (const relativePath of REGISTRY_TEMPLATES) {
-    const source = fs.readFileSync(path.join(PROJECT_ROOT, relativePath), 'utf8');
-    const registryIndex = source.indexOf('cat-resource-registry.js');
-    assert.ok(registryIndex >= 0, `${relativePath} must load the resource registry`);
-    const registryTag = source.slice(Math.max(0, registryIndex - 120), registryIndex + 180);
-    assert.match(registryTag, /cat-resource-registry\.js\?v=\{\{\s*static_asset_version/,
-      `${relativePath} must version the resource registry`);
-    const coreIndex = source.indexOf('avatar-ui-buttons/core.js');
-    if (relativePath === 'templates/chat.html') {
-      assert.equal(coreIndex, -1, 'chat.html must remain a chat-only window');
+    const source = expandInitDomains(fs.readFileSync(path.join(PROJECT_ROOT, relativePath), 'utf8'));
+    if (relativePath === 'templates/index.html') {
+      assert.equal(source.indexOf('/static/avatar/avatar-ui-buttons/'), -1,
+        'templates/index.html must not load legacy avatar-ui-buttons scripts');
+      const bundleMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/neko-pet-shell\.iife\.js\?v=\{\{\s*static_asset_version[^"]*"><\/script>/
+      );
+      const registryInitMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="cat-resource-registry"><\/script>/
+      );
+      const homeExtrasInitMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="avatar-ui-buttons-home-extras"><\/script>/
+      );
+      const baseInitMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="avatar-ui-buttons-base"><\/script>/
+      );
+      assert.ok(bundleMatch, 'templates/index.html must load versioned neko-pet-shell.iife.js');
+      assert.ok(registryInitMatch && registryInitMatch.index > bundleMatch.index,
+        'templates/index.html must activate cat-resource-registry via versioned init.js after pet-shell');
+      assert.ok(homeExtrasInitMatch && homeExtrasInitMatch.index > registryInitMatch.index,
+        'templates/index.html must activate avatar-ui-buttons-home-extras after cat-resource-registry');
+      assert.ok(baseInitMatch && baseInitMatch.index > homeExtrasInitMatch.index,
+        'templates/index.html must activate avatar-ui-buttons-base after avatar-ui-buttons-home-extras');
+    } else if (relativePath === 'templates/chat.html') {
+      assert.equal(source.indexOf('avatar-ui-buttons/cat-resource-registry.js'), -1,
+        'chat.html must use app-shell init for cat-resource-registry');
+      assert.equal(source.indexOf('avatar-ui-buttons/core.js'), -1,
+        'chat.html must remain a chat-only window');
+      const bundleIndex = source.indexOf('neko-chat-shell.iife.js');
+      const initMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="cat-resource-registry"><\/script>/
+      );
+      assert.ok(bundleIndex >= 0, 'chat.html must load neko-chat-shell.iife.js');
+      assert.ok(initMatch && initMatch.index > bundleIndex,
+        'chat.html must activate cat-resource-registry via versioned init.js after chat-shell');
     } else {
-      assert.ok(coreIndex > registryIndex, `${relativePath} must load registry before core`);
+      assert.equal(source.indexOf('/static/avatar/avatar-ui-buttons/'), -1,
+        `${relativePath} must not load legacy avatar-ui-buttons scripts`);
+      const bundleMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/neko-avatar-buttons-base\.iife\.js\?v=\{\{\s*static_asset_version[^"]*"><\/script>/
+      );
+      const initMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="avatar-ui-buttons-base"><\/script>/
+      );
+      assert.ok(bundleMatch, `${relativePath} must load versioned neko-avatar-buttons-base.iife.js`);
+      assert.ok(initMatch && initMatch.index > bundleMatch.index,
+        `${relativePath} must activate avatar-ui-buttons-base via versioned init.js after bundle`);
     }
   }
 });

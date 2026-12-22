@@ -67,10 +67,10 @@ _SSML_TAG_PATTERN = re.compile(
 )
 
 
-def _resolve_lanlan_name(raw: Any = None) -> str:
-    lanlan_name = str(raw or "").strip()
-    if lanlan_name:
-        return lanlan_name
+def _resolve_character_name(raw: Any = None) -> str:
+    character_name = str(raw or "").strip()
+    if character_name:
+        return character_name
     try:
         characters = get_config_manager().load_characters()
         return str(characters.get("当前猫娘") or "").strip()
@@ -87,7 +87,7 @@ def _normalize_request_language(raw: Any) -> str | None:
         return None
 
 
-def _absorb_request_language(data: Any, lanlan_name: str | None) -> str | None:
+def _absorb_request_language(data: Any, character_name: str | None) -> str | None:
     if not isinstance(data, dict):
         return None
     raw = data.get("i18n_language") or data.get("language") or data.get("lang")
@@ -97,7 +97,7 @@ def _absorb_request_language(data: Any, lanlan_name: str | None) -> str | None:
     if not normalized_full and not normalized_render:
         return None
     try:
-        manager = get_session_manager().get(str(lanlan_name or "").strip())
+        manager = get_session_manager().get(str(character_name or "").strip())
         if manager is not None:
             if normalized_full and (
                 getattr(manager, "user_language", None) != normalized_full
@@ -111,7 +111,7 @@ def _absorb_request_language(data: Any, lanlan_name: str | None) -> str | None:
                 if callable(render_setter):
                     render_setter(str(render_raw))
     except Exception:
-        logger.debug("icebreaker absorb request language failed lanlan=%s", lanlan_name, exc_info=True)
+        logger.debug("icebreaker absorb request language failed lanlan=%s", character_name, exc_info=True)
     return normalized_full
 
 
@@ -150,7 +150,7 @@ def _build_icebreaker_memory_message(role: str, text: str) -> dict | None:
 
 async def _cache_icebreaker_context_memory(
     *,
-    lanlan_name: str,
+    character_name: str,
     role: str,
     text: str,
     language: str | None = None,
@@ -164,7 +164,7 @@ async def _cache_icebreaker_context_memory(
 
         ok, err_detail, _ = await _post_memory_server(
             "cache",
-            lanlan_name,
+            character_name,
             [message],
             timeout_s=ICEBREAKER_MEMORY_CACHE_TIMEOUT_SECONDS,
             language=language,
@@ -175,7 +175,7 @@ async def _cache_icebreaker_context_memory(
         return False, f"{type(exc).__name__}: {exc}"
 
 
-def _stale_icebreaker_session_response(state: dict | None, session_id: str, *, lanlan_name: str, method: str) -> dict | None:
+def _stale_icebreaker_session_response(state: dict | None, session_id: str, *, character_name: str, method: str) -> dict | None:
     if not (state and session_id and session_id != str(state.get("session_id") or "")):
         return None
     result: Dict[str, Any] = {
@@ -183,7 +183,7 @@ def _stale_icebreaker_session_response(state: dict | None, session_id: str, *, l
         "skipped": "stale_session",
         "reason": "session_id_mismatch",
         "handled": False,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "method": method,
         "state": _public_icebreaker_route_state(state),
     }
@@ -212,7 +212,7 @@ def _validate_icebreaker_local_mutation(request: Request, data: dict) -> Any:
 
 def _note_icebreaker_user_engagement(
     mgr: Any,
-    lanlan_name: str,
+    character_name: str,
     *,
     at: float | None = None,
 ) -> None:
@@ -227,7 +227,7 @@ def _note_icebreaker_user_engagement(
     except Exception:
         logger.debug(
             "icebreaker engagement record failed lanlan=%s",
-            lanlan_name,
+            character_name,
             exc_info=True,
         )
 
@@ -274,14 +274,14 @@ async def icebreaker_route_start(request: Request):
     if validation_error is not None:
         return validation_error
 
-    lanlan_name = _resolve_lanlan_name(data.get("lanlan_name"))
-    if not lanlan_name:
+    character_name = _resolve_character_name(data.get("lanlan_name"))
+    if not character_name:
         return {"ok": False, "reason": "missing_lanlan_name"}
     session_id = str(data.get("session_id") or "")
     if not session_id:
         return {"ok": False, "reason": "missing_session_id"}
 
-    async with _get_icebreaker_route_lock(lanlan_name):
+    async with _get_icebreaker_route_lock(character_name):
         # Another kind of external route occupies this character (until its
         # exit flow finishes). The icebreaker is not a registered kind itself,
         # so excluding it only matters once it is. A refused start must not
@@ -290,16 +290,16 @@ async def icebreaker_route_start(request: Request):
         # tutorial restoring with a new session id): that is not a new claim on
         # the slot, and refusing it would strand the tutorial mid-way. It still
         # leaves the language alone while another route holds the slot.
-        slot_taken = is_external_route_locked(lanlan_name, exclude_kind="icebreaker")
-        if slot_taken and not is_icebreaker_route_active(lanlan_name):
+        slot_taken = is_external_route_locked(character_name, exclude_kind="icebreaker")
+        if slot_taken and not is_icebreaker_route_active(character_name):
             logger.info(
                 "icebreaker route/start refused: external route owns lanlan=%s",
-                lanlan_name,
+                character_name,
             )
             return {"ok": False, "reason": "route_owned_by_external"}
         if not slot_taken:
-            _absorb_request_language(data, lanlan_name)
-        state = activate_icebreaker_route(lanlan_name, session_id)
+            _absorb_request_language(data, character_name)
+        state = activate_icebreaker_route(character_name, session_id)
     return {"ok": True, "state": _public_icebreaker_route_state(state)}
 
 
@@ -315,29 +315,29 @@ async def icebreaker_route_end(request: Request):
     if validation_error is not None:
         return validation_error
 
-    lanlan_name = _resolve_lanlan_name(data.get("lanlan_name"))
-    if not lanlan_name:
+    character_name = _resolve_character_name(data.get("lanlan_name"))
+    if not character_name:
         return {"ok": False, "reason": "missing_lanlan_name"}
     session_id = str(data.get("session_id") or "")
     reason = str(data.get("reason") or "icebreaker_end")
-    async with _get_icebreaker_route_lock(lanlan_name):
-        active_state = _get_active_icebreaker_route_state(lanlan_name)
+    async with _get_icebreaker_route_lock(character_name):
+        active_state = _get_active_icebreaker_route_state(character_name)
         if active_state and session_id and session_id != str(active_state.get("session_id") or ""):
             return {
                 "ok": False,
                 "reason": "session_id_mismatch",
                 "handled": False,
-                "lanlan_name": lanlan_name,
+                "lanlan_name": character_name,
                 "method": "route_end",
                 "state": _public_icebreaker_route_state(active_state),
             }
-        state = finalize_icebreaker_route(lanlan_name, session_id=session_id, reason=reason)
+        state = finalize_icebreaker_route(character_name, session_id=session_id, reason=reason)
     return {"ok": True, "state": _public_icebreaker_route_state(state)}
 
 
 @router.get("/route/state")
 async def icebreaker_route_state(lanlan_name: str = ""):
-    resolved = _resolve_lanlan_name(lanlan_name)
+    resolved = _resolve_character_name(lanlan_name)
     state = _get_active_icebreaker_route_state(resolved) if resolved else None
     return {"ok": True, "state": _public_icebreaker_route_state(state)}
 
@@ -367,7 +367,7 @@ async def icebreaker_context(request: Request):
     if "lanlan_name" not in data or data.get("lanlan_name") is None or str(data.get("lanlan_name") or "").strip() == "":
         return {"ok": False, "reason": "missing_lanlan_name"}
 
-    lanlan_name = _resolve_lanlan_name(data.get("lanlan_name"))
+    character_name = _resolve_character_name(data.get("lanlan_name"))
     requested_session_id = str(data.get("session_id") or "")
     event = data.get("event") if isinstance(data.get("event"), dict) else {}
     request_id = str(data.get("request_id") or event.get("request_id") or "").strip()
@@ -376,44 +376,52 @@ async def icebreaker_context(request: Request):
     # the id as one line's retry key, so it is keyed per speaker here;
     # otherwise the reply is dropped as a duplicate of the user's line.
     append_request_id = f"{request_id}:{role}" if request_id else None
-    state = _get_active_icebreaker_route_state(lanlan_name)
+    state = _get_active_icebreaker_route_state(character_name)
     if not state:
         return {
             "ok": False,
             "reason": "route_not_active",
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "source": ICEBREAKER_SOURCE,
             "method": "project_session_history",
         }
     stale_response = _stale_icebreaker_session_response(
         state,
         requested_session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         method="project_session_history",
     )
     if stale_response:
         return stale_response
-    request_language = _absorb_request_language(data, lanlan_name)
+    if not touch_icebreaker_route(state):
+        return {
+            "ok": False,
+            "reason": "route_not_active",
+            "lanlan_name": character_name,
+            "source": ICEBREAKER_SOURCE,
+            "method": "project_session_history",
+        }
+    request_language = _absorb_request_language(data, character_name)
     request_render_language = _normalize_request_language(data.get("render_language"))
     session_id = requested_session_id or str(state.get("session_id") or "")
 
-    mgr = get_session_manager().get(lanlan_name)
+    mgr = get_session_manager().get(character_name)
     if not mgr:
-        return {"ok": False, "reason": "no_session_manager", "lanlan_name": lanlan_name}
+        return {"ok": False, "reason": "no_session_manager", "lanlan_name": character_name}
 
     if role == "user":
         # The input is valid for the active tutorial route even if a downstream
         # context or memory write later fails.
         _note_icebreaker_user_engagement(
             mgr,
-            lanlan_name,
+            character_name,
             at=request_arrival_time,
         )
 
     append_context = getattr(mgr, "append_context", None)
     try:
         if not callable(append_context):
-            return {"ok": False, "reason": "context_method_unavailable", "lanlan_name": lanlan_name}
+            return {"ok": False, "reason": "context_method_unavailable", "lanlan_name": character_name}
         append_result = await append_context(
             source="icebreaker",
             role=role,
@@ -429,12 +437,12 @@ async def icebreaker_context(request: Request):
             },
         )
     except Exception as exc:
-        logger.warning("icebreaker context append failed for %s: %s", lanlan_name, exc, exc_info=True)
+        logger.warning("icebreaker context append failed for %s: %s", character_name, exc, exc_info=True)
         return {
             "ok": False,
             "reason": "context_write_failed",
             "error": str(exc),
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "source": ICEBREAKER_SOURCE,
             "session_id": session_id,
         }
@@ -443,7 +451,7 @@ async def icebreaker_context(request: Request):
             "ok": True,
             "deduped": True,
             "method": "project_session_history",
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "source": ICEBREAKER_SOURCE,
             "session_id": session_id,
             "memory_cached": False,
@@ -453,13 +461,13 @@ async def icebreaker_context(request: Request):
         return {
             "ok": False,
             "reason": getattr(append_result, "reason", None) or "context_write_failed",
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "source": ICEBREAKER_SOURCE,
             "session_id": session_id,
         }
 
     memory_cached, memory_cache_error = await _cache_icebreaker_context_memory(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         role=role,
         text=text,
         language=(
@@ -475,17 +483,16 @@ async def icebreaker_context(request: Request):
     if not memory_cached:
         logger.warning(
             "icebreaker memory cache failed for %s role=%s session=%s: %s",
-            lanlan_name,
+            character_name,
             role,
             session_id,
             memory_cache_error,
         )
 
-    touch_icebreaker_route(state)
     result = {
         "ok": True,
         "method": "project_session_history",
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "source": ICEBREAKER_SOURCE,
         "session_id": session_id,
         "memory_cached": memory_cached,
@@ -506,8 +513,8 @@ async def icebreaker_free_text_interpret(request: Request):
     if validation_error is not None:
         return validation_error
 
-    lanlan_name = _resolve_lanlan_name(data.get("lanlan_name"))
-    if not lanlan_name:
+    character_name = _resolve_character_name(data.get("lanlan_name"))
+    if not character_name:
         return {"ok": False, "reason": "missing_lanlan_name"}
 
     user_text = str(data.get("user_text") or "").strip()
@@ -515,20 +522,20 @@ async def icebreaker_free_text_interpret(request: Request):
         return {"ok": False, "reason": "missing_user_text"}
     requested_session_id = str(data.get("session_id") or "")
     if not requested_session_id:
-        return {"ok": False, "reason": "missing_session_id", "lanlan_name": lanlan_name}
-    state = _get_active_icebreaker_route_state(lanlan_name)
+        return {"ok": False, "reason": "missing_session_id", "lanlan_name": character_name}
+    state = _get_active_icebreaker_route_state(character_name)
     if not state:
         return {
             "ok": False,
             "reason": "route_not_active",
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "source": ICEBREAKER_SOURCE,
             "method": "free_text_interpreter",
         }
     stale_response = _stale_icebreaker_session_response(
         state,
         requested_session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         method="free_text_interpreter",
     )
     if stale_response:
@@ -536,9 +543,18 @@ async def icebreaker_free_text_interpret(request: Request):
 
     options = normalize_icebreaker_free_text_options(data.get("options"))
     if not options:
-        return {"ok": False, "reason": "missing_options", "lanlan_name": lanlan_name}
+        return {"ok": False, "reason": "missing_options", "lanlan_name": character_name}
 
-    _absorb_request_language(data, lanlan_name)
+    if not touch_icebreaker_route(state):
+        return {
+            "ok": False,
+            "reason": "route_not_active",
+            "lanlan_name": character_name,
+            "source": ICEBREAKER_SOURCE,
+            "method": "free_text_interpreter",
+        }
+
+    _absorb_request_language(data, character_name)
 
     try:
         api_config = await get_config_manager().aget_model_api_config("recognition")
@@ -583,7 +599,7 @@ async def icebreaker_free_text_interpret(request: Request):
         ])
         decision = parse_icebreaker_free_text_decision(getattr(response, "content", ""))
     except Exception as exc:
-        logger.warning("icebreaker free-text interpreter failed for %s: %s", lanlan_name, exc, exc_info=True)
+        logger.warning("icebreaker free-text interpreter failed for %s: %s", character_name, exc, exc_info=True)
         return {"ok": False, "reason": "free_text_interpreter_failed", "error": str(exc)}
     finally:
         if llm is not None:
@@ -592,7 +608,6 @@ async def icebreaker_free_text_interpret(request: Request):
             except Exception:
                 logger.debug("icebreaker free-text llm close failed", exc_info=True)
 
-    touch_icebreaker_route(state)
     return {"ok": True, **decision}
 
 
@@ -617,8 +632,8 @@ async def icebreaker_choice(request: Request):
     if validation_error is not None:
         return validation_error
 
-    lanlan_name = _resolve_lanlan_name(data.get("lanlan_name"))
-    if not lanlan_name:
+    character_name = _resolve_character_name(data.get("lanlan_name"))
+    if not character_name:
         return {"ok": False, "reason": "missing_lanlan_name"}
 
     requested_session_id = str(data.get("session_id") or "")
@@ -629,19 +644,19 @@ async def icebreaker_choice(request: Request):
     # The final handoff choice will not be lost: frontend recordChoiceToPool starts this request synchronously at the start of handleChoice,
     # while route/end waits for two subsequent appendChatMessage calls (each including a /context
     # round trip). This request therefore precedes route/end by about two round trips and lands while the route is still active.
-    active_state = _get_active_icebreaker_route_state(lanlan_name)
+    active_state = _get_active_icebreaker_route_state(character_name)
     if not active_state:
         return {
             "ok": False,
             "reason": "route_not_active",
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "source": ICEBREAKER_SOURCE,
             "method": "tutorial_choices",
         }
     stale_response = _stale_icebreaker_session_response(
         active_state,
         requested_session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         method="tutorial_choices",
     )
     if stale_response:
@@ -663,8 +678,17 @@ async def icebreaker_choice(request: Request):
             "source": ICEBREAKER_SOURCE,
         }
 
+    if not touch_icebreaker_route(active_state):
+        return {
+            "ok": False,
+            "reason": "route_not_active",
+            "lanlan_name": character_name,
+            "source": ICEBREAKER_SOURCE,
+            "method": "tutorial_choices",
+        }
+
     payload = {
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "session_id": data.get("session_id"),
         "day": data.get("day"),
         "node_id": data.get("node_id"),
@@ -676,11 +700,11 @@ async def icebreaker_choice(request: Request):
         "source": ICEBREAKER_SOURCE,
     }
     try:
-        mgr = get_session_manager().get(lanlan_name)
+        mgr = get_session_manager().get(character_name)
     except Exception:
         logger.debug(
             "icebreaker choice manager lookup failed lanlan=%s",
-            lanlan_name,
+            character_name,
             exc_info=True,
         )
     else:
@@ -689,19 +713,19 @@ async def icebreaker_choice(request: Request):
             # durable-state read or write later fails.
             _note_icebreaker_user_engagement(
                 mgr,
-                lanlan_name,
+                character_name,
                 at=choice_arrival_time,
             )
 
     try:
         result = await asyncio.to_thread(record_tutorial_choice, payload)
     except Exception as exc:
-        logger.warning("icebreaker choice persist failed for %s: %s", lanlan_name, exc, exc_info=True)
+        logger.warning("icebreaker choice persist failed for %s: %s", character_name, exc, exc_info=True)
         return {
             "ok": False,
             "reason": "choice_write_failed",
             "error": str(exc),
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "source": ICEBREAKER_SOURCE,
         }
     result.setdefault("source", ICEBREAKER_SOURCE)
@@ -723,16 +747,16 @@ async def icebreaker_speak(request: Request):
     line = _strip_ssml_like_tags(str(data.get("line") or "").strip())
     if not line:
         return {"ok": False, "reason": "missing_line"}
-    lanlan_name = _resolve_lanlan_name(data.get("lanlan_name"))
-    if not lanlan_name:
+    character_name = _resolve_character_name(data.get("lanlan_name"))
+    if not character_name:
         return {"ok": False, "reason": "missing_lanlan_name"}
     requested_session_id = str(data.get("session_id") or "")
-    state = _get_active_icebreaker_route_state(lanlan_name)
+    state = _get_active_icebreaker_route_state(character_name)
     if not state:
         return {
             "ok": False,
             "reason": "route_not_active",
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "source": ICEBREAKER_SOURCE,
             "method": "project_tts",
             "audio_sent": False,
@@ -740,16 +764,25 @@ async def icebreaker_speak(request: Request):
     stale_response = _stale_icebreaker_session_response(
         state,
         requested_session_id,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         method="project_tts",
     )
     if stale_response:
         return stale_response
-    _absorb_request_language(data, lanlan_name)
+    if not touch_icebreaker_route(state):
+        return {
+            "ok": False,
+            "reason": "route_not_active",
+            "lanlan_name": character_name,
+            "source": ICEBREAKER_SOURCE,
+            "method": "project_tts",
+            "audio_sent": False,
+        }
+    _absorb_request_language(data, character_name)
     session_id = requested_session_id or str(state.get("session_id") or "")
-    mgr = get_session_manager().get(lanlan_name)
+    mgr = get_session_manager().get(character_name)
     if not mgr:
-        return {"ok": False, "reason": "no_session_manager", "lanlan_name": lanlan_name}
+        return {"ok": False, "reason": "no_session_manager", "lanlan_name": character_name}
 
     try:
         result = await _speak_icebreaker_line_via_project_tts(
@@ -763,20 +796,19 @@ async def icebreaker_speak(request: Request):
             event=data.get("event") if isinstance(data.get("event"), dict) else {},
         )
     except Exception as exc:
-        logger.warning("icebreaker project_tts failed for %s: %s", lanlan_name, exc, exc_info=True)
+        logger.warning("icebreaker project_tts failed for %s: %s", character_name, exc, exc_info=True)
         return {
             "ok": False,
             "reason": "project_tts_failed",
             "error": str(exc),
-            "lanlan_name": lanlan_name,
+            "lanlan_name": character_name,
             "source": ICEBREAKER_SOURCE,
             "session_id": session_id,
             "method": "project_tts",
             "audio_sent": False,
             "voice_source": {"provider": "project_tts", "method": "project_tts"},
         }
-    touch_icebreaker_route(state)
-    result.setdefault("lanlan_name", lanlan_name)
+    result.setdefault("lanlan_name", character_name)
     result.setdefault("method", "project_tts")
     result.setdefault("voice_source", {"provider": "project_tts", "method": "project_tts"})
     return result

@@ -6,6 +6,8 @@ import json
 from typing import Any
 import weakref
 
+from config.ws_events import WsEventType
+
 _connections = weakref.WeakSet()
 
 
@@ -31,9 +33,13 @@ async def _broadcast_payload(payload: str) -> None:
 
 
 async def notify_chat_avatar_changed(character_uid: str, revision: str):
-    payload = json.dumps({"type": "chat_avatar_changed", "character_uid": character_uid,
-                          "revision": revision})
+    payload = json.dumps(WsEventType.CHAT_AVATAR_CHANGED.frame(character_uid=character_uid, revision=revision))
     await _broadcast_payload(payload)
+
+
+async def notify_user_avatar_changed(revision: str) -> None:
+    """Tell every chat page to read the user's own avatar again."""
+    await _broadcast_payload(json.dumps(WsEventType.USER_AVATAR_CHANGED.frame(revision=revision)))
 
 
 def diff_conversation_settings_keys(
@@ -64,12 +70,11 @@ async def notify_conversation_settings_changed(
     """Notify all connected chat windows to refresh conversation settings."""
     # ui_language and ui_language_revision are part of the multi-window settings
     # broadcast contract consumed by follow-up PR 2 (self_settings).
-    body: dict[str, Any] = {
-        "type": "conversation_settings_changed",
-        "revision": revision,
-        "changed_keys": list(changed_keys or ()),
-        "ui_language": ui_language,
-    }
+    body = WsEventType.CONVERSATION_SETTINGS_CHANGED.frame(
+        revision=revision,
+        changed_keys=list(changed_keys or ()),
+        ui_language=ui_language,
+    )
     if ui_language_revision is not None:
         body["ui_language_revision"] = ui_language_revision
     payload = json.dumps(body)

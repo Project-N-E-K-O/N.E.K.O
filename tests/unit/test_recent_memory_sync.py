@@ -193,7 +193,7 @@ def test_review_retained_text_keeps_sync_identity_and_send_time(tmp_path, monkey
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)
     path = tmp_path / 'Role' / 'recent.json'
     path.parent.mkdir()
-    manager, name, _ = _make_manager(tmp_path, lanlan_name='Role', path=str(path))
+    manager, name, _ = _make_manager(tmp_path, character_name='Role', path=str(path))
     adapter = RecentMemoryAdapter(SimpleNamespace(memory_dir=tmp_path, project_memory_dir=tmp_path))
     original = [HumanMessage('ORDER_02', metadata={'recent_memory_id': 'a' * 32, 'recent_memory_time': '2000'}),
                 AIMessage('REPLY_02', metadata={'recent_memory_id': 'b' * 32, 'recent_memory_time': '2001'})]
@@ -218,7 +218,7 @@ def test_review_still_removes_empty_image_message(tmp_path, monkeypatch):
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)
     path = tmp_path / 'Role' / 'recent.json'
     path.parent.mkdir()
-    manager, name, _ = _make_manager(tmp_path, lanlan_name='Role', path=str(path))
+    manager, name, _ = _make_manager(tmp_path, character_name='Role', path=str(path))
     original = [HumanMessage('', metadata={'recent_memory_id': 'a' * 32}),
                 AIMessage('reply', metadata={'recent_memory_id': 'b' * 32})]
     _write_disk(str(path), original)
@@ -250,7 +250,7 @@ def review_identity_case(tmp_path, monkeypatch):
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)
     path = tmp_path / 'Role' / 'recent.json'
     path.parent.mkdir()
-    manager, name, _ = _make_manager(tmp_path, lanlan_name='Role', path=str(path))
+    manager, name, _ = _make_manager(tmp_path, character_name='Role', path=str(path))
     adapter = RecentMemoryAdapter(SimpleNamespace(memory_dir=tmp_path, project_memory_dir=tmp_path))
 
     def run(original, corrected, *, current=None, **kwargs):
@@ -701,7 +701,7 @@ async def test_summary_repair_survives_sync_projection_only(devices, tmp_path, m
         row("human", "same", recent_memory_id="a" * 32),
         row("ai", "retained"), row("human", "tail"), row("ai", "last"),
     ])
-    manager, name, _ = _make_manager(tmp_path, lanlan_name="Role", path=str(path))
+    manager, name, _ = _make_manager(tmp_path, character_name="Role", path=str(path))
     monkeypatch.setattr(runtime, "recent_history_manager", manager)
     monkeypatch.setattr(runtime, "_settle_locks", {})
     register = AsyncMock()
@@ -757,7 +757,7 @@ async def test_hot_swap_keeps_synced_dialogue_but_not_equal_live_cache_rows(devi
         row('human', 'same question', recent_memory_id='b' * 32),
         row('ai', 'same reply', recent_memory_id='c' * 32),
     ])
-    manager, name, _ = _make_manager(tmp_path, lanlan_name='Role', path=str(path))
+    manager, name, _ = _make_manager(tmp_path, character_name='Role', path=str(path))
     await manager.update_history([AIMessage('settled')], name, compress=False, boundary_id='renew-1')
     # The desktop's user line will acquire an ID when sync first reads it.
     await manager.update_history([
@@ -806,7 +806,7 @@ async def test_review_sync_keeps_existing_ids_and_times_without_touching_archive
     server = Server()
     await left[0].sync(DOMAIN, 'Role', server.request, commit)
     await right[0].sync(DOMAIN, 'Role', server.request, commit)
-    manager, name, path = _make_manager(tmp_path, lanlan_name='Role', path=str(left[1]))
+    manager, name, path = _make_manager(tmp_path, character_name='Role', path=str(left[1]))
     status, _, _ = manager._commit_review_locked(path, name, original,
         [HumanMessage('user-A'), AIMessage('edited reply-A')], source_indexes=[0, 1])
     assert status == 'patched'
@@ -1197,7 +1197,7 @@ def test_unreadable_says_nothing_when_the_content_was_not_inspected(devices, mon
 @pytest.mark.asyncio
 async def test_status_reports_a_damaged_file_and_clears_once_repaired(tmp_path, monkeypatch):
     """The notice must not leave the block a recorded failure would: repair alone resumes sync."""
-    import httpx
+    import httpx2 as httpx
     from tests.unit.test_chat_sync_runtime import SyntheticService, setup_runtime
 
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)
@@ -1269,7 +1269,7 @@ async def test_status_reports_a_damaged_file_and_clears_once_repaired(tmp_path, 
 ])
 async def test_unconfirmed_write_stays_blocked_and_reports_its_real_cause(tmp_path, monkeypatch, broken_sidecar, code):
     """Reporting is the chosen response: neither re-enabling nor a local save releases the block."""
-    import httpx
+    import httpx2 as httpx
     from contextlib import closing
     from services.chat_sync.writer import store_connection
     from tests.unit.test_chat_sync_runtime import SyntheticService, setup_runtime
@@ -1448,7 +1448,7 @@ async def test_visible_legacy_and_multimodal_text_sync_without_exporting_or_stri
 @pytest.mark.asyncio
 @pytest.mark.parametrize('pause_during_download', [False, True])
 async def test_runtime_uses_only_recent_endpoint_and_checks_binding_before_applying(tmp_path, monkeypatch, pause_during_download):
-    import httpx
+    import httpx2 as httpx
     from tests.unit.test_chat_sync_runtime import SyntheticService, setup_runtime
 
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)

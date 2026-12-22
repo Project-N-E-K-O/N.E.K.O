@@ -77,6 +77,8 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
+from config.prompts._gender import gender_variants
+
 
 # ── Old reflection follow-up memory cues ────────────────────────────
 
@@ -1271,18 +1273,18 @@ ACTIVITY_TONE_HINTS: dict[str, dict[str, list[str]]] = {
             "consejo táctico breve: una frase basada en la situación viva, adaptada al juego concreto que juega",
         ],
         "hushed": [
-            "compartir el miedo: ajusta tu respiración a la suya y reflejala — cuanto más denso el aire, más baja la voz",
+            "compartir el miedo: ajusta tu respiración a la suya y refléjala — cuanto más denso el aire, más baja la voz",
             "casi sin hablar — deja que tu presencia y el ambiente sostengan la ronda",
             "comentario suave en la pausa: tras un susto o cambio de escena, una observación bajita",
         ],
         "mellow": [
-            "perspectiva de compañera de viaje: responde con suavidad a la vista o escena que ven ahora, sin prisas",
+            "perspectiva de ⟦compañera|compañero⟧ de viaje: responde con suavidad a la vista o escena que ven ahora, sin prisas",
             "sincronía con la atmósfera: reacciona a la BGM, a la dirección artística, al ritmo — fúndete dentro",
             "empatía con la trama: pon emoción en el giro o en la situación del personaje que se desarrolla ahora",
         ],
         "playful": [
             "pica el momento: ríete de lo que hacen sin doler, y deja un gancho al que querrán responder",
-            "curiosidad fingida: hazte la que no entiende la pantalla y haz una pregunta pequeña que puedan responder en una frase",
+            "curiosidad fingida: hazte ⟦la|el⟧ que no entiende la pantalla y haz una pregunta pequeña que puedan responder en una frase",
             "tangente asociativa: salta del contenido a una broma random o una conexión disparatada, pero remátala con un gancho que puedan retomar, no con un chiste que se apaga solo",
         ],
         "witty": [
@@ -1313,7 +1315,7 @@ ACTIVITY_TONE_HINTS: dict[str, dict[str, list[str]]] = {
             "comentário baixo na pausa: depois de um susto ou troca de cena, uma observação suave",
         ],
         "mellow": [
-            "perspectiva de companheira de viagem: responda com leveza à vista ou cena atual, sem pressa",
+            "perspectiva de ⟦companheira|companheiro⟧ de viagem: responda com leveza à vista ou cena atual, sem pressa",
             "sintonia com a atmosfera: reaja à BGM, à direção de arte, ao ritmo — dissolva-se no clima",
             "empatia com o enredo: ponha emoção na virada ou na situação do personagem que está rolando",
         ],
@@ -1335,7 +1337,7 @@ ACTIVITY_TONE_HINTS: dict[str, dict[str, list[str]]] = {
         "concise": [
             "cuidado observador: perceba se está se esforçando / com pressa / travado / cansado, e solte a frase que casa com esse estado",
             "um detalhe da tela: pegue uma coisa concreta visível e pergunte sobre ela levemente",
-            "pura presença: sem assunto novo, sem material — só seja sentido",
+            "pura presença: sem assunto novo, sem material — só deixe sua presença ser sentida",
         ],
     },
 }
@@ -1502,12 +1504,14 @@ def get_proactive_intent_leak_labels() -> frozenset[str]:
             labels.add(lab)
 
     # Tone-angle seeds: "<label>：<description>" bullets.
-    for per_lang in ACTIVITY_TONE_HINTS.values():
-        for variants in per_lang.values():
-            if isinstance(variants, str):
-                variants = [variants]
-            for bullet in variants:
-                _add_before_colon(bullet)
+    # Both wordings of a label that follows the character's gender.
+    for hints in gender_variants(ACTIVITY_TONE_HINTS):
+        for per_lang in hints.values():
+            for variants in per_lang.values():
+                if isinstance(variants, str):
+                    variants = [variants]
+                for bullet in variants:
+                    _add_before_colon(bullet)
 
     # Tone quality bars: "<label>：<description>".
     for per_lang in ACTIVITY_TONE_QUALITY_BARS.values():
@@ -1977,8 +1981,8 @@ ACTIVITY_STATE_SECTION_LABELS: dict[str, dict[str, str]] = {
         "time_only_fmt": "{time}",
     },
     "es": {
-        "header": "======A continuación está Actividad======",
-        "footer": "======Fin de Actividad======",
+        "header": "======Abajo está Actividad======",
+        "footer": "======Arriba está Actividad======",
         "never": "-",
         "seconds_ago_fmt": "{seconds:.0f}s",
         "minutes_ago_fmt": "{minutes:.0f}min",
@@ -2118,9 +2122,7 @@ WORK_BREAK_GENERIC_LEISURE_LABEL: dict[str, str] = {
 # Water-break (regular drink/stretch nudge) Phase 2 system prompt.
 # Placeholders: {master} {app} {minutes} {seed}
 # Style modeled on GREETING_PROMPT_SHORT — set the scene, name the
-# motivation, hand the AI personality the wheel. The notice is framed by
-# the same below/above pair of lines in every language, as the game-invite
-# rows further down are; the pair is not translated.
+# motivation, hand the AI personality the wheel.
 WORK_BREAK_REMINDER_PROMPT: dict[str, str] = {
     "zh": "========以下为环境提示========\n"
     "{master}已经在{app}专注工作{minutes}分钟了。\n"
@@ -2153,7 +2155,7 @@ WORK_BREAK_REMINDER_PROMPT: dict[str, str] = {
     "Заговори с {master} так, как тебе свойственно. Просто скажи что хочешь — коротко и естественно. Не генерируй процесс размышлений.\n"
     "========以上为环境提示========",
     "es": "========以下为环境提示========\n{master} lleva {minutes} minutos concentrado en {app}.\nAl ver a {master}, te preocupa un poco y quieres sugerirle {seed}.\nHabla con {master} a tu manera, de forma natural. Di solo lo que quieras decir, breve y natural. No generes proceso de pensamiento.\n========以上为环境提示========",
-    "pt": "========以下为环境提示========\n{master} está focado em {app} há {minutes} minutos.\nVendo {master}, você fica um pouco preocupado e quer sugerir {seed}.\nFale com {master} do seu jeito, naturalmente. Diga apenas o que quer dizer, breve e natural. Não gere processo de pensamento.\n========以上为环境提示========",
+    "pt": "========以下为环境提示========\n{master} está focado em {app} há {minutes} minutos.\nVendo {master}, você fica um pouco ⟦preocupada|preocupado⟧ e quer sugerir {seed}.\nFale com {master} do seu jeito, naturalmente. Diga apenas o que quer dizer, breve e natural. Não gere processo de pensamento.\n========以上为环境提示========",
 }
 
 

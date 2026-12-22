@@ -109,7 +109,7 @@ async def test_a_provider_past_the_budget_is_dropped_without_delaying_the_turn(m
     monkeypatch.setattr(tc, "_post_json", fake_post)
     started = time.monotonic()
     job = tc.start_turn_context(
-        port=1, lanlan_name="L", text="芙宁娜是谁", language="zh",
+        port=1, character_name="L", text="芙宁娜是谁", language="zh",
         exclude_card_ids=["pack/old"], knowledge_available=True,
         session_started_at=None, settings_loader=_settings(),
     )
@@ -133,7 +133,7 @@ async def test_switched_off_memory_and_absent_knowledge_send_nothing(monkeypatch
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
     job = tc.start_turn_context(
-        port=1, lanlan_name="L", text="你好", language="zh",
+        port=1, character_name="L", text="你好", language="zh",
         knowledge_available=False, session_started_at=None, settings_loader=_settings(False),
     )
     assert set(job.tasks) == {"memory"}
@@ -150,7 +150,7 @@ def test_long_text_is_cut_and_empty_text_starts_nothing(monkeypatch):
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
     assert tc.start_turn_context(
-        port=1, lanlan_name="L", text="   ", language="zh",
+        port=1, character_name="L", text="   ", language="zh",
         knowledge_available=True, session_started_at=None, settings_loader=_settings(),
     ) is None
 
@@ -219,14 +219,14 @@ async def test_a_superseded_turn_drops_what_came_back(monkeypatch):
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
     job = tc.start_turn_context(
-        port=1, lanlan_name="L", text="海底捞", language="zh",
+        port=1, character_name="L", text="海底捞", language="zh",
         knowledge_available=True, session_started_at=None, settings_loader=_settings(),
     )
     manager = _Manager(session=None)
     assert await manager._collect_turn_context(job, still_current=lambda: False) is None
 
     job = tc.start_turn_context(
-        port=1, lanlan_name="L", text="海底捞", language="zh",
+        port=1, character_name="L", text="海底捞", language="zh",
         knowledge_available=True, session_started_at=None, settings_loader=_settings(),
     )
     context = await manager._collect_turn_context(job, still_current=lambda: True)
@@ -238,9 +238,8 @@ def test_only_an_offline_session_starts_providers():
     assert _Manager(session=realtime_like)._start_turn_context("你好") is None
 
 
-async def _drive_text_turn(monkeypatch, *, on_post=None, before_send=None):
-    """A real typed turn through ``_process_stream_data_internal``; returns
-    the kwargs ``stream_text`` received."""
+async def _drive_text_turn(monkeypatch, *, rotate_at=None, carry=False):
+    """Drive a real typed turn, optionally rotating speech during lookup or before dispatch."""
     from unittest.mock import AsyncMock
 
     from main_logic import core as core_module
@@ -255,42 +254,56 @@ async def _drive_text_turn(monkeypatch, *, on_post=None, before_send=None):
     mgr.memory_server_port = 1
     mgr.session_start_time = None
 
+    def rotate_speech():
+        previous = mgr.current_speech_id
+        mgr.current_speech_id = "rotated"
+        if carry:
+            mgr._carry_reply_turn(previous, reply_in_progress=True)
+
     async def fake_post(url, payload, *, deadline):
-        if on_post is not None:
-            on_post(mgr)
+        if rotate_at == "lookup":
+            rotate_speech()
         return _memory_payload() if "memory" in url else _knowledge_payload()
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
     monkeypatch.setattr(public_knowledge, "should_request_turn_context", lambda: True)
     monkeypatch.setattr(core_module, "aload_global_conversation_settings", AsyncMock(return_value={}))
     monkeypatch.setattr(core_module, "dispatch_text_user_message", lambda _n, _t: None)
-    seen = {}
+    session.stream_text = AsyncMock()
+    mgr._send_turn_abandoned = AsyncMock()
+    # A thinking-on turn awaits the focus pulse after context collection.
+    mgr._focus_inline_decision = AsyncMock(return_value=rotate_at == "before_send")
 
-    async def stream_text(_text, **kwargs):
-        seen.update(kwargs)
+    async def push_focus(active, **_kwargs):
+        if active and rotate_at == "before_send":
+            rotate_speech()
 
-    session.stream_text = AsyncMock(side_effect=stream_text)
-    if before_send is not None:
-        # A thinking-on turn awaits the focus pulse after the context is
-        # collected and before the reply is sent.
-        async def focus_decision(_text):
-            return True
-
-        async def push_focus(active, **_kwargs):
-            if active:
-                before_send(mgr)
-
-        mgr._focus_inline_decision = focus_decision
-        mgr._push_focus_thinking = push_focus
+    mgr._push_focus_thinking = push_focus
     await core_module.LLMSessionManager._process_stream_data_internal(
-        mgr, {"input_type": "text", "data": "芙宁娜是谁"},
+        mgr, {"input_type": "text", "data": "芙宁娜是谁", "request_id": "typed"},
     )
-    assert session.stream_text.await_count == 1
-    return seen
+    if rotate_at is not None:
+        assert mgr.current_speech_id == "rotated"
+    return mgr
+
+
+def _sent_text_kwargs(mgr):
+    mgr._send_turn_abandoned.assert_not_called()
+    mgr.session.stream_text.assert_awaited_once()
+    assert mgr.session.stream_text.await_args.args == ("芙宁娜是谁",)
+    return mgr.session.stream_text.await_args.kwargs
+
+
+def _assert_text_superseded(mgr):
+    # A different turn took the speech ID. Even a context-free dispatch
+    # would let this input take the reply back from its successor.
+    mgr.session.stream_text.assert_not_called()
+    mgr._send_turn_abandoned.assert_awaited_once_with("typed")
+    assert mgr._active_text_request_id is None
 
 
 async def test_a_typed_turn_hands_its_context_to_stream_text(monkeypatch):
-    seen = await _drive_text_turn(monkeypatch)
+    seen = _sent_text_kwargs(await _drive_text_turn(monkeypatch))
     context = seen.get("turn_context")
     assert context is not None
     assert context.resident_ids == ("pack/芙宁娜",)
@@ -298,11 +311,7 @@ async def test_a_typed_turn_hands_its_context_to_stream_text(monkeypatch):
 
 
 async def test_a_turn_superseded_while_looking_up_sends_no_context(monkeypatch):
-    def supersede(mgr):
-        mgr.current_speech_id = "a-newer-turn"
-
-    seen = await _drive_text_turn(monkeypatch, on_post=supersede)
-    assert "turn_context" not in seen
+    _assert_text_superseded(await _drive_text_turn(monkeypatch, rotate_at="lookup"))
 
 
 async def test_asr_submit_forwards_context_only_to_a_session_that_can_carry_it():
@@ -365,11 +374,7 @@ async def test_results_for_a_session_that_was_replaced_are_dropped(monkeypatch):
 
 
 async def test_a_turn_superseded_after_collection_still_sends_no_context(monkeypatch):
-    def supersede(mgr):
-        mgr.current_speech_id = "a-newer-turn"
-
-    seen = await _drive_text_turn(monkeypatch, before_send=supersede)
-    assert "turn_context" not in seen
+    _assert_text_superseded(await _drive_text_turn(monkeypatch, rotate_at="before_send"))
 
 
 

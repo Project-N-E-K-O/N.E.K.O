@@ -86,12 +86,39 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         });
     }
 
+    const TRANSIENT_YUI_GUIDE_PUBLISH_FAILURE_REASONS: Record<string, boolean> = {
+        'bus-destroyed': true,
+        'ipc-publish-failed': true,
+        'post-message-failed': true,
+        'transport-unavailable': true
+    };
+
+    function isTransientYuiGuidePublishFailure(result: unknown): boolean {
+        return !!(
+            result
+            && typeof result === 'object'
+            && (result as { ok?: unknown }).ok === false
+            && typeof (result as { reason?: unknown }).reason === 'string'
+            && Object.prototype.hasOwnProperty.call(
+                TRANSIENT_YUI_GUIDE_PUBLISH_FAILURE_REASONS,
+                (result as { reason: string }).reason
+            )
+        );
+    }
+
+    let lastInterpagePostDetail: { ok: boolean; transientFailure: boolean; reason: string } | null = null;
+
+    function recordInterpagePostDetail(ok: boolean, transientFailure: boolean, reason: string): boolean {
+        lastInterpagePostDetail = { ok, transientFailure, reason };
+        return ok;
+    }
+
     function postInterpageMessage(
         message: Record<string, any> | null | undefined,
         options?: InterpagePostOptions,
     ): boolean {
         if (!message || typeof message !== 'object') {
-            return false;
+            return recordInterpagePostDetail(false, false, 'invalid-message');
         }
         const normalizedOptions = options || {};
         if (rt.nekoBroadcastChannel && typeof rt.nekoBroadcastChannel.postMessage === 'function') {
@@ -106,17 +133,21 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 ) {
                     if (channelResult.ok === true) {
                         watchAsyncPublishAck(channelResult, normalizedOptions.onAsyncFailure);
-                        return true;
+                        return recordInterpagePostDetail(true, false, '');
                     }
                     if (
                         channelResult.reason
                         && channelResult.reason !== 'transport-unavailable'
                         && channelResult.reason !== 'bus-destroyed'
                     ) {
-                        return false;
+                        return recordInterpagePostDetail(
+                            false,
+                            isTransientYuiGuidePublishFailure(channelResult),
+                            String(channelResult.reason)
+                        );
                     }
                 } else {
-                    return true;
+                    return recordInterpagePostDetail(true, false, '');
                 }
             } catch (_) {
                 // Fall through to CrossWindowBus / opener fallback when channel is temporarily unavailable.
@@ -129,7 +160,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
             });
             if (busResult && busResult.ok === true) {
                 watchAsyncPublishAck(busResult, normalizedOptions.onAsyncFailure);
-                return true;
+                return recordInterpagePostDetail(true, false, '');
             }
             if (
                 busResult
@@ -137,7 +168,11 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 && busResult.reason !== 'transport-unavailable'
                 && busResult.reason !== 'bus-destroyed'
             ) {
-                return false;
+                return recordInterpagePostDetail(
+                    false,
+                    isTransientYuiGuidePublishFailure(busResult),
+                    String(busResult.reason)
+                );
             }
         }
         if (
@@ -148,12 +183,12 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         ) {
             try {
                 window.opener.postMessage(message, window.location.origin);
-                return true;
+                return recordInterpagePostDetail(true, false, '');
             } catch (_) {
-                return false;
+                return recordInterpagePostDetail(false, true, 'post-message-failed');
             }
         }
-        return false;
+        return recordInterpagePostDetail(false, true, 'transport-unavailable');
     }
 
     function stopIdleChatCompactSurfaceHeartbeat(): void {
@@ -319,7 +354,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 return;
             }
             postInterpageMessage(Object.assign({}, idleChatCompactSurfaceLastPayload, {
-                lanlan_name: rt.getCurrentLanlanName(),
+                lanlan_name: rt.getCurrentCharacterName(),
                 timestamp: Date.now(),
                 heartbeat: true
             }));
@@ -364,7 +399,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         const payload = {
             action: 'idle_chat_compact_surface_state',
             source: 'chat-window',
-            lanlan_name: rt.getCurrentLanlanName(),
+            lanlan_name: rt.getCurrentCharacterName(),
             reason: detail && typeof detail.reason === 'string' ? detail.reason : '',
             available: available,
             visible: !!screenRect,
@@ -616,6 +651,27 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
             });
         }
         return nextPayload;
+    }
+
+    function hasPendingYuiGuideChatReplayMessage(message: Record<string, any> | null | undefined): boolean {
+        if (rt.isStandaloneChatPage() || !message || typeof message !== 'object' || message.__nekoReplay === true) {
+            return false;
+        }
+        if (message.action !== 'yui_guide_update_chat_message') {
+            return false;
+        }
+        const entryMessageId = String(message.messageId || '');
+        if (!entryMessageId) {
+            return false;
+        }
+        prunePendingYuiGuideChatReplay(Date.now());
+        for (let i = 0; i < _pendingYuiGuideChatReplay.length; i += 1) {
+            const existing = _pendingYuiGuideChatReplay[i];
+            if (existing && existing.messageId === entryMessageId) {
+                return true;
+            }
+        }
+        return false;
     }
 
     function recordPendingYuiGuideChatReplay(message: Record<string, any> | null | undefined): void {
@@ -980,7 +1036,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
     }
 
     function flushPendingIcebreakerIdentityMessages(): boolean {
-        if (!rt.getCurrentLanlanName() || !_pendingIcebreakerIdentityMessages.length) {
+        if (!rt.getCurrentCharacterName() || !_pendingIcebreakerIdentityMessages.length) {
             return false;
         }
         const batch = _pendingIcebreakerIdentityMessages.splice(0);
@@ -996,9 +1052,9 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         }, 0);
     }
 
-    function isIcebreakerBridgeForCurrentLanlan(data: Record<string, any> | null | undefined): boolean {
+    function isIcebreakerBridgeForCurrentCharacter(data: Record<string, any> | null | undefined): boolean {
         if (!data || !data.lanlan_name) return false;
-        const currentName = rt.getCurrentLanlanName();
+        const currentName = rt.getCurrentCharacterName();
         return !!currentName && data.lanlan_name === currentName;
     }
 
@@ -1017,13 +1073,13 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
             return true;
         }
         if (!data.lanlan_name) return false;
-        if (!rt.getCurrentLanlanName()) {
+        if (!rt.getCurrentCharacterName()) {
             // Full Chat 的 preload 队列会早于异步配置注入排空。身份未知时不能把
             // 首批 append / prompt 当成跨角色消息丢弃；配置就绪后再按原顺序去重处理。
             queueIcebreakerBridgeMessageUntilIdentity(data);
             return true;
         }
-        if (!isIcebreakerBridgeForCurrentLanlan(data)) return false;
+        if (!isIcebreakerBridgeForCurrentCharacter(data)) return false;
         switch (data.action) {
             case 'icebreaker_append_chat_message':
                 if (rt.isDuplicateMessage(data.action, data.timestamp)) return true;
@@ -1084,7 +1140,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
     function postIcebreakerBridgeEvent(action: string, payload?: Record<string, any>): void {
         const message = Object.assign({
             action: action,
-            lanlan_name: rt.getCurrentLanlanName(),
+            lanlan_name: rt.getCurrentCharacterName(),
             timestamp: Date.now()
         }, payload || {});
         let deliveredViaChannel = false;
@@ -1140,12 +1196,12 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
 
         try {
             if (target === 'pet' && typeof bridge.relayToPet === 'function') {
-                bridge.relayToPet(message);
-                return true;
+                const petRes = bridge.relayToPet(message) as unknown;
+                return petRes !== false && !(petRes && typeof petRes === 'object' && (petRes as { ok?: unknown }).ok === false);
             }
             if (target === 'chat' && typeof bridge.relayToChat === 'function') {
-                bridge.relayToChat(message);
-                return true;
+                const chatRes = bridge.relayToChat(message) as unknown;
+                return chatRes !== false && !(chatRes && typeof chatRes === 'object' && (chatRes as { ok?: unknown }).ok === false);
             }
         } catch (_) {}
         return false;
@@ -1175,6 +1231,9 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         if (options && options.bypassDedup === true) {
             message.bypassDedup = true;
         }
+        // A withdrawal can precede a successor's start. Its explicit run
+        // belongs to the original request and cannot republish that run.
+        if (message.action === 'yui_guide_compact_chat_ready' && message.tutorialRunId) return message;
         try {
             const canonicalRunId = rt.resolveCanonicalYuiGuideBridgeRunId(message);
             if (canonicalRunId) {
@@ -1194,8 +1253,10 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         if (!outgoing) {
             return false;
         }
-        recordPendingYuiGuideChatReplay(outgoing);
+        lastInterpagePostDetail = null;
         let posted = postInterpageMessage(outgoing, { targetScope: 'chat' });
+        const postDetail = lastInterpagePostDetail as { ok: boolean; transientFailure: boolean; reason: string } | null;
+        const permanentRejection = !posted && (!postDetail || !postDetail.transientFailure);
         const electronBusActive = typeof rt.isElectronCrossWindowBusActive === 'function'
             && rt.isElectronCrossWindowBusActive();
         const skipNativeRelay = !!(options && options.skipNativeRelay === true);
@@ -1212,6 +1273,24 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 }
             } catch (_) {}
         }
+        const isClearAction = outgoing.action === 'yui_guide_clear_chat_messages'
+            || outgoing.action === 'yui_guide_tutorial_lifecycle_ended';
+        // Invariant:
+        // 1. Unadopted first-frame appends rejected on transport failure must NOT enter
+        //    replay (chat-performance.js falls back to showGuideBubble on false return;
+        //    replaying an unadopted 1-char streaming stub later causes duplicate ghosts).
+        // 2. Permanent CrossWindowBus validation rejections (payload-too-large,
+        //    unserializable-payload, etc.) must NEVER merge into replay, or a single bad
+        //    update would poison subsequent replays of valid prior/final updates.
+        // 3. Transient transport failures on updates for an already-adopted stream DO
+        //    update the replay entry so a recovering /chat replays the finalized frame.
+        const isTrackedStreamUpdate = !posted
+            && !permanentRejection
+            && !isClearAction
+            && hasPendingYuiGuideChatReplayMessage(outgoing);
+        if ((posted && !permanentRejection) || isClearAction || isTrackedStreamUpdate) {
+            recordPendingYuiGuideChatReplay(outgoing);
+        }
         return posted;
     }
 
@@ -1224,25 +1303,34 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
         if (!outgoing) {
             return false;
         }
-        let posted = postInterpageMessage(outgoing, { targetScope: 'pet' });
+        let relayed = false;
+        const posted = postInterpageMessage(outgoing, {
+            targetScope: 'pet',
+            // A late bus error cannot revoke an independent native delivery.
+            onAsyncFailure: options?.onAsyncFailure && (result => {
+                if (!relayed) options.onAsyncFailure?.(result);
+            }),
+        });
         const electronBusActive = typeof rt.isElectronCrossWindowBusActive === 'function'
             && rt.isElectronCrossWindowBusActive();
         if (!electronBusActive || isNativeTutorialOverlayAction(outgoing.action)) {
             try {
-                if (relayYuiGuideMessageToNative('pet', outgoing)) {
-                    posted = true;
-                }
+                relayed = relayYuiGuideMessageToNative('pet', outgoing);
             } catch (_) {}
         }
-        return posted;
+        return posted || relayed;
     }
 
     function handleYuiGuideRelayedMessage(message: Record<string, any> | null | undefined): boolean {
         if (!message || !message.action) {
             return false;
         }
-        if (rt.isYuiGuideLifecycleStartAction(message.action)) {
-            rt.openYuiGuidePcOverlayLifecycle(message);
+        if (message.action === 'yui_guide_compact_chat_heartbeat') {
+            rt.noteYuiGuideHeartbeat(message);
+            return true;
+        }
+        if (rt.isYuiGuideLifecycleStartAction(message.action) && !rt.openYuiGuidePcOverlayLifecycle(message)) {
+            return true;
         }
         if (
             rt.yuiGuidePcOverlayLifecycleClosed
@@ -1259,6 +1347,14 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
             && rt.isYuiGuidePcOverlayRunEnded(message.tutorialRunId)
         ) {
             rt.clearYuiGuidePcOverlayBridgeState('stale-after-lifecycle-ended', message.tutorialRunId || '');
+            return true;
+        }
+        // The home page validates the request and run. A stale receipt must
+        // not change the stored run ID before that check.
+        if (message.action === 'yui_guide_compact_chat_ready') {
+            if (!rt.isStandaloneChatPage()) {
+                window.dispatchEvent(new CustomEvent('neko:yui-guide:compact-chat-ready', { detail: message }));
+            }
             return true;
         }
         if (message.tutorialRunId && message.action !== 'yui_guide_tutorial_lifecycle_ended') {
@@ -1410,22 +1506,11 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                 rt.applyYuiGuideCompactHistoryOpen(message.open === true, message.reason || '');
                 return true;
             }
+            case 'yui_guide_set_compact_tool_drawer_open':
             case 'yui_guide_set_compact_tool_fan_open': {
                 if (!rt.isStandaloneChatPage()) return true;
                 rt.ensureYuiGuideExternalChatExpanded();
-                rt.applyYuiGuideCompactToolFanOpen(message.open === true, message.reason || '');
-                return true;
-            }
-            case 'yui_guide_rotate_compact_tool_wheel': {
-                if (!rt.isStandaloneChatPage()) return true;
-                rt.ensureYuiGuideExternalChatExpanded();
-                rt.applyYuiGuideCompactToolWheelRotate(message);
-                return true;
-            }
-            case 'yui_guide_set_compact_tool_wheel_index': {
-                if (!rt.isStandaloneChatPage()) return true;
-                rt.ensureYuiGuideExternalChatExpanded();
-                rt.applyYuiGuideCompactToolWheelIndex(message);
+                rt.applyYuiGuideCompactToolDrawerOpen(message.open === true, message.reason || '');
                 return true;
             }
             case 'yui_guide_drag_chat_cursor': {
@@ -1448,14 +1533,6 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
                     detail: {
                         timestamp: message.timestamp || Date.now()
                     }
-                }));
-                return true;
-            }
-            case 'yui_guide_compact_chat_ready': {
-                if (rt.isStandaloneChatPage()) return true;
-                // 主页只接受当前 requestId 的回执，重启教程时不会误用上一轮迟到消息。
-                window.dispatchEvent(new CustomEvent('neko:yui-guide:compact-chat-ready', {
-                    detail: message
                 }));
                 return true;
             }
@@ -1548,6 +1625,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
     }
 
     rt.nextIdleChatLifecycleSequence = nextIdleChatLifecycleSequence;
+    rt.isTransientYuiGuidePublishFailure = isTransientYuiGuidePublishFailure;
     rt.postInterpageMessage = postInterpageMessage;
     rt.stopIdleChatCompactSurfaceHeartbeat = stopIdleChatCompactSurfaceHeartbeat;
     rt.stopIdleChatCompactSurfaceStateRetry = stopIdleChatCompactSurfaceStateRetry;
@@ -1562,6 +1640,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
     rt.resetAppliedYuiGuideChatMessageIds = resetAppliedYuiGuideChatMessageIds;
     rt.clearYuiGuideChatMessages = clearYuiGuideChatMessages;
     rt.drainPendingYuiGuideChatBridgeQueue = drainPendingYuiGuideChatBridgeQueue;
+    rt.hasPendingYuiGuideChatReplayMessage = hasPendingYuiGuideChatReplayMessage;
     rt.recordPendingYuiGuideChatReplay = recordPendingYuiGuideChatReplay;
     rt.replayPendingYuiGuideChatMessages = replayPendingYuiGuideChatMessages;
     rt.clearIcebreakerBridgeFlushTimer = clearIcebreakerBridgeFlushTimer;

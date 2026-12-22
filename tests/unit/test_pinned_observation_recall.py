@@ -65,7 +65,7 @@ async def test_original_observations_survive_a_correction_and_reopen(tmp_path, m
 
     async def ask():
         result = await mtc.amemory_turn_context(
-            lanlan_name=name, text=question, fact_store=reloaded, reflection_engine=reflections,
+            character_name=name, text=question, fact_store=reloaded, reflection_engine=reflections,
             persona_manager=persona, config_manager=MagicMock(), budget_ms=1000, language="en",
         )
         return result["context"]
@@ -101,7 +101,7 @@ async def test_confirming_new_name_keeps_old_name_out_after_reopen(tmp_path, mon
         reloaded.attach_pinned_fact_store(_store(tmp_path))
         _, reflections, persona = _stores(tmp_path)
         result = await mtc.amemory_turn_context(
-            lanlan_name=name, text="What is my project now called?", fact_store=reloaded,
+            character_name=name, text="What is my project now called?", fact_store=reloaded,
             reflection_engine=reflections, persona_manager=persona, config_manager=MagicMock(),
             budget_ms=1000, language="en",
         )
@@ -206,7 +206,7 @@ async def test_pending_project_rename_reaches_chat_once_after_reopen(tmp_path, m
     async def ask(start=None):
         facts._pinned_fact_store = _store(tmp_path)
         result = await mtc.amemory_turn_context(
-            lanlan_name=name, text=question, fact_store=facts, reflection_engine=reflections,
+            character_name=name, text=question, fact_store=facts, reflection_engine=reflections,
             persona_manager=persona, config_manager=MagicMock(), budget_ms=1000, language="en",
             session_started_at=start,
         )
@@ -402,7 +402,7 @@ async def test_archive_correction_keeps_only_the_current_project_in_passive_reca
 
     async def ask():
         result = await mtc.amemory_turn_context(
-            lanlan_name="Neko", text="What is my project now called?", fact_store=facts,
+            character_name="Neko", text="What is my project now called?", fact_store=facts,
             reflection_engine=reflections, persona_manager=persona, config_manager=MagicMock(),
             budget_ms=1000, language="en",
         )

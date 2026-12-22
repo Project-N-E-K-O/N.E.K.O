@@ -241,6 +241,7 @@
         if (document.getElementById(STYLE_ID)) return;
         var style = document.createElement('style');
         style.id = STYLE_ID;
+        // 这里只管跟着鼠标走的位置和显隐，样子在 static/css/home-notices.css
         style.textContent = [
             '#' + OVERLAY_ID + ' {',
             '  position: fixed;',
@@ -249,7 +250,6 @@
             '  top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);',
             '  pointer-events: none;',
             '  z-index: 2147483000;',
-            '  box-sizing: border-box;',
             '  opacity: 0;',
             '  transform: translate3d(-9999px, -9999px, 0);',
             '  transition: opacity 120ms ease;',
@@ -257,30 +257,6 @@
             '}',
             '#' + OVERLAY_ID + '.is-visible {',
             '  opacity: 1;',
-            '}',
-            '#' + OVERLAY_ID + ' .avatar-drop-label {',
-            '  position: relative;',
-            '  display: block;',
-            '  max-width: min(300px, 72vw);',
-            '  padding: 8px 12px;',
-            '  border-radius: 14px;',
-            '  background: rgba(32, 36, 48, 0.9);',
-            '  color: #fff;',
-            '  font: 600 13px/1.3 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
-            '  white-space: normal;',
-            '  box-shadow: 0 8px 20px rgba(20, 24, 40, 0.24);',
-            '  backdrop-filter: blur(12px);',
-            '  -webkit-backdrop-filter: blur(12px);',
-            '}',
-            '#' + OVERLAY_ID + ' .avatar-drop-label::before {',
-            '  content: "";',
-            '  position: absolute;',
-            '  left: -5px;',
-            '  top: 50%;',
-            '  width: 10px;',
-            '  height: 10px;',
-            '  transform: translateY(-50%) rotate(45deg);',
-            '  background: rgba(32, 36, 48, 0.9);',
             '}'
         ].join('\n');
         document.head.appendChild(style);
@@ -292,7 +268,11 @@
         if (overlay) return overlay;
         overlay = document.createElement('div');
         overlay.id = OVERLAY_ID;
+        overlay.className = 'nk-glass--sky';
         overlay.setAttribute('aria-hidden', 'true');
+        var mark = document.createElement('span');
+        mark.className = 'neko-notice-mark';
+        overlay.appendChild(mark);
         var label = document.createElement('div');
         label.className = 'avatar-drop-label';
         overlay.appendChild(label);

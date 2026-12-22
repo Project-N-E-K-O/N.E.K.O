@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -5,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const avatar = path.join(projectRoot, 'static/avatar/avatar-ui-buttons');
+const { loadAvatarBasePartsIntoContext } = require('./_avatar_base_vm_helper.cjs');
 
 function classList() {
   const names = new Set();
@@ -106,14 +107,11 @@ function runtime(tier = 'cat1', { playground = true, catOnly = false } = {}) {
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: window.cancelAnimationFrame,
     setTimeout: window.setTimeout, clearTimeout: window.clearTimeout,
   });
-  for (const name of ['cat-resource-registry.js', 'core.js', 'idle-assets-and-question.js',
+  loadAvatarBasePartsIntoContext(context, [
+    'cat-resource-registry.js', 'core.js', 'idle-assets-and-question.js',
     'idle-playground.js', 'idle-actions-and-audio.js', 'idle-drag-and-subactions.js',
-    'idle-journey-and-presentation.js']) {
-    const source = fs.readFileSync(path.join(avatar, name), 'utf8');
-    vm.runInContext(name === 'idle-journey-and-presentation.js'
-      ? source.replace(/\n_ensureNekoIdleReturnPresentationBridge\(\);\s*$/, '\n') : source,
-    context, { filename: name });
-  }
+    'idle-journey-and-presentation.js',
+  ], { repoRoot: projectRoot, skipInit: ['idle-journey-and-presentation.js'] });
   const no = () => false;
   Object.assign(context, {
     _getNekoGoodbyeIdleAppearance: () => 'cat', _readNekoAutoGoodbyeVisualTier: () => button.getAttribute('data-neko-idle-tier'),
@@ -306,7 +304,7 @@ for (const tier of ['cat1', 'cat2', 'cat3']) {
     const r = runtime(tier); r.sync(); r.controls.delayPlay = true;
     const win = r.context.window;
     r.context.Math = Object.create(Math); r.context.Math.random = () => .99;
-    vm.runInContext(fs.readFileSync(path.join(projectRoot, 'static/app/app-cat-mind.js'), 'utf8'), r.context);
+    vm.runInContext(flatDomainScript('static/app/app-cat-mind.js'), r.context);
     win.dispatchEvent(new r.context.CustomEvent('neko:cat-local-active-change', {
       detail: { active: true, tier, appearance: 'cat', timestamp: 1000 },
     }));
@@ -488,7 +486,7 @@ for (const tier of ['cat1', 'cat2', 'cat3']) for (const audioEnabled of [false, 
 for (const tier of ['cat2', 'cat3']) {
   test(`${tier}: real Cat Mind drag interruption enables its existing cadence recovery`, async () => {
     const r = runtime(tier); r.sync();
-    vm.runInContext(fs.readFileSync(path.join(projectRoot, 'static/app/app-cat-mind.js'), 'utf8'), r.context);
+    vm.runInContext(flatDomainScript('static/app/app-cat-mind.js'), r.context);
     r.context.window.dispatchEvent(new r.context.CustomEvent('neko:cat-local-active-change', {
       detail: { active: true, tier, appearance: 'cat', timestamp: 1000 },
     }));

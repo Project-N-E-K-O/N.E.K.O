@@ -345,6 +345,10 @@ class HostPaths:
         """Return where the usage limit the user set is kept (``usage_limit.py``)."""
         return self.root() / "usage_limit.json"
 
+    def runtimes_json(self) -> Path:
+        """Return where the runtime new work goes to is kept, as the user set it (``runtime_settings.py``)."""
+        return self.root() / "runtimes.json"
+
     def landing_json(self) -> Path:
         """Return where what the user set about landing is kept (``landing_settings.py``)."""
         return self.root() / "landing.json"

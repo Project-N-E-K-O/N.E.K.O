@@ -265,6 +265,7 @@ async def test_new_character_gets_a_fresh_id_even_when_copied_from_another(monke
 
     assert response["success"] is True
     uid = get_character_uid(saved["猫娘"]["Copy"])
+    assert response["character_uid"] == uid
     assert is_valid_character_uid(uid)
     assert uid != existing_uid
     assert get_character_uid(saved["猫娘"]["Source"]) == existing_uid

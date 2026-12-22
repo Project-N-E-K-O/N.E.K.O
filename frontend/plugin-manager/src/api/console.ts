@@ -26,7 +26,8 @@ export interface DshStatus {
   downloaded_bytes?: number | null
   last_error: string | null
   last_error_code: string | null
-  preference: 'auto' | 'builtin'
+  /** The runtime new work goes to, by name. */
+  preference: string
   in_use?: boolean
   sessions: number
   fallback_reason?: string | null
@@ -38,7 +39,45 @@ export interface DshPlugin {
   enabled: boolean
 }
 
-export interface RuntimeView {
+/** What a runtime can do. A page goes by this and never by the runtime's name. */
+export interface RuntimeCapabilities {
+  /** What was said in it is kept by the runtime itself, and cannot be read here. */
+  owns_transcript: boolean
+  /** False: all its sessions use the familiar model, whatever is set for one of them. */
+  per_session_model: boolean
+  /** Its tools are its own, and the host cannot take them from a session. */
+  native_tools: boolean
+  counts_requests: boolean
+  redirect: boolean
+  ephemeral_ask: boolean
+  steer_mid_turn: boolean
+  host_compacts: boolean
+  images: boolean
+  resume: boolean
+  usage: 'full' | 'context' | 'none'
+  asks_before: 'every_tool' | 'writes_and_commands' | 'none'
+  model_route: 'host' | 'forwarded' | 'own'
+}
+
+export interface RuntimeListing {
+  name: string
+  installed: boolean
+  default: boolean
+  capabilities: RuntimeCapabilities
+  /** Why it could not be used the last time a task was to run in it. */
+  last_error: string | null
+  sessions: number
+  installing: boolean
+  install_error: string | null
+}
+
+export interface RuntimesView {
+  /** The runtime new tasks go to when nothing says otherwise, by name. */
+  default: string
+  runtimes: RuntimeListing[]
+}
+
+export interface RuntimeView extends RuntimesView {
   dsh: DshStatus
   plugins: DshPlugin[]
 }
@@ -721,8 +760,8 @@ export const addMember = (project: string, form: { preset?: string; title?: stri
     lanlan_name: form.lanlan_name || undefined,
   })
 /** Give a project its leader; `made` false when it had one. */
-export const giveLeader = (project: string, lanlanName?: string | null) =>
-  send<{ session_id: string; made: boolean }>('post', '/console/space/projects/leader', { project, lanlan_name: lanlanName || undefined })
+export const giveLeader = (project: string, characterName?: string | null) =>
+  send<{ session_id: string; made: boolean }>('post', '/console/space/projects/leader', { project, lanlan_name: characterName || undefined })
 
 // -- the git worktrees familiars work in, and landing what they changed ------------------
 
@@ -882,9 +921,9 @@ export interface TranscriptEntry {
 }
 
 export interface TranscriptPage {
-  /** False for a session dsh holds (`reason` "dsh") or one nothing was said in (`reason` "empty"). */
+  /** A missing local record is either empty or held by a separate runtime. */
   readable: boolean
-  reason?: 'dsh' | 'empty' | (string & {})
+  reason?: 'dsh' | 'other_runtime' | 'empty' | (string & {})
   entries: TranscriptEntry[]
   /** What to pass as `before` for the page before this one; null at the beginning. */
   before: number | null
@@ -934,7 +973,7 @@ export interface TranscriptHit {
 
 export interface TranscriptSearch {
   readable: boolean
-  reason?: 'dsh' | 'empty' | (string & {})
+  reason?: TranscriptPage['reason']
   /** The latest first. */
   hits: TranscriptHit[]
   /** How many places there are in all. */
@@ -1269,8 +1308,9 @@ export const setUsageLimit = (tokens: number | null) => send<UsageLimit>('post',
 // -- the runtime --------------------------------------------------------------
 
 export const getRuntime = () => get<RuntimeView>('/console/runtime')
-export const setRuntimePreference = (preference: 'auto' | 'builtin') =>
-  send<RuntimeView>('post', '/console/runtime/preference', { preference })
+export const getRuntimes = () => get<RuntimesView>('/console/runtimes')
+export const setDefaultRuntime = (runtime: string) =>
+  send<RuntimesView>('post', '/console/runtimes/default', { runtime })
 export const installDsh = () => send<RuntimeView>('post', '/console/runtime/dsh/install')
 export const uninstallDsh = (purge: boolean) => send<RuntimeView>('post', '/console/runtime/dsh/uninstall', { purge })
 
@@ -1598,8 +1638,8 @@ export interface CronJobUpdate {
   expires_at?: number | null
 }
 
-export const listCronJobs = (lanlanName?: string | null) =>
-  get<{ jobs: CronJob[] }>('/console/cron/jobs', lanlanName ? { lanlan_name: lanlanName } : undefined)
+export const listCronJobs = (characterName?: string | null) =>
+  get<{ jobs: CronJob[] }>('/console/cron/jobs', characterName ? { lanlan_name: characterName } : undefined)
 export const createCronJob = (payload: CronJobCreate) =>
   send<{ job: CronJob }>('post', '/console/cron/jobs', payload)
 export const updateCronJob = (jobId: string, payload: CronJobUpdate) =>

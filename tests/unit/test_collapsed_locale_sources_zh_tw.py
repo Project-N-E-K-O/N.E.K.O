@@ -23,6 +23,7 @@ import ast
 import inspect
 import json
 import pathlib
+from unittest.mock import Mock
 
 import pytest
 
@@ -118,7 +119,7 @@ CALLBACKS = [
 
 def _rendered(lang: str) -> str:
     return _build_callback_instruction(
-        CALLBACKS, lang=lang, lanlan_name="N", master_name="M"
+        CALLBACKS, lang=lang, character_name="N", master_name="M"
     )
 
 
@@ -146,11 +147,15 @@ def test_callback_instruction_leaves_other_locales_alone(spelling):
     assert _rendered(spelling) != _rendered("en") or spelling == "en"
 
 
-# -- 4. Automatically discover call sites rather than enumerating them. --
-# Section 3 tests renderers that already normalize locally. Reverting callers to format='short'
-# still leaves section 3 green: script information lost at call sites cannot be restored inside renderers. Walk
-# both mixins' ASTs, find variables supplied to _build_callback_instruction, and trace their assignments.
-CALLBACK_MODULES = ("main_logic.core.proactive", "main_logic.core.lifecycle")
+# -- 4. Check the locale supplied by each caller before renderer normalization. --
+# The AST guard traces local variables within a function. VoiceCallbackAttempt
+# captures its language in the constructor and uses it later in deliver().
+LOCAL_LANG_MODULES = (
+    "main_logic.core.proactive",
+    "main_logic.core.lifecycle",
+    "main_logic.core.callback_delivery",
+)
+CALLBACK_MODULES = (*LOCAL_LANG_MODULES, "main_logic.core.callback_voice")
 
 
 def _callee_name(node: ast.Call) -> str:
@@ -177,7 +182,7 @@ def _tree(module_name: str) -> ast.Module:
 def _functions_rendering_callbacks(tree: ast.Module) -> list:
     """Functions containing _build_callback_instruction calls.
 
-    Bound discovery by function: _lang is shared across seven or eight unrelated consumers in both modules
+    Bound discovery by function: _lang is shared across unrelated consumers
     (prompt_ephemeral, context summaries, pending extra replies, etc.);
     module-wide variable-name matching would include paths not yet migrated.
     """  # noqa: DOCSTRING_CJK
@@ -237,7 +242,6 @@ def _short_format_assignments(tree: ast.Module) -> list[int]:
 def test_the_callback_call_site_walk_finds_something(module_name):
     """Vacuous-assertion trap: broken AST matching would make the following assertion pass vacuously."""  # noqa: DOCSTRING_CJK
     tree = _tree(module_name)
-    assert _lang_arg_names(tree), f"{module_name} 里没找到 lang= 调用点"
     assert _functions_rendering_callbacks(tree), f"{module_name} 里没定位到渲染函数"
 
 
@@ -256,12 +260,31 @@ def test_all_five_callback_call_sites_are_accounted_for():
     assert total == 5, f"调用点数量变了（{total}），复核一遍是不是有新路径漏了归一化"
 
 
-@pytest.mark.parametrize("module_name", CALLBACK_MODULES)
+@pytest.mark.parametrize("module_name", LOCAL_LANG_MODULES)
 def test_no_callback_call_site_shortens_the_locale(module_name):
-    offenders = _short_format_assignments(_tree(module_name))
+    tree = _tree(module_name)
+    assert _lang_arg_names(tree), f"{module_name} 里没找到 lang= 调用点"
+    offenders = _short_format_assignments(tree)
     assert not offenders, (
         f"{module_name} 这些行还在把 locale 砍成短码，字形到不了渲染函数：{offenders}"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelling", TRADITIONAL_SPELLINGS)
+async def test_voice_callback_preserves_traditional_language_through_delivery(spelling, monkeypatch):
+    from main_logic.core import proactive
+    from tests.unit.test_proactive_sm_integration import _make_mgr, _make_voice_sess
+
+    manager = _make_mgr(session=_make_voice_sess())
+    manager.user_language = spelling
+    manager.pending_agent_callbacks = [dict(cb) for cb in CALLBACKS]
+    render = Mock(wraps=_build_callback_instruction)
+    monkeypatch.setattr(proactive, "_build_callback_instruction", render)
+
+    assert await manager.trigger_agent_callbacks()
+    render.assert_called_once()
+    assert render.call_args.kwargs["lang"] == "zh-TW"
 
 
 @pytest.mark.parametrize("spelling", TRADITIONAL_SPELLINGS)
@@ -276,7 +299,7 @@ def test_context_summary_ready_and_pending_extra_replies_preserve_traditional(sp
     rendered = _render_pending_extra_replies_by_origin(
         CALLBACKS,
         lang=spelling,
-        lanlan_name="YUI",
+        character_name="YUI",
         master_name="Player",
     )
     assert "後台任務彙報" in rendered or "外掛" in rendered

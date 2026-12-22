@@ -10,10 +10,12 @@ import {
   extractNekoUiBlackgold,
   extractNekoUiCore,
   extractNekoUiFloatbarScript,
+  extractNekoUiIconMotion,
   extractNekoUiPaw,
   NEKO_UI_FLOATBAR_SCRIPT_SECTION,
   REQUIRED_BLACKGOLD_TOKENS,
   REQUIRED_CONTRACT_TOKENS,
+  REQUIRED_ICON_MOTION_TOKENS,
   REQUIRED_PAW_TOKENS,
 } from './nekoUiExtract.mjs'
 
@@ -49,6 +51,20 @@ describe('extractNekoUiCore', () => {
     for (const token of REQUIRED_PAW_TOKENS) {
       expect(paw).toContain(token)
     }
+  })
+
+  it('keeps the icon motion off the first screen, in a sheet of its own with only icon rules', () => {
+    const core = extractNekoUiCore(source)
+    const motion = extractNekoUiIconMotion(source)
+    for (const token of REQUIRED_ICON_MOTION_TOKENS) {
+      expect(motion).toContain(token)
+      expect(core).not.toContain(token)
+    }
+    // the icons at rest stay on the first screen
+    expect(core).toContain('.nk-icon--entry .nk-i-cut')
+    expect(motion).not.toContain('.nk-sticker')
+    expect(motion).not.toContain('.nk-page')
+    expect(core).not.toContain('.nk-sticker')
   })
 
   it('prunes main-window-only sections that belong outside plugin-manager', () => {

@@ -3,6 +3,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 from .test_avatar_ui_buttons_split import playground_lifecycle_page
 from .test_cat_playground_basic_interactions import _cat_point, _enter, _settle, basic_interaction_page
 
@@ -15,9 +17,16 @@ def small_move_page(basic_interaction_page: Page):
     page = basic_interaction_page
     page.evaluate("""() => {
         window.smallMoveScene = null;
+        window.smallMoveSceneSubscribers = new Set();
+        window.deliverSmallMoveScene = (fact) => {
+            for (const callback of [...window.smallMoveSceneSubscribers]) callback(fact);
+        };
         window.nekoDesktopWindowSensingContext = {
             getCurrent: () => smallMoveScene,
-            subscribe(callback) { window.deliverSmallMoveScene = callback; return () => {}; }
+            subscribe(callback) {
+                window.smallMoveSceneSubscribers.add(callback);
+                return () => window.smallMoveSceneSubscribers.delete(callback);
+            }
         };
         window.movePhases = [];
         window.moveResults = [];
@@ -42,7 +51,7 @@ def small_move_page(basic_interaction_page: Page):
             if (!NekoDesktopWindowGravity.requestAdmission(cat, catBody)) throw Error('window admission failed');
         };
     }""")
-    page.add_script_tag(path=str(PROJECT_ROOT / "static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js"))
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-desktop-window")
     return page
 
 

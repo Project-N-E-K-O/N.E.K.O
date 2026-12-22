@@ -380,6 +380,9 @@ async def query_knowledge(request: Request):
         limit = 3
     if not isinstance(budget_ms, int) or isinstance(budget_ms, bool):
         budget_ms = 1_500
+    max_tokens = payload.get("max_tokens")
+    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens <= 0:
+        max_tokens = None
     language = payload.get("language")
     return await _call(
         lambda service: service.query(
@@ -389,6 +392,7 @@ async def query_knowledge(request: Request):
             limit=limit,
             budget_ms=budget_ms,
             language=language if isinstance(language, str) else None,
+            max_tokens=max_tokens,
         )
     )
 

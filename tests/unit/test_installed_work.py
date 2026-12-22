@@ -13,7 +13,7 @@ from main_logic.role_runtime import expression, install_work, runtime
 def _role(key="a"):
     manager = SimpleNamespace(
         lanlan_name=key,
-        lanlan_basic_config={key: {"_reserved": {"character_uid": key * 32}}},
+        character_basic_config={key: {"_reserved": {"character_uid": key * 32}}},
         user_language="zh-CN", send_status=AsyncMock(return_value=True),
     )
     owner = runtime.get_runtime(manager)
@@ -61,6 +61,24 @@ def test_independent_modes_and_read_only_transcription(monkeypatch):
     assert av.read()["length"] == "default"
     runtime.retire(b.manager)
     assert latest() is None and a.current()
+
+
+# Adding 90 and taking it away again rounds above this reading.
+ROUNDED_TICK = 8102.2
+
+
+def test_a_disposition_counts_on_the_tick_it_was_observed(monkeypatch):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    assert (ROUNDED_TICK + 90.0) - 90.0 > ROUNDED_TICK
+    desk = _role().component("work")
+    now = [ROUNDED_TICK]
+    desk.clock = lambda: now[0]
+    desk.observe("playful")
+    assert desk.disposition() == "playful"
+    now[0] = ROUNDED_TICK - 1
+    assert desk.disposition() is None
+    now[0] = ROUNDED_TICK + 90.0
+    assert desk.disposition() is None
 
 
 @pytest.mark.asyncio

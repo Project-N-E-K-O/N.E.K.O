@@ -26,6 +26,7 @@ import memory.anti_repeat as anti_repeat_module
 import memory.anti_repeat_effects as anti_repeat_effects_module
 import memory.user_directives as user_directives_module
 from config.prompts import prompts_directives as D
+from config.prompts._gender import gendered
 from main_logic.core.notify import NotifyMixin
 from utils.language_utils import normalize_language_code
 
@@ -98,7 +99,7 @@ def _render_format_fix(lang):
 
 
 def _expect_format_fix(key):
-    return D.PROACTIVE_FORMAT_FIX_INSTRUCTION[key].format(
+    return gendered(D.PROACTIVE_FORMAT_FIX_INSTRUCTION[key]).format(
         master_name=D._DEFAULT_ADDRESSEE[key],
     )
 
@@ -174,7 +175,7 @@ class _Manager(NotifyMixin):
 
     def __init__(self, user_language):
         self.lanlan_name = "Neko"
-        self.lanlan_prompt = ""
+        self.character_prompt = ""
         self.user_language = user_language
         self.session = SimpleNamespace(_conversation_history=[])
         self.append_context = AsyncMock(

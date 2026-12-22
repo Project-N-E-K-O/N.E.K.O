@@ -15,8 +15,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const root = __ROOT__;
-const source = fs.readFileSync(root + '/static/app/app-state.js', 'utf8');
-const ws = fs.readFileSync(root + '/static/app/app-websocket.js', 'utf8');
+const source = fs.readFileSync(root + '/frontend/app-shell/src/foundation/app-state.ts', 'utf8');
+const ws = require(root + '/tests/support/websocket-source.cjs').readWebSocketSource();
 const S = {voiceSessionStartEpoch: 0, voiceStartPending: false, voiceChatActive: false};
 let shown = 0, hidden = 0, stopped = 0;
 const timers = [];
@@ -33,11 +33,13 @@ vm.createContext(sandbox);
 const begin = source.indexOf('window.makeNekoSessionAbortError = function');
 const end = source.indexOf('// ======================== 工具函数');
 assert(begin > 0 && end > begin);
-vm.runInContext(source.slice(begin, end), sandbox);
-const branchStart = ws.indexOf("} else if (response.type === 'session_preparing') {");
-const branchEnd = ws.indexOf("// -------- session_ended_by_server --------", branchStart);
-assert(branchStart > 0 && branchEnd > branchStart);
-vm.runInContext('function receive(response) { if (false) {' + ws.slice(branchStart, branchEnd) + '} }', sandbox);
+const { transpileTsSource } = require(root + '/static/app-part-test-utils.cjs');
+vm.runInContext(transpileTsSource(source.slice(begin, end), 'app-state.ts'), sandbox);
+const branchStart = ws.indexOf('        session_preparing(response) {');
+const handlersEnd = ws.indexOf('// -------- session_ended_by_server --------', branchStart);
+assert(branchStart > 0 && handlersEnd > branchStart);
+vm.runInContext('const handlers = {' + ws.slice(branchStart, handlersEnd) + '}; ' +
+    'function receive(response) { handlers[response.type](response); }', sandbox);
 const receive = sandbox.receive;
 let rejected = 0, resolved = 0;
 const first = window.claimSessionStart('audio', () => resolved++, () => rejected++);
@@ -134,6 +136,7 @@ def test_notification_regressions_detect_removed_protection(case, protection):
     source = HARNESS.replace("const ws =", "let ws =")
     replacement = "true" if case == "deferred_banner" else "false"
     mutation = f"ws = ws.replaceAll({json.dumps(protection)}, {json.dumps(replacement)});\n"
+    assert 'const branchStart =' in source
     source = source.replace("const branchStart =", mutation + "const branchStart =")
     script = source.replace("__ROOT__", json.dumps(str(ROOT))).replace("__CASE__", CASES[case])
     result = run_node_script(node, script, cwd=str(ROOT), capture_output=True, text=True, timeout=30)

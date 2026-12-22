@@ -130,3 +130,35 @@ async def test_requester_on_voice_plane_gets_only_one_copy(kind):
     manager = Manager(display, owner, owner)
     await getattr(manager, f"send_session_{kind}")("audio")
     assert len(owner.payloads) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["retired", "window", "new_session", "reconnected"])
+async def test_failed_capture_stops_the_recorder_before_retirement(change):
+    display, recorder = Socket(), Socket(block=True)
+    manager = Manager(display, recorder, display)
+    manager.input_mode = "audio"
+    manager.session = SimpleNamespace(_connection_generation=4)
+    manager._session_generation = 1
+    manager._start_operation = object()
+    notice = asyncio.create_task(manager.send_session_ended_by_server(handoff_failed=True))
+    try:
+        async with asyncio.timeout(2):
+            await recorder.entered.wait()
+        assert not display.payloads
+        if change == "retired":
+            manager.session = None
+        elif change == "window":
+            manager.websocket = Socket()
+        elif change == "new_session":
+            manager._start_operation = object()
+        else:
+            manager.session._connection_generation += 1
+    finally:
+        recorder.release.set()
+        await notice
+    expected = [{"type": "session_ended_by_server", "input_mode": "audio"}]
+    assert recorder.payloads == expected
+    assert display.payloads == (expected if change == "retired" else [])
+    if change == "window":
+        assert not manager.websocket.payloads

@@ -28,11 +28,13 @@ import textwrap
 
 import pytest
 
+from tests.static_app_parts import read_path_or_parts
 from tests.unit.test_mic_start_race import (
     APP_AUDIO_CAPTURE_PATH,
     _HARNESS,
     _run_mic_capture_harness,
 )
+from tests.unit.websocket_static._scenarios import _block_after
 
 
 _LOADER = _HARNESS[: _HARNESS.index("async function raceCase()")]
@@ -699,8 +701,7 @@ def test_settings_mic_probe_never_leaks_or_steals_a_stream_harness():
 @pytest.mark.unit
 def test_floating_volume_bar_samples_live_only():
     # The floating-button popup meter only reads active recording; calling without arguments reads or recreates the settings-page probe.
-    source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
-    body = source[source.index("function updateVolumeDisplay"):]
-    body = body[: body.index("\n    }\n")]
+    source = read_path_or_parts(APP_AUDIO_CAPTURE_PATH)
+    body = _block_after(source, "function updateVolumeDisplay() {")
     assert "sampleMicVolumeLevel({ liveOnly: true })" in body
     assert "sampleMicVolumeLevel()" not in body

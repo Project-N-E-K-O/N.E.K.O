@@ -174,9 +174,9 @@ def test_pr5_split_facade_monkeypatches_and_global_mutations_stay_bound(monkeypa
     sys_prompt, _ = dg_facade._build_drawing_guess_plan_prompts(
         word=dg_facade.WORDS[0],
         locale="en",
-        lanlan_name="Lan",
+        character_name="Lan",
         master_name="Master",
-        lanlan_prompt="",
+        character_prompt="",
     )
     assert sys_prompt == "patched-plan-prompt"
     sentinel_inbox = object()

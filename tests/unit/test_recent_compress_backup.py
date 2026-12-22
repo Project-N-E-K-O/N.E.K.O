@@ -332,7 +332,7 @@ async def test_admission_lease_survives_a_hold_flip_through_the_real_middleware(
     own task, so it cannot show whether Starlette's middleware task spawn
     carries the lease downstream. Drive a real ASGI stack instead.
     """
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
 
     from app import memory_server
@@ -934,7 +934,7 @@ async def test_release_gives_up_when_the_settle_lock_is_held_too_long():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_release_without_a_hold_keeps_post_turn_work_alive():
-    """Cloudsave / unsubscribe leave the character alive and take no hold.
+    """Cloud downloads leave the character alive and take no publication hold.
 
     Cancelling its background work there buys nothing (nothing stops the next
     one from spawning) and can cut an outbox op short before its done marker.
@@ -1205,7 +1205,7 @@ async def test_release_gives_up_instead_of_disposing_after_the_caller_timeout():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_release_without_a_publication_hold_never_waits_for_new_writes():
-    """Cloudsave / unsubscribe take no hold, so nothing stops new admissions.
+    """Cloud downloads take no publication hold, so new requests can enter.
 
     Draining there would just burn the whole budget and report failure while the
     caller goes on deleting storage — worse than releasing the handles at once.
@@ -1833,7 +1833,7 @@ def deferred_history(tmp_path, monkeypatch):
     monkeypatch.setattr(gates, "_persist_maint_state_locked", MagicMock())
     monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
     settle = partial(
-        manager.update_history, lanlan_name=name, defer_summary=True,
+        manager.update_history, character_name=name, defer_summary=True,
         on_compress_done=review._on_compress_done,
     )
     return name, manager, settle
@@ -3020,9 +3020,9 @@ async def test_stale_deadletter_callback_does_not_trim_new_identity(tmp_path):
     }
     real_amutate = memory_server.gates._amutate_maint_state
 
-    async def _switch_identity_before_locked_mutation(lanlan_name, mutator):
+    async def _switch_identity_before_locked_mutation(character_name, mutator):
         recent_file.activate_recent_paths([recent_path])
-        return await real_amutate(lanlan_name, mutator)
+        return await real_amutate(character_name, mutator)
 
     fake_mgr = MagicMock()
     fake_mgr.enforce_hard_cap = AsyncMock()
@@ -3064,13 +3064,13 @@ async def test_stale_failure_cannot_overwrite_new_generation_backoff(tmp_path):
     real_amutate = memory_server.gates._amutate_maint_state
     calls = 0
 
-    async def _delay_first_write(lanlan_name, mutator):
+    async def _delay_first_write(character_name, mutator):
         nonlocal calls
         calls += 1
         if calls == 1:
             old_reached_write.set()
             await release_old_write.wait()
-        return await real_amutate(lanlan_name, mutator)
+        return await real_amutate(character_name, mutator)
 
     with patch.object(
         memory_server.gates, "_amutate_maint_state", side_effect=_delay_first_write,

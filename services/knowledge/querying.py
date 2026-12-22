@@ -55,7 +55,12 @@ from .passive import (
     thresholds_for,
 )
 from .registry import Registry
-from .render import RenderCard, render_reference_block, render_turn_cards
+from .render import (
+    RenderCard,
+    render_bounded_reference_block,
+    render_reference_block,
+    render_turn_cards,
+)
 from .retrieval import (
     LEXICAL_CANDIDATES,
     PackSemantics,
@@ -141,12 +146,14 @@ class QueryEngine:
         limit: int = 3,
         budget_ms: int = DEFAULT_QUERY_BUDGET_MS,
         language: str | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         """Look up or sample entries; the result never raises.
 
         ``result`` is one of matched / miss / timeout / busy / error / disabled
         / unavailable, and ``context`` is the fenced reference block (empty
-        unless matched).
+        unless matched). ``max_tokens`` bounds the whole block for a caller
+        with a small transport limit; ``hits`` then lists only the cards shown.
         """
         started = time.monotonic()
         mode = mode if mode in ("lookup", "sample") else "lookup"
@@ -209,10 +216,12 @@ class QueryEngine:
                         retrieval_mode = "sample"
                         if not ranked:
                             return finish("miss", retrieval_mode=retrieval_mode)
-                        hits, context = await self._runtime._query_thread(self._render, ranked, "", language, registry)
+                        hits, context = await self._runtime._query_thread(
+                            self._render, ranked, "", language, registry, max_tokens
+                        )
                     else:
                         hits, context, retrieval_mode = await self._lookup(
-                            query, allowed, limit, deadline, registry, language
+                            query, allowed, limit, deadline, registry, language, max_tokens
                         )
             except TimeoutError:
                 return finish("timeout")
@@ -719,7 +728,7 @@ class QueryEngine:
 
     async def _lookup(
         self, query: str, allowed: list[str], limit: int, deadline: float, registry: Registry,
-        language: str | None = None,
+        language: str | None = None, max_tokens: int | None = None,
     ) -> tuple[list[dict[str, Any]], str, str]:
         embed_task: asyncio.Task[Any] | None = None
         model_id = self._runtime._current_model_id()
@@ -814,7 +823,7 @@ class QueryEngine:
         if not ranked:
             return [], "", mode
         checked_index = self._runtime._store.visibility_revision
-        hits, context = await self._runtime._query_thread(self._render, ranked, query, language, registry)
+        hits, context = await self._runtime._query_thread(self._render, ranked, query, language, registry, max_tokens)
         cutoff = deadline - QUERY_RENDER_RESERVE_SECONDS
         remaining = cutoff - time.monotonic()
         if (remaining > 0 and len(ranked) < limit and max(len(exact_ids), len(lexical_ids)) == LEXICAL_CANDIDATES
@@ -828,7 +837,9 @@ class QueryEngine:
                         ranked, limit, language, cutoff,
                     )
                     if len(expanded) > len(ranked):
-                        hits, context = await self._runtime._query_thread(self._render, expanded, query, language, registry)
+                        hits, context = await self._runtime._query_thread(
+                            self._render, expanded, query, language, registry, max_tokens
+                        )
                         ranked = expanded
             except TimeoutError:
                 pass
@@ -851,7 +862,7 @@ class QueryEngine:
                     break
                 checked = live
                 checked_index = index
-                hits, context = await self._runtime._query_thread(self._render, ranked, query, language, registry)
+                hits, context = await self._runtime._query_thread(self._render, ranked, query, language, registry, max_tokens)
         return hits, context, mode
 
     def _fill_translation_slots(
@@ -928,7 +939,8 @@ class QueryEngine:
         )
 
     def _render(
-        self, ranked: list[RankedHit], query: str, language: str | None, registry: Registry
+        self, ranked: list[RankedHit], query: str, language: str | None, registry: Registry,
+        max_tokens: int | None = None,
     ) -> tuple[list[dict[str, Any]], str]:
         entries = self._runtime._store.fetch_entries([hit.entry_id for hit in ranked])
         current = self._runtime._current_packs([entry.pack_id for entry in entries.values()], registry)
@@ -962,7 +974,14 @@ class QueryEngine:
                     "material_type": record.effective_material_type,
                 }
             )
-        return hits, render_reference_block(cards, language=language)
+        if max_tokens is None:
+            return hits, render_reference_block(cards, language=language)
+        block, kept = render_bounded_reference_block(cards, language=language, max_tokens=max_tokens)
+        if len(kept) < len(hits):
+            logger.info(
+                "[Knowledge] %d of %d cards fit the %d token reply budget", len(kept), len(hits), max_tokens,
+            )
+        return [hits[index] for index in kept], block
 
     def _excerpt_bodies(self, entry: StoredEntry, semantic_chunk: int | None) -> list[str]:
         """Render the actual token-fitted chunk instead of a different char split."""

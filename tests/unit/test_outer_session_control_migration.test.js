@@ -1,15 +1,25 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { foundationScript, sessionControlModule } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const { createSessionControlStore, ACTIONS } = require(
-    path.join(REPO_ROOT, 'static', 'app', 'session-control-store.js')
-);
+const { readAvatarPartSource } = require(path.join(REPO_ROOT, 'tests/frontend/_avatar_base_vm_helper.cjs'));
+const { createSessionControlStore, ACTIONS } = sessionControlModule();
+
+function installScreenReader(context) {
+    const control = context.window.nekoSessionControl;
+    // Avoid mounting the optional legacy DOM mirror in this reader-only fixture.
+    context.window.nekoSessionControl ??= {};
+    vm.runInContext(foundationScript('session-control-store'), context);
+    // Exercise the same late binding used when a window replaces its store.
+    context.window.nekoSessionControl = control;
+}
 
 const OUTER_SEVEN_FILES = Object.freeze([
     'static/app/app-readonly-lock.js',
@@ -31,6 +41,11 @@ const LEGACY_SIDEBAR_BUTTON_IDS = Object.freeze([
 ]);
 
 function readRepoFile(relPath) {
+    if (relPath === 'static/app/app-readonly-lock.js') return foundationScript('app-readonly-lock');
+    if (relPath === 'static/app/app-settings.js') return flatDomainScript(relPath);
+    if (relPath.startsWith('static/avatar/avatar-ui-buttons/')) {
+        return readAvatarPartSource(path.basename(relPath), { repoRoot: REPO_ROOT });
+    }
     return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
 }
 
@@ -234,7 +249,7 @@ test('static guard: all 7 outer WEB-PR-1b production files have zero references 
     for (const rel of storeConsumers) {
         const src = readRepoFile(rel);
         assert.equal(
-            src.includes('window.nekoSessionControl'),
+            src.includes('window.nekoSessionControl') || src.includes('window.nekoReadSessionScreenSharing'),
             true,
             `${rel} must read session control state from window.nekoSessionControl`
         );
@@ -328,6 +343,27 @@ test('1. app-readonly-lock allows [id$="-btn-mic"], rejects legacy #micButton, a
     assert.deepEqual(doc.queriedLegacyIds, []);
 });
 
+test('C5 uses one screen reader for settings, floating buttons and desktop shortcuts', () => {
+    for (const file of [OUTER_SEVEN_FILES[1], OUTER_SEVEN_FILES[2], 'static/common_ui.js']) {
+        const source = readRepoFile(file);
+        assert.match(source, /window\.nekoReadSessionScreenSharing\b/, file);
+        assert.doesNotMatch(source, /\b(?:sessionControl|controlState)\.(?:isScreenSharing|getState)\(/, file);
+    }
+    const context = vm.createContext({ window: {} });
+    installScreenReader(context);
+    const { window: win } = context;
+    const read = win.nekoReadSessionScreenSharing;
+    assert.equal(read(), false);
+    win.nekoSessionControl = { getState: () => ({ screen: { active: true } }) };
+    assert.equal(read(), true);
+    win.nekoSessionControl = { isScreenSharing: () => false, getState: () => ({ screenSharing: true }) };
+    assert.equal(read(), false, 'a direct negative result wins over an outdated snapshot');
+    win.nekoSessionControl = { getState: () => { throw new Error('window closed'); } };
+    assert.equal(read(), false);
+    win.nekoSessionControl = { isScreenSharing: () => { throw new Error('store replaced'); } };
+    assert.equal(read(), false);
+});
+
 test('2. app-settings isManualScreenShareActive reads SessionControlStore without #screenButton DOM and degrades safely', () => {
     const settingsSource = readRepoFile('static/app/app-settings.js');
     const fnSource = extractBalancedBlock(settingsSource, 'function isManualScreenShareActive()');
@@ -335,6 +371,7 @@ test('2. app-settings isManualScreenShareActive reads SessionControlStore withou
     function loadReader(win, doc) {
         const ctx = { window: win, document: doc };
         vm.createContext(ctx);
+        installScreenReader(ctx);
         return vm.runInContext(`(function () { ${fnSource}\n return isManualScreenShareActive; })()`, ctx, {
             filename: 'static/app/app-settings.js',
         });
@@ -388,9 +425,13 @@ test('3. avatar-ui-buttons methods-state-and-cleanup syncs quick & mobile screen
             Array,
         };
         vm.createContext(ctx);
+        installScreenReader(ctx);
         vm.runInContext(stateSource, ctx, {
             filename: 'static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js',
         });
+        if (typeof ctx.initMethodsStateAndCleanup === 'function') {
+            ctx.initMethodsStateAndCleanup();
+        }
 
         function Manager() {
             this._avatarPrefix = 'live2d';
@@ -557,8 +598,6 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
             nekoSessionControl: sessionControl,
         });
         const btn = { dataset: { active: initialActive } };
-        const imgOff = { style: { opacity: '0.75' } };
-        const imgOn = { style: { opacity: '0' } };
         const config = { id: 'mic', popupToggle: false };
         const ctx = {
             window: win,
@@ -566,8 +605,6 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
             CustomEvent: FakeCustomEvent,
             Boolean,
             btn,
-            imgOff,
-            imgOn,
             config,
         };
         vm.createContext(ctx);
@@ -579,8 +616,6 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
                 onClick({ stopPropagation() {} });
             },
             btn,
-            imgOff,
-            imgOn,
             dispatched: win.dispatched,
             queriedLegacyIds: doc.queriedLegacyIds,
         };
@@ -591,9 +626,8 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
     activeStore.setMicState({ active: true }, 'starting');
     const h1 = createMicClickHarness({ sessionControl: activeStore, isMicStarting: true, initialActive: 'false' });
     h1.click();
+    // 圆钮亮起只看 data-active（图标只有一层，不再换透明度）
     assert.equal(h1.btn.dataset.active, 'true');
-    assert.equal(h1.imgOff.style.opacity, '0');
-    assert.equal(h1.imgOn.style.opacity, '1');
     assert.equal(h1.dispatched.length, 0);
     assert.deepEqual(h1.queriedLegacyIds, []);
 
@@ -617,8 +651,6 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
     const h4 = createMicClickHarness({ sessionControl: undefined, isMicStarting: true, initialActive: 'false' });
     h4.click();
     assert.equal(h4.btn.dataset.active, 'true');
-    assert.equal(h4.imgOff.style.opacity, '0');
-    assert.equal(h4.imgOn.style.opacity, '1');
     assert.equal(h4.dispatched.length, 0);
 
     const h5 = createMicClickHarness({ sessionControl: undefined, isMicStarting: false, initialActive: 'false' });
@@ -654,6 +686,7 @@ test('6. common_ui toggleScreenShare reads SessionControlStore without #screenBu
             Boolean,
         };
         vm.createContext(ctx);
+        installScreenReader(ctx);
         vm.runInContext(slice, ctx, { filename: 'static/common_ui.js' });
         return { win, toasts, queriedLegacyIds: doc.queriedLegacyIds };
     }
@@ -738,6 +771,8 @@ test('7. yui-guide director foundation tracks voiceUsed via SessionControlStore 
             clearTimeout,
         };
         vm.createContext(ctx);
+        const { runMigratedPartInContext } = require('../../static/app-part-test-utils.cjs');
+        win.NekoGuideCore = runMigratedPartInContext('frontend/app-shell/src/entries/guide-core.ts', ctx);
         vm.runInContext(foundationSource, ctx, {
             filename: 'static/tutorial/yui-guide/director/foundation.js',
         });

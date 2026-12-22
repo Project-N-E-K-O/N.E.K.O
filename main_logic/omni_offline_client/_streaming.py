@@ -25,6 +25,7 @@ from main_logic.proactive_delivery import (
     fit_images_to_turn_budget,
 )
 
+from ._reply_lines import HISTORY_SYSTEM_LABELS, ReplyLineScreen
 from ._turn_context import TurnContext, _mark as _mark_turn_context
 from ._shared import (
     _cancelled_turn_end,
@@ -86,9 +87,10 @@ from ._media import (
     _IMAGE_KIND_UNKNOWN,
     _history_image_kinds,
     _is_live_history_image,
+    _take_pending_images,
 )
 
-from ._genai_support import (
+from utils.llm_client.genai_support import (
     _should_use_genai_sdk,
 )
 from ._lifecycle import (
@@ -870,6 +872,7 @@ class _StreamingMixin:
         *,
         system_prefix: str | None = None,
         system_prefix_images: Optional[list[str]] = None,
+        reserved_image_ids: frozenset[int] = frozenset(),
         turn_images: Optional[Sequence[str]] = None,
         # Capture channel for this turn's turn_images ("screen" / "camera"). Independent ASR frames
         # arrive here as base64 strings with no visible screen/camera distinction; without metadata,
@@ -889,6 +892,8 @@ class _StreamingMixin:
         auto_capture_epoch: Optional[int] = None,
         turn_id: Optional[str] = None,
         on_turn_committed: Optional[Callable[[], None]] = None,
+        on_attachments_restored: Optional[Callable[[], None]] = None,
+        check_submission: Optional[Callable[[], None]] = None,
         thinking_on: bool = False,
         input_transcript_callback: Optional[Callable[[str], Awaitable[None]]] = None,
         history_replacement_text: str | None = None,
@@ -920,7 +925,7 @@ class _StreamingMixin:
         override is a no-op there.
 
         Purpose of ``system_prefix``: the caller (typically SessionManager rendering a
-        passive agent callback into watermarked ``======[系统通知] xxx======`` text)
+        passive agent callback into framed ``======[系统通知] xxx======`` text)
         splices this neutral system-notice text **in place, as a prefix to this turn's
         user message content** — the LLM treats it as \"extra context attached at the
         moment the user spoke\" and mentions it naturally within the same turn, without
@@ -955,6 +960,14 @@ class _StreamingMixin:
         displacing begin), ``InterruptedReply.owner`` hands it back, so the
         caller closes this reply and not whatever its shared state holds then.
 
+        ``on_attachments_restored`` lets the caller synchronously reserve
+        returned photos before closing a replaced client can yield to the
+        next request.
+
+        ``check_submission`` raises if a later text reached this client while
+        images or the transcript were pending. Once generation starts, the
+        normal generation owner handles interruption and completion.
+
         ``system_prefix_images`` binds passive callback media to the same
         invocation as ``system_prefix``.  Unlike ``_pending_images``, this list
         cannot be consumed by a concurrently scheduled text request while Core
@@ -987,10 +1000,19 @@ class _StreamingMixin:
         # another concurrent plain-text request can copy the same attachments, sending the same images twice;
         # later prefix deletion could then remove someone else's queue entries.
         if own_images:
-            attachment_images = []
+            attachment_images, restore_images = (), None
         else:
-            attachment_images = list(self._pending_images)
-            del self._pending_images[:len(attachment_images)]
+            attachment_images, restore_images = _take_pending_images(self, reserved_image_ids)
+
+        def _restore_attachments() -> None:
+            nonlocal restore_images
+            if restore_images is None:
+                return
+            restore_images()
+            restore_images = None
+            if on_attachments_restored is not None:
+                on_attachments_restored()
+
         if not text or not text.strip():
             # If only images without text, use a default prompt
             if (
@@ -1081,7 +1103,7 @@ class _StreamingMixin:
             or bool(attachment_images)
             or len(getattr(self, "_pending_plugin_images", None) or []) > 0
         )
-        # Inject system_prefix in place, before the user content's text segment (its watermark
+        # Inject system_prefix in place, before the user content's text segment (its frame
         # distinguishes it without another separator). Callback text persists in history with HumanMessage,
         # symmetrically with voice-mode user-role injection.
         _user_text = text.strip()
@@ -1104,14 +1126,15 @@ class _StreamingMixin:
                 logger.info(f"🖼️ Temporarily switching to vision model: {self.vision_model} (from {self.model})")
                 try:
                     await self.switch_model(self.vision_model, use_vision_config=True)
+                    if check_submission:
+                        check_submission()
                     _note_legacy_vision(self, "offline chat")
                 except BaseException:
                     # Attachments were atomically dequeued above. This is the sole await between dequeue
                     # and message assembly: vision switching creates an LLM client, so network faults /
                     # invalid keys can raise. Without restoration the user's selected image is neither sent nor
                     # queued. Use the same failure-rollback criterion as submit_multimodal_turn.
-                    if attachment_images:
-                        self._pending_images[0:0] = attachment_images
+                    _restore_attachments()
                     raise
 
             # Multi-modal message: images + text
@@ -1208,8 +1231,7 @@ class _StreamingMixin:
                 teardown landing on one of the awaits below would otherwise
                 lose them from every future turn.
                 """
-                if attachment_images:
-                    self._pending_images[0:0] = attachment_images
+                _restore_attachments()
                 if plugin_images:
                     _queue = getattr(self, "_pending_plugin_images", None)
                     if _queue is not None:
@@ -1220,6 +1242,8 @@ class _StreamingMixin:
                     _ordered_images,
                     TURN_ATTACHED_IMAGE_MAX_TOTAL_BYTES,
                 )
+                if check_submission:
+                    check_submission()
             except BaseException:
                 _restore_consumed_queues()
                 raise
@@ -1282,6 +1306,12 @@ class _StreamingMixin:
                             "could not report the image trim to the user: %s",
                             _notice_error,
                         )
+                    if check_submission:
+                        try:
+                            check_submission()
+                        except BaseException:
+                            _restore_consumed_queues()
+                            raise
             for img_b64 in _attached_images:
                 content.append({
                     "type": "image_url",
@@ -1290,7 +1320,7 @@ class _StreamingMixin:
                     }
                 })
 
-            # Add text (already includes system_prefix watermark when present).
+            # Add text (already includes system_prefix when present).
             content.append({
                 "type": "text",
                 "text": _user_text_with_prefix,
@@ -1331,7 +1361,7 @@ class _StreamingMixin:
             if getattr(self, "_proactive_image_to_inject", None) is proactive_image:
                 self.set_proactive_screenshot(None)
         else:
-            # Text-only message (already includes system_prefix watermark when present).
+            # Text-only message (already includes system_prefix when present).
             user_message = HumanMessage(content=_user_text_with_prefix)
         # Normalize history_replacement_text upfront: turns whose sent prompt or live
         # share frames will be replaced before the next request must be marked
@@ -1363,6 +1393,7 @@ class _StreamingMixin:
         # A concurrent turn still heading to the provider keeps its own frames.
         self._strip_answered_live_frames(skip_in_flight=True)
         self._conversation_history.append(user_message)
+        restore_images = None
         history_replacement_index = len(self._conversation_history) - 1
         user_message_ref = [user_message]
         # Drop the bare local binding once boxed into user_message_ref so any
@@ -1530,6 +1561,8 @@ class _StreamingMixin:
             transcript_callback = input_transcript_callback or self.on_input_transcript
             if transcript_callback:
                 await transcript_callback(text.strip())
+                if check_submission:
+                    check_submission()
 
             # Retry policy: two retries, after 1 second and 2 seconds
             max_retries = 3
@@ -1611,7 +1644,10 @@ class _StreamingMixin:
             ):
                 turn_context = replace(turn_context, proposal=None)
                 proposal = None
-            if isinstance(turn_context, TurnContext) and turn_context.read_advice is not None:
+            if isinstance(turn_context, TurnContext) and (
+                turn_context.read_advice is not None or turn_context.task_note
+            ):
+                # Put together per request (``request_ephemeral``).
                 _ephemeral_context = turn_context
         except BaseException:
             _active_user_message_refs.pop(id(user_message_ref), None)
@@ -1702,8 +1738,12 @@ class _StreamingMixin:
                         assistant_message = ""           # Final unpersisted text segment only, used for final AIMessage append.
                         assistant_message_total = ""     # Whole-turn accumulation for _check_repetition / length guard.
                         is_first_chunk = True
-                        pipe_count = 0  # Fence: count occurrences of | characters.
-                        fence_triggered = False  # Whether the fence triggered.
+                        # Ends the reply where it starts writing the user's line.
+                        line_screen = ReplyLineScreen(
+                            getattr(self, "lanlan_name", ""),
+                            (getattr(self, "master_name", ""), *HISTORY_SYSTEM_LABELS),
+                            on_discard_blank=proposal.discard_blank if proposal is not None else None,
+                        )
                         guard_triggered = False
                         discard_reason = None
                         length_guard_recovery_text = ""
@@ -1775,35 +1815,40 @@ class _StreamingMixin:
                                 summary_next_gibberish_check = tail_tokens + _SUMMARY_GIBBERISH_RECHECK_TOKENS
 
                         async def _flush_prefix_buffer() -> None:
+                            """Emit what the prefix buffer and the line screen
+                            still hold once their segment ends."""
                             nonlocal prefix_buffer, prefix_checked, guard_triggered, discard_reason
-                            nonlocal pipe_count, fence_triggered, assistant_message, assistant_message_total
+                            nonlocal assistant_message, assistant_message_total
                             nonlocal summary_state, summary_trigger_tokens, summary_overflow_offset
                             nonlocal length_guard_original_tokens, length_guard_recovery_text
                             nonlocal summary_prefix_for_history, summary_tail_buffer, is_first_chunk
-                            if not prefix_buffer or prefix_checked:
-                                return
-                            prefix_checked = True
-                            master_match = self._match_name_prefix(prefix_buffer, self.master_name)
-                            lanlan_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
-                            if master_match:
-                                guard_triggered = True
-                                discard_reason = "role_hallucination"
-                                logger.info(f"OmniOfflineClient: 流结束时检测到主人名前缀 '{prefix_buffer[:master_match]}'，触发重试")
-                                return
-                            flush_text = prefix_buffer
-                            if lanlan_match:
-                                logger.info(f"OmniOfflineClient: 流结束时剥离角色名前缀 '{prefix_buffer[:lanlan_match]}'")
-                                flush_text = prefix_buffer[lanlan_match:]
-                            # fence + length guard
-                            for idx, char in enumerate(flush_text):
-                                # Visual titles/code can contain literal pipes.
-                                if char == '|' and not self._has_tool_image_slots(_turn_tool_image_slots):
-                                    pipe_count += 1
-                                    if pipe_count >= 2:
-                                        flush_text = flush_text[:idx]
-                                        fence_triggered = True
-                                        break
-                            if not flush_text or not flush_text.strip():
+                            if guard_triggered or summary_state == 'gibberish_fallback':
+                                return  # The reply was stopped: held text goes with it.
+                            flush_text = ""
+                            if prefix_buffer and not prefix_checked:
+                                prefix_checked = True
+                                master_match = self._match_name_prefix(prefix_buffer, self.master_name)
+                                character_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
+                                if master_match:
+                                    guard_triggered = True
+                                    discard_reason = "role_hallucination"
+                                    logger.info(f"OmniOfflineClient: 流结束时检测到主人名前缀 '{prefix_buffer[:master_match]}'，触发重试")
+                                    return
+                                flush_text = prefix_buffer
+                                if character_match:
+                                    logger.info(f"OmniOfflineClient: 流结束时剥离角色名前缀 '{prefix_buffer[:character_match]}'")
+                                    flush_text = prefix_buffer[character_match:]
+                                flush_text = line_screen.feed(flush_text)
+                                if line_screen.triggered:
+                                    logger.info("OmniOfflineClient: 回复写到了别人的台词，从那一行截断")
+                            # line screen + length guard
+                            flush_text += line_screen.flush()
+                            if not flush_text:
+                                if line_screen.triggered and not assistant_message_total:
+                                    # Nothing but somebody else's line: reject it like a
+                                    # reply opening with the user's name, not as empty.
+                                    guard_triggered = True
+                                    discard_reason = "role_hallucination"
                                 return
                             emit_flush_text = flush_text
                             if self.enable_response_guard:
@@ -1926,7 +1971,7 @@ class _StreamingMixin:
                         # appending results to ``_conversation_history`` IN
                         # PLACE). The yielded chunks are exactly the same
                         # shape as raw ``self.llm.astream``, so the existing
-                        # prefix/fence/length-guard logic below is untouched.
+                        # prefix/line-screen/length-guard logic below is untouched.
                         # Focus mode: thinking_on threads ``extra_body=None``.
                         # down to ``astream`` (per-call override) so this turn
                         # reasons freely; regular turns pass nothing → the
@@ -2084,7 +2129,7 @@ class _StreamingMixin:
                                     # never emitted </think>, the stripper is still
                                     # holding real answer text it withheld from
                                     # TTS/UI. Feed it back through prefix_buffer
-                                    # so it goes through prefix/fence/length-guard
+                                    # so it goes through prefix/line-screen/length-guard
                                     # and accounting symmetrically with end-of-stream.
                                     _pretool_residual = think_stripper.flush()
                                     think_stripper.reset()
@@ -2095,16 +2140,16 @@ class _StreamingMixin:
                                     await _flush_prefix_buffer()
                                 # Always align the persisted tool-round message
                                 # with what actually reached UI/TTS (stripped,
-                                # fenced, guarded, or empty on cancellation).
+                                # screened, guarded, or empty on cancellation).
                                 segment_round = self._last_tool_round_of(_turn_tool_rounds)
                                 if summary_state == 'gibberish_fallback' and segment_round is not None:
                                     assistant_message = summary_prefix_for_history
                                     summary_prefix_persisted = True
                                 self._trim_cancelled_round_text(assistant_message, _turn_tool_rounds)
-                                # Reset fence / prefix buffer: the next segment is a new semantic
+                                # Reset line screen / prefix buffer: the next segment is a new semantic
                                 # unit (model text based on tool results) and must not
-                                # reuse the preceding fence / prefix state.
-                                pipe_count = 0
+                                # reuse the preceding line / prefix state.
+                                line_screen.reset()
                                 prefix_buffer = ""
                                 prefix_checked = not bool(self._prefix_buffer_size)
                                 if guard_triggered or summary_state == 'gibberish_fallback':
@@ -2147,13 +2192,13 @@ class _StreamingMixin:
                                 summary_next_gibberish_check = _SUMMARY_GIBBERISH_RECHECK_TOKENS
                                 summary_trigger_tokens = 0
                                 summary_overflow_offset = 0
-                                if fence_triggered:
+                                if line_screen.triggered:
                                     break
                                 continue
                             if not self._response_generation_is_active(response_generation):
                                 break
 
-                            if fence_triggered:
+                            if line_screen.triggered:
                                 break
 
                             content = chunk.content if hasattr(chunk, 'content') else str(chunk)
@@ -2162,7 +2207,14 @@ class _StreamingMixin:
                                 # buffering so the empty-content guard below skips it.
                                 content = think_stripper.feed(content)
 
-                            if content and content.strip():
+                            if content and not prefix_checked and not prefix_buffer and not content.strip():
+                                # A blank before the first text would hide a name prefix.
+                                if proposal is not None:
+                                    proposal.discard_blank(content, trailing=False)
+                                logger.debug(f"OmniOfflineClient: 过滤空白内容 - content_repr: {repr(content)[:100]}")
+                            elif content:
+                                # A blank chunk after that is often the line break of a table or
+                                # code block: the line screen adds it to the text that follows.
                                 truncated_content = content
 
                                 # ── Prefix detection: buffer initial output and detect character-name prefixes ──
@@ -2171,35 +2223,27 @@ class _StreamingMixin:
                                     if len(prefix_buffer) >= self._prefix_buffer_size:
                                         prefix_checked = True
                                         master_match = self._match_name_prefix(prefix_buffer, self.master_name)
-                                        lanlan_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
+                                        character_match = self._match_name_prefix(prefix_buffer, self.lanlan_name)
                                         if master_match:
                                             guard_triggered = True
                                             discard_reason = "role_hallucination"
                                             logger.info(f"OmniOfflineClient: 检测到主人名前缀 '{prefix_buffer[:master_match]}'，触发重试")
                                             self._pause_response_generation(response_generation)
                                             break
-                                        elif lanlan_match:
-                                            logger.info(f"OmniOfflineClient: 剥离角色名前缀 '{prefix_buffer[:lanlan_match]}'")
-                                            truncated_content = prefix_buffer[lanlan_match:]
+                                        elif character_match:
+                                            logger.info(f"OmniOfflineClient: 剥离角色名前缀 '{prefix_buffer[:character_match]}'")
+                                            truncated_content = prefix_buffer[character_match:]
                                         else:
                                             truncated_content = prefix_buffer
                                         # Prefix parsing complete; pass result into the generic emit/guard path below.
-                                        if not (truncated_content and truncated_content.strip()):
-                                            continue
                                     else:
                                         continue  # Buffer not full; await more chunks.
 
-                                for idx, char in enumerate(truncated_content):
-                                    # Visual titles/code can contain literal pipes.
-                                    if char == '|' and not self._has_tool_image_slots(_turn_tool_image_slots):
-                                        pipe_count += 1
-                                        if pipe_count >= 2:
-                                            truncated_content = truncated_content[:idx]
-                                            fence_triggered = True
-                                            logger.info("OmniOfflineClient: 围栏触发 - 检测到第二个 | 字符，截断输出")
-                                            break
+                                truncated_content = line_screen.feed(truncated_content)
+                                if line_screen.triggered:
+                                    logger.info("OmniOfflineClient: 回复写到了别人的台词，从那一行截断")
 
-                                if truncated_content and truncated_content.strip():
+                                if truncated_content:
                                     emit_content = truncated_content
                                     if self.enable_response_guard:
                                         # Length guard counts tokens for the entire turn, including pre-tool.
@@ -2341,8 +2385,6 @@ class _StreamingMixin:
                                     if summary_state == 'gibberish_fallback':
                                         # Leave guard_triggered unset so epilogue takes the summary-fallback path.
                                         break
-                            elif content and not content.strip():
-                                logger.debug(f"OmniOfflineClient: 过滤空白内容 - content_repr: {repr(content)[:100]}")
 
                         # A guard pause still owns this generation. Cancellation
                         # or replacement does not: discard every un-emitted
@@ -3002,6 +3044,10 @@ class _StreamingMixin:
                 self._settle_memory_turn_context(
                     user_message_ref[0], _turn_context_memory_ids, delivered=True,
                 )
+                if not response_cancelled and not task_cancelled:
+                    self._note_spoken_turn(
+                        user_message_ref[0], getattr(turn_context, "turn_key", ""),
+                    )
 
             _active_user_message_refs.pop(id(user_message_ref), None)
             self._finalize_history_replacement(

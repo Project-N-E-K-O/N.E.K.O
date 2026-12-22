@@ -16,6 +16,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
@@ -341,6 +342,7 @@ class TopicHookPool:
         self._materials: dict[str, list[dict[str, Any]]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._trigger_tasks: dict[str, asyncio.Task] = {}
+        self._triggering: dict[str, dict[str, Any]] = {}
         # Strong references to fire-and-forget background tasks so they are
         # not garbage-collected before completion.
         self._bg_tasks: set[asyncio.Task] = set()
@@ -476,15 +478,15 @@ class TopicHookPool:
         if self._purge_accumulated_signals(name, flush=False):
             await asyncio.to_thread(self._signal_store.flush)
 
-    def purge_accumulated_signals(self, lanlan_name: str) -> None:
+    def purge_accumulated_signals(self, character_name: str) -> None:
         """Public hook for explicit candidate-evidence cleanup."""
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         self._research.purge(name)
         self._purge_accumulated_signals(name)
 
-    async def purge_accumulated_signals_async(self, lanlan_name: str) -> None:
+    async def purge_accumulated_signals_async(self, character_name: str) -> None:
         """Async hook for explicit candidate-evidence cleanup."""
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         await self._research.purge_async(name)
         await self._purge_accumulated_signals_async(name)
 
@@ -580,11 +582,11 @@ class TopicHookPool:
         if changed:
             await asyncio.to_thread(self._signal_store.flush)
 
-    def note_user_message(self, lanlan_name: str, text: Any, *, lang: str = "zh") -> None:
+    def note_user_message(self, character_name: str, text: Any, *, lang: str = "zh") -> None:
         cleaned = _clean_text(text)
         if not cleaned:
             return
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         # A real user turn after a delivery is the response signal: upgrade the
         # delivered hook from the unanswered weight to a full success. The AI's
         # own opener arrives via note_ai_message, so it can never self-upgrade.
@@ -595,11 +597,11 @@ class TopicHookPool:
         self._dirty.add(name)
         self._schedule(name)
 
-    def note_ai_message(self, lanlan_name: str, text: Any, *, lang: str = "zh") -> None:
+    def note_ai_message(self, character_name: str, text: Any, *, lang: str = "zh") -> None:
         cleaned = _clean_text(text)
         if not cleaned:
             return
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         self._seq[name] += 1
         self._signal_store.note_turn(name, actor="ai", text=cleaned)
         self._langs[name] = lang or self._langs.get(name, "zh")
@@ -608,37 +610,42 @@ class TopicHookPool:
 
     def note_turn_timestamp(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         lang: str = "zh",
         now: float | None = None,
     ) -> None:
         """Refresh last-activity metadata without storing turn text."""
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         del now
         self._langs[name] = lang or self._langs.get(name, "zh")
 
-    def get_ready_materials(self, lanlan_name: str, *, max_items: int = 2) -> list[dict[str, Any]]:
-        name = str(lanlan_name or "default")
+    def get_ready_materials(self, character_name: str, *, max_items: int = 2) -> list[dict[str, Any]]:
+        name = str(character_name or "default")
+        batch = self._materials.get(name, [])
+        # All alternatives came from one analysis. Only the first is deepened.
+        if any(self._research.delivery_state(name, item) != "ready" for item in batch):
+            return []
         materials = sorted(
-            [
-                item
-                for item in self._materials.get(name, [])
-                if item.get("status") == "pending"
-            ],
+            [item for item in batch if item.get("status") == "pending"],
             key=lambda item: int(item.get("relevance", 0)),
             reverse=True,
         )
-        return deepcopy(materials[:max_items])
+        ready = deepcopy(materials[:max_items])
+        for item in ready:
+            item.pop("_research_ready", None)
+            item.pop("_research_source", None)
+            item.pop("_topic_role_id", None)
+        return ready
 
     async def process_now(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         lang: str | None = None,
         now: float | None = None,
     ) -> None:
-        name = str(lanlan_name or "default")
+        name = str(character_name or "default")
         seen_seq = self._seq.get(name, 0)
         seen_purge_generation = self._purge_generation.get(name, 0)
         if any(item.get("status") == "pending" for item in self._materials.get(name, [])):
@@ -768,12 +775,12 @@ class TopicHookPool:
     async def process_ready_topics(
         self,
         *,
-        lanlan_name: str | None = None,
+        character_name: str | None = None,
         lang: str | None = None,
         now: float | None = None,
     ) -> None:
-        if lanlan_name is not None:
-            requested_name = str(lanlan_name or "default")
+        if character_name is not None:
+            requested_name = str(character_name or "default")
             names = {requested_name} if requested_name in self._dirty else set()
         else:
             names = set(self._dirty)
@@ -817,6 +824,10 @@ class TopicHookPool:
         lang: str,
     ) -> None:
         if self._topic_trigger is None:
+            return
+        # Re-notifying the same pending item must not retract its queued callback.
+        current = self._materials.get(name)
+        if current and self._triggering.get(name) is current[0]:
             return
         self._cancel_trigger(name)
         try:
@@ -898,20 +909,51 @@ class TopicHookPool:
             name=f"topic_trigger_{name}",
         )
 
+    async def _skip_material_batch(self, name: str, material: dict[str, Any]) -> None:
+        # Only the first alternative is scheduled. Leaving siblings pending
+        # would block the next collection without a trigger to drain them.
+        material["status"] = "skipped"
+        self._materials[name] = []
+        if material.get("_signal_cutoff_at") is not None:
+            await self._discard_delivered_signals_async(name, material)
+
+    async def _check_topic_owner(self, name: str, material: dict[str, Any], lang: str) -> bool:
+        state = self._research.delivery_state(name, material)
+        if state == "ready":
+            return True
+        if state == "unavailable":
+            self._reschedule_trigger_retry(name, material, lang)
+            return False
+        if state == "ordinary_only":
+            # The analyzer prepares at most two alternatives. Do not resurrect
+            # the rejected subject or spend another search on its replacement.
+            batch = self._materials[name]
+            for other in batch[1:]:
+                if (other.get("status") == "pending" and "_topic_role_id" not in other
+                        and other.get("interest") != material.get("interest")):
+                    material["status"] = "skipped"
+                    other["_topic_role_id"] = material["_topic_role_id"]
+                    other["deep_search_done"] = True
+                    self._materials[name] = [other]
+                    self._reschedule_trigger_retry(name, other, lang)
+                    return False
+        await self._skip_material_batch(name, material)
+        return False
+
     async def _check_trigger_usage_gates(
         self,
         name: str,
         current_material: dict[str, Any],
         lang: str,
     ) -> bool:
+        if not await self._check_topic_owner(name, current_material, lang):
+            return False
         if self._daily_quota_reached(name):
             logger.debug("[%s] topic material trigger waiting: daily quota reached", name)
             self._reschedule_trigger_retry(name, current_material, lang)
             return False
         if self._topic_was_recently_used(name, current_material):
-            current_material["status"] = "skipped"
-            self._materials[name] = []
-            await self._discard_delivered_signals_async(name, current_material)
+            await self._skip_material_batch(name, current_material)
             logger.info("[%s] topic material trigger skipped: already used", name)
             return False
         trigger_gap_seconds = self._seconds_until_next_topic_trigger(name)
@@ -925,6 +967,14 @@ class TopicHookPool:
             return False
         return True
 
+    async def _retry_undelivered(self, name: str, material: dict[str, Any], lang: str) -> None:
+        # A role switch or opt-out can happen while waiting for the delivery receipt.
+        batch = self._materials.get(name)
+        if not batch or batch[0] is not material or material.get("status") != "pending":
+            return
+        if await self._check_topic_owner(name, material, lang):
+            self._reschedule_trigger_retry(name, material, lang)
+
     async def _run_trigger_when_available(
         self,
         name: str,
@@ -937,11 +987,14 @@ class TopicHookPool:
             if not current:
                 return
             hook_id = material.get("hook_id")
+            if self._triggering.get(name) is current[0]:
+                return
             current_material = current[0]
             if hook_id and current_material.get("hook_id") != hook_id:
                 return
             if current_material.get("status") != "pending":
                 return
+            self._triggering[name] = current_material
             if not await self._check_trigger_usage_gates(name, current_material, lang):
                 return
             # "Search first, then chat": once the delivery bridge looks open,
@@ -951,7 +1004,7 @@ class TopicHookPool:
                 logger.debug("[%s] topic material trigger waiting: delivery gate closed", name)
                 self._reschedule_trigger_retry(name, current_material, lang)
                 return
-            await self._deepen_material(name, current_material, lang)
+            preparation = await self._deepen_material(name, current_material, lang)
             current_after = self._materials.get(name) or []
             if not current_after or current_after[0] is not current_material:
                 return
@@ -959,29 +1012,30 @@ class TopicHookPool:
                 return
             if not await self._check_trigger_usage_gates(name, current_material, lang):
                 return
-            if not self._delivery_available_now(name):
-                logger.debug("[%s] topic material trigger waiting: delivery gate closed after prepare", name)
+            # A brief user turn may already be over. Never deliver the shallow
+            # topic from that interrupted attempt, even if the gate reopened.
+            if not self._delivery_available_now(name) or preparation == "interrupted":
+                logger.debug("[%s] topic material trigger deferred after prepare", name)
                 self._reschedule_trigger_retry(name, current_material, lang)
                 return
             delivery_material = deepcopy(current_material)
+            delivery_material.pop("_topic_role_id", None)
+            delivery_material.pop("_research_source", None)
+            if delivery_material.pop("_research_ready", False):
+                delivery_material["_research_summary"] = delivery_material["material_hint"]["summary"]
             delivery_material["_topic_release_available"] = (
-                lambda _name=name: self._delivery_available_now(
-                    _name,
-                    include_manager_release=False,
-                )
+                lambda: current_material.get("status") == "pending"
+                and self._research.delivery_state(name, current_material) == "ready"
+                and self._delivery_available_now(name, include_manager_release=False)
             )
             triggered = await self._topic_trigger(
-                lanlan_name=name,
+                character_name=name,
                 material=delivery_material,
                 lang=lang,
             )
             if not triggered:
                 logger.info("[%s] topic material trigger skipped by delivery bridge", name)
-                self._reschedule_trigger_retry(
-                    name,
-                    current_material,
-                    lang,
-                )
+                await self._retry_undelivered(name, current_material, lang)
                 return
             current_material["status"] = "used"
             current_material["used_at"] = time.time()
@@ -1000,12 +1054,10 @@ class TopicHookPool:
         except Exception as exc:
             logger.warning("[%s] topic material trigger failed: %s", name, exc)
             if current_material is not None:
-                self._reschedule_trigger_retry(
-                    name,
-                    current_material,
-                    lang,
-                )
+                await self._retry_undelivered(name, current_material, lang)
         finally:
+            if current_material is not None and self._triggering.get(name) is current_material:
+                self._triggering.pop(name, None)
             task = self._trigger_tasks.get(name)
             if task is asyncio.current_task():
                 self._trigger_tasks.pop(name, None)
@@ -1031,7 +1083,9 @@ class TopicHookPool:
             status = await self._research.prepare(
                 name, material, lang,
                 current=lambda: self._purge_generation.get(name, 0) == generation,
-                fallback=lambda candidate: self._deepen_single(name, candidate, lang),
+                fallback=lambda candidate: self._deepen_single(
+                    name, candidate, lang, slot=self._research.fallback_slot(name),
+                ),
             )
         if status is not None:
             logger.debug("Topic research outcome: %s", status)
@@ -1043,21 +1097,27 @@ class TopicHookPool:
             await self._deepen_single(name, material, lang)
         return status
 
-    async def _deepen_single(self, name: str, material: dict[str, Any], lang: str) -> None:
+    async def _deepen_single(
+        self, name: str, material: dict[str, Any], lang: str, *,
+        slot: AbstractContextManager[bool] | None = None,
+    ) -> bool:
         if self._enable_deep_search:
-            try:
-                from main_logic.activity.llm_enrichment import derive_deep_search_query
-                query = await derive_deep_search_query(
-                    interest=str(material.get("interest") or ""),
-                    keywords=list(material.get("keywords") or []),
-                    floor_angle=str(material.get("online_angle") or ""),
-                    lang=lang,
-                )
-            except Exception as exc:
-                logger.debug("[%s] deep search query derivation failed: %s", name, exc)
-                query = ""
-            if query:
-                material["deep_query"] = query
+            with slot if slot is not None else nullcontext(True) as admitted:
+                if not admitted:
+                    return False
+                try:
+                    from main_logic.activity.llm_enrichment import derive_deep_search_query
+                    query = await derive_deep_search_query(
+                        interest=str(material.get("interest") or ""),
+                        keywords=list(material.get("keywords") or []),
+                        floor_angle=str(material.get("online_angle") or ""),
+                        lang=lang,
+                    )
+                except Exception as exc:
+                    logger.debug("[%s] deep search query derivation failed: %s", name, exc)
+                    query = ""
+                if query:
+                    material["deep_query"] = query
         # Re-run online enrichment with the derived query. Clear the floor hint
         # so the deeper result can replace it; restore the floor if the deep
         # fetch turns up nothing.
@@ -1077,6 +1137,7 @@ class TopicHookPool:
                     material[key] = deep[key]
         elif floor_hint is not None:
             material["material_hint"] = floor_hint
+        return True
 
     def _delivery_available_now(
         self,

@@ -7,9 +7,9 @@
 | Python | exactly 3.11.x | `pyproject.toml` |
 | uv | a current compatible release | `uv.lock` and workflows |
 | Git | a maintained release | repository operations |
-| Node.js + npm | `>=22.12.0` for plugin manager | `frontend/plugin-manager/package.json` |
+| Node.js + npm | Node.js 22.x from 22.12.0, or 24 and later | Root `package.json` |
 
-Install Python dependencies with `uv sync`; do not use a hand-maintained `pip install -r requirements.txt` flow. Frontend and docs builds use committed lockfiles and `npm ci`.
+Install Python dependencies with `uv sync`. Use `npm ci` at the repository root for the frontend workspaces. The VitePress site has a separate lockfile. Run `npm ci` in `docs/` only when working on that site.
 
 ## Feature-specific tools
 

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { buildUiKitBundle } from './uiKitBundle'
 import type { PluginDisplayApi, PluginDisplayState } from '../../../../../../plugin/sdk/hosted-ui'
 
-const runtimeSource = buildUiKitBundle().runtime
+const runtimeSource = buildUiKitBundle('en-US').runtime
 const staticSource = readFileSync(
   new URL('../../../../../../static/plugin-ui-sdk/display.js', import.meta.url),
   'utf8'

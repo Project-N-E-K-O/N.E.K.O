@@ -101,9 +101,51 @@ def product_modules_loaded() -> tuple[str, ...]:
     return tuple(sorted(loaded))
 
 
+def redirect_logs() -> None:
+    """Send the product's log files to a directory of this process under the temp directory.
+
+    Also what ``plugin/conftest.py`` and ``neko-plugin check --release``
+    (``plugin/neko_plugin_cli/plugin_import_alias.py``) use for the plugin-owned
+    test trees, where nothing else is redirected: one log line of a plugin would
+    otherwise open files in the real ``Documents/N.E.K.O/logs``. Where both run,
+    the directory is the same one, as its name depends only on the process.
+    """
+    global TEST_LOG_ROOT
+    # Override only the Documents fallback of RobustLoggerConfig._get_log_directory.
+    # Its env-var branch (NEKO_STORAGE_SELECTED_ROOT) stays live so tests that
+    # monkeypatch that variable still see the directory they expect.
+    root = Path(tempfile.gettempdir()) / f"neko_test_logs_{os.getpid()}"
+    root.mkdir(parents=True, exist_ok=True)
+    TEST_LOG_ROOT = root
+    from utils import logger_config
+
+    logger_config.RobustLoggerConfig._get_documents_directory = (
+        lambda self, _root=root: _root
+    )
+
+    # The same override for the resolution that runs without a writer. Replaced
+    # as a whole rather than through ``documents_directory``: tests of that
+    # function call it directly and expect the platform's answer. Only the
+    # candidates up to the one under the test root are offered (before it comes
+    # the selected root, where a test set one): with none of them usable the
+    # answer is still the one under the test root, never the application
+    # directory, the system data directory or the home directory.
+    from utils import logging_layout
+
+    def _resolve_log_directory(*, app_name=None, log_subdir=None, _root=root):
+        offered = []
+        for candidate in logging_layout.log_directory_candidates(app_name, documents=_root):
+            offered.append(candidate)
+            if candidate.is_relative_to(_root):
+                break
+        return logging_layout.select_log_directory(offered) / logging_layout.log_subdirectory(log_subdir)
+
+    logging_layout.resolve_log_directory = _resolve_log_directory
+
+
 def isolate_test_process() -> None:
     """Install every process-wide isolation step. Idempotent."""
-    global PRODUCT_MODULES_BEFORE_ISOLATION, TEST_LOG_ROOT
+    global PRODUCT_MODULES_BEFORE_ISOLATION
     if PRODUCT_MODULES_BEFORE_ISOLATION is not None:
         return
     PRODUCT_MODULES_BEFORE_ISOLATION = product_modules_loaded()
@@ -127,35 +169,7 @@ def isolate_test_process() -> None:
         storage_root_env_guard.clear_inherited_storage_root_env()
     )
 
-    # Override only the Documents fallback of RobustLoggerConfig._get_log_directory.
-    # Its env-var branch (NEKO_STORAGE_SELECTED_ROOT) stays live so tests that
-    # monkeypatch that variable still see the directory they expect.
-    TEST_LOG_ROOT = Path(tempfile.gettempdir()) / f"neko_test_logs_{os.getpid()}"
-    TEST_LOG_ROOT.mkdir(parents=True, exist_ok=True)
-    from utils import logger_config
-
-    logger_config.RobustLoggerConfig._get_documents_directory = (
-        lambda self, _root=TEST_LOG_ROOT: _root
-    )
-
-    # The same override for the resolution that runs without a writer. Replaced
-    # as a whole rather than through ``documents_directory``: tests of that
-    # function call it directly and expect the platform's answer. Only the
-    # candidates up to the one under the test root are offered (before it comes
-    # the selected root, where a test set one): with none of them usable the
-    # answer is still the one under the test root, never the application
-    # directory, the system data directory or the home directory.
-    from utils import logging_layout
-
-    def _resolve_log_directory(*, app_name=None, log_subdir=None, _root=TEST_LOG_ROOT):
-        offered = []
-        for candidate in logging_layout.log_directory_candidates(app_name, documents=_root):
-            offered.append(candidate)
-            if candidate.is_relative_to(_root):
-                break
-        return logging_layout.select_log_directory(offered) / logging_layout.log_subdirectory(log_subdir)
-
-    logging_layout.resolve_log_directory = _resolve_log_directory
+    redirect_logs()
 
     from utils.config_manager import ConfigManager
 

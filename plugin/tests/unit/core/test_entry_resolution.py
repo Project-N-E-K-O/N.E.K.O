@@ -132,7 +132,7 @@ def _runtime(tmp_path: Path, *, manifest: list[str] | None = None, instance: Any
     context = ctx
     context._handler_scope = lambda _label: nullcontext()  # type: ignore[method-assign]
     context._run_scope = lambda _run: nullcontext()  # type: ignore[method-assign]
-    context._lanlan_scope = lambda _name: nullcontext()  # type: ignore[method-assign]
+    context._character_scope = lambda _name: nullcontext()  # type: ignore[method-assign]
     executor = EntryExecutor(
         plugin_id="resolution_demo", context=context, instance=instance, entries=entries,
         metadata=metadata, events=events, default_timeout=5.0, refresh=refresh,

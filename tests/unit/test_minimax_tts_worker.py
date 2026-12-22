@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 import pytest
-import httpx
+import httpx2 as httpx
 
 from main_logic import tts_client
 

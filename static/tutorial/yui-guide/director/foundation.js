@@ -35,15 +35,16 @@
                 if (!message || typeof message !== 'object' || !message.action) {
                     return false;
                 }
-                enqueueYuiGuideChatBridgeMessage(message);
                 let posted = false;
                 const channel = options && typeof options.channelProvider === 'function'
                     ? options.channelProvider()
                     : null;
                 if (channel && typeof channel.postMessage === 'function') {
                     try {
-                        channel.postMessage(message);
-                        posted = true;
+                        const publishResult = channel.postMessage(message);
+                        if (isBridgeTransportPublishAccepted(publishResult)) {
+                            posted = true;
+                        }
                     } catch (error) {
                         console.warn('[YuiGuide] BroadcastChannel 转发独立聊天窗消息失败:', error);
                     }
@@ -53,8 +54,10 @@
                     : null;
                 if (nativeRelay && typeof nativeRelay.relayToChat === 'function') {
                     try {
-                        nativeRelay.relayToChat(message);
-                        posted = true;
+                        const relayResult = nativeRelay.relayToChat(message);
+                        if (isBridgeTransportPublishAccepted(relayResult)) {
+                            posted = true;
+                        }
                     } catch (error) {
                         console.warn('[YuiGuide] PC 原生转发独立聊天窗消息失败:', error);
                     }
@@ -161,40 +164,33 @@
         };
     }
 
-    function readYuiGuideChatBridgeQueue() {
-        try {
-            const raw = window.localStorage && window.localStorage.getItem(YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY);
-            const parsed = raw ? JSON.parse(raw) : [];
-            return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
-        } catch (_) {
-            return [];
-        }
+    function isBridgeTransportPublishAccepted(result) {
+        return result !== false && !(result && typeof result === 'object' && result.ok === false);
     }
 
-    function enqueueYuiGuideChatBridgeMessage(message) {
-        if (!message || typeof message !== 'object' || !message.action) {
-            return;
-        }
-        try {
-            const queue = readYuiGuideChatBridgeQueue();
-            queue.push(message);
-            const trimmed = queue.slice(-YUI_GUIDE_CHAT_BRIDGE_QUEUE_LIMIT);
-            window.localStorage.setItem(YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY, JSON.stringify(trimmed));
-        } catch (error) {
-            console.warn('[YuiGuide] 缓存教程聊天消息失败:', error);
-        }
+    function readYuiGuideChatBridgeQueue() {
+        // 跨窗教程桥接已迁至 CrossWindowBus（WEB-PR-6），不再读取已废弃的 localStorage 队列。
+        return [];
+    }
+
+    function enqueueYuiGuideChatBridgeMessage() {
+        // 读端已在 app-interpage 中移除，禁止继续向 localStorage 写入死队列。
     }
 
     function postYuiGuideChatBridgeMessage(channel, message) {
         if (!message || typeof message !== 'object' || !message.action) {
             return false;
         }
-        enqueueYuiGuideChatBridgeMessage(message);
         if (!channel || typeof channel.postMessage !== 'function') {
             return false;
         }
-        channel.postMessage(message);
-        return true;
+        try {
+            const publishResult = channel.postMessage(message);
+            return isBridgeTransportPublishAccepted(publishResult);
+        } catch (error) {
+            console.warn('[YuiGuide] BroadcastChannel 转发独立聊天窗消息失败:', error);
+            return false;
+        }
     }
 
     function translateGuideText(textKey, fallbackText, interpolation) {
@@ -217,20 +213,7 @@
         return normalizedFallback;
     }
 
-    function normalizeGuideLocale(locale) {
-        const current = String(locale || '').trim().toLowerCase();
-        if (!current || current === 'auto') {
-            return 'zh';
-        }
-
-        if (current.indexOf('ja') === 0) return 'ja';
-        if (current.indexOf('en') === 0) return 'en';
-        if (current.indexOf('es') === 0) return 'es';
-        if (current.indexOf('ko') === 0) return 'ko';
-        if (current.indexOf('pt') === 0) return 'pt';
-        if (current.indexOf('ru') === 0) return 'ru';
-        return 'zh';
-    }
+    const { normalizeGuideLocale, narrationResumeOffsetMs } = window.NekoGuideCore;
 
     function resolveGuidePreferredLanguage() {
         const candidates = [
@@ -620,23 +603,23 @@
     const DEFAULT_SPOTLIGHT_PADDING = 6;
     const PLUGIN_MANAGEMENT_ENTRY_SPOTLIGHT_EXTRA_X = 18;
     const PLUGIN_MANAGEMENT_ENTRY_SPOTLIGHT_EXTRA_Y = 10;
-    const NARRATION_RESUME_BACKTRACK_MS = 320;
-    const NARRATION_RESUME_MIN_REMAINING_MS = 1400;
     const PLUGIN_DASHBOARD_WINDOW_NAME = 'plugin_dashboard';
-    const PLUGIN_DASHBOARD_HANDOFF_EVENT = 'neko:yui-guide:plugin-dashboard:start';
-    const PLUGIN_DASHBOARD_READY_EVENT = 'neko:yui-guide:plugin-dashboard:ready';
-    const PLUGIN_DASHBOARD_DONE_EVENT = 'neko:yui-guide:plugin-dashboard:done';
-    const PLUGIN_DASHBOARD_TERMINATE_EVENT = 'neko:yui-guide:plugin-dashboard:terminate';
-    const PLUGIN_DASHBOARD_NARRATION_FINISHED_EVENT = 'neko:yui-guide:plugin-dashboard:narration-finished';
-    const PLUGIN_DASHBOARD_INTERRUPT_REQUEST_EVENT = 'neko:yui-guide:plugin-dashboard:interrupt-request';
-    const PLUGIN_DASHBOARD_INTERRUPT_ACK_EVENT = 'neko:yui-guide:plugin-dashboard:interrupt-ack';
-    const PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT = 'neko:yui-guide:plugin-dashboard:system-cursor-temporary-reveal';
-    const DESKTOP_PLUGIN_DASHBOARD_INTERRUPT_ACK_EVENT = 'neko:yui-guide:desktop-interrupt-ack';
-    const DESKTOP_PLUGIN_DASHBOARD_NARRATION_FINISHED_EVENT = 'neko:yui-guide:desktop-narration-finished';
-    const DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT = 'neko:yui-guide:desktop-system-cursor-temporary-reveal';
-    const DESKTOP_PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT = 'neko:yui-guide:desktop-skip-request';
-    const PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT = 'neko:yui-guide:plugin-dashboard:skip-request';
-    const DEFAULT_TUTORIAL_MODEL_MANAGER_LANLAN_NAME = 'ATLS';
+    const {
+        PLUGIN_DASHBOARD_HANDOFF_EVENT,
+        PLUGIN_DASHBOARD_READY_EVENT,
+        PLUGIN_DASHBOARD_DONE_EVENT,
+        PLUGIN_DASHBOARD_TERMINATE_EVENT,
+        PLUGIN_DASHBOARD_NARRATION_FINISHED_EVENT,
+        PLUGIN_DASHBOARD_INTERRUPT_REQUEST_EVENT,
+        PLUGIN_DASHBOARD_INTERRUPT_ACK_EVENT,
+        PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT,
+        DESKTOP_PLUGIN_DASHBOARD_INTERRUPT_ACK_EVENT,
+        DESKTOP_PLUGIN_DASHBOARD_NARRATION_FINISHED_EVENT,
+        DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT,
+        DESKTOP_PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT,
+        PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT
+    } = window.NekoGuideCore.GUIDE_EVENTS;
+    const DEFAULT_TUTORIAL_MODEL_MANAGER_CHARACTER_NAME = 'ATLS';
     const GUIDE_AUDIO_BASE_URL = '/static/assets/tutorial/guide-audio/';
     const RETURN_PETAL_SEQUENCE_URL = '/static/assets/tutorial/petals/yui-guide-petal-transition.webp';
     function getYuiGuideDailyGuide(day) {
@@ -1109,12 +1092,7 @@
     }
 
     function estimateSpeechDurationMs(text) {
-        const message = typeof text === 'string' ? text.trim() : '';
-        if (!message) {
-            return 0;
-        }
-
-        return clamp(Math.round(message.length * 280), 2200, 24000);
+        return window.NekoGuideCore.estimateSpeechDurationMs(text, 2200);
     }
 
     function estimateGuideChatStreamDurationMs(text) {
@@ -1259,8 +1237,7 @@
         DEFAULT_SPOTLIGHT_PADDING,
         PLUGIN_MANAGEMENT_ENTRY_SPOTLIGHT_EXTRA_X,
         PLUGIN_MANAGEMENT_ENTRY_SPOTLIGHT_EXTRA_Y,
-        NARRATION_RESUME_BACKTRACK_MS,
-        NARRATION_RESUME_MIN_REMAINING_MS,
+        narrationResumeOffsetMs,
         PLUGIN_DASHBOARD_WINDOW_NAME,
         PLUGIN_DASHBOARD_HANDOFF_EVENT,
         PLUGIN_DASHBOARD_READY_EVENT,
@@ -1275,7 +1252,7 @@
         DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT,
         DESKTOP_PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT,
         PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT,
-        DEFAULT_TUTORIAL_MODEL_MANAGER_LANLAN_NAME,
+        DEFAULT_TUTORIAL_MODEL_MANAGER_CHARACTER_NAME,
         GUIDE_AUDIO_BASE_URL,
         RETURN_PETAL_SEQUENCE_URL,
         getYuiGuideDailyGuide,

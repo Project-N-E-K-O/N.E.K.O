@@ -131,16 +131,17 @@
     function relayTurnEnd(event) {
         const detail = Object.assign({}, event && event.detail || {});
         detail.structured = detail.structured === true || window._turnIsStructured === true;
-        detail.text = typeof window._geminiTurnFullText === 'string'
-            ? window._geminiTurnFullText : '';
+        detail.text = typeof window._assistantTurnFullText === 'string'
+            ? window._assistantTurnFullText : '';
         relay('neko-assistant-turn-end', detail);
         finishUserText(event);
     }
 
     function relayClosedStage(event) {
+        if (event && event.detail && event.detail.__replay === true) return;
         const hasEventText = !!(event && event.detail && typeof event.detail.text === 'string');
         const text = hasEventText ? event.detail.text
-            : (typeof window._geminiTurnFullText === 'string' ? window._geminiTurnFullText : '');
+            : (typeof window._assistantTurnFullText === 'string' ? window._assistantTurnFullText : '');
         if (!text) {
             lastClosedStageText = '';
             return;

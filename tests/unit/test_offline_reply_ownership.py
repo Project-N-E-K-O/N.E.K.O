@@ -23,6 +23,7 @@ import main_logic.core as core_module
 import main_logic.omni_offline_client._streaming as offline_streaming
 from main_logic.core._shared import _ReplyTurn
 from main_logic.omni_offline_client._lifecycle import InterruptedReply
+from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY
 from main_logic.tool_calling import ToolResult
 from tests.unit.test_core_game_route_memory_contract import (
     _FakeConnectedWebSocket,
@@ -650,7 +651,8 @@ async def test_a_mini_game_command_seals_its_own_turn_before_paying_the_owed_wra
     t1 = asyncio.ensure_future(client.stream_text("Q1"))
     await asyncio.wait_for(entered.wait(), 1)
 
-    async def clear_tts_while_t1_ends():
+    async def clear_tts_while_t1_ends(*, still_owned):
+        assert still_owned()
         release.set()
         await t1
         await _drain()
@@ -956,7 +958,7 @@ def _wire_ws():
 
     async def on_text_delta(text, _is_first):
         mgr._current_ai_turn_text += text
-        mgr.websocket.sent.append({"type": "gemini_response", "text": text})
+        mgr.websocket.sent.append({"type": "assistant_response", "text": text})
 
     client.on_text_delta = AsyncMock(side_effect=on_text_delta)
     client.on_proactive_done = mgr.handle_proactive_complete
@@ -1052,7 +1054,7 @@ async def test_the_claimed_turn_end_precedes_user_activity_and_the_new_reply(
         mgr.websocket.sent.append({"type": "user_activity"})
 
     async def stream_text(_text, **_kwargs):
-        mgr.websocket.sent.append({"type": "gemini_response", "isNewMessage": True})
+        mgr.websocket.sent.append({"type": "assistant_response", "isNewMessage": True})
 
     mgr.send_user_activity = send_user_activity
     owner = _ReplyTurn(speech_id=None, request_id="req-old") if kind == "response" else None
@@ -1064,9 +1066,9 @@ async def test_the_claimed_turn_end_precedes_user_activity_and_the_new_reply(
         mgr, {"input_type": "text", "data": "换个话题", "request_id": "req-new"},
     )
     relevant = [m for m in mgr.websocket.sent
-                if m["type"] in ("system", "user_activity", "gemini_response")]
+                if m["type"] in ("system", "user_activity", "assistant_response")]
     assert relevant == [expected, {"type": "user_activity"},
-                        {"type": "gemini_response", "isNewMessage": True}]
+                        {"type": "assistant_response", "isNewMessage": True}]
 
 
 @pytest.mark.parametrize("text, finished", [("旧的说完了。新的说到一半", False), ("", True)])
@@ -1125,7 +1127,7 @@ async def test_a_finished_avatar_reply_displaced_by_typed_text_is_sealed_before_
 
     async def on_text_delta(text, is_first, **_kw):
         mgr._current_ai_turn_text += text
-        mgr.websocket.sent.append({"type": "gemini_response", "text": text})
+        mgr.websocket.sent.append({"type": "assistant_response", "text": text})
 
     session.on_text_delta = on_text_delta
     meta = {"kind": "avatar_interaction", "interaction_id": "i-9"}
@@ -1196,11 +1198,11 @@ async def test_a_finished_avatar_reply_displaced_by_typed_text_is_sealed_before_
         {"type": "system", "data": "turn end", "meta": meta},
         {"type": "system", "data": "turn end", "request_id": "req-text"},
     ]
-    relevant = [m for m in mgr.websocket.sent if m["type"] in ("system", "gemini_response")]
+    relevant = [m for m in mgr.websocket.sent if m["type"] in ("system", "assistant_response")]
     assert relevant == [
-        {"type": "gemini_response", "text": "摸摸头好舒服。"},
+        {"type": "assistant_response", "text": "摸摸头好舒服。"},
         {"type": "system", "data": "turn end", "request_id": None, "meta": meta},
-        {"type": "gemini_response", "text": "用户回复。"},
+        {"type": "assistant_response", "text": "用户回复。"},
         {"type": "system", "data": "turn end", "request_id": "req-text"},
     ]
 
@@ -1314,7 +1316,7 @@ async def test_a_truncation_recovery_cut_midway_still_ends_its_turn(cut_at):
     session.handle_interruption = AsyncMock(
         return_value=InterruptedReply("response", owner=reply_turn))
     mgr._active_text_request_id = "req-A"
-    real_send = M.send_lanlan_response.__get__(mgr)
+    real_send = M.send_character_response.__get__(mgr)
 
     async def send(*args, **kwargs):
         published = await real_send(*args, **kwargs)
@@ -1326,7 +1328,7 @@ async def test_a_truncation_recovery_cut_midway_still_ends_its_turn(cut_at):
         if cut_at == "tts_feed":
             await mgr._interrupt_offline_reply(session)
 
-    mgr.send_lanlan_response = send
+    mgr.send_character_response = send
     mgr.feed_tts_chunk = feed
     await mgr.handle_response_discarded(
         "length_truncated", 1, 1, False,
@@ -2100,9 +2102,12 @@ def _callback_mgr(client):
     mgr.is_preparing_new_session = False
     mgr.pending_session_warmed_up_event = None
     mgr.current_speech_id = "user-sid"
-    mgr.pending_agent_callbacks = [{"status": "completed", "summary": "任务完成"}]
+    ack = asyncio.get_running_loop().create_future()
+    mgr.pending_agent_callbacks = [
+        {"status": "completed", "summary": "任务完成", DELIVERY_ACK_FUTURE_KEY: ack},
+    ]
     client.on_proactive_done = AsyncMock()
-    return mgr
+    return mgr, ack
 
 
 async def _settle_bg(mgr):
@@ -2124,7 +2129,7 @@ async def test_a_callback_during_a_guard_retry_leaves_the_reply_its_speech_id():
     client.enable_response_guard = True
     client._prefix_buffer_size = 3
     client.max_response_rerolls = 1
-    mgr = _callback_mgr(client)
+    mgr, ack = _callback_mgr(client)
     seen = {}
 
     async def discarded(reason, attempt, max_attempts, will_retry, message):
@@ -2158,6 +2163,7 @@ async def test_a_callback_during_a_guard_retry_leaves_the_reply_its_speech_id():
     assert len(client.requests) == 3  # the callback went out after the reply
     assert speech_ids[-1][0] == "任务做完啦。"
     assert speech_ids[-1][1] != "user-sid"
+    assert ack.result() is True
     assert mgr.pending_agent_callbacks == []
 
 
@@ -2172,11 +2178,11 @@ async def test_a_callback_during_the_too_long_recovery_leaves_it_spoken():
     client.enable_response_guard = True
     client.max_response_length = 8
     client.max_response_rerolls = 0
-    mgr = _callback_mgr(client)
+    mgr, ack = _callback_mgr(client)
     mgr.use_tts = True
     client.on_response_discarded = mgr.handle_response_discarded
     seen = {}
-    real_send = mgr.send_lanlan_response
+    real_send = mgr.send_character_response
 
     async def send(text, *args, **kwargs):  # the recovery's first await
         if not seen:
@@ -2187,7 +2193,7 @@ async def test_a_callback_during_the_too_long_recovery_leaves_it_spoken():
             seen["claimed"] = await M.trigger_agent_callbacks(mgr)
         return await real_send(text, *args, **kwargs)
 
-    mgr.send_lanlan_response = send
+    mgr.send_character_response = send
     client.script = [
         [_text("我在说，一直说，不停地说，还在说，继续说，说个没完，还要说，"), _text("", "stop")],
         [_text("任务做完啦。"), _text("", "stop")],
@@ -2199,6 +2205,7 @@ async def test_a_callback_during_the_too_long_recovery_leaves_it_spoken():
     [recovery] = mgr.sent_responses
     assert mgr.tts_pending_chunks == [(recovery["turn_id"], recovery["text"])]
     assert len(client.requests) == 2  # the callback went out after the reply
+    assert ack.result() is True
     assert mgr.pending_agent_callbacks == []
 
 
@@ -2254,7 +2261,7 @@ async def test_a_callback_queued_during_a_reply_goes_out_right_after_it(other):
     queued, and nothing owed would re-trigger it when that task ended."""
     handler, entered, release = _parked_tool()
     client = _client(handler=handler)
-    mgr = _callback_mgr(client)
+    mgr, ack = _callback_mgr(client)
     at_claim = []
     real_claim = mgr.state.try_start_proactive
 
@@ -2278,12 +2285,18 @@ async def test_a_callback_queued_during_a_reply_goes_out_right_after_it(other):
     # One claim, made by that reply's wrap-up; with the cancelled reply still
     # in its handler the session is not idle there, which is the window.
     assert at_claim == ([False] if cancelled is not None else [at_claim[0]])
+    assert ack.result() is True
     assert mgr.pending_agent_callbacks == []
     client.on_proactive_done.assert_awaited_once()
     release.set()
     if cancelled is not None:
         await cancelled
     await _settle_bg(mgr)
+    # A late idle settle cannot send the already acknowledged callback again.
+    assert len(client.requests) == len(client.script)
+    assert [call.args[0] for call in client.on_text_delta.await_args_list][-2:] == [
+        "用户回复。", "任务做完啦。",
+    ]
 
 
 def test_the_reply_check_reads_only_what_a_session_has():
@@ -2463,7 +2476,7 @@ async def _recovery_cut_by_a_typed_input(monkeypatch, request_id):
     reply_turn.session = session
     facts = {"finalize_depths": []}
     interrupted, release_setup = asyncio.Event(), asyncio.Event()
-    real_send = mgr.send_lanlan_response
+    real_send = mgr.send_character_response
     real_finalize = mgr._finalize_turn_after_emit
 
     async def finalize():
@@ -2488,7 +2501,7 @@ async def _recovery_cut_by_a_typed_input(monkeypatch, request_id):
             await interrupted.wait()
         return await real_send(text, *args, **kwargs)
 
-    mgr.send_lanlan_response = send
+    mgr.send_character_response = send
 
     async def discarded(reason, attempt, max_attempts, will_retry, message=None):
         await mgr.handle_response_discarded(
@@ -2534,7 +2547,7 @@ async def test_a_recovery_taken_over_neither_ends_its_turn_again_nor_finalizes_i
 
 async def test_a_recovery_cut_before_its_body_is_published_sends_no_empty_turn_end():
     """Nothing was published before the final discard, and the recovery is
-    interrupted while ``send_lanlan_response`` still awaits its Focus
+    interrupted while ``send_character_response`` still awaits its Focus
     cleanup: no body has reached cross_server yet, so the takeover queues no
     empty turn end there (it would re-trigger analysis and eat the turn's
     meta), and the recovery, no longer owning the output, publishes none."""
@@ -2554,7 +2567,7 @@ async def test_a_recovery_cut_before_its_body_is_published_sends_no_empty_turn_e
         return_value=InterruptedReply("response", owner=reply_turn))
     mgr._active_text_request_id = "req-A"
     mgr._discarded_turn_open = False
-    mgr.send_lanlan_response = M.send_lanlan_response.__get__(mgr)
+    mgr.send_character_response = M.send_character_response.__get__(mgr)
     cuts = []
 
     async def focus_cleanup(active):
@@ -2714,20 +2727,20 @@ async def test_a_recovery_taken_over_in_its_body_send_still_keeps_the_body_in_hi
 
     async def send(text, is_first_chunk=False, turn_id=None, *, request_id=None,
                    on_published=None, publish_if=None, **_kw):
-        # send_lanlan_response's order: guard, sync publish, on_published,
+        # send_character_response's order: guard, sync publish, on_published,
         # then the WebSocket send, where the takeover lands.
         if publish_if is not None and not publish_if():
             return None
-        mgr.sync_message_queue.put({"type": "json", "data": {"type": "gemini_response", "text": text}})
+        mgr.sync_message_queue.put({"type": "json", "data": {"type": "assistant_response", "text": text}})
         if on_published is not None:
             on_published(0.0)
         if "task" not in holder:
             holder["task"] = asyncio.ensure_future(mgr._with_owed_wrap_up_held(setup()))
             await interrupted.wait()
-        await mgr.websocket.send_json({"type": "gemini_response", "text": text})
+        await mgr.websocket.send_json({"type": "assistant_response", "text": text})
         return True
 
-    mgr.send_lanlan_response = send
+    mgr.send_character_response = send
     await _drive_final_discard(session, mgr, reply_turn, request_id)
     session._conversation_history.append(HumanMessage(content="B"))
     release.set()

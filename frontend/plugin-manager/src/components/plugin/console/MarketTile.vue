@@ -60,7 +60,7 @@
           @click="emit('upgrade')"
         >{{ upgrading ? t('market.upgrading') : w('market.action.upgrade', { version: `v${plugin.version}` }) }}</el-button>
         <span v-else class="market-tile__done" data-testid="market-tile-action">
-          <ConsoleIcon v-if="action.kind === 'installed' || action.kind === 'builtin'" name="check" class="market-tile__check" />
+          <NekoIcon v-if="action.kind === 'installed' || action.kind === 'builtin'" :icon="iconCheck" class="market-tile__check" />
           <span>{{ doneText }}</span>
         </span>
       </span>
@@ -72,7 +72,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConsoleCard from '@/components/console/ConsoleCard.vue'
-import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
+import { iconCheck } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import PluginCardMotif from '@/components/plugin/PluginCardMotif.vue'
 import type { MarketWorkbenchItem } from '@/composables/useMarketWorkbench'
 import type { MarketPluginAction } from '@/utils/marketPluginInstallState'
@@ -141,7 +142,7 @@ function formatCount(count: number): string {
    not change height with it and its tags stay in line with the other cards of the row. */
 .market-tile__end { display: inline-flex; align-items: center; min-height: var(--el-component-size-small, 24px); margin-inline-start: auto; flex: none; }
 .market-tile__done { display: inline-flex; align-items: center; gap: 4px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
-.market-tile__check { font-size: 14px; }
+.market-tile__check { width: 14px; height: 14px; }
 
 .market-tile__progress { display: flex; flex-direction: column; gap: 6px; }
 .market-tile__bar { height: 4px; border-radius: var(--nk-r-pill); background: var(--nk-surface-sunken); overflow: hidden; }

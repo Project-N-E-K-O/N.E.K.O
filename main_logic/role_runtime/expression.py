@@ -19,6 +19,7 @@ class Turn:
     source: Literal["text", "voice"]
     revision: int
     can_read_advice: bool = field(default=True, kw_only=True)
+    speech_rotation: tuple[str | None, str] | None = field(default=None, kw_only=True, repr=False)
     _scope: SessionScope = field(init=False, repr=False, compare=False)
     _reload_generation: int = field(init=False, repr=False)
 
@@ -189,6 +190,7 @@ def begin(owner: RoleRuntime | None, text: str, source: Literal["text", "voice"]
 
 def capture_voice_input(
     manager, *, on_role_advice: Callable[[Reader], None] | None = None,
+    speech_rotation: tuple[str | None, str] | None = None,
 ) -> Callable[[str], None] | None:
     """Bind the input before transcript processing can yield to a newer session."""
     owner = getattr(manager, "_role_runtime", None)
@@ -200,13 +202,14 @@ def capture_voice_input(
 
     def accept(text: str) -> None:
         if scope.current(owner, revision, generation):
-            observe_voice(manager, text, on_role_advice=on_role_advice)
+            observe_voice(manager, text, on_role_advice=on_role_advice, speech_rotation=speech_rotation)
 
     return accept
 
 
 def observe_voice(
     manager, text: str, *, on_role_advice: Callable[[Reader], None] | None = None,
+    speech_rotation: tuple[str | None, str] | None = None,
 ) -> None:
     """Notify local observers without delaying the transcript or starting a turn."""
     from .runtime import interrupt
@@ -214,10 +217,12 @@ def observe_voice(
     owner = manager._role_runtime
     if not owner.current():
         return
-    interrupt(manager)
+    session = getattr(manager, "session", None)
+    interrupt(manager, scoped_transcript=getattr(session, "delivering_scoped_transcript", False) is True)
     expression = owner.component("expression")
     if expression is not None and expression.sources:
-        turn = Turn(owner, text, "voice", owner.input_revision, can_read_advice=on_role_advice is not None)
+        turn = Turn(owner, text, "voice", owner.input_revision, can_read_advice=on_role_advice is not None,
+                    speech_rotation=speech_rotation)
         # Bind this turn now. The reader remains empty until the next tick.
         pending = _Prepared(turn, expression.sources, []) if on_role_advice is not None else None
         # A reader can claim an existing subject while preparation is deferred.

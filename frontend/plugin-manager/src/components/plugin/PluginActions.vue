@@ -4,7 +4,7 @@
       v-if="uiAction"
       type="primary"
       :plain="!openUiPrimary"
-      :icon="Monitor"
+      :icon="ExternalIcon"
       @click="handleOpenUi"
       :disabled="uiDisabled"
     >
@@ -13,7 +13,7 @@
     <el-button
       v-if="status !== 'running'"
       type="primary"
-      :icon="VideoPlay"
+      :icon="MediaPlayIcon"
       @click="handleStart"
       :loading="busy"
     >
@@ -21,14 +21,14 @@
     </el-button>
     <el-button
       v-if="status === 'running'"
-      :icon="VideoPause"
+      :icon="MediaStopIcon"
       @click="handleStop"
       :loading="busy"
     >
       {{ t('plugins.stop') }}
     </el-button>
     <el-button
-      :icon="Refresh"
+      :icon="RefreshAllIcon"
       @click="handleReload"
       :loading="busy"
     >
@@ -41,7 +41,8 @@
 import { ref, computed, inject } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { VideoPlay, VideoPause, Refresh, Monitor } from '@element-plus/icons-vue'
+import { iconExternal, iconMediaPlay, iconMediaStop, iconRefreshAll } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePluginStore } from '@/stores/plugin'
 import { usePluginStartGate } from '@/composables/usePluginStartGate'
@@ -50,6 +51,10 @@ import { resolveLocalizedText } from '@/utils/i18nLabel'
 import { isSafeAppRoute, isSafeSameTabUrl, openExternalUrl } from '@/utils/openExternal'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
 import { PLUGIN_DETAIL_REFRESH_HOSTED_PANELS_KEY } from '@/views/pluginDetailHostedPanelRefresh'
+const ExternalIcon = nekoElIcon(iconExternal)
+const MediaPlayIcon = nekoElIcon(iconMediaPlay)
+const MediaStopIcon = nekoElIcon(iconMediaStop)
+const RefreshAllIcon = nekoElIcon(iconRefreshAll)
 
 interface Props {
   pluginId: string

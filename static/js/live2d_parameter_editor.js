@@ -629,31 +629,31 @@ const CHANNEL_NAME = 'neko_page_channel';
 const MESSAGE_TIMEOUT = 2000; // 最大等待时间（毫秒）
 let broadcastChannel = null;
 const MODEL_MANAGER_PARAMETER_SAVE_MARK_PREFIX = 'neko_model_manager_parameter_save_pending:';
-const MODEL_MANAGER_LANLAN_NAME_SESSION_KEY = 'neko_model_manager_lanlan_name';
+const MODEL_MANAGER_CHARACTER_NAME_SESSION_KEY = 'neko_model_manager_lanlan_name';
 
-function getParameterEditorLanlanName() {
-    let lanlanName = '';
+function getParameterEditorCharacterName() {
+    let characterName = '';
     try {
         const urlParams = new URLSearchParams(window.location.search);
-        lanlanName = (urlParams.get('lanlan_name') || '').trim();
+        characterName = (urlParams.get('lanlan_name') || '').trim();
     } catch (_) {
-        lanlanName = '';
+        characterName = '';
     }
-    if (lanlanName) {
+    if (characterName) {
         try {
-            sessionStorage.setItem(MODEL_MANAGER_LANLAN_NAME_SESSION_KEY, lanlanName);
+            sessionStorage.setItem(MODEL_MANAGER_CHARACTER_NAME_SESSION_KEY, characterName);
         } catch (_) {}
-        return lanlanName;
+        return characterName;
     }
     try {
-        return (sessionStorage.getItem(MODEL_MANAGER_LANLAN_NAME_SESSION_KEY) || '').trim();
+        return (sessionStorage.getItem(MODEL_MANAGER_CHARACTER_NAME_SESSION_KEY) || '').trim();
     } catch (_) {
         return '';
     }
 }
 
-function getModelManagerParameterSaveMarkKey(lanlanName) {
-    const normalizedName = String(lanlanName || '').trim();
+function getModelManagerParameterSaveMarkKey(characterName) {
+    const normalizedName = String(characterName || '').trim();
     if (!normalizedName) return '';
     try {
         return MODEL_MANAGER_PARAMETER_SAVE_MARK_PREFIX + encodeURIComponent(normalizedName);
@@ -674,12 +674,12 @@ function getModelManagerParameterSaveStorages() {
 }
 
 function markModelManagerNeedsSaveAfterParameterEdit(modelInfo) {
-    const lanlanName = getParameterEditorLanlanName();
-    const markKey = getModelManagerParameterSaveMarkKey(lanlanName);
+    const characterName = getParameterEditorCharacterName();
+    const markKey = getModelManagerParameterSaveMarkKey(characterName);
     if (!markKey) return;
 
     const payload = JSON.stringify({
-        lanlanName,
+        lanlanName: characterName,
         modelName: modelInfo?.name || '',
         modelPath: modelInfo?.path || '',
         timestamp: Date.now()
@@ -911,10 +911,10 @@ function showStatus(message, duration = 0, tone = 'idle', i18nSpec = null) {
 // 返回L2D设置界面
 backToMainBtn.addEventListener('click', () => {
     // 获取当前URL参数，保留lanlan_name等参数
-    const lanlanName = getParameterEditorLanlanName();
+    const characterName = getParameterEditorCharacterName();
     let targetUrl = '/model_manager';
-    if (lanlanName) {
-        targetUrl += `?lanlan_name=${encodeURIComponent(lanlanName)}`;
+    if (characterName) {
+        targetUrl += `?lanlan_name=${encodeURIComponent(characterName)}`;
     }
     window.location.href = targetUrl;
 });
@@ -993,6 +993,8 @@ function clearLoadedModelState({ preserveSelect = false } = {}) {
         parametersList.classList.remove('is-single-category');
         parametersList.innerHTML = initialParametersListHTML;
         if (initialParametersListHTML) {
+            // 存下的是登记表填图标之前的模板，占位 svg 要重新填
+            if (window.NekoIcons) window.NekoIcons.hydrate(parametersList);
             bindEmptyGroupPlaceholder();
             updatePageTranslations();
         }
@@ -1905,8 +1907,11 @@ function displayParameters({ preserveSelection = false } = {}) {
         groupCount.className = 'group-header-count';
         groupCount.textContent = String(groupedParams[groupName].length);
 
-        const groupArrow = document.createElement('span');
-        groupArrow.className = 'group-arrow';
+        // 展开箭头：登记表 chev-down，展开时整颗转 180°（样式表）
+        const groupArrow = window.NekoIcons
+            ? window.NekoIcons.create('chev-down', { className: 'group-arrow' })
+            : document.createElement('span');
+        groupArrow.classList.add('group-arrow');
         groupArrow.setAttribute('aria-hidden', 'true');
 
         groupRight.appendChild(groupCount);
@@ -2004,8 +2009,11 @@ function displayParameters({ preserveSelection = false } = {}) {
                 resetBtn.setAttribute('aria-label', resetTextContent);
                 resetBtn.setAttribute('data-i18n-title', 'live2d.parameterEditor.reset');
                 resetBtn.setAttribute('data-i18n-aria', 'live2d.parameterEditor.reset');
-                const resetIcon = document.createElement('span');
-                resetIcon.className = 'l2d-reset-icon';
+                // 单个参数复位：登记表 undo
+                const resetIcon = window.NekoIcons
+                    ? window.NekoIcons.create('undo', { className: 'l2d-reset-icon' })
+                    : document.createElement('span');
+                resetIcon.classList.add('l2d-reset-icon');
                 resetIcon.setAttribute('aria-hidden', 'true');
                 resetBtn.appendChild(resetIcon);
 
@@ -2327,7 +2335,7 @@ if (saveBtn) {
             if (prefSuccess) {
                 markModelManagerNeedsSaveAfterParameterEdit(targetModelInfo);
                 sendMessageToMainPage('reload_model_parameters', {
-                    lanlan_name: getParameterEditorLanlanName(),
+                    lanlan_name: getParameterEditorCharacterName(),
                     model_name: targetModelInfo.name,
                     model_path: targetModelInfo.path
                 });

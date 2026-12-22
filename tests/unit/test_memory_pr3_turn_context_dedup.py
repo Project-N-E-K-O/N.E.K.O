@@ -113,7 +113,7 @@ async def test_excluded_memory_ids_skip_facts_and_shared_experiences(tmp_path, m
          patch("memory.stop_names.collect_stop_names", return_value=[]), \
          patch("memory.user_directives.get_user_directives_manager", MagicMock(return_value=directives)):
         first = await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text="沙丘第二部什么时候上映的",
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -127,7 +127,7 @@ async def test_excluded_memory_ids_skip_facts_and_shared_experiences(tmp_path, m
         assert first["memory_ids"] == [card_id]
 
         second = await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text="沙丘第二部什么时候上映的",
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -142,7 +142,7 @@ async def test_excluded_memory_ids_skip_facts_and_shared_experiences(tmp_path, m
         assert second["memory_ids"] == []
 
         fact_hit = await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text="周末又去吃海底捞了",
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -176,19 +176,19 @@ async def test_exclude_memory_ids_never_busts_background_cache_or_shifts_rare_df
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_vectors([1, 0, 0, 0, 0, 0, 0, 0]))), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         r1 = await mtc.amemory_turn_context(
-            lanlan_name="小天", text="明天想早起出门走走",
+            character_name="小天", text="明天想早起出门走走",
             fact_store=fact_store, reflection_engine=reflection_engine,
             persona_manager=persona_manager, config_manager=MagicMock(),
             budget_ms=1000, language="zh", exclude_memory_ids=[],
         )
         r2 = await mtc.amemory_turn_context(
-            lanlan_name="小天", text="明天想早起出门走走",
+            character_name="小天", text="明天想早起出门走走",
             fact_store=fact_store, reflection_engine=reflection_engine,
             persona_manager=persona_manager, config_manager=MagicMock(),
             budget_ms=1000, language="zh", exclude_memory_ids=["d1"],
         )
         r3 = await mtc.amemory_turn_context(
-            lanlan_name="小天", text="明天想早起出门走走",
+            character_name="小天", text="明天想早起出门走走",
             fact_store=fact_store, reflection_engine=reflection_engine,
             persona_manager=persona_manager, config_manager=MagicMock(),
             budget_ms=1000, language="zh", exclude_memory_ids=["d1", "d2"],
@@ -206,7 +206,7 @@ async def test_exclude_memory_ids_never_busts_background_cache_or_shifts_rare_df
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         df_res = await mtc.amemory_turn_context(
-            lanlan_name="小天", text="周末又去吃海底捞了",
+            character_name="小天", text="周末又去吃海底捞了",
             fact_store=fs2, reflection_engine=re2, persona_manager=pm2,
             config_manager=MagicMock(), budget_ms=1000, language="zh",
             exclude_memory_ids=["h0"],
@@ -227,7 +227,7 @@ async def test_bm25_fallback_backfills_when_top_candidates_are_excluded(tmp_path
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_no_vectors())), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         first = await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text="周末去西湖划船拍照",
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -242,7 +242,7 @@ async def test_bm25_fallback_backfills_when_top_candidates_are_excluded(tmp_path
         assert len(first_ids) >= 2
 
         second = await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text="周末去西湖划船拍照",
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -298,7 +298,7 @@ async def test_excluded_experience_card_blocks_same_event_fact_from_backfilling(
          patch("memory.user_directives.get_user_directives_manager", MagicMock(return_value=directives)):
         # Sanity check: without the card, the dated fact itself clears passive recall.
         alone = await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text=query,
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -310,7 +310,7 @@ async def test_excluded_experience_card_blocks_same_event_fact_from_backfilling(
         assert alone["memory_ids"] == ["f_same"]
 
         first = await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text=query,
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -325,7 +325,7 @@ async def test_excluded_experience_card_blocks_same_event_fact_from_backfilling(
 
         # Next turn: card is on cooldown; the dated duplicate fact must NOT backfill.
         second = await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text=query,
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -347,7 +347,7 @@ async def test_excluded_experience_card_blocks_same_event_fact_from_backfilling(
         pref_fact = _fact("f_pref", "一直最喜欢科幻电影《沙丘》第二部结局这部片子")
         fs2, re2, pm2 = _stores(tmp_path, facts=[dated_dup, dated_dup_2, pref_fact, *bg_facts])
         third = await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text=query,
             fact_store=fs2,
             reflection_engine=re2,
@@ -646,7 +646,7 @@ async def test_turn_context_memory_ids_exclude_entries_dropped_by_render_budget(
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_vectors([1, 0, 0, 0, 0, 0, 0, 0]))), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         res = await mtc.amemory_turn_context(
-            lanlan_name="小天",
+            character_name="小天",
             text="想再去露营看日出",
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -814,7 +814,7 @@ async def test_recall_by_time_ranking_runs_off_the_event_loop(tmp_path, monkeypa
         facts=[_fact("f1", "五月一号买咖啡", created_at="2026-05-01T10:00:00")],
     )
     await hr.recall_by_time(
-        lanlan_name="小天",
+        character_name="小天",
         time_spec="2026-05-01",
         fact_store=fact_store,
         reflection_engine=reflection_engine,
@@ -840,7 +840,7 @@ async def test_recall_by_time_includes_private_persona_left_out_and_isolates_sco
     fact_store, reflection_engine, persona_manager = _stores(tmp_path, left_out=left_out)
 
     private_res = await hr.recall_by_time(
-        lanlan_name="小天",
+        character_name="小天",
         time_spec="2026-05-01",
         fact_store=fact_store,
         reflection_engine=reflection_engine,
@@ -853,7 +853,7 @@ async def test_recall_by_time_includes_private_persona_left_out_and_isolates_sco
     # Scoped group callers must never receive private persona entries.
     persona_manager.arecall_residency.reset_mock()
     scoped_res = await hr.recall_by_time(
-        lanlan_name="小天",
+        character_name="小天",
         time_spec="2026-05-01",
         fact_store=fact_store,
         reflection_engine=reflection_engine,
@@ -873,7 +873,7 @@ async def test_recall_by_time_fallback_flag_and_tool_8_locale_header(tmp_path):
         facts=[_fact("f_oct", "十月份去了海边", created_at="2026-10-10T10:00:00")],
     )
     res = await hr.recall_by_time(
-        lanlan_name="小天",
+        character_name="小天",
         time_spec="2026-05-01",
         fact_store=fact_store,
         reflection_engine=reflection_engine,

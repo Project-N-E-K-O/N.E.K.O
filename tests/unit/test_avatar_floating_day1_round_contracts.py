@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from tests.static_app_parts import read_js_parts
 
@@ -405,16 +406,35 @@ def test_compact_chat_tutorial_bridge_exposes_new_targets_and_requests():
         ".send-button-circle.compact-input-tool-toggle",
         ".compact-input-tool-item-avatar",
         ".compact-input-tool-item-galgame",
-        "setCompactToolFanOpen",
+        "setCompactToolDrawerOpen",
         "setExternalizedChatCompactHistoryOpen",
     ]:
         assert token in director
 
     assert "yui_guide_set_compact_history_open" in interpage
+    assert "yui_guide_set_compact_tool_drawer_open" in interpage
     assert "yui_guide_set_compact_tool_fan_open" in interpage
+    assert "compactToolDrawerOpenRequest" in react_schema
     assert "compactToolFanOpenRequest" in react_schema
-    assert "compactToolFanOpenRequest" in react_app
-    assert "setCompactToolFanOpen" in react_host
+    assert "compactToolDrawerOpenRequest={extensions.avatarToolRequests.compactToolDrawerOpenRequest}" in react_app
+    drawer_import = re.search(r"import\s+\{\s*useCompactToolDrawer\s*\}\s+from\s+'(\./[^']+)'", react_app)
+    assert drawer_import, "App must import the compact drawer hook"
+    assert re.search(r"useCompactToolDrawer\(\{\s*host:\s*props,", react_app)
+    drawer = (REACT_APP_PATH.parent / drawer_import[1]).with_suffix(".ts").read_text(encoding="utf-8")
+    assert "compactToolDrawerOpenRequest" in drawer
+    assert "lastCompactToolDrawerOpenRequestIdRef" in drawer
+    request_effect = re.search(
+        r"const request = compactToolDrawerOpenRequest;(?P<body>.*?)^\s*\}, \[",
+        drawer,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert request_effect, "The drawer must handle the guide request in its own effect"
+    request_body = request_effect["body"]
+    assert re.search(r"if \(!request\.open\) \{\s*closeCompactToolDrawer\(\);\s*return;", request_body)
+    assert "openCompactToolDrawer({ ignoreDisabled: true })" in request_body
+    assert "setCompactToolbarGuide(resolveCompactToolbarGuide(reason));" in request_body
+    assert "setCompactToolDrawerOpen" in react_host
+    assert "setCompactToolFanOpen:" in react_host
 
 
 def test_external_chat_cursor_retry_cannot_replay_stale_wobble_after_clear():
@@ -566,8 +586,8 @@ def test_externalized_chat_spotlight_keeps_variant_pipeline_but_day1_uses_capsul
     assert "variant: typeof event.data.variant === 'string' ? event.data.variant : ''" in interpage_source
     assert "yuiGuideChatSpotlightVariant = '';" in interpage_source
     assert "yuiGuideChatSpotlightLastPcVariant = '';" in interpage_source
-    assert "toYuiGuideScreenRect({" in interpage_source
-    assert "}, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in interpage_source
+    assert "const bounds = spotlightBounds(sourceRect, padding);" in interpage_source
+    assert "toYuiGuideScreenRect(bounds, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in interpage_source
     assert "rememberYuiGuideChatPcSpotlightRects(kind, pcRects, rt.yuiGuideChatSpotlightVariant);" in interpage_source
     assert "rt.yuiGuideChatSpotlightLastPcVariant === rt.yuiGuideChatSpotlightVariant" in interpage_source
     assert "const sceneSpotlightVariant = scene && typeof scene.spotlightVariant === 'string'" in scene_source
@@ -656,7 +676,6 @@ def test_pc_overlay_screen_coordinates_use_niri_virtual_origin_and_crop_safe_are
     page_tutorial_source = PAGE_TUTORIAL_MANAGER_PATH.read_text(encoding="utf-8")
     yui_guide_css = YUI_GUIDE_CSS_PATH.read_text(encoding="utf-8")
     tutorial_styles_css = TUTORIAL_STYLES_CSS_PATH.read_text(encoding="utf-8")
-    index_css = INDEX_CSS_PATH.read_text(encoding="utf-8")
 
     assert "if (metrics && (metrics.contentBounds || metrics.bounds))" in interpage_source
     assert "function getYuiGuideNiriPetPhysicalCropState(metrics" in interpage_source
@@ -767,20 +786,18 @@ def test_pc_overlay_screen_coordinates_use_niri_virtual_origin_and_crop_safe_are
     assert "html.neko-niri-pet-physical-crop .yui-guide-overlay" in yui_guide_css
     assert "calc(var(--neko-niri-pet-crop-offset-x, 0) * 1px)" in yui_guide_css
     assert "calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px)" in yui_guide_css
-    assert "--neko-status-toast-crop-safe-area-top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);" in index_css
-    assert "top: calc(20px + var(--neko-status-toast-crop-safe-area-top));" in index_css
-    assert "top: calc(10px + var(--neko-status-toast-crop-safe-area-top));" in index_css
+    notices_css = INDEX_CSS_PATH.with_name("neko-notices.css").read_text(encoding="utf-8")
+    assert "--neko-status-toast-crop-safe-area-top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);" in notices_css
+    assert "top: calc(20px + var(--neko-status-toast-crop-safe-area-top));" in notices_css
+    assert "top: calc(10px + var(--neko-status-toast-crop-safe-area-top));" in notices_css
     yui_skip_rule = yui_guide_css.split("#neko-tutorial-skip-btn", 1)[1].split("}", 1)[0]
-    tutorial_skip_rule = tutorial_styles_css.split("#neko-tutorial-skip-btn", 1)[1].split("}", 1)[0]
     page_skip_rule = tutorial_styles_css.split(".neko-page-tutorial-skip-btn", 1)[1].split("}", 1)[0]
     assert "--neko-tutorial-crop-safe-area-top: max(var(--neko-tutorial-safe-area-top, 0px), calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px));" in yui_skip_rule
-    assert "--neko-tutorial-crop-safe-area-top: max(var(--neko-tutorial-safe-area-top, 0px), calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px));" in tutorial_skip_rule
     assert "--neko-tutorial-crop-safe-area-top: max(var(--neko-tutorial-safe-area-top, 0px), calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px));" in page_skip_rule
     assert "top: calc(max(14px, env(safe-area-inset-top)) + var(--neko-tutorial-crop-safe-area-top));" in yui_skip_rule
-    assert "top: calc(max(14px, env(safe-area-inset-top)) + var(--neko-tutorial-crop-safe-area-top));" in tutorial_skip_rule
     assert "top: calc(max(18px, env(safe-area-inset-top)) + var(--neko-tutorial-crop-safe-area-top));" in page_skip_rule
     assert "top: max(14px, env(safe-area-inset-top));" not in yui_skip_rule
-    assert "top: max(14px, env(safe-area-inset-top));" not in tutorial_skip_rule
+    assert "#neko-tutorial-skip-btn" not in tutorial_styles_css
     assert "top: 18px;" not in page_skip_rule
     assert "const getScreenCoordinateBounds = (metrics) => (" in overlay_source
     assert "const bounds = getScreenCoordinateBounds(metrics);" in overlay_source
@@ -982,7 +999,7 @@ def test_avatar_floating_round_does_not_start_idle_sway_before_first_scene():
         "return {",
         1,
     )[0]
-    before_scene_loop = round_block.split("for (let index = 0; index < config.scenes.length; index += 1)", 1)[0]
+    before_scene_loop = round_block.split("await root.NekoGuideCore.playGuideSequence(", 1)[0]
 
     assert "ensureGuideIdleSwayPerformance()" not in before_scene_loop
 
@@ -993,14 +1010,17 @@ def test_day1_round_defers_cursor_look_at_until_capsule_mouse_hint():
         "return {",
         1,
     )[0]
-    scene_loop = round_block.split("for (let index = 0; index < config.scenes.length; index += 1)", 1)[1].split(
-        "const keepGoing = await director.playAvatarFloatingScene",
+    scene_loop = round_block.split("await root.NekoGuideCore.playGuideSequence(", 1)[1].split(
+        "return director.playAvatarFloatingScene",
         1,
     )[0]
 
+    assert "config.scenes," in scene_loop
+    assert "() => !director.isStopping()" in scene_loop
+    assert "if (!completed) return false;" in round_block
     assert "return await playScenes();" in round_block
     assert "return await director.withLookAt({" in round_block
-    assert "config.scenes[index].id === 'day1_capsule_drag_hint'" in scene_loop
+    assert "scene.id === 'day1_capsule_drag_hint'" in scene_loop
     assert "startDay1LookAt();" in scene_loop
 
 
@@ -1372,7 +1392,8 @@ def test_avatar_floating_intro_motion_reveals_prepared_tutorial_model():
 
     assert "async playScene(scene, day, index, total, roundContext = {})" in orchestrator_source
     assert "revealPrepared: roundContext.revealPrepared" in orchestrator_source
-    assert "config.scenes.length,\n                            options || {}" in orchestrator_source
+    assert "root.NekoGuideCore.playGuideSequence(" in orchestrator_source
+    assert "director.playAvatarFloatingScene(scene, roundNumber, index, total, options || {})" in orchestrator_source
 
     assert "async runAvatarFloatingSceneOperation(scene, primaryTarget, narrationStartedAt, narrationPromise, operationContext)" in director_source
     assert "this.operationRegistry.run(scene, primaryTarget, narrationStartedAt, narrationPromise, operationContext)" in director_source

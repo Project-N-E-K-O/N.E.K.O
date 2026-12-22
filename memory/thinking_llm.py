@@ -37,7 +37,7 @@ import random
 import time
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from config import (
     LLM_OUTPUT_GUARD_MAX_TOKENS,

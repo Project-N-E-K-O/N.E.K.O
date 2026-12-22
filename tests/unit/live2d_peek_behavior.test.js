@@ -342,7 +342,7 @@ function createCoreHarness({
                     return physicalCropState;
                 }
             } : null,
-            __LANLAN_IS_ELECTRON_PET__: false,
+            __NEKO_IS_ELECTRON_PET__: false,
             getComputedStyle: getComputedStyle || undefined
         },
         document: {

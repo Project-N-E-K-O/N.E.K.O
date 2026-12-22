@@ -18,6 +18,7 @@ def _open_hud(page: Page, running_server: str, surface_path: str = "chat") -> No
         " && typeof NekoChatWindow.mountPluginContent === 'function'"
         " && window.AgentHUD && window.checkAndToggleTaskHUD"
         " && window.reactChatWindowHost && window.appState"
+        " && typeof window.appChatAvatar?.setTutorialAvatarOverride === 'function'"
     )
     page.wait_for_function("() => appState.socket && appState.socket.readyState === 1")
     page.evaluate("""() => {
@@ -40,8 +41,19 @@ def _open_hud(page: Page, running_server: str, surface_path: str = "chat") -> No
             time: '12:00:00', status: 'sent',
             blocks: [{type: 'text', text: 'Ordinary chat stays here'}]
         });
+        // Lock the fixture identity through the same override used by tutorials.
+        // The synchronous avatar update normalizes the message before the snapshot,
+        // even if the model thumbnail finishes loading while the HUD is open.
+        window.__NEKO_TUTORIAL_ASSISTANT_NAME_OVERRIDE__ = 'Alice';
+        const avatar = document.createElement('canvas');
+        avatar.width = avatar.height = 1;
+        window.appChatAvatar.setTutorialAvatarOverride(avatar.toDataURL(), 'live2d');
         AgentHUD.updateAgentTaskHUD({success: true, tasks: [], running_count: 0, queued_count: 0});
     }""")
+    [ordinary] = page.evaluate("reactChatWindowHost.getState().messages")
+    assert ordinary["id"] == "ordinary-chat-message"
+    assert ordinary["role"] == "assistant" and ordinary["author"] == "Alice"
+    assert ordinary["blocks"][0]["text"] == "Ordinary chat stays here"
 
 
 def _view(card_id="view-one", plugin_id="demo", **fields):

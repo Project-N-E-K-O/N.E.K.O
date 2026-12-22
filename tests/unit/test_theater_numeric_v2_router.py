@@ -4508,7 +4508,7 @@ def test_numeric_tts_merges_committed_dialogue_blocks_without_actions(tmp_path, 
     assert dialogue.status_code == 200
     assert dialogue.json()["speech_id"] == "speech-1"
     assert dialogue.json()["dialogue_block_count"] == 2
-    assert captured["lanlan_name"] == "测试猫娘"
+    assert captured["character_name"] == "测试猫娘"
     assert captured["args"][0] == "你回来了。 先进来吧。"
     assert captured["interrupt_audio"] is True
     assert captured["character_lock_held"] is True

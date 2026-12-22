@@ -18,7 +18,7 @@ def chat(monkeypatch):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     machine = ToolCallingMixin()
     machine.lanlan_name = "Test"
-    machine.lanlan_basic_config = {"Test": {"_reserved": {"character_uid": "a" * 32}}}
+    machine.character_basic_config = {"Test": {"_reserved": {"character_uid": "a" * 32}}}
     machine.session = object()
     machine.tool_registry = ToolRegistry()
     machine.tool_registry.register(ToolDefinition(
@@ -27,8 +27,8 @@ def chat(monkeypatch):
     return machine
 
 
-def ask(chat):
-    return chat._make_tool_call_handler(chat.session)(ToolCall("score", {}, "c1"))
+def ask(chat, **call):
+    return chat._make_tool_call_handler(chat.session)(ToolCall("score", {}, "c1", **call))
 
 
 @pytest.mark.parametrize("error", [False, True])
@@ -99,7 +99,9 @@ async def test_superseded_plugin_turn_never_replays_or_projects_old_body(chat, m
 
     chat._push_focus_thinking = wait
     chat.tool_registry.execute = AsyncMock(side_effect=local)
-    result = await ask(chat)
+    never_ran = []
+    result = await ask(chat, never_ran=never_ran)
+    assert never_ran == (["score"] if before else [])
     error = "plugin_unavailable" if before else "plugin_outcome_unknown"
     assert result.is_error and result.output == {"error": error, "retry": False}
     assert chat.tool_registry.execute.await_count == fork.call_count == int(not before)
@@ -331,7 +333,7 @@ async def test_realtime_plugin_still_dispatches_if_the_bubble_cannot_be_schedule
 async def test_two_roles_can_run_the_same_local_tool_without_sharing_receipts(chat, monkeypatch):
     other = ToolCallingMixin()
     other.lanlan_name = "Other"
-    other.lanlan_basic_config = {"Other": {"_reserved": {"character_uid": "b" * 32}}}
+    other.character_basic_config = {"Other": {"_reserved": {"character_uid": "b" * 32}}}
     other.session = object()
     other.tool_registry = ToolRegistry()
     running = asyncio.Event()
@@ -487,7 +489,7 @@ async def test_plugin_dispatch_distinguishes_absent_and_unavailable_hosts(chat, 
         install = Mock(side_effect=RuntimeError("local install failed"))
         monkeypatch.setattr(runtime.composition, "install", install)
     else:
-        chat.lanlan_basic_config = {}
+        chat.character_basic_config = {}
 
     result = await ask(chat)
     if state in {"no_role", "disabled"}:

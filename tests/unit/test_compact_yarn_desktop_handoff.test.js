@@ -7,8 +7,23 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const { chatHostContext, runMigratedPartInContext } = require(path.join(REPO_ROOT, 'static', 'app-part-test-utils.cjs'));
+
+const MIGRATED_INIT_EXPORTS = {
+    'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js': 'initBootstrapShellStateMachine',
+    'static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js': 'initBootstrapLaunchCoordinator',
+    'static/app/app-react-chat-window/geometry-and-messages.js': 'initGeometryAndMessages',
+    'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js': 'initMessageBundleActionsAndPrompts',
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js': 'initMinimizeAndIdleDock',
+};
 
 function loadClassicScript(relPath, sandbox) {
+    const initExport = MIGRATED_INIT_EXPORTS[relPath];
+    if (initExport) {
+        const vmContext = vm.isContext(sandbox) ? sandbox : vm.createContext(sandbox);
+        runMigratedPartInContext(relPath, vmContext, { repoRoot: REPO_ROOT })[initExport]();
+        return;
+    }
     const code = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
     vm.runInNewContext(code, sandbox, { filename: relPath });
 }
@@ -21,16 +36,16 @@ test('syncCompactInteractionGeometry skips emitting while yarn fold or handoff i
         innerHeight: 600,
         dispatchEvent(ev) { dispatched.push(ev); },
         reactChatWindowHost: {},
-        __appReactChatWindowParts: {
-            isHomeCompactMinimizeBallRoute: () => true,
-            getElectronCompactLayoutOverride: () => null,
-            isCompactHomeMinimizeBallEnabled: () => true,
-            getCurrentChatSurfaceMode: () => 'compact',
-            getCurrentCompactChatState: () => 'capsule',
-            isElectronCompactExternalBallEnabled: () => false,
-            $: () => null,
-            compactInteractionGeometrySnapshot: '',
-        },
+    };
+    const I = {
+        isHomeCompactMinimizeBallRoute: () => true,
+        getElectronCompactLayoutOverride: () => null,
+        isCompactHomeMinimizeBallEnabled: () => true,
+        getCurrentChatSurfaceMode: () => 'compact',
+        getCurrentCompactChatState: () => 'capsule',
+        isElectronCompactExternalBallEnabled: () => false,
+        $: () => null,
+        compactInteractionGeometrySnapshot: '',
     };
     const sandbox = {
         window: windowObj,
@@ -57,8 +72,8 @@ test('syncCompactInteractionGeometry skips emitting while yarn fold or handoff i
         Date,
     };
 
+    chatHostContext(sandbox, I);
     loadClassicScript('static/app/app-react-chat-window/geometry-and-messages.js', sandbox);
-    const I = windowObj.__appReactChatWindowParts;
 
     I.syncCompactInteractionGeometry();
     assert.equal(dispatched.length, 0, 'geometry event must be suppressed during active yarn fold');
@@ -81,14 +96,14 @@ test('handleCompactMinimizeRequest delegates to desktop seamless handoff when av
                 return handoffReturn;
             },
         },
-        __appReactChatWindowParts: {
-            isMinimizeTransitioning: false,
-            getCurrentChatSurfaceMode: () => 'compact',
-            rememberCompactMinimizeBallTargetAnchor: () => {},
-            isElectronChatWindow: () => true,
-            setChatSurfaceMode(mode, opts) {
-                modeCalls.push({ mode, opts });
-            },
+    };
+    const I = {
+        isMinimizeTransitioning: false,
+        getCurrentChatSurfaceMode: () => 'compact',
+        rememberCompactMinimizeBallTargetAnchor: () => {},
+        isElectronChatWindow: () => true,
+        setChatSurfaceMode(mode, opts) {
+            modeCalls.push({ mode, opts });
         },
     };
     const sandbox = {
@@ -109,8 +124,8 @@ test('handleCompactMinimizeRequest delegates to desktop seamless handoff when av
         Date,
     };
 
+    chatHostContext(sandbox, I);
     loadClassicScript('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', sandbox);
-    const I = windowObj.__appReactChatWindowParts;
 
     // 1. Desktop handoff accepted: does NOT synchronously unmount / switch to minimized before commit()
     assert.equal(I.handleCompactMinimizeRequest(), true);
@@ -162,11 +177,12 @@ function createDesktopHandoffHost() {
     const window = { addEventListener() {}, dispatchEvent() {} };
     const document = { body: { classList: { add() {}, remove() {} } } };
     const overlay = { hidden: false };
-    loadClassicScript('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js', { window });
-    loadClassicScript('static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js', { window, document, Event });
-    loadClassicScript('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', { window });
-    loadClassicScript('static/app/app-react-chat-window/minimize-and-idle-dock.js', { window, document, Event });
-    const host = window.__appReactChatWindowParts;
+    const sandbox = vm.createContext({ window, document, Event });
+    loadClassicScript('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js', sandbox);
+    loadClassicScript('static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js', sandbox);
+    loadClassicScript('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', sandbox);
+    loadClassicScript('static/app/app-react-chat-window/minimize-and-idle-dock.js', sandbox);
+    const host = chatHostContext(sandbox);
     const shell = {
         classList: { remove() {} },
         style: { removeProperty(name) { delete this[name]; } },

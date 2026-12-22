@@ -13,11 +13,201 @@ import {
   type TheaterPresentation,
 } from './message-schema';
 
+// Her voice spends `spoken` characters on something the caption leaves out (the
+// cells of a table) after the first `at` characters: the reveal waits there.
+export interface CaptionPause {
+  readonly at: number;
+  readonly spoken: number;
+}
+
+export interface ChatCaptionSegment {
+  readonly segmentId: string;
+  readonly text: string;
+  readonly pauses?: readonly CaptionPause[];
+}
+
 export interface ChatCaptionSlice {
   turnId: string | null;
   segmentId: string | null;
   text: string;
   isEnded: boolean;
+  isTurnEnded?: boolean;
+  readonly segments?: readonly ChatCaptionSegment[];
+  lastSegmentText?: string;
+}
+
+export interface ChatCaptionUpdate {
+  turnId?: string | null;
+  segmentId?: string | null;
+  text?: string | null;
+  pauses?: readonly CaptionPause[];
+  isEnded?: boolean;
+  isTurnEnded?: boolean;
+  settlementOnly?: boolean;
+  segments?: readonly ChatCaptionSegment[] | null;
+  lastSegmentText?: string | null;
+}
+
+export interface ChatTurnLifecycleSlice {
+  readonly turnId: string;
+  readonly acceptStreaming: boolean;
+  readonly turnEnded: boolean;
+  readonly gameClosed?: boolean;
+}
+
+export function normalizeCompactCaptionText(text: string): string {
+  return text
+    .replace(/\[play_music:[^\]]*(\]|$)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function applyChatCaptionUpdate(
+  current: Readonly<ChatCaptionSlice> | null,
+  update: ChatCaptionUpdate | null | undefined,
+): Readonly<ChatCaptionSlice> | null {
+  if (!update) {
+    return null;
+  }
+  const turnId = update.turnId ? String(update.turnId) : '';
+  if (!turnId) {
+    return null;
+  }
+  const explicitSegmentId = update.segmentId !== undefined && update.segmentId !== null && update.segmentId !== ''
+    ? String(update.segmentId)
+    : '';
+  const isEnded = update.isEnded === true;
+
+  // Replay of a pre-accumulated multi-segment snapshot (e.g. host state sync or store rebuild).
+  if (Array.isArray(update.segments) && update.segments.length > 0) {
+    const normalizedSegments: ChatCaptionSegment[] = [];
+    for (let i = 0; i < update.segments.length; i += 1) {
+      const seg = update.segments[i];
+      if (!seg || typeof seg !== 'object') continue;
+      const segText = seg.text ? normalizeCompactCaptionText(String(seg.text)) : '';
+      if (!segText) continue;
+      const segId = seg.segmentId ? String(seg.segmentId) : `legacy-segment-${normalizedSegments.length}`;
+      normalizedSegments.push(Object.freeze({ segmentId: segId, text: segText, pauses: freezePauses(seg.pauses) }));
+    }
+    if (normalizedSegments.length === 0) {
+      return null;
+    }
+    const joinedText = normalizeCompactCaptionText(normalizedSegments.map(seg => seg.text).join(' '));
+    if (!joinedText) {
+      return null;
+    }
+    const lastSeg = normalizedSegments[normalizedSegments.length - 1];
+    const isTurnEnded = isEnded
+      ? Boolean(update.isTurnEnded || (current?.turnId === turnId && current.isTurnEnded))
+      : false;
+    return Object.freeze({
+      turnId,
+      segmentId: explicitSegmentId || lastSeg.segmentId,
+      lastSegmentText: update.lastSegmentText ? normalizeCompactCaptionText(String(update.lastSegmentText)) : lastSeg.text,
+      segments: Object.freeze(normalizedSegments),
+      text: joinedText,
+      isEnded,
+      isTurnEnded,
+    });
+  }
+
+  // Explicit cumulative settlement update: keep existing per-segment breakdown intact
+  // and update only the end flags (never infer settlement merely from `text === current.text`,
+  // because a legitimate segment update such as s2 growing to match old joined text must replace s2).
+  if (update.settlementOnly === true) {
+    if (!current || current.turnId !== turnId) {
+      return current;
+    }
+    const settledSegments: readonly ChatCaptionSegment[] = (Array.isArray(current.segments) && current.segments.length > 0)
+      ? current.segments
+      : [Object.freeze({
+        segmentId: current.segmentId || 'legacy-segment-0',
+        text: current.lastSegmentText || current.text,
+      })];
+    const isTurnEnded = isEnded ? Boolean(update.isTurnEnded || current.isTurnEnded) : false;
+    return Object.freeze({
+      turnId,
+      segmentId: current.segmentId || settledSegments[settledSegments.length - 1].segmentId,
+      lastSegmentText: current.lastSegmentText || settledSegments[settledSegments.length - 1].text,
+      segments: settledSegments,
+      text: current.text,
+      isEnded,
+      isTurnEnded,
+    });
+  }
+
+  const text = update.text ? normalizeCompactCaptionText(String(update.text)) : '';
+  if (!text) {
+    return null;
+  }
+  const pauses = freezePauses(update.pauses);
+
+  if (!current || current.turnId !== turnId) {
+    const segmentId = explicitSegmentId || 'legacy-segment-0';
+    const initialSegments = Object.freeze([Object.freeze({ segmentId, text, pauses })]);
+    return Object.freeze({
+      turnId,
+      segmentId,
+      lastSegmentText: text,
+      segments: initialSegments,
+      text,
+      isEnded,
+      isTurnEnded: isEnded && update.isTurnEnded === true,
+    });
+  }
+
+  const currentSegments: readonly ChatCaptionSegment[] = (Array.isArray(current.segments) && current.segments.length > 0)
+    ? current.segments
+    : [Object.freeze({
+      segmentId: current.segmentId || 'legacy-segment-0',
+      text: current.lastSegmentText || current.text,
+    })];
+
+  const previousSegmentText = current.lastSegmentText || '';
+  const segmentId = explicitSegmentId
+    || (
+      !previousSegmentText
+      || text === previousSegmentText
+      || text.startsWith(previousSegmentText)
+      || previousSegmentText.startsWith(text)
+        ? (current.segmentId || 'legacy-segment-0')
+        : `legacy-segment-${currentSegments.length}`
+    );
+  const existingSegmentIndex = currentSegments.findIndex(segment => segment.segmentId === segmentId);
+  const nextSegments = Object.freeze(
+    existingSegmentIndex >= 0
+      ? currentSegments.map((segment, index) => (
+        index === existingSegmentIndex
+          ? Object.freeze({ segmentId, text, pauses })
+          : segment
+      ))
+      : currentSegments.concat(Object.freeze({ segmentId, text, pauses })),
+  );
+  const nextText = normalizeCompactCaptionText(nextSegments.map(segment => segment.text).join(' '));
+  const isTurnEnded = isEnded ? Boolean(update.isTurnEnded || current.isTurnEnded) : false;
+  return Object.freeze({
+    turnId,
+    segmentId,
+    lastSegmentText: text,
+    segments: nextSegments,
+    text: nextText,
+    isEnded,
+    isTurnEnded,
+  });
+}
+
+/** The pauses of every segment, counted in the joined caption text. */
+export function captionPauses(segments: readonly ChatCaptionSegment[] | undefined): CaptionPause[] {
+  let before = 0;
+  return (segments ?? []).flatMap(({ text, pauses }) => {
+    const start = before;
+    before += text.length + 1;
+    return (pauses ?? []).map(({ at, spoken }) => ({ at: start + at, spoken }));
+  });
+}
+
+function freezePauses(pauses: readonly CaptionPause[] | undefined): readonly CaptionPause[] | undefined {
+  return pauses && Object.freeze(pauses.map(({ at, spoken }) => Object.freeze({ at, spoken })));
 }
 
 export interface ChatSurfaceSlice {
@@ -44,10 +234,9 @@ export interface ChatComposerSlice {
 
 export interface AvatarToolRequestSlice {
   avatarToolMenuOpenRequest?: ChatWindowNonMessageSchemaProps['avatarToolMenuOpenRequest'];
+  compactToolDrawerOpenRequest?: ChatWindowNonMessageSchemaProps['compactToolDrawerOpenRequest'];
   compactToolFanOpenRequest?: ChatWindowNonMessageSchemaProps['compactToolFanOpenRequest'];
   compactHistoryOpenRequest?: ChatWindowNonMessageSchemaProps['compactHistoryOpenRequest'];
-  compactToolWheelRotateRequest?: ChatWindowNonMessageSchemaProps['compactToolWheelRotateRequest'];
-  compactToolWheelIndexRequest?: ChatWindowNonMessageSchemaProps['compactToolWheelIndexRequest'];
 }
 
 export interface ChatExtensionsSlice {
@@ -154,11 +343,17 @@ export interface ChatStoreSlices {
   /** High-frequency message list: every entry is validated and deeply frozen at ingress. */
   readonly messages: readonly ReadonlyChatMessage[];
   /**
-   * Lightweight streaming caption slice reserved for upcoming host/pipeline
-   * caption migration (1B-A3a). CompactChatApp currently continues reading
-   * legacy window caption events and streaming message fallback until wired.
+   * Authoritative store-isolated compact streaming caption slice (accumulates
+   * multi-segment text and turn-end status inside ChatStore so batched updates
+   * and compact/full surface switches never lose prior segments or turn state).
    */
   readonly caption: Readonly<ChatCaptionSlice> | null;
+  /**
+   * Authoritative store-isolated turn lifecycle slice (turn-start / turn-ending /
+   * turn-end / game-closed) so multiple mountWithStore instances never bleed
+   * streaming-gap state across global window events.
+   */
+  readonly turnLifecycle: Readonly<ChatTurnLifecycleSlice> | null;
   /** Surface and layout mode slice projected from host shell state. */
   readonly surface: Readonly<ChatSurfaceSlice>;
   /** Composer controls, draft rollback, and pending attachments. */
@@ -184,7 +379,8 @@ export interface ChatStore {
   patchMessage(id: string, patch: Record<string, unknown>): ReadonlyChatMessage | null;
   removeMessages(ids: readonly string[]): void;
   replaceMessages(rawList: readonly unknown[]): void;
-  setCaption(caption: ChatCaptionSlice | null): void;
+  setCaption(caption: ChatCaptionUpdate | null): void;
+  setTurnLifecycle(lifecycle: ChatTurnLifecycleSlice | null): void;
   patchSurface(patch: Partial<ChatSurfaceSlice>): void;
   patchComposer(patch: Partial<ChatComposerSlice>): void;
   patchExtensions(patch: ChatExtensionsPatch): void;
@@ -217,12 +413,19 @@ const COMPOSER_KEYS = [
   '_avatarToolDeactivationKey',
 ] as const satisfies readonly (keyof ChatComposerSlice)[];
 
+// Normalize each incoming update independently. A legacy desktop patch can
+// follow a new host request on a live store, including an explicit null reset.
+function normalizeDrawerRequest(input: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(input, 'compactToolFanOpenRequest')) return input;
+  const { compactToolFanOpenRequest, ...other } = input;
+  return { compactToolDrawerOpenRequest: compactToolFanOpenRequest, ...other };
+}
+
 const AVATAR_TOOL_REQUEST_KEYS = [
   'avatarToolMenuOpenRequest',
+  'compactToolDrawerOpenRequest',
   'compactToolFanOpenRequest',
   'compactHistoryOpenRequest',
-  'compactToolWheelRotateRequest',
-  'compactToolWheelIndexRequest',
 ] as const satisfies readonly (keyof AvatarToolRequestSlice)[];
 
 const EXTENSION_TOP_KEYS = [
@@ -567,13 +770,60 @@ function areMessageListsEqual(a: readonly ReadonlyChatMessage[], b: readonly Rea
   return true;
 }
 
-function isCaptionEqual(a: ChatCaptionSlice | null, b: ChatCaptionSlice | null): boolean {
+function isCaptionEqual(a: Readonly<ChatCaptionSlice> | null, b: Readonly<ChatCaptionSlice> | null): boolean {
   if (Object.is(a, b)) return true;
   if (!a || !b) return false;
-  return Object.is(a.turnId, b.turnId)
-    && Object.is(a.segmentId, b.segmentId)
-    && Object.is(a.text, b.text)
-    && Object.is(a.isEnded, b.isEnded);
+  if (
+    !Object.is(a.turnId, b.turnId)
+    || !Object.is(a.segmentId, b.segmentId)
+    || !Object.is(a.text, b.text)
+    || !Object.is(a.isEnded, b.isEnded)
+    || Boolean(a.isTurnEnded) !== Boolean(b.isTurnEnded)
+    || !Object.is(a.lastSegmentText, b.lastSegmentText)
+  ) {
+    return false;
+  }
+  const segA = a.segments;
+  const segB = b.segments;
+  if (Object.is(segA, segB)) return true;
+  if (!segA || !segB || segA.length !== segB.length) return false;
+  for (let i = 0; i < segA.length; i += 1) {
+    if (segA[i].segmentId !== segB[i].segmentId || segA[i].text !== segB[i].text
+      || JSON.stringify(segA[i].pauses ?? []) !== JSON.stringify(segB[i].pauses ?? [])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function normalizeTurnLifecycleUpdate(
+  lifecycle: ChatTurnLifecycleSlice | null | undefined,
+): Readonly<ChatTurnLifecycleSlice> | null {
+  if (!lifecycle || typeof lifecycle !== 'object') {
+    return null;
+  }
+  const turnId = lifecycle.turnId ? String(lifecycle.turnId).trim() : '';
+  if (!turnId) {
+    return null;
+  }
+  return Object.freeze({
+    turnId,
+    acceptStreaming: lifecycle.acceptStreaming === true,
+    turnEnded: lifecycle.turnEnded === true,
+    ...(lifecycle.gameClosed === true ? { gameClosed: true } : {}),
+  });
+}
+
+function isTurnLifecycleEqual(
+  a: Readonly<ChatTurnLifecycleSlice> | null,
+  b: Readonly<ChatTurnLifecycleSlice> | null,
+): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b) return false;
+  return a.turnId === b.turnId
+    && a.acceptStreaming === b.acceptStreaming
+    && a.turnEnded === b.turnEnded
+    && Boolean(a.gameClosed) === Boolean(b.gameClosed);
 }
 
 function reconcileFlatSlice<T extends object>(
@@ -654,6 +904,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
   let snapshot: Readonly<ChatStoreSlices> = Object.freeze({
     messages: EMPTY_MESSAGES,
     caption: null,
+    turnLifecycle: null,
     surface: EMPTY_SURFACE,
     composer: EMPTY_COMPOSER,
     extensions: EMPTY_EXTENSIONS,
@@ -712,6 +963,9 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
   ): void {
     const nextMessages = nextSlices.messages ?? snapshot.messages;
     const nextCaption = nextSlices.caption !== undefined ? nextSlices.caption : snapshot.caption;
+    const nextTurnLifecycle = nextSlices.turnLifecycle !== undefined
+      ? nextSlices.turnLifecycle
+      : snapshot.turnLifecycle;
     const nextSurface = nextSlices.surface ?? snapshot.surface;
     const nextComposer = nextSlices.composer ?? snapshot.composer;
     const nextExtensions = nextSlices.extensions ?? snapshot.extensions;
@@ -720,6 +974,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
 
     const slicesChanged = !Object.is(nextMessages, snapshot.messages)
       || !Object.is(nextCaption, snapshot.caption)
+      || !Object.is(nextTurnLifecycle, snapshot.turnLifecycle)
       || !Object.is(nextSurface, snapshot.surface)
       || !Object.is(nextComposer, snapshot.composer)
       || !Object.is(nextExtensions, snapshot.extensions)
@@ -730,6 +985,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       snapshot = Object.freeze({
         messages: nextMessages,
         caption: nextCaption,
+        turnLifecycle: nextTurnLifecycle,
         surface: nextSurface,
         composer: nextComposer,
         extensions: nextExtensions,
@@ -785,7 +1041,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
   ): ChatExtensionsSlice {
     const nextRequests = reconcileFlatSlice(
       prev.avatarToolRequests,
-      source,
+      normalizeDrawerRequest(source),
       AVATAR_TOOL_REQUEST_KEYS,
       AVATAR_REQUEST_DEEP_KEYS,
     );
@@ -918,11 +1174,20 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       commit({ messages: nextMessages });
     },
 
-    setCaption(caption: ChatCaptionSlice | null): void {
-      const nextCaption = isCaptionEqual(snapshot.caption, caption)
+    setCaption(caption: ChatCaptionUpdate | null): void {
+      const resolved = applyChatCaptionUpdate(snapshot.caption, caption);
+      const nextCaption = isCaptionEqual(snapshot.caption, resolved)
         ? snapshot.caption
-        : (caption ? { ...caption } : null);
+        : resolved;
       commit({ caption: nextCaption });
+    },
+
+    setTurnLifecycle(lifecycle: ChatTurnLifecycleSlice | null): void {
+      const resolved = normalizeTurnLifecycleUpdate(lifecycle);
+      const nextTurnLifecycle = isTurnLifecycleEqual(snapshot.turnLifecycle, resolved)
+        ? snapshot.turnLifecycle
+        : resolved;
+      commit({ turnLifecycle: nextTurnLifecycle });
     },
 
     patchSurface(patch: Partial<ChatSurfaceSlice>): void {
@@ -969,7 +1234,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
             avatarToolRequestsSchema.parse(incomingRequests);
             return;
           }
-          const rawReqPatch = incomingRequests as Record<string, unknown>;
+          const rawReqPatch = normalizeDrawerRequest(incomingRequests as Record<string, unknown>);
           const parsedReq = avatarToolRequestsSchema.parse(rawReqPatch) as Record<string, unknown>;
           nextRequests = mergePatchKeys(
             snapshot.extensions.avatarToolRequests,

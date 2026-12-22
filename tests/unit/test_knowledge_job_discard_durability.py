@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import threading
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 

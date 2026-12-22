@@ -102,7 +102,7 @@ def test_visit_meta_filters_assistant_message_and_turn_end():
         source="neko_visit", kind="visit_debrief", session_id="v" * 22,
         event={"memory_enabled": False},
     )
-    assert is_mirror_assistant_message({"type": "gemini_response", "metadata": meta}) is True
+    assert is_mirror_assistant_message({"type": "assistant_response", "metadata": meta}) is True
     assert is_mirror_turn_end_meta(meta) is True
 
 

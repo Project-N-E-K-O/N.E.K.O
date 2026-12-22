@@ -19,7 +19,8 @@ const start = source.indexOf('async function handleReloadModelParametersMessage(
 const end = source.indexOf('function _injectMotionGroupSafely(', start);
 assert.ok(start >= 0 && end > start, 'production parameter reload handler must exist');
 // Preserve source offsets for useful stack traces and changed-line coverage.
-const handlerSource = `${source.slice(0, start).replace(/[^\r\n]/g, ' ')}${source.slice(start, end)}\nI.handleReloadModelParametersMessage = handleReloadModelParametersMessage;`;
+const helper = source.slice(source.indexOf('function getAvatarRuntime('), source.indexOf('function setAvatarRendering('));
+const handlerSource = `${source.slice(0, start).replace(/[^\r\n]/g, ' ')}${source.slice(start, end)}\n${helper}\nI.handleReloadModelParametersMessage = handleReloadModelParametersMessage;`;
 const handlerFilename = resolveMigratedPartPath(
     'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
     { repoRoot },

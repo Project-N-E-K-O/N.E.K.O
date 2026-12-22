@@ -5,14 +5,26 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
+const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-const surfaceSource = read('static/app/app-ui/surface-floating-controls.js');
+const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {
+    repoRoot: root,
+    transpile: true,
+});
 const threePromise = import('data:text/javascript;base64,'
     + Buffer.from(read('static/libs/three.core.js')).toString('base64'));
 
+function findBoundary(source, marker, fromIndex = 0) {
+    if (marker instanceof RegExp) {
+        const match = marker.exec(source.slice(fromIndex));
+        return match ? fromIndex + match.index : -1;
+    }
+    return source.indexOf(marker, fromIndex);
+}
+
 function between(source, start, end) {
-    const from = source.indexOf(start);
-    const to = source.indexOf(end, from);
+    const from = findBoundary(source, start, 0);
+    const to = from >= 0 ? findBoundary(source, end, from) : -1;
     assert.ok(from >= 0 && to > from, `missing source boundary: ${start}`);
     return source.slice(from, to);
 }
@@ -22,7 +34,7 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
     const elements = new Map();
     const window = {
         THREE, innerWidth: 1280, innerHeight: 720, appUi: {},
-        __appUiParts: { mod: {} }, addEventListener() {},
+        addEventListener() {},
     };
     if (cropX || cropY) {
         window.__nekoNiriPetPhysicalCrop = {
@@ -52,8 +64,10 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
         },
         cancelAnimationFrame: id => frames.delete(id),
     });
-    vm.runInContext(read('static/app/app-ui/return-transitions.js'), context);
-    const I = window.__appUiParts;
+    const rt = { mod: {}, S: {} };
+    runMigratedPartInContext('static/app/app-ui/return-transitions.js', context, { repoRoot: root }).initReturnTransitions(rt);
+    context.rt = rt;
+    const I = rt;
     I.applyGoodbyeIdleAppearanceToReturnButton = () => {};
     I.scheduleIdleReturnBallDesktopBridge = () => {};
     I.clearNekoIdleCat1EdgePeek = () => {};
@@ -112,10 +126,9 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
     assert.ok(savedRect.top + savedRect.height / 2 > 720, 'model center is outside the viewport');
     window._savedGoodbyeRect = savedRect;
     const goodbyePlacement = between(surfaceSource,
-        '// 显示独立的"请她回来"按钮',
-        'I.ensureMultiWindowReturnBallDrag(activeReturnButtonContainer);');
+        /const live2dReturnButtonContainer = document\.getElementById\(\s*['"]live2d-return-button-container['"]\s*\);/,
+        'rt.ensureMultiWindowReturnBallDrag(activeReturnButtonContainer);');
     const place = () => vm.runInContext(`{
-        const I = window.__appUiParts;
         const isMmdActive = ${type === 'mmd'};
         const isVrmActive = ${type === 'vrm'};
         const isPngtuberActive = false;
@@ -124,9 +137,13 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
         ${goodbyePlacement}
     }`, context);
     const returnMovement = between(surfaceSource,
-        '// 如果返回按钮被拖拽到新位置',
-        '// 恢复 VRM canvas 的可见性');
+        'rt.ensureMultiWindowReturnBallDrag(null);',
+        /const vrmCanvas = document\.getElementById\(\s*['"]vrm-canvas['"]\s*\);/);
+    const returnRectIdx = returnMovement.indexOf('const returnRect =');
+    assert.ok(returnRectIdx >= 0, 'missing returnRect declaration in return handler');
+    const returnMovementBody = returnMovement.slice(returnRectIdx);
     let moved;
+    I.clearGoodbyePointerBlocks = () => {};
     I.showCurrentModel = async () => true;
     const settleReturnedModelBounds = I.settleReturnedModelBounds;
     I.settleReturnedModelBounds = async value => {
@@ -136,10 +153,9 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
     const returnModel = (rect) => {
         context.event = { detail: rect ? { returnButtonRect: rect } : {} };
         return vm.runInContext(`(async () => {
-            const I = window.__appUiParts;
             const isReturningToPngtuber = false;
             const isCurrentReturn = () => true;
-            ${returnMovement}
+            ${returnMovementBody}
         })()`, context);
     };
     const rect = () => I.toNekoVirtualTransitionRect(container.getBoundingClientRect());

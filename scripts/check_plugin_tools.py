@@ -20,7 +20,7 @@ from zipfile import ZipFile
 
 def _check_desktop_runtime(backend: Path, root: Path) -> None:
     """Launch the packaged backend and drive its plugin workbench over HTTP."""
-    import httpx
+    import httpx2 as httpx
 
     from scripts.runtime_memory_baseline import (
         _capture_process_tree,

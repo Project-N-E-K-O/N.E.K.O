@@ -1,4 +1,4 @@
-"""Entrance of the avatar toolbar (static/avatar/avatar-ui-buttons/core.js).
+"""Entrance of the avatar toolbar (neko-avatar-buttons-base bundle / floating-controls/core.ts).
 
 Motion starts where its cause is. Hovering the avatar brings the whole column
 in from the top, lock last. Unlocking is different: the lock is already on
@@ -6,51 +6,35 @@ screen under the pointer, so the buttons must grow upward out of it and the
 lock itself must not replay its entrance.
 """
 
-from pathlib import Path
-
 import pytest
 from playwright.sync_api import Page
 
-ROOT = Path(__file__).resolve().parents[2]
-CORE_JS = ROOT / "static" / "avatar" / "avatar-ui-buttons" / "core.js"
-
-
-def _extract_function(source: str, name: str) -> str:
-    start = source.index(f"function {name}(")
-    depth = 0
-    for index in range(source.index("{", start), len(source)):
-        char = source[index]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return source[start:index + 1]
-    raise AssertionError(f"unbalanced braces in {name}")
+from tests.static_app_parts import add_migrated_domain_bundle
 
 
 def _install(page: Page) -> None:
-    source = CORE_JS.read_text(encoding="utf-8")
-    functions = "\n".join(
-        _extract_function(source, name)
-        for name in ("_ensureFloatingButtonsAnimationStyles", "_setupFloatingButtonsEntranceHooks")
-    )
-    page.set_content(
-        """
-        <div id="demo-floating-buttons" style="display:none;flex-direction:column;gap:12px;position:fixed;left:40px;top:40px">
-          <div class="orb" data-name="mic" style="width:48px;height:48px"></div>
-          <div class="orb" data-name="hidden" style="width:48px;height:48px;display:none"></div>
-          <div class="orb" data-name="settings" style="width:48px;height:48px"></div>
-          <div class="orb" data-name="social" style="width:48px;height:48px"></div>
-          <div class="orb" data-name="goodbye" style="width:48px;height:48px"></div>
-        </div>
-        <div id="demo-lock-icon" style="position:fixed;left:48px;top:300px;width:32px;height:32px;display:none"></div>
-        """
-    )
-    page.add_script_tag(
-        content=functions
-        + "\nwindow.__container = document.getElementById('demo-floating-buttons');"
-        + "\n_setupFloatingButtonsEntranceHooks(window.__container);"
+    page.set_content("")
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-base")
+    page.evaluate(
+        """() => {
+            class DemoManager {}
+            window.AvatarButtonMixin.apply(DemoManager.prototype, 'demo');
+            const container = new DemoManager().setupFloatingButtonsBase(null);
+            container.style.left = '40px';
+            container.style.top = '40px';
+            container.innerHTML = `
+              <div class="orb" data-name="mic" style="width:48px;height:48px"></div>
+              <div class="orb" data-name="hidden" style="width:48px;height:48px;display:none"></div>
+              <div class="orb" data-name="settings" style="width:48px;height:48px"></div>
+              <div class="orb" data-name="social" style="width:48px;height:48px"></div>
+              <div class="orb" data-name="goodbye" style="width:48px;height:48px"></div>
+            `;
+            const lock = document.createElement('div');
+            lock.id = 'demo-lock-icon';
+            lock.style.cssText = 'position:fixed;left:48px;top:300px;width:32px;height:32px;display:none';
+            document.body.appendChild(lock);
+            window.__container = container;
+        }"""
     )
 
 

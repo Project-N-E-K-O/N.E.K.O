@@ -28,7 +28,7 @@ import asyncio
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
-import httpx
+import httpx2 as httpx
 
 from ._shared import (
     http_failure_kind,

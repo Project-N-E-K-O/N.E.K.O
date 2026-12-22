@@ -18,7 +18,7 @@ import json
 import re
 from functools import partial
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic import tts_client

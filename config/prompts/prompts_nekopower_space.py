@@ -174,7 +174,6 @@ SPACE_EVIDENCE_NOT_COUNTED = " Not counted as evidence: {paths}."
 # writes the card of the session it was worked on in anew (its title, what
 # it takes, a summary, what its project is for), in the words both calls
 # that write a card are told of its lines (``prompts_nekopower_presets.py``).
-# The opening words are what the free tier recognises a request by.
 # ---------------------------------------------------------------------------
 
 # Rendered with str.format: language, max_entries.

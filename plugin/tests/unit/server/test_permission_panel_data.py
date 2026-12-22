@@ -701,7 +701,7 @@ def test_unknown_group_and_plugin_are_404(env):
 
 async def _call(method: str, path: str, body=None, params=None):
     from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
+    from httpx2 import ASGITransport, AsyncClient
 
     from plugin.server.infrastructure.mutation_auth import require_plugin_token_mutation_access
     from plugin.server.routes import plugin_permissions as routes

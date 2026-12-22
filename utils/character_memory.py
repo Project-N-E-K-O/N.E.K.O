@@ -24,6 +24,7 @@ import threading
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterable
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -313,6 +314,25 @@ class _CharacterConfigMutationLock(asyncio.Lock):
     generation = 0
     _settled: asyncio.Event | None = None
 
+    # Ordinary acquisitions can replace a character, including a delete and
+    # recreation with identical bytes. Only preference transactions opt out.
+    roster_generation = 0
+    _preference_owner: asyncio.Task | None = None
+
+    @asynccontextmanager
+    async def language_preference(self):
+        """Serialize locale sidecars and schema reads without claiming a roster change."""
+        async with self:
+            self._preference_owner = asyncio.current_task()
+            yield
+
+    @property
+    def blocking_preference_generation(self) -> int | None:
+        """A name-only caller can queue behind a known, distinct locale transaction."""
+        if self._preference_owner is None or self._preference_owner is asyncio.current_task():
+            return None
+        return self.roster_generation
+
     async def wait_for_release(self, expected_generation: int | None = None):
         # A reader that observed generation N only needs to wait for that
         # mutation. If N has already settled and another writer acquired the
@@ -331,6 +351,9 @@ class _CharacterConfigMutationLock(asyncio.Lock):
     def release(self):
         super().release()
         self.generation += 1
+        if self._preference_owner is None:
+            self.roster_generation += 1
+        self._preference_owner = None
         if self._settled is not None:
             self._settled.set()
             self._settled = None
@@ -347,6 +370,8 @@ class _CharacterConfigMutationLock(asyncio.Lock):
         super().__init__()
         self._loop = None
         self.generation = 0
+        self.roster_generation = 0
+        self._preference_owner = None
         self._settled = None
 
 

@@ -21,7 +21,7 @@ retaining every historical top-level import and symbol.
 from __future__ import annotations
 
 import asyncio
-import httpx
+import httpx2 as httpx
 from utils.external_http_client import get_external_http_client
 import random
 import re

@@ -30,7 +30,7 @@ class InProcessPackageGateway:
 
 
 def _with_workshop_watermark(messages):
-    """End the leading system message with the N.E.K.O prompt watermark.
+    """End the leading system message with the workshop closing line.
 
     The SDK cannot import config/, so the host adds it here, before the request
     is counted against the author's input budget.
@@ -57,7 +57,7 @@ class NekoWorkshopModel:
 
     @classmethod
     def request_timeout(cls, max_tokens):
-        import httpx
+        import httpx2 as httpx
 
         read = max(cls.TIMEOUT, float(max_tokens or 0) / cls.MIN_OUTPUT_TOKENS_PER_SECOND)
         return httpx.Timeout(read, connect=cls.CONNECT_TIMEOUT)

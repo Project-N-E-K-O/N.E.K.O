@@ -1,17 +1,16 @@
-from pathlib import Path
 import pytest
 
 from tests.support.websocket_source_harness import (
     _run_settings_node_harness,
+    read_websocket_js,
+    read_websocket_source,
 )
-
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
 pytestmark = pytest.mark.integration_serial
 
 
 def test_voice_lifecycle_status_is_validated_and_exposed_to_ui():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     assert "statusCode === 'ASR_LIFECYCLE_STATE'" in source
     assert "voiceInputLifecycleState" in source
@@ -27,7 +26,7 @@ def test_lifecycle_blocked_clears_independent_asr_and_shows_failure_toast():
     # do NOT carry the ASR_INDEPENDENT_ prefix. The failure teardown must
     # therefore hang off the BLOCKED lifecycle notification, not off a
     # fatal-code enumeration.
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     lifecycle_block = source.split("if (statusCode === 'ASR_LIFECYCLE_STATE')", 1)[1].split(
         "if (statusCode === 'VOICE_INPUT_LEASE_RESYNC_REQUIRED')",
@@ -57,7 +56,7 @@ def test_lifecycle_blocked_clears_independent_asr_and_shows_failure_toast():
     assert blocked_branch.index("tearDownBlockedVoiceRoute();") < blocked_branch.index(
         "independentAsrFailureToastText(blockedReason)"
     )
-    helper = source.split("function independentAsrFailureToastText(reason) {", 1)[1].split(
+    helper = source.split("function independentAsrFailureToastText(reason: string) {", 1)[1].split(
         "\n    }", 1
     )[0]
     # BLOCKED always needs a message: unknown reasons get the generic text.
@@ -78,7 +77,7 @@ def test_lifecycle_blocked_clears_independent_asr_and_shows_failure_toast():
 
 
 def test_core_capability_refresh_failures_fail_open_and_coalesce_requests_harness():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_js()
     start = source.index(
         "function publishCoreApiCapability(provider, capability, localAsrAvailable, asrSlot)"
     )

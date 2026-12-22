@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -369,6 +370,138 @@ function loadCardFormContext(fetchImpl) {
     return { ctx, win, doc, messages };
 }
 
+function languageCardHarness(languageRequest) {
+    const cache = [];
+    const response = (status, payload) => ({
+        status, ok: status === 200, json: async () => payload, clone() { return this; },
+    });
+    const { ctx, win, doc } = loadCardFormContext(async (url, init = {}) => {
+        if (url === '/api/characters/character/NekoA/language-preference') {
+            return languageRequest(init.body && JSON.parse(init.body), response);
+        }
+        return response(200, { success: true, voices: {}, selection: { mode: 'default' } });
+    });
+    win.nekoLocalMutationSecurity = {
+        getMutationHeaders: async () => ({}), refreshToken: async () => {},
+    };
+    win.setConversationLanguagePreference = (language, name) => {
+        cache.push(language);
+        win.dispatchEvent({
+            type: 'neko:conversation-language-changed',
+            detail: { character_name: name, language },
+        });
+    };
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    async function open(raw) {
+        ctx.buildCatgirlDetailForm('NekoA', raw, false, host);
+        await new Promise(resolve => setImmediate(resolve));
+        return host.querySelector('[data-testid="character-language-preference"]');
+    }
+    return { ctx, win, host, cache, open };
+}
+
+test('character language: a replaced card cannot be retargeted by a conflict refresh or token retry', async () => {
+    const original = 'a'.repeat(32), replacement = 'b'.repeat(32);
+    const puts = [];
+    let current = original;
+    const { ctx, win, cache, open } = languageCardHarness((body, reply) => {
+        if (!body) return reply(200, {
+            success: true, language: current === original ? 'en' : 'ko', character_uid: current,
+        });
+        puts.push(body);
+        if (puts.length === 1) return reply(403, { error_code: 'csrf_validation_failed' });
+        if (body.character_uid !== current) return reply(409, { error_code: 'language_preference_superseded' });
+        return reply(200, { success: true, language: body.language, character_uid: current });
+    });
+    const select = await open({ _reserved: { character_uid: original } });
+    current = replacement;
+    select.value = 'ja';
+    select.dispatchEvent(new ctx.Event('change'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(puts, Array(2).fill({ language: 'ja', character_uid: original }));
+    assert.deepEqual(cache, ['en', 'ko']);
+    assert.equal(select.value, 'ko');
+    assert.equal(select.dataset.previousValue, 'ko');
+    assert.equal(select.disabled, true);
+    win.dispatchEvent({
+        type: 'neko:conversation-language-changed', detail: { character_name: 'NekoA', language: 'pt' },
+    });
+    await ctx._saveCharacterLanguagePreference('NekoA', select, null);
+    assert.equal(select.disabled, true);
+    assert.equal(puts.length, 2);
+    const fresh = await open({ _reserved: { character_uid: replacement } });
+    assert.equal(fresh.disabled, false);
+    fresh.value = 'ru';
+    await ctx._saveCharacterLanguagePreference('NekoA', fresh, null);
+    assert.deepEqual(puts.at(-1), { language: 'ru', character_uid: replacement });
+});
+
+test('character language: the initial by-name lookup cannot replace the identity shown on the card', async () => {
+    const puts = [];
+    const { ctx, open } = languageCardHarness((body, reply) => {
+        if (body) puts.push(body);
+        return reply(200, { success: true, language: 'ko', character_uid: 'b'.repeat(32) });
+    });
+    const select = await open({ _reserved: { character_uid: 'a'.repeat(32) } });
+    assert.equal(select.disabled, true);
+    assert.equal(select.value, 'ko');
+    await ctx._saveCharacterLanguagePreference('NekoA', select, null);
+    assert.deepEqual(puts, []);
+});
+
+test('character language: use the first available UID for saves and cleanup, leaving legacy requests unchanged', async () => {
+    const uid = 'c'.repeat(32);
+    for (const [raw, readUid, saveUid, expectedFirst, expectedRetry] of [
+        [{ _reserved: { character_uid: uid } }, null, null, uid, uid],
+        [{ character_uid: uid }, null, null, uid, uid],
+        [{}, uid, null, uid, uid],
+        [{}, null, uid, null, uid],
+        [{ _reserved: { character_uid: 'bad' } }, null, null, null, null],
+    ]) {
+        const puts = [];
+        const { ctx, open } = languageCardHarness((body, reply) => {
+            if (!body) return reply(200, { success: true, language: 'en', character_uid: readUid });
+            puts.push(body);
+            return reply(200, {
+                partial_success: true, language: 'ja', character_uid: saveUid,
+                recovery_backup_cleanup_failed: true, recovery_backup_cleanup_pending: true,
+            });
+        });
+        const select = await open(raw);
+        select.value = 'ja';
+        await ctx._saveCharacterLanguagePreference('NekoA', select, null);
+        await ctx._saveCharacterLanguagePreference('NekoA', select, null);
+        assert.deepEqual(puts, [
+            { language: 'ja', ...(expectedFirst && { character_uid: expectedFirst }) },
+            { language: 'ja', retry_cleanup_only: true, ...(expectedRetry && { character_uid: expectedRetry }) },
+        ]);
+    }
+});
+
+test('character language: a late reply for a closed panel cannot publish into the replacement cache', async () => {
+    const original = 'd'.repeat(32), replacement = 'e'.repeat(32);
+    let finish;
+    let current = original;
+    const { ctx, cache, open } = languageCardHarness((body, reply) => {
+        if (!body) return reply(200, {
+            success: true, language: current === original ? 'en' : 'ko', character_uid: current,
+        });
+        return new Promise(resolve => {
+            finish = () => resolve(reply(200, { success: true, language: 'ja', character_uid: original }));
+        });
+    });
+    const old = await open({ _reserved: { character_uid: original } });
+    old.value = 'ja';
+    const save = ctx._saveCharacterLanguagePreference('NekoA', old, null);
+    current = replacement;
+    const fresh = await open({ _reserved: { character_uid: replacement } });
+    finish();
+    await save;
+    assert.deepEqual(cache, ['en', 'ko']);
+    assert.equal(fresh.value, 'ko');
+});
+
 test('F0050: _loadPanelVoices failure preserves saved voice_id and prevents /unregister_voice', async () => {
     for (const mode of ['http500', 'badJson', 'networkError']) {
         for (const savedVoiceId of ['custom123', 'gsv:speaker1']) {
@@ -671,7 +804,7 @@ test('F0443: saveCatgirlFromPanel skips /l2d PUT when #preview-motion-select is 
     assert.deepEqual(l2dCalls[0].body, { live2d_idle_animation: 'motions/idle.motion3.json' });
 });
 
-test('F0353: removeScreenshotFromList immediately excludes item from count, sync, and send within 300ms window', async () => {
+function createScreenshotComposer(pathname = '/', mobile = false) {
     const { doc } = createMiniDom();
     const sentFrames = [];
     const syncedSnapshots = [];
@@ -712,10 +845,10 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
 
     const win = {
         document: doc,
-        location: { pathname: '/' },
+        location: { pathname },
         appState,
         appConst: {},
-        appUtils: { isMobile: () => false },
+        appUtils: { isMobile: () => mobile },
         t: null,
         setInterval: () => 1,
         clearInterval: () => {},
@@ -731,7 +864,8 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
             setOnComposerRemoveAttachment() {},
             setOnComposerImportImage() {},
             setOnComposerScreenshot() {},
-            setOnComposerSubmit() {},
+            setOnComposerSubmit(submit) { this.submit = submit; },
+            setOnAvatarInteraction() {},
         },
         navigator: {},
     };
@@ -758,9 +892,109 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
         setTimeout: fakeSetTimeout,
         clearTimeout: fakeClearTimeout,
     });
-    const code = fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8');
+    const code = flatDomainScript('static/app/app-buttons.js');
     vm.runInContext(code, ctx);
     win.appButtons.init();
+    return { win, doc, sentFrames, syncedSnapshots, scheduledTimers };
+}
+
+for (const [pathname, mobile] of [['/', false], ['/chat', false], ['/', true]]) {
+    test(`composer flags only standalone image frames (${pathname}, mobile=${mobile})`, async () => {
+        const { win, sentFrames } = createScreenshotComposer(pathname, mobile);
+        const { appButtons, reactChatWindowHost } = win;
+        for (const text of ['   ', 'describe']) {
+            sentFrames.length = 0;
+            appButtons.addScreenshotToList('data:image/jpeg;base64,AAAA', null, { source: 'screenshot' });
+            appButtons.addScreenshotToList('data:image/jpeg;base64,BBBB', null, { source: 'user-image' });
+            const requestId = text.trim() ? 'paired' : 'standalone';
+            assert.equal(await reactChatWindowHost.submit({ text, requestId, submitMethod: 'enter' }), true);
+            const expected = [mobile ? 'camera' : 'screen', 'user_image'];
+            if (text.trim()) expected.push('text');
+            assert.deepEqual(sentFrames.map(frame => frame.input_type), expected);
+            for (const frame of sentFrames) {
+                assert.equal(frame.action, 'stream_data');
+                assert.equal(frame.request_id, requestId);
+                if (text.trim()) assert.equal('input_kind' in frame, false);
+                else assert.equal(frame.input_kind, 'image_only');
+            }
+            assert.equal(appButtons.getPendingComposerAttachments().length, 0);
+        }
+    });
+}
+
+for (const [pathname, withdraw] of [['/', false], ['/', true], ['/chat', false]]) {
+    test(`composer snapshots submitted images and keeps later attachments (${pathname}, withdraw=${withdraw})`, async () => {
+        const { win, doc, sentFrames, syncedSnapshots } = createScreenshotComposer(pathname);
+        const { appButtons, reactChatWindowHost } = win;
+        const first = 'data:image/jpeg;base64,AAAA';
+        const later = 'data:image/jpeg;base64,BBBB';
+        const position = { x: 12, y: 34 };
+        const submitted = appButtons.addScreenshotToList(first, position, { source: 'screenshot' });
+        const optimistic = [];
+        let resume;
+        const gate = new Promise(resolve => { resume = resolve; });
+        win.appChat = {
+            appendReactUserMessage(payload) { optimistic.push(payload); return payload; },
+            ensureUserDisplayName: () => gate,
+        };
+        // Electron skips the name lookup, but its composer can change during image processing.
+        const react = pathname === '/chat';
+        if (react) win.appButtons.normalizeImageDataUrlForPendingList = async url => { await gate; return url; };
+        const sending = react
+            ? reactChatWindowHost.submit({ text: 'describe', requestId: 'pair' })
+            : appButtons.sendTextPayload('describe', {
+                source: 'legacy-text-button', requestId: 'pair', forceReactOptimisticMessage: true,
+            });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(optimistic.length, react ? 0 : 1);
+        assert.deepEqual(sentFrames, []);
+        if (withdraw) appButtons.removeScreenshotFromList(submitted);
+        const added = appButtons.addScreenshotToList(later, null, { source: 'user-image' });
+        resume();
+        assert.equal(await sending, true);
+        assert.deepEqual(Array.from(optimistic[0].imageUrls), [first]);
+        const expected = [['text', 'describe', 'pair']];
+        if (!withdraw) expected.unshift(['screen', first, 'pair']);
+        assert.deepEqual(sentFrames.map(f => [f.input_type, f.data, f.request_id]), expected);
+        if (!withdraw) assert.deepEqual(sentFrames[0].avatar_position, position);
+        assert.deepEqual(Array.from(syncedSnapshots.at(-1), image => image.id), [added.dataset.attachmentId]);
+        assert.equal(doc.getElementById('screenshot-count').textContent, '1');
+        assert.equal(doc.getElementById('screenshot-thumbnail-container').classList.contains('show'), true);
+    });
+}
+
+test('extra images keep their request and only a standalone send is image-only', async () => {
+    const { win, sentFrames } = createScreenshotComposer();
+    const dataUrl = 'data:image/jpeg;base64,AAAA';
+    assert.equal(await win.appButtons.sendTextPayload('', {
+        requestId: 'standalone', extraImageDataUrls: [dataUrl],
+    }), true);
+    assert.deepEqual(sentFrames.map(f => [f.input_type, f.request_id, f.input_kind]), [
+        ['avatar_drop_image', 'standalone', 'image_only'],
+    ]);
+
+    sentFrames.length = 0;
+    assert.equal(await win.appButtons.sendTextPayload('', {
+        requestId: 'paired', extraImageDataUrls: [dataUrl], stickerItems: [{ id: 'wave' }],
+    }), true);
+    assert.deepEqual(sentFrames.map(f => [f.input_type, f.input_kind]), [
+        ['avatar_drop_image', undefined], ['text', 'sticker'],
+    ]);
+
+    // Avatar drops supply a prompt even when the user dropped only an image.
+    sentFrames.length = 0;
+    assert.equal(await win.appButtons.sendAvatarDropPayload({
+        items: [{ type: 'image', name: 'photo.jpg', dataUrl, size: 3 }],
+    }), true);
+    assert.deepEqual(sentFrames.map(f => f.input_type), ['avatar_drop_image', 'text']);
+    assert.ok(sentFrames[1].data.trim());
+    assert.ok(sentFrames[0].request_id);
+    assert.equal(sentFrames[0].request_id, sentFrames[1].request_id);
+    assert.equal('input_kind' in sentFrames[0], false);
+});
+
+test('F0353: removeScreenshotFromList immediately excludes item from count, sync, and send within 300ms window', async () => {
+    const { win, doc, sentFrames, syncedSnapshots, scheduledTimers } = createScreenshotComposer();
 
     const itemA = win.appButtons.addScreenshotToList('data:image/jpeg;base64,AAAA', null, { source: 'screenshot' });
     const itemB = win.appButtons.addScreenshotToList('data:image/jpeg;base64,BBBB', null, { source: 'screenshot' });
@@ -834,13 +1068,9 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
     const win = {
         document: doc,
         location: { pathname: '/' },
+        localStorage: { getItem: () => null, setItem() {} },
         appState,
         lanlan_config: { lanlan_name: 'CatA', model_type: 'live2d', live3d_sub_type: '' },
-        currentGeminiMessage: { id: 'g1' },
-        _geminiTurnFullText: 'partial reply',
-        _geminiTurnEndSealed: true,
-        currentTurnGeminiBubbles: ['b1'],
-        currentTurnGeminiAttachments: ['att1'],
         invalidatePendingMusicSearch() {},
         showStatusToast() {},
         clearAudioQueue: async () => {
@@ -876,7 +1106,6 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
             clearMessages: () => { reactMessages = []; },
             setMessages: (msgs) => { reactMessages = msgs.slice(); },
         },
-        _resetReactChatSwitchState() {},
     };
     win.window = win;
 
@@ -905,10 +1134,15 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
         return { ok: true, json: async () => ({ success: true }) };
     };
 
+    if (typeof doc.addEventListener !== 'function') {
+        doc.addEventListener = () => {};
+    }
+    doc.readyState = 'loading';
     const ctx = vm.createContext({
         window: win,
         document: doc,
         location: { pathname: '/' },
+        localStorage: win.localStorage,
         fetch: fakeFetch,
         WebSocket: { OPEN: 1, CLOSED: 3, CLOSING: 2 },
         Event,
@@ -925,7 +1159,14 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
         clearInterval,
         encodeURIComponent,
     });
-    const code = fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8');
+    vm.runInContext(flatDomainScript('static/app/app-chat-text-utils.js'), ctx);
+    vm.runInContext(flatDomainScript('static/app/app-chat-adapter.js'), ctx);
+    win.currentAssistantMessage = { id: 'g1' };
+    win._assistantTurnFullText = 'partial reply';
+    win._assistantTurnEndSealed = true;
+    win.currentTurnAssistantBubbles = ['b1'];
+    win.currentTurnAssistantAttachments = ['att1'];
+    const code = flatDomainScript('static/app/app-character.js');
     vm.runInContext(code, ctx);
 
     // Case 1: failure in clearAudioQueue before connectWebSocket -> rolls back to CatA
@@ -934,8 +1175,8 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
     assert.equal(doc.title, 'CatA Terminal - Project N.E.K.O.');
     assert.deepEqual(reactMessages.map(m => m.id), ['m1', 'm2']);
-    assert.equal(win._geminiTurnFullText, 'partial reply');
-    assert.deepEqual(win.currentTurnGeminiBubbles, ['b1']);
+    assert.equal(win._assistantTurnFullText, 'partial reply');
+    assert.deepEqual(win.currentTurnAssistantBubbles, ['b1']);
 
     // Case 2: 45s watchdog timeout BEFORE connectWebSocket -> rolls back to CatA
     shouldFailAudioClear = false;
@@ -1100,7 +1341,7 @@ test('PR3976 #7 & #8: optimistic React message reconciles removed screenshots on
         },
         clearTimeout,
     });
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8'), ctx);
+    vm.runInContext(flatDomainScript('static/app/app-buttons.js'), ctx);
     win.appButtons.init();
 
     // Case A (#7): text + screenshot -> screenshot removed during start_session -> blocks updated to text-only
@@ -1178,11 +1419,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         navigator: { userAgent: 'node-test' },
         appState,
         lanlan_config: { lanlan_name: 'CatA', model_type: 'live2d', live3d_sub_type: '' },
-        currentGeminiMessage: { id: 'old-g1' },
-        _geminiTurnFullText: 'old partial',
-        _geminiTurnEndSealed: true,
-        currentTurnGeminiBubbles: ['old-b1'],
-        currentTurnGeminiAttachments: ['old-att1'],
         invalidatePendingMusicSearch() {},
         showStatusToast() {},
         clearAudioQueue: async () => {
@@ -1193,7 +1429,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
                 role: 'assistant',
                 blocks: [{ type: 'text', text: 'post-clear greeting' }],
             });
-            win._geminiTurnFullText = 'post-clear live turn';
+            win._assistantTurnFullText = 'post-clear live turn';
             throw new Error('audio clear failed before socket switch');
         },
         connectWebSocket() {
@@ -1220,7 +1456,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         },
         innerWidth: 1280,
         innerHeight: 800,
-        _resetReactChatSwitchState() {},
         setTimeout(fn, ms) {
             if (ms === 45000 || (ms >= 4000 && ms <= 5000)) {
                 const id = tid++;
@@ -1287,15 +1522,26 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         encodeURIComponent,
     });
 
-    // Load real app-react-chat-window parts first, then keep a handle to internal state via helper
-    for (const part of ['bootstrap-state-and-geometry.js', 'geometry-and-messages.js', 'message-bundle-actions-and-prompts.js']) {
-        vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window', part), 'utf8'), ctx);
+    if (typeof doc.addEventListener !== 'function') {
+        doc.addEventListener = () => {};
     }
-    const reactParts = win.__appReactChatWindowParts;
+    // Load real app-react-chat-window parts first, then keep a handle to internal state via helper
+    const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+    runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', ctx).initBootstrapStateAndGeometry();
+    runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', ctx).initGeometryAndMessages();
+    runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
+    vm.runInContext(flatDomainScript('static/app/app-chat-text-utils.js'), ctx);
+    vm.runInContext(flatDomainScript('static/app/app-chat-adapter.js'), ctx);
+    win.currentAssistantMessage = { id: 'old-g1' };
+    win._assistantTurnFullText = 'old partial';
+    win._assistantTurnEndSealed = true;
+    win.currentTurnAssistantBubbles = ['old-b1'];
+    win.currentTurnAssistantAttachments = ['old-att1'];
+    const reactParts = chatHostContext(ctx);
     const realState = reactParts.state;
     reactParts.renderWindow = () => {};
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/resize-drag-and-api.js'), 'utf8'), ctx);
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8'), ctx);
+    runMigratedPartInContext('frontend/app-shell/src/chat-host/resize-drag-and-api.ts', ctx).initResizeDragAndApi();
+    vm.runInContext(flatDomainScript('static/app/app-character.js'), ctx);
 
     // Seed pre-switch React messages, delayed choicePrompt, and launched mini-game session dedupe
     win.reactChatWindowHost.setMessages([
@@ -1326,7 +1572,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     assert.ok(activeRevealTimers.length >= 1, '#9a: reveal timer must be re-armed on rollback');
     activeRevealTimers[activeRevealTimers.length - 1].fn();
     assert.ok(reactParts.getRevealedChoicePrompt(), '#9a: firing re-armed timer reveals restored choicePrompt');
-    assert.equal(win._geminiTurnFullText, 'post-clear live turn', '#9b: active post-clear turn text must NOT be clobbered by old partial');
+    assert.equal(win._assistantTurnFullText, 'post-clear live turn', '#9b: active post-clear turn text must NOT be clobbered by old partial');
     assert.equal(appState.socket, oldSocket, '#9b: pre-connection rollback restores oldSocket');
 });
 

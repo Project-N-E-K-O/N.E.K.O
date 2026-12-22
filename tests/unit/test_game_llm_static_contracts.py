@@ -15,6 +15,9 @@ from config.prompts.prompts_soccer import (
 from main_routers.game_router import runtime as gr_runtime
 from scripts import check_no_temperature
 from tests.node_harness import run_node_stdin
+from tests.support.websocket_source_harness import read_websocket_source
+from tests.support.shell_template import expand_init_domains
+from tests.static_app_parts import resolve_migrated_part_path
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -171,7 +174,7 @@ def test_soccer_avatar_rendering_uses_sdk_fixed_viewport_contract():
     assert "window.createSoccerAvatarHost =" in soccer_avatar_host
     assert "emitEvent('player-avatar-changed', { type, path });" in script
     assert "emitEvent('ai-avatar-changed', { type, path });" in script
-    assert "characterName: window.__SoccerResolvedLanlanName" in script
+    assert "characterName: window.__SoccerResolvedCharacterName" in script
     assert "await replaceSoccerAvatar('player', { type, path });" in script
     assert "await replaceSoccerAvatar('ai', { type, path });" in script
     assert "soccerAvatarControllers" not in script
@@ -245,7 +248,7 @@ def test_soccer_direct_open_language_change_wins_inflight_character_response():
   globalThis.window = globalThis;
   window.location = {{ origin: 'http://127.0.0.1', search: '' }};
   window.lanlan_config = {{ lanlan_name: 'soccer_demo' }};
-  window.__SoccerResolvedLanlanName = '';
+  window.__SoccerResolvedCharacterName = '';
   window.i18next = {{ language: 'en' }};
   window.SoccerCurrentI18nLang = () => 'en';
   window.addEventListener = (name, listener) => {{ listeners[name] = listener; }};
@@ -306,6 +309,7 @@ def test_soccer_direct_open_language_change_wins_inflight_character_response():
 def test_game_llm_paths_do_not_send_temperature_kwarg():
     assert check_no_temperature.main([
         "main_routers/game_router",
+        "services/game",
         "main_logic/omni_offline_client",
     ]) == 0
 
@@ -354,7 +358,7 @@ def test_soccer_removes_disabled_realtime_context_bypass():
     assert "getMutationHeaders()" in adapter
     assert "refreshMutationHeaders()" in adapter
     assert "headers['X-CSRF-Token'] = config.autostart_csrf_token;" in adapter
-    assert "this.getPageConfig(lanlanName)" in adapter
+    assert "this.getPageConfig(characterName)" in adapter
     assert "cache: 'no-store'" in adapter
     assert "credentials: 'same-origin'" in adapter
     assert "response.clone().json()" in adapter
@@ -586,8 +590,8 @@ def test_soccer_mood_rotation_only_runs_for_pure_game_fallback():
 def test_soccer_voice_mix_uses_50_percent_as_neutral_without_mutating_global_volume():
     template = ROOT.joinpath("templates/soccer_demo.html").read_text(encoding="utf-8")
     script = SOCCER_SCRIPT_PATH.read_text(encoding="utf-8")
-    playback = ROOT.joinpath("static/app/app-audio-playback.js").read_text(encoding="utf-8")
-    websocket = ROOT.joinpath("static/app/app-websocket.js").read_text(encoding="utf-8")
+    playback = resolve_migrated_part_path(ROOT.joinpath("static/app/app-audio-playback.js")).read_text(encoding="utf-8")
+    websocket = read_websocket_source()
 
     assert 'id="game-voice-volume"' in template
     assert 'value="50"' in template
@@ -736,12 +740,12 @@ def test_soccer_player_voice_bubble_subscribes_to_sdk_transcripts_with_bounded_d
 @pytest.mark.unit
 def test_soccer_voice_chat_uses_official_host_microphone_bridge():
     template = SOCCER_TEMPLATE_PATH.read_text(encoding="utf-8")
-    index_template = ROOT.joinpath("templates/index.html").read_text(encoding="utf-8")
-    chat_template = ROOT.joinpath("templates/chat.html").read_text(encoding="utf-8")
+    index_template = expand_init_domains(ROOT.joinpath("templates/index.html").read_text(encoding="utf-8"))
+    chat_template = expand_init_domains(ROOT.joinpath("templates/chat.html").read_text(encoding="utf-8"))
     script = SOCCER_SCRIPT_PATH.read_text(encoding="utf-8")
     sdk = MINIGAME_SDK_PATH.read_text(encoding="utf-8")
     adapter = _soccer_host_and_adapter_source()
-    host_bridge = ROOT.joinpath("static/app/app-game-voice-control.js").read_text(encoding="utf-8")
+    host_bridge = resolve_migrated_part_path(ROOT.joinpath("static/app/app-game-voice-control.js")).read_text(encoding="utf-8")
 
     assert 'id="game-voice-chat-button"' in template
     assert '/static/icons/mic_icon_off.png' in template
@@ -810,11 +814,11 @@ def test_soccer_voice_chat_uses_official_host_microphone_bridge():
     assert "channel.close()" in host_bridge
     assert "type: 'game_voice_transcript'" in host_bridge
     assert "neko:user-voice-content-received" in host_bridge
-    assert "/static/app/app-game-voice-control.js" in index_template
-    assert index_template.index("/static/app/app-buttons.js") < index_template.index(
-        "/static/app/app-game-voice-control.js"
+    assert 'data-init-domain="app-game-voice-control"' in index_template
+    assert index_template.index('data-init-domain="app-buttons"') < index_template.index(
+        'data-init-domain="app-game-voice-control"'
     )
-    assert "/static/app/app-game-voice-control.js" not in chat_template
+    assert 'data-init-domain="app-game-voice-control"' not in chat_template
 
     required_keys = {
         "label", "connecting", "unavailable", "idle", "starting", "stopping",
@@ -834,6 +838,7 @@ def test_soccer_passive_guard_writes_structured_debug_events():
     router_source = "\n".join((
         ROOT.joinpath("main_routers/game_router/runtime.py").read_text(encoding="utf-8"),
         ROOT.joinpath("main_routers/game_router/_runtime_chat.py").read_text(encoding="utf-8"),
+        ROOT.joinpath("services/game/runtime/passive_guard.py").read_text(encoding="utf-8"),
     ))
 
     assert "function _passiveGuardDebugLog(" in script
@@ -926,7 +931,7 @@ def test_soccer_passive_guard_writes_structured_debug_events():
     assert "_showExternalUserVoiceBubble(output)" in external_route_input_block
     assert "const playerBubbleEl = document.getElementById('player-speech-bubble')" in script
     assert "positionSpeechBubble(playerBubbleEl, playerEl" in script
-    assert "_get_game_route_recognition_llm_info(lanlan_name)" in passive_guard_ai_block
+    assert "_get_game_route_recognition_llm_info(character_name)" in passive_guard_ai_block
     assert "_get_game_route_recognition_llm_info," in router_source
     assert "rest_streak_below_stage" in script
     assert "ordinary_candidate_below_stage" in script
@@ -1007,7 +1012,7 @@ def test_soccer_system_prompts_all_locales_format_and_include_control_contract(l
 
 @pytest.mark.unit
 def test_game_voice_stt_gate_freezes_route_session_and_restores_mic():
-    capture_js = (ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
+    capture_js = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
 
     assert "function getGameVoiceSttRouteSnapshot()" in capture_js
     assert "recognition._gameVoiceRouteSnapshot = routeSnapshot;" in capture_js
@@ -1019,15 +1024,15 @@ def test_game_voice_stt_gate_freezes_route_session_and_restores_mic():
 
 @pytest.mark.unit
 def test_game_voice_route_end_avoids_double_mic_restore():
-    websocket_js = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    websocket_js = read_websocket_source()
 
     assert "window.stopGameVoiceSttGate({ restoreOrdinaryMic: false });" in websocket_js
 
 
 @pytest.mark.unit
 def test_game_voice_unknown_backend_mode_falls_back_instead_of_disabling_transcription():
-    websocket_js = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
-    capture_js = (ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
+    websocket_js = read_websocket_source()
+    capture_js = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
 
     assert "GAME_VOICE_TRANSCRIPTION_MODES.indexOf(transcriptionMode) === -1" in websocket_js
     assert "transcriptionMode = 'unavailable';" in websocket_js
@@ -1037,13 +1042,13 @@ def test_game_voice_unknown_backend_mode_falls_back_instead_of_disabling_transcr
 
 @pytest.mark.unit
 def test_game_voice_transcription_contract_is_host_owned_and_capability_based():
-    app_state_js = (ROOT / "static" / "app" / "app-state.js").read_text(encoding="utf-8")
-    websocket_js = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
-    host_bridge_js = (ROOT / "static" / "app" / "app-game-voice-control.js").read_text(encoding="utf-8")
-    capture_js = (ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
+    app_state_js = (ROOT / "frontend/app-shell/src/foundation/app-state.ts").read_text(encoding="utf-8")
+    websocket_js = read_websocket_source()
+    host_bridge_js = resolve_migrated_part_path(ROOT / "static" / "app" / "app-game-voice-control.js").read_text(encoding="utf-8")
+    capture_js = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
 
     assert "gameVoiceTranscriptionMode: 'unavailable'" in app_state_js
-    assert "function setGameVoiceTranscriptionState(next)" in websocket_js
+    assert "function setGameVoiceTranscriptionState(next: Payload)" in websocket_js
     for mode in (
         "backend_pending",
         "native_core",

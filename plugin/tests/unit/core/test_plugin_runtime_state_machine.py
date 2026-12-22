@@ -2719,15 +2719,73 @@ def test_migrate_plugin_id_full_rename_preserves_manual_stop_and_scheduled_wake(
     assert reg.check_state_consistency() == []
 
 
+def _write_packaged_plugin(
+    pdir: Path,
+    pid: str,
+    *,
+    activation: str,
+    auto_start: bool = True,
+    source: str = "class Demo:\n    pass\n",
+) -> None:
+    """Write a plugin as a package ships it, with one entry known from its metadata."""
+    import json
+    from plugin.server.infrastructure import packaged_metadata
+
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "__init__.py").write_text("", encoding="utf-8")
+    (pdir / "plugin_entry.py").write_text(source, encoding="utf-8")
+    lines = [
+        "[plugin]",
+        f'id = "{pid}"',
+        f'name = "{pid}"',
+        'version = "1.0.0"',
+        f'entry = "plugins.{pid}.plugin_entry:Demo"',
+        "",
+        "[plugin_runtime]",
+        "enabled = true",
+        f"auto_start = {str(auto_start).lower()}",
+        f'activation = "{activation}"',
+    ]
+    if activation == "on_demand":
+        lines.append("idle_freeze_seconds = 300")
+    lines.append("")
+    (pdir / "plugin.toml").write_text("\n".join(lines), encoding="utf-8")
+    (pdir / "plugin.meta.json").write_text(
+        json.dumps(
+            {
+                "schema_version": packaged_metadata.PACKAGED_METADATA_SCHEMA_VERSION,
+                "sdk_version": packaged_metadata.SDK_VERSION,
+                "source_sha256": packaged_metadata.compute_source_sha256(pdir),
+                "source_files": packaged_metadata.source_file_names(pdir)[0],
+                "source_bytes": packaged_metadata.source_stat_summary(pdir).total_bytes,
+                "entries": [
+                    {
+                        "id": "ping",
+                        "name": "Ping",
+                        "description": "Ping entry",
+                        "input_schema": {"type": "object", "properties": {}},
+                    }
+                ],
+                "handlers": {},
+                "entry_methods": {},
+                "entries_config_sha256": packaged_metadata.entries_config_digest({}, {}),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 @pytest.mark.asyncio
 async def test_refresh_and_policy_override_reconcile_standby_both_directions(
     clean_global_registry: PluginRuntimeRegistry,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Manifest refresh and runtime PluginAssignmentOverride updates reconcile STANDBY <-> REGISTERED."""
-    import json
-    from plugin.server.infrastructure import packaged_metadata
+    """Manifest refresh and runtime PluginAssignmentOverride updates reconcile STANDBY <-> REGISTERED.
+
+    Losing standby eligibility alone does not end standby: the sweep starts the plugin.
+    Losing the right to start by itself does.
+    """
     from plugin.core.tenant_policy_types import PluginAssignmentOverride, TenantPolicySnapshot
     from plugin.server.application.plugins import registry_service as registry_service_module
     from plugin.server.application.runtime import lazy_activation_service as lazy_mod
@@ -2735,50 +2793,9 @@ async def test_refresh_and_policy_override_reconcile_standby_both_directions(
     plugins_root = tmp_path / "plugins"
     pid = "reconcile_standby_p"
     pdir = plugins_root / pid
-    pdir.mkdir(parents=True, exist_ok=True)
-    (pdir / "__init__.py").write_text("", encoding="utf-8")
-    (pdir / "plugin_entry.py").write_text("class Demo:\n    pass\n", encoding="utf-8")
 
-    def _write_manifest(activation: str) -> None:
-        lines = [
-            "[plugin]",
-            f'id = "{pid}"',
-            f'name = "{pid}"',
-            'version = "1.0.0"',
-            f'entry = "plugins.{pid}.plugin_entry:Demo"',
-            "",
-            "[plugin_runtime]",
-            "enabled = true",
-            "auto_start = true",
-            f'activation = "{activation}"',
-        ]
-        if activation == "on_demand":
-            lines.append("idle_freeze_seconds = 300")
-        lines.append("")
-        (pdir / "plugin.toml").write_text("\n".join(lines), encoding="utf-8")
-        (pdir / "plugin.meta.json").write_text(
-            json.dumps(
-                {
-                    "schema_version": packaged_metadata.PACKAGED_METADATA_SCHEMA_VERSION,
-                    "sdk_version": packaged_metadata.SDK_VERSION,
-                    "source_sha256": packaged_metadata.compute_source_sha256(pdir),
-                    "source_files": packaged_metadata.source_file_names(pdir)[0],
-                    "source_bytes": packaged_metadata.source_stat_summary(pdir).total_bytes,
-                    "entries": [
-                        {
-                            "id": "ping",
-                            "name": "Ping",
-                            "description": "Ping entry",
-                            "input_schema": {"type": "object", "properties": {}},
-                        }
-                    ],
-                    "handlers": {},
-                    "entry_methods": {},
-                    "entries_config_sha256": packaged_metadata.entries_config_digest({}, {}),
-                }
-            ),
-            encoding="utf-8",
-        )
+    def _write_manifest(activation: str, *, auto_start: bool = True) -> None:
+        _write_packaged_plugin(pdir, pid, activation=activation, auto_start=auto_start)
 
     class _FakePolicyStore:
         def __init__(self) -> None:
@@ -2808,24 +2825,34 @@ async def test_refresh_and_policy_override_reconcile_standby_both_directions(
     assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STANDBY
     assert lazy_service.is_standby_sync(pid) is True
 
-    # 2. Manifest changes on_demand -> always + refresh_plugin -> STANDBY demotes to REGISTERED.
+    assert lazy_service._outgrown_standby_ids_sync() == []
+
+    # 2. Manifest changes on_demand -> always + refresh_plugin -> still asleep, due to be started.
     _write_manifest("always")
     await reg_service.refresh_plugin(pid)
-    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.REGISTERED
-    assert lazy_service.is_standby_sync(pid) is False
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STANDBY
+    assert lazy_service.is_standby_sync(pid) is True
+    assert lazy_service._outgrown_standby_ids_sync() == [pid]
 
-    # 3. Manifest changes always -> on_demand + refresh_plugin -> REGISTERED promotes to STANDBY.
+    # 3. Manifest changes always -> on_demand before the sweep -> plain standby again.
     _write_manifest("on_demand")
     await reg_service.refresh_plugin(pid)
     assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STANDBY
     assert lazy_service.is_standby_sync(pid) is True
+    assert lazy_service._outgrown_standby_ids_sync() == []
 
-    # 4. User override flips on_demand -> always -> reload_plugin(only_if_running=True) demotes to REGISTERED.
+    # 4. User override flips on_demand -> always -> reload_plugin(only_if_running=True) leaves it due to start;
+    #    turning auto-start off then demotes it to REGISTERED.
     fake_policy.overrides[pid] = PluginAssignmentOverride(plugin_id=pid, activation_mode="always")
     skip_res = await lifecycle_svc.reload_plugin(pid, only_if_running=True)
     assert skip_res["skipped"] is True
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STANDBY
+    assert lazy_service._outgrown_standby_ids_sync() == [pid]
+    _write_manifest("on_demand", auto_start=False)
+    await reg_service.refresh_plugin(pid)
     assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.REGISTERED
     assert lazy_service.is_standby_sync(pid) is False
+    assert lazy_service._outgrown_standby_ids_sync() == []
 
     # 5. User override flips always -> on_demand (manifest changed to always) -> reload_plugin promotes to STANDBY.
     _write_manifest("always")
@@ -2836,6 +2863,100 @@ async def test_refresh_and_policy_override_reconcile_standby_both_directions(
     assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STANDBY
     assert lazy_service.is_standby_sync(pid) is True
     assert clean_global_registry.check_state_consistency() == []
+
+
+@pytest.mark.parametrize("asleep_by", ["startup_deferral", "idle_freeze"])
+def test_awaits_wake_covers_both_ways_to_sleep_and_ends_with_autostart(asleep_by: str) -> None:
+    def _asleep() -> PluginRuntimeRegistry:
+        reg = PluginRuntimeRegistry()
+        reg.register_plugin_meta("p", {"id": "p", "runtime_auto_start": True})
+        assert reg.awaits_wake("p") is False
+        if asleep_by == "startup_deferral":
+            reg.mark_standby_plugins(("p",))
+        else:
+            host = _WeakHost("p")
+            reg.attach_host("p", host)
+            reg.begin_freeze("p")
+            reg.commit_freeze("p", expected_host=host)
+        assert reg.awaits_wake("p") is True
+        return reg
+
+    reg = _asleep()
+    reg.mark_standby_plugins((), demote_ids=("p",))
+    assert reg.get_lifecycle_state("p") is PluginLifecycleState.REGISTERED
+    assert reg.awaits_wake("p") is False
+
+    reg = _asleep()
+    reg.update_plugin_meta("p", lambda meta: {**(meta or {}), "runtime_auto_start": False})
+    assert reg.get_lifecycle_state("p") is PluginLifecycleState.REGISTERED
+    assert reg.awaits_wake("p") is False
+
+    # The user's own freeze is not a nap: only the user ends it.
+    reg = _asleep()
+    reg.mark_plugin_frozen("p")
+    assert reg.awaits_wake("p") is False
+    assert reg.awaits_wake("unknown") is False
+
+
+@pytest.mark.asyncio
+async def test_upgrade_that_ends_standby_starts_the_new_version(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The install transaction restarts only running plugins, so a sleeping one is the sweep's to start."""
+    from plugin.server.application.plugins import registry_service as registry_service_module
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+
+    pid = "sleeping_upgrade_p"
+    plugins_root = tmp_path / "plugins"
+    plugins_root.mkdir()
+    monkeypatch.setattr(registry_service_module, "PLUGIN_CONFIG_ROOTS", (plugins_root,))
+    monkeypatch.setattr(lazy_mod, "_get_denied_plugin_ids", lambda _ps: frozenset())
+    lazy_service = LazyActivationService(runtime_registry=clean_global_registry)
+    monkeypatch.setattr(lazy_mod, "get_lazy_activation_service", lambda: lazy_service)
+    started_from: list[Path] = []
+
+    async def _start(_self: Any, plugin_id: str, *_args: Any, **kwargs: Any) -> dict[str, object]:
+        assert kwargs["autostart"] is True
+        started_from.append(Path(global_state.plugins[plugin_id]["config_path"]).parent)
+        clean_global_registry.attach_host(plugin_id, _WeakHost(plugin_id))
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(
+        lifecycle_service_module.PluginLifecycleService, "_start_plugin_under_lock", _start
+    )
+
+    async def _install(source: str) -> Any:
+        async def _prepare(new_dir: Path) -> dict[str, Any]:
+            _write_packaged_plugin(new_dir, pid, activation="on_demand", source=source)
+            return {}
+
+        return await transaction_module.PluginInstallationTransaction(
+            catalog=PluginCodeCatalog(user_exec_root=plugins_root, builtin_root=tmp_path / "builtin"),
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            check_root_separation=False,
+        ).install_or_replace(
+            transaction_module.InstallTransactionRequest(
+                plugin_id=pid, channel="market", migrate_profiles=False, autostart_approved=True
+            ),
+            prepare_payload=_prepare,
+        )
+
+    await _install("class Demo:\n    pass\n")
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STANDBY
+    assert (await lazy_service.run_sweep_once())["woken"] == []
+
+    upgraded = await _install(
+        "class Demo:\n    @llm_tool(name='search')\n    async def search(self): pass\n"
+    )
+    assert upgraded.restarted is False
+    assert started_from == []
+
+    assert (await lazy_service.run_sweep_once())["woken"] == [pid]
+    assert started_from == [upgraded.plugin_dir]
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.RUNNING
 
 
 # ── Post-merge #4936 & #4929 cleanup regression tests ───────────────────────

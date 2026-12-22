@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
@@ -134,7 +135,7 @@ function fixture(route, type, options = {}) {
         postYuiGuideMessageToChat(action, detail) { queue.push({from: route, to: '/chat', action, ...detail}); },
     });
     if (route === '/' || options.fromStorage) store.set('neko_avatar:A', JSON.stringify({dataUrl: portraitA, modelType: type, cacheKey: modelKey}));
-    load('static/app/app-chat-avatar.js');
+    vm.runInContext(flatDomainScript('static/app/app-chat-avatar.js'), ctx);
     if (options.realAvatarRelay) {
         const broadcastMod = runMigratedPartInContext(
             'static/app/app-interpage/cross-window-broadcast-and-bridge.js',
@@ -155,7 +156,7 @@ function fixture(route, type, options = {}) {
         { repoRoot: root }
     );
     relayMod.initGuideMessageRelay(i);
-    load('static/app/app-character.js');
+    vm.runInContext(flatDomainScript('static/app/app-character.js'), ctx, { filename: 'app-character.js' });
     if (options.realAvatarRelay) {
         const listenersMod = runMigratedPartInContext(
             'static/app/app-interpage/listeners-and-api.js',

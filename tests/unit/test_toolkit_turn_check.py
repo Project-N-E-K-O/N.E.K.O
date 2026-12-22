@@ -169,13 +169,32 @@ def test_a_voice_nudge_ends_an_inject_grant():
     assert mgr._toolkit_followup_grant is not None
 
 
-def test_the_nudge_ends_the_inject_grant_before_it_speaks():
-    import inspect
+@pytest.mark.asyncio
+async def test_the_nudge_ends_the_inject_grant_before_it_speaks():
+    from tests.unit.test_proactive_sm_integration import _make_mgr, _make_voice_sess
 
-    from main_logic.core.proactive import ProactiveMixin
+    session = _make_voice_sess()
+    mgr = _make_mgr(session=session)
+    mgr.is_active = True
+    mgr.input_mode = "microphone"
+    mgr.is_hot_swap_imminent = False
+    mgr._user_turn_serial = 5
+    mgr._toolkit_followup_grant = (5, float("inf"), tc.REALTIME_INJECT)
+    grants_at_prompt = []
 
-    src = inspect.getsource(ProactiveMixin.trigger_voice_proactive_nudge)
-    assert src.index("end_inject_grant(self)") < src.index("session.prompt_ephemeral(")
+    async def prompt(**kwargs):
+        grants_at_prompt.append(mgr._toolkit_followup_grant)
+        assert not tc.grant_allows(mgr, "nudge", realtime_inject=True)
+        return True
+
+    session.prompt_ephemeral = prompt
+    assert tc.grant_allows(mgr, "prior", realtime_inject=True)
+    assert not await mgr.trigger_voice_proactive_nudge(still_allowed=lambda: False)
+    assert grants_at_prompt == []
+    assert tc.grant_allows(mgr, "prior", realtime_inject=True)
+
+    assert await mgr.trigger_voice_proactive_nudge()
+    assert grants_at_prompt == [None]
 
 
 def test_a_realtime_inject_grant_outlives_the_responses_of_its_inject():

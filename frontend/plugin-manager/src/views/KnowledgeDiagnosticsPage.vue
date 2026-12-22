@@ -4,8 +4,8 @@
   <div class="knowledge-diagnostics">
     <header class="knowledge-diagnostics__head">
       <router-link class="knowledge-diagnostics__back" to="/knowledge" data-testid="knowledge-diagnostics-back">
-        <ConsoleIcon name="chevronLeft" class="knowledge-diagnostics__back-icon" />
-        <span>{{ w('diagnostics.back') }}</span>
+        <NekoIcon :icon="iconChevLeft" class="knowledge-diagnostics__back-icon" />
+        <span class="nk-capbox">{{ w('diagnostics.back') }}</span>
       </router-link>
       <h1>{{ w('diagnostics.title') }}</h1>
       <el-button class="knowledge-diagnostics__refresh" :loading="diagnosticsLoading" @click="load">{{ t('common.refresh') }}</el-button>
@@ -19,7 +19,8 @@ import { onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { knowledgeFailureReason } from '@/api/knowledge'
-import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
+import { iconChevLeft } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import KnowledgeDiagnostics from '@/components/knowledge/KnowledgeDiagnostics.vue'
 import { useKnowledgeWords } from '@/components/knowledge/words'
 import { useKnowledgeDiagnostics } from '@/composables/useKnowledgeDiagnostics'
@@ -59,7 +60,7 @@ onUnmounted(() => {
 .knowledge-diagnostics__back { display: inline-flex; align-items: center; gap: 6px; height: 36px; margin-inline-start: -6px; padding: 0 12px 0 6px; box-sizing: border-box; border-radius: var(--nk-r-pill); color: var(--nk-ink-2); text-decoration: none; white-space: nowrap; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease; }
 .knowledge-diagnostics__back:hover { color: var(--nk-ink); background: var(--nk-primary-soft); }
 .knowledge-diagnostics__back:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
-.knowledge-diagnostics__back-icon { font-size: 18px; }
+.knowledge-diagnostics__back-icon { width: 18px; height: 18px; }
 @media (max-width: 768px) { .knowledge-diagnostics { padding: var(--content-padding-compact); padding-bottom: 72px; } }
 @media (prefers-reduced-motion: reduce) { .knowledge-diagnostics__back { transition: none; } }
 </style>

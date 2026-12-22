@@ -781,7 +781,13 @@ class TenantCommandKernel:
                                             with self.ctx._handler_scope("lifecycle.can_freeze"):
                                                 return can_freeze_fn()
 
-                                    val = copied_ctx.run(_call)
+                                    try:
+                                        val = copied_ctx.run(_call)
+                                    finally:
+                                        # Before the answer is handed over: the host may
+                                        # probe again at once, and this thread may not get
+                                        # to run in between. The hook itself is over.
+                                        self._sync_can_freeze_inflight.clear()
                                 except BaseException as exc:
                                     if not fut.done() and not loop.is_closed():
                                         try:
@@ -807,8 +813,6 @@ class TenantCommandKernel:
                                         except RuntimeError:
                                             if inspect.iscoroutine(val):
                                                 val.close()
-                                finally:
-                                    self._sync_can_freeze_inflight.clear()
 
                             try:
                                 threading.Thread(

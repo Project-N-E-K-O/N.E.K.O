@@ -533,7 +533,7 @@ def test_qq_not_sent_error_is_the_neutral_contract_type():
     ("3xx_token_code", "unknown_delivery"),
 ])
 async def test_real_token_refresh_preserves_definitive_rejection(chat_type, rejection_status, failure, expected):
-    import httpx
+    import httpx2 as httpx
     from tests.unit.test_qq_open_platform_api_v2 import _conn, _Response
     from utils.connection.qq.open_platform import ERR_TOKEN_INVALID, QQOpenPlatformAPIError
 

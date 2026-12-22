@@ -55,7 +55,7 @@ def make_manager(monkeypatch):
 
 
 async def publish(manager, request_id="request-A"):
-    return await manager.send_lanlan_response(
+    return await manager.send_character_response(
         "hello", is_first_chunk=True, request_id=request_id,
         track_ai_turn=False, cache_for_new_session=False,
     )
@@ -66,7 +66,7 @@ async def test_default_desktop_keeps_existing_text_and_terminal_protocol(make_ma
     assert await publish(manager)
     await manager._emit_turn_end("request-A")
     frames = manager.websocket.messages
-    assert frames[0]["type"] == "gemini_response"
+    assert frames[0]["type"] == "assistant_response"
     assert frames[0]["request_id"] == "request-A"
     assert frames[0]["turn_id"] == "turn-A"
     assert frames[-1] == {"type": "system", "data": "turn end", "request_id": "request-A"}

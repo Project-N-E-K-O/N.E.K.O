@@ -18,7 +18,7 @@ from main_routers.game_router import runtime as gr_runtime
 
 def _new_state(monkeypatch):
     _gr_patch_all(monkeypatch, "get_session_manager", lambda: {})
-    _gr_patch_all(monkeypatch, "_resolve_game_prompt_language", lambda _lanlan_name=None: "zh")
+    _gr_patch_all(monkeypatch, "_resolve_game_prompt_language", lambda _character_name=None: "zh")
     state = gr_runtime._activate_game_route("soccer", "match_1", "Lan")
     state["user_language"] = "zh-CN"
     return state
@@ -669,7 +669,7 @@ async def test_refresh_game_session_instructions_rebuilds_prompt_from_context(mo
     _gr_patch_all(monkeypatch, "_get_current_character_info", lambda: {
         "lanlan_name": "Lan",
         "master_name": "玩家",
-        "lanlan_prompt": "喜欢陪玩家玩。",
+        "character_prompt": "喜欢陪玩家玩。",
     })
 
     entry = {"session": fake_session, "instructions": "stale instructions"}

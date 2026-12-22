@@ -523,11 +523,17 @@ body.cookies-login-page.neko-page-minimized .console-main {
   letter-spacing: var(--nk-type-note-track);
 }
 
+/* 教程：登记表 book（34 圆角块里 20px） */
+.tutorial-link-icon > .nk-icon {
+  display: block;
+}
+
+/* 在新窗口打开：登记表 external */
 .tutorial-link-arrow {
+  display: block;
   margin-inline-start: auto;
   flex: 0 0 auto;
   color: var(--nk-primary-ink-base);
-  font: 500 var(--nk-fs-lg)/1 var(--nk-font);
   opacity: .75;
   transition: opacity var(--nk-t-base) ease, transform var(--nk-t-base) var(--nk-ease);
 }
@@ -650,6 +656,13 @@ body.cookies-login-page.neko-page-minimized .console-main {
   position: absolute;
   top: 10px;
   right: 10px;
+}
+
+/* 「收起」：登记表 chev-down 转 180° 朝上 */
+.qr-collapse-chev {
+  display: block;
+  flex: none;
+  transform: rotate(180deg);
 }
 
 .qr-session-title {
@@ -823,8 +836,10 @@ body.cookies-login-page.neko-page-minimized .console-main {
 }
 
 /* ---------- 提交操作栏与提示 ---------- */
+/* 提示和按钮并排；按钮的字长（平台名加「保存配置」的译文），留给提示的地方不够 280px 时，提示自己占一行，按钮折到下面靠右 */
 .submit-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--nk-s-3);
@@ -836,25 +851,15 @@ body.cookies-login-page.neko-page-minimized .console-main {
   min-width: 196px;
 }
 
-.submit-btn svg {
-  width: 16px;
-  height: 16px;
+/* 保存：登记表 save */
+.submit-btn > .nk-icon {
+  display: block;
   flex: none;
-}
-
-.submit-btn.loading svg {
-  animation: cookiesSpin 0.9s linear infinite;
-}
-
-@keyframes cookiesSpin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .alert {
   display: none;
-  flex: 1 1 auto;
+  flex: 1 1 280px;
   min-width: 0;
   min-height: 40px;
   padding: 8px 14px;
@@ -905,26 +910,25 @@ body.cookies-login-page.neko-page-minimized .console-main {
   display: none;
 }
 
-#status-area > summary::after {
-  content: "";
+/* 展开本地状态监控：登记表 chev-down，展开时整颗转 180° */
+.status-area-chev {
+  display: block;
   flex: none;
   width: 14px;
   height: 14px;
-  background: var(--nk-ink-3);
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-          mask: var(--nk-caret-mask) center / contain no-repeat;
-  transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
+  color: var(--nk-ink-3);
+  transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease;
 }
 
 #status-area > summary:hover {
   color: var(--nk-primary-ink-base);
 }
 
-#status-area > summary:hover::after {
-  background: var(--nk-primary-ink-base);
+#status-area > summary:hover > .status-area-chev {
+  color: var(--nk-primary-ink-base);
 }
 
-#status-area[open] > summary::after {
+#status-area[open] > summary > .status-area-chev {
   transform: rotate(180deg);
 }
 
@@ -1009,13 +1013,18 @@ body.cookies-login-page.neko-page-minimized .console-main {
   display: block;
 }
 
+/* 平台名放不下就折成两行（一行的高度本来就够两行字），不省略 */
 .status-name {
+  min-width: 0;
   color: var(--nk-ink);
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: break-word;
+}
+
+/* 日文的「QQミュージック」中间没有能断的地方，加上字距刚好差几个像素：不加字距，一行放下 */
+:lang(ja) .status-name {
+  letter-spacing: 0;
 }
 
 .status-actions {
@@ -1068,9 +1077,10 @@ body.cookies-login-page .del-btn.nk-btn {
   flex: none;
 }
 
+/* 删除这条凭证：登记表 trash */
 .del-btn svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   flex: none;
   display: block;
 }
@@ -1163,6 +1173,13 @@ body.cookies-login-page .del-btn.nk-btn {
   color: var(--nk-danger);
 }
 
+/* 确认删除：登记表 trash */
+.credential-confirm-icon > .nk-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+
 .credential-confirm-message {
   margin: 0;
   color: var(--nk-ink-2);
@@ -1227,8 +1244,12 @@ body.cookies-login-page .del-btn.nk-btn {
   }
 
   .submit-row {
-    flex-direction: column;
+    flex-flow: column nowrap;
     align-items: stretch;
+  }
+
+  .alert {
+    flex: none;
   }
 
   .submit-btn {
@@ -1257,8 +1278,7 @@ body.cookies-login-page .del-btn.nk-btn {
 @media (prefers-reduced-motion: reduce) {
   .cookies-sidebar,
   .content-card,
-  .mascot-bubble.visible,
-  .submit-btn.loading svg {
+  .mascot-bubble.visible {
     animation: none !important;
   }
 

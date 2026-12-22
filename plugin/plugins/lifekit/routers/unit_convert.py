@@ -172,7 +172,7 @@ class UnitConvertRouter(PluginRouter):
             push_lifekit_content(self.main_plugin, [
                 {
                     "type": "text",
-                    "text": f"📐 {numeric_value} {label} → {numeric_value} {label}",
+                    "text": f"{numeric_value} {label} → {numeric_value} {label}",
                 },
             ])
             return Ok({
@@ -199,7 +199,7 @@ class UnitConvertRouter(PluginRouter):
         summary = f"{numeric_value} {fl} = {converted} {tl}"
 
         push_lifekit_content(self.main_plugin, [
-            {"type": "text", "text": f"📐 {numeric_value} {fl} → {converted} {tl}"},
+            {"type": "text", "text": f"{numeric_value} {fl} → {converted} {tl}"},
         ])
 
         return Ok({

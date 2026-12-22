@@ -3,6 +3,8 @@ import textwrap
 from pathlib import Path
 import pytest
 
+from tests.static_app_parts import read_path_or_parts
+
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
@@ -27,13 +29,13 @@ def test_user_dirty_keys_survive_boot_get_merge_field_level():
     # a dirty-key set records exactly which settings the user changed, and the
     # merge applies server values to NON-dirty keys while preserving dirty
     # ones.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # (1) Dirty keys are recorded only inside the userInitiated gate of
     # syncSettingsToServer, synchronously alongside the hydration mark and
     # before any await.
     sync_fn = _block_after(
-        settings_source, "async function syncSettingsToServer(options) {"
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
     )
     assert sync_fn.count("_markUserDirtySettings();") == 1
     user_initiated_gate = _block_after(sync_fn, "if (userInitiated) {")
@@ -67,11 +69,41 @@ def test_user_dirty_keys_survive_boot_get_merge_field_level():
         "if (_pendingSettingsKeys.has(key)) continue;"
     )
     dirty_guard_index = merge_block.index("if (_dirtySettingsKeys.has(key)")
+    cross_window_guard_index = merge_block.index(
+        "(_crossWindowKeyMutationVersions[key] || 0)"
+    )
+    accept_shared_index = merge_block.index(
+        "acceptedSharedSettings[key] = serverSettings[key];"
+    )
     mutation_index = merge_block.index("S[key] = serverSettings[key];")
-    assert pending_skip_index < dirty_guard_index < mutation_index
+    assert (
+        pending_skip_index
+        < dirty_guard_index
+        < cross_window_guard_index
+        < accept_shared_index
+        < mutation_index
+    )
     assert "&& !serverSnapshotNewerThanCurrent) continue;" in merge_block
-    assert "!_pendingSettingsKeys.has('subtitleEnabled')" in merge_block
-    assert "!_pendingSettingsKeys.has('userLanguage')" in merge_block
+    assert "> mutationVersionAtGetStart) continue;" in merge_block
+    assert (
+        "Object.prototype.hasOwnProperty.call(acceptedSharedSettings, 'subtitleEnabled')"
+        in merge_block
+    )
+    assert (
+        "Object.prototype.hasOwnProperty.call(acceptedSharedSettings, 'userLanguage')"
+        in merge_block
+    )
+    assert (
+        "window.subtitleBridge.setSubtitleEnabled(S.subtitleEnabled, {"
+        in merge_block
+    )
+    assert (
+        "window.subtitleBridge.setUserLanguage(S.userLanguage, {"
+        in merge_block
+    )
+    assert "persist: false" in merge_block
+    assert "saveSettings: false" in merge_block
+    assert "source: 'server-settings-boot'" in merge_block
     assert "serverSnapshotNewerThanCurrent" in merge_block
     roll_index = merge_block.index("_settingsBaseline = getConversationSettings();")
     assert pending_skip_index < roll_index < merge_block.index("saveSettings({")
@@ -100,7 +132,7 @@ def test_user_dirty_keys_survive_boot_get_merge_field_level():
     assert "_dirtySettingsKeys.delete" not in settings_source
     assert "_dirtySettingsKeys.clear" not in settings_source
     clear_fn = settings_source.split(
-        "function _clearAcknowledgedPendingSettings(payload) {", 1
+        "function _clearAcknowledgedPendingSettings(payload: Snapshot) {", 1
     )[1].split("function applySharedRuntimeSettings", 1)[0]
     assert "current[key] === payload[key]" in clear_fn
     assert "_pendingSettingsKeys.delete(key);" in clear_fn
@@ -122,7 +154,7 @@ def test_boot_get_converges_on_a_peer_asr_flip_it_did_not_witness_harness():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
 
         function assert(cond, msg) {
           if (!cond) throw new Error('ASSERT: ' + msg);
@@ -350,7 +382,7 @@ def test_boot_merge_orders_asr_on_the_decision_tuple_not_only_the_dirty_mark():
     # observe the outcome; this asserts the boot path actually keeps the two
     # inputs the issue said were conflated -- "I never changed this key" and
     # "I never had an authoritative value for it" -- separate.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     load_fn = _block_after(settings_source, "function loadSettings() {")
     # The boot snapshot restores the decision tuple, so a flip a peer wrote
@@ -394,7 +426,7 @@ def test_never_settling_get_posts_only_dirty_keys_harness():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
 
         function assert(cond, msg) {
           if (!cond) throw new Error('ASSERT: ' + msg);

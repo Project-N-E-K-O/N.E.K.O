@@ -47,7 +47,7 @@ export const enUS: PublishGuide = {
     },
     uv: {
       purpose:
-        'uv manages Python tools. The pre-release check and the publish both use its uvx command to run the pinned ruff code checker, the same version the Market CI uses. Without uv, step 2 checks and step 4 publishing cannot run.',
+        'Not needed in the desktop app: Prepare plugin tools downloads it. Follow the steps below only when you run N.E.K.O from source. uv manages Python tools. The pre-release check and the publish both use its uvx command to run the pinned ruff code checker, the same version the Market CI uses. Without uv, step 2 checks and step 4 publishing cannot run.',
       install: [
         {
           platform: 'Windows (PowerShell)',

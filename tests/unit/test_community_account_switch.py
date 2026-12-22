@@ -9,7 +9,7 @@ import re
 import time
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 import main_routers.card_drop_router as C
@@ -394,9 +394,9 @@ async def test_login_bind_never_sends_rebind(monkeypatch):
 # ------------------------------------------------------------ facts sync guard
 
 
-def _facts_sync_env(tmp_path, monkeypatch, *, lanlans=("Neko",)):
+def _facts_sync_env(tmp_path, monkeypatch, *, characters=("Neko",)):
     memory_dir = tmp_path / "memory"
-    for name in lanlans:
+    for name in characters:
         (memory_dir / name).mkdir(parents=True)
     monkeypatch.setattr(
         sync_worker, "get_config_manager", lambda: SimpleNamespace(memory_dir=str(memory_dir)),
@@ -420,11 +420,11 @@ async def test_facts_sync_holds_while_device_belongs_to_another_account(tmp_path
         registered.append("register")
         return True
 
-    async def sync_one(_memory_dir, lanlan_dir, *_args):
-        swept.append(lanlan_dir.name)
+    async def sync_one(_memory_dir, character_dir, *_args):
+        swept.append(character_dir.name)
 
     monkeypatch.setattr(sync_worker, "_ensure_client_registered", ensure_registered)
-    monkeypatch.setattr(sync_worker, "_sync_one_lanlan", sync_one)
+    monkeypatch.setattr(sync_worker, "_sync_one_character", sync_one)
 
     await sync_worker._sweep_once()
 
@@ -531,15 +531,15 @@ async def test_relogin_with_transient_bind_failure_keeps_hold(tmp_path, monkeypa
 
 async def test_facts_sync_stops_between_batches_once_held(tmp_path, monkeypatch):
     memory_dir = _facts_sync_env(tmp_path, monkeypatch)
-    lanlan = memory_dir / "Neko"
+    character = memory_dir / "Neko"
     facts = [
         {"hash": f"fact-{index:04d}-hash", "text": f"fact {index}", "importance": 8}
         for index in range(sync_worker.BATCH_SIZE * 3)
     ]
-    (lanlan / "facts.json").write_text(json.dumps(facts), encoding="utf-8")
+    (character / "facts.json").write_text(json.dumps(facts), encoding="utf-8")
     posted: list[int] = []
 
-    async def post_batch(_base, _client_id, _lanlan, batch):
+    async def post_batch(_base, _client_id, _character, batch):
         posted.append(len(batch))
         # A login saves an ownership conflict while this sweep is running.
         _mark_conflict(tmp_path)
@@ -547,10 +547,10 @@ async def test_facts_sync_stops_between_batches_once_held(tmp_path, monkeypatch)
 
     monkeypatch.setattr(sync_worker, "_post_facts_batch", post_batch)
 
-    await sync_worker._sync_one_lanlan(memory_dir, lanlan, "local-client", "https://community.example")
+    await sync_worker._sync_one_character(memory_dir, character, "local-client", "https://community.example")
 
     assert posted == [sync_worker.BATCH_SIZE]
-    state = json.loads((lanlan / "facts_sync_state.json").read_text(encoding="utf-8"))
+    state = json.loads((character / "facts_sync_state.json").read_text(encoding="utf-8"))
     assert len(state["synced"]) == sync_worker.BATCH_SIZE
 
 
@@ -1176,7 +1176,13 @@ def test_rejected_session_cleanup_keeps_an_unwritten_conflict(oauth_app, monkeyp
 
     assert O._clear_rejected_oauth_snapshot({"access_token": "account-b-access"})
 
-    assert not social.exists()
+    cleared_social = json.loads(social.read_text(encoding="utf-8"))
+    assert cleared_social["session_invalidated"] is True
+    assert cleared_social["token"] == ""
+    assert cleared_social["access_token"] == ""
+    assert cleared_social["refresh_token"] == ""
+    assert cleared_social["local_user_id"] == ""
+    assert C._desktop_session_snapshot() is None
     tombstone = json.loads(auth.read_text(encoding="utf-8"))
     assert "access_token" not in tombstone
     assert tombstone[C.DEVICE_HOLD_PENDING] is True
@@ -1186,7 +1192,14 @@ def test_rejected_session_cleanup_writes_the_conflict_when_it_can(oauth_app):  #
     _client, auth, social, _pending = oauth_app
     _save_login(auth, social, CONFLICT)
     assert O._clear_rejected_oauth_snapshot({"access_token": "account-b-access"})
-    assert not auth.exists() and not social.exists()
+    assert not auth.exists()
+    cleared_social = json.loads(social.read_text(encoding="utf-8"))
+    assert cleared_social["session_invalidated"] is True
+    assert cleared_social["token"] == ""
+    assert cleared_social["access_token"] == ""
+    assert cleared_social["refresh_token"] == ""
+    assert cleared_social["local_user_id"] == ""
+    assert C._desktop_session_snapshot() is None
     assert hold.device_held(auth.parent, None)
 
 
@@ -1208,7 +1221,12 @@ def test_rejected_social_session_cleanup_preserves_the_mirror_and_device_hold(oa
 
     hold._set_unrecorded_hold(False)
     assert O._clear_rejected_oauth_snapshot(rejected)
-    assert not social.exists()
+    cleared_social = json.loads(social.read_text(encoding="utf-8"))
+    assert cleared_social["session_invalidated"] is True
+    assert cleared_social["token"] == ""
+    assert cleared_social["access_token"] == ""
+    assert cleared_social["refresh_token"] == ""
+    assert cleared_social["local_user_id"] == ""
     assert json.loads(auth.read_text(encoding="utf-8")) == mirror
     hold._set_unrecorded_hold(False)
     assert hold.device_held(auth.parent, OWNER_A)

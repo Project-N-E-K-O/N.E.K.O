@@ -1,6 +1,6 @@
 /**
  * MMD 动画模块 - VMD 动画加载、播放控制、IK/Grant 解算、口型同步
- * 基于 @moeru/three-mmd 的 VMDLoader + buildAnimation
+ * 基于 @moeru/three-mmd 的 VmdObject + buildAnimation
  */
 
 class MMDAnimation {
@@ -140,6 +140,8 @@ class MMDAnimation {
     // ═══════════════════ VMD 加载 ═══════════════════
 
     async loadAnimation(vmdUrl, options = {}) {
+        const { signal } = options;
+        if (signal?.aborted) return null;
         const requestId = ++this._loadRequestId;
         const THREE = window.THREE;
         if (!THREE) throw new Error('Three.js 未加载');
@@ -149,20 +151,40 @@ class MMDAnimation {
             throw new Error('未加载 MMD 模型');
         }
 
+        const isStale = () => signal?.aborted || requestId !== this._loadRequestId || this.manager.currentModel !== mmd;
         const mmdModule = await this._getMMDModule();
-        if (requestId !== this._loadRequestId || this.manager.currentModel !== mmd) return null;
+        if (isStale()) return null;
         if (!mmdModule) throw new Error('three-mmd 模块不可用');
 
-        const { VMDLoader, buildAnimation, GrantSolver, processBones } = mmdModule;
+        const { VmdObject, buildAnimation, GrantSolver, processBones } = mmdModule;
 
         // 加载 VMD 文件（旧动画继续播放，不暴露 T-pose）
         // Animation lists and character config keep raw file names (the identity that
         // idle selections are matched by); escape '#', '?', '%' only for the request.
-        const vmdLoader = new VMDLoader();
-        const vmdObject = await new Promise((resolve, reject) => {
-            vmdLoader.load(MMDCore.toRequestUrl(vmdUrl), resolve, undefined, reject);
-        });
-        if (requestId !== this._loadRequestId || this.manager.currentModel !== mmd) return null;
+        // VMDLoader 在 onLoad 回调里抛出的解析异常不会传给 onError。
+        // 下载后在当前 async 函数中解析，让调用方能捕获坏文件并回退。
+        const loader = new THREE.FileLoader().setResponseType('arraybuffer');
+        const abortDownload = () => loader.abort();
+        signal?.addEventListener('abort', abortDownload, { once: true });
+        let buffer;
+        try {
+            buffer = await loader.loadAsync(MMDCore.toRequestUrl(vmdUrl));
+        } finally {
+            signal?.removeEventListener('abort', abortDownload);
+        }
+        if (isStale()) return null;
+        const vmdObject = VmdObject.ParseFromBuffer(buffer);
+
+        // 动态导入不能中止，等它结束后再确认请求有效，避免迟到的首帧覆盖预览。
+        let CCDIKSolver;
+        if (mmd.iks?.length) {
+            try {
+                ({ CCDIKSolver } = await import('three/addons/animation/CCDIKSolver.js'));
+            } catch (e) {
+                console.warn('[MMD Animation] CCDIKSolver 不可用:', e);
+            }
+            if (isStale()) return null;
+        }
 
         // 解析 IK 开关时间轴
         const ikSwitchTimeline = this._buildIkSwitchTimeline(vmdObject.propertyKeyFrames);
@@ -249,9 +271,7 @@ class MMDAnimation {
             newSlot.lastAppliedIkEntry = null;
             newSlot.vmdUrl = vmdUrl;
 
-            // clipAction 已创建，绑定姿态的使命完成。
-            // 在 await 之前恢复 outgoing 的动画状态，防止 await 期间
-            // （isPlaying=false 时 update() 不跑）骨骼卡在绑定姿态被渲染。
+            // clipAction 已创建，恢复上一段动画的骨骼姿态。
             if (this._outgoingSlot?.boneBackup && mmd.mesh.skeleton?.bones) {
                 this._restoreBonesFromSlot(this._outgoingSlot, mmd.mesh);
             }
@@ -273,12 +293,8 @@ class MMDAnimation {
             });
 
             // IK 解算器（crossfade 路径）
-            if (mmd.iks && mmd.iks.length > 0) {
+            if (CCDIKSolver) {
                 try {
-                    // ★ C-D 延迟已关闭，当前测试 E3-F 延迟
-                    // await new Promise(r => setTimeout(r, 2000));
-                    const { CCDIKSolver } = await import('three/addons/animation/CCDIKSolver.js');
-                    if (requestId !== this._loadRequestId || this.manager.currentModel !== mmd) return null;
                     newSlot.ikSolver = new CCDIKSolver(mmd.mesh, mmd.iks);
                     if (newSlot.ikSwitchTimeline) {
                         this._applyIkSwitchStateForSlot(newSlot, 0);
@@ -387,7 +403,7 @@ class MMDAnimation {
             slot.lastAppliedIkEntry = null;
             slot.vmdUrl = vmdUrl;
 
-            // 恢复 stop 快照到骨骼（await 前保持动画姿态）
+            // 恢复 stop 快照到骨骼。
             if (this._stopSnapshot && mmd.mesh.skeleton?.bones) {
                 mmd.mesh.skeleton.bones.forEach((bone, i) => {
                     if (this._stopSnapshot[i]) {
@@ -410,10 +426,8 @@ class MMDAnimation {
             });
 
             // IK 解算器
-            if (mmd.iks && mmd.iks.length > 0) {
+            if (CCDIKSolver) {
                 try {
-                    const { CCDIKSolver } = await import('three/addons/animation/CCDIKSolver.js');
-                    if (requestId !== this._loadRequestId || this.manager.currentModel !== mmd) return null;
                     slot.ikSolver = new CCDIKSolver(mmd.mesh, mmd.iks);
                     if (slot.ikSwitchTimeline) {
                         this._applyIkSwitchStateForSlot(slot, 0);
@@ -537,10 +551,8 @@ class MMDAnimation {
             });
 
             // IK 解算器（硬切路径）
-            if (mmd.iks && mmd.iks.length > 0) {
+            if (CCDIKSolver) {
                 try {
-                    const { CCDIKSolver } = await import('three/addons/animation/CCDIKSolver.js');
-                    if (requestId !== this._loadRequestId || this.manager.currentModel !== mmd) return null;
                     slot.ikSolver = new CCDIKSolver(mmd.mesh, mmd.iks);
                     if (slot.ikSwitchTimeline) {
                         this._applyIkSwitchStateForSlot(slot, 0);

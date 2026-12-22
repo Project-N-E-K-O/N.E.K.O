@@ -223,7 +223,7 @@ def normalize_custom_asr_url(raw_url: object) -> str:
     # urlsplit() (an out-of-range IPv4 host such as 256.1.1.1 passes the
     # latter). A URL it cannot build could never be sent, so it is refused
     # here, at save time, as the page already does.
-    import httpx
+    import httpx2 as httpx
 
     try:
         httpx.URL(request_url)

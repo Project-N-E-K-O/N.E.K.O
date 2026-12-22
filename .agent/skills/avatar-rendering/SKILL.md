@@ -16,7 +16,7 @@ description: Live2D / VRM / MMD 形象渲染这一层的不变式和踩过的坑
 ## 先分清代码跑在哪个页面
 
 - 陪伴用的形象只在 `templates/index.html` 里渲染，`/chat`、`/subtitle` 等独立窗口不渲染第二个。开发时 `index.html` 是浏览器单窗口；分发版里它是 Electron 的 Pet 窗口（没有单独的 `/pet` 路由），一个盖住桌面的透明窗口，不受后台节流影响。
-- `index.html` 头部的同步脚本设置 `window.__LANLAN_IS_ELECTRON_PET__`。判据里包含 UA 里有 `Electron`，所以**任何 Electron 内嵌的浏览器打开开发页都会被当成 Pet 窗口**：`isMobileWidth()` 恒为 false、帧率总闸生效、Cubism 的 profile 保存被跳过。要测手机布局分支，得在页面加载后把这个标记改回 false。
+- `index.html` 头部的同步脚本设置 `window.__NEKO_IS_ELECTRON_PET__`。判据里包含 UA 里有 `Electron`，所以**任何 Electron 内嵌的浏览器打开开发页都会被当成 Pet 窗口**：`isMobileWidth()` 恒为 false、帧率总闸生效、Cubism 的 profile 保存被跳过。要测手机布局分支，得在页面加载后把这个标记改回 false。
 - ⚠️ `window.__NEKO_MULTI_WINDOW__` 只表示「在 Electron 里」，Pet 窗口也带。要判断「是不是聊天窗口」必须再按路径 `/^\/chat(?:_full)?(?:\/|$)/` 区分（#3125）。
 - 模型管理、角色卡、卡面制作、小游戏等预览页设了 `window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ = true`：满帧，不启动空闲治理。
 - 一个页面里可能有多个 `Live2DManager`（`live2d-init.js`、`card_maker.js`、`character_card_manager/model-previews.js` 各建一个）。只有 Pet 窗口保证只有一个，所以只有那里才接管全局的 `PIXI.Ticker.shared/system`。
@@ -59,7 +59,9 @@ description: Live2D / VRM / MMD 形象渲染这一层的不变式和踩过的坑
 
 细节见 `references/avatar-ui-contracts.md`。
 
-- `index.html` 整页 `html, body { pointer-events: none }`，所有可交互元素靠自己声明 `auto`。「看得见但点不动」先量 `getComputedStyle(el).pointerEvents`，不是先查 `z-index`。
+- `index.html` 整页 `html, body { pointer-events: none }`，所有可交互元素靠静态样式表（`static/css/index.css`）声明 `pointer-events: auto`。「看得见但点不动」先量 `getComputedStyle(el).pointerEvents`，不是先查 `z-index`。
+- 禁止用内联 `style.setProperty('pointer-events', 'auto', 'important')` 压死级联优先级（内联 `!important` 会压过样式表的 `[data-neko-pe-blocked="true"]` 与 `body.neko-model-dragging`）；统一走 `window.NekoPointerGate`（`static/avatar/avatar-3d-ui-anchor.js`）的页面级按原因去重令牌集合（`acquireScope` / `releaseScope`：同一原因重复 `acquireScope` 是幂等的，单次 `releaseScope` 即移除该原因；不同持有者必须使用不同原因令牌，避免嵌套流程提前解除指针阻塞）与元素级令牌集合（`blockElement` / `unblockElement` / `setElementBlocked`，写 `data-neko-pe-reasons` 与 `data-neko-pe-blocked="true"`，并对残留内联 `auto !important` 做防御性降级而非裸 `removeProperty`）。只有当所有阻塞原因全部释放后才移除 `data-neko-pe-blocked`，自然回落到静态 CSS 或普通内联的 `pointer-events: auto`。
+- VRM 与 MMD 的浮动按钮栏和锁图标锚定共用脏标控制器 `window.NekoAvatar3DUIAnchor`（`static/avatar/avatar-3d-ui-anchor.js`）：靠事件（`resize` / `visualViewport.resize` / `electron-display-changed` / `neko-community-entry-visibility-changed` / `neko:popup-visibility-changed` / `neko-avatar-overlay-visibility-changed` / `${prefix}-model-loaded` / 坐标变化的指针事件 / `wheel` / `MutationObserver` / `ResizeObserver`）和 `>0.5px` 投影阈值驱动；外部程序化改位置/缩放/锁定（`resetModelPosition` / `setModelPosition` / `setModelScale` / `core.setLocked` / 异步 Return 收尾）须调 `_uiAnchorController?.markDirty(...)` 唤醒休眠锚定器；静止态做到 0 次 `getBoundingClientRect()`、0 次 `getComputedStyle()`、0 次内联样式覆写并进入休眠；过渡与拖拽排帧一律走 `window.nekoFramePacing.requestPacedFrame`（无总闸时回退后端 `_idleTickMode` / `_idleTickFps` 定时器，禁止定时器里套 rAF）。
 - 四种形象的弹窗共用 `AvatarPopupMixin`（`static/avatar/avatar-ui-popup.js`），不要在某一种形象里另写一套。
 - 字幕窗口的点击穿透命中只能靠轮询全局光标，改不成事件驱动。
 

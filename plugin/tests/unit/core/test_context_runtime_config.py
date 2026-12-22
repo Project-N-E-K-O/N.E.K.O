@@ -43,7 +43,7 @@ def test_push_message_fast_mode_true_emits_runtime_deprecation_warning(
     monkeypatch.setattr(context_module, "zmq", None)
     ctx = _make_ctx(tmp_path)
 
-    with pytest.warns(DeprecationWarning, match="fast_mode.*v0.9"):
+    with pytest.warns(DeprecationWarning, match="fast_mode.*later release"):
         ctx.push_message(parts=[], fast_mode=True)
 
 

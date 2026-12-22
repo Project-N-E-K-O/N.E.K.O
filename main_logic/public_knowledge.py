@@ -59,6 +59,8 @@ QUERY_TIMEOUT_SECONDS = 3.0
 QUERY_BUDGET_MS = 2_000
 MAX_QUERY_CHARS = 500
 MAX_TOOL_LIMIT = 3
+# A GPT-Live update holds 500 tokens; leave room for the JSON envelope.
+LIVE_REPLY_MAX_TOKENS = 420
 AVAILABILITY_TIMEOUT_SECONDS = 1.0
 AVAILABILITY_TTL_SECONDS = 60.0
 AVAILABILITY_RETRY_SECONDS = 15.0
@@ -271,9 +273,12 @@ def _clean_arguments(arguments: object) -> dict[str, Any] | None:
 
 
 async def query_public_knowledge(
-    arguments: object, *, memory_server_port: int, language: str | None
+    arguments: object, *, memory_server_port: int, language: str | None, max_tokens: int | None = None
 ) -> str:
     """Run one tool call against the Memory Server; failures read as no result.
+
+    ``max_tokens`` bounds the whole result for a route with a small transport
+    limit. Without it the reply keeps every card at its usual length.
 
     Logging keeps to metadata at INFO (mode, result, hit count, elapsed);
     query text stays out of the persisted log.
@@ -290,7 +295,10 @@ async def query_public_knowledge(
 
         response = await get_internal_http_client().post(
             f"http://127.0.0.1:{memory_server_port}/internal/knowledge/query",
-            json={**body, "budget_ms": QUERY_BUDGET_MS, "language": language},
+            json={
+                **body, "budget_ms": QUERY_BUDGET_MS, "language": language,
+                **({} if max_tokens is None else {"max_tokens": max_tokens}),
+            },
             timeout=QUERY_TIMEOUT_SECONDS,
         )
         if response.is_success:

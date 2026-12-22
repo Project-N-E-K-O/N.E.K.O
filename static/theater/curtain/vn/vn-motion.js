@@ -158,7 +158,10 @@
   var activeTweens = [];
   var relayoutPending = false;   // a resize landed during an animation; re-lay out once it ends
 
+  // A blink can also be waiting for ready() or between frames, outside the tween pool.
+  var tweenGeneration = 0;
   function stopTweens() {
+    tweenGeneration++;
     for (var i = 0; i < activeTweens.length; i++) cancelFrameToken(activeTweens[i]);
     activeTweens.length = 0;
   }
@@ -1621,16 +1624,14 @@
     var closeMs = (opts.duration === undefined) ? 110 : opts.duration;
 
     var blinkGen = showGen;
+    var tweenGen = tweenGeneration;
+    function isCurrent() {
+      return blinkGen === showGen && tweenGen === tweenGeneration;
+    }
     return api.ready().then(function (ok) {
-      if (!ok) return false;
+      if (!ok || !isCurrent()) return false;
       if (!getCore()) return false;
       if (!trailWeight) installPose();
-
-      var seq = Promise.resolve();
-      var saved = {
-        l: trailTargets['ParamEyeLOpen'] || 1,
-        r: trailTargets['ParamEyeROpen'] || 1
-      };
 
       if (faceOwn > 0.001) {
         // in staging mode the eyes belong to the face rig: use a "blink beat" so they close fully and open naturally
@@ -1645,23 +1646,33 @@
         return seqR.then(function () { return true; });
       }
 
-      function one() {
-        // eye-open factor 1 -> 0 -> 1
+      var poseGen = trailGen;
+      var left = trailTargets.ParamEyeLOpen;
+      var right = trailTargets.ParamEyeROpen;
+      function ownsEyes() {
+        return isCurrent() && poseGen === trailGen;
+      }
+      function one(completed) {
+        if (!completed || !ownsEyes()) return false;
         return tween(closeMs, function (p) {
+          if (!ownsEyes()) return;
           var k = (p < 0.5) ? (1 - p * 2) : ((p - 0.5) * 2);
-          trailTargets['ParamEyeLOpen'] = k;
-          trailTargets['ParamEyeROpen'] = k;
-        }).then(function () {
-          trailTargets['ParamEyeLOpen'] = saved.l;
-          trailTargets['ParamEyeROpen'] = saved.r;
-          if (saved.l === 1) delete trailTargets['ParamEyeLOpen'];
-          if (saved.r === 1) delete trailTargets['ParamEyeROpen'];
-          return sleep(interval);
+          trailTargets.ParamEyeLOpen = k;
+          trailTargets.ParamEyeROpen = k;
+        }).then(function (finished) {
+          // Reset cleared the pose, or a new expression owns it. Never restore old eyes over it.
+          if (!finished || !ownsEyes()) return false;
+          if (left === undefined) delete trailTargets.ParamEyeLOpen;
+          else trailTargets.ParamEyeLOpen = left;
+          if (right === undefined) delete trailTargets.ParamEyeROpen;
+          else trailTargets.ParamEyeROpen = right;
+          return sleep(interval).then(ownsEyes);
         });
       }
 
+      var seq = Promise.resolve(true);
       for (var i = 0; i < times; i++) seq = seq.then(one);
-      return seq.then(function () { return true; });
+      return seq;
     }).catch(function () { return false; });
   };
 

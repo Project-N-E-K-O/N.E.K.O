@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import FastAPI
-import httpx
+import httpx2 as httpx
 import pytest
 
 

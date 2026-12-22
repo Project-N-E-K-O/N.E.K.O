@@ -8,7 +8,8 @@ import pytest
 
 from main_logic.proactive_chat import contracts, generation
 from main_logic.proactive_chat.attention import Opportunity, ProactiveDispatch
-from main_logic.role_runtime import resources
+from main_logic.role_runtime import composition, resources, runtime
+from tests.unit.test_proactive_attention import _manager
 
 
 @pytest.mark.asyncio
@@ -83,7 +84,7 @@ async def _run_draft(monkeypatch, mgr, current, build, rewrite):
     result = await generation._run_phase2_generation(
         dispatch=ProactiveDispatch("A", current), round_is_current=current, mgr=mgr, proactive_sid="s",
         model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None),
-        screenshot_b64=None, lanlan_name="Yui",
+        screenshot_b64=None, character_name="Yui",
         proactive_lang="en", master_name="Local", system_prompt="test", dynamic_context="",
         focus_thinking=False, expects_source_tag=True, active_channels=[],
         selected_music_link=None, selected_meme_link=None, music_content=None, meme_content=None,
@@ -92,20 +93,29 @@ async def _run_draft(monkeypatch, mgr, current, build, rewrite):
     return result, release
 
 
+@pytest.fixture
+async def active_role(monkeypatch):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    mgr = _manager()
+    mgr._reload_generation = 2
+    owner = runtime.get_runtime(mgr)
+    try:
+        yield owner
+    finally:
+        await owner.aclose()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("expire", ["return", "cleanup", "never"])
-async def test_rewrite_rechecks_work_before_scoring_and_recording(monkeypatch, expire):
+async def test_rewrite_rechecks_work_before_scoring_and_recording(monkeypatch, expire, active_role):
     pool = resources.InferenceBudget(max_concurrent=1)
     monkeypatch.setattr(resources, "inference_budget", pool)
-    mgr = SimpleNamespace(state=SimpleNamespace(is_proactive_preempted=lambda *_: False))
-    work = SimpleNamespace(revision=1)
-    owner = SimpleNamespace(
-        manager=mgr, current=lambda: True, input_revision=0, component=lambda key: work, reload_generation=2,
-    )
-    opening = Opportunity(
-        owner=owner, turn=owner.input_revision, work=work, revision=work.revision,
-        engagement=None, reload_generation=owner.reload_generation,
-    )
+    owner = active_role
+    mgr = owner.manager
+    work = owner.attach("work", SimpleNamespace(revision=1))
+    opening = Opportunity.capture(mgr)
+    assert opening.owner is owner
     closed = AsyncMock()
 
     async def rewrite(messages):
@@ -134,6 +144,7 @@ async def test_rewrite_rechecks_work_before_scoring_and_recording(monkeypatch, e
     release.assert_not_awaited()
     assert pool.diagnostics()["active"] == 0
     if expire == "never":
+        assert opening.current()
         assert result.result is None
         assert result.response_text == "Another idea."
         score.assert_called_once()

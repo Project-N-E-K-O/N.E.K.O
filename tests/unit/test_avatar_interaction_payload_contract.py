@@ -885,7 +885,7 @@ async def test_builtin_interactions_do_not_touch_the_local_store(monkeypatch):
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_builtin_instruction_is_sent_inside_the_session_with_its_system_prompt(monkeypatch):
-    """Instructions must ride the live session context, which carries the watermark."""
+    """Instructions must ride the live session context."""
     from main_logic.core import greeting
     from main_logic.omni_offline_client._shared import HumanMessage, SystemMessage
 

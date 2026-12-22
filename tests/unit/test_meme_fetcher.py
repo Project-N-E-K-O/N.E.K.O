@@ -5,7 +5,7 @@ import asyncio
 import re
 from unittest.mock import patch, MagicMock
 from typing import List, Dict, Any
-import httpx
+import httpx2 as httpx
 
 # Add the project root to sys.path so utils can be imported.
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))
@@ -98,7 +98,7 @@ async def test_retry_on_429():
     ]
     
     # Mock httpx.AsyncClient.get.
-    with patch("httpx.AsyncClient.get", side_effect=responses):
+    with patch("httpx2.AsyncClient.get", side_effect=responses):
         # Shorten sleep to speed up tests.
         with patch("asyncio.sleep", return_value=None):
             results = await fetcher.search("test", limit=1)

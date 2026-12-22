@@ -43,7 +43,7 @@ def read(directory):
     return {name: [item for item in progress.get(name) or [] if isinstance(item, str)] for name in PASSES}
 
 
-def record_processed(directory, passage, processed):
+def record_processed(directory, passage, processed, *, before_write=None):
     """Append newly processed identities; the caller holds the lock that guards facts.
 
     Returns whether anything was written. The oldest entries drop first, in
@@ -70,5 +70,7 @@ def record_processed(directory, passage, processed):
         return False
     state['progress'] = {**{name: list(progress.get(name) or []) for name in PASSES},
                          passage: (current + added)[-PROGRESS_MAX:]}
+    if before_write is not None:
+        before_write()
     atomic_write_json(path, state, ensure_ascii=False, indent=2)
     return True

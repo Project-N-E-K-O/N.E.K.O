@@ -6,6 +6,7 @@ from threading import Barrier
 
 import pytest
 
+from main_logic.role_runtime import resources
 from main_logic.role_runtime.resources import InferenceBudget
 
 
@@ -104,6 +105,49 @@ def test_hourly_window_only_debits_judgment_and_forgets_idle_roles():
     assert not pool._roles
     assert pool.snapshot()["proactive"]["rolling"] is None
     assert pool.snapshot()["deliberation"]["attempts"] == 1
+
+
+@pytest.mark.parametrize("kind", ["proactive", "watch_live", "research"])
+def test_role_counters_survive_idle_slots_without_extending_admission_state(kind):
+    now = 0
+    pool = InferenceBudget(clock=lambda: now)
+    for timestamp in (0, resources.WINDOW_SECONDS - 1):
+        now = timestamp
+        with pool.attempt("A", kind) as admitted:
+            assert admitted
+            pool.record_usage("A", kind, input_tokens=11, output_tokens=6, cached_tokens=4)
+        assert not pool._roles
+    now += 2
+    assert pool.snapshot("A")[kind] == pool.snapshot()[kind]
+    assert pool.snapshot("A")[kind]["usage_reports"] == 2
+    assert pool.snapshot("B")[kind]["attempts"] == 0
+    # Unrelated judgment activity must neither retain nor reset this row.
+    with pool.attempt("A", "deliberation") as admitted:
+        assert admitted and pool.snapshot("A")[kind]["input_tokens"] == 22
+        now += resources.WINDOW_SECONDS - 2
+        assert pool.snapshot("A")[kind]["input_tokens"] == 0
+        assert pool.snapshot("A")["deliberation"]["active"] == 1
+    assert pool.snapshot()[kind]["input_tokens"] == 22
+
+
+def test_recent_role_limit_does_not_evict_active_or_unrelated_turns(monkeypatch):
+    monkeypatch.setattr(resources, "RECENT_ROLE_LIMIT", 1)
+    pool = InferenceBudget()
+    with pool.attempt("A", "research") as outer:
+        assert outer
+        with pool.attempt("A", "research") as inner:
+            assert inner
+            pool.record_usage("A", "research", input_tokens=4, output_tokens=1)
+        for kind in ("watch_live", "research"):
+            with pool.attempt("B", kind) as admitted:
+                assert admitted
+        assert pool.snapshot("A")["research"]["active"] == 1
+    assert pool.snapshot("A")["research"]["attempts"] == 2
+    assert pool.snapshot("A")["research"]["input_tokens"] == 4
+    assert pool.snapshot("B")["research"]["attempts"] == 0
+    assert pool.snapshot("B")["watch_live"]["attempts"] == 1
+    assert pool.snapshot()["research"]["attempts"] == 3
+    assert not pool._roles
 
 
 @pytest.mark.asyncio

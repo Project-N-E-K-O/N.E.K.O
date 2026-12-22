@@ -15,12 +15,7 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "types": ["vitest/globals", "node"],
-    "baseUrl": ".",
-    "paths": {
-      "@neko/shared-contracts": ["../shared-contracts/index.ts"],
-      "@neko/shared-contracts/*": ["../shared-contracts/*"]
-    }
+    "types": ["vitest/globals", "node"]
   },
-  "include": ["src/**/*.ts", "../shared-contracts/**/*.ts", "vite.config.ts"]
+  "include": ["src/**/*.ts", "scripts/playground-entry.ts", "../shared-contracts/**/*.ts", "vite.config.ts"]
 }

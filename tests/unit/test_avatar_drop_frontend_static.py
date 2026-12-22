@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
+from tests.support.websocket_source_harness import read_websocket_source
+from tests.support.shell_template import expand_init_domains
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-APP_BUTTONS_PATH = REPO_ROOT / "static" / "app" / "app-buttons.js"
-APP_AUDIO_CAPTURE_PATH = REPO_ROOT / "static" / "app" / "app-audio-capture.js"
-APP_WEBSOCKET_PATH = REPO_ROOT / "static" / "app" / "app-websocket.js"
+APP_BUTTONS_PATH = resolve_migrated_part_path(REPO_ROOT / "static" / "app" / "app-buttons.js")
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(REPO_ROOT / "static" / "app" / "app-audio-capture.js")
 CORE_PACKAGE_PATH = REPO_ROOT / "main_logic" / "core"
 CROSS_SERVER_PATH = REPO_ROOT / "main_logic" / "cross_server.py"
 INDEX_TEMPLATE_PATH = REPO_ROOT / "templates" / "index.html"
@@ -185,7 +189,7 @@ def test_avatar_drop_payload_sends_full_prompt_but_records_memory_summary_only()
     send_text_internal = _js_function_block(source, "sendTextPayloadInternal")
     audio_capture_source = _read(APP_AUDIO_CAPTURE_PATH)
     stop_recording = _js_function_block(audio_capture_source, "stopRecording")
-    app_websocket_source = _read(APP_WEBSOCKET_PATH)
+    app_websocket_source = read_websocket_source()
 
     assert "<<<TEXT_FILE_" in build_prompt
     assert "String(item.content || '').trim()" in build_prompt
@@ -221,7 +225,9 @@ def test_avatar_drop_payload_sends_full_prompt_but_records_memory_summary_only()
     assert send_text_internal.index(normalize_extra_images) < send_text_internal.index(
         "var optimisticImageUrls"
     )
-    image_message = send_text_internal.split("var extraMessage = {", 1)[1].split("};", 1)[0]
+    declaration = re.search(r"\bvar extraMessage(?:\s*:\s*[\w.]+)?\s*=\s*\{([^}]+)\};", send_text_internal)
+    assert declaration, "missing avatar image payload"
+    image_message = declaration.group(1)
     assert "input_type: 'avatar_drop_image'" in image_message
     assert "request_id: requestId" in image_message
     assert "var messageSource = typeof options.source === 'string' ? options.source.trim() : '';" in source
@@ -248,10 +254,10 @@ def test_avatar_drop_payload_sends_full_prompt_but_records_memory_summary_only()
 
 @pytest.mark.unit
 def test_avatar_drop_scripts_and_backend_routes_are_wired():
-    index_source = _read(INDEX_TEMPLATE_PATH)
+    index_source = expand_init_domains(_read(INDEX_TEMPLATE_PATH))
     main_server_source = _read(MAIN_SERVER_PATH)
 
-    assert index_source.index("/static/app/app-buttons.js") < index_source.index("/static/avatar/avatar-drop-parser.js")
+    assert index_source.index('data-init-domain="app-buttons"') < index_source.index("/static/avatar/avatar-drop-parser.js")
     assert index_source.index("/static/avatar/avatar-drop-parser.js") < index_source.index("/static/avatar/avatar-drop-intake.js")
     assert "from main_routers.avatar_drop_router import router as avatar_drop_router" in main_server_source
     assert "app.include_router(avatar_drop_router)" in main_server_source
@@ -264,8 +270,12 @@ def test_avatar_drop_image_and_memory_override_are_routed_as_text_session_inputs
     offline_source = _read_package(OMNI_OFFLINE_PATH)
     websocket_source = _read(WEBSOCKET_ROUTER_PATH)
 
-    assert '_TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})' in core_source
-    assert '_IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})' in core_source
+    from main_logic import input_frames
+
+    assert input_frames.TEXT_SESSION_INPUT_TYPES == {"text", "avatar_drop_image", "user_image"}
+    assert input_frames.IMAGE_INPUT_TYPES == {"screen", "camera", "avatar_drop_image", "user_image"}
+    assert "_TEXT_SESSION_INPUT_TYPES = input_frames.TEXT_SESSION_INPUT_TYPES" in core_source
+    assert "_IMAGE_INPUT_TYPES = input_frames.IMAGE_INPUT_TYPES" in core_source
     assert "memory_text = self._clean_frontend_memory_text(message.get(\"memory_text\"))" in core_source
     assert "record_data = memory_text or data" in core_source
     # The OpenClaw text-command handoff is gone with the OpenClaw channel.

@@ -108,9 +108,23 @@ location /agent/ {
 
 # 静态文件服务
 location /static/ {
+    # Nginx 直出静态文件，不经过 FastAPI 的 LEGACY_APP_SHELL_ALIASES。
+    # 只兼容这两个旧脚本。last 保留查询参数，重新匹配本段的别名、缓存和 404 规则。
+    rewrite ^/static/app/app-crop\.js$ /static/dist/app-shell/neko-crop-overlay.iife.js last;
+    rewrite ^/static/app/app-screen-inspection\.js$ /static/dist/app-shell/neko-screen-inspection.js last;
+
     alias /app/static/;
-    expires 30d;
-    add_header Cache-Control "public, immutable";
+    # 独立预览页和同步脚本没有模板版本号。$is_args 在有参数时追加 ?，
+    # 使带版本的请求继续命中默认缓存。裸路径允许缓存，但每次使用前须重新验证。
+    set $neko_static_key "$uri$is_args";
+    set $neko_static_ttl 30d;
+    set $neko_static_cache "public, immutable";
+    if ($neko_static_key ~ ^/static/(?:minimized-chat-message-preview\.html|dist/app-shell/(?:neko-minimized-preview\.iife|init)\.js)$) {
+        set $neko_static_ttl off;
+        set $neko_static_cache "public, no-cache";
+    }
+    expires $neko_static_ttl;
+    add_header Cache-Control $neko_static_cache;
     try_files $uri $uri/ =404;
 }
 

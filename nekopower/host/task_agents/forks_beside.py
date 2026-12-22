@@ -28,7 +28,7 @@ from typing import Any
 
 from nekopower.host.ledger import ENDED_STATUSES, PROJECT_KINDS, Commission, Session, new_session_id
 from nekopower.host.permissions import CHOICES, DENIED_BY_USER, OPEN_BESIDE, PermissionAsk
-from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
+from nekopower.host.runtimes import RUNTIME_BUILTIN
 from .lifecycle import RefCountFence
 from .types import (
     logger,
@@ -107,7 +107,6 @@ class ForksBesideMixin:
         """
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from utils.tokenize import count_tokens, truncate_to_tokens
 
         self._forks_said.pop(commission.id, None)
         if not commission.session_id or commission.parent_id is not None:
@@ -413,7 +412,10 @@ class ForksBesideMixin:
         if not self._waits_for(commission_id, main):
             return
         kept = await self._ledger.get_session(main)
-        if kept is None or kept.kind not in PROJECT_KINDS or kept.runtime == RUNTIME_DSH or kept.status == "cleared":
+        if (
+            kept is None or kept.kind not in PROJECT_KINDS
+            or self._runtimes.capabilities(kept.runtime).owns_transcript or kept.status == "cleared"
+        ):
             return
         holder = self._held_by.get(main)
         stands = await self._ledger.get(holder) if holder is not None else None
@@ -1424,8 +1426,8 @@ class ForksBesideMixin:
         source = await self._ledger.get_session(source_session_id)
         if source is None:
             raise ForkRefused(f"there is no session {source_session_id!r}")
-        if source.runtime == RUNTIME_DSH:
-            raise ForkRefused("a session that runs in dsh cannot be copied: dsh has no command for it")
+        if self._runtimes.capabilities(source.runtime).owns_transcript:
+            raise ForkRefused(f"a session that runs in {source.runtime} cannot be copied: {source.runtime} has no command for it")
         if source.status == "cleared" or source_session_id in self._clearing:
             raise ForkRefused("what was said in the session is no longer kept")
         source_dir = await asyncio.to_thread(self._session_dir_of, source)
@@ -1439,7 +1441,10 @@ class ForksBesideMixin:
             raise ForkRefused("the host is shutting down")
         session_id = new_session_id()
         target_dir = self._paths.session_dir(session_id, source.project)
-        runtime = self._runtimes.builtin()
+        # The runtime that has the session open writes out what was said last before it copies; one
+        # that is open nowhere is copied by the built-in runtime, whose record it is.
+        live = self._sessions.get(self._held_by.get(source.id, ""))
+        runtime = live.runtime if live is not None and live.opened_in_runtime else self._runtimes.builtin()
         if self._pump is None:
             self._pump = asyncio.ensure_future(self._pump_events())
         answer: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
@@ -1553,7 +1558,8 @@ class ForksBesideMixin:
                 project=source.project,
                 workdir=source.workdir,
                 session_dir=str(target_dir),
-                runtime=RUNTIME_BUILTIN,
+                # Where the session it was copied from is: only a record the host holds is copied.
+                runtime=source.runtime or RUNTIME_BUILTIN,
                 forked_from=source.id,
                 forked_at=forked_at,
                 status="closed",

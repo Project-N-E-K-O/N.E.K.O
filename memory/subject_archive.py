@@ -202,6 +202,8 @@ async def asweep_scoped_subject_archive(
     now: datetime | None = None,
     stale_days: int | None = None,
     dry_run: bool | None = None,
+    commit=None,
+    commit_candidate=None,
 ) -> dict:
     """One time-driven archival pass over one character's scoped subjects.
 
@@ -224,10 +226,25 @@ async def asweep_scoped_subject_archive(
     if dry_run is None:
         dry_run = SCOPED_SUBJECT_ARCHIVE_DRY_RUN
 
-    # Cold rows as stubs: their timestamps and subject markers still count.
-    facts_full = await fact_store.aload_facts_full(name, include_cold_stubs=True)
+    # The periodic caller binds each write-capable store operation to the
+    # publication it scanned. Direct callers keep their own lifecycle policy.
+    async def run(operation, *args, **kwargs):
+        if commit is None:
+            return await operation(*args, **kwargs)
+        return await commit(operation, *args, **kwargs)
+
+    # A scoped candidate ID can be reused when a long-term snapshot is restored.
+    # Its writer checks the scan's generation under the corresponding store lock.
+    apply_candidate = commit_candidate or run
+
+    # Loading facts may initialize storage. Cold stubs still count for age.
+    facts_full = await run(fact_store.aload_facts_full, name, include_cold_stubs=True)
+    if facts_full is None:
+        return {}
     reflections_full = await reflection_engine._aload_reflections_full(name)
-    persona = await persona_manager.aensure_persona(name)
+    persona = await run(persona_manager.aensure_persona, name)
+    if persona is None:
+        return {}
     persona_entries = list(_iter_persona_entries(persona))
 
     last_writes, no_ts = collect_subject_last_writes([
@@ -315,8 +332,8 @@ async def asweep_scoped_subject_archive(
         archived_counts = {'facts': 0, 'reflections': 0, 'persona_entries': 0,
                            'last_write': last_dt.isoformat()}
         try:
-            moved = await fact_store.aarchive_subject_facts(
-                name, subject, now_iso, stale_cutoff,
+            moved = await apply_candidate(
+                fact_store.aarchive_subject_facts, name, subject, now_iso, stale_cutoff,
             )
         except Exception as e:
             # Treat real disk/permission failures like reactivation aborts: skip remaining stores to prevent
@@ -341,7 +358,7 @@ async def asweep_scoped_subject_archive(
         archived_counts['facts'] = moved
         for r in refl_targets:
             try:
-                if await reflection_engine.aarchive_reflection(name, r['id']):
+                if await apply_candidate(reflection_engine.aarchive_reflection, name, r['id']):
                     archived_counts['reflections'] += 1
             except Exception as e:
                 logger.warning(
@@ -349,8 +366,8 @@ async def asweep_scoped_subject_archive(
                 )
         for section_key, entry_id in persona_targets:
             try:
-                if await persona_manager.aarchive_persona_entry(
-                    name, section_key, entry_id,
+                if await apply_candidate(
+                    persona_manager.aarchive_persona_entry, name, section_key, entry_id,
                 ):
                     archived_counts['persona_entries'] += 1
             except Exception as e:
@@ -373,12 +390,12 @@ async def asweep_scoped_subject_archive(
 
 
 async def _ascan_shards_for_subject(
-    archive_dir: str, subject: MemorySubject, *, require_archived_status: bool,
+    archive_dir: str, subject: MemorySubject, *, reflections: bool,
     archived_after_iso: str | None = None,
 ) -> dict[str, dict]:
-    """Collect shard entries stamped with this subject, newest shard last.
+    """Collect archived entries for this subject, including pending legacy reflections.
 
-    ``require_archived_status=True`` (reflections) keeps only entries whose
+    ``reflections=True`` keeps only entries whose
     shard copy carries ``status='archived'`` — the stamp written by
     ``aarchive_reflection``. Age-based terminal archival (promoted / denied
     older than 30 days) keeps the original status in the shard copy, so
@@ -387,23 +404,26 @@ async def _ascan_shards_for_subject(
     from memory.archive_shards import (
         ShardCorruptError,
         _aread_shard,
-        _list_shard_files,
+        archive_read_paths,
     )
     candidates: dict[str, dict] = {}
-    shard_files = await asyncio.to_thread(_list_shard_files, archive_dir)
-    for filename, _date, _uuid8 in shard_files:
-        path = os.path.join(archive_dir, filename)
+    paths = await asyncio.to_thread(archive_read_paths, archive_dir, include_legacy_reflections=reflections)
+    for path in paths:
         try:
             entries = await _aread_shard(path)
-        except ShardCorruptError as e:
+        except (ShardCorruptError, UnicodeDecodeError, RecursionError) as exc:
+            if reflections and isinstance(exc.__cause__, OSError):
+                # A temporarily locked file may contain the latest copy.
+                raise exc.__cause__
             logger.warning(
-                f"[SubjectArchive] 分片损坏，restore 跳过 {filename}: {e}"
+                "[SubjectArchive] Skipping unreadable archive %s (%s)", os.path.basename(path), type(exc).__name__,
             )
             continue
         for entry in entries:
-            if not entry.get('id'):
+            entry_id = entry.get('id')
+            if not entry_id or not isinstance(entry_id, (str, int)) or isinstance(entry_id, bool):
                 continue
-            if require_archived_status and entry.get('status') != 'archived':
+            if reflections and entry.get('status') != 'archived':
                 continue
             if not entry.get('archived_at'):
                 continue
@@ -417,19 +437,18 @@ async def _ascan_shards_for_subject(
             # Multiple shard copies of one ID after archive/restore cycles: select
             # the latest archived_at snapshot. Same-day shard suffixes are random uuid8,
             # so filename/traversal order is not chronological.
-            prev = candidates.get(entry['id'])
+            prev = candidates.get(entry_id)
             if (
                 prev is None
                 or str(entry.get('archived_at') or '')
                 > str(prev.get('archived_at') or '')
             ):
-                candidates[entry['id']] = entry
+                candidates[entry_id] = entry
     return candidates
 
 
 async def _arestore_subject_reflections(
-    name: str, subject: MemorySubject, reflection_engine, now_iso: str,
-    archived_after_iso: str | None = None,
+    name: str, reflection_engine, now_iso: str, candidates: dict[str, dict],
 ) -> int:
     from memory.event_log import EVT_REFLECTION_STATE_CHANGED
     from utils.cloudsave_runtime import assert_cloudsave_writable
@@ -440,11 +459,6 @@ async def _arestore_subject_reflections(
             "[SubjectArchive] event_log 未注入；restore 需要 ReflectionEngine "
             "构造时传入 event_log"
         )
-    archive_dir = reflection_engine._reflections_archive_dir(name)
-    candidates = await _ascan_shards_for_subject(
-        archive_dir, subject, require_archived_status=True,
-        archived_after_iso=archived_after_iso,
-    )
     if not candidates:
         return 0
     restored = 0
@@ -512,7 +526,7 @@ async def _arestore_subject_persona_entries(
         )
     archive_dir = persona_manager._persona_archive_dir(name)
     candidates = await _ascan_shards_for_subject(
-        archive_dir, subject, require_archived_status=False,
+        archive_dir, subject, reflections=False,
         archived_after_iso=archived_after_iso,
     )
     if not candidates:
@@ -597,6 +611,21 @@ async def arestore_scoped_subject(
             name, memory_subject,
         )
 
+        # Resolve the reflection migration receipt under the same subject
+        # lock before activating facts. An unreadable receipt cannot tell us
+        # whether a legacy copy was retired. Leave every store ready to retry.
+        try:
+            reflection_candidates = await _ascan_shards_for_subject(
+                reflection_engine._reflections_archive_dir(name), memory_subject,
+                reflections=True, archived_after_iso=forgotten_at,
+            )
+        except OSError as exc:
+            logger.warning(
+                "[SubjectArchive] Restore deferred: reflection archive unavailable (%s)",
+                type(exc).__name__,
+            )
+            return {'facts': 0, 'reflections': 0, 'persona_entries': 0, 'aborted': True}
+
         facts_restored = await fact_store.arestore_subject_facts(
             name, memory_subject, now_iso, forgotten_at,
         )
@@ -616,7 +645,7 @@ async def arestore_scoped_subject(
                 'aborted': True,
             }
         reflections_restored = await _arestore_subject_reflections(
-            name, memory_subject, reflection_engine, now_iso, forgotten_at,
+            name, reflection_engine, now_iso, reflection_candidates,
         )
         persona_restored = await _arestore_subject_persona_entries(
             name, memory_subject, persona_manager, now_iso, forgotten_at,

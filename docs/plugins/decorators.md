@@ -1,294 +1,203 @@
 # Decorators
 
-All decorators are imported from `plugin.sdk.plugin`.
+A decorator tells N.E.K.O when to run a method of your plugin. This page covers code that runs at startup, at shutdown, when settings change and on a timer. All decorators come from `plugin.sdk.plugin`. The example reads its [setting](./storage#settings) `brew_minutes` from the table `[tea]` in `config.example.toml`.
 
 ```python
-from plugin.sdk.plugin import (
-    neko_plugin, plugin_entry, lifecycle, timer_interval, message,
-    on_event, custom_event,
-    hook, before_entry, after_entry, around_entry, replace_entry,
-    plugin, quick_action,  # namespace-style alternative and command-palette hint
-)
-```
+from plugin.sdk.plugin import NekoPluginBase, lifecycle, neko_plugin, timer_interval
 
-## @neko_plugin
 
-Marks a class as a N.E.K.O. plugin. **Required** on all plugin classes.
-
-```python
 @neko_plugin
-class MyPlugin(NekoPluginBase):
-    pass
+class TeaPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.brew_minutes = 3
+        self.cups = 0
+
+    @lifecycle(id="startup")
+    async def on_startup(self, **_):
+        self.brew_minutes = await self.config.get_int("tea.brew_minutes", 3)
+
+    @lifecycle(id="config_change")
+    async def on_config_change(self, old_config, new_config, mode, **_):
+        self.brew_minutes = new_config.get("tea", {}).get("brew_minutes", 3)
+
+    @lifecycle(id="shutdown")
+    async def on_shutdown(self, **_):
+        self.logger.info("Stopped after %d cups", self.cups)
+
+    @timer_interval(id="report", seconds=300)
+    async def report(self, **_):
+        self.report_status({"status": "ready", "cups": self.cups})
 ```
 
-## @plugin_entry
+| Decorator | Use it for | Described in |
+|---|---|---|
+| `@neko_plugin` | Marks the plugin class. Required, as above | this page |
+| `@plugin_entry` | A feature that the user, the Agent or another plugin can call | [Entries](./entries) |
+| `@llm_tool` | A tool the character calls during a chat | [Tools the character can call](./tool-calling) |
+| `@ui.context`, `@ui.action` | Data and buttons for a panel | [Hosted UI](./hosted-ui) |
+| `@lifecycle` | Start, stop, changed settings, sleep | [below](#lifecycle) |
+| `@timer_interval` | Something every few seconds or minutes | [below](#timer-interval) |
+| `@custom_event` | A call that only other plugins can make | [below](#custom-event) |
+| `@quick_action` | A button in the chat toolbar | [below](#quick-action) |
 
-Defines an externally callable entry point. For how it differs from `@llm_tool`, see [Choosing between `@plugin_entry` and `@llm_tool`](/plugins/tool-calling#choosing-an-entry-type).
+Two rules hold for `@plugin_entry`, `@lifecycle`, `@timer_interval` and `@custom_event`:
 
-```python
-@plugin_entry(
-    id="process",                # Entry point ID (auto-generated from method name if omitted)
-    name="Process Data",         # Display name
-    description="Process data",  # Description
-    params=MyParamsModel,        # Pydantic model: input is validated at call time (schema generated)
-    # input_schema={...},        # Alternative: JSON Schema, published only (not validated); cannot be combined with params
-    kind="action",               # "action" | "service" | "hook" | "custom"
-    auto_start=False,            # Metadata flag; ordinary entries are not invoked at load
-    persist=False,               # Override post-call state snapshot policy
-    model_validate=True,         # Validate input with the params model (False passes raw arguments)
-    timeout=30.0,                # Execution timeout in seconds
-    llm_result_fields=["text"],  # Fields to extract for LLM consumption
-    # llm_result_model=MyResult, # Alternative: Pydantic model for the result schema (mutually exclusive with llm_result_fields)
-    output_schema={...},         # JSON Schema of the return value (output contract)
-    strict_output=False,         # True: a return value that violates the contract fails the call
-    metadata={"category": "data"}  # Additional metadata
-)
-async def process(self, data: str, **_):
-    return Ok({"result": data})
-```
+- The method name must not start with `_`. Such a method is ignored without a message.
+- Use each `id` only once per decorator. If two methods share one, only one of them runs, also without a message.
 
-### Parameters
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `id` | `str` | method name | Unique entry point identifier |
-| `name` | `str` | `None` | Display name |
-| `description` | `str` | `""` | Description |
-| `input_schema` | `dict` | `None` | JSON Schema published to callers. **Not validated at runtime**; mutually exclusive with `params` |
-| `params` | `type` | `None` | Pydantic model. Input is validated with it before the handler runs, and its schema is published as `input_schema` |
-| `kind` | `str` | `"action"` | Entry type |
-| `auto_start` | `bool` | `False` | Metadata flag; ordinary `plugin_entry` handlers are not invoked automatically at load |
-| `persist` | `bool` | `None` | Override whether configured freezable state is saved after this entry runs |
-| `model_validate` | `bool` | `True` | Validate input with the `params` model; `False` passes the raw arguments |
-| `timeout` | `float` | `None` | Execution timeout (seconds) |
-| `llm_result_fields` | `list[str]` | `None` | Fields for LLM result extraction |
-| `llm_result_model` | `type` | `None` | Pydantic model for result schema |
-| `fields` | `type` | `None` | Alias for `llm_result_model` |
-| `metadata` | `dict` | `None` | Additional metadata |
-| `output_schema` | `dict` | `None` | JSON Schema of the return value. Inferred from a Pydantic return annotation when omitted. See [Output contract](./entries#output-contract) |
-| `strict_output` | `bool` | `False` | When the return value violates the output contract, also fail the call (`PLUGIN_OUTPUT_SCHEMA_VIOLATION`). The default only logs a warning; strict mode logs the warning too. Only contracts inferred from a Pydantic return annotation are checked, so it has no effect on an explicit `output_schema` |
-
-`output_schema` is independent of `llm_result_fields` / `llm_result_model`: those decide what a model reads, `output_schema` describes the whole return value. The two can be combined.
-
-A contract inferred from a Pydantic return annotation is validated at runtime by the model (like `params`); an explicit `output_schema` is published only (like `input_schema`). See [Output contract](./entries#output-contract).
-
-::: tip
-Use `**_` only when the handler intentionally accepts extra host-supplied fields. The runtime filters unsupported keyword arguments for handlers with explicit signatures, so it is not mandatory.
-:::
-
-Runtime entries must use `async def`; the host rejects synchronous entry handlers.
+Some decorators are accepted but do nothing. See [Accepted but never run](#accepted-but-never-run).
 
 ## @lifecycle
 
-Defines optional handlers for startup, shutdown, external configuration changes,
-and process suspension. Use `startup` for initialization; a normal
-`@plugin_entry(auto_start=True)` is not executed when the plugin process starts.
+| `id` | When it runs | Must be | If it raises |
+|---|---|---|---|
+| `startup` | At every start, after `__init__` and before any entry or timer | `async def` | The plugin runs but its start is marked as degraded, unless you [set something else](./runtime-model#start) |
+| `shutdown` | At every stop: stop, reload, going to sleep, N.E.K.O closing. Do not count on it after a crash | `async def` or `def` | It is logged |
+| `config_change` | When new settings are sent to the running plugin | `async def` or `def` | The user sees an error |
+| `can_freeze` | Before the plugin is put to sleep | `async def` or `def`. A plain `def` runs in a thread | The plugin stays awake |
+| `freeze` | Just before it goes to sleep | `async def` | The plugin stays awake |
+| `unfreeze` | After `startup`, if saved state was put back | `async def` | It is logged |
+
+- A plain `def` where `async def` is required does not run at all. The log says `Lifecycle handler 'startup' must be 'async def'`.
+- Only the return value of `can_freeze` is used. Returning `Err(...)` from `startup` does not report a failure. Raise an exception.
+- `startup` has about 10 seconds and `shutdown` about 1.5. See [Timeouts](./runtime-model#timeouts).
+- `startup`, your entries and `shutdown` can run on different event loops. Do not open an HTTP session in one and use it in another. See [Event loops](./runtime-model#event-loops-and-blocking-calls).
+
+### When settings change
+
+`config_change` runs when the user saves the settings of a running plugin and then clicks **Hot Update**. Saving alone does not call it. Without this handler, `self.config` gets the new values too, but the user is still asked to reload the plugin.
+
+| Argument | Value |
+|---|---|
+| `old_config`, `new_config` | All settings before and after, as dicts |
+| `mode` | `"sync"` after **Hot Update**. A program that calls the HTTP API can also send `"temporary"` (until the plugin stops) or `"permanent"` (also saved) |
+
+- `self.config` already returns the new values.
+- If the handler raises in mode `"temporary"`, the old values come back.
+- New calls wait until it has finished, so keep it short.
+- It does not run when your plugin changes its own [settings](./storage#settings). Update your attributes yourself after `self.config.update(...)`.
+
+### Sleep and wake-up
+
+`can_freeze` and `freeze` are only called if the plugin [starts on demand](./runtime-model#start-on-demand) and sets `idle_freeze_seconds`. `unfreeze` runs after every start that put saved state back.
+
+Without `can_freeze`, the plugin may always be put to sleep. Add it if your plugin does something between calls:
 
 ```python
-@lifecycle(id="startup")
-async def on_startup(self, **_):
-    cfg = await self.config.dump()
-    self.timeout = cfg.get("my_settings", {}).get("timeout", 30)
-    return Ok({"status": "ready"})
-
-@lifecycle(id="shutdown")
-async def on_shutdown(self, **_):
-    stop = getattr(self, "_worker_stop", None)  # threading.Event of a worker thread you started
-    if stop:
-        stop.set()
-    return Ok({"status": "stopped"})
-
-@lifecycle(id="config_change")
-async def on_config_change(self, old_config, new_config, mode):
-    self.timeout = new_config.get("my_settings", {}).get("timeout", 30)
-    return Ok({"status": "config_updated"})
+@lifecycle(id="can_freeze")
+async def can_freeze(self, **_):
+    if self._jobs:
+        return {"allow": False, "reason": "a report is being rendered"}
+    if self._next_reminder is not None:
+        return {"allow": True, "wake_at": self._next_reminder.isoformat()}
+    return True
 ```
 
-| Lifecycle ID or action | When it happens | Typical use |
-| --- | --- | --- |
-| `startup` | Plugin process starts | Load and validate config, prepare plain resources |
-| `shutdown` | Plugin process stops | Stop your own threads, save state, release plain resources |
-| Plugin Manager Reload | User clicks Reload | Runs `shutdown`, then starts the process and runs `startup` |
-| `config_change` | Config is changed externally | Apply new settings without a restart |
-| `freeze` / `unfreeze` | Plugin is suspended or resumed | Pause or resume work |
+| Return | Meaning |
+|---|---|
+| `True` or nothing | It may sleep |
+| `False` | Not now |
+| `{"allow": True or False, "reason": "...", "wake_at": "..."}` | The same, with a reason (up to 240 characters). With `allow: True`, `wake_at` starts the plugin again at that time, up to about 10 seconds late |
+| Anything else, an exception, or no answer in 5 seconds | Not now |
 
-The `reload` lifecycle ID remains accepted for compatibility, but the Plugin
-Manager Reload button restarts the process instead of dispatching it. Updating
-configuration through `await self.ctx.update_own_config(...)` or
-`await self.config.update(...)` also does not dispatch `config_change` back to
-the same process; refresh derived state after the call.
+- It is asked twice before each sleep, and again about every 10 seconds after a "not now". Answer quickly and change nothing.
+- `wake_at` is an ISO 8601 time. Without a time zone it is read as UTC, so use a `datetime` with a time zone. A value that cannot be read is ignored.
+- `wake_at` is forgotten when N.E.K.O closes. It has no effect if the user stopped the plugin.
 
-`startup`, `shutdown`, and each timer tick run in their own event loop (`asyncio.run`); all entry calls share one long-running command loop that is separate from them. A task created with `asyncio.create_task` in `startup` is cancelled when `startup` returns, and an async client or session created in one phase cannot be used or closed in another. Create async clients inside the call that uses them (`async with ...`).
+`freeze` is the last chance to update the attributes named in [`__freezable__`](./storage#state-kept-across-a-freeze). It has about 1.5 seconds, including the saving. `shutdown` runs after it, and changes made there are not saved.
+
+At the next start, these attributes are back before `startup` runs. Do not reset them in `startup`.
 
 ## @timer_interval
 
-Defines a scheduled task that executes at fixed intervals.
+Runs a method again and again while the plugin runs.
 
 ```python
-@timer_interval(
-    id="cleanup",
-    seconds=3600,           # Execute every hour
-    name="Cleanup Task",
-    auto_start=True          # Start automatically (default: True)
-)
-async def cleanup(self, **_):
-    # Runs in a dedicated timer thread; each tick gets a new event loop
-    return Ok({"cleaned": True})
+@timer_interval(id="check_news", seconds=900)
+async def check_news(self, **_):
+    if not self._started:
+        self._started = True  # skip the run right after the start
+        return
+    await self._fetch_news()
 ```
 
-::: info
-Timer tasks must use `async def`. Each timer runs in a separate thread, and each tick runs in a new event loop (`asyncio.run`), so do not keep async clients on `self` across ticks; exceptions are logged but don't stop the timer.
-:::
+`self._started` is set to `False` in `__init__`.
 
-## @message
+| Argument | Default | Meaning |
+|---|---|---|
+| `id` | required | Name in the log |
+| `seconds` | required | Pause between two runs, a whole number above 0. Write the number itself: `neko-plugin check` rejects a variable |
+| `auto_start` | `True` | `False` means that it never runs. There is no way to start it later |
+| `permissions` | `None` | See [Narrow one entry or tool](./permissions#narrow-one-entry-or-tool) |
+| `name`, `description`, `metadata` | | Stored only |
 
-Registers a message handler.
-
-::: warning Not dispatched by the host
-The host does not currently deliver host or chat messages to `@message` handlers. A handler only runs when another plugin calls it explicitly with `self.plugins.call_event("<plugin_id>:message:<id>", ...)`. Do not build features on it.
-:::
-
-```python
-@message(
-    id="handle_chat",
-    source="chat",           # Filter by message source
-)
-async def handle_chat(self, text: str, sender: str, **_):
-    return Ok({"handled": True})
-```
-
-## @on_event
-
-Generic event handler for custom event types.
-
-```python
-@on_event(
-    event_type="custom_event",
-    id="my_handler",
-    kind="hook"
-)
-async def custom_handler(self, event_data: str, **_):
-    return Ok({"processed": True})
-```
+- The method must be `async def`. It gets no arguments, and the return value is ignored.
+- The first run comes right after `startup`.
+- The pause starts when a run ends. Two runs of one timer never overlap.
+- If a run raises, the error is logged and the next run still comes.
+- A run has no time limit. Give your network calls one.
+- A timer may run at the same time as an entry. [Protect shared data](./runtime-model#protect-data-you-share).
+- A timer does not run while the plugin sleeps.
 
 ## @custom_event
 
-Specialized event handler with trigger method control.
+A method that another plugin can call, but that is not listed in the plugin manager and not offered to the Agent. If you do not need that, use [`@plugin_entry`](./entries). It is easier to test.
 
 ```python
-@custom_event(
-    event_type="data_refresh",
-    id="refresh_handler",
-    trigger_method="message",  # How this event is triggered
-    auto_start=False
-)
-async def on_refresh(self, source: str, **_):
+@custom_event(event_type="sync", id="refresh")
+async def refresh(self, source: str = "", **_):
     return Ok({"refreshed": True})
 ```
 
+The other plugin calls it like this:
+
+```python
+result = await self.plugins.call_event("my_plugin:sync:refresh", {"source": "diary"})
+```
+
+- The method must be `async def`. Arguments arrive by name and are not checked. An unknown argument raises `TypeError`, so keep `**_`.
+- The caller gets `Ok` or `Err`, as with [`call_entry`](./sdk-reference#call-another-plugin). It waits 10 seconds unless it passes `timeout=`.
+- Choose any `event_type` except `plugin_entry`, `lifecycle`, `message` and `timer`.
+- `auto_start=True` together with `trigger_method="auto"` runs the method once after `startup`, without arguments. `trigger_method` has no other effect.
+- `@on_event(event_type=..., id=...)` is the general form of this decorator. There, `auto_start=True` alone is enough for that run.
+- A plugin with a custom event cannot [start on demand](./runtime-model#start-on-demand).
+
 ## @quick_action
 
-Marks a plugin entry for prominent display in the command palette. Put it below `@plugin_entry` so Python applies it first:
+Offers an entry as a button in the chat toolbar. The user pins the plugin there, clicks it and sees its quick actions.
 
 ```python
-@plugin_entry(id="get_weather", name="Get Weather")
-@quick_action(icon="🌤️", priority=10)
-async def get_weather(self, city: str = ""):
-    return Ok({"city": city})
+@plugin_entry(id="roll", name="Roll a die", description="Roll one die.", llm_result_fields=["summary"])
+@quick_action(icon="play", priority=10)
+async def roll(self, **_):
+    return Ok({"summary": f"You rolled {random.randint(1, 6)}."})
 ```
 
-Larger `priority` values appear earlier. This decorator changes display metadata only; it does not alter Agent routing or execute the entry automatically.
+- Put it below `@plugin_entry`.
+- Only entries without a required parameter appear.
+- The label is the entry's `name`. A higher `priority` comes first.
+- `icon` is one of `bolt`, `star`, `puzzle`, `sliders`, `gear`, `search`, `external`, `link`, `music`, `palette`, `play`, `watch`, `export`, `translate`, `choices`, `screenshot`, `image-add`, `props`. Anything else, also an emoji, shows `bolt`.
+- After the click, the user sees the text under `summary`, `message`, `text`, `title` or `result` in your result, up to 400 characters. After 20 seconds without a result it says "Running in the background", and the result is not shown there.
+- `@plugin_entry(quick_action=True)` does the same without icon and priority.
+- It does not change when the Agent uses the entry.
 
----
+To choose what a click on the pinned plugin does, see [`[plugin.toolbar]`](./plugin-toml#plugin-toolbar).
 
-## Hook Decorators (AOP)
+## Accepted but never run
 
-::: warning Metadata only, not executed today
-These decorators only record hook metadata on the method. Nothing in the current host or SDK runs them (`HookExecutorMixin` is a contract stub that raises `NotImplementedError`), so they do **not** intercept, modify, abort, or replace any entry call. Put such logic in the entry itself or in a helper it calls. The descriptions below are the intended semantics.
-:::
+N.E.K.O accepts these without an error, but they do nothing. Do not use them.
 
-### @before_entry
+| Code | Use instead |
+|---|---|
+| `@message(...)` | Watch [conversations](./sdk-reference#conversations). Another plugin cannot call the method either |
+| `@before_entry`, `@after_entry`, `@around_entry`, `@replace_entry`, `@hook` | Put the code in the entry, or in a method that the entry calls |
+| `@lifecycle(id="reload")` | `shutdown` and `startup`. A reload runs both |
+| `auto_start=True` in `@plugin_entry` | `@lifecycle(id="startup")`. The entry itself works, but it never runs by itself |
+| `@timer_interval(auto_start=False)` | Leave out `auto_start` |
 
-Intended to run before the target entry point and modify arguments or abort execution (not executed today).
+Remove old entry hooks. They never run, but they still count when you [narrow permissions](./permissions#narrow-one-entry-or-tool).
 
-```python
-@before_entry(target="process", priority=0)
-def validate_input(self, *, args, entry_id, **_):
-    if not args.get("data"):
-        return Err(SdkError("data is required"))
-    # Return None to continue, or Err to abort
-```
+## Short form: `plugin.*`
 
-### @after_entry
-
-Intended to run after the target entry point and modify or replace the result (not executed today).
-
-```python
-@after_entry(target="process", priority=0)
-def log_result(self, *, result, entry_id, **_):
-    self.logger.info(f"Entry {entry_id} returned: {result}")
-    # Return None to keep original result, or a new value to replace it
-```
-
-### @around_entry
-
-Intended to wrap the target entry point with full control over execution (not executed today).
-
-```python
-@around_entry(target="process", priority=0)
-async def timing_wrapper(self, *, proceed, args, **_):
-    import time
-    start = time.time()
-    result = await proceed(**args)
-    elapsed = time.time() - start
-    self.logger.info(f"Took {elapsed:.2f}s")
-    return result
-```
-
-### @replace_entry
-
-Intended to replace the target entry point completely (not executed today).
-
-```python
-@replace_entry(target="old_entry", priority=0)
-async def new_implementation(self, **kwargs):
-    return Ok({"replaced": True})
-```
-
-### Hook parameters
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `target` | `str` | `"*"` | Entry ID to hook (`"*"` = all entries) |
-| `priority` | `int` | `0` | Execution order (lower = earlier) |
-| `condition` | `str` | `None` | Optional condition expression |
-
----
-
-## Namespace-Style Alternative: `plugin.*`
-
-For cleaner syntax, use the `plugin` namespace object:
-
-```python
-from plugin.sdk.plugin import plugin
-
-@plugin.entry(id="greet", description="Say hello")
-async def greet(self, name: str = "World", **_):
-    return Ok({"message": f"Hello, {name}!"})
-
-@plugin.lifecycle(id="startup")
-async def on_startup(self, **_):
-    return Ok({"status": "ready"})
-
-@plugin.hook(target="greet", timing="before")  # metadata only, not executed today
-def validate(self, *, args, **_):
-    pass
-
-@plugin.timer(id="heartbeat", seconds=60)
-async def heartbeat(self, **_):
-    return Ok({"alive": True})
-
-@plugin.message(id="on_chat", source="chat")  # not dispatched by the host, see @message
-async def on_chat(self, text: str, **_):
-    return Ok({"handled": True})
-```
+`from plugin.sdk.plugin import plugin` gives the same decorators under shorter names: `@plugin.entry`, `@plugin.lifecycle`, `@plugin.timer`, `@plugin.custom_event` and `@plugin.event`. The arguments are the same.

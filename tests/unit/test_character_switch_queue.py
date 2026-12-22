@@ -113,6 +113,7 @@ async def test_switch_revision_is_identical_in_ws_frame_and_http_response(monkey
     assert isinstance(response['switch_revision'], int) and response['switch_revision'] > 0
     websocket.send_text.assert_awaited_once()
     frame = json.loads(websocket.send_text.await_args.args[0])
+    assert list(frame) == ['type', 'new_catgirl', 'old_catgirl', 'switch_revision']
     assert frame['type'] == 'catgirl_switched'
     assert frame['new_catgirl'] == 'B'
     assert frame['old_catgirl'] == 'A'

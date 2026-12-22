@@ -17,7 +17,7 @@
 // 什么时候跑：改了悬停的颜色、改了玻璃或字的变量、新加了带悬停的行以后
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require(path.join(__dirname, '..', '..', '..', '..', 'frontend', 'plugin-manager', 'node_modules', 'playwright'));
+const { chromium } = require('./playwright.cjs');
 
 const BASE = process.env.NEKO_UI_BASE || 'http://127.0.0.1:48911';
 const args = process.argv.slice(2);

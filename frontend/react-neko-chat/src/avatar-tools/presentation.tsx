@@ -5,7 +5,7 @@ import {
   type AvatarToolId,
   type AvatarToolItem,
   type AvatarToolVariantId,
-} from '../avatarTools';
+} from './selection';
 import {
   AVATAR_TOOL_DEFINITIONS,
   withAvatarToolAssetVersion,

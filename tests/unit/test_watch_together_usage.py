@@ -100,7 +100,7 @@ def live_role(monkeypatch):
     monkeypatch.setattr(composition, "install", lambda owner: None)
     pool = resources.InferenceBudget(max_concurrent=2)
     monkeypatch.setattr(resources, "inference_budget", pool)
-    manager = SimpleNamespace(lanlan_name="Cat", lanlan_basic_config={
+    manager = SimpleNamespace(lanlan_name="Cat", character_basic_config={
         "Cat": {"_reserved": {"character_uid": "c" * 32}},
     })
     owner = runtime.get_runtime(manager)
@@ -314,3 +314,64 @@ async def test_busy_pool_does_not_abort_timeline_or_change_disabled_live(live_ro
             assert await run.compose() == ["Nice!"]
     assert run.calls == [("watch_timeline", 0), ("parent", 0)]
     assert run.pool.snapshot()["watch_live"]["attempts"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_drawing_guess_and_viewing_yield_the_last_slot_to_a_question(live_role, cancel):
+    import asyncio
+
+    from main_logic.role_runtime import runtime
+    from main_routers.game_router._drawing_guess_models import _request_persona_line
+
+    run = live_role
+    artist = runtime.get_runtime(SimpleNamespace(lanlan_name="Yui", character_basic_config={
+        "Yui": {"_reserved": {"character_uid": "a" * 32}},
+    }))
+    role = artist.kernel.role_id
+    assert role != run.role
+
+    async def answer(_messages):
+        assert run.pool.snapshot(role)["game"]["active"] == 1
+        # The game is still generating. The other role's gap must pass silently.
+        assert await run.compose() is None and not run.calls
+        if cancel:
+            raise asyncio.CancelledError
+        return SimpleNamespace(response_metadata={"token_usage": {"prompt_tokens": 13, "completion_tokens": 2}})
+
+    llm = SimpleNamespace(ainvoke=answer)
+    try:
+        with run.pool.attempt(role, "proactive") as occupied:
+            assert occupied
+            withdraw = run.pool.contend("question", run.role)
+            try:
+                assert await _request_persona_line(role, llm, [], timeout=2) is None
+                assert await run.compose() is None and not run.calls
+                assert run.pool.preflight_deliberation(
+                    run.role, explicit=True, available=lambda: True,
+                ) == "available"
+            finally:
+                withdraw()
+
+            if cancel:
+                with pytest.raises(asyncio.CancelledError):
+                    await _request_persona_line(role, llm, [], timeout=2)
+            else:
+                assert await _request_persona_line(role, llm, [], timeout=2) is not None
+
+            run.receipts.append(_reply({"prompt_tokens": 7, "completion_tokens": 3}))
+            assert await run.compose() == ["Nice!"]
+            assert run.calls == [("watch_live", 1)]
+            assert run.pool.snapshot(role)["watch_live"]["attempts"] == 0
+
+        rows = run.pool.snapshot()
+        game, watch = rows["game"], rows["watch_live"]
+        assert game["attempts"] == watch["attempts"] == 1
+        assert (game["busy"], watch["busy"]) == (1, 2)
+        assert (game["cancelled"], game["usage_reports"]) == (int(cancel), int(not cancel))
+        assert (game["input_tokens"], game["output_tokens"]) == ((0, 0) if cancel else (13, 2))
+        assert (watch["usage_reports"], watch["input_tokens"], watch["output_tokens"]) == (1, 7, 3)
+        assert rows["deliberation"]["attempts"] == rows["deliberation"]["rolling"] == 0
+        assert run.pool.diagnostics()["active"] == 0
+    finally:
+        await artist.aclose()

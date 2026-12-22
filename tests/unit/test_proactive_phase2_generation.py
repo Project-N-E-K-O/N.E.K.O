@@ -79,7 +79,7 @@ async def _generate(
     return await generation._generate_phase2_stream(
         mgr=mgr,
         proactive_sid="proactive-sid",
-        lanlan_name="兰兰",
+        character_name="兰兰",
         messages=[object(), object()],
         make_llm=_make_llm_factory(chunks),
         phase2_use_vision=False,
@@ -401,6 +401,23 @@ async def test_phase2_pipe_fence_applies_after_envelope_decoding(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("reply", "reason"), [
+    ("[CHAT]tool_code\nprint(recall_memory(query='照片'))\n照片呢？", contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY),
+    ('[CHAT]{"text":"Recall\\u005fMemory(query=1)"}', contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY),
+    # the model's own opt-out stays an opt-out
+    ('[CHAT]{"text":"\\u005bPASS] recall_memory"}', contracts.PROACTIVE_REASON_PASS_MODEL_PASS),
+])
+async def test_phase2_drops_a_tool_call_written_as_text_without_a_rewrite(monkeypatch, reply, reason):
+    _patch_runtime_guards(monkeypatch)
+    retry = AsyncMock()
+    monkeypatch.setattr(_FakeStreamingLLM, "ainvoke", retry, raising=False)
+    generated = await _generate(_FakeManager(), [reply])
+    retry.assert_not_awaited()
+    assert generated.result.body["reason_code"] == reason
+    assert not generated.response_text
+
+
+@pytest.mark.asyncio
 async def test_phase2_format_fix_result_still_passes_pipe_fence(monkeypatch):
     _patch_runtime_guards(monkeypatch)
 
@@ -584,7 +601,7 @@ async def test_initial_phase2_generation_aborts_after_ui_engagement(
             conversation_api_key="fake-key",
             conversation_provider_type=None,
         ),
-        lanlan_name="兰兰",
+        character_name="兰兰",
         proactive_lang="zh",
         master_name="博士",
         system_prompt="system",
@@ -858,7 +875,7 @@ async def test_unified_phase1_withholds_window_text_after_revocation(monkeypatch
     )
 
     parsed = await generation._run_unified_phase1(
-        model_config=config, proactive_lang='zh', lanlan_name='Yui', master_name='博士',
+        model_config=config, proactive_lang='zh', character_name='Yui', master_name='博士',
         merged_web_content='--- 窗口 ---\nEditor', memory_context='', recent_chats_section='',
         has_music_task=False, has_meme_task=False,
         live_consent_check=lambda: False, vision_consent_required=True,
@@ -922,7 +939,7 @@ async def test_phase2_cache_retry_rechecks_vision_consent(monkeypatch, change, c
             conversation_api_key="fake-key", conversation_provider_type=None,
             vision_model="fake-vision", vision_api_key="fake-key",
         ),
-        lanlan_name="兰兰", proactive_lang="zh", master_name="博士", system_prompt="system",
+        character_name="兰兰", proactive_lang="zh", master_name="博士", system_prompt="system",
         dynamic_context="window title", screenshot_b64=None if change == "window" else "YWJj",
         vision_consent_required=change == "window", focus_thinking=False, expects_source_tag=False,
         active_channels=[], selected_music_link=None, selected_meme_link=None, music_content=None,

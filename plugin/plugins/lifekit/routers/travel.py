@@ -129,17 +129,17 @@ class TravelAdviceRouter(PluginRouter):
         card_lines = []
         if advice["tips"]:
             card_lines.append(" · ".join(advice["tips"][:3]))
-        card_lines.append(f"👔 {advice['clothing']}")
+        card_lines.append(f"{advice['clothing']}")
         extras = []
         if advice["umbrella"]:
-            extras.append("☂️ " + i18n.t("advice.bring_umbrella"))
+            extras.append(i18n.t("advice.bring_umbrella"))
         if advice["sunscreen"]:
-            extras.append("🧴 " + i18n.t("advice.bring_sunscreen"))
+            extras.append(i18n.t("advice.bring_sunscreen"))
         if extras:
             card_lines.append(" | ".join(extras))
 
         push_lifekit_content(plugin, [
-            {"type": "text", "text": f"🧳 {loc['city']} — {i18n.t('runtime.travel_title')}"},
+            {"type": "text", "text": f"{loc['city']} — {i18n.t('runtime.travel_title')}"},
             {"type": "text", "text": "\n".join(card_lines)},
         ])
 

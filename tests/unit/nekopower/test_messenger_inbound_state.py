@@ -403,7 +403,7 @@ async def test_ledger_v20_derives_inbound_state_from_the_legacy_columns(tmp_path
     await reopened.open()
     try:
         version = await reopened.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0])
-        assert version == 20
+        assert version == 21
         s_plain = await message_state(reopened, plain)
         assert s_plain["status"] == "pending" and s_plain["next_attempt_at"] == _START
         s_parked = await message_state(reopened, parked)
@@ -747,7 +747,7 @@ async def test_a_prefilter_pass_that_cannot_be_written_is_retried_with_its_usage
         )
         pf_calls: list[int] = []
 
-        async def _yes(_lanlan: str, batch: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
+        async def _yes(_character: str, batch: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
             pf_calls.append(len(batch))
             if usage_sink is not None:
                 usage_sink.update({"invoked": True, "tokens_used": 7, "duration_seconds": 0.2})
@@ -882,7 +882,7 @@ async def test_a_prefilter_whose_settlement_keeps_failing_keeps_its_reservation_
             respond_mode="prefilter",
         )
 
-        async def _yes(_lanlan: str, batch: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
+        async def _yes(_character: str, batch: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
             if usage_sink is not None:
                 usage_sink.update({"invoked": True, "tokens_used": 7, "duration_seconds": 0.2})
             return True
@@ -1650,7 +1650,7 @@ async def test_a_ledger_of_this_version_without_the_marker_column_is_given_it_on
     conn = sqlite3.connect(str(paths.ledger_db()))
     try:
         conn.execute("ALTER TABLE channel_messages DROP COLUMN prompt_taken_session")
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 21
         conn.commit()
     finally:
         conn.close()
@@ -1658,7 +1658,7 @@ async def test_a_ledger_of_this_version_without_the_marker_column_is_given_it_on
     reopened = Ledger(paths.ledger_db, clock=lambda: _START)
     await reopened.open()
     try:
-        assert await reopened.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0]) == 20
+        assert await reopened.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0]) == 21
         state = await message_state(reopened, row_id)
         assert state["prompt_taken_session"] == "" and state["status"] == "pending"
     finally:

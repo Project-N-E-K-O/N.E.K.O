@@ -60,6 +60,7 @@ from utils.decision_client.workspace import (
 from utils.voice_config import read_legacy_voice_id
 from config.api_profiles import ASSIST_WORKSPACE_HOST_FIELDS, TTS_KEY_BOOK_FIELDS
 from config.providers import API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
+from config.ws_events import WsEventType
 
 
 # Absent-field marker (a stored value may be None).
@@ -1375,20 +1376,19 @@ async def update_core_config(request: Request):
             (name, mgr, getattr(mgr, "session", None))
             for name, mgr in session_manager.items()
         ]
-        reload_payload = json.dumps({
-            "type": "reload_page",
-            "message": "API配置已更新，页面即将刷新"
-        })
+        reload_payload = json.dumps(WsEventType.RELOAD_PAGE.frame(
+            message="API配置已更新，页面即将刷新",
+        ))
 
-        async def _notify(lanlan_name, mgr):
+        async def _notify(character_name, mgr):
             if not (mgr.is_active and mgr.websocket):
                 return False
             try:
                 await mgr.websocket.send_text(reload_payload)
-                logger.info(f"已通知 {lanlan_name} 的前端刷新页面")
+                logger.info(f"已通知 {character_name} 的前端刷新页面")
                 return True
             except Exception as e:
-                logger.warning(f"通知 {lanlan_name} 的WebSocket失败: {e}")
+                logger.warning(f"通知 {character_name} 的WebSocket失败: {e}")
                 return False
 
         _notify_results = await asyncio.gather(
@@ -1401,15 +1401,15 @@ async def update_core_config(request: Request):
         # 2. Close all active sessions concurrently: end_session takes ~1s each, N seconds serially versus ~1s with gather
         # Reuse the preceding (mgr, session) snapshot, preserving newly reconnected managers
         # and new sessions rotated on existing managers meanwhile.
-        async def _end(lanlan_name, mgr, expected_session):
+        async def _end(character_name, mgr, expected_session):
             if not mgr.is_active or expected_session is None:
                 return None
             try:
                 await mgr.end_session(by_server=True, expected_session=expected_session)
-                logger.info(f"{lanlan_name} 的session已结束")
-                return lanlan_name
+                logger.info(f"{character_name} 的session已结束")
+                return character_name
             except Exception as e:
-                logger.error(f"结束 {lanlan_name} 的session时出错: {e}")
+                logger.error(f"结束 {character_name} 的session时出错: {e}")
                 return None
 
         _end_results = await asyncio.gather(
@@ -1431,14 +1431,15 @@ async def update_core_config(request: Request):
         # 4. Notify agent_server to rebuild CUA adapter with fresh config
         # per-call AsyncClient: cold path triggered only when users save API keys
         try:
-            import httpx
+            import httpx2 as httpx
             from config import TOOL_SERVER_PORT
-            from utils.internal_http_client import internal_service_event_hooks
+            from utils.internal_http_client import internal_service_event_hooks, internal_service_transport
 
             async with httpx.AsyncClient(
                 timeout=5,
                 proxy=None,
                 trust_env=False,
+                transport=internal_service_transport(trust_env=False),
                 event_hooks=internal_service_event_hooks(),
             ) as client:
                 notify_resp = await client.post(f"http://127.0.0.1:{TOOL_SERVER_PORT}/notify_config_changed")
@@ -1606,7 +1607,7 @@ async def update_tts_mute(request: Request):
         # Saved again as it was: the cooldown of the last change is not started over.
         return {"success": True, "muted": saved}
     following = 0
-    for lanlan_name, mgr in get_session_manager().items():
+    for character_name, mgr in get_session_manager().items():
         follow = getattr(mgr, "schedule_tts_switch_follow", None)
         if follow is None:
             continue
@@ -1614,7 +1615,7 @@ async def update_tts_mute(request: Request):
             follow()
             following += 1
         except Exception as e:
-            logger.warning("Session of %s will not follow the TTS mute switch: %s", lanlan_name, e)
+            logger.warning("Session of %s will not follow the TTS mute switch: %s", character_name, e)
     logger.info("TTS mute switch saved: muted=%s; %d session manager(s) follow it", saved, following)
     return {"success": True, "muted": saved}
 

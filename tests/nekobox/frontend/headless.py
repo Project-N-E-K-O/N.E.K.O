@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
-import httpx
+import httpx2 as httpx
 import websockets
 
 START_SESSION_TIMEOUT_SECONDS = 15.0  # the page's own limit (static/app/app-buttons.js)
@@ -351,7 +351,7 @@ class HeadlessFrontend:
     def _on_message(self, message: dict[str, Any]) -> None:
         kind = str(message.get("type"))
         self.message_counts[kind] = self.message_counts.get(kind, 0) + 1
-        if kind == "gemini_response":
+        if kind == "assistant_response":
             turn = self._assembling
             if turn is None:
                 turn = Turn(kind="unsolicited")

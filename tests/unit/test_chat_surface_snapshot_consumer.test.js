@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 /**
  * Behavioral & static contract tests for WEB-PR-4:
@@ -10,20 +11,52 @@
  * - Complete removal of legacy 908+ line inline script from `templates/chat.html`
  */
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
-const { jsPartPaths } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const {
+  readMigratedPartSource,
+  chatHostContext,
+  initChatHostInContext,
+  runMigratedPartInContext,
+} = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 
-const PARTS_DIR = path.join(ROOT, 'static/app/app-react-chat-window');
-const read = (relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8').replace(/\r\n/g, '\n');
-const CHAT_HTML = read('templates/chat.html');
-const INDEX_HTML = read('templates/index.html');
+const read = (relPath) => readMigratedPartSource(relPath, { repoRoot: ROOT }).replace(/\r\n/g, '\n');
+const MIGRATED_INIT_EXPORTS = {
+  'static/app/app-react-chat-window/yarn-ball.js': 'initYarnBall',
+  'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js': 'initBootstrapSurfaceProtocol',
+  'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js': 'initBootstrapShellStateMachine',
+  'static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js': 'initBootstrapLaunchCoordinator',
+  'static/app/app-react-chat-window/bootstrap-state-and-geometry.js': 'initBootstrapStateAndGeometry',
+  'static/app/app-react-chat-window/standalone-window-adapter.js': 'initStandaloneWindowAdapter',
+  'static/app/app-react-chat-window/game-lease-bridge.js': 'initGameLeaseBridge',
+  'static/app/app-react-chat-window/geometry-and-messages.js': 'initGeometryAndMessages',
+  'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js': 'initMessageBundleActionsAndPrompts',
+  'static/app/app-react-chat-window/minimize-and-idle-dock.js': 'initMinimizeAndIdleDock',
+  'static/app/app-react-chat-window/minimized-yarn-ball.js': 'initMinimizedYarnBall',
+  'static/app/app-react-chat-window/minimized-message-preview.js': 'initMinimizedMessagePreview',
+  'static/app/app-react-chat-window/same-window-host.js': 'initSameWindowHost',
+  'static/app/app-react-chat-window/legacy-desktop-shim.js': 'initLegacyDesktopShim',
+};
+function loadChatPart(dom, relPath) {
+  const initExport = MIGRATED_INIT_EXPORTS[relPath];
+  if (initExport) {
+    const mod = runMigratedPartInContext(relPath, dom.getInternalVMContext(), { repoRoot: ROOT });
+    mod[initExport]();
+    return;
+  }
+  dom.window.eval(read(relPath));
+}
+const CHAT_HTML = expandInitDomains(read('templates/chat.html'));
+const INDEX_HTML = expandInitDomains(read('templates/index.html'));
 const OVERLAY_HTML = (() => {
   const { document } = new JSDOM(CHAT_HTML).window;
   return document.getElementById('react-chat-window-overlay').outerHTML;
@@ -197,15 +230,13 @@ async function createChatPage(t, options = {}) {
     props: null,
     overlay: w.document.getElementById('react-chat-window-overlay'),
     shell: w.document.getElementById('react-chat-window-shell'),
-    parts: (w.__appReactChatWindowParts = {}),
   };
 
   if (includeGameRouteSync) {
-    w.eval(read('static/app/game-route-sync.js'));
+    w.eval(foundationScript('game-route-sync'));
   }
-  for (const partPath of jsPartPaths(PARTS_DIR)) {
-    w.eval(fs.readFileSync(partPath, 'utf8'));
-  }
+  const vmContext = dom.getInternalVMContext();
+  page.parts = initChatHostInContext(vmContext);
   await flush();
   return page;
 }
@@ -254,6 +285,7 @@ test('v1 authoritative snapshot mode closes B3 via getLatestSnapshot / get-snaps
   assert.ok(capCmd, 'must report client-capabilities');
   assert.equal(capCmd.protocolVersionSupported, 1);
   assert.equal(capCmd.managesOwnAutoOpen, true);
+  assert.equal(capCmd.usesChatSurfaceGeometry, true);
   assert.equal(pageA.w.reactChatWindowHost.getChatSurfaceMode(), 'minimized');
   assert.equal(pageA.w.reactChatWindowHost.getShellState().lastSnapshotSeq, 5);
   assert.equal(pageA.parts.legacyDesktopShim.isWorkAreaClampActive(), false, 'must NOT install 60ms bounds polling when supportsWorkAreaClamp === true');
@@ -263,7 +295,8 @@ test('v1 authoritative snapshot mode closes B3 via getLatestSnapshot / get-snaps
     'zero screenX/Y workArea polling intervals in protocol v1 mode',
   );
   // Follower chat window under authoritative mode must NOT issue duplicate /api/game/route/active bootstrap fetches.
-  assert.equal(pageA.fetchCalls.length, 0, 'authoritative chat follower must not duplicate /api/game/route/active bootstrap');
+  assert.deepEqual(pageA.fetchCalls.filter((url) => url.includes('/api/game/route/')), [],
+    'authoritative chat follower must not duplicate /api/game/route/active bootstrap');
 
   // 1B: getLatestSnapshot() already cached on boot -> hydrates synchronously WITHOUT sending redundant get-snapshot.
   const commandsB = [];
@@ -288,6 +321,64 @@ test('v1 authoritative snapshot mode closes B3 via getLatestSnapshot / get-snaps
   assert.equal(commandsB.some((c) => c.kind === 'client-capabilities'), true, 'still reports client-capabilities');
   assert.equal(pageB.w.reactChatWindowHost.getShellState().lastSnapshotSeq, 8);
   assert.equal(pageB.w.reactChatWindowHost.getShellState().minimizedImplementation, 'external-ball-opacity-carrier');
+});
+
+test('folding and unfolding decided by a snapshot still tells the desktop bridge, once per change and in the right order', async (t) => {
+  const page = await createChatPage(t, {
+    sameWindowFlag: { enabled: true },
+    desktopHost: {
+      chatSurface: {
+        capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true, supportsWorkAreaClamp: true },
+        getLatestSnapshot: () => makeSnapshot({ seq: 1 }),
+        dispatchCommand: async () => ({ accepted: true }),
+      },
+    },
+  });
+  const { w, shell } = page;
+  await page.clock.advance(1000);
+  const log = [];
+  const look = () => (shell.classList.contains('is-minimized') ? 'ball' : 'bar');
+  w.__nekoSameWindowChat.prepareExpand = () => log.push(`prepareExpand while ${look()}`);
+  w.addEventListener('react-chat-window:chat-surface-mode-change', (event) => {
+    log.push(`${event.detail.previousMode} -> ${event.detail.mode} while ${look()}`);
+  });
+  let seq = 1;
+  const push = async (overrides) => {
+    seq += 1;
+    w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: makeSnapshot({ seq, ...overrides }) }));
+    await page.clock.advance(1000);
+    return log.splice(0);
+  };
+  const ball = {
+    effectiveSurfaceMode: 'minimized', basePresentation: 'minimized', compactPresentation: 'minimized-self-ball',
+  };
+
+  assert.deepEqual(await push({}), [], 'a snapshot that changes nothing says nothing');
+  assert.deepEqual(await push(ball), ['compact -> minimized while ball'], 'the bridge measures the ball as soon as it hears');
+  assert.deepEqual(await push(ball), []);
+  // 视图要在球还画着的时候撑回去，球在屏幕上才不跳。
+  assert.deepEqual(await push({}), ['prepareExpand while ball', 'minimized -> compact while bar']);
+
+  // 藏着的时候模式变了：先不说（桥收到会以为聊天打开了），再亮出来时补上。
+  assert.deepEqual(await push({ ...ball, visible: false, suppressions: ['hide-all'] }), []);
+  assert.deepEqual(await push(ball), ['compact -> minimized while ball']);
+
+  // 模式这时已经是条了，球还画着：照样在原地钉一颗替身，条从它的位置放线。
+  const rect = { left: 300, top: 40, right: 358, bottom: 98, width: 58, height: 58, x: 300, y: 40, toJSON() {} };
+  w.Element.prototype.getBoundingClientRect = () => rect;
+  seq += 1;
+  w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: makeSnapshot({ seq }) }));
+  const pinned = w.document.querySelector('.react-chat-minimized-ghost');
+  assert.ok(pinned, 'the ball stays where it was until the bar has drawn itself');
+  assert.equal(pinned.style.left, '300px');
+  const { x, y } = page.props.compactUnfoldFrom;
+  assert.deepEqual([x, y], [329, 69]);
+  await page.clock.advance(1000);
+  log.length = 0;
+
+  // 条和完整界面之间换不算收起、展开；从完整界面收起时说的是从完整界面来的。
+  assert.deepEqual(await push({ surfaceMode: 'full', effectiveSurfaceMode: 'full' }), []);
+  assert.deepEqual(await push(ball), ['full -> minimized while ball']);
 });
 
 test('all 6 MinimizedImplementation values (including packaged Win/macOS external ball carriers) are accepted as first-class values', async (t) => {
@@ -470,7 +561,7 @@ test('A6.2: rejected command (accepted: false) still consumes accompanying snaps
 // =====================================================================
 
 test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even when compact view was destroyed during /chat_full switch, reconciles empty init, and respects gameRouteStateRevision', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><head></head><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><head></head><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -480,7 +571,7 @@ test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even whe
   const dispatchedCommands = [];
   let fetchResponder = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ active: false }) });
 
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: '', gameRouteStateRevision: 0 };
   w.fetch = () => fetchResponder();
   w.nekoDesktopHost = {
@@ -500,11 +591,11 @@ test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even whe
     },
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   const sync = w.nekoGameRouteSync;
   assert.equal(sync.getRole(), 'pet');
   assert.equal(sync.isAuthoritativeUploader(), true);
-  assert.equal(sync.getState().waitingForLanlan, true, 'must wait event-driven for lanlan_name without 100ms polling');
+  assert.equal(sync.getState().waitingForCharacter, true, 'must wait event-driven for lanlan_name without 100ms polling');
   // Zero 100ms recursive timers; only 1 bounded 15s wait timer exists.
   assert.equal(clock.intervals.length, 0);
   assert.equal(clock.timers.size, 1);
@@ -513,7 +604,7 @@ test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even whe
   w.appState.lanlan_name = 'Lan';
   w.dispatchEvent(new w.CustomEvent('neko:config-injected', { detail: { lanlan_name: 'Lan' } }));
   await flush();
-  assert.equal(sync.getState().waitingForLanlan, false);
+  assert.equal(sync.getState().waitingForCharacter, false);
   assert.equal(clock.timers.size, 0, '15s timeout must be cleared once config arrives');
   assert.equal(dispatchedCommands.length, 1);
   assert.equal(dispatchedCommands[0].kind, 'reconcile-game-state');
@@ -555,7 +646,7 @@ test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even whe
 });
 
 test('GameRouteSync event-driven wait stops cleanly at 15s upper bound without infinite 100ms recursion', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><head></head><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><head></head><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -564,23 +655,23 @@ test('GameRouteSync event-driven wait stops cleanly at 15s upper bound without i
   const clock = installManualClock(w);
   let fetchCount = 0;
 
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: '', gameRouteStateRevision: 0 };
   w.fetch = () => {
     fetchCount += 1;
     return Promise.resolve({ ok: true, json: () => Promise.resolve({ active: false }) });
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.equal(w.nekoGameRouteSync.INIT_WAIT_TIMEOUT_MS, 15000);
-  assert.equal(w.nekoGameRouteSync.getState().waitingForLanlan, true);
+  assert.equal(w.nekoGameRouteSync.getState().waitingForCharacter, true);
 
   await clock.advance(14999);
-  assert.equal(w.nekoGameRouteSync.getState().waitingForLanlan, true);
+  assert.equal(w.nekoGameRouteSync.getState().waitingForCharacter, true);
   assert.equal(fetchCount, 0);
 
   await clock.advance(2);
-  assert.equal(w.nekoGameRouteSync.getState().waitingForLanlan, false);
+  assert.equal(w.nekoGameRouteSync.getState().waitingForCharacter, false);
   assert.equal(clock.timers.size, 0, 'zero timers left after 15s ceiling');
   assert.equal(fetchCount, 0);
 
@@ -702,7 +793,7 @@ test('app-theater-runtime opens chat with { source: theater, desiredCompactState
     chat_surface_mode: 'minimized',
   }));
 
-  w.eval(read('static/app/app-theater-runtime.js'));
+  w.eval(flatDomainScript('static/app/app-theater-runtime.js'));
   await flush();
 
   assert.equal(openCalls.length, 1);
@@ -741,8 +832,8 @@ test('templates/chat.html and templates/index.html have zero legacy inline polli
   }
 
   assert.equal(INDEX_HTML.includes('syncGameWindowStateOnInit'), false, 'templates/index.html must not contain duplicated syncGameWindowStateOnInit');
-  assert.ok(INDEX_HTML.includes('/static/app/game-route-sync.js?v={{ static_asset_version }}'));
-  assert.ok(CHAT_HTML.includes('/static/app/game-route-sync.js?v={{ static_asset_version }}'));
+  assert.ok(INDEX_HTML.includes('data-init-domain="game-route-sync"'));
+  assert.ok(CHAT_HTML.includes('data-init-domain="game-route-sync"'));
 
   // Cross-repo convention V3-6: never hardcode `hostKind === 'pet'`.
   const guardedFiles = [
@@ -761,15 +852,15 @@ test('templates/chat.html and templates/index.html have zero legacy inline polli
   }
 });
 
-test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads reconcile-game-state without claiming managesOwnAutoOpen, consuming snapshots, or mounting chat overlay', async (t) => {
+test('Electron Pet host (index.html with __NEKO_IS_ELECTRON_PET__) uploads reconcile-game-state without claiming managesOwnAutoOpen, consuming snapshots, or mounting chat overlay', async (t) => {
   const dom = new JSDOM(
-    '<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"><div id="react-chat-window-overlay" hidden><div id="react-chat-window-shell"><div id="react-chat-window-root"></div></div></div></body></html>',
+    '<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"><div id="react-chat-window-overlay" hidden><div id="react-chat-window-shell"><div id="react-chat-window-root"></div></div></div></body></html>',
     { url: 'http://127.0.0.1:48911/', runScripts: 'outside-only' }
   );
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
   const dispatched = [];
   w.nekoDesktopHost = {
@@ -794,11 +885,11 @@ test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads rec
     json: async () => ({ active: false }),
   });
 
-  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
-  w.eval(read('static/app/app-react-chat-window/standalone-window-adapter.js'));
-  w.eval(read('static/app/app-react-chat-window/game-lease-bridge.js'));
-  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/standalone-window-adapter.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/game-lease-bridge.js');
+  const machine = chatHostContext(dom.getInternalVMContext()).shellStateMachine;
   const machineSnapshotEvents = [];
   machine.subscribe((ev) => {
     if (ev && ev.kind === 'authoritative-snapshot') machineSnapshotEvents.push(ev);
@@ -807,7 +898,7 @@ test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads rec
   w.nekoChatSurfaceProtocol.connect();
   const standaloneInitResult = w.nekoStandaloneWindowAdapter.init();
   w.nekoGameLeaseBridge.init();
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
 
   // Also simulate an unsolicited STATE_SNAPSHOT DOM event arriving on Pet.
@@ -836,13 +927,13 @@ test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads rec
 
 test('GameRouteSync does not send active:false on HTTP 5xx/4xx transient failure, and reconciles once valid JSON returns', async (t) => {
   const dom = new JSDOM(
-    '<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>',
+    '<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>',
     { url: 'http://127.0.0.1:48911/', runScripts: 'outside-only' }
   );
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
 
   const dispatched = [];
@@ -859,7 +950,7 @@ test('GameRouteSync does not send active:false on HTTP 5xx/4xx transient failure
   let fetchResponse = { ok: false, status: 503, json: async () => ({ error: 'unavailable' }) };
   w.fetch = async () => fetchResponse;
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
 
   assert.equal(
@@ -900,11 +991,11 @@ test('surfaceProtocol stays synchronized with ChatShellStateMachine when machine
     },
   };
 
-  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
 
   const proto = w.nekoChatSurfaceProtocol;
-  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const machine = chatHostContext(dom.getInternalVMContext()).shellStateMachine;
   const receivedSeqs = [];
   const unsubscribe = proto.subscribe((snap) => receivedSeqs.push(snap.seq));
   proto.connect();
@@ -978,9 +1069,9 @@ test('standalone-window-adapter falls back to legacy getBounds/setBounds when ma
     },
   };
 
-  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
-  w.eval(read('static/app/app-react-chat-window/standalone-window-adapter.js'));
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/standalone-window-adapter.js');
   w.nekoChatSurfaceProtocol.connect();
   w.nekoStandaloneWindowAdapter.init();
   await flush();
@@ -1002,14 +1093,14 @@ test('standalone-window-adapter falls back to legacy getBounds/setBounds when ma
 });
 
 test('GameRouteSync invalidates in-flight bootstrap fetch when an external opened event arrives (even without gameRouteStateRevision bump)', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
 
   let resolveBootstrapFetch = null;
@@ -1026,7 +1117,7 @@ test('GameRouteSync invalidates in-flight bootstrap fetch when an external opene
     },
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.ok(resolveBootstrapFetch, 'startup bootstrap fetch should be in flight');
 
   // WS reconnect reconciliation reports an active game WITHOUT bumping gameRouteStateRevision.
@@ -1083,10 +1174,10 @@ test('legacy standalone chat toggles .neko-e-collapsed during 83x83 shrink witho
     },
   };
 
-  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
-  w.eval(read('static/app/app-react-chat-window/legacy-desktop-shim.js'));
-  w.eval(read('static/app/app-react-chat-window/game-lease-bridge.js'));
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/legacy-desktop-shim.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/game-lease-bridge.js');
   w.nekoLegacyDesktopShim.init();
   w.nekoGameLeaseBridge.init();
 
@@ -1129,12 +1220,12 @@ test('Pure Web full-mode async collapse tracks ownership across .is-collapsing a
   const modeCalls = [];
   let logicalMode = 'full';
 
-  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
-  w.eval(read('static/app/app-react-chat-window/legacy-desktop-shim.js'));
-  w.eval(read('static/app/app-react-chat-window/game-lease-bridge.js'));
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/legacy-desktop-shim.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/game-lease-bridge.js');
 
-  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const machine = chatHostContext(dom.getInternalVMContext()).shellStateMachine;
   machine.requestSurfaceMode('full');
 
   // Simulate Pure Web full -> minimized 420ms animation: logicalMode stays 'full' while .is-collapsing is set.
@@ -1225,11 +1316,11 @@ test('reportClientCapabilities dedupes concurrent calls and retries on rejection
     },
   };
 
-  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
 
   const proto = w.nekoChatSurfaceProtocol;
-  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const machine = chatHostContext(dom.getInternalVMContext()).shellStateMachine;
 
   // Missing hostKind in snapshot must NOT fall back to state machine default 'standalone'.
   assert.equal(proto.getHostKind(), null);
@@ -1354,7 +1445,7 @@ test('app-theater-runtime uses backoff cooldown on rejected lease (no render sto
     session_id: 's-renew',
     chat_surface_mode: 'compact',
   }));
-  w.eval(read('static/app/app-theater-runtime.js'));
+  w.eval(flatDomainScript('static/app/app-theater-runtime.js'));
   await flush();
 
   const activeIntervals = () => clock.intervals.filter((item) => !item.cleared);
@@ -1487,7 +1578,7 @@ test('app-theater-runtime sends idempotent releaseLease on clear() when compactS
     session_id: 's-orphan',
     chat_surface_mode: 'compact',
   }));
-  w.eval(read('static/app/app-theater-runtime.js'));
+  w.eval(flatDomainScript('static/app/app-theater-runtime.js'));
   await flush();
   assert.deepEqual(acquired, [{ leaseId: 'theater:s-orphan', desiredCompactState: 'default' }]);
 
@@ -1533,9 +1624,9 @@ test('standalone-window-adapter keeps standalone min-height sizing when authorit
     },
   };
 
-  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
-  w.eval(read('static/app/app-react-chat-window/standalone-window-adapter.js'));
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/standalone-window-adapter.js');
   w.nekoChatSurfaceProtocol.connect();
   w.nekoStandaloneWindowAdapter.init();
   await flush();
@@ -1553,7 +1644,7 @@ test('standalone-window-adapter keeps standalone min-height sizing when authorit
 });
 
 test('GameRouteSync reconciles when `/` pageConfigReady populates lanlan_name after 15s with zero DOM ready events', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -1561,7 +1652,7 @@ test('GameRouteSync reconciles when `/` pageConfigReady populates lanlan_name af
 
   const w = dom.window;
   const clock = installManualClock(w);
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: '', gameRouteStateRevision: 0 };
   w.lanlan_config = { lanlan_name: '' };
 
@@ -1588,7 +1679,7 @@ test('GameRouteSync reconciles when `/` pageConfigReady populates lanlan_name af
     },
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.equal(fetched.length, 0);
 
   // Advance past the 15s timer ceiling with lanlan_name still empty -> zero timers remain.
@@ -1617,14 +1708,14 @@ test('index.html avatar-visibility listener replays cached active route when Gam
   indexDom.window.close();
   assert.ok(avatarScript, 'templates/index.html must contain the avatar game-window visibility inline script');
 
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
   w.fetch = async () => ({
     ok: true,
@@ -1639,7 +1730,7 @@ test('index.html avatar-visibility listener replays cached active route when Gam
   };
 
   // 1. GameRouteSync loads at index.html:521 and its bootstrap fetch resolves BEFORE index.html:660 runs.
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
   assert.equal(w.document.body.classList.contains('neko-game-active'), false);
   assert.equal(pausedCount, 0);
@@ -1656,7 +1747,7 @@ test('index.html avatar-visibility listener replays cached active route when Gam
 });
 
 test('GameRouteSync defers local opened dispatch until DOMContentLoaded while document is loading, while Pet uploads reconcile-game-state immediately', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -1668,7 +1759,7 @@ test('GameRouteSync defers local opened dispatch until DOMContentLoaded while do
     configurable: true,
     get: () => readyStateValue,
   });
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
   w.fetch = async () => ({
     ok: true,
@@ -1687,7 +1778,7 @@ test('GameRouteSync defers local opened dispatch until DOMContentLoaded while do
   };
 
   // 1. GameRouteSync loads while document.readyState === 'loading' and fetch resolves before later scripts attach.
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
 
   // Pet upstream reconcile-game-state MUST fire immediately without waiting for DOMContentLoaded.
@@ -1716,7 +1807,7 @@ test('GameRouteSync defers local opened dispatch until DOMContentLoaded while do
 });
 
 test('GameRouteSync clears cached route when character switches before queued DOMContentLoaded event flushes', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -1728,7 +1819,7 @@ test('GameRouteSync clears cached route when character switches before queued DO
     configurable: true,
     get: () => readyStateValue,
   });
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'charA', gameRouteStateRevision: 0 };
   w.fetch = async () => ({
     ok: true,
@@ -1738,7 +1829,7 @@ test('GameRouteSync clears cached route when character switches before queued DO
 
   const lateEvents = [];
   w.addEventListener('neko-game-window-state-change', (ev) => lateEvents.push(ev.detail));
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
 
   // Character switches to charB before DOMContentLoaded fires.
@@ -1774,11 +1865,11 @@ test('surfaceProtocol ignores delayed in-flight command reply snapshots and capa
     },
   };
 
-  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
 
   const proto = w.nekoChatSurfaceProtocol;
-  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const machine = chatHostContext(dom.getInternalVMContext()).shellStateMachine;
   const connectPromise = proto.connect();
   assert.ok(resolveCapReply, 'client-capabilities request should be in flight');
 
@@ -1813,7 +1904,7 @@ test('surfaceProtocol ignores delayed in-flight command reply snapshots and capa
 
   // Also test empty-cache destroy -> preload later supplies snapshot -> getLatestSnapshot() must NOT ingest/resubscribe.
   let preloadSnap = null;
-  const freshProto = w.__appReactChatWindowParts.createChatSurfaceProtocol({
+  const freshProto = chatHostContext(dom.getInternalVMContext()).createChatSurfaceProtocol({
     window: w,
     getDesktopChatSurface: () => ({
       capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
@@ -1833,14 +1924,14 @@ test('surfaceProtocol ignores delayed in-flight command reply snapshots and capa
 });
 
 test('GameRouteSync discards stale startup fetch on mid-fetch character switch (re-reconciling new character) and keeps shared gameRouteStateRevision read-only so concurrent WS reconnect completes appState repair', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'charA', gameRouteStateRevision: 0, proactiveChatEnabled: true, gameRouteActive: false };
 
   let resolveFetchA = null;
@@ -1863,7 +1954,7 @@ test('GameRouteSync discards stale startup fetch on mid-fetch character switch (
     },
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.ok(resolveFetchA, 'startup fetch for charA should be in flight');
 
   // User switches to charB BEFORE charA response returns -> late charA response is dropped
@@ -1900,14 +1991,14 @@ test('GameRouteSync discards stale startup fetch on mid-fetch character switch (
 });
 
 test('GameRouteSync dispatches local closed event when reconcileNow confirms active -> inactive transition while sending one upstream clear', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
 
   let fetchStep = 0;
@@ -1931,7 +2022,7 @@ test('GameRouteSync dispatches local closed event when reconcileNow confirms act
     },
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
   assert.equal(fetchStep, 1);
   assert.equal(localEvents.length, 0, 'initially inactive startup must not emit spurious local closed');
@@ -1973,7 +2064,7 @@ function extractBracedFunctionFromSource(source, signature) {
 }
 
 function mountRealWsGameRouteReconcileHelpers(w) {
-  const wsSource = read('static/app/app-websocket.js');
+  const wsSource = readWebSocketSource();
   const snippets = [
     'var S = window.appState;',
     'var _gameRouteReconciliationGeneration = 0;',
@@ -1985,7 +2076,7 @@ function mountRealWsGameRouteReconcileHelpers(w) {
     extractBracedFunctionFromSource(wsSource, 'function advanceSharedGameRouteQueryGeneration() {'),
     extractBracedFunctionFromSource(wsSource, 'function readAppliedGameRouteQueryGeneration() {'),
     extractBracedFunctionFromSource(wsSource, 'function markAppliedGameRouteQueryGeneration(gen) {'),
-    extractBracedFunctionFromSource(wsSource, 'function readCurrentGameRouteLanlanName() {'),
+    extractBracedFunctionFromSource(wsSource, 'function readCurrentGameRouteCharacterName() {'),
     extractBracedFunctionFromSource(wsSource, 'function pruneRecentlyEndedGameRouteIdentities() {'),
     extractBracedFunctionFromSource(wsSource, 'function rememberEndedGameRouteIdentity(gameType, sessionId, routeInstanceId) {'),
     extractBracedFunctionFromSource(wsSource, 'function repairGameRouteAppStateFromSnapshot(data, lan, options) {'),
@@ -1997,20 +2088,20 @@ function mountRealWsGameRouteReconcileHelpers(w) {
 }
 
 test('Shared gameRouteQueryGeneration orders concurrent WS reconnect and GameRouteSync reads in BOTH directions while preserving appState repair and ended_route tombstone', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = {
     lanlan_name: 'xiao8',
     gameRouteStateRevision: 0,
     gameRouteActive: true,
     gameRouteGameType: 'drawing-guess',
-    gameRouteLanlanName: 'xiao8',
+    gameRouteCharacterName: 'xiao8',
     gameRouteSessionId: 's-ended',
     gameRouteInstanceId: 'r-ended',
     gameRouteRecentlyEndedIdentities: [],
@@ -2049,7 +2140,7 @@ test('Shared gameRouteQueryGeneration orders concurrent WS reconnect and GameRou
   // 1) Direction A (Greptile P1): WS reconnect starts FIRST (seq=1), then GameRouteSync startup starts SECOND (seq=2).
   w.__testSyncGameWindowStateOnWsConnect();
   assert.equal(pendingFetches.length, 1);
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.equal(pendingFetches.length, 2, 'startup fetch should start after WS reconnect fetch');
 
   // Newer startup fetch (seq=2) resolves FIRST with active: false + ended_route.
@@ -2189,7 +2280,7 @@ test('Shared gameRouteQueryGeneration orders concurrent WS reconnect and GameRou
 });
 
 test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer WS reconnect query fails, and drops it only when a newer result actually applies', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
@@ -2201,7 +2292,7 @@ test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer 
     configurable: true,
     get: () => fakeReadyState,
   });
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0, gameRouteActive: false };
 
   let repairCalls = 0;
@@ -2227,7 +2318,7 @@ test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer 
     w.appState.gameRouteActive = !!(data && data.active);
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   // 1) Startup succeeds during loading -> host updated, local dispatch + repair queued for DOMContentLoaded.
   pendingFetches[0]({
     ok: true,
@@ -2306,14 +2397,14 @@ test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer 
 });
 
 test('Symmetric applied-watermark never blocks or drops valid replies when a newer WS or GameRouteSync query hangs/fails, and WS reconnect drops late previous-character replies', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = {
     lanlan_name: 'charA',
     gameRouteStateRevision: 0,
@@ -2340,7 +2431,7 @@ test('Symmetric applied-watermark never blocks or drops valid replies when a new
   };
 
   mountRealWsGameRouteReconcileHelpers(w);
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.equal(pendingFetches.length, 1, 'startup fetch seq=1');
 
   // 1) Startup (seq=1) starts, WS reconnect (seq=2) starts and HANGS / later fails 503 (CodeRabbit #4945762929 & #4945424545):
@@ -2436,9 +2527,9 @@ test('surfaceProtocol never reports cached:true with snapshot:null and isolates 
     },
   };
 
-  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
   // Case A: Mock machine reports lastSnapshotSeq >= 0 without getLastSnapshot() -> MUST NOT return cached:true with snapshot:null.
-  const protoWithoutSnap = w.__appReactChatWindowParts.createChatSurfaceProtocol({
+  const protoWithoutSnap = chatHostContext(dom.getInternalVMContext()).createChatSurfaceProtocol({
     window: w,
     shellStateMachine: { getState: () => ({ lastSnapshotSeq: 1 }) },
   });
@@ -2447,8 +2538,8 @@ test('surfaceProtocol never reports cached:true with snapshot:null and isolates 
   assert.ok(replyA.snapshot && replyA.snapshot.seq === 4);
 
   // Case B: Real bootstrap-02 state machine already applied seq:1 -> getLastSnapshot() hydrates cache without extra get-snapshot.
-  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
-  const realMachine = w.__appReactChatWindowParts.createChatShellStateMachine({ eventTarget: w });
+  loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
+  const realMachine = chatHostContext(dom.getInternalVMContext()).createChatShellStateMachine({ eventTarget: w });
   realMachine.applyAuthoritativeSnapshot({
     protocolVersion: 1,
     seq: 1,
@@ -2457,7 +2548,7 @@ test('surfaceProtocol never reports cached:true with snapshot:null and isolates 
     presentation: 'expanded',
     compactChatState: 'default',
   });
-  const protoWithRealMachine = w.__appReactChatWindowParts.createChatSurfaceProtocol({
+  const protoWithRealMachine = chatHostContext(dom.getInternalVMContext()).createChatSurfaceProtocol({
     window: w,
     shellStateMachine: realMachine,
   });
@@ -2529,10 +2620,10 @@ test('surfaceProtocol never reports cached:true with snapshot:null and isolates 
       },
     },
   };
-  wOpt.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-  wOpt.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
-  assert.equal(wOpt.__appReactChatWindowParts.shellStateMachine.isAuthoritativeSnapshotDriven(), false, 'explicit supportsSurfaceSnapshot:false must disable snapshot delegation even when getLatestSnapshot exists');
-  const localLease = wOpt.__appReactChatWindowParts.shellStateMachine.acquireLease({
+  loadChatPart(domOptOut, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+  loadChatPart(domOptOut, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
+  assert.equal(chatHostContext(domOptOut.getInternalVMContext()).shellStateMachine.isAuthoritativeSnapshotDriven(), false, 'explicit supportsSurfaceSnapshot:false must disable snapshot delegation even when getLatestSnapshot exists');
+  const localLease = chatHostContext(domOptOut.getInternalVMContext()).shellStateMachine.acquireLease({
     owner: 'theater',
     leaseId: 'theater:local-optout',
     desiredPresentation: 'expanded',
@@ -2604,7 +2695,7 @@ test('app-theater-runtime keeps theater lease on beforeunload, releases on pageh
     chat_surface_mode: 'compact',
   }));
 
-  w.eval(read('static/app/app-theater-runtime.js'));
+  w.eval(flatDomainScript('static/app/app-theater-runtime.js'));
   await flush();
   const initialAcquires = leaseCalls.filter(([k]) => k === 'acquire').length;
   assert.ok(initialAcquires >= 1, 'active theater must acquire lease on boot');
@@ -2647,8 +2738,8 @@ test('bootstrap-01-surface-protocol replays pre-bootstrap buffered snapshot befo
         dispatchCommand: async () => ({ accepted: true }),
       },
     };
-    w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-    const parts = w.__appReactChatWindowParts;
+    loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+    const parts = chatHostContext(dom.getInternalVMContext());
     const proto = parts.createChatSurfaceProtocol({ window: w });
 
     const buffered2 = makeSnapshot({
@@ -2661,7 +2752,7 @@ test('bootstrap-01-surface-protocol replays pre-bootstrap buffered snapshot befo
     const bufRes = proto.ingestSnapshot(buffered2);
     assert.equal(bufRes.applied, true);
 
-    w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+    loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
     const lazyMachine = parts.shellStateMachine;
     const direct1 = makeSnapshot({
       hostSession: '1',
@@ -2708,8 +2799,8 @@ test('bootstrap-01-surface-protocol replays pre-bootstrap buffered snapshot befo
         dispatchCommand: async () => ({ accepted: true }),
       },
     };
-    w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-    const parts = w.__appReactChatWindowParts;
+    loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+    const parts = chatHostContext(dom.getInternalVMContext());
     const proto = parts.createChatSurfaceProtocol({ window: w });
     const seen = [];
     proto.subscribe((snap) => seen.push(`${snap.hostSession}:${snap.seq}`));
@@ -2722,7 +2813,7 @@ test('bootstrap-01-surface-protocol replays pre-bootstrap buffered snapshot befo
       hostKind: 'standalone',
     }));
 
-    w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+    loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
     const lazyMachine = parts.shellStateMachine;
     lazyMachine.applyAuthoritativeSnapshot(makeSnapshot({
       hostSession: '2',
@@ -2755,13 +2846,13 @@ test('bootstrap-01-surface-protocol replays pre-bootstrap buffered snapshot befo
         dispatchCommand: async () => ({ accepted: true }),
       },
     };
-    w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-    const parts = w.__appReactChatWindowParts;
+    loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+    const parts = chatHostContext(dom.getInternalVMContext());
     const proto = parts.createChatSurfaceProtocol({ window: w });
     const received = [];
     proto.subscribe((snap) => received.push(`${snap.hostSession}:${snap.seq}`));
 
-    w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+    loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
     const lazyMachine = parts.shellStateMachine;
     const snap1 = makeSnapshot({
       hostSession: '1',
@@ -2817,7 +2908,7 @@ test('game-route-sync gives explicit nekoChatWindow supportsSurfaceSnapshot:fals
       };
     };
 
-    w.eval(read('static/app/game-route-sync.js'));
+    w.eval(foundationScript('game-route-sync'));
     await flush();
 
     assert.equal(w.nekoGameRouteSync.getRole(), 'electron-chat');
@@ -2833,14 +2924,14 @@ test('game-route-sync gives explicit nekoChatWindow supportsSurfaceSnapshot:fals
 });
 
 test('GameRouteSync character-switch fallback is suppressed only by a newer shared query for the new character', async (t) => {
-  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+  const dom = new JSDOM('<!doctype html><html class="neko-pet-mode"><body class="neko-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
   });
   t.after(() => dom.window.close());
 
   const w = dom.window;
-  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.__NEKO_IS_ELECTRON_PET__ = true;
   w.appState = {
     lanlan_name: 'charA',
     gameRouteStateRevision: 0,
@@ -2861,7 +2952,7 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   };
 
   mountRealWsGameRouteReconcileHelpers(w);
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
   assert.equal(fetchCalls.length, 1, 'initial Pet startup query for charA');
   assert.ok(fetchCalls[0].url.includes('lanlan_name=charA'));
@@ -2870,7 +2961,7 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   w.__testSyncGameWindowStateOnWsConnect();
   assert.equal(fetchCalls.length, 2, 'WS connect query for charA');
   assert.ok(fetchCalls[1].url.includes('lanlan_name=charA'));
-  assert.equal(w.appState.gameRouteQueryGenerationLanlanName, 'charA');
+  assert.equal(w.appState.gameRouteQueryGenerationCharacterName, 'charA');
 
   // 2) User switches from charA to charB (100ms before charB WS reconnect).
   w.appState.lanlan_name = 'charB';
@@ -2884,7 +2975,7 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   assert.equal(localEvents.length, 0, 'charA startup reply must be dropped after switching to charB');
   assert.equal(fetchCalls.length, 3, 'in-flight charA WS query must NOT suppress charB character-switch fallback');
   assert.ok(fetchCalls[2].url.includes('lanlan_name=charB'));
-  assert.equal(w.appState.gameRouteQueryGenerationLanlanName, 'charB');
+  assert.equal(w.appState.gameRouteQueryGenerationCharacterName, 'charB');
 
   // 4) charB's subsequent WS reconnect starts and fails with HTTP 503; charB's fallback still applies charB's route!
   w.__testSyncGameWindowStateOnWsConnect();
@@ -2910,7 +3001,7 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   assert.equal(localEvents.length, 1);
   assert.equal(localEvents[0].lanlanName, 'charB');
   assert.equal(w.appState.gameRouteActive, true);
-  assert.equal(w.appState.gameRouteLanlanName, 'charB');
+  assert.equal(w.appState.gameRouteCharacterName, 'charB');
 
   // 5) Conversely, if a newer query for charC has ALREADY started before charB's query resolves, do NOT spawn a duplicate fetch.
   const pCharB = w.nekoGameRouteSync.reconcileNow('check-b');
@@ -2920,7 +3011,7 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   w.__testSyncGameWindowStateOnWsConnect();
   assert.equal(fetchCalls.length, 6);
   assert.ok(fetchCalls[5].url.includes('lanlan_name=charC'));
-  assert.equal(w.appState.gameRouteQueryGenerationLanlanName, 'charC');
+  assert.equal(w.appState.gameRouteQueryGenerationCharacterName, 'charC');
 
   fetchCalls[4].resolve({
     ok: true,
@@ -2950,12 +3041,12 @@ test('bootstrap-01-surface-protocol aborts outer ingest, subscribe, requestIniti
         },
       },
     };
-    w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
-    const parts = w.__appReactChatWindowParts;
+    loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
+    const parts = chatHostContext(dom.getInternalVMContext());
     const proto = parts.createChatSurfaceProtocol({ window: w });
     proto.subscribe((snap) => onFirstNotify(proto, snap));
 
-    w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+    loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
     const machine = parts.shellStateMachine;
     const snap1 = makeSnapshot({
       hostSession: '1',

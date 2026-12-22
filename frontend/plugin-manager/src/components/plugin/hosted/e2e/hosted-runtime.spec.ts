@@ -4,10 +4,12 @@ import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { transform } from 'sucrase'
+import { uiKitWords } from '../uiKitWords'
+import { HOSTED_TSX_POLICY, HOSTED_TSX_SANDBOX } from '../hostedSandbox'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../..')
 const displayClientFactory = createRequire(import.meta.url)(resolve(repoRoot, 'static/plugin-ui-sdk/display.js'))
-const runtimeSource = `const createPluginDisplayClient = ${displayClientFactory.toString()};\n${readFileSync(resolve(repoRoot, 'frontend/plugin-manager/src/components/plugin/hosted/ui-kit/runtime.js'), 'utf8')}`
+const runtimeSource = `const createPluginDisplayClient = ${displayClientFactory.toString()};\nconst __NEKO_UI_KIT_WORDS = ${JSON.stringify(uiKitWords('en-US'))};\n${readFileSync(resolve(repoRoot, 'frontend/plugin-manager/src/components/plugin/hosted/ui-kit/runtime.js'), 'utf8')}`
 const styles = readFileSync(resolve(repoRoot, 'frontend/plugin-manager/src/components/plugin/hosted/ui-kit/styles.css'), 'utf8')
 
 function normalizeSource(source: string) {
@@ -48,6 +50,7 @@ function hostedHtml(source: string, context: Record<string, unknown> = {}) {
 <html>
 <head>
   <meta charset="utf-8" />
+  ${HOSTED_TSX_POLICY}
   <style>${styles}</style>
 </head>
 <body>
@@ -104,7 +107,7 @@ ${compilePanel(source)}
 
 async function loadHostedFrame(page: Page, source: string, context: Record<string, unknown> = {}): Promise<FrameLocator> {
   await page.setContent(`
-    <iframe id="hosted" style="width: 900px; height: 500px; border: 0"></iframe>
+    <iframe id="hosted" sandbox="${HOSTED_TSX_SANDBOX}" style="width: 900px; height: 500px; border: 0"></iframe>
     <script>
       window.hostMessages = [];
       window.addEventListener('message', (event) => {
@@ -180,6 +183,28 @@ test('hosted iframe keeps form controls stable after refresh', async ({ page }) 
   await expect(frame.locator('#text')).toHaveValue('hello\nworld')
   await expect(frame.locator('#choice')).toHaveValue('b')
   await expect(frame.locator('#checked')).toBeChecked()
+})
+
+test('hosted iframe runs onSubmit in the sandbox of the product', async ({ page }) => {
+  const frame = await loadHostedFrame(page, `
+    export default function Panel(props) {
+      const [sent, setSent] = props.useLocalState("sent", "")
+      const add = (name) => setSent((previous) => previous + name + ";")
+      return (
+        <section>
+          <props.Form onSubmit={() => add("kit")}><input id="kit" /><button id="send-kit">send</button></props.Form>
+          <form onSubmit={() => add("plain")}><input id="plain" /></form>
+          <p id="sent">{sent}</p>
+        </section>
+      )
+    }
+  `)
+
+  await frame.locator('#send-kit').click()
+  await frame.locator('#kit').press('Enter')
+  await frame.locator('#plain').press('Enter')
+
+  await expect(frame.locator('#sent')).toHaveText('kit;kit;plain;')
 })
 
 test('real MCP panel fixture preserves add form and JSON textarea focus', async ({ page }) => {

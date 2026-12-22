@@ -3,11 +3,11 @@ import {
   isLocalAvatarToolId,
   type AvatarToolId,
   type AvatarToolItem,
-} from '../avatarTools';
+} from './selection';
 import {
   fetchLocalAvatarToolDetail,
   LocalAvatarToolDetailError,
-} from './localTools';
+} from './local/localTools';
 
 type AvatarToolSlotReconciliationOptions = {
   activeToolIds: ReadonlyArray<AvatarToolId>;

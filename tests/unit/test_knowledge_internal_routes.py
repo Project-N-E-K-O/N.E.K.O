@@ -12,7 +12,7 @@ import json
 import hashlib
 from urllib.parse import unquote
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 
@@ -94,6 +94,30 @@ async def test_import_then_query_reports_tool_availability(client):
     assert result["result"] == "matched"
     assert result["tool_available"] is True
     assert "Kotatsu" in result["context"]
+
+
+async def test_a_total_budget_bounds_only_the_query_that_asks_for_one(client):
+    from utils.tokenize import count_tokens
+
+    http, service = client
+    pack = {**PACK, "entries": [
+        {**PACK["entries"][0], "title": f"Kotatsu {n}", "content": f"kotatsu number {n} " + "warm table " * 90}
+        for n in range(3)
+    ]}
+    await http.post("/internal/knowledge/packs/import", content=json.dumps(pack), headers={"Content-Type": "application/json"})
+    await _wait_active(http)
+    await service.set_pack_enabled("route-pack", True)
+
+    async def ask(**extra):
+        return (await http.post("/internal/knowledge/query", json={"query": "kotatsu", **extra})).json()
+
+    full = await ask()
+    assert len(full["hits"]) == 3 and count_tokens(full["context"]) > 420
+    assert await ask(max_tokens="420") | {"elapsed_ms": 0} == full | {"elapsed_ms": 0}
+    bounded = await ask(max_tokens=420)
+    assert bounded["result"] == "matched"
+    assert 1 <= len(bounded["hits"]) == bounded["context"].count("- [Kotatsu") < 3
+    assert count_tokens(bounded["context"]) <= 420
 
 
 @pytest.mark.parametrize("global_enabled, pack_enabled", [(True, False), (False, True), (True, True), (False, False)])

@@ -89,6 +89,8 @@ async def acceptance_page():
     token = json.dumps(AUTOSTART_CSRF_TOKEN)
     return """<!doctype html><html><head><meta charset="utf-8">
 <link rel="stylesheet" href="/static/css/index.css">
+<link rel="stylesheet" href="/static/css/neko-ui.css">
+<link rel="stylesheet" href="/static/css/chat-media-popups.css">
 <style>body { margin:24px; background:#eef3fa; font-family:sans-serif; }
 .chat-avatar-preview-popup { position:fixed; top:64px!important; left:24px!important; }
 </style></head><body><button id="avatarPreviewButton">Avatar</button><pre id="acceptance-errors"></pre>""" + popup + """
@@ -117,11 +119,8 @@ window.__modelEvents = [];
 window.addEventListener('chat-avatar-display-updated', event => window.__displayEvents.push(event.detail));
 window.addEventListener('chat-avatar-preview-updated', event => window.__modelEvents.push(event.detail));
 </script>
-<script src="/static/app/app-chat-avatar-image.js"></script>
-<script src="/static/app/app-chat-avatar-state.js"></script>
-<script src="/static/app/app-chat-avatar-editor.js"></script>
-<script src="/static/app/app-chat-avatar.js"></script>
-<script src="/static/app/app-websocket.js"></script>
+<script src="/static/dist/app-shell/neko-chat-shell.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="app-chat-avatar-image,app-chat-avatar-state,app-chat-avatar-editor,app-chat-avatar,websocket"></script>
 <script>
 window.appChatAvatar.init();
 window.appChatAvatarState.initialize();

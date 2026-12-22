@@ -1,8 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { StoreChatWindowRoot, type ChatWindowProps } from './App';
-import AvatarToolStandaloneEditor from './AvatarToolStandaloneEditor';
-import ChatErrorBoundary from './ChatErrorBoundary';
+import AvatarToolStandaloneEditor from './avatar-tools/manager/AvatarToolStandaloneEditor';
+import ChatErrorBoundary from './ui/ChatErrorBoundary';
 import { createChatStore, type ChatStore } from './chat-store';
 import { useChatStoreErrorResetSeq } from './useChatStore';
 import '@xyflow/react/dist/style.css';
@@ -62,7 +62,7 @@ function renderStoreTree(
   const tree = (
     <React.StrictMode>
       <StoreErrorBoundaryHost store={store}>
-        <StoreChatWindowRoot store={store} />
+        <StoreChatWindowRoot store={store} legacyWindowCaptionFallback={ownsStore} />
       </StoreErrorBoundaryHost>
     </React.StrictMode>
   );

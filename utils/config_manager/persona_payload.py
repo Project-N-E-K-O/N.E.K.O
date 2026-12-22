@@ -24,8 +24,8 @@ import json
 import re
 from copy import deepcopy
 
-from config import get_character_nickname
-from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
+from config import get_character_gender_kind, get_character_nickname
+from config.prompts.prompts_chara import get_character_prompt, is_default_prompt
 from config.prompts.prompts_persona_v2 import (
     DEFAULT_PROMPT_VERSION,
     PROMPT_VERSION_V2,
@@ -33,7 +33,7 @@ from config.prompts.prompts_persona_v2 import (
     normalize_prompt_version,
     preset_supports_v1_fallback,
 )
-from utils.persona_presets import PERSONA_OVERRIDE_FIELDS
+from utils.persona_presets import PERSONA_OVERRIDE_FIELDS, persona_override_for_gender
 from utils.voice_config import read_legacy_voice_id
 
 from ._shared import logger
@@ -270,6 +270,7 @@ def _normalize_persona_override_profile(raw_profile: object) -> dict[str, str]:
 
 
 def _get_persona_override(character_payload: dict) -> dict | None:
+    """The selected preset, its stored text worded for the gender on the card."""
     if not isinstance(character_payload, dict):
         return None
 
@@ -281,7 +282,7 @@ def _get_persona_override(character_payload: dict) -> dict | None:
     if not isinstance(override, dict):
         return None
 
-    return override
+    return persona_override_for_gender(override, get_character_gender_kind(character_payload))
 
 
 def _build_effective_character_payload(
@@ -370,11 +371,12 @@ def _append_persona_guidance_to_prompt(prompt_text: str, character_payload: dict
         # Fall back to the stored string only if code removed preset_id.
         try:
             from utils.persona_presets import get_persona_prompt_guidance
-            prompt_version = _resolve_character_prompt_version(character_payload)
-            if prompt_version == DEFAULT_PROMPT_VERSION:
-                guidance = (get_persona_prompt_guidance(preset_id) or "").strip()
-            else:
-                guidance = (get_persona_prompt_guidance(preset_id, None, prompt_version) or "").strip()
+            guidance = (get_persona_prompt_guidance(
+                preset_id,
+                None,
+                _resolve_character_prompt_version(character_payload),
+                get_character_gender_kind(character_payload),
+            ) or "").strip()
             from_preset = bool(guidance)
         except Exception:
             guidance = ""
@@ -387,7 +389,7 @@ def _append_persona_guidance_to_prompt(prompt_text: str, character_payload: dict
 
     # A preset's guidance is a **complete standalone** persona prompt whose skeleton (fictional-character
     # introduction + <Context Awareness> + <WARNING> + <IMPORTANT>) exactly matches the default base.
-    # Appending directly repeats the whole skeleton (~1500 characters), and lanlan_prompt_map sends it to
+    # Appending directly repeats the whole skeleton (~1500 characters), and character_prompt_map sends it to
     # **every** consumer: main-chat system prompt, proactive messages, break reminders, plugins, etc.
     # If base is still the default prompt, the preset already supplies the complete persona: replace base to avoid duplication.
     # Append only when the user wrote a nondefault custom system_prompt, preserving their content.
@@ -636,9 +638,7 @@ def _resolve_effective_character_prompt(character_payload: dict) -> str:
     prompt_version = _resolve_character_prompt_version(character_payload)
 
     def _default_base_prompt() -> str:
-        if prompt_version == DEFAULT_PROMPT_VERSION:
-            return get_lanlan_prompt()
-        return get_lanlan_prompt(None, prompt_version)
+        return get_character_prompt(None, prompt_version, get_character_gender_kind(character_payload))
 
     if stored_prompt is None or is_default_prompt(stored_prompt):
         return _default_base_prompt()

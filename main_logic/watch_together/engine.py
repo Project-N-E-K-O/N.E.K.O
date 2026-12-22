@@ -11,7 +11,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-import httpx
+import httpx2 as httpx
+from config.prompts._gender import gendered, prompt_character
 from config.prompts.prompts_watch_together import (
     LAUGH_TEXT,
     LAUGH_TEXT_BY_LANGUAGE,
@@ -513,7 +514,7 @@ async def image_json_completion(choice, system_prompt, content, job, validate, *
 
 async def structured_json_completion(cfg, system_prompt, content, job, validate, *, stage, label,
                                      token_budget=16000, max_completion_tokens=8192, cache_system_prompt=None,
-                                     request_scope=None):
+                                     request_scope=None, single_request=False, parse_response=None, before_request=None):
     """Run one isolated JSON completion; text blocks share one token budget.
 
     ``cache_system_prompt`` is None by default: no cache flag reaches the
@@ -527,6 +528,10 @@ async def structured_json_completion(cfg, system_prompt, content, job, validate,
     options = {} if _is_anthropic_endpoint(provider_type=cfg.get('provider_type'), dialect=cfg.get('api_protocol')) else {"response_format": {"type": "json_object"}}
     cache_flags = {} if cache_system_prompt is None else {
         "explicit_cache": bool(cache_system_prompt), "cache_conversation": False}
+    if single_request:
+        # A caption can expire between setup and dispatch. Never retry a verdict.
+        cache_flags.update(explicit_cache=False, cache_conversation=False,
+                           use_shared_http_pool=False, enable_cache_control=False)
     from main_logic.mini_game_sdk.structured_output import (
         run_isolated_structured_output, StructuredOutputContentError,
     )
@@ -547,6 +552,8 @@ async def structured_json_completion(cfg, system_prompt, content, job, validate,
         try:
             # One slot per actual attempt, including an existing structural retry.
             with request_scope() if request_scope is not None else nullcontext() as report:
+                if before_request is not None and before_request() is not True:
+                    raise PermissionError("caption is no longer current")
                 response = await client.ainvoke(
                     [{"role":"system", "content":system_prompt},
                         {"role":"user", "content":bounded}],
@@ -563,6 +570,8 @@ async def structured_json_completion(cfg, system_prompt, content, job, validate,
                     # from a complete reply carrying prose, but the provider
                     # already told us, so refuse and let the retry happen.
                     raise ValueError('truncated_response')
+                if parse_response is not None:
+                    return parse_response(response)
                 return json_object(response.content or "", validate)
             except (ValueError, TypeError, IndexError, RecursionError) as exc:
                 # Keep only structural diagnostics: model replies can contain
@@ -587,7 +596,7 @@ async def structured_json_completion(cfg, system_prompt, content, job, validate,
                 raise StructuredOutputContentError(f"invalid_{label}_json") from exc
         finally:
             await client.aclose()
-    result = await run_isolated_structured_output(attempt, validate)
+    result = await run_isolated_structured_output(attempt, validate, content_retries=0 if single_request else 1)
     if not result.valid:
         raise ValueError(f"Invalid {label} response")
     return result.value
@@ -597,9 +606,10 @@ class Engine:
     def __init__(self, cache: Path, synthesize, character: str, language="en", persona=""):
         self.cache, self.synthesize, self.character = cache, synthesize, character
         self.language = language
-        self.director_prompt = WATCH_TOGETHER_DIRECTOR_PROMPT.format(
-            character=character, persona=persona, language=language,
-        )
+        with prompt_character(character):
+            self.director_prompt = gendered(WATCH_TOGETHER_DIRECTOR_PROMPT).format(
+                character=character, persona=persona, language=language,
+            )
         self.laugh_text = LAUGH_TEXT_BY_LANGUAGE.get(language, LAUGH_TEXT_BY_LANGUAGE["en"])
         self.cache.mkdir(parents=True, exist_ok=True)
         self._cm = None

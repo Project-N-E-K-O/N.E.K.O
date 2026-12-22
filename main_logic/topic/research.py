@@ -6,13 +6,15 @@ import logging
 import sqlite3
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from main_logic.research.session import Brief, Budget, Executor, ResearchSession, fit_material
+from main_logic.research.session import Brief, Budget, Executor, ResearchBusy, ResearchSession, fit_material
 from main_logic.research.store import ResearchStore
+from main_logic.role_runtime import resources
 from main_logic.role_runtime.partitions import Partition
 from main_logic.role_runtime.runtime import RoleRuntime
 from main_logic.topic.materials import Fetcher, enrich_topic_materials_online
@@ -27,10 +29,23 @@ class ResearchBinding:
     execute: Executor | None = None
     budget: Budget = Budget()
     local_media: Mapping[str, Fetcher] | None = None
+    available: Callable[[], bool] | None = None
+    cache_source: str | None = None
 
 
-ResearchStatus = Literal["cached", "researched", "missing_executor", "fallback", "interrupted", "timeout"]
-Resolver = Callable[[str], ResearchBinding | None]
+ResearchStatus = Literal["cached", "researched", "missing_executor", "fallback", "interrupted", "timeout", "busy"]
+
+
+@dataclass(frozen=True, slots=True)
+class OrdinaryTopicsOnly:
+    """The role is known, but the host cannot release research for it."""
+
+    owner: RoleRuntime
+
+
+# An unavailable manager may return. A disabled runtime cannot attest to a role.
+Resolution = ResearchBinding | OrdinaryTopicsOnly | Literal["disabled"] | None
+Resolver = Callable[[str], Resolution]
 _resolve: Resolver | None = None
 
 
@@ -81,20 +96,59 @@ class TopicResearch:
         if self._store is not None:
             await asyncio.to_thread(self._clear, name)
 
-    async def prepare(
-        self, name: str, material: dict, lang: str, *,
-        current: Callable[[], bool], fallback: Callable[[dict], Awaitable[None]],
-    ) -> ResearchStatus | None:
-        """Report the actual source without adding internal fields to the candidate."""
+    def _binding(self, name: str) -> Resolution:
         resolve = self._resolve or _resolve
         if resolve is None:
             return None
         try:
-            binding = resolve(name)
+            return resolve(name)
         except Exception as exc:
             _LOG.debug("Local topic research unavailable (%s)", type(exc).__name__)
             return None
-        if binding is None:
+
+    def delivery_state(
+        self, name: str, material: Mapping[str, object],
+    ) -> Literal["ready", "unavailable", "replaced", "disabled", "ordinary_only"]:
+        """Interrupted work, completed reports and alternatives share one role."""
+        role_id = material.get("_topic_role_id")
+        if role_id is None:
+            return "ready"
+        binding = self._binding(name)
+        if binding == "disabled":
+            return "disabled"
+        if binding is None or not binding.owner.current():
+            return "unavailable"
+        if binding.owner.kernel.role_id != role_id:
+            return "replaced"
+        if (isinstance(binding, ResearchBinding) and "_research_source" in material
+                and material["_research_source"] != binding.cache_source):
+            return "ordinary_only"
+        if isinstance(binding, OrdinaryTopicsOnly) and (
+            material.get("_research_ready") or not material.get("deep_search_done")
+        ):
+            return "ordinary_only"
+        return "ready"
+
+    def fallback_slot(self, name: str):
+        """A released model turn cannot lend its slot to the single-query fallback."""
+        binding = self._binding(name)
+        if not isinstance(binding, ResearchBinding) or not binding.owner.current():
+            return nullcontext(False)
+        return resources.inference_budget.attempt(binding.owner.kernel.role_id, "research")
+
+    async def prepare(
+        self, name: str, material: dict, lang: str, *,
+        current: Callable[[], bool],
+        fallback: Callable[[dict], Awaitable[bool | None]],
+    ) -> ResearchStatus | None:
+        """Keep the admitted role across interruptions, before any report exists."""
+        binding = self._binding(name)
+        role_id = material.get("_topic_role_id")
+        if role_id is not None and (
+            not isinstance(binding, ResearchBinding) or binding.owner.kernel.role_id != role_id
+        ):
+            return "interrupted"
+        if not isinstance(binding, ResearchBinding):
             return None
         if binding.execute is None and self._store is None:
             return "missing_executor"
@@ -109,6 +163,9 @@ class TopicResearch:
         )
         if not brief.interest:
             return None
+        # Pin before the first await. An interrupted read has no report to carry
+        # its identity, and a later manager may have the same display name.
+        material["_topic_role_id"] = owner.kernel.role_id
 
         def unchanged():
             return (
@@ -118,7 +175,7 @@ class TopicResearch:
             )
 
         def live():
-            return unchanged() and owner.current()
+            return unchanged() and owner.current() and (binding.available is None or binding.available())
 
         loop = asyncio.get_running_loop()
 
@@ -133,6 +190,8 @@ class TopicResearch:
                         binding, name, brief, live, unchanged,
                         deadline_reached=deadline_reached,
                     )
+                except ResearchBusy:
+                    status, result = "busy", None
                 except Exception as exc:
                     _LOG.debug("Local topic research incomplete (%s)", type(exc).__name__)
                     status, result = "fallback", None
@@ -140,17 +199,26 @@ class TopicResearch:
                     return "interrupted"
                 if deadline_reached():
                     return "timeout"
+                if status == "busy":
+                    # Preserve the floor. A fallback would bypass the shared slot.
+                    return status
                 if result is None:
                     if binding.execute is None:
                         return "missing_executor"
                     # Preserve the floor even if the total deadline cancels a partial fallback.
                     result = deepcopy(material)
-                    await fallback(result)
+                    if await fallback(result) is False:
+                        return "busy"
                     if not live():
                         return "interrupted"
                     if deadline_reached():
                         return "timeout"
                 material.update(result)
+                if status in ("cached", "researched"):
+                    material["_research_ready"] = True
+                    # A queued report must still match the selected source when released.
+                    if material.get("status") == "pending":
+                        material["_research_source"] = binding.cache_source
                 return status
         except TimeoutError:
             return "interrupted" if not live() else "timeout"
@@ -163,10 +231,12 @@ class TopicResearch:
         role_id = owner.kernel.role_id
         store = None if None in self._uncleared or name in self._uncleared else self._store
 
+        scope = {"source": binding.cache_source} if binding.cache_source else {}
+
         async def collect(active):
             if store is not None:
                 try:
-                    saved = await asyncio.to_thread(store.read, name, role_id, brief)
+                    saved = await asyncio.to_thread(store.read, name, role_id, brief, **scope)
                 except (OSError, sqlite3.Error) as exc:
                     _LOG.warning("Research cache read failed (%s)", type(exc).__name__)
                     saved = None
@@ -174,7 +244,11 @@ class TopicResearch:
                     return saved, True
             if binding.execute is None or deadline_reached():
                 return None, False
-            finding = await ResearchSession(binding.budget).run(brief, binding.execute)
+            session = ResearchSession(
+                binding.budget, current=active,
+                attempt=lambda: resources.inference_budget.attempt(role_id, "research"),
+            )
+            finding = await session.run(brief, binding.execute)
             return finding, False
 
         with _PARTITION.work(owner, preemptible=True) as branch:
@@ -215,7 +289,7 @@ class TopicResearch:
             if not cached and store is not None:
                 try:
                     await asyncio.to_thread(
-                        store.save, name, role_id, brief, finding, current=unchanged,
+                        store.save, name, role_id, brief, finding, current=unchanged, **scope,
                     )
                 except (OSError, sqlite3.Error) as exc:
                     # The report was already published and read. Avoid a second query.

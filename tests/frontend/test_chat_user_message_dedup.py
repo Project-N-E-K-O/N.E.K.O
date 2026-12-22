@@ -2,7 +2,7 @@ import pytest
 from pathlib import Path
 from playwright.sync_api import Page, expect
 
-from tests.static_app_parts import add_js_parts
+from tests.static_app_parts import add_js_parts, add_migrated_domain_bundle
 
 
 @pytest.mark.frontend
@@ -23,7 +23,7 @@ def test_sync_memory_refresh_keeps_an_open_voice_session_running(mock_page: Page
         window.YuiGuideCommon={};
     }""")
     add_js_parts(mock_page, root / 'static/app/app-interpage')
-    mock_page.add_script_tag(path=str(root / 'static/app/app-chat-sync.js'))
+    add_migrated_domain_bundle(mock_page, 'app-chat-sync')
     mock_page.evaluate("window.nekoChatSync.requestMemoryRefresh('Neko')")
     assert mock_page.evaluate('window.syncProbe') == {'stopped': 0, 'cleared': 0, 'sent': []}
     assert mock_page.evaluate('window.appState.isRecording') is True
@@ -44,8 +44,20 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
     root = Path(__file__).resolve().parents[2]
     mock_page.goto('about:blank')
     mock_page.set_content('<div id="live2d-container"></div><div id="vrm-container"></div>'
-                          '<div id="mmd-container"></div><div id="status-toast" style="display:none"></div>'
-                          '<span id="status"></span>')
+                          '<div id="mmd-container"></div>')
+    # Use the actual notice hosts without booting the rest of the home page.
+    # The stylesheet controls visibility through the show/hide classes.
+    mock_page.evaluate("""html => {
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        for (const id of ['status', 'status-toast']) {
+            document.body.appendChild(template.content.getElementById(id));
+        }
+    }""", (root / 'templates/index.html').read_text(encoding='utf-8'))
+    for sheet in ('neko-ui.css', 'neko-notices.css'):
+        mock_page.add_style_tag(path=str(root / 'static/css' / sheet))
+    toast = mock_page.locator('#status-toast')
+    expect(toast).to_be_hidden()
     mock_page.evaluate("""({failure,restoration}) => {
         window.candidateFailure=failure;
         window.lanlan_config={lanlan_name:'Neko',model_type:'live2d'};
@@ -62,8 +74,9 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
             return{path,destroy(){}};
         }};
         window.invalidateModelManagerOverlapBounds=()=>{};
-        window.restoreLive2DIdleAnimationOnMainPage=()=>{};
         window.fetch=async(path,options)=>{
+            // Idle animation restoration reads character preferences separately from the receipt.
+            if(path==='/api/characters')return{ok:true,json:async()=>({'猫娘':{Neko:{}}})};
             if(path.startsWith('/api/config/page_config')){
                 window.syncProbe.configReads++;
                 if(restoration==='network')throw new Error('private restoration details');
@@ -80,7 +93,8 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
         };
     }""", {'failure': failure, 'restoration': restoration})
     mock_page.add_script_tag(path=str(root / 'static/live2d/live2d-model.js'))
-    mock_page.add_script_tag(path=str(root / 'static/app/app-ui/bootstrap-goodbye-and-toasts.js'))
+    mock_page.evaluate("() => { window.appState = window.appState || { dom: {} }; }")
+    add_js_parts(mock_page, root / 'static/app/app-ui')
     add_js_parts(mock_page, root / 'static/app/app-interpage')
     mock_page.evaluate("""() => {
         const realHandleModelReload=window.handleModelReload;
@@ -101,9 +115,11 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
             return realHandleModelReload(name,options);
         };
     }""")
-    mock_page.add_script_tag(path=str(root / 'static/app/app-chat-sync.js'))
+    add_migrated_domain_bundle(mock_page, 'app-chat-sync')
     mock_page.evaluate('window.nekoChatSync.notifyMediaChanged()')
-    expect(mock_page.locator('#status-toast')).to_be_visible()
+    expect(toast).to_be_visible()
+    expect(toast.locator('#status-toast-text')).to_be_visible()
+    expect(toast.locator('#status-toast-text')).to_have_text('Model switch failed')
     expect(mock_page.locator('#status')).to_have_text('Model switch failed')
     probe = mock_page.evaluate('window.syncProbe')
     assert probe['receipts'] == [{'loaded': failure == 'receipt'}]
@@ -139,10 +155,18 @@ def test_capsule_history_keeps_session_bubbles_without_sync_backfill(mock_page: 
     mock_page.route('**/api/chat-sync/**', sync_api)
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
     mock_page.add_init_script("""(() => {
+        // The bundled callback name is minified. Match the actual listener also
+        // used for memory refresh when the voice input lifecycle changes.
+        const subscribe = window.addEventListener.bind(window);
+        const refreshListeners = new Set();
+        window.addEventListener = (name, callback, ...args) => {
+            if (name === 'voice-input-lifecycle-changed') refreshListeners.add(callback);
+            return subscribe(name, callback, ...args);
+        };
         const schedule = window.setInterval.bind(window);
         window.syncRefreshPolls = [];
         window.setInterval = (callback, delay, ...args) => {
-            if (delay === 30000 && callback.name === 'flushMemoryRefresh') {
+            if (delay === 30000 && refreshListeners.has(callback)) {
                 window.syncRefreshPolls.push(callback);
             }
             return schedule(callback, delay, ...args);
@@ -439,6 +463,7 @@ def test_import_image_without_mime_converts_to_jpeg_attachment(
         "() => window.reactChatWindowHost"
         " && window.appButtons"
         " && typeof window.appButtons.importImageFilesToPendingList === 'function'"
+        " && typeof window.appButtons.sendTextPayload === 'function'"
     )
     mock_page.evaluate(
         """() => {
@@ -556,7 +581,9 @@ def test_drop_image_on_chat_imports_pending_attachment_without_navigation(
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost"
         " && window.appButtons"
+        " && typeof window.appButtons.sendTextPayload === 'function'"
         " && typeof window.appButtons.importImageFilesToPendingList === 'function'"
+        " && typeof window.appButtons.sendTextPayload === 'function'"
     )
     mock_page.evaluate(
         """() => {
@@ -1049,14 +1076,14 @@ def test_normalized_pending_image_clears_stale_avatar_position(
             );
         }"""
     )
+    # The React-only page keeps its pending thumbnails in a detached element.
     mock_page.wait_for_function(
-        "() => document.querySelector('#screenshots-list')"
-        " && document.querySelector('#screenshots-list').children.length === 1"
+        "() => window.appState.dom.screenshotsList?.children.length === 1"
     )
 
     result = mock_page.evaluate(
         """async () => {
-            const item = document.querySelector('#screenshots-list').children[0];
+            const item = window.appState.dom.screenshotsList.children[0];
             const hadAvatarPositionBefore = Object.prototype.hasOwnProperty.call(item.dataset, 'avatarPosition');
             await window.appButtons.normalizeAllPendingComposerAttachments();
             const state = window.reactChatWindowHost.getState();
@@ -1156,9 +1183,11 @@ def test_compact_history_drop_sends_only_dropped_image_and_restores_pending_atta
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost"
         " && window.appButtons"
+        " && typeof window.appButtons.sendTextPayload === 'function'"
         " && window.appChat"
         " && window.appState"
         " && typeof window.appButtons.sendCompactHistoryDropPayload === 'function'"
+        " && typeof window.appButtons.sendTextPayload === 'function'"
     )
     _install_chat_send_harness(mock_page, resolve_delay_ms=0)
 

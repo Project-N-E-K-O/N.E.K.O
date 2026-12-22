@@ -1241,14 +1241,21 @@ Live2DManager.prototype._setLive2DPeekControlsSuppressed = function (active) {
             if (!element[snapshotKey]) {
                 element[snapshotKey] = {
                     display: element.style.getPropertyValue('display'),
-                    displayPriority: element.style.getPropertyPriority('display'),
-                    pointerEvents: element.style.getPropertyValue('pointer-events'),
-                    pointerEventsPriority: element.style.getPropertyPriority('pointer-events')
+                    displayPriority: element.style.getPropertyPriority('display')
                 };
             }
             element.style.setProperty('display', 'none', 'important');
-            element.style.setProperty('pointer-events', 'none', 'important');
+            if (window.NekoPointerGate && typeof window.NekoPointerGate.blockElement === 'function') {
+                window.NekoPointerGate.blockElement(element, 'live2d-peek');
+            } else if (typeof element.setAttribute === 'function') {
+                element.setAttribute('data-neko-pe-blocked', 'true');
+            }
             return;
+        }
+        if (window.NekoPointerGate && typeof window.NekoPointerGate.unblockElement === 'function') {
+            window.NekoPointerGate.unblockElement(element, 'live2d-peek', { clearLegacyInlineNone: true });
+        } else if (typeof element.removeAttribute === 'function') {
+            element.removeAttribute('data-neko-pe-blocked');
         }
         const snapshot = element[snapshotKey];
         if (!snapshot) return;
@@ -1260,20 +1267,6 @@ Live2DManager.prototype._setLive2DPeekControlsSuppressed = function (active) {
                 element.style.setProperty('display', snapshot.display, snapshot.displayPriority || '');
             } else {
                 element.style.removeProperty('display');
-            }
-        }
-        if (
-            element.style.getPropertyValue('pointer-events') === 'none' &&
-            element.style.getPropertyPriority('pointer-events') === 'important'
-        ) {
-            if (snapshot.pointerEvents) {
-                element.style.setProperty(
-                    'pointer-events',
-                    snapshot.pointerEvents,
-                    snapshot.pointerEventsPriority || ''
-                );
-            } else {
-                element.style.removeProperty('pointer-events');
             }
         }
         try { delete element[snapshotKey]; } catch (_) { element[snapshotKey] = null; }
@@ -1312,7 +1305,9 @@ Live2DManager.prototype.clearLive2DPeek = function (reason = 'manual', options =
     }
     this._live2DPeekState = null;
     this.syncLive2DEffectiveInputLock();
-    if (document.body) {
+    if (window.NekoPointerGate && typeof window.NekoPointerGate.releaseScope === 'function') {
+        window.NekoPointerGate.releaseScope('neko-live2d-peek', 'live2d-peek');
+    } else if (document.body) {
         document.body.classList.remove('neko-live2d-peek');
     }
     this._setLive2DPeekControlsSuppressed(false);
@@ -1483,7 +1478,9 @@ Live2DManager.prototype._tryApplyLive2DPeek = async function (model, edgeContact
         headAnchorRatio: target.headAnchorRatio,
         visibleBounds: target.visibleBounds
     };
-    if (document.body) {
+    if (window.NekoPointerGate && typeof window.NekoPointerGate.acquireScope === 'function') {
+        window.NekoPointerGate.acquireScope('neko-live2d-peek', 'live2d-peek');
+    } else if (document.body) {
         document.body.classList.add('neko-live2d-peek');
     }
     this._setLive2DPeekControlsSuppressed(true);
@@ -1638,6 +1635,8 @@ function clearLive2DPeek(reason, options) {
     const manager = window.live2dManager;
     if (manager && typeof manager.clearLive2DPeek === 'function') {
         manager.clearLive2DPeek(reason, options);
+    } else if (window.NekoPointerGate && typeof window.NekoPointerGate.releaseScope === 'function') {
+        window.NekoPointerGate.releaseScope('neko-live2d-peek', 'live2d-peek');
     } else if (document.body) {
         document.body.classList.remove('neko-live2d-peek');
     }

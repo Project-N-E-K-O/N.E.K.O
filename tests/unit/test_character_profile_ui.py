@@ -5,11 +5,19 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_script
+from tests.static_app_parts import load_domain_sources_manifest
+from tests.support.shell_template import expand_init_domains
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "static/app/app-character-profile-sync.js"
+DOMAIN_HELPER = ROOT / "tests/helpers/flat-domain-source.cjs"
+
+
+def _install_profile_sync(page) -> None:
+    """Run the registered profile leaf in Chromium without requiring Vite output."""
+    page.add_script_tag(content=flat_domain_source("static/app/app-character-profile-sync.js"))
 
 
 def run_script(assertions):
@@ -45,10 +53,11 @@ def run_script(assertions):
             const panel=body.children.find(node=>node.id==='character-profile-sync-prompt');assert(panel?.open);
             await button(panel,accepted?'common.confirm':'common.cancel').events.click();
         }
-        vm.runInThisContext(fs.readFileSync(process.argv[1],'utf8'));
+        vm.runInThisContext(require(process.argv[1]).flatDomainScript('static/app/app-character-profile-sync.js'));
     """
-    script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(SCRIPT)))
-    result = run_node_script("node", script, capture_output=True, timeout=10)
+    script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(DOMAIN_HELPER)))
+    # The script only simulates in memory, so a runner stall after it started may run it once more.
+    result = run_node_script("node", script, rerun_safe=True, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
 
 
@@ -311,37 +320,36 @@ def test_after_save_swallows_fallback_prompt_failure_and_preserves_local_save():
 
 
 @pytest.mark.parametrize('theme,hover', [('light', False), ('light', True), ('dark', False), ('dark', True)])
-def test_primary_sync_buttons_have_readable_text_across_the_gradient(theme, hover):
+def test_sync_dialog_buttons_keep_the_library_look(theme, hover):
+    """chat_sync.css only relaxes the height of long labels; colour and fill stay the library's."""
     from playwright.sync_api import sync_playwright
 
+    look = "node=>{const s=getComputedStyle(node);return [s.color,s.backgroundImage,s.backgroundColor,s.borderTopColor,s.borderTopLeftRadius];}"
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
             page = browser.new_page()
-            page.set_content(f'<html data-theme="{theme}"><body><dialog id="chat-sync-dialog" open>'
-                             '<button class="chat-sync-button">Cloud model</button><button class="chat-sync-recover">Recover</button></dialog>'
-                             '<dialog id="character-profile-sync-dialog" open><button class="chat-sync-button">Import</button><p class="chat-sync-status" role="status"></p></dialog>'
-                             '<dialog id="character-profile-sync-prompt" open><button class="chat-sync-button">Confirm</button></dialog></body></html>')
-            page.add_style_tag(path=str(ROOT / 'static/css/chat_sync.css'))
-            assert page.get_by_role('status').evaluate('node=>getComputedStyle(node).display') != 'none'
-            for button in page.locator('button').all():
+            page.set_content(f'<html data-theme="{theme}"><body><button class="nk-btn nk-btn--primary">Library</button>'
+                             '<dialog id="chat-sync-dialog" open>'
+                             '<button class="chat-sync-button nk-btn nk-btn--primary">Cloud model</button>'
+                             '<button class="chat-sync-recover nk-btn nk-btn--primary">Recover</button></dialog>'
+                             '<dialog id="character-profile-sync-dialog" open><button class="chat-sync-button nk-btn nk-btn--primary">Import</button><p class="chat-sync-status" role="status">Saved</p></dialog>'
+                             '<dialog id="character-profile-sync-prompt" open><button class="chat-sync-button nk-btn nk-btn--primary">Confirm</button></dialog></body></html>')
+            # The served order: index.css and character_card_manager.css import chat_sync.css first.
+            for stylesheet in ('chat_sync', 'neko-ui'):
+                page.add_style_tag(path=str(ROOT / f'static/css/{stylesheet}.css'))
+            # Disjoint native dialog fixtures overlap by default; position only this test's hosts.
+            page.add_style_tag(content='dialog{position:relative !important;inset:auto !important;margin:20px !important}*{transition:none !important;animation:none !important}')
+            assert page.get_by_role('status').is_visible()
+            library = page.locator('body > button')
+            if hover:
+                library.hover()
+            expected = library.evaluate(look)
+            assert 'gradient' in expected[1]
+            for button in page.locator('dialog button').all():
                 if hover:
-                    # Disjoint native dialog fixtures overlap by default; position only this test's host.
-                    button.locator('..').evaluate("node=>{node.style.position='relative';node.style.margin='20px';}")
                     button.hover()
-                minimum = button.evaluate("""node=>{
-                    const style=getComputedStyle(node), rgb=value=>value.match(/[\\d.]+/g).slice(0,3).map(Number);
-                    const text=rgb(style.color), stops=style.backgroundImage.match(/rgba?\\([^)]+\\)/g).map(rgb);
-                    const luminance=values=>values.map(value=>value/255).map(value=>value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4)
-                        .reduce((sum,value,index)=>sum+value*[0.2126,0.7152,0.0722][index],0);
-                    const foreground=luminance(text), ratios=[];
-                    for(let i=0;i<=20;i++){
-                        const background=luminance(stops[0].map((value,index)=>value+(stops[1][index]-value)*i/20));
-                        ratios.push((Math.max(foreground,background)+0.05)/(Math.min(foreground,background)+0.05));
-                    }
-                    return Math.min(...ratios);
-                }""")
-                assert minimum >= 4.5
+                assert button.evaluate(look) == expected
         finally:
             browser.close()
 
@@ -391,7 +399,7 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
             page = browser.new_page(viewport={'width': width, 'height': 700})
             page.route('**/*', lambda route: route.abort())
             page.set_content(f'<html data-theme="{theme}"><body></body></html>')
-            for stylesheet in (entry, 'dark-mode', 'chat_sync'):
+            for stylesheet in ('chat_sync', entry, 'dark-mode', 'neko-ui'):
                 page.add_style_tag(path=str(ROOT / 'static/css' / (stylesheet + '.css')))
             page.evaluate("""labels=>{
                 window.t=key=>key.split('.').reduce((value,part)=>value?.[part],labels)||key;
@@ -404,7 +412,7 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
                     return {ok:!path.endsWith('/cloud/characters'),json:async()=>({detail:'chat_sync_unavailable'})};
                 };
             }""", labels)
-            page.add_script_tag(path=str(SCRIPT))
+            _install_profile_sync(page)
             # The Pet and Chat preloads collect .neko-dialog and [role="dialog"] respectively.
             # A browser click alone bypasses Windows' native input region.
             desktop_panel = '.neko-dialog[role="dialog"]:not(.neko-dialog-overlay)'
@@ -420,7 +428,9 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
             modal = page.locator('#character-profile-sync-dialog')
             assert modal.evaluate('(node,selector)=>node.matches(selector)', desktop_panel)
             assert modal.get_by_role('status').inner_text() == labels['chatSync']['profileSaveFailed']
-            assert modal.evaluate('(node)=>getComputedStyle(node).borderRadius') == '22px'
+            # The library's popup (neko-ui.css) draws it, also over the old night rule for .neko-dialog.
+            assert modal.evaluate('(node)=>getComputedStyle(node).borderRadius') == '36px'
+            assert 'gradient' in modal.evaluate('(node)=>getComputedStyle(node).backgroundImage')
             bounds = modal.bounding_box()
             assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width
             assert bounds['y'] >= 0 and bounds['y'] + bounds['height'] <= 700
@@ -458,6 +468,55 @@ def test_late_resolve_receipt_never_closes_a_new_dialog():
             const pending=choice(first,'local').events.click();first.close();
             await window.nekoCharacterProfileSync.review(uid,candidate);const second=body.children[0];assert.notEqual(first,second);
             release();await pending;assert(second.open);assert.equal(body.children[0],second);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
+def test_reimport_removes_deleted_hint_only_after_success():
+    run_script(r"""
+        (async()=>{
+            let retry=false;
+            response=path=>{
+                if(path.endsWith('/characters'))return {characters:[{characterSyncId:uid,displayName:'Role',locallyDeleted:true}]};
+                if(path.endsWith('/profile'))return {profile,revision:3,profileHash:'e'.repeat(64)};
+                if(!retry)throw new Error('failed');
+                return {displayName:'Role',existing:false};
+            };
+            await window.nekoCharacterProfileSync.cloudImport();const panel=body.children[0];
+            await button(panel,'chatSync.cloudRoleLocallyDeleted').events.click();
+            const hint=()=>flatten(panel).some(n=>n.textContent==='chatSync.cloudLocallyDeletedHint');
+            const create=button(panel,'chatSync.cloudCreate');
+            await create.events.click();assert(hint());
+            retry=true;await create.events.click();assert(!hint());assert(button(panel,'Role'));
+            assert(flatten(panel).find(n=>n.dataset.cloudAction==='delete').disabled);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
+def test_reimport_updates_reselected_preview_without_touching_another_role():
+    run_script(r"""
+        (async()=>{
+            const other='b'.repeat(32);
+            let finish;
+            response=path=>{
+                if(path.endsWith('/characters'))return {characters:[
+                    {characterSyncId:uid,displayName:'Role',locallyDeleted:true},
+                    {characterSyncId:other,displayName:'Other'}]};
+                if(path.endsWith('/profile'))return {profile,revision:3,profileHash:'e'.repeat(64)};
+                return new Promise(resolve=>finish=resolve);
+            };
+            await window.nekoCharacterProfileSync.cloudImport();const panel=body.children[0];
+            const choose=button(panel,'chatSync.cloudRoleLocallyDeleted');
+            const del=()=>flatten(panel).find(n=>n.dataset.cloudAction==='delete');
+            await choose.events.click();
+            const pending=button(panel,'chatSync.cloudCreate').events.click();
+            await button(panel,'Other').events.click();assert(!del().disabled);
+            await choose.events.click();
+            const current=del();
+            finish({displayName:'Role',existing:false});await pending;
+            assert(!flatten(panel).some(n=>n.textContent==='chatSync.cloudLocallyDeletedHint'));
+            assert(current.disabled);assert(button(panel,'Role'));
+            await button(panel,'Other').events.click();assert(!del().disabled);
         })().catch(e=>{console.error(e);process.exitCode=1;});
     """)
 
@@ -504,12 +563,16 @@ def test_review_refreshes_cards_only_after_remote_apply_without_replacing_draft(
                 };
                 window.fetch = async () => ({ok: success, json: async () => success ? {} : {detail: 'profile_revision_conflict'}});
             }""", success)
-            page.add_script_tag(path=str(SCRIPT))
+            page.add_script_tag(path=str(ROOT / "static/avatar/avatar-ui-icons.js"))
+            _install_profile_sync(page)
             page.evaluate("""async () => {
                 const local = {schemaVersion: 1, name: 'Synthetic', nickname: '', systemPrompt: '', fields: [], persona: null};
                 await window.nekoCharacterProfileSync.review('a'.repeat(32), {local, head: {...local, name: 'Cloud Name'},
                     local_hash: 'b'.repeat(64), head_revision: 2, conflict: true, renameRequired: true});
             }""")
+            # The header icon comes from the registry, drawn as soon as the dialog opens.
+            drawn = page.locator('#character-profile-sync-dialog .chat-sync-dialog-header svg[data-nk-icon="x"]')
+            assert drawn.evaluate("node => node.childElementCount > 0")
             page.locator(f'[data-profile-choice="{choice}"]').click()
             if choice == "remote":
                 page.locator('#character-profile-sync-prompt').get_by_role('button', name='common.confirm', exact=True).click()
@@ -527,13 +590,21 @@ def test_review_refreshes_cards_only_after_remote_apply_without_replacing_draft(
 
 
 def test_all_served_entrypoints_and_eight_locales_cover_profile_labels():
-    """Classic scripts are served directly; template inclusion is the runtime entry."""
+    """The shell must register the domain and activate it on every profile page."""
+    assert "app-character-profile-sync" in load_domain_sources_manifest()["domains"]
     for filename in ("index.html", "chat.html", "character_card_manager.html"):
-        assert "/static/app/app-character-profile-sync.js" in (ROOT / "templates" / filename).read_text(encoding="utf-8")
+        template = (ROOT / "templates" / filename).read_text(encoding="utf-8")
+        assert 'data-init-domain="app-character-profile-sync"' in expand_init_domains(template)
     locales = [json.loads((ROOT / "static/locales" / (language + ".json")).read_text(encoding="utf-8"))["chatSync"]
                for language in ("en", "es", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW")]
     assert all(locale.keys() == locales[0].keys() for locale in locales)
-    for key in ("profileConflict", "profileNeedsBinding", "profileStyle", "profileName", "cloudNameConflict", "cloudCreate"):
+    for key in (
+        "profileConflict", "profileNeedsBinding", "profileStyle", "profileName",
+        "cloudNameConflict", "cloudCreate", "cloudDeleteRole", "cloudDeleteConfirmTitle",
+        "cloudDeleteConfirmMessage", "cloudDeleteConfirmAction", "cloudDeleted",
+        "cloudDeleteFailed", "cloudDeleteBoundForbidden", "cloudRoleLocallyDeleted",
+        "cloudLocallyDeletedHint",
+    ):
         assert all(locale[key] for locale in locales)
 
 
@@ -614,7 +685,7 @@ def test_real_card_switch_is_compact_defaults_from_saved_state_and_has_no_long_h
                 window.setInterval=()=>1;window.fetchCalls=[];
                 window.fetch=async path=>{fetchCalls.push(path);return {ok:true,json:async()=>({characters:[role]})};};
             }""", {'displayName': 'Synthetic', 'characterSyncId': 'a' * 32, 'binding': binding, 'syncEnabled': choice})
-            page.add_script_tag(path=str(SCRIPT))
+            _install_profile_sync(page)
             page.evaluate("""async ({code,isNew})=>{
                 const form=document.querySelector('form');
                 new Function('form','isNew','name',code)(form,isNew,'Synthetic');
@@ -625,7 +696,8 @@ def test_real_card_switch_is_compact_defaults_from_saved_state_and_has_no_long_h
             assert page.locator('.character-chat-sync-row').inner_text().splitlines()[0] == 'Sync character and chats (including history)'
             # The existing advanced recovery entry remains available on saved cards.
             assert page.get_by_text('chatSync.moreOptions').count() == (0 if is_new else 1)
-            assert page.locator('.character-chat-sync-row').bounding_box()['height'] < 80
+            # The whole sentence shows instead of an ellipsis: at most three lines on this narrow page.
+            assert page.locator('.character-chat-sync-row').bounding_box()['height'] <= 80
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             toggle.focus();toggle.press('Space')
             assert toggle.is_checked() != expected
@@ -755,7 +827,7 @@ def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabl
                     new Function('form', 'isNew', 'name', code)(form, isNew, name);
                 };
             }""", {'enabled': enabled, 'backupBusy': backup_busy, 'code': switch_code})
-            page.add_script_tag(path=str(SCRIPT))
+            _install_profile_sync(page)
             page.add_script_tag(content=save_code)
             result = page.evaluate("""async enabled => {
                 buildCatgirlDetailForm('Synthetic', {}, false, document.getElementById('editor'));
@@ -927,6 +999,7 @@ def test_card_assist_generation_cannot_read_or_change_sync_choice(card_assist_fo
 
 @pytest.mark.parametrize('enabled', [False, True])
 def test_card_field_autosave_excludes_sync_control(card_assist_form, enabled):
+    card_assist_form.add_script_tag(path=str(ROOT / 'static/js/character_card_manager/card-form-and-actions.js'))
     result = card_assist_form.evaluate("""async enabled => {
         const form = document.querySelector('form');
         const toggle = form.querySelector('[role="switch"]');
@@ -982,3 +1055,400 @@ def test_manager_dialog_removes_its_keydown_listener_on_every_close(card_assist_
         assert overlay.count() == 0
         assert page.evaluate("window.answer") == expected
         assert page.evaluate("keyHandlers.size") == 0, action
+
+
+@pytest.mark.parametrize("order", ["preview_first", "delete_first", "other_selected", "delete_failed"])
+def test_cloud_delete_with_pending_preview(order):
+    run_script(r"""
+        (async()=>{
+            const order=ORDER, other='b'.repeat(32), tick=()=>new Promise(resolve=>setImmediate(resolve));
+            let resolvePreview, finishDelete, rejectDelete, reads=0;
+            response=(path,init)=>{
+                if(path.endsWith('/characters'))return {characters:[
+                    {characterSyncId:uid,displayName:'First'}, {characterSyncId:other,displayName:'Other'}]};
+                if(init?.method==='DELETE')return new Promise((resolve,reject)=>{finishDelete=resolve;rejectDelete=reject;});
+                if(path.endsWith(other+'/profile'))return {profile:null};
+                if(path.endsWith(uid+'/profile') && ++reads===2)return new Promise(resolve=>resolvePreview=resolve);
+                return {profile,revision:3,profileHash:'e'.repeat(64)};
+            };
+            await window.nekoCharacterProfileSync.cloudImport();
+            const panel=body.children[0], choose=button(panel,'First');
+            const del=()=>flatten(panel).find(n=>n.dataset.cloudAction==='delete');
+            const create=()=>button(panel,'chatSync.cloudCreate');
+            await choose.events.click();
+            const next=choose.events.click();await tick();
+            const deleting=del().events.click();await tick();
+            const prompt=body.children.find(n=>n.id==='character-profile-sync-prompt');
+            await button(prompt,'chatSync.cloudDeleteConfirmAction').events.click();await tick();
+            if(order==='preview_first'||order==='delete_failed'){
+                resolvePreview({profile});await next;
+                assert(del().disabled && create().disabled && choose.disabled);
+                await create().events.click();await del().events.click();
+                assert(!calls.some(c=>c.path.endsWith('/import')));
+            }
+            if(order==='delete_failed'){
+                rejectDelete(new Error('failed'));await deleting;
+                assert(!del().disabled && !create().disabled && !choose.disabled);
+                return;
+            }
+            if(order==='other_selected')await button(panel,'Other').events.click();
+            finishDelete({deleted:true});await deleting;
+            if(order!=='preview_first'){resolvePreview({profile});await next;}
+            assert(!button(panel,'First'));
+            assert.equal(calls.filter(c=>c.init?.method==='DELETE').length,1);
+            if(order==='other_selected'){
+                assert(del() && !del().disabled && !create());
+                assert(flatten(panel).some(n=>n.textContent==='chatSync.cloudProfileEmpty'));
+            }else assert(!panel.querySelector('[data-profile-preview]'));
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """.replace("ORDER", json.dumps(order)))
+
+
+def test_cloud_role_delete_requires_second_confirmation_and_removes_role_on_success():
+    """Deleting a cloud role requires explicit confirmation and removes the deleted item from the dialog."""
+    run_script(r"""
+        (async()=>{
+            const deletedUid='b'.repeat(32);
+            response=(path,init)=>{
+                if(path.endsWith('/cloud/characters'))return{characters:[
+                    {characterSyncId:uid,displayName:'Bound Role',boundLocally:true,locallyDeleted:false},
+                    {characterSyncId:deletedUid,displayName:'Orphan Role',boundLocally:false,locallyDeleted:true},
+                ]};
+                if(path.endsWith('/profile'))return{profile:null,revision:0,profileHash:null};
+                if(init&&init.method==='DELETE'&&path==='/api/chat-sync/cloud/characters/'+deletedUid){
+                    return{characterSyncId:deletedUid,deleted:true};
+                }
+                throw new Error('Unexpected API: '+path);
+            };
+            await window.nekoCharacterProfileSync.cloudImport();
+            const panel=body.children[0];
+            assert.equal(calls.length,1);
+
+            // Bound role disables delete button and shows bound hint.
+            await button(panel,'Bound Role').events.click();
+            const boundDel=flatten(panel).find(n=>n.dataset.cloudAction==='delete');
+            assert(boundDel&&boundDel.disabled===true);
+            assert(flatten(panel).some(n=>n.textContent==='chatSync.cloudDeleteBoundForbidden'));
+
+            // Locally deleted role uses locallyDeleted label and allows deleting even with empty profile.
+            const orphanBtn=button(panel,'chatSync.cloudRoleLocallyDeleted');
+            assert(orphanBtn);
+            await orphanBtn.events.click();
+            assert(flatten(panel).some(n=>n.textContent==='chatSync.cloudLocallyDeletedHint'));
+            assert(flatten(panel).some(n=>n.textContent==='chatSync.cloudProfileEmpty'));
+            const orphanDel=flatten(panel).find(n=>n.dataset.cloudAction==='delete');
+            assert(orphanDel&&!orphanDel.disabled);
+
+            // Cancelling second confirmation sends no DELETE request.
+            const cancelAttempt=orphanDel.events.click();
+            await new Promise(resolve=>setImmediate(resolve));
+            const promptCancel=body.children.find(n=>n.id==='character-profile-sync-prompt');
+            assert(promptCancel&&promptCancel.open);
+            await button(promptCancel,'common.cancel').events.click();
+            await cancelAttempt;
+            assert(!calls.some(c=>c.init&&c.init.method==='DELETE'));
+
+            // Confirming second confirmation sends DELETE and removes button & preview.
+            const confirmAttempt=orphanDel.events.click();
+            await new Promise(resolve=>setImmediate(resolve));
+            const promptConfirm=body.children.find(n=>n.id==='character-profile-sync-prompt');
+            assert(promptConfirm&&promptConfirm.open);
+            await button(promptConfirm,'chatSync.cloudDeleteConfirmAction').events.click();
+            await confirmAttempt;
+            const delCalls=calls.filter(c=>c.init&&c.init.method==='DELETE');
+            assert.equal(delCalls.length,1);
+            assert.equal(delCalls[0].path,'/api/chat-sync/cloud/characters/'+deletedUid);
+            assert(!flatten(panel).includes(orphanBtn));
+            assert(!panel.querySelector('[data-profile-preview]'));
+            assert(flatten(panel).some(n=>n.textContent==='chatSync.cloudDeleted'));
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 375)])
+def test_cloud_delete_browser_flow_in_light_and_dark_themes(theme, width):
+    """Real browser verification of cloud role delete preview, 2nd confirmation, and removal."""
+    from playwright.sync_api import sync_playwright
+
+    labels = json.loads((ROOT / "static/locales/zh-CN.json").read_text(encoding="utf-8"))
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 700})
+            page.route("**/*", lambda route: route.abort())
+            page.set_content(f'<html data-theme="{theme}"><body></body></html>')
+            page.add_style_tag(path=str(ROOT / "static/css/chat_sync.css"))
+            page.add_style_tag(path=str(ROOT / "static/css/neko-ui.css"))
+            page.evaluate("""labels => {
+                window.deletedRequests = [];
+                window.t = (key, values) => {
+                    const [ns, name] = key.split('.');
+                    let text = (labels[ns] && labels[ns][name]) || key;
+                    if (values) {
+                        for (const [k, v] of Object.entries(values)) {
+                            text = text.replaceAll('{{' + k + '}}', String(v));
+                        }
+                    }
+                    return text;
+                };
+                const orphanUid = 'b'.repeat(32);
+                const profile = {schemaVersion: 1, name: 'OrphanCat', nickname: 'Cat', systemPrompt: 'Prompt', fields: [], persona: null};
+                window.fetch = async (path, init) => {
+                    if (path === '/api/chat-sync/cloud/characters') {
+                        return {ok: true, json: async () => ({characters: [
+                            {characterSyncId: orphanUid, displayName: 'OrphanCat', boundLocally: false, locallyDeleted: true},
+                        ]})};
+                    }
+                    if (path === '/api/chat-sync/cloud/characters/' + orphanUid + '/profile') {
+                        return {ok: true, json: async () => ({profile, revision: 1, profileHash: 'a'.repeat(64)})};
+                    }
+                    if (init && init.method === 'DELETE' && path === '/api/chat-sync/cloud/characters/' + orphanUid) {
+                        window.deletedRequests.push(path);
+                        return {ok: true, json: async () => ({characterSyncId: orphanUid, deleted: true})};
+                    }
+                    return {ok: false, json: async () => ({detail: 'unexpected'})};
+                };
+            }""", labels)
+            _install_profile_sync(page)
+            page.evaluate("window.nekoCharacterProfileSync.cloudImport()")
+            modal = page.locator("#character-profile-sync-dialog")
+            modal.wait_for(state="visible")
+            role_btn = modal.locator(".chat-sync-role-list button")
+            assert role_btn.count() == 1
+            assert "本机已删除" in role_btn.inner_text()
+            role_btn.click()
+            del_btn = modal.locator('[data-cloud-action="delete"]')
+            del_btn.wait_for(state="visible")
+            bounds = modal.bounding_box()
+            assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width + 1
+            # Click delete -> second confirmation prompt appears above modal.
+            del_btn.click()
+            prompt = page.locator("#character-profile-sync-prompt")
+            prompt.wait_for(state="visible")
+            assert "一并删除本机上的这个角色" in prompt.inner_text()
+            prompt.get_by_role("button", name=labels["chatSync"]["cloudDeleteConfirmAction"], exact=True).click()
+            prompt.wait_for(state="detached")
+            page.wait_for_function("window.deletedRequests.length === 1")
+            assert modal.locator(".chat-sync-role-list button").count() == 0
+            assert modal.locator("[data-profile-preview]").count() == 0
+            assert "已从云端永久删除" in modal.get_by_role("status").inner_text()
+        finally:
+            browser.close()
+
+
+def test_cloud_import_offers_installation_and_role_recovery_when_quarantined():
+    """Quarantined cloud list and pending-role import both offer direct recovery inside cloudImport."""
+    run_script(r"""
+        (async()=>{
+            let quarantined=true, rolePending=true, refreshedCards=0;
+            window.loadCharacterCards=async()=>{refreshedCards++;};
+            global.fetch=async(path,init)=>{
+                calls.push({path,init});
+                if(path==='/api/chat-sync/cloud/characters'){
+                    if(quarantined)return{ok:false,json:async()=>({detail:'chat_sync_writer_recovery_required'})};
+                    return{ok:true,json:async()=>({characters:[
+                        {characterSyncId:uid,displayName:'CloudCat',boundLocally:false,locallyDeleted:true},
+                    ]})};
+                }
+                if(path==='/api/chat-sync/recovery/preview'){
+                    assert.equal(init.method,'POST');
+                    assert.equal(init.body,undefined);
+                    quarantined=false;
+                    return{ok:true,json:async()=>({deletions:{count:0}})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/profile'){
+                    return{ok:true,json:async()=>({profile,revision:2,profileHash:'f'.repeat(64)})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/import'){
+                    if(rolePending)return{ok:false,json:async()=>({detail:'chat_sync_writer_recovery_required'})};
+                    return{ok:true,json:async()=>({characterSyncId:uid,displayName:'CloudCat',existing:false,enabled:true})};
+                }
+                if(path==='/api/chat-sync/status'){
+                    return{ok:true,json:async()=>({writerRecoveryRequired:false,characters:[
+                        {displayName:'CloudCat',characterSyncId:uid,binding:{writerRecoveryRequired:rolePending}},
+                    ]})};
+                }
+                if(path==='/api/chat-sync/characters/'+uid+'/recovery/preview'){
+                    assert.equal(init.method,'POST');
+                    assert.equal(init.body,undefined);
+                    rolePending=false;
+                    return{ok:true,json:async()=>({deletions:{count:0}})};
+                }
+                throw new Error('Unexpected path: '+path);
+            };
+            await window.nekoCharacterProfileSync.cloudImport();
+            const panel=body.children[0];
+            assert(flatten(panel).some(n=>n.textContent==='chatSync.writerRecoveryRequired'));
+            const installRecover=flatten(panel).find(n=>n.dataset.syncAction==='recover');
+            assert(installRecover && installRecover.textContent==='chatSync.recoverWriter');
+
+            // Clicking recover runs installation recovery and reloads the cloud character list.
+            await installRecover.events.click();
+            assert(!flatten(panel).some(n=>n.dataset.syncAction==='recover'));
+            const roleBtn=button(panel,'chatSync.cloudRoleLocallyDeleted');
+            assert(roleBtn);
+
+            // Clicking import when the role still has pending recovery evidence refreshes cards
+            // and offers per-role recovery directly.
+            await roleBtn.events.click();
+            await button(panel,'chatSync.cloudCreate').events.click();
+            assert.equal(refreshedCards,1);
+            const roleRecover=flatten(panel).find(n=>n.dataset.syncAction==='recover');
+            assert(roleRecover);
+            await roleRecover.events.click();
+            assert(calls.some(c=>c.path==='/api/chat-sync/characters/'+uid+'/recovery/preview'));
+            assert(button(panel,'chatSync.cloudRoleLocallyDeleted'));
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
+def test_cloud_import_refreshes_cards_after_close_and_skips_stale_role_recovery():
+    """Closing cloudImport mid-import still refreshes cards, and stale errors never trigger per-role recovery."""
+    run_script(r"""
+        (async()=>{
+            // 1) Closing the dialog while POST /import is in flight still calls loadCharacterCards() on success.
+            let resolveImport, refreshedCards=0;
+            window.loadCharacterCards=async()=>{refreshedCards++;};
+            global.fetch=async(path,init)=>{
+                calls.push({path,init});
+                if(path==='/api/chat-sync/cloud/characters'){
+                    return{ok:true,json:async()=>({characters:[
+                        {characterSyncId:uid,displayName:'CloudCat',boundLocally:false,locallyDeleted:false},
+                    ]})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/profile'){
+                    return{ok:true,json:async()=>({profile,revision:2,profileHash:'f'.repeat(64)})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/import'){
+                    return new Promise(r=>{resolveImport=r;});
+                }
+                throw new Error('Unexpected path: '+path);
+            };
+            await window.nekoCharacterProfileSync.cloudImport();
+            const panel1=body.children[0];
+            await button(panel1,'CloudCat').events.click();
+            const importPromise=button(panel1,'chatSync.cloudCreate').events.click();
+            await Promise.resolve();
+            panel1.close();
+            resolveImport({ok:true,json:async()=>({characterSyncId:uid,displayName:'CloudCat',existing:false,enabled:true})});
+            await importPromise;
+            assert.equal(refreshedCards,1);
+
+            // 2) If /import hits a stale installation-quarantine error (already recovered elsewhere)
+            //    and the existing paused local role has binding.writerRecoveryRequired === false,
+            //    cloudImport must NOT offer or invoke per-role recovery (which would re-enable it).
+            calls.length=0;
+            let importErrOnce=true, rolePending=false;
+            global.fetch=async(path,init)=>{
+                calls.push({path,init});
+                if(path==='/api/chat-sync/cloud/characters'){
+                    return{ok:true,json:async()=>({characters:[
+                        {characterSyncId:uid,displayName:'CloudCat',boundLocally:true,locallyDeleted:false},
+                    ]})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/profile'){
+                    return{ok:true,json:async()=>({profile,revision:2,profileHash:'f'.repeat(64)})};
+                }
+                if(path==='/api/chat-sync/cloud/characters/'+uid+'/import'){
+                    if(importErrOnce){
+                        importErrOnce=false;
+                        return{ok:false,json:async()=>({detail:'chat_sync_writer_recovery_required'})};
+                    }
+                    return{ok:false,json:async()=>({detail:'chat_sync_writer_recovery_required'})};
+                }
+                if(path==='/api/chat-sync/status'){
+                    return{ok:true,json:async()=>({writerRecoveryRequired:false,characters:[
+                        {displayName:'CloudCat',characterSyncId:uid,binding:{generation:2,writerRecoveryRequired:rolePending}},
+                    ]})};
+                }
+                if(path==='/api/chat-sync/characters/'+uid+'/recovery/preview'){
+                    throw new Error('Must not call per-role recovery when role is not pending');
+                }
+                throw new Error('Unexpected path: '+path);
+            };
+            await window.nekoCharacterProfileSync.cloudImport();
+            const panel2=body.children[0];
+            await button(panel2,'CloudCat').events.click();
+            await button(panel2,'chatSync.cloudCreate').events.click();
+            assert(!flatten(panel2).some(n=>n.dataset.syncAction==='recover'));
+            assert(!calls.some(c=>c.path==='/api/chat-sync/characters/'+uid+'/recovery/preview'));
+            assert.equal(refreshedCards,2);
+            assert(button(panel2,'CloudCat'));
+
+            // 3) If rolePending was true when the button appeared, but cleared before clicking Recover,
+            //    clicking Recover re-checks /status and skips POST /characters/{uid}/recovery/preview.
+            rolePending=true;
+            await button(panel2,'CloudCat').events.click();
+            await button(panel2,'chatSync.cloudCreate').events.click();
+            const recoverBtn=flatten(panel2).find(n=>n.dataset.syncAction==='recover');
+            assert(recoverBtn);
+            rolePending=false;
+            await recoverBtn.events.click();
+            assert(!calls.some(c=>c.path==='/api/chat-sync/characters/'+uid+'/recovery/preview'));
+            assert(!flatten(panel2).some(n=>n.dataset.syncAction==='recover'));
+            assert(button(panel2,'CloudCat'));
+            panel2.close();
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 375)])
+def test_cloud_import_installation_recovery_browser_flow(theme, width):
+    """Real Chromium verification of quarantined cloudImport recovery in light/dark themes."""
+    from playwright.sync_api import sync_playwright
+
+    labels = json.loads((ROOT / "static/locales/zh-CN.json").read_text(encoding="utf-8"))
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 700})
+            page.route("**/*", lambda route: route.abort())
+            page.set_content(f'<html data-theme="{theme}"><body></body></html>')
+            page.add_style_tag(path=str(ROOT / "static/css/chat_sync.css"))
+            page.add_style_tag(path=str(ROOT / "static/css/neko-ui.css"))
+            page.evaluate("""labels => {
+                window.quarantined = true;
+                window.recoveryCalls = [];
+                window.t = (key, values) => {
+                    const [ns, name] = key.split('.');
+                    let text = (labels[ns] && labels[ns][name]) || key;
+                    if (values) {
+                        for (const [k, v] of Object.entries(values)) {
+                            text = text.replaceAll('{{' + k + '}}', String(v));
+                        }
+                    }
+                    return text;
+                };
+                window.fetch = async (path, init) => {
+                    if (path === '/api/chat-sync/cloud/characters') {
+                        if (window.quarantined) {
+                            return {ok: false, json: async () => ({detail: 'chat_sync_writer_recovery_required'})};
+                        }
+                        return {ok: true, json: async () => ({characters: [
+                            {characterSyncId: 'b'.repeat(32), displayName: 'RecoveredCat', boundLocally: false, locallyDeleted: true},
+                        ]})};
+                    }
+                    if (path === '/api/chat-sync/recovery/preview' && init && init.method === 'POST') {
+                        window.recoveryCalls.push(path);
+                        window.quarantined = false;
+                        return {ok: true, json: async () => ({deletions: {count: 0}})};
+                    }
+                    return {ok: false, json: async () => ({detail: 'unexpected'})};
+                };
+            }""", labels)
+            _install_profile_sync(page)
+            page.evaluate("window.nekoCharacterProfileSync.cloudImport()")
+            modal = page.locator("#character-profile-sync-dialog")
+            modal.wait_for(state="visible")
+            recover_btn = modal.locator('[data-sync-action="recover"]')
+            recover_btn.wait_for(state="visible")
+            bounds = modal.bounding_box()
+            assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width + 1
+            assert labels["chatSync"]["writerRecoveryRequired"] in modal.get_by_role("status").inner_text()
+            recover_btn.click()
+            page.wait_for_function("window.recoveryCalls.length === 1")
+            modal.locator(".chat-sync-role-list button").wait_for(state="visible")
+            assert modal.locator('[data-sync-action="recover"]').count() == 0
+            assert "RecoveredCat" in modal.locator(".chat-sync-role-list button").inner_text()
+        finally:
+            browser.close()

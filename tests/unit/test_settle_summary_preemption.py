@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from memory.recent import CompressedRecentHistoryManager
@@ -24,12 +24,12 @@ from utils.llm_client import AIMessage, HumanMessage, SystemMessage, messages_fr
 
 
 class _FakeConfig:
-    def __init__(self, lanlan_name: str, recent_path: str):
-        self._lanlan_name = lanlan_name
+    def __init__(self, character_name: str, recent_path: str):
+        self._character_name = character_name
         self._recent_path = recent_path
 
     async def aget_character_data(self):
-        return (None, None, None, None, {}, None, None, None, {self._lanlan_name: self._recent_path})
+        return (None, None, None, None, {}, None, None, None, {self._character_name: self._recent_path})
 
 
 @pytest.fixture(autouse=True)
@@ -157,20 +157,20 @@ async def test_unified_settlement_endpoints_defer_summary_under_settle_lock_and_
 
     seen = []
 
-    async def update_history(messages, lanlan_name, *, detailed=False, defer_summary=False, on_compress_done=None, **_kwargs):
+    async def update_history(messages, character_name, *, detailed=False, defer_summary=False, on_compress_done=None, **_kwargs):
         seen.append((
             [m.content for m in messages],
-            lanlan_name,
+            character_name,
             detailed,
             defer_summary,
             on_compress_done,
-            runtime._get_settle_lock(lanlan_name).locked(),
+            runtime._get_settle_lock(character_name).locked(),
         ))
 
     index_locks = []
 
-    async def strict_store(_uid, _messages, lanlan_name):
-        index_locks.append(runtime._get_settle_lock(lanlan_name).locked())
+    async def strict_store(_uid, _messages, character_name):
+        index_locks.append(runtime._get_settle_lock(character_name).locked())
 
     warmup = MagicMock()
     # Wire summary_in_background=False is accepted for compatibility, yet summary still defers.

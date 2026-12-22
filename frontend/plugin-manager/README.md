@@ -1,140 +1,70 @@
-# N.E.K.O 插件管理系统前端
+# NekoPower 控制台前端（插件管理器）
 
-## 项目结构
+桌面端和网页端的 NekoPower 窗口：使魔、插件、知识库、设置，以及开发者中心（插件工坊、打包、运行记录、插件诊断等）。它由插件服务（默认端口 48916）在 `/ui/` 下提供。
 
-```bash
-src/
-├── api/              # API 服务层
-├── assets/           # 静态资源
-├── components/       # 组件
-│   ├── common/      # 通用组件
-│   ├── plugin/      # 插件相关组件
-│   ├── metrics/     # 性能监控组件
-│   ├── logs/        # 日志组件
-│   └── layout/      # 布局组件
-├── composables/     # 组合式函数
-├── stores/          # Pinia 状态管理
-├── router/          # 路由配置
-├── views/           # 页面视图
-├── utils/           # 工具函数
-└── types/           # TypeScript 类型定义
-```
+写插件看 [docs/plugins](https://github.com/Project-N-E-K-O/N.E.K.O/tree/main/docs/plugins)。改 Hosted TSX 的运行时或打包器，先读 `.agent/skills/plugin-host-pitfalls/references/hosted-ui-host-side.md`。
 
-## 技术栈
-
-- Vue 3 (Composition API)
-- TypeScript
-- Pinia (状态管理)
-- Vue Router (路由)
-- Element Plus (UI 组件库)
-- Axios (HTTP 请求)
-- Day.js (日期时间处理)
+技术栈：Vue 3、TypeScript、Pinia、Vue Router、Element Plus、Axios、Vite、Vitest、Playwright。
 
 ## 开发
 
-### 安装依赖
+下面的命令都在仓库根目录执行。首次检出，或根目录的 `package-lock.json` 更新后，先运行一次 `npm ci`；跑过 `build_frontend` 脚本就不用。
 
 ```bash
-npm install
+npm run dev --workspace=frontend/plugin-manager          # 开发服务器
+npm run build --workspace=frontend/plugin-manager        # 类型检查并构建
+npm run type-check --workspace=frontend/plugin-manager
+npm run test:unit --workspace=frontend/plugin-manager
+npm run check:i18n --workspace=frontend/plugin-manager
+npm run format --workspace=frontend/plugin-manager
 ```
 
-### 启动开发服务器
+进入 `frontend/plugin-manager/` 后可以省略 `--workspace`。
 
-默认 Vite 页面来源是 `http://localhost:5173`。启动插件后端前，在后端进程环境中设置
-`NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS=http://localhost:5173`，才能获取生命周期与插件包上传/安装操作的 CSRF token。
-如使用 `127.0.0.1` 或其他开发端口，填写实际完整来源；多个来源以逗号分隔。
-后端不会默认信任所有运行在 5173 的网页。此配置仅用于开发，官方 NAS/Docker 部署无需设置。
-允许列表中的网页可以读取主服务与插件服务共享的实例 token，只应添加受信任的开发页面。
+开发页面在 `http://localhost:5173/ui/`。后端默认不信任这个来源，启动插件服务前要在它的环境里设置：
 
-```bash
-npm run dev
+```text
+NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS=http://localhost:5173
 ```
 
-### 构建生产版本
+否则页面拿不到 CSRF token，启停、安装这些写操作都会被拒绝。换了地址或端口就填实际的完整来源，多个用逗号分隔。名单里的网页能读到主服务和插件服务共用的实例 token，只填可信的开发页面；正式部署不需要这一项。
 
-```bash
-npm run build
-```
+| 环境变量 | 作用 |
+| --- | --- |
+| `VITE_BACKEND_URL` | 开发代理转发到哪里，默认 `http://localhost:48916` |
+| `VITE_API_BASE_URL` | 浏览器里的程序直接请求哪个地址，写在 `.env` 里 |
 
-### 类型检查
+开发代理只转发用到的后端路由，准确的名单在 `vite.config.ts`。新增后端路由时在那里补一条，不要放行整个 `/api`。
 
-```bash
-npm run type-check
-```
+## 目录
 
-### 代码格式化
+| 目录 | 内容 |
+| --- | --- |
+| `src/views/` | 页面；路由在 `src/router/` |
+| `src/components/` | 组件，按功能分目录（`plugin/`、`authoring/`、`power/`、`knowledge/` 等） |
+| `src/components/plugin/hosted/` | Hosted TSX 的编译、桥和 UI 组件 |
+| `src/api/` | 后端接口。组件不直接发请求 |
+| `src/stores/` | Pinia 状态 |
+| `src/composables/`、`src/utils/` | 共用逻辑 |
+| `src/i18n/` | 八种语言的文案。公共的在 `locales/`，按页面拆开的各有自己的目录；改一条就改全八种 |
 
-```bash
-npm run format
-```
+## 插件工坊
 
-## 配置
+在「开发者中心 > 插件工坊」。前端在 `src/components/authoring/`，给作者看的说明在 [docs/plugins/coding-agents.md](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/coding-agents.md)。这里只记实现上要知道的：
 
-### API 配置
+- 项目清单存在运行数据目录的 `plugin-authoring.json` 里，只有项目 ID 和源码目录。名称、版本、入口每次从项目的 `plugin.toml` 读。
+- 添加已有目录时，目录名必须等于插件 ID，ID 不能和已安装的插件或别的项目重复。目录不见了只标记状态，不会自动移除。
+- 项目插件的来源是 `project`。它不会自动启动，也不能在插件页卸载。「从工作台移除」会停掉插件、移出列表，不删磁盘上的文件。
+- 「依赖」页的行为见 [Use Python packages in a plugin](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/project-python-packages.md)。
+- 「发布」页的检查、建仓和发布任务要用插件工具环境：源码版直接可用，桌面版先在「准备工具」这一步点一次「准备插件工具」。
 
-在 `.env` 文件中配置 API 基础 URL：
+## 测试
 
-```env
-VITE_API_BASE_URL=http://localhost:48916
-```
+| 命令 | 内容 |
+| --- | --- |
+| `test:unit` | 全部 Vitest |
+| `test:hosted`、`test:hosted-script` | Hosted TSX 运行时和检查脚本 |
+| `check-hosted-tsx` | 编译内置插件的全部 TSX 面板；后面加 `-- plugin/plugins/<id>` 只查一个 |
+| `test:hosted:e2e`、`test:boot:e2e` | Playwright：面板 iframe、启动和布局 |
 
-`VITE_API_BASE_URL` controls the API base used by the browser application. To
-change the backend target used by Vite's development proxy, set
-`VITE_BACKEND_URL` instead; it defaults to `http://localhost:48916`.
-
-### 代理配置
-
-开发环境只代理插件管理器实际使用的后端路由，包括 `/plugin/`、受限的
-Market 路由、`/plugins`、`/server`、`/health`、`/available`、`/ws`，以及
-Hosted UI 文档解析所需的 `/api/documents`。不会把整个 `/api` 命名空间暴露给
-开发服务器；精确列表以 `vite.config.ts` 为准。
-
-## 功能模块
-
-### 1. 插件管理
-- 插件列表展示
-- 插件详情查看
-- 插件启动/停止/重载
-- 入口点执行
-
-### 2. 性能监控
-- 实时性能指标
-- 历史数据查看
-- CPU/内存监控
-
-### 3. 日志查看
-- 日志实时查看
-- 日志过滤（级别、关键词）
-- 日志文件列表
-
-### 4. 配置管理
-- 配置查看
-- 配置更新
-
-### 5. 插件制作工作台
-- 项目详情提供「概览」「依赖」「发布」三个页签。「依赖」支持编辑 Python 依赖声明、查看项目 `vendor/` 中的软件包、同步依赖、检查关联依赖，以及查看和取消后台任务。
-- 已安装软件包使用双栏视图：左侧可搜索、展开依赖树，右侧显示选中软件包的版本、简介、依赖关系和使用它的软件包；共用依赖会标记，窄屏自动改为上下布局。
-- 添加软件包只需填写名称，默认自动选择版本，点击「添加并安装」即可保存并开始安装；也支持粘贴常见的 `pip install` 命令。版本可选择指定版本，手动输入、可选功能和环境条件位于折叠的高级设置中。
-- 修改依赖后可选择「仅保存」或「保存并安装」；安装前需停止项目插件，任务完成后可重新启动。首次安装按需要准备工具，安装包后端也支持该流程。实现与行为说明见 `docs/plugins/project-python-packages.md`。
-- `/workbench` 展示服务端登记的项目列表，登记文件为运行数据根下的 `plugin-authoring.json`，只保存项目 ID 与源码目录；名称、版本、入口等每次从项目的 `plugin.toml` 实时读取，页面提供手动刷新。
-- 创建前向服务端预览标准项目文件，确认后在本机父目录写入源码、初始化 Git 仓库并登记；登记失败时项目保留在磁盘上并返回错误。
-- 支持将已有插件目录添加到工作台：目录名须与插件 ID 一致，插件 ID 不能与已安装插件或其他项目重复。目录缺失或无法解析时标记状态，不会自动移除。
-- 工作台项目是运行时唯一的外部源码插件来源（`source: "project"`）：像 `plugin/plugins` 下的源码插件一样出现在插件列表和详情页，从不自动启动，使用常规的启动 / 停止 / 重载操作调试，支持热重载，并可在插件 CLI 构建入口打包。新建成功后直接进入该项目详情。
-- “从工作台移除”会先停止正在运行的插件并从插件列表移除，不删除磁盘文件；工作台项目不能通过插件页面卸载。
-- 工作台发布页可执行发布前检查并启动发布任务；也可使用帮助中说明的 CLI 工作流。检查、建仓和发布任务需要源码版后端。
-
-## 目录说明
-
-- `api/`: 所有 API 调用封装
-- `components/`: 可复用组件
-- `stores/`: Pinia 状态管理
-- `views/`: 页面组件
-- `utils/`: 工具函数
-- `types/`: TypeScript 类型定义
-
-## 注意事项
-
-1. 所有 API 调用都通过 `api/` 目录下的服务层
-2. 状态管理使用 Pinia，按功能模块划分 Store
-3. 组件遵循单一职责原则
-4. 使用 TypeScript 确保类型安全
+这些在 PR 上不自动跑，只在合入 `main` 之后跑；`test:hosted:e2e` 完全没有接入 CI。改到这里时请在本地跑相关的那几条。

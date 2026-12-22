@@ -25,11 +25,10 @@
         DEFAULT_SPOTLIGHT_PADDING,
         PLUGIN_MANAGEMENT_ENTRY_SPOTLIGHT_EXTRA_X,
         PLUGIN_MANAGEMENT_ENTRY_SPOTLIGHT_EXTRA_Y,
-        NARRATION_RESUME_BACKTRACK_MS,
-        NARRATION_RESUME_MIN_REMAINING_MS,
+        narrationResumeOffsetMs,
         PLUGIN_DASHBOARD_WINDOW_NAME,
         DESKTOP_PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT,
-        DEFAULT_TUTORIAL_MODEL_MANAGER_LANLAN_NAME,
+        DEFAULT_TUTORIAL_MODEL_MANAGER_CHARACTER_NAME,
         RETURN_PETAL_SEQUENCE_URL,
         wait,
         clamp,
@@ -1455,21 +1454,21 @@
             return 'live2d-manage';
         }
 
-        getTutorialModelManagerLanlanName() {
-            const explicitName = typeof window.NEKO_YUI_GUIDE_MODEL_MANAGER_LANLAN_NAME === 'string'
-                ? window.NEKO_YUI_GUIDE_MODEL_MANAGER_LANLAN_NAME.trim()
+        getTutorialModelManagerCharacterName() {
+            const explicitName = typeof window.NEKO_YUI_GUIDE_MODEL_MANAGER_CHARACTER_NAME === 'string'
+                ? window.NEKO_YUI_GUIDE_MODEL_MANAGER_CHARACTER_NAME.trim()
                 : '';
             if (explicitName) {
                 return explicitName;
             }
 
-            return DEFAULT_TUTORIAL_MODEL_MANAGER_LANLAN_NAME;
+            return DEFAULT_TUTORIAL_MODEL_MANAGER_CHARACTER_NAME;
         }
 
-        getModelManagerWindowName(lanlanName, appearanceMenuId) {
-            const name = typeof lanlanName === 'string' && lanlanName.trim()
-                ? lanlanName.trim()
-                : this.getTutorialModelManagerLanlanName();
+        getModelManagerWindowName(characterName, appearanceMenuId) {
+            const name = typeof characterName === 'string' && characterName.trim()
+                ? characterName.trim()
+                : this.getTutorialModelManagerCharacterName();
             const menuId = appearanceMenuId || this.getCharacterAppearanceMenuId();
             if (menuId === 'vrm-manage') {
                 return 'vrm-manage_' + encodeURIComponent(name);
@@ -1535,8 +1534,57 @@
             return undefined;
         }
 
+        resolveSettingControl(settingKeys, fallbackSelector, scopedPanel) {
+            const keys = Array.isArray(settingKeys) ? settingKeys : [settingKeys];
+            const isControlVisible = (node) => {
+                if (!node) return false;
+                const switchRow = typeof node.closest === 'function'
+                    ? node.closest('[role="switch"]')
+                    : null;
+                const candidate = switchRow || node.parentElement || node;
+                return !!(candidate && this.isElementVisible(candidate));
+            };
+            const findVisibleInRoot = (root) => {
+                if (!root || typeof root.querySelectorAll !== 'function') {
+                    return null;
+                }
+                for (let i = 0; i < keys.length; i += 1) {
+                    const key = keys[i];
+                    if (!key) continue;
+                    const nodes = root.querySelectorAll(`[data-neko-setting="${key}"]`);
+                    for (let j = 0; j < nodes.length; j += 1) {
+                        const node = nodes[j];
+                        if (isControlVisible(node)) {
+                            return node;
+                        }
+                    }
+                }
+                return null;
+            };
+            const fromPanel = findVisibleInRoot(scopedPanel);
+            if (fromPanel) {
+                return fromPanel;
+            }
+            const byFallback = this.resolveElement(fallbackSelector);
+            if (byFallback && isControlVisible(byFallback)) {
+                return byFallback;
+            }
+            const fromDocument = typeof document !== 'undefined' ? findVisibleInRoot(document) : null;
+            if (fromDocument) {
+                return fromDocument;
+            }
+            return byFallback || null;
+        }
+
         getDay4MouseTrackingTarget() {
-            const checkbox = this.resolveElement('#${p}-mouse-tracking-toggle');
+            const animPanel = typeof this.getAvatarFloatingSidePanel === 'function'
+                ? this.getAvatarFloatingSidePanel('animation-settings')
+                : null;
+            const checkbox = this.resolveSettingControl(
+                'mouseTrackingEnabled',
+                '#${p}-mouse-tracking-toggle',
+                animPanel
+            );
             if (!checkbox) {
                 return null;
             }
@@ -1664,7 +1712,11 @@
                 return anchor;
             }
 
-            const toggle = this.resolveElement('#${p}-toggle-proactive-vision');
+            const toggle = this.resolveSettingControl(
+                ['proactiveVisionEnabled', 'privacyMode'],
+                '#${p}-toggle-proactive-vision',
+                privacyPanel
+            );
             const switchRow = toggle && typeof toggle.closest === 'function'
                 ? toggle.closest('[role="switch"]')
                 : null;
@@ -2509,14 +2561,19 @@
                 return false;
             }
             try {
-                window.localStorage.setItem(YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY, JSON.stringify({
+                const handoff = {
                     x: screenPoint.x,
                     y: screenPoint.y,
                     kind: typeof kind === 'string' ? kind : '',
                     effect: typeof effect === 'string' ? effect : '',
                     source: 'home-director-handoff',
+                    tutorialRunId: this.interactionTakeover?.getExternalizedChatTutorialRunId?.()
+                        || window.localStorage.getItem('yuiGuidePcOverlayRunId') || '',
+                    lanlan_name: this.interactionTakeover?.resolveCharacterName?.() || '',
                     at: Date.now()
-                }));
+                };
+                window.nekoTerminalControl?.stampPage?.(handoff);
+                window.localStorage.setItem(YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY, JSON.stringify(handoff));
                 return true;
             } catch (_) {
                 return false;
@@ -3433,15 +3490,7 @@
             const durationMs = Number.isFinite(playbackSnapshot.durationMs) && playbackSnapshot.durationMs > 0
                 ? Math.round(playbackSnapshot.durationMs)
                 : (Number.isFinite(configuredDurationMs) && configuredDurationMs > 0 ? Math.round(configuredDurationMs) : 0);
-            const rawOffsetMs = Math.max(0, Math.round(playbackSnapshot.currentTimeMs));
-            const maxResumeOffsetMs = durationMs > 0
-                ? Math.max(0, durationMs - NARRATION_RESUME_MIN_REMAINING_MS)
-                : rawOffsetMs;
-            const resumeAudioOffsetMs = clamp(
-                rawOffsetMs - NARRATION_RESUME_BACKTRACK_MS,
-                0,
-                maxResumeOffsetMs
-            );
+            const resumeAudioOffsetMs = narrationResumeOffsetMs(playbackSnapshot.currentTimeMs, durationMs);
             narration.resumeAudioOffsetMs = resumeAudioOffsetMs;
 
             if (durationMs <= 0 || textLength <= 0) {

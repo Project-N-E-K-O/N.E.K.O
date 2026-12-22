@@ -48,11 +48,11 @@ from .staging import (
     _normalize_tombstones_state,
     _run_sqlite_shadow_copy,
     _list_fact_archive_shard_paths,
-    _materialize_facts_archive_bytes,
+    _memory_export_source,
     _sha256_bytes,
     _sha256_file,
     _stage_json_file,
-    _stage_memory_file,
+    _stage_export_memory_file,
 )
 
 
@@ -77,14 +77,11 @@ def _max_mtime_iso(paths: list[Path]) -> str:
 def _memory_file_hashes_from_root(root_dir: Path) -> dict[str, str]:
     hashes: dict[str, str] = {}
     for filename in MANAGED_MEMORY_FILENAMES:
-        if filename == "facts_archive.json":
-            materialized = _materialize_facts_archive_bytes(root_dir)
-            if materialized is not None:
-                hashes[filename] = _sha256_bytes(materialized[0])
-            continue
-        path = root_dir / filename
-        if path.is_file():
-            hashes[filename] = _compute_managed_memory_file_hash(path)
+        source = _memory_export_source(root_dir / filename)
+        if isinstance(source, bytes):
+            hashes[filename] = _sha256_bytes(source)
+        elif source is not None:
+            hashes[filename] = _compute_managed_memory_file_hash(source)
     return hashes
 
 
@@ -206,11 +203,14 @@ def _stage_single_character_cloudsave_entries(
     for filename in MANAGED_MEMORY_FILENAMES:
         source_path = memory_root / filename
         relative_path = f"{object_root}/memory/{filename}"
-        staged_path = (memory_stage_overrides or {}).get(filename)
+        if memory_stage_overrides is not None:
+            # Both exporters supply the complete staged set. Reopening an
+            # omitted file here could republish a retired archive in this mirror.
+            staged_path = memory_stage_overrides.get(filename)
+        else:
+            staged_path = _stage_export_memory_file(stage_root, relative_path, source_path)
         if staged_path is None:
-            if not source_path.is_file():
-                continue
-            staged_path = _stage_memory_file(stage_root, relative_path, source_path)
+            continue
         staged_entries[relative_path] = staged_path
         memory_hashes[filename] = _sha256_file(staged_path)
 

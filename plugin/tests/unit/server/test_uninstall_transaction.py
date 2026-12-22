@@ -243,6 +243,31 @@ class _UninstallHarness:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("builtin", [False, True])
+async def test_uninstall_takes_the_push_exemption_in_the_committing_write(tmp_path, monkeypatch, builtin):
+    """Nothing after the commit may be needed for it: that can fail, or never run."""
+    from plugin.server.infrastructure.plugin_permissions import PluginPermissionStore, PluginSource
+
+    harness = _UninstallHarness(tmp_path)
+    if builtin:
+        harness.add_builtin()
+    permissions = PluginPermissionStore(harness.store)
+    permissions.set_push_every_tool("demo", True, source=PluginSource("imported", "a" * 64))
+    assert permissions.push_every_tool_ids() == ["demo"]
+    seen = []
+    mutate = harness.store.mutate
+
+    def _recording(*args, **kwargs):
+        result = mutate(*args, **kwargs)
+        seen.append(permissions.push_every_tool_ids())
+        return result
+
+    monkeypatch.setattr(harness.store, "mutate", _recording)
+    assert (await harness.build_tx().uninstall("demo")).restored_builtin is builtin
+    assert seen[0] == [], "gone with the write that removed the install"
+
+
+@pytest.mark.asyncio
 async def test_uninstall_leaves_toggles_shared_with_an_active_generation(tmp_path):
     harness = _UninstallHarness(tmp_path)
     old = harness.plugin_dir

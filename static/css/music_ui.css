@@ -350,6 +350,18 @@
     pointer-events: none;
 }
 
+/* 图标是登记表的 <svg class="nk-icon">（music_ui.js 画）：播放、暂停、关闭 14px（带 nk-icon--xs，线画到 2 格），音量三态 15px */
+.music-bar-play svg,
+.music-bar-close svg {
+    width: 14px;
+    height: 14px;
+}
+
+.music-bar-volume-btn svg {
+    width: 15px;
+    height: 15px;
+}
+
 /* --- 无胶囊透明关闭钮（与全仓 .nk-winbtn 一致） --- */
 .music-bar-close {
     width: 26px;

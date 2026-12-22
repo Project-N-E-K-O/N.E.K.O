@@ -102,7 +102,7 @@
         const text = shouldStabilizeTutorialText ? 'NekoPower server ready' : (msg || '');
         status.forEach(s => { if (s) s.textContent = text; });
     };
-    const currentLanlanName = () => {
+    const currentCharacterName = () => {
         const fromConfig = window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string'
             ? window.lanlan_config.lanlan_name
             : '';
@@ -111,7 +111,7 @@
             : '';
         return String(fromConfig || fromAppState || '').trim();
     };
-    const expectedCharacterName = () => String(state.expectedCharacter || currentLanlanName() || '').trim();
+    const expectedCharacterName = () => String(state.expectedCharacter || currentCharacterName() || '').trim();
     const makeSnapshotToken = () => ({
         generation: state.snapshotGeneration,
         expectedCharacter: expectedCharacterName(),
@@ -272,8 +272,8 @@
         const t0 = performance.now();
         const body = { request_id: requestId, command, ...(payload || {}) };
         if (!body.lanlan_name) {
-            const lanlanName = currentLanlanName();
-            if (lanlanName) body.lanlan_name = lanlanName;
+            const characterName = currentCharacterName();
+            if (characterName) body.lanlan_name = characterName;
         }
         const bodyJson = JSON.stringify(body);
         async function postOnce(forceRefresh) {
@@ -755,7 +755,7 @@
     window.resetAgentUiForCharacterSwitch = async function resetAgentUiForCharacterSwitch() {
         const resetMasterSeq = ++state.masterOpSeq;
         state.snapshotGeneration += 1;
-        state.expectedCharacter = currentLanlanName();
+        state.expectedCharacter = currentCharacterName();
         const resetToken = makeSnapshotToken();
         if (typeof window.releaseComputerUseCapture === 'function') {
             window.releaseComputerUseCapture();

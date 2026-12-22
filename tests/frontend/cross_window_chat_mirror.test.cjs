@@ -6,11 +6,12 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const ROOT = fs.existsSync(path.join(process.cwd(), 'static/app/cross-window-chat-mirror.js'))
+const ROOT = fs.existsSync(path.join(process.cwd(), 'frontend/app-shell/src/foundation/cross-window-chat-mirror.ts'))
     ? process.cwd()
     : path.resolve(__dirname, '../..');
-const MIRROR_SRC = fs.readFileSync(path.join(ROOT, 'static/app/cross-window-chat-mirror.js'), 'utf8');
-const APP_SRC = fs.readFileSync(path.join(ROOT, 'static/app/app.js'), 'utf8');
+const { foundationScript } = require(path.join(ROOT, 'tests/frontend/foundation-source.cjs'));
+const MIRROR_SRC = foundationScript('cross-window-chat-mirror');
+const APP_SRC = foundationScript('app');
 
 function createMirrorPeer({ mode = 'bc', hub = null, relay = null, binding = null } = {}) {
     const listeners = new Map();
@@ -463,7 +464,7 @@ test('app.js tutorial bootstrap: awaits storage barrier, respects canContinue=fa
     assert.equal(initCalls, 0, 'must not init tutorial before storage barrier resolves');
 
     // Re-entrant duplicate call while awaiting barrier does not double-invoke init.
-    const dupPromise = sb1.sandbox.initUniversalTutorialManagerAfterStorageBarrier();
+    const dupPromise = sb1.win.initUniversalTutorialManagerAfterStorageBarrier();
     resolveBarrier({ canContinue: true });
     await dupPromise;
     await Promise.resolve();
@@ -472,7 +473,7 @@ test('app.js tutorial bootstrap: awaits storage barrier, respects canContinue=fa
     assert.equal(sb1.win.isNekoHomeTutorialPending, true);
 
     // Subsequent call after initialized=true is a no-op.
-    await sb1.sandbox.initUniversalTutorialManagerAfterStorageBarrier();
+    await sb1.win.initUniversalTutorialManagerAfterStorageBarrier();
     assert.equal(initCalls, 1);
 
     // 2. Respects storage barrier canContinue === false (e.g. storage migration/restart screen).

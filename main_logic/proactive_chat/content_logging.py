@@ -38,7 +38,7 @@ def _tieba_log_title(item: dict) -> str:
     return ""
 
 
-def _log_news_content(lanlan_name: str, news_content: dict):
+def _log_news_content(character_name: str, news_content: dict):
     """
     Log news content fetch details.
     """
@@ -49,7 +49,7 @@ def _log_news_content(lanlan_name: str, news_content: dict):
         words = [item.get("word", "") for item in trending_list[:5]]
         if words:
             source = "微博热议话题" if region == "china" else "Twitter热门话题"
-            print(f"[{lanlan_name}] 成功获取{source}:")
+            print(f"[{character_name}] 成功获取{source}:")
             for word in words:
                 print(f"  - {word}")
     xhh_data = news_content.get("xhh") or {}
@@ -57,21 +57,21 @@ def _log_news_content(lanlan_name: str, news_content: dict):
         posts = xhh_data.get("posts") or []
         titles = [post.get("title", "") for post in posts[:5]]
         if titles:
-            print(f"[{lanlan_name}] 成功获取小黑盒首页内容:")
+            print(f"[{character_name}] 成功获取小黑盒首页内容:")
             for title in titles:
                 print(f"  - {title}")
     google_trends_data = news_content.get("google_trends") or {}
     if google_trends_data.get("success"):
         words = [item.get("word", "") for item in (google_trends_data.get("trending") or [])[:5]]
         if words:
-            print(f"[{lanlan_name}] 成功获取Google Trends({google_trends_data.get('geo', '')}):")
+            print(f"[{character_name}] 成功获取Google Trends({google_trends_data.get('geo', '')}):")
             for word in words:
                 print(f"  - {word}")
     steam_data = news_content.get("steam") or {}
     if steam_data.get("success"):
         titles = [game.get("title", "") for game in (steam_data.get("games") or [])[:5]]
         if titles:
-            print(f"[{lanlan_name}] 成功获取Steam商店热门:")
+            print(f"[{character_name}] 成功获取Steam商店热门:")
             for title in titles:
                 print(f"  - {title}")
 
@@ -87,22 +87,22 @@ def _log_news_content(lanlan_name: str, news_content: dict):
             if (title := _tieba_log_title(item))
         ][:5]
         if titles:
-            print(f"[{lanlan_name}] 成功获取贴吧资源池: {len(tieba_items)} 条")
+            print(f"[{character_name}] 成功获取贴吧资源池: {len(tieba_items)} 条")
             for title in titles:
                 print(f"  - {title}")
 
 
-def _log_neko_community_content(lanlan_name: str, community_content: dict):
+def _log_neko_community_content(character_name: str, community_content: dict):
     """Log cards fetched through the independent N.E.K.O community source."""
     posts = community_content.get("posts") or []
     titles = [post.get("title", "") for post in posts[:5]]
     if titles:
-        print(f"[{lanlan_name}] 成功获取喵宇宙社区内容:")
+        print(f"[{character_name}] 成功获取喵宇宙社区内容:")
         for title in titles:
             print(f"  - {title}")
 
 
-def _log_video_content(lanlan_name: str, video_content: dict):
+def _log_video_content(character_name: str, video_content: dict):
     """
     Log video content fetch details.
     """
@@ -120,12 +120,12 @@ def _log_video_content(lanlan_name: str, video_content: dict):
                 source = "Twitch 直播"
             else:
                 source = "YouTube视频"
-            print(f"[{lanlan_name}] 成功获取{source}:")
+            print(f"[{character_name}] 成功获取{source}:")
             for title in titles:
                 print(f"  - {title}")
 
 
-def _log_trending_content(lanlan_name: str, trending_content: dict):
+def _log_trending_content(character_name: str, trending_content: dict):
     """
     Log homepage recommendation content fetch details.
     """
@@ -168,14 +168,14 @@ def _log_trending_content(lanlan_name: str, trending_content: dict):
                 content_details.append(f"  - {word}")
 
     if content_details:
-        print(f"[{lanlan_name}] 成功获取首页推荐:")
+        print(f"[{character_name}] 成功获取首页推荐:")
         for detail in content_details:
             print(detail)
     else:
-        print(f"[{lanlan_name}] 成功获取首页推荐 - 但未获取到具体内容")
+        print(f"[{character_name}] 成功获取首页推荐 - 但未获取到具体内容")
 
 
-def _log_personal_dynamics(lanlan_name: str, personal_content: dict):
+def _log_personal_dynamics(character_name: str, personal_content: dict):
     """
     Log personal feed content fetch details.
     """
@@ -202,8 +202,8 @@ def _log_personal_dynamics(lanlan_name: str, personal_content: dict):
                 content_details.append(f"  - {content}")
 
     if content_details:
-        print(f"[{lanlan_name}] 成功获取个人动态:")
+        print(f"[{character_name}] 成功获取个人动态:")
         for detail in content_details:
             print(detail)
     else:
-        print(f"[{lanlan_name}] 成功获取个人动态 - 但未获取到具体内容")
+        print(f"[{character_name}] 成功获取个人动态 - 但未获取到具体内容")

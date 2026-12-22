@@ -7,13 +7,14 @@ from tests.static_app_parts import read_path_or_parts
 
 import pytest
 
+from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_stdin
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_AUDIO_CAPTURE_PATH = PROJECT_ROOT / "static" / "app" / "app-audio-capture.js"
 APP_SCREEN_PATH = PROJECT_ROOT / "static" / "app" / "app-screen.js"
 APP_BUTTONS_PATH = PROJECT_ROOT / "static" / "app" / "app-buttons.js"
-SESSION_CONTROL_STORE_PATH = PROJECT_ROOT / "static" / "app" / "session-control-store.js"
+FOUNDATION_HELPER = PROJECT_ROOT / "tests/frontend/foundation-source.cjs"
 APP_UI_PATH = PROJECT_ROOT / "static" / "app" / "app-ui"
 COMMON_UI_PATH = PROJECT_ROOT / "static" / "common_ui.js"
 
@@ -175,12 +176,42 @@ def _run_floating_mic_toggle_scenario(script_body: str) -> dict:
     if node_executable is None:
         pytest.skip("node not found")
 
-    listeners = _js_function_block(_read(APP_UI_PATH), "initFloatingButtonListeners")
-    store_path_js = json.dumps(str(SESSION_CONTROL_STORE_PATH))
+    app_part_utils_js = json.dumps(str(PROJECT_ROOT / "static" / "app-part-test-utils.cjs"))
+    repo_root_js = json.dumps(str(PROJECT_ROOT))
+    foundation_helper_js = json.dumps(str(FOUNDATION_HELPER))
     node_harness = f"""
 const assert = require('assert');
 const vm = require('vm');
-const {{ createSessionControlStore }} = require({store_path_js});
+const {{ readMigratedPartSource }} = require({app_part_utils_js});
+const {{ createSessionControlStore }} = require({foundation_helper_js}).sessionControlModule();
+const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {{
+  repoRoot: {repo_root_js},
+  transpile: true,
+}});
+function extractJsFunctionBlock(source, name) {{
+  const marker = 'function ' + name + '(';
+  const start = source.indexOf(marker);
+  if (start < 0) throw new Error('missing function ' + name);
+  const openBrace = source.indexOf('{{', start);
+  let depth = 0, quote = null, escaped = false;
+  for (let i = openBrace; i < source.length; i += 1) {{
+    const ch = source[i];
+    if (quote) {{
+      if (escaped) {{ escaped = false; continue; }}
+      if (ch === '\\\\') {{ escaped = true; continue; }}
+      if (ch === quote) quote = null;
+      continue;
+    }}
+    if (ch === "'" || ch === '"' || ch === '`') {{ quote = ch; continue; }}
+    if (ch === '{{') depth += 1;
+    else if (ch === '}}') {{
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }}
+  }}
+  throw new Error('unterminated function ' + name);
+}}
+const listenersSource = extractJsFunctionBlock(surfaceSource, 'initFloatingButtonListeners');
 
 class FakeClassList {{
   constructor() {{
@@ -302,7 +333,9 @@ global.window = {{
 }};
 
 const S = window.appState;
-vm.runInThisContext({json.dumps(listeners)}, {{ filename: 'initFloatingButtonListeners.js' }});
+const rt = {{ S }};
+global.rt = rt;
+vm.runInThisContext(listenersSource, {{ filename: 'initFloatingButtonListeners.js' }});
 initFloatingButtonListeners();
 
 async function runScenario() {{
@@ -468,11 +501,11 @@ def test_screen_share_start_is_single_flight_across_ui_entry_points():
     if node_executable is None:
         pytest.skip("node not found")
 
-    source = _read(APP_SCREEN_PATH)
+    source = flat_domain_source(APP_SCREEN_PATH)
     wrapper = "async " + _js_function_block(source, "startScreenSharing")
     pending_check = _js_function_block(source, "isScreenSharingStartPending")
     cancel_start = _js_function_block(source, "cancelPendingScreenSharingStart")
-    assert "var screenSharingStartAttempt = null;" in source
+    assert re.search(r"var screenSharingStartAttempt\s*= null;", source)
 
     node_harness = f"""
 const assert = require('assert');
@@ -573,7 +606,7 @@ def test_pending_screen_share_cancellation_releases_the_late_stream():
     if node_executable is None:
         pytest.skip("node not found")
 
-    source = _read(APP_SCREEN_PATH)
+    source = flat_domain_source(APP_SCREEN_PATH)
     remember_stream = _js_function_block(
         source, "rememberScreenSharingAttemptStream"
     )
@@ -677,7 +710,7 @@ def test_stale_screen_video_play_cannot_replace_the_new_sender():
     if node_executable is None:
         pytest.skip("node not found")
 
-    source = _read(APP_SCREEN_PATH)
+    source = flat_domain_source(APP_SCREEN_PATH)
     start_streaming = _js_function_block(source, "startScreenVideoStreaming")
 
     node_harness = f"""
@@ -815,8 +848,8 @@ def test_mic_main_action_matches_settings_chevron_and_hover_expands():
     source = _read(APP_AUDIO_CAPTURE_PATH)
     action_button = _js_function_block(source, "createMainActionButton")
 
-    assert "arrow.textContent = '\\u203A';" in action_button or 'arrow.textContent = "\u203A";' in action_button or "arrow.textContent = '\u203A';" in action_button
-    assert "fontSize: '16px'" in action_button
+    # 行尾箭头和设置窗口去别处的那几行同一个图标：登记表的 chev-right（16px）
+    assert "window.NekoIcons.create('chev-right', { className: 'nk-icon--sm' })" in action_button
     assert "button.dataset.nekoMicMainAction = actionKey;" in action_button
     assert "openMicActionPanel(actionKey, onClick, event)" in action_button
     assert "button.addEventListener('mouseenter'" in action_button
@@ -908,8 +941,8 @@ def test_voice_preparing_toast_ignores_module_object_messages():
     assert "text === '[object Module]'" in normalizer
     assert "text === '[object Object]'" in normalizer
     assert "window.translateStatusMessage(message)" in normalizer
-    assert "msgSpan.textContent = normalizeVoiceToastMessage(message);" in toast
-    assert "msgSpan.textContent = message;" not in toast
+    assert "createVoiceToastLabel(normalizeVoiceToastMessage(message))" in toast
+    assert "createVoiceToastLabel(message)" not in toast
 
 
 def test_outer_voice_start_failure_uses_sanitized_toast_message():
@@ -940,7 +973,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
 
     assert "sessionControl.startVoice(" in mic_toggle
     assert "micButton.click()" not in mic_toggle
-    pending_guard = "if (S.voiceStartPending || window.isMicStarting) {"
+    pending_guard = "if (rt.S.voiceStartPending || window.isMicStarting) {"
     stale_cleanup = "prePatch: { mic: { active: false, recording: false, disabled: false } }"
     assert pending_guard in mic_toggle
     assert mic_toggle.index(pending_guard) < mic_toggle.index(stale_cleanup)
@@ -1080,7 +1113,7 @@ def test_floating_mic_click_during_aborted_cat_return_is_released_immediately():
 
 def test_cat_return_commit_always_publishes_complete_or_abort_terminal_event():
     source = _read(APP_UI_PATH)
-    marker = "const handleReturnClick = async (event) => {"
+    marker = "const handleReturnClick = async (event: any) => {"
     start = source.index(marker)
     brace = source.index("{", start)
     handler = source[start : _balanced_js_block_end(source, brace) + 1]
@@ -1263,7 +1296,7 @@ def test_selection_change_cancellation_does_not_publish_voice_start_success():
     assert "!isVoiceStartCancelled && !isMicrophoneStartCancelled" in catch_block
     assert (
         "if (!isVoiceStartCancelled "
-        "&& !(error && error.voiceConfigSwitchTimedOut)"
+        "&& !(flags && flags.voiceConfigSwitchTimedOut)"
         in catch_block
     ), "selection cancellation must still close the accepted backend voice session"
     assert "else if (!isMicrophoneStartCancelled)" in catch_block

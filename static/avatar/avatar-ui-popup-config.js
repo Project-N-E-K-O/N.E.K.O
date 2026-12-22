@@ -81,12 +81,67 @@ function createSettingsPopupShowSync(prefix) {
             if (typeof cb.updateStyle === 'function') cb.updateStyle();
         };
 
+        const AVATAR_PREFIX_RE = /^(live2d|vrm|mmd|pngtuber)-/;
+        const belongsToOtherAvatar = (el, stopRoot) => {
+            let cur = el;
+            while (cur && cur !== stopRoot) {
+                const id = typeof cur.id === 'string' ? cur.id : '';
+                if (id) {
+                    const match = AVATAR_PREFIX_RE.exec(id);
+                    if (match) return match[1] !== prefix;
+                }
+                if (cur.dataset && typeof cur.dataset.avatarPrefix === 'string' && cur.dataset.avatarPrefix) {
+                    return cur.dataset.avatarPrefix !== prefix;
+                }
+                cur = cur.parentElement || null;
+            }
+            return false;
+        };
+
+        const queryByDataSetting = (root, storeKey, filterOtherAvatars) => {
+            const attrSelector = `[data-neko-setting="${storeKey}"]`;
+            if (!filterOtherAvatars) {
+                return root.querySelector(attrSelector);
+            }
+            if (typeof root.querySelectorAll === 'function') {
+                const nodes = root.querySelectorAll(attrSelector);
+                let fallbackUnprefixed = null;
+                for (let i = 0; i < nodes.length; i += 1) {
+                    const node = nodes[i];
+                    if (!node || belongsToOtherAvatar(node, root)) continue;
+                    if (typeof node.id === 'string' && node.id.indexOf(`${prefix}-`) === 0) {
+                        return node;
+                    }
+                    if (!fallbackUnprefixed) fallbackUnprefixed = node;
+                }
+                return fallbackUnprefixed;
+            }
+            const single = root.querySelector(attrSelector);
+            if (!single || belongsToOtherAvatar(single, root)) return null;
+            return single;
+        };
+
+        const queryControl = (root, idSelector, storeKey, preferAttr) => {
+            if (!root || typeof root.querySelector !== 'function') return null;
+            const filterOtherAvatars = typeof document !== 'undefined' && root === document;
+            if (preferAttr && storeKey) {
+                const byAttr = queryByDataSetting(root, storeKey, filterOtherAvatars);
+                if (byAttr) return byAttr;
+            }
+            const byId = root.querySelector(idSelector);
+            if (byId) return byId;
+            if (!preferAttr && storeKey) {
+                return queryByDataSetting(root, storeKey, filterOtherAvatars);
+            }
+            return null;
+        };
+
         for (let i = 0; i < SYNC_SPECS.length; i++) {
             const [idSuffix, storeKey, globalKey, scope, mode] = SYNC_SPECS[i];
             const selector = `#${prefix}-${idSuffix}`;
             const cb = scope === 'popup'
-                ? (typeof popup.querySelector === 'function' ? popup.querySelector(selector) : null)
-                : (typeof document !== 'undefined' && typeof document.querySelector === 'function' ? document.querySelector(selector) : null);
+                ? queryControl(popup, selector, storeKey, true)
+                : (typeof document !== 'undefined' ? queryControl(document, selector, storeKey, false) : null);
             if (!cb) continue;
 
             const storeValue = readStoreValue(settingsStore, storeKey);
@@ -122,9 +177,10 @@ function createSettingsPopupShowSync(prefix) {
             : (typeof mouseTrackingStoreValue !== 'undefined' ? mouseTrackingStoreValue : window.mouseTrackingEnabled);
         // The switch lives in the animation settings side panel, which is
         // appended to document.body, not to the popup.
-        syncCheckbox(document.querySelector(`#${prefix}-mouse-tracking-toggle`), mouseTracking, false);
+        const doc = typeof document !== 'undefined' ? document : null;
+        syncCheckbox(queryControl(doc, `#${prefix}-mouse-tracking-toggle`, 'mouseTrackingEnabled', false), mouseTracking, false);
 
-        const contextPrompt = document.querySelector(`#${prefix}-activity-context-prompt`);
+        const contextPrompt = queryControl(doc, `#${prefix}-activity-context-prompt`, 'activityContextPromptEnabled', false);
         const activityValue = readStoreValue(settingsStore, 'activityContextPromptEnabled');
         const resolvedActivity = typeof activityValue !== 'undefined'
             ? activityValue
@@ -137,7 +193,7 @@ function createSettingsPopupShowSync(prefix) {
         }
         if (window.CHAT_MODE_CONFIG) {
             window.CHAT_MODE_CONFIG.forEach(config => {
-                const cb = document.querySelector(`#${prefix}-proactive-${config.mode}-chat`);
+                const cb = queryControl(doc, `#${prefix}-proactive-${config.mode}-chat`, config.globalVarName, false);
                 const storeModeValue = readStoreValue(settingsStore, config.globalVarName);
                 const resolvedMode = typeof storeModeValue !== 'undefined' ? storeModeValue : window[config.globalVarName];
                 if (cb && typeof resolvedMode !== 'undefined') {

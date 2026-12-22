@@ -480,6 +480,19 @@ class EntryExecutor:
         label = f"{event_type}.{event_id}"
         # Resolved with the handler, not re-read after it returns.
         entry_meta = self._call_meta(event_type, event_id, method)
+        context = args.get("_ctx")
+        if isinstance(context, dict) and "_live_handler_id" in context:
+            # The name may have been re-registered between HTTP confirmation
+            # and dequeuing this TRIGGER. Check the selected entry before hooks.
+            registry = getattr(self._instance, "_llm_tool_registry", None)
+            if (event_type != "plugin_entry" or registry is None
+                    or not registry.matches_live_handler(event_id, context["_live_handler_id"], method)):
+                raise PluginExecutionError(self.plugin_id, event_id, "Tool registration changed")
+            args = dict(args)
+            context = dict(args.pop("_ctx"))
+            del context["_live_handler_id"]
+            if context:
+                args["_ctx"] = context
         budget = self._timeout(entry_meta, timeout)
         budget = remaining_budget(budget, deadline)
         if budget is not None and budget <= 0:
@@ -506,8 +519,10 @@ class EntryExecutor:
         with ExitStack() as scopes:
             scopes.enter_context(self._context._handler_scope(label))
             scopes.enter_context(self._context._run_scope(host_context.get("run_id")))
+            # ``_ctx["lanlan_name"]`` is a legacy name for the character name. Plugins
+            # read it, so the key stays.
             scopes.enter_context(
-                self._context._lanlan_scope(host_context.get("lanlan_name"))
+                self._context._character_scope(host_context.get("lanlan_name"))
             )
             task = asyncio.create_task(method(**call_args))
 

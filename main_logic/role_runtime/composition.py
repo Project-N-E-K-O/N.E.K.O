@@ -33,14 +33,16 @@ async def backfill_startup_character_uids(config_manager, iter_managers):
             continue
         if getattr(manager, "_role_runtime", None) is not None:
             continue
-        previous = getattr(manager, "lanlan_basic_config", None)
+        previous = getattr(manager, "character_basic_config", None)
         row = previous.get(name) if isinstance(previous, dict) else None
         if getattr(manager, "lanlan_name", None) != name or not isinstance(row, dict) or get_character_uid(row):
             continue
         # Retain live settings and never mutate an older shared config snapshot.
         refreshed = deepcopy(row)
         set_reserved(refreshed, "character_uid", uid)
-        manager.lanlan_basic_config = {**previous, name: refreshed}
+        manager.character_basic_config = {**previous, name: refreshed}
+        manager._window_initial_uid = uid
+        manager._window_registry_uid = uid
         get_runtime(manager)
 
 
@@ -55,6 +57,9 @@ def install(owner: RoleRuntime) -> None:
     """Called once after publishing the manager's owner, before its first use."""
     from . import (
         expression,
+        install_game,
+        install_life,
+        install_stage,
         install_viewing,
         install_work,
     )
@@ -62,4 +67,7 @@ def install(owner: RoleRuntime) -> None:
     expression.install(owner)
     install_reviews(owner)
     install_work.install(owner)
+    install_life.install(owner)
+    install_stage.install(owner)
+    install_game.install(owner)
     install_viewing.install(owner)

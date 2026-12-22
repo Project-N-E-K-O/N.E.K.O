@@ -24,11 +24,14 @@ import asyncio
 import os
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
+from nekopower.host import task_agents as _task_agents_facade
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, PermissionDecision
+from nekopower.runtime_drivers import TranscriptReason, legacy_transcript_reason
 from .lifecycle import ActiveSetFence
 from .types import (
     logger,
@@ -1360,6 +1363,11 @@ class DelegationMixin:
         is_fork = payload.get("fork") is True
         preset = None if is_fork else await self._preset_wanted(parent, payload.get("preset"))
         place = await self._ledger.get_session(parent.session_id) if parent.session_id else None
+        runtime = payload.get("runtime")
+        if runtime is not None:
+            if is_fork:
+                raise RuntimeError("fork=true copies this session, which stays in its runtime: name no runtime with it")
+            await self._runtime_wanted(parent, place, str(runtime).strip(), preset)
         if payload.get("plan_active") is True and not is_fork:
             if place is None:
                 raise RuntimeError("plan mode is active: cannot verify read-only subagent preset")
@@ -1380,11 +1388,10 @@ class DelegationMixin:
         if is_fork:
             from config import nekopower_settings as settings
             from config.prompts import prompts_nekopower as rt_texts
-            from nekopower.host.runtimes import RUNTIME_DSH
 
             if place is None:
                 raise RuntimeError("parent session not found; cannot start a forked subagent")
-            if place.runtime == RUNTIME_DSH:
+            if self._runtimes.capabilities(place.runtime).owns_transcript:
                 raise RuntimeError("fork=true is only supported in the built-in runtime")
             now_mono = asyncio.get_running_loop().time()
             last_req = self._last_request_at.get(place.id)
@@ -1419,6 +1426,7 @@ class DelegationMixin:
                 preset=preset,
                 workdir=workdir,
                 session_id_override=fork_session_id,
+                runtime=str(runtime).strip() if runtime is not None else None,
             )
         except BaseException:
             if fork_copy is not None:
@@ -1440,14 +1448,18 @@ class DelegationMixin:
         workdir: str | None,
         chosen: dict[str, Any] | None = None,
         session_id_override: str | None = None,
+        runtime: str | None = None,
     ) -> tuple[str, Commission]:
         """File and start a task agent for a commission (``subagent``, ``start_team``); returns its name and its commission.
 
         ``chosen`` is what goes on record with it beside its preset: for
         one of a leader's team, that it is one, where it works
         (``seat``) and whether what it changes is checked before it
-        lands. Raises when the parent was stopped meanwhile, or no place
-        is free for it.
+        lands. ``runtime`` is the runtime it is asked to run in by name
+        (``_runtime_wanted``); without one it runs where the one that
+        starts it does. Raises when the parent was stopped meanwhile, no
+        place is free for it, or the runtime it was asked to run in, by
+        name here or by its preset, does not take it.
         """
         session_id = parent.id
         async with self._naming_members:
@@ -1468,6 +1480,8 @@ class DelegationMixin:
             said: dict[str, Any] = dict(chosen or {})
             if preset is not None:
                 said["preset"] = preset
+            if runtime is not None:
+                said["runtime"] = runtime
             child, _created = await self._ledger.create(
                 lanlan_name=parent.lanlan_name,
                 title=str(description or name),
@@ -1494,13 +1508,33 @@ class DelegationMixin:
         started = {"name": name, "commission_id": child.id}
         if preset is not None:
             started["preset"] = preset
+        if runtime is not None:
+            started["runtime"] = runtime
         await self._ledger.append_event(parent.id, "subagent_started", started)
         # It starts now or not at all (see ``_NO_PLACE_REASON``); the parent
         # is told so and can do that part itself. Its result comes back to the
         # parent as a message.
-        if not await self.submit(child, candidate_plugin_ids=self._candidates.get(parent.id, ()), wait=False):
-            raise RuntimeError(f"{_NO_PLACE_REASON}; do this part yourself")
+        self._starts_awaited[child.id] = ""
+        try:
+            if not await self.submit(child, candidate_plugin_ids=self._candidates.get(parent.id, ()), wait=False):
+                raise RuntimeError(f"{_NO_PLACE_REASON}; do this part yourself")
+            refused = self._starts_awaited[child.id]
+        finally:
+            del self._starts_awaited[child.id]
+        if refused:
+            raise RuntimeError(f"no task agent was started: {refused}")
         return name, child
+
+    async def _runtime_wanted(self, parent: Commission, place: Session | None, name: str, preset: str | None) -> None:
+        """Raise unless a task agent can be started in the runtime of that name (``runtime_refusal``)."""
+        from nekopower.host.ledger import PRESET_OF_KIND
+        from nekopower.host.runtimes import RUNTIME_REFUSALS
+
+        refused = await self.runtime_refusal(
+            name, preset=preset or PRESET_OF_KIND["child"], project=parent.project, starter=place
+        )
+        if refused is not None:
+            raise RuntimeError(f"no task agent can be started in {name!r}: {RUNTIME_REFUSALS[refused]}")
 
     async def _leader_starts_readers(self, leader: Session, preset: str | None) -> None:
         """Raise unless the task agent a leader starts is of a preset that changes no file.
@@ -1559,6 +1593,17 @@ class DelegationMixin:
         """Return where a session is kept (``session`` is a ``ledger.Session``). Blocking; see ``_session_dir_of``."""
         return self._session_dir_of(session)
 
+    def external_transcript_reason(self, session: Session, directory: Path) -> TranscriptReason | None:
+        """Explain a missing local record using the same receipt as resume. Blocking.
+
+        Local history takes priority for reading, including after fallback.
+        Older untagged sessions can still carry the shipped receipt.
+        """
+        if not self._runtimes.capabilities(session.runtime).owns_transcript:
+            return legacy_transcript_reason(directory)
+        owner = self._runtimes.session_owner(session, directory, _task_agents_facade._begun_in)
+        return self._runtimes.capabilities(owner).transcript_reason if owner else None
+
     def hold_files(self, session_id: str, *, drop_idle_timer: bool = True) -> bool:
         """Claim a session's files for removal. False when the session is in use.
 
@@ -1579,10 +1624,14 @@ class DelegationMixin:
             self._drop_idle_timer(session_id)
         return True
 
-    def _in_use_excluding_clearing(self, session_id: str) -> bool:
-        """Whether anything other than a ``hold_files`` clearing lock currently uses ``session_id``."""
+    def _in_use_excluding_clearing(self, session_id: str, *, except_hold_of: str | None = None) -> bool:
+        """Whether anything other than a ``hold_files`` clearing lock currently uses ``session_id``.
+
+        ``except_hold_of``: see ``_in_use``.
+        """
+        holder = self._held_by.get(session_id)
         if (
-            session_id in self._held_by
+            (holder is not None and holder != except_hold_of)
             or session_id in self._compacting
             or session_id in self._copying_from
             or session_id in self._dialogue_listeners
@@ -1592,15 +1641,19 @@ class DelegationMixin:
         in_hand = (*self._sessions, *self._queue, *self._taking_up, *self._requeueing)
         return any(self._session_of.get(commission_id) == session_id for commission_id in in_hand)
 
-    def _in_use(self, session_id: str) -> bool:
+    def _in_use(self, session_id: str, *, except_hold_of: str | None = None) -> bool:
         """Whether something is at work in a session or on its way into it, or the host has claimed it for itself.
 
         A commission holds it; its files are being removed; it is being
         summed up; a copy of it is being made (looked at again later);
         or a commission that is worked on in it has a place, waits for
         one, or is being taken up again.
+
+        ``except_hold_of`` is a commission whose hold alone does not count:
+        one that is over goes on holding its session until that is looked
+        at (``_settle_hold``), a moment later, and is not at work in it.
         """
-        return session_id in self._clearing or self._in_use_excluding_clearing(session_id)
+        return session_id in self._clearing or self._in_use_excluding_clearing(session_id, except_hold_of=except_hold_of)
 
     def _in_use_session_ids(self) -> set[str]:
         """Return every session id currently considered in use in memory."""
@@ -1808,7 +1861,19 @@ class DelegationMixin:
         current = self._paths.session_dir(commission.id, commission.project)
         if recorded is None:
             return current
-        if not _has_transcript(recorded) and _has_transcript(current):
+        if recorded == current:
+            return recorded
+
+        def has_record(directory: Any) -> bool:
+            # A stale transcript left by a previous runtime must not mask the
+            # current owner's receipt after the session folder has moved.
+            if not getattr(commission, "runtime", None):
+                return _has_transcript(directory)
+            return self._runtimes.session_owner(
+                commission, directory, _task_agents_facade._begun_in,
+            ) is not None
+
+        if not has_record(recorded) and has_record(current):
             return current
         if not recorded.exists() and _has_files(current):
             # Moved by hand as above, and what was said there has been
@@ -1926,7 +1991,6 @@ class DelegationMixin:
     async def _cb_subagent_interrupt(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         from config.nekopower_settings import SUBAGENT_GRACEFUL_WIND_UP_REQUESTS
         from config.prompts.prompts_nekopower import SUBAGENT_GRACEFUL_WIND_UP_NOTICE
-        from nekopower.host.runtimes import RUNTIME_BUILTIN
 
         session_id = self._at_work_in(session_id)
         target = await self._member(session_id, str(payload.get("agent") or ""))
@@ -1938,7 +2002,7 @@ class DelegationMixin:
             and target_session is not None
             and target_session.ready
             and not target_session.closing
-            and target_session.runtime_name == RUNTIME_BUILTIN
+            and self._runtimes.live_capabilities(target_session.runtime_name).steer_mid_turn
             and target.id not in self._graceful_wind_up
         ):
             before_sent = target_session.sent

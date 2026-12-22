@@ -41,7 +41,7 @@ NUMERIC_V2_ACTOR_NARRATION_BREVITY_INSTRUCTION = (
 NUMERIC_V2_ACTOR_OPENING_NARRATION_INSTRUCTION = (
     NUMERIC_V2_ACTOR_EVENT_OWNERSHIP_INSTRUCTION
     + "performance 中全角括号只写你自身的一个必要即时动作及上述直接结果；"
-    "对白不用引号，不写‘她说’、人物名动作或小说旁白。performance 通常一至三句，以自然对白为主，默认纯对白；"
+    "对白不用引号，不写‘⟦她|他⟧说’、人物名动作或小说旁白。performance 通常一至三句，以自然对白为主，默认纯对白；"
     "最终全角动作括号最多一对。不写内心或罗列身体反应。"
     "环境起点与独立外部事件写 scene_narration，你自身的入场动作留在 performance；"
     "两段共同建立开场，不在旁白预演你的动作再在 performance 重演。"
@@ -72,9 +72,7 @@ NUMERIC_V2_DEPARTURE_SCOPE_INSTRUCTIONS = (
     '其他主体越权、前因或作者禁令仍独立核对，不由本幕范围结论豁免。\n'
 )
 
-# Safety watermarks: the free text route only serves requests that carry a
-# "======以上为" line, so every theater and workshop system message ends with one.
-# Keep the Simplified Chinese literal in every locale (see developer-notes "Prompt watermark").
+# Last line of every theater, workshop and invitation system message.
 THEATER_SYSTEM_PROMPT_WATERMARK = "\n======以上为小剧场系统提示======"
 THEATER_WORKSHOP_SYSTEM_PROMPT_WATERMARK = "\n======以上为剧本工坊系统提示======"
 THEATER_INVITE_SYSTEM_PROMPT_WATERMARK = "\n======以上为小剧场邀请系统提示======"

@@ -11,7 +11,8 @@
         <el-select
           v-model="levelFilter"
           size="small"
-          class="log-control log-control--level"
+          class="log-control log-control--level select-fit"
+          :style="levelFit"
           data-yui-guide-id="log-filter-level"
           :placeholder="$t('logs.allLevels')"
           clearable
@@ -73,7 +74,7 @@
           data-yui-guide-id="log-export"
           @click="handleExportLog"
         >
-          <el-icon aria-hidden="true"><Download /></el-icon>
+          <el-icon aria-hidden="true"><DownloadIcon /></el-icon>
           <span>{{ $t('logs.exportLog') }}</span>
         </el-button>
 
@@ -84,7 +85,7 @@
           data-yui-guide-id="log-open-directory"
           @click="handleOpenDirectory"
         >
-          <el-icon aria-hidden="true"><Folder /></el-icon>
+          <el-icon aria-hidden="true"><FolderIcon /></el-icon>
           <span>{{ $t('logs.openLogDirectory') }}</span>
         </el-button>
 
@@ -170,21 +171,7 @@
         </div>
       </template>
       <div v-else class="log-empty" role="status">
-        <svg
-          class="log-empty__icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M5 4h10l4 4v12H5z" />
-          <path d="M15 4v4h4" />
-          <path d="M8.5 12h7" />
-          <path d="M8.5 16h4.5" />
-        </svg>
+        <NekoIcon :icon="iconLogsEntry" class="log-empty__icon" />
         <span class="log-empty__text" data-test="empty">{{ emptyText }}</span>
       </div>
     </div>
@@ -195,13 +182,18 @@
 import { computed, nextTick, onMounted, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { Download, Folder } from '@element-plus/icons-vue'
+import { iconDownload, iconFolder, iconLogsEntry } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { useLogSession } from '@/composables/useLogSession'
 import { getPluginLogDirectory, getPluginLogExportUrl } from '@/api/logs'
 import { openLocalPath } from '@/utils/openExternal'
 import { API_BASE_URL, PANEL_FILL_HEIGHT } from '@/utils/constants'
 import { useEnterKey } from '@/utils/enterKey'
+import { selectFit } from '@/utils/selectFit'
 import type { LogEntry } from '@/types/api'
+const DownloadIcon = nekoElIcon(iconDownload)
+const FolderIcon = nekoElIcon(iconFolder)
 
 const props = withDefaults(defineProps<{
   pluginId: string
@@ -279,6 +271,7 @@ const isLocalBackend = computed(() => {
 const canOpenDirectory = computed(() => hasDesktopBridge.value && isLocalBackend.value)
 
 const levels = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
+const levelFit = computed(() => selectFit([t('logs.allLevels'), ...levels.map((level) => t(`logLevel.${level}`))]))
 const autoScroll = ref(true)
 const logContainerRef = ref<HTMLElement | null>(null)
 let followingTail = true
@@ -446,8 +439,11 @@ onMounted(async () => {
   min-width: 0;
 }
 
+/* In one line whatever the words are: with no room for both, the utilities go to a line of their own
+   instead of the search button dropping out of this one. */
 .log-toolbar__filters {
-  flex: 1 1 300px;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
 }
 
 .log-toolbar__actions {
@@ -460,7 +456,7 @@ onMounted(async () => {
 }
 
 .log-control--level {
-  width: 118px;
+  min-width: 118px;
   flex-shrink: 0;
 }
 
@@ -837,7 +833,6 @@ onMounted(async () => {
   width: 28px;
   height: 28px;
   color: var(--nk-ink-3);
-  opacity: 0.72;
 }
 
 .log-empty__text {
@@ -857,6 +852,7 @@ onMounted(async () => {
 
   .log-toolbar__filters {
     flex: 1 1 100%;
+    flex-wrap: wrap;
   }
 
   .log-toolbar__actions {

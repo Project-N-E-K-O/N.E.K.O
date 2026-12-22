@@ -26,7 +26,6 @@ import dataclasses
 from typing import Any
 
 from nekopower.host.ledger import Session
-from nekopower.host.runtimes import RUNTIME_BUILTIN
 from .types import (
     logger,
     _IDLE_COMPACT_KINDS,
@@ -390,8 +389,11 @@ class IdleCompactMixin:
 
         if kept is None or kept.status != "closed" or kept.kind not in _IDLE_COMPACT_KINDS:
             return False
-        if kept.runtime != RUNTIME_BUILTIN or kept.context_tokens < TASK_AGENT_IDLE_COMPACT_MIN_TOKENS:
-            # dsh sums up by itself; a short conversation costs more to sum up than it saves.
+        if (
+            not self._runtimes.live_capabilities(kept.runtime).host_compacts
+            or kept.context_tokens < TASK_AGENT_IDLE_COMPACT_MIN_TOKENS
+        ):
+            # Its runtime sums up by itself; a short conversation costs more to sum up than it saves.
             return False
         if now - kept.last_active_at < after:
             return False

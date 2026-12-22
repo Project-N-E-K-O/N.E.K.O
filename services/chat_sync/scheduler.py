@@ -14,6 +14,7 @@ import time
 
 
 PULL_INTERVAL_MS = 120_000
+ORPHAN_RETIREMENT_INTERVAL_MS = 6 * 60 * 60 * 1000
 RETRY_BASE_MS = 5_000
 RETRY_CAP_MS = 30 * 60_000
 CHANNELS = ('pull', 'long_term', 'profile', 'model')
@@ -115,7 +116,7 @@ class ChatSyncScheduler:
         deadlines = [max(origin, row['retry_at'], row['due_at']) for row in rows]
         return min((value for value in [origin, *deadlines] if value > now), default=None)
 
-    def _ready(self, conn, domain, channel, generation, session, manual):
+    def _ready(self, conn, domain, channel, generation, session, manual, *, check_due: bool = False):
         """Check persisted device and task gates in the admission transaction."""
         now = self.clock()
         origin = conn.execute("SELECT origin_retry_at FROM scheduler_device WHERE singleton=1").fetchone()[0]
@@ -130,20 +131,29 @@ class ChatSyncScheduler:
                 # schema/integrity errors require explicit re-enabling instead.
                 if task["blocked_session"] is None or task["blocked_session"] == session:
                     return False
-            if channel in {"pull", "profile", "model", "long_term", "profile_sharing"} and not manual and now < task["due_at"]:
+            if (channel in {"pull", "profile", "model", "long_term", "profile_sharing"} or check_due) and not manual and now < task["due_at"]:
                 return False
         return True
 
-    def ready(self, domain, channel, generation, session, *, manual=False) -> bool:
+    def ready(self, domain, channel, generation, session, *, manual=False, check_due: bool = False) -> bool:
         """Query admission without recording an attempt."""
         with closing(self._connect()) as conn:
-            return self._ready(conn, domain, channel, generation, session, manual)
+            return self._ready(conn, domain, channel, generation, session, manual, check_due=check_due)
 
-    def claim(self, domain, channel, generation, session, *, manual=False) -> bool:
+    def due_at(self, domain, channel) -> int:
+        """Read the persisted next periodic due timestamp for a channel."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT due_at FROM scheduler_tasks WHERE domain=? AND channel=?",
+                (domain, channel),
+            ).fetchone()
+            return int(row[0]) if row and row[0] is not None else 0
+
+    def claim(self, domain, channel, generation, session, *, manual=False, due_interval_ms: int | None = None) -> bool:
         """Atomically admit an attempt across roles before any outgoing operation."""
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            if not self._ready(conn, domain, channel, generation, session, manual):
+            if not self._ready(conn, domain, channel, generation, session, manual, check_due=due_interval_ms is not None):
                 return False
             now = self.clock()
             conn.execute("INSERT OR IGNORE INTO scheduler_tasks(domain,channel) VALUES (?,?)", (domain, channel))
@@ -152,12 +162,39 @@ class ChatSyncScheduler:
             conn.execute("UPDATE scheduler_tasks SET last_attempt=?,retry_at=? WHERE domain=? AND channel=?", (
                 now, now + RETRY_BASE_MS, domain, channel,
             ))
-            if channel in {"pull", "profile", "model", "long_term", "profile_sharing"}:
+            if due_interval_ms is not None:
+                # Low-frequency channels (e.g. tombstoned orphan retirement checks) persist their own interval.
+                conn.execute("UPDATE scheduler_tasks SET due_at=MAX(due_at,?) WHERE domain=? AND channel=?", (
+                    now + due_interval_ms, domain, channel,
+                ))
+            elif channel in {"pull", "profile", "model", "long_term", "profile_sharing"}:
                 # The next periodic poll survives a restart.
                 conn.execute("UPDATE scheduler_tasks SET due_at=MAX(due_at,?) WHERE domain=? AND channel=?", (
                     now + PULL_INTERVAL_MS, domain, channel,
                 ))
+            elif channel == "retirement":
+                # Live roles do not inherit a stale orphan interval after re-import.
+                conn.execute("UPDATE scheduler_tasks SET due_at=0 WHERE domain=? AND channel=?", (domain, channel))
             return True
+
+    def block_mismatched_session(
+        self, domain, channel, generation, session, *, previous_due_at: int = 0,
+    ) -> None:
+        """Fence checks for a mismatched logged-in session without consuming the owner's due window."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("INSERT OR IGNORE INTO scheduler_tasks(domain,channel) VALUES (?,?)", (domain, channel))
+            if session:
+                conn.execute(
+                    "UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=?,"
+                    "blocked_session=?,last_error=NULL,due_at=? WHERE domain=? AND channel=?",
+                    (generation, session, int(previous_due_at), domain, channel),
+                )
+            else:
+                conn.execute(
+                    "UPDATE scheduler_tasks SET retry_at=0,failures=0,last_error=NULL,due_at=? "
+                    "WHERE domain=? AND channel=?",
+                    (int(previous_due_at), domain, channel),
+                )
 
     def success(self, domain, channel, *, pending=False) -> None:
         """Clear accepted transport errors while deferred work remains waiting."""
@@ -239,7 +276,10 @@ class ChatSyncScheduler:
                          "AND blocked_generation=? AND last_error='long_term_archive_subject_unavailable'",
                          (domain, generation))
 
-    def failure(self, domain, channel, generation, session, exc, *, selector=False) -> None:
+    def failure(
+        self, domain, channel, generation, session, exc, *,
+        selector=False, preserve_due: bool = False, restore_due_at: int | None = None,
+    ) -> None:
         """Retain safe retry metadata without storing server bodies or credentials."""
         code, status = str(exc), getattr(exc, "status_code", None)
         transient = isinstance(exc, OSError) or code in {"chat_sync_unavailable", "chat_sync_network_unavailable",
@@ -279,6 +319,7 @@ class ChatSyncScheduler:
                 "chat_sync_service_rejected", "chat_sync_retry_later", "invalid_chat_sync_response",
                 "chat_sync_local_ca_invalid", "chat_sync_local_ca_loopback_required",
                 "chat_sync_not_enabled", "chat_sync_character_not_found", "chat_sync_writer_recovery_required",
+                "chat_sync_delete_bound_forbidden",
                 "character_profile_changed", "character_profile_name_conflict", "character_profile_unsupported_value",
                 "character_profile_conflict", "profile_revision_conflict", "invalid_character_profile_response",
                 "cloud_model_upload_unavailable", "cloud_model_download_unavailable",
@@ -300,7 +341,12 @@ class ChatSyncScheduler:
                          + outcome + " WHERE domain=? AND channel=?", (
                              retry, failures, blocked, blocked_session, safe_code, domain, channel,
                          ))
-            if code in {"chat_sync_session_unavailable", "chat_sync_unavailable", "chat_sync_network_unavailable"}:
+            if restore_due_at is not None:
+                conn.execute(
+                    "UPDATE scheduler_tasks SET due_at=? WHERE domain=? AND channel=?",
+                    (int(restore_due_at), domain, channel),
+                )
+            elif not preserve_due and code in {"chat_sync_session_unavailable", "chat_sync_unavailable", "chat_sync_network_unavailable"}:
                 # Retry temporary login verification at its error deadline,
                 # without also waiting for the ordinary two-minute poll.
                 conn.execute("UPDATE scheduler_tasks SET due_at=0 WHERE domain=? AND channel=?", (domain, channel))

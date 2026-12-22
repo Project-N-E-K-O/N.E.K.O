@@ -22,11 +22,11 @@ const vm = require('node:vm');
 // Fall back to its cwd so direct Node runs and CI resolve the same real files.
 const fileRoot = path.resolve(__dirname, '..', '..');
 const projectRoot = fs.existsSync(path.join(fileRoot, 'static')) ? fileRoot : process.cwd();
-const { readMigratedPartSource } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
-const surfaceSource = fs.readFileSync(
-  path.join(projectRoot, 'static/app/app-ui/surface-floating-controls.js'),
-  'utf8',
-);
+const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
+const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {
+  repoRoot: projectRoot,
+  transpile: true,
+});
 const resetSource = readMigratedPartSource('static/app/app-interpage/listeners-and-api.js', {
   repoRoot: projectRoot,
   transpile: true,
@@ -44,9 +44,12 @@ function extractResetBlock() {
 
 function extractCanonicalReturnBlock() {
   const start = surfaceSource.indexOf('function restoreReturnBallAfterBlockedModelViewport(event)');
-  const end = surfaceSource.indexOf('// 统一监听各模型类型的回来事件', start);
   assert.notEqual(start, -1, 'return viewport recovery helper must exist');
-  assert.notEqual(end, -1, 'canonical return handler must have a stable end marker');
+  const endMatch = /window\.addEventListener\(\s*['"]live2d-return-click['"]\s*,\s*handleReturnClick\s*\);/.exec(
+    surfaceSource.slice(start),
+  );
+  assert.ok(endMatch, 'canonical return handler must have a stable end marker');
+  const end = start + endMatch.index;
   return `${surfaceSource.slice(start, end)}
     window.addEventListener('live2d-return-click', handleReturnClick);
     window.addEventListener('vrm-return-click', handleReturnClick);
@@ -109,7 +112,6 @@ function createHarness({
 
   const window = {
     appUi: {},
-    __appUiParts: parts,
     innerWidth: 1280,
     innerHeight: 720,
     lanlan_config: {
@@ -146,15 +148,17 @@ function createHarness({
     }
   }
 
-  const context = {
+  const context = vm.createContext({
     window,
     document,
     CustomEvent,
     console: testConsole,
     setTimeout,
     clearTimeout,
-  };
-  vm.runInNewContext(surfaceSource, context, { filename: 'surface-floating-controls.js' });
+  });
+  runMigratedPartInContext('static/app/app-ui/surface-floating-controls.js', context, {
+    repoRoot: projectRoot,
+  }).initSurfaceFloatingControls(parts);
 
   const interpage = {
     async handleModelReload() {
@@ -212,7 +216,7 @@ function createHarness({
         window,
         document,
         CustomEvent,
-        I: parts,
+        rt: parts,
         console: testConsole,
         setTimeout,
         clearTimeout,

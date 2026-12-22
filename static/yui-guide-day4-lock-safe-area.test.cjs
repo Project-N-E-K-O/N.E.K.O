@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readDirectorSource } = require('./yui-guide-director-test-parts.cjs');
+const { readJsParts } = require('./app-part-test-utils.cjs');
 const test = require('node:test');
 
 function readStatic(relativePath) {
@@ -10,11 +11,7 @@ function readStatic(relativePath) {
 
 function readStaticDirectory(relativePath) {
     const directory = path.join(__dirname, relativePath);
-    return fs.readdirSync(directory)
-        .filter((name) => name.endsWith('.js'))
-        .sort()
-        .map((name) => fs.readFileSync(path.join(directory, name), 'utf8'))
-        .join('\n');
+    return readJsParts(directory);
 }
 
 test('day4 model lock spotlight uses a scene-scoped lock icon safe area', () => {
@@ -29,12 +26,12 @@ test('day4 model lock spotlight uses a scene-scoped lock icon safe area', () => 
     assert.match(directorSource, /setDay4LockSpotlightSafeAreaActive\(false, 'termination-cleanup'\)/);
     assert.match(orchestratorSource, /syncDay4LockSpotlightSafeAreaForScene\(scene\)/);
     assert.match(orchestratorSource, /setDay4LockSpotlightSafeAreaActive\(false, 'round-complete'\)/);
-    assert.match(sharedButtonsSource, /window\.getNekoYuiGuideLockIconMaxTop = getNekoYuiGuideLockIconMaxTop;/);
+    assert.match(sharedButtonsSource, /(?:window|win)\.getNekoYuiGuideLockIconMaxTop = getNekoYuiGuideLockIconMaxTop;/);
 
+    const sharedAnchorSource = readStatic('avatar/avatar-3d-ui-anchor.js');
     [
         'live2d/live2d-ui-buttons.js',
-        'vrm/vrm-ui-buttons.js',
-        'mmd/mmd-ui-buttons.js',
+        'avatar/avatar-3d-ui-anchor.js',
         'pngtuber-core.js'
     ].forEach((fileName) => {
         assert.match(
@@ -44,8 +41,8 @@ test('day4 model lock spotlight uses a scene-scoped lock icon safe area', () => 
         );
     });
 
-    assert.match(readStatic('vrm/vrm-ui-buttons.js'), /_updateFloatingButtonsPositionNow/);
-    assert.match(readStatic('mmd/mmd-ui-buttons.js'), /_updateFloatingButtonsPositionNow/);
-    assert.match(readStatic('vrm/vrm-ui-buttons.js'), /const minLockY = Math\.min\(20, maxLockY\);[\s\S]*const boundedLockY = Math\.max\(minLockY, Math\.min\(lockTargetY, maxLockY\)\);/);
-    assert.match(readStatic('mmd/mmd-ui-buttons.js'), /const minLockY = Math\.min\(20, maxLockY\);[\s\S]*const boundedLockY = Math\.max\(minLockY, Math\.min\(lockTargetY, maxLockY\)\);/);
+    assert.match(readStatic('vrm/vrm-ui-buttons.js'), /NekoAvatar3DUIAnchor\.createController\(/);
+    assert.match(readStatic('mmd/mmd-ui-buttons.js'), /NekoAvatar3DUIAnchor\.createController\(/);
+    assert.match(sharedAnchorSource, /manager\._updateFloatingButtonsPositionNow = flushNow;/);
+    assert.match(sharedAnchorSource, /const minLockY = Math\.min\(20, maxLockY\);[\s\S]*const boundedLockY = Math\.max\(minLockY, Math\.min\(lockTargetY, maxLockY\)\);/);
 });

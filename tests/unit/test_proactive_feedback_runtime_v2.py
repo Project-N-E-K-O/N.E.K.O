@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import uuid
 
 from fastapi import FastAPI
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic.recommendation_feedback import RecommendationStore

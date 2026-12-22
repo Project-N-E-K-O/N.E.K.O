@@ -164,19 +164,19 @@ def test_a_legacy_caller_may_still_omit_session_id(monkeypatch):
         "lanlan_name": "Lan",
         "game_route_active": True,
     }
-    monkeypatch.setattr(runtime, "_resolve_lanlan_name", lambda _value: "Lan")
+    monkeypatch.setattr(runtime, "_resolve_character_name", lambda _value: "Lan")
     monkeypatch.setattr(
         runtime, "_get_active_game_route_state", lambda *_a, **_k: state
     )
 
-    lanlan_name, session_id, resolved, error = runtime._sdk_active_route_from_payload(
+    character_name, session_id, resolved, error = runtime._sdk_active_route_from_payload(
         "example-game", {"lanlan_name": "Lan"}
     )
 
     assert error is None
     assert resolved is state
     # The active session is adopted so callers still get an authoritative id.
-    assert (lanlan_name, session_id) == ("Lan", "round-1")
+    assert (character_name, session_id) == ("Lan", "round-1")
 
 
 @pytest.mark.unit
@@ -189,12 +189,12 @@ def test_an_sdk_caller_must_still_pin_an_exact_session_id(monkeypatch):
         "game_route_active": True,
         "_sdk_route_instance_id": "route-instance-1",
     }
-    monkeypatch.setattr(runtime, "_resolve_lanlan_name", lambda _value: "Lan")
+    monkeypatch.setattr(runtime, "_resolve_character_name", lambda _value: "Lan")
     monkeypatch.setattr(
         runtime, "_get_active_game_route_state", lambda *_a, **_k: state
     )
 
-    _lanlan, _session, _resolved, error = runtime._sdk_active_route_from_payload(
+    _character, _session, _resolved, error = runtime._sdk_active_route_from_payload(
         "example-game",
         {"lanlan_name": "Lan", "sdk_route_instance_id": "route-instance-1"},
     )

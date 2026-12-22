@@ -18,9 +18,8 @@
 The tool description and its parameter docs are rendered by Main; the
 reference block (the fenced text the tool returns) is rendered by the
 knowledge subsystem in the Memory Server. Both read their strings from here.
-The fence lines follow the project's ``======以下为X======`` /
-``======以上为X======`` convention and must stay paired.
-"""  # noqa: DOCSTRING_CJK
+The fence lines must stay paired.
+"""
 
 PUBLIC_KNOWLEDGE_TOOL_DESCRIPTION = {
     "zh": (

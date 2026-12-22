@@ -5,10 +5,11 @@ from pathlib import Path
 
 from playwright.sync_api import Page
 
+from tests.helpers.flat_domain_source import flat_domain_source
+from tests.static_app_parts import add_migrated_domain_bundle
+
 ROOT = Path(__file__).resolve().parents[2]
 APP_AUDIO_CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
-APP_SCREEN = ROOT / "static" / "app" / "app-screen.js"
-DESKTOP_CAPTURE_PROVIDER = ROOT / "static" / "app" / "desktop-capture-provider.js"
 # Shared UI component factories (switch / slider / button). The voice menu and the
 # screen-source list build their controls through window.NekoUI, so every harness
 # page that runs those production sources must load it first.
@@ -38,7 +39,7 @@ VOICE_POPOVER_RETIRED_LISTENERS = (
 
 
 def extract_voice_popover_sources() -> tuple[str, str]:
-    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    source = flat_domain_source(APP_AUDIO_CAPTURE)
 
     permission_start = source.index("async function enumerateAndCacheMediaDevices()")
     permission_end = source.index("// 监听设备变化", permission_start)
@@ -62,14 +63,14 @@ def extract_mic_popup_lookup_source() -> str:
     The toolbar calls renderFloatingMicList() without an argument, so the render
     function resolves the popup through these helpers instead of being handed one.
     """
-    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    source = flat_domain_source(APP_AUDIO_CAPTURE)
     start = source.index("var MIC_POPUP_IDS")
     end = source.index("// 时域采样 buffer", start)
     return source[start:end].strip()
 
 
 def extract_device_change_source() -> str:
-    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    source = flat_domain_source(APP_AUDIO_CAPTURE)
     start = source.index("async function enumerateAndCacheMediaDevices()")
     end = source.index("/** 为浮动弹出框渲染麦克风列表 */", start)
     return source[start:end].strip()
@@ -77,7 +78,7 @@ def extract_device_change_source() -> str:
 
 def extract_voice_settings_pending_source() -> str:
     """Module-level helpers persist/mark/settle plus their session listener."""
-    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    source = flat_domain_source(APP_AUDIO_CAPTURE)
     start = source.index("function persistVoiceSettingChange()")
     end = source.index("/** 为浮动弹出框渲染麦克风列表 */", start)
     return source[start:end].strip()
@@ -448,5 +449,5 @@ def install_voice_popover_harness(
     harness = harness.replace("__RENDER_EXPRESSION__", render_expression)
     page.add_style_tag(path=str(NEKO_UI_CSS))
     page.add_script_tag(path=str(NEKO_UI))
-    page.add_script_tag(path=str(DESKTOP_CAPTURE_PROVIDER))
+    add_migrated_domain_bundle(page, "desktop-capture-provider")
     page.add_script_tag(content=harness)

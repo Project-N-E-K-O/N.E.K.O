@@ -28,33 +28,30 @@ const CHAT_GEOMETRY_SOURCE = path.join(
 );
 const {
     readMigratedPartSource,
+    chatHostContext,
     runMigratedPartInContext,
 } = require(path.join(PROJECT_ROOT, 'static', 'app-part-test-utils.cjs'));
+const {
+    readAvatarPartSource,
+    extractFunctionSource,
+} = require('./_avatar_base_vm_helper.cjs');
 const INTERPAGE_BROADCAST_PART = 'static/app/app-interpage/cross-window-broadcast-and-bridge.js';
 const INTERPAGE_BOOTSTRAP_PART = 'static/app/app-interpage/bootstrap-resources-and-model-reload.js';
 const INTERPAGE_RELAY_PART = 'static/app/app-interpage/guide-message-relay.js';
 const INTERPAGE_LISTENERS_PART = 'static/app/app-interpage/listeners-and-api.js';
 
 function readSource(sourcePath) {
-    if (sourcePath.startsWith('static/app/app-interpage/')) {
+    if (sourcePath === DRAG_SOURCE || sourcePath === JOURNEY_SOURCE) {
+        return readAvatarPartSource(path.basename(sourcePath), { repoRoot: PROJECT_ROOT });
+    }
+    if (sourcePath === CHAT_GEOMETRY_SOURCE || sourcePath.startsWith('static/app/app-interpage/')) {
         return readMigratedPartSource(sourcePath, { repoRoot: PROJECT_ROOT, transpile: true });
     }
     return fs.readFileSync(sourcePath, 'utf8');
 }
 
 function readFunction(sourcePath, name) {
-    const source = readSource(sourcePath);
-    const start = source.indexOf(`function ${name}`);
-    assert.notEqual(start, -1, `missing function ${name}`);
-    const bodyStart = source.indexOf('{', start);
-    assert.notEqual(bodyStart, -1, `missing function body ${name}`);
-    let depth = 0;
-    for (let index = bodyStart; index < source.length; index += 1) {
-        if (source[index] === '{') depth += 1;
-        if (source[index] === '}') depth -= 1;
-        if (depth === 0) return source.slice(start, index + 1);
-    }
-    throw new Error(`unterminated function ${name}`);
+    return extractFunctionSource(readSource(sourcePath), name);
 }
 
 class CustomEventLike {
@@ -123,39 +120,43 @@ function createHarness() {
     const journey = [
         '_normalizeNekoIdleScreenRect',
         '_getNekoIdleDesktopCompactSurfaceRect',
+        'observeIdleChatSurfaces',
         '_ensureNekoIdleReturnPresentationBridge',
     ].map((name) => readFunction(JOURNEY_SOURCE, name)).join('\n');
 
     vm.runInContext(`
-        let _nekoIdleDesktopChatMinimizedState = {
-            minimized: false,
-            screenRect: null,
-            updatedAt: 0,
-            sourceUpdatedAt: 0,
-            lifecycleSequence: 0,
-            lifecycleTerminal: false,
-            expandedRecent: false
+        const avatarBaseState = {
+            returnPresentationBridgeInstalled: false,
+            desktopChatMinimizedState: {
+                minimized: false,
+                screenRect: null,
+                updatedAt: 0,
+                sourceUpdatedAt: 0,
+                lifecycleSequence: 0,
+                lifecycleTerminal: false,
+                expandedRecent: false
+            },
+            desktopCompactSurfaceState: {
+                visible: false,
+                screenRect: null,
+                updatedAt: 0,
+                sourceUpdatedAt: 0,
+                lifecycleSequence: 0,
+                lifecycleTerminal: false
+            },
+            compactSurfaceDragging: false
         };
-        let _nekoIdleDesktopCompactSurfaceState = {
-            visible: false,
-            screenRect: null,
-            updatedAt: 0,
-            sourceUpdatedAt: 0,
-            lifecycleSequence: 0,
-            lifecycleTerminal: false
-        };
-        let _nekoIdleCompactSurfaceDragging = false;
         function _handleNekoIdleCompactSurfaceMoveState(detail) {
-            _nekoIdleCompactSurfaceDragging = !!(detail && (detail.dragging || detail.resizeActive));
+            avatarBaseState.compactSurfaceDragging = !!(detail && (detail.dragging || detail.resizeActive));
         }
         ${support}
         ${journey}
         window.__getIdleChatTargetState = () => ({
-            minimized: JSON.parse(JSON.stringify(_nekoIdleDesktopChatMinimizedState)),
-            compact: JSON.parse(JSON.stringify(_nekoIdleDesktopCompactSurfaceState)),
-            compactDragging: _nekoIdleCompactSurfaceDragging
+            minimized: JSON.parse(JSON.stringify(avatarBaseState.desktopChatMinimizedState)),
+            compact: JSON.parse(JSON.stringify(avatarBaseState.desktopCompactSurfaceState)),
+            compactDragging: avatarBaseState.compactSurfaceDragging
         });
-        window.__setIdleCompactDragging = (active) => { _nekoIdleCompactSurfaceDragging = !!active; };
+        window.__setIdleCompactDragging = (active) => { avatarBaseState.compactSurfaceDragging = !!active; };
         _ensureNekoIdleReturnPresentationBridge();
     `, context);
 
@@ -184,9 +185,8 @@ test('compact lifecycle republish bypasses an unchanged geometry snapshot', () =
         getCurrentCompactSurfaceRect() { return COMPACT_RECT; },
         dispatchCompactSurfaceLayoutChange(detail) { published.push(detail); },
     };
-    vm.runInNewContext(fs.readFileSync(CHAT_GEOMETRY_SOURCE, 'utf8'), {
+    const hostContext = {
         window: {
-            __appReactChatWindowParts: parts,
             reactChatWindowHost: {},
         },
         document: {},
@@ -199,7 +199,9 @@ test('compact lifecycle republish bypasses an unchanged geometry snapshot', () =
         String,
         Boolean,
         JSON,
-    }, { filename: CHAT_GEOMETRY_SOURCE });
+    };
+    chatHostContext(hostContext, parts);
+    runMigratedPartInContext(CHAT_GEOMETRY_SOURCE, hostContext, { repoRoot: PROJECT_ROOT }).initGeometryAndMessages();
 
     assert.equal(parts.republishCompactSurfaceLayoutChange('visibility-visible'), true);
     assert.deepEqual(JSON.parse(JSON.stringify(published)), [{
@@ -316,7 +318,7 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
                 terminalRetryCallback = null;
             },
         },
-        getCurrentLanlanName() { return 'test'; },
+        getCurrentCharacterName() { return 'test'; },
         isStandaloneChatPage() { return true; },
         clearYuiGuideChatFlushTimer() {},
         clearIcebreakerBridgeFlushTimer() {},
