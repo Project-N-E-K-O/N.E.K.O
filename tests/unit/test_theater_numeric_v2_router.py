@@ -13679,3 +13679,106 @@ def test_cleanup_keeps_an_unparseable_receipt_and_its_body_until_quarantine_succ
     ]
     assert quarantined, sorted(store.public_archive_quarantine_root.iterdir())
     assert "turns" in quarantined[0].read_text(encoding="utf-8")
+
+
+def test_cleanup_removes_a_damaged_receipt_whose_staged_body_is_already_gone(tmp_path):
+    """A damaged receipt with nothing staged holds no body: keeping it only breaks later scope scans."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_damaged_receipt_without_body",
+        session_id="damaged_receipt_without_body",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_damaged_without_body",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    receipt_path = store._receipt_path(receipt_id)
+    store._staged_archive_path(receipt_id).unlink()
+    store._receipt_path(receipt_id).write_text("{damaged", encoding="utf-8")
+    blocker = store.public_archive_quarantine_root
+    blocker.parent.mkdir(parents=True, exist_ok=True)
+    blocker.write_text("blocked", encoding="utf-8")
+
+    result = store.cleanup_receipts(set())
+
+    # The quarantine directory is unusable, but there is no body to preserve, so the broken receipt
+    # still has to go: leaving it behind aborts every later strict scope scan on read failure.
+    assert result["receipts_removed"] == 1
+    assert not receipt_path.exists()
+
+
+def test_cleanup_keeps_a_damaged_receipt_whose_body_belongs_to_a_blocked_story(tmp_path):
+    """A recovery-blocked story keeps its receipt and staged body exactly as they are."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_damaged_receipt_blocked",
+        session_id="damaged_receipt_blocked",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_damaged_blocked",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    receipt_path = store._receipt_path(receipt_id)
+    staged_path = store._staged_archive_path(receipt_id)
+    store._receipt_path(receipt_id).write_text("{damaged", encoding="utf-8")
+
+    result = store.cleanup_receipts(set(), skip_story_ids={session.story_package_id})
+
+    # The staged body still names the blocked story even though the receipt no longer parses: the pair
+    # must survive so a later deletion rollback keeps owning it.
+    assert result["receipts_removed"] == 0
+    assert receipt_path.is_file()
+    assert staged_path.is_file()
+    assert "turns" in staged_path.read_text(encoding="utf-8")
+
+
+def test_quarantine_reports_failure_when_the_staged_copy_survives_a_vanished_target(tmp_path, monkeypatch):
+    """A destination directory deleted between mkdir and the move is not a successful quarantine."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_quarantine_vanished_target",
+        session_id="quarantine_vanished_target",
+        revision=1,
+        catgirl_binding={
+            "character_id": "character_quarantine_vanished",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt_id = str(receipt["receipt_id"])
+    staged_path = store._staged_archive_path(receipt_id)
+    assert staged_path.is_file()
+
+    def vanish(*args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(numeric_v2_archive.os, "replace", vanish)
+    assert store.quarantine_unverifiable_staged_archive({"receipt_id": receipt_id}) is False
+    assert staged_path.is_file()
+
+    monkeypatch.undo()
+    assert store.quarantine_unverifiable_staged_archive({"receipt_id": receipt_id}) is True
+    assert not staged_path.exists()

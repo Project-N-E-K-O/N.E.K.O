@@ -1822,7 +1822,10 @@ class NumericV2ArchiveStore:
                 )
             )
         except FileNotFoundError:
-            return True
+            # The destination directory can vanish between ``mkdir`` and ``os.replace``: only report
+            # success when the source really is gone, otherwise the caller would delete the receipt
+            # and the next startup would drop the surviving body as an unowned leftover.
+            return not path.exists()
         except OSError:
             logger.warning(
                 "Numeric v2 cannot quarantine an unverifiable staged archive",
@@ -3510,14 +3513,26 @@ class NumericV2ArchiveStore:
                 # record of which staged file has to be set aside: deleting it below would leave the next
                 # startup unable to rediscover the damaged id, so that run would delete the body as an
                 # unowned leftover. Move the body aside first; keep both when that is not possible yet.
-                staged_copy_existed = self._staged_archive_path(receipt_path.stem).is_file()
-                if not self.quarantine_unverifiable_staged_archive({"receipt_id": receipt_path.stem}):
-                    logger.warning(
-                        "Numeric v2 启动清理无法隔离解析失败回执的暂存正文，保留回执与暂存正文: %s",
-                        receipt_path.stem,
-                    )
-                    continue
-                if staged_copy_existed:
+                staged_path = self._staged_archive_path(receipt_path.stem)
+                if staged_path.is_file():
+                    # A receipt with nothing staged holds no body to protect: deleting it is what keeps a
+                    # broken file from failing every later strict scope scan (rename, delete, forget).
+                    if blocked_stories:
+                        try:
+                            staged = self._read(staged_path)
+                        except NumericV2ArchiveError as exc:
+                            if isinstance(exc.__cause__, OSError):
+                                raise
+                            # It may belong to a recovery-blocked story: leave the pair untouched.
+                            continue
+                        if blocked(staged):
+                            continue
+                    if not self.quarantine_unverifiable_staged_archive({"receipt_id": receipt_path.stem}):
+                        logger.warning(
+                            "Numeric v2 启动清理无法隔离解析失败回执的暂存正文，保留回执与暂存正文: %s",
+                            receipt_path.stem,
+                        )
+                        continue
                     logger.warning(
                         "Numeric v2 启动清理保全了解析失败回执的暂存正文: %s",
                         receipt_path.stem,
