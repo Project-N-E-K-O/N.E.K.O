@@ -1,0 +1,298 @@
+"""A batch of notices too long for one voice inject is told over several.
+
+Voice used to split a batch by its images only. The renderer then cut the text to
+its cap while the inject still acknowledged every notice, so what was cut was
+never told. Only the notices that fit may go out now. The rest stay queued and
+follow once she has been heard to the end.
+"""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
+from main_logic.core import callback_delivery, proactive
+from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY, DELIVERY_RETRACTED_KEY
+from tests.unit.test_callback_text_token_budget import _cue, _queue, _text
+from tests.unit.test_hot_swap_cancellation import (
+    _extra_entry, _FakeSession, _make_swap_manager, _run_swap_as_final_swap_task,
+)
+from tests.unit.test_proactive_sm_integration import _make_mgr, _make_voice_sess
+from utils.tokenize import count_tokens
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Drives what the playback gate and the tail compare."""
+    now = SimpleNamespace(value=1000.0)
+    monkeypatch.setattr(proactive, "time", SimpleNamespace(time=lambda: 10.0 ** 9, monotonic=lambda: now.value))
+    monkeypatch.setattr(proactive, "_VOICE_PROACTIVE_ACK_GRACE_S", 0.0)
+    return now
+
+
+def _manager(session):
+    manager = _make_mgr(session)
+    manager.proactive_manager.min_gap_s = 2.0
+    manager._schedule_proactive_retry = MagicMock()
+    manager._voice_playback_started_ts = 0.0
+    return manager
+
+
+def _tail(manager):
+    return proactive.ProactiveDeliveryCoordinator.for_manager(manager).callbacks
+
+
+def _told(session, cues) -> list[list[int]]:
+    return [[i for i, cue in enumerate(cues) if cue["summary"] in prompt] for prompt in session.injected]
+
+
+def _acked(cues) -> list[bool]:
+    return [cue[DELIVERY_ACK_FUTURE_KEY].done() for cue in cues]
+
+
+def _speak(manager, clock) -> None:
+    """She is heard from start to end."""
+    clock.value += 1
+    manager.on_voice_playback_signal(playing=True)
+    clock.value += 5
+    manager._voice_playback_active = False
+
+
+async def test_every_notice_of_a_long_batch_is_told_once(clock):
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is True
+    await asyncio.sleep(0.01)
+    assert _told(session, cues) == [[0, 1, 2]]
+    assert _acked(cues) == [True, True, True, False]
+    assert manager.pending_agent_callbacks == [cues[3]]
+    assert [extra["summary"] for extra in manager.pending_extra_replies] == [cues[3]["summary"]]
+
+    _speak(manager, clock)
+    assert await manager.trigger_agent_callbacks() is True
+    await asyncio.sleep(0.01)
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+    assert all(cue[DELIVERY_ACK_FUTURE_KEY].result() is True for cue in cues)
+    assert manager.pending_agent_callbacks == manager.pending_extra_replies == []
+    assert _tail(manager)._voice_tail is None and _tail(manager)._voice_tail_timer is None
+
+
+async def test_a_batch_that_fits_goes_out_at_once_and_arms_nothing(clock):
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(3)]
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2]]
+    assert _tail(manager)._voice_tail is None and _tail(manager)._voice_tail_timer is None
+
+
+async def test_only_the_pictures_of_what_fits_are_sent(clock):
+    session = _make_voice_sess()
+    session.stream_image = AsyncMock(return_value=SimpleNamespace(accepted=True, mode="native"))
+    manager = _manager(session)
+    cues = [_cue(str(i), media_images=[f"IMG{i}"]) for i in range(4)]
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is True
+    assert [call.args[0] for call in session.stream_image.await_args_list] == ["IMG0", "IMG1", "IMG2"]
+    assert manager.pending_agent_callbacks == [cues[3]]
+    assert cues[3]["media_images"] == ["IMG3"]
+
+
+async def test_a_notice_over_the_budget_alone_goes_out_cut_and_only_once(clock):
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue("big", output_hint=_text("hint", 4000)), _cue("next", 50)]
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is True
+    assert count_tokens(session.injected[0]) == AGENT_CALLBACK_TOTAL_MAX_TOKENS
+    _speak(manager, clock)
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0], [1]]
+    assert manager.pending_agent_callbacks == []
+
+
+async def test_the_rest_does_not_talk_over_the_part_before_it(clock):
+    """A separate TTS can start after response.done, when nothing looks busy yet."""
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    timer = _tail(manager)._voice_tail_timer
+
+    # response.done, the audio is not playing yet.
+    clock.value += 1
+    assert await manager.trigger_agent_callbacks() is False
+    # Playing.
+    manager.on_voice_playback_signal(playing=True)
+    assert await manager.trigger_agent_callbacks() is False
+    # Just finished: leave the usual pause.
+    clock.value += 5
+    manager._voice_playback_active = False
+    manager.proactive_manager.gap_remaining_s = 1.5
+    assert await manager.trigger_agent_callbacks() is False
+    assert _told(session, cues) == [[0, 1, 2]]
+    # However many events found her busy, a single timer looks again.
+    assert _tail(manager)._voice_tail_timer is timer and not timer.cancelled()
+    manager._schedule_proactive_retry.assert_not_called()
+
+    manager.proactive_manager.gap_remaining_s = 0.0
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+async def test_the_rest_still_comes_when_the_first_part_is_never_heard(clock):
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+
+    clock.value += callback_delivery._VOICE_TAIL_AUDIO_WAIT_S - 0.1
+    assert await manager.trigger_agent_callbacks() is False
+    clock.value += 0.2
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+async def test_the_rest_comes_by_itself_without_another_event(monkeypatch):
+    monkeypatch.setattr(callback_delivery, "_VOICE_TAIL_AUDIO_WAIT_S", 0.0)
+    session = _make_voice_sess()
+    manager = _manager(session)
+    manager.proactive_manager.min_gap_s = 0.0
+    manager._fire_task = asyncio.create_task
+    cues = [_cue(str(i)) for i in range(7)]
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is True
+    session._is_responding = True
+    await asyncio.sleep(0.7)
+    assert _told(session, cues) == [[0, 1, 2]]
+    session._is_responding = False
+    for _ in range(40):
+        if len(session.injected) == 3:
+            break
+        await asyncio.sleep(0.05)
+    assert _told(session, cues) == [[0, 1, 2], [3, 4, 5], [6]]
+    assert _tail(manager)._voice_tail_timer is None
+
+
+async def test_a_rejected_part_goes_back_before_the_rest_and_waits_for_no_audio(clock):
+    session = _make_voice_sess()
+    reject = []
+
+    async def inject(text, *, on_rejected=None, **_kwargs):
+        session.injected.append(text)
+        reject.append(on_rejected)
+
+    session.inject_text_and_request_response = inject
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    assert manager.pending_agent_callbacks == [cues[3]]
+
+    reject[0]("response_already_active")
+    await asyncio.sleep(0.01)
+    assert manager.pending_agent_callbacks == cues
+    assert _acked(cues) == [False] * 4
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [0, 1, 2]]
+
+
+async def test_the_rest_is_woken_when_the_first_part_is_withdrawn_meanwhile(clock):
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+
+    async def withdraw(*_args, **_kwargs):
+        for cue in cues[:3]:
+            cue[DELIVERY_RETRACTED_KEY] = True
+        return True
+
+    manager._stream_cb_media = withdraw
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is False
+    assert session.injected == []
+    assert manager.pending_agent_callbacks == [cues[3]]
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+
+
+async def test_the_rest_prepares_no_new_session(clock):
+    """It goes out on this one. Any other notice left at the end of a turn still does."""
+    session = _make_voice_sess()
+    manager = _manager(session)
+    manager.is_hot_swap_imminent = manager.is_preparing_new_session = False
+    manager._session_turn_count = 0
+    manager.summary_triggered_time = manager.pending_session_warmed_up_event = None
+    manager._trigger_immediate_preparation_for_extra = AsyncMock()
+    cues = [_cue(str(i)) for i in range(5)]
+    _queue(manager, cues[:4])
+    assert await manager.trigger_agent_callbacks() is True
+
+    await manager._finalize_turn_after_emit()
+    manager._trigger_immediate_preparation_for_extra.assert_not_awaited()
+    _queue(manager, cues[4:])
+    await manager._finalize_turn_after_emit()
+    manager._trigger_immediate_preparation_for_extra.assert_awaited_once_with()
+
+
+async def test_closing_the_session_leaves_no_timer(clock):
+    """It would open a new session just for the rest."""
+    session = _make_voice_sess()
+    manager = _manager(session)
+    _queue(manager, [_cue(str(i)) for i in range(4)])
+    assert await manager.trigger_agent_callbacks() is True
+    timer = _tail(manager)._voice_tail_timer
+
+    manager.proactive_manager.drain_pending.return_value = []
+    manager._reset_proactive_gate()
+    assert timer.cancelled() and _tail(manager)._voice_tail is None
+
+
+async def test_a_session_swap_leaves_the_rest_to_the_queue():
+    """The swap speaks right after response.done, over what she is still saying."""
+    old, new = _FakeSession("old"), _FakeSession("pending")
+    manager = _make_swap_manager()
+    manager.session, manager.pending_session, manager.is_hot_swap_imminent = old, new, True
+    rest, other = _extra_entry("rest", "the rest of a batch"), _extra_entry("other", "another notice")
+    manager.pending_extra_replies = [rest, other]
+    manager.proactive_manager = SimpleNamespace(min_gap_s=60.0)
+    _tail(manager).defer_voice_tail([rest], 0.0)
+
+    await _run_swap_as_final_swap_task(manager)
+    assert manager.session is new
+    primed = "".join(text for text, _skipped in new.prime_calls)
+    assert "another notice" in primed and "the rest of a batch" not in primed
+    assert manager.pending_extra_replies == [rest]
+    _tail(manager).forget_voice_tail()
+
+
+async def test_the_rest_may_use_a_new_session_once_this_one_fails_to_take_it(clock):
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    mirror = manager.pending_extra_replies[0]
+    assert _tail(manager).is_voice_tail(mirror)
+
+    _speak(manager, clock)
+    session.inject_text_and_request_response = AsyncMock(side_effect=ConnectionError)
+    assert await manager.trigger_agent_callbacks() is False
+    assert manager.pending_agent_callbacks == [cues[3]] and manager.pending_extra_replies == [mirror]
+    assert not _tail(manager).is_voice_tail(mirror)
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)

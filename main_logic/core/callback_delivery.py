@@ -23,10 +23,19 @@ from .callback_render import split_callbacks_by_instruction_budget
 from .callback_voice import VoiceCallbackAttempt
 
 
+# How long the rest of a voice batch waits for the first part to become audible.
+# Speech can start well after the provider finished the reply, or never, when
+# the reply had no audio or the browser is gone.
+_VOICE_TAIL_AUDIO_WAIT_S = 12.0
+
+
 class CallbackDelivery:
     """Share the manager's live queues across voice, text and passive delivery."""
 
-    __slots__ = ("_host", "_takeover_wait", "_text_claimed", "_tail_waiting", "_turn_taken")
+    __slots__ = (
+        "_host", "_takeover_wait", "_text_claimed", "_tail_waiting", "_turn_taken",
+        "_voice_tail", "_voice_tail_timer",
+    )
 
     def __init__(self, host: Any) -> None:
         self._host = host
@@ -36,6 +45,10 @@ class CallbackDelivery:
         self._tail_waiting = False
         # The current text turn stopped because someone else took it over.
         self._turn_taken = False
+        # (when the part before it was sent, delivery ids) of the rest of a
+        # voice batch. Those cues never left the queue.
+        self._voice_tail: tuple[float, frozenset] | None = None
+        self._voice_tail_timer: asyncio.TimerHandle | None = None
 
     def submit_proactive_callback(
         self,
@@ -397,6 +410,67 @@ class CallbackDelivery:
         host = self._host
         host._schedule_proactive_retry(max(0.5, host.proactive_manager.min_gap_s))
 
+    def defer_voice_tail(self, callbacks: list, sent_at: float) -> None:
+        """Hold the cues a voice inject had no room for until she has said it."""
+        self.forget_voice_tail()
+        if callbacks:
+            self._voice_tail = (sent_at, frozenset(self._delivery_ids(callbacks)))
+            # response.done and voice_play_end look at the queue as well, but
+            # neither is certain to arrive.
+            self._wake_voice_tail()
+
+    def forget_voice_tail(self) -> None:
+        """Leave whatever is still queued to the ordinary wake-ups."""
+        self._voice_tail = None
+        timer, self._voice_tail_timer = self._voice_tail_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def is_voice_tail(self, extra: Any) -> bool:
+        """Whether this mirror belongs to a cue the next voice inject will carry."""
+        return (
+            self._voice_tail is not None and isinstance(extra, dict)
+            and extra.get("_callback_delivery_id") in self._voice_tail[1]
+        )
+
+    def _wake_voice_tail(self, delay: float | None = None) -> None:
+        # One timer however many events find her busy: each would otherwise
+        # start a retry chain of its own.
+        if self._voice_tail_timer is not None:
+            return
+        host = self._host
+        if delay is None:
+            delay = max(0.5, host.proactive_manager.min_gap_s)
+
+        def wake() -> None:
+            self._voice_tail_timer = None
+            host._fire_task(host.trigger_agent_callbacks())
+
+        self._voice_tail_timer = asyncio.get_running_loop().call_later(delay, wake)
+
+    def _voice_tail_must_wait(self) -> bool:
+        """Whether the part before the tail has yet to be heard to its end."""
+        from . import proactive as bridge
+
+        if self._voice_tail is None:
+            return False
+        host = self._host
+        sent_at = self._voice_tail[0]
+        # The caller has checked that nothing plays now. Without a start since
+        # the inject, its audio is still on the way: response.done comes before
+        # that whenever a separate TTS voices the reply.
+        if (
+            getattr(host, "_voice_playback_started_ts", 0.0) <= sent_at
+            and bridge.time.monotonic() - sent_at < _VOICE_TAIL_AUDIO_WAIT_S
+        ):
+            self._wake_voice_tail()
+            return True
+        gap = host.proactive_manager.gap_remaining_s
+        if gap > 0:
+            self._wake_voice_tail(gap)
+            return True
+        return False
+
     def _output_blocked(self, *, text_snapshot: list | None = None) -> bool:
         """Keep callbacks queued while ordinary output is muted."""
         from . import proactive as bridge
@@ -539,7 +613,13 @@ class CallbackDelivery:
                     host._schedule_proactive_retry(
                         recent_activity_remaining
                     )
+                elif self._voice_tail is not None:
+                    self._wake_voice_tail()
                 return False
+            if self._voice_tail_must_wait():
+                return False
+            # From here this attempt decides what is left over.
+            self.forget_voice_tail()
 
             return await VoiceCallbackAttempt(self, voice_sess, proactive_cbs).deliver()
 

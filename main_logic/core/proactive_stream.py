@@ -803,6 +803,8 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         host = self._host
         host._voice_playback_active = False
         host._voice_playback_started_ts = 0.0
+        # A timer left over here would open a session just for the leftovers.
+        self.callbacks.forget_voice_tail()
         # end_session may run against a partially constructed manager (e.g.
         # teardown after an early start_session failure), so read the manager
         # defensively like the other teardown helpers on this path.
