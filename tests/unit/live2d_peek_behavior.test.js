@@ -8,6 +8,8 @@ const projectRoot = path.resolve(__dirname, '..', '..');
 const interactionPath = path.join(projectRoot, 'static', 'live2d', 'live2d-interaction.js');
 const corePath = path.join(projectRoot, 'static', 'live2d', 'live2d-core.js');
 const performanceStagePath = path.join(projectRoot, 'static', 'avatar', 'avatar-performance-stage.js');
+// Keep per-frame output off the Node test runner's child-process channel on Windows.
+const testConsole = { ...console, log() {}, debug() {} };
 
 function createHarness({
     widgetModeEnabled = true,
@@ -37,7 +39,7 @@ function createHarness({
 
     const context = {
         Live2DManager,
-        console,
+        console: testConsole,
         setTimeout: timers ? timers.setTimeout : setTimeout,
         AbortController,
         clearTimeout: timers ? timers.clearTimeout : clearTimeout,
@@ -322,12 +324,14 @@ function createCoreHarness({
     bodyClasses = new Set(),
     getComputedStyle = null,
     fetch,
+    clock = Date,
     timers = { setTimeout, clearTimeout },
     physicalCropState = null
 } = {}) {
     const context = {
-        console,
+        console: testConsole,
         fetch,
+        Date: clock,
         setTimeout: timers.setTimeout, AbortController,
         clearTimeout: timers.clearTimeout,
         PIXI: {
@@ -1208,8 +1212,8 @@ test('a late display lookup cannot enqueue a stale preference after a newer one'
     assert.deepEqual(positions, [1544]);
 });
 
-function createPositionSaveHarness(fetch, timers) {
-    const { window, Live2DManager } = createCoreHarness({ fetch, timers });
+function createPositionSaveHarness(fetch, timers, clock) {
+    const { window, Live2DManager } = createCoreHarness({ fetch, timers, clock });
     const interaction = createHarness();
     const manager = new Live2DManager();
     manager._savePositionAfterInteraction = interaction.Live2DManager.prototype._savePositionAfterInteraction;
@@ -1313,7 +1317,7 @@ test('reset invalidates a delayed display lookup for the pre-reset position', as
     assert.deepEqual(positions, [500]);
 });
 
-test('manual position saves retain the queued position without blocking a different model', async () => {
+test('manual saves bypass a stalled automatic save and supersede older queued positions', async () => {
     const writes = [];
     let finishFirst;
     const { manager } = createPositionSaveHarness(async (_, request) => {
@@ -1322,17 +1326,65 @@ test('manual position saves retain the queued position without blocking a differ
         return { json: async () => ({ success: true }) };
     });
     await manager._savePositionAfterInteraction();
+    manager.currentModel.x = 900;
+    await manager._savePositionAfterInteraction();
     const position = { x: 700, y: 480 };
     const manual = manager.saveUserPreferences(manager._lastLoadedModelPath, position, manager.currentModel.scale);
     position.x = 123;
     const other = manager.saveUserPreferences('other.model3.json', position, manager.currentModel.scale);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(writes.map(w => w.model_path), ['peek.model3.json', 'other.model3.json']);
+    const sentBeforeResume = writes.map(w => w.position.x);
     finishFirst();
     assert.equal(await other, true);
     assert.equal(await manual, true);
-    assert.equal(writes[2].position.x, 700);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(sentBeforeResume, [1556, 700, 123]);
+    assert.deepEqual(writes.map(w => w.position.x), sentBeforeResume);
+    assert.equal(writes[2].model_path, 'other.model3.json');
 });
+
+for (const switchAt of ['position', 'character', 'never']) {
+    test(`manual Live2D save binds only its original preview (switch at ${switchAt})`, async () => {
+        const source = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-controller.js'), 'utf8');
+        const binding = source.indexOf('async function saveModelToCharacter(');
+        const handler = source.indexOf('let savingInProgress = false;');
+        const writes = [];
+        let save, cleared = false, offered = false;
+        const preview = name => `/workshop/42/${name}.model3.json`;
+        const changePreview = () => {
+            context.currentModelInfo = { name: 'B', path: preview('B') };
+            context.live2dModelLoadGeneration++;
+            context.window.live2dManager._lastLoadedModelPath = preview('B');
+        };
+        const context = {
+            console: testConsole, document: { getElementById: () => null },
+            window: { _modelManagerParameterEditedSinceSave: true, live2dManager: {
+                _lastLoadedModelPath: preview('A'),
+                async saveUserPreferences() { if (switchAt === 'position') changePreview(); return true; }
+            } },
+            savePositionBtn: { addEventListener(_, callback) { save = callback; } },
+            currentModelType: 'live2d', currentLive3dSubType: '', currentModelFiles: {},
+            currentModelInfo: { name: 'A', path: preview('A') }, live2dModel: createModel(),
+            live2dModelLoadGeneration: 1, live2dPreviewStillCurrent: gen => context.live2dModelLoadGeneration === gen,
+            live2DPreferencePath: info => info.path, captureSettingsSnapshot: () => ({}),
+            captureModelManagerSaveContext: state => state,
+            isModelManagerSaveContextCurrent: state => state.modelInfo === context.currentModelInfo,
+            async getCharacterName() { if (switchAt === 'character') changePreview(); return 'test'; },
+            RequestHelper: { async fetchJson(_, init) { writes.push(JSON.parse(init.body).live2d); return { success: true }; } },
+            createModelSaveResult: (status, message) => ({ status, message }),
+            t: key => key, showStatus() {}, showModelManagerToast() {}, notifyModelManagerCardSaved() {},
+            clearPendingParameterEditorSaveState() { cleared = true; },
+            async offerCardFaceAfterModelSave() { offered = true; }
+        };
+        vm.runInNewContext(source.slice(binding, source.indexOf('\n    }', binding) + 6)
+            + '\n' + source.slice(handler, source.indexOf('\n    });', handler) + 8), context);
+        await save();
+        assert.deepEqual(writes, switchAt === 'never' ? [preview('A')] : []);
+        assert.equal(cleared, switchAt === 'never');
+        assert.equal(offered, switchAt === 'never');
+        assert.equal(context.savePositionBtn.disabled, undefined);
+    });
+}
 
 test('parameter drafts submit immediately across editors even when an earlier response is delayed', async () => {
     const writes = [];
@@ -1358,27 +1410,30 @@ test('parameter drafts submit immediately across editors even when an earlier re
     assert.deepEqual(writes, [1, 2, 3]);
 });
 
-test('parameter replacement waits for a slow success without the position timeout', async () => {
-    let finish;
-    const timers = new Set();
-    const { manager } = createPositionSaveHarness(async (_, request) => ({
-        json: () => new Promise((resolve, reject) => {
-            request.signal?.addEventListener('abort', () => reject(request.signal.reason));
-            finish = () => resolve({ success: true });
-        })
-    }), {
-        setTimeout(fn) { timers.add(fn); return fn; },
-        clearTimeout(fn) { timers.delete(fn); }
+for (const kind of ['parameter replacement', 'manual position save']) {
+    test(`${kind} waits for a slow success without the automatic save timeout`, async () => {
+        let finish;
+        const timers = new Set();
+        const { manager } = createPositionSaveHarness(async (_, request) => ({
+            json: () => new Promise((resolve, reject) => {
+                request.signal?.addEventListener('abort', () => reject(request.signal.reason));
+                finish = () => resolve({ success: true });
+            })
+        }), {
+            setTimeout(fn) { timers.add(fn); return fn; },
+            clearTimeout(fn) { timers.delete(fn); }
+        });
+        const saving = manager.saveUserPreferences(manager._lastLoadedModelPath,
+            { x: 700, y: 480 }, manager.currentModel.scale, kind === 'parameter replacement' ? {} : undefined,
+            null, null, 'replace');
+        await new Promise(resolve => setImmediate(resolve));
+        for (const expire of timers) expire();
+        finish();
+        assert.equal(await saving, true);
     });
-    const saving = manager.saveUserPreferences(manager._lastLoadedModelPath,
-        { x: 700, y: 480 }, manager.currentModel.scale, {}, null, null, 'replace');
-    await new Promise(resolve => setImmediate(resolve));
-    for (const expire of timers) expire();
-    finish();
-    assert.equal(await saving, true);
-});
+}
 
-function createLayoutWindows({ editorSuccess = true, delayEditor = false } = {}) {
+function createLayoutWindows({ editorSuccess = true, delayEditor = false, clock } = {}) {
     const data = new Map();
     const storage = {
         getItem: key => data.get(key) ?? null,
@@ -1391,18 +1446,18 @@ function createLayoutWindows({ editorSuccess = true, delayEditor = false } = {})
         writes.push(JSON.parse(request.body).position.x);
         if (writes.length === 1) await new Promise(resolve => { resumeHome = resolve; });
         return { json: async () => ({ success: true }) };
-    });
+    }, undefined, clock);
     const editor = createPositionSaveHarness(async (_, request) => {
         writes.push(JSON.parse(request.body).position.x);
         if (delayEditor) await new Promise(resolve => { resumeEditor = resolve; });
         return { json: async () => ({ success: editorSuccess }) };
-    });
+    }, undefined, clock);
     home.coreWindow.localStorage = editor.coreWindow.localStorage = storage;
     const path = home.manager._lastLoadedModelPath;
     const saveEditor = (modelPath = path) => editor.manager.saveUserPreferences(
         modelPath, { x: 800, y: 400 }, { x: 1, y: 1 }, {}, null, null, 'replace'
     );
-    return { ...home, saveEditor, writes, finishHome: () => resumeHome(), finishEditor: () => resumeEditor() };
+    return { ...home, editor, saveEditor, writes, finishHome: () => resumeHome(), finishEditor: () => resumeEditor() };
 }
 
 for (const scenario of ['success', 'failure', 'other model', 'older editor']) {
@@ -1434,6 +1489,47 @@ test('a newer editor layout supersedes a position still awaiting its display loo
     await pending;
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(h.writes, [800]);
+});
+
+test('a confirmed layout wins a same-millisecond tie between independent renderers', async () => {
+    const h = createLayoutWindows({ clock: class extends Date { static now() { return 1700000000000; } } });
+    // The editor reads the counter before the home window's increment becomes visible.
+    const shared = h.coreWindow.localStorage;
+    h.editor.coreWindow.localStorage = {
+        ...shared,
+        getItem: key => key === 'neko.live2d.layoutSequence' ? null : shared.getItem(key)
+    };
+    let finishLookup;
+    h.window.electronScreen = { getCurrentDisplay: () => new Promise(resolve => { finishLookup = resolve; }) };
+    const pending = h.manager._savePositionAfterInteraction();
+    const homeSequence = shared.getItem('neko.live2d.layoutSequence');
+    assert.equal(await h.saveEditor(), true);
+    assert.equal(shared.getItem('neko.live2d.savedLayout:peek.model3.json'), homeSequence);
+    finishLookup(null);
+    await pending;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.writes, [800]);
+});
+
+test('a delayed parameter mirror does not retire a newer home drag waiting for its display', async () => {
+    const h = createLayoutWindows();
+    const source = fs.readFileSync(path.join(projectRoot, 'static/js/live2d_parameter_editor.js'), 'utf8');
+    const start = source.indexOf('async function persistParameterDraft(');
+    const persist = vm.runInNewContext(`(${source.slice(start, source.indexOf('\n}', start) + 2)})`);
+    let finishMirror, finishLookup;
+    const saving = persist({ name: 'peek', path: h.manager._lastLoadedModelPath },
+        { x: 800, y: 400, scale: { x: 1, y: 1 } }, { ParamAngleX: 1 }, {
+            manager: h.editor.manager,
+            fetchImpl: () => new Promise(resolve => { finishMirror = resolve; })
+        });
+    h.window.electronScreen = { getCurrentDisplay: () => new Promise(resolve => { finishLookup = resolve; }) };
+    const pending = h.manager._savePositionAfterInteraction();
+    finishMirror({ json: async () => ({ success: true }) });
+    assert.equal((await saving).prefSuccess, true);
+    finishLookup(null);
+    await pending;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.writes, [800, 1556]);
 });
 
 test('blocked browser storage still allows the same window to supersede queued positions', async () => {

@@ -3940,7 +3940,8 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
     if (this._live2DPendingWheelSave === pendingWheel) this._live2DPendingWheelSave = null;
 
     // 保存队列由 saveUserPreferences 统一管理，交互无需等待网络响应。
-    this.saveUserPreferences(modelPath, position, scale, null, displayInfo, viewportInfo, undefined, layoutWrite)
+    this.saveUserPreferences(modelPath, position, scale, null, displayInfo, viewportInfo, undefined,
+        { layoutWrite, autoSave: true })
         .then(success => {
             if (success) {
                 console.debug('模型位置和缩放已自动保存');

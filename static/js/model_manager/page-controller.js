@@ -1843,7 +1843,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     window.stageModelManagerPNGTuberPlacement = stageModelManagerPNGTuberPlacement;
 
-    async function saveModelToCharacter(modelName, itemId = null, vrmAnimation = null) {
+    async function saveModelToCharacter(modelName, itemId = null, isCurrentPreview = null) {
         let effectiveLive3dSubType = currentLive3dSubType || '';
 
         function decodeMaybeUrlComponent(value) {
@@ -1876,6 +1876,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             // 1. 获取角色名并验证
             const characterName = await getCharacterName();
+            // 位置保存和角色名查询期间可能切换预览，不能把新预览写入旧保存请求。
+            if (isCurrentPreview && !isCurrentPreview()) {
+                return createModelSaveResult('fail', t('live2d.saveFailedGeneral', '保存失败!'), { reason: 'preview_changed' });
+            }
             if (!characterName || characterName.trim() === '') {
                 const errorMsg = t('live2d.cannotSaveNoCharacter', '无法保存：未指定角色名称');
                 showStatus(errorMsg, 3000);
@@ -6613,10 +6617,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         const beforeSaveSnapshot = window._savedModelSnapshot
             ? { ...window._savedModelSnapshot }
             : captureSettingsSnapshot();
-        const parameterEditedSinceSave = window._modelManagerParameterEditedSinceSave === true
-            || await restorePendingParameterEditorSaveState(savePositionBtn, { currentModelInfo });
+        const previewInfo = currentModelInfo;
+        const previewType = currentModelType;
+        const loadGeneration = live2dModelLoadGeneration;
+        const isCurrentPreview = () => currentModelType === previewType && (previewType !== 'live2d'
+            || (live2dPreviewStillCurrent(loadGeneration) && currentModelInfo === previewInfo));
 
         try {
+            const parameterEditedSinceSave = window._modelManagerParameterEditedSinceSave === true
+                || await restorePendingParameterEditorSaveState(savePositionBtn, { currentModelInfo });
+            if (!isCurrentPreview()) return;
             // Live3D模式下，即使模型未加载，只要有选择的模型就可以保存
             if (currentModelType === 'live3d') {
                 const selectedModelPath = vrmModelSelect ? vrmModelSelect.value : null;
@@ -6688,7 +6698,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 );
 
                 // 保存模型设置到角色，同时传入item_id
-                modelSaveResult = await saveModelToCharacter(currentModelInfo.name, currentModelInfo.item_id);
+                modelSaveResult = await saveModelToCharacter(previewInfo.name, previewInfo.item_id, isCurrentPreview);
             }
             const savedFallbackModelAsExplicitBinding = window._modelManagerLoadedFallbackModel === true;
 

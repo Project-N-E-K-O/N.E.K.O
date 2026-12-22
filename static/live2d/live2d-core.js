@@ -1321,8 +1321,9 @@ class Live2DManager {
         return [];
     }
 
-    // 参数编辑器和主页都保存布局。给请求按产生顺序编号，只有保存成功才能淘汰旧位置。
+    // 参数编辑器和主页都保存布局。按采集快照的顺序编号，只有保存成功才能淘汰旧位置。
     _beginLive2DLayoutWrite(modelPath) {
+        if (window.isViewerMode) return null;
         const sequenceKey = 'neko.live2d.layoutSequence';
         const savedKey = 'neko.live2d.savedLayout:' + modelPath;
         const local = this._live2DLayoutVersions ??= new Map();
@@ -1341,7 +1342,8 @@ class Live2DManager {
         const id = Math.max(Date.now() * 1000, read(sequenceKey) + 1, read(savedKey) + 1);
         write(sequenceKey, id);
         return {
-            superseded: () => read(savedKey) > id,
+            // 两个渲染进程可能同时读到相同计数器。序号相同时以已确认的保存为准。
+            superseded: () => read(savedKey) >= id,
             confirm: () => {
                 if (read(savedKey) < id) write(savedKey, id);
             }
@@ -1349,7 +1351,8 @@ class Live2DManager {
     }
 
     // 保存用户偏好
-    async saveUserPreferences(modelPath, position, scale, parameters, display, viewport, parametersMode, layoutWrite) {
+    async saveUserPreferences(modelPath, position, scale, parameters, display, viewport, parametersMode,
+        { layoutWrite, autoSave = false } = {}) {
         try {
             // 观看模式只读：viewer 不应把本地拖动覆盖到全局模型布局（也避免向 monitor 的只读端点 POST 触发 405）
             if (window.isViewerMode) {
@@ -1392,7 +1395,6 @@ class Live2DManager {
                 };
             }
 
-            // 参数编辑器需要直接提交并等待服务端确认，再通知主页重载。
             const body = JSON.stringify(preferences);
             const layout = layoutWrite || this._beginLive2DLayoutWrite(modelPath);
             const post = async (signal) => {
@@ -1406,9 +1408,10 @@ class Live2DManager {
                 if (result.success) layout.confirm();
                 return result.success;
             };
-            if (preferences.parameters) return await post();
+            // 手动保存和参数编辑器要直接等待服务端确认，后续角色保存、参数重载依赖真实结果。
+            if (!autoSave || preferences.parameters) return await post();
 
-            // 只有位置保存（拖动、复位、手动保存）按模型路径排队。
+            // 交互和复位的自动保存按模型路径排队。
             const writes = this._live2DPositionWrites ??= new Map();
             const send = async () => {
                 if (window.isViewerMode || layout.superseded()) return false;
@@ -5626,7 +5629,7 @@ class Live2DManager {
                     this._lastLoadedModelPath,
                     { x: this.currentModel.x, y: this.currentModel.y },
                     { x: this.currentModel.scale.x, y: this.currentModel.scale.y },
-                    null, null, viewport
+                    null, null, viewport, undefined, { autoSave: true }
                 );
                 if (saveSuccess) {
                     console.log('模型位置已保存');
