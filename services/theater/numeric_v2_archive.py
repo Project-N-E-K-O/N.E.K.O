@@ -459,8 +459,8 @@ class NumericV2ArchiveStore:
         # a restart that publishes the pointer receipt skips the backfill that would have rebuilt the
         # missing tail from the Session snapshot. Refusing keeps the copy for quarantine (restart
         # treats it as unverifiable and backfills at the confirmed revision) instead.
-        through_revision = receipt.get("archive_through_revision", receipt.get("revision"))
-        if not isinstance(through_revision, int) or isinstance(through_revision, bool):
+        through_revision = cls._orderable_confirmation_revision(receipt)
+        if through_revision is None:
             return True
         staged_revision = staged.get("revision")
         return bool(
@@ -483,6 +483,23 @@ class NumericV2ArchiveStore:
         for key in ("archive_through_revision", "revision"):
             value = receipt.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
+                return value
+        return None
+
+    @staticmethod
+    def _orderable_confirmation_revision(receipt: Mapping[str, Any]) -> int | None:
+        """The version this receipt confirmed that an ordering step can compare.
+
+        ``dict.get(key, default)`` only falls back when the key is missing, so a damaged
+        ``archive_through_revision`` beside an intact ``revision`` used to read as unusable and
+        block publishing, while the retry path had already accepted the same fallback. Both fields
+        are written from the same Session revision and ``update`` never changes the range, so the
+        fallback cannot widen what a receipt claims; a negative number names no version at all.
+        """
+
+        for key in ("archive_through_revision", "revision"):
+            value = receipt.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                 return value
         return None
 
@@ -531,27 +548,21 @@ class NumericV2ArchiveStore:
             and revision >= 0
         )
 
-    @staticmethod
-    def _unorderable_confirmed_revision(receipt: Mapping[str, Any]) -> bool:
+    @classmethod
+    def _unorderable_confirmed_revision(cls, receipt: Mapping[str, Any]) -> bool:
         """Whether a receipt carries a confirmation watermark no ordering step can compare.
 
-        Pre-upgrade receipts record neither field and stay permissive. A present value has to be a
-        non-negative integer: a string or boolean proves nothing about which version this receipt
-        confirmed, and ``_receipt_matches_staged`` has to stay permissive for the legacy shape, so
-        publishing under such a receipt would credit a version it never reached.
+        Pre-upgrade receipts record neither field and stay permissive. Either readable field is
+        enough to order the staged copy, exactly like the retry path that validated the request, so
+        a damaged sibling must not block the same save. A present field that names no version
+        proves nothing about what this receipt confirmed, and ``_receipt_matches_staged`` has to
+        stay permissive for the legacy shape, so publishing under it would credit a version the
+        receipt never reached.
         """
 
-        if "archive_through_revision" in receipt:
-            # The range field is the watermark ``_receipt_matches_staged`` orders against, so it is
-            # the only one this guard has to trust. A damaged ``revision`` beside a readable range
-            # still names a version: refusing it here left such a receipt unable to publish at all,
-            # because the repair entry used to skip every receipt whose range was intact.
-            value = receipt.get("archive_through_revision")
-        elif "revision" in receipt:
-            value = receipt.get("revision")
-        else:
+        if cls._orderable_confirmation_revision(receipt) is not None:
             return False
-        return not (isinstance(value, int) and not isinstance(value, bool) and value >= 0)
+        return "archive_through_revision" in receipt or "revision" in receipt
 
     @staticmethod
     def _valid_public_archive_payload(payload: Mapping[str, Any] | None) -> bool:

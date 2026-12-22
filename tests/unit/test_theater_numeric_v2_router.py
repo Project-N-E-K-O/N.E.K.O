@@ -12675,6 +12675,58 @@ def test_repair_rebuilds_a_damaged_revision_from_the_readable_range(tmp_path):
     assert stored["archive_through_revision"] == 2
 
 
+def test_commit_publishes_a_receipt_whose_range_alone_is_damaged(tmp_path):
+    """A readable ``revision`` orders the staged copy, so the same save must not be refused."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = _damaged_range_receipt(
+        store,
+        session_id="repair_range_commit",
+        story_id="story_range_commit",
+        character_id="char_range_commit",
+        name="range-commit-damaged",
+        revision=1,
+        staged_revision=1,
+    )
+    wider = _damaged_range_receipt(
+        store,
+        session_id="repair_range_commit",
+        story_id="story_range_commit",
+        character_id="char_range_commit",
+        name="range-commit-wider",
+        revision=1,
+        staged_revision=2,
+    )
+    unreadable = _damaged_range_receipt(
+        store,
+        session_id="repair_range_commit",
+        story_id="story_range_commit",
+        character_id="char_range_commit",
+        name="range-commit-unreadable",
+        revision="?",
+        staged_revision=1,
+    )
+
+    result = store.commit_staged_public_archive(store.load(receipt_id), session_revision=1)
+
+    assert result.status == "complete"
+    published = store._read(store._public_archive_path("repair_range_commit"))
+    assert published["revision"] == 1
+    assert published["confirmed_revision"] == 1
+    assert not store.has_staged_public_archive(receipt_id)
+
+    # A copy reaching past the version the surviving ``revision`` proves still must not publish.
+    assert store.commit_staged_public_archive(store.load(wider), session_revision=2).status == "not_pointed"
+    assert store.has_staged_public_archive(wider)
+
+    # Two damaged fields name no version, so the staged copy stays unpublished for repair.
+    assert (
+        store.commit_staged_public_archive(store.load(unreadable), session_revision=1).status
+        == "not_pointed"
+    )
+    assert store.has_staged_public_archive(unreadable)
+
+
 def _damaged_range_receipt(
     store, *, session_id, story_id, character_id, name, revision, staged_revision, through="?"
 ):
