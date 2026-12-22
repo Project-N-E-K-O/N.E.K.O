@@ -902,6 +902,67 @@ test('wheel zoom leaves the corrected peek release hint and display switch intac
     assert.deepEqual(drag.snaps, ['a', 'b']);
 });
 
+test('wheel zoom before the curtain rises keeps the corrected release on the target display', async () => {
+    const drag = startPeekReleaseWithWheel(300);
+    drag.wheel(-100);
+    drag.bodyClasses.add('neko-gal-curtain-on');
+    drag.model.getBounds = () => ({ x: 5000, y: 3000, width: 25, height: 60 });
+    await drag.reply();
+    assert.deepEqual(drag.hints, [['live2d', 1768, 458]]);
+    assert.deepEqual(drag.moves, [[1768, 458]]);
+    flushNextFrame(drag);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([drag.model.x, drag.model.y, drag.model.scale.x], [1587 - 1706, 437, 1.08]);
+    await drag.settle();
+    await drag.runSnap();
+    assert.deepEqual(drag.snaps, ['b']);
+});
+
+test('theater camera movement does not change the zoomed desktop edge or saved scale', async () => {
+    const drag = startPeekReleaseWithWheel(140, 115);
+    const manager = drag.window.live2dManager;
+    const events = [];
+    manager._savePositionAfterInteraction = async () => events.push(['save', drag.model.x, drag.model.scale.x]);
+    manager._tryApplyLive2DPeek = async (_, contact) => events.push(['peek', contact.side, contact.geometry.width]);
+    drag.wheel(-100);
+    drag.bodyClasses.add('neko-gal-curtain-on');
+    drag.model.getBounds = () => ({ x: 5000, y: 3000, width: 25, height: 60 });
+    await drag.reply();
+    await drag.settle();
+    await drag.runSnap();
+    assert.equal(events.length, 2);
+    assert.deepEqual(events[0], ['save', 1706 - 115 * 1.08, 1.08]);
+    assert.equal(events[1][1], 'right');
+    assert.ok(Math.abs(events[1][2] - 115 * 1.08) < 1e-6);
+    assert.deepEqual(drag.snaps, []);
+});
+
+test('wheel debounce before the peek cursor reply ignores the new theater camera', async () => {
+    const drag = startPeekReleaseWithWheel(300);
+    const manager = drag.window.live2dManager;
+    delete manager._checkAndPerformSnap;
+    const saves = [];
+    manager.saveUserPreferences = async (_, position, scale) => {
+        saves.push([position.x, position.y, scale.x]);
+        return true;
+    };
+    drag.wheel(-100);
+    drag.bodyClasses.add('neko-gal-curtain-on');
+    drag.model.getBounds = () => ({ x: 5000, y: 3000, width: 25, height: 60 });
+    const snapping = drag.runSnap();
+    await new Promise(resolve => setImmediate(resolve));
+    await drag.settle();
+    await snapping;
+    assert.deepEqual(saves, [[1587, 437, 1.08]]);
+    await drag.reply();
+    await drag.settle();
+    assert.deepEqual(drag.moves, [[1768, 458]]);
+    assert.equal(saves.length, 2);
+    assert.ok(saves[1][0] >= 0 && saves[1][0] < 1706);
+    assert.deepEqual(saves[1].slice(1), [437, 1.08]);
+    assert.equal(manager._live2DReleaseGeometry, null);
+});
+
 test('a new drag supersedes the pending settlement after a peek display switch', async () => {
     const drag = startPeekReleaseWithWheel(300);
     drag.wheel(-100);
